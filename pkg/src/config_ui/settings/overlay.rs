@@ -1,0 +1,354 @@
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, AnyView, App, Context, Entity, FocusHandle, IntoElement, Render, ScrollAnchor, ScrollHandle, Window,
+    div, px, rems,
+};
+use gpui_kit::component::{ActiveTheme, FocusTrapElement as _, Selectable as _, button::ButtonVariants as _};
+use tokio::{
+    runtime::Handle,
+    sync::{broadcast, watch},
+};
+
+use aves::bus::BusRpcContext;
+
+use crate::application_runtime::{AppearanceSettings, CredentialOwner, CredentialSupplyState, set_notifications};
+use crate::application_ui::labels::accounts as account_labels;
+use crate::application_ui::{components::Button, labels::settings as labels};
+use crate::backend::YachBackend;
+
+use super::super::edit::SaveFuture;
+use super::types::{Area, AreaView};
+
+type CloseHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+type BoxedCloseHandler = Box<dyn Fn(&mut Window, &mut App)>;
+
+pub(super) const ORDER: [Area; 6] = [
+    super::flow::AREA,
+    super::desktop::AREA,
+    super::knowledge::AREA,
+    Area::Discuss,
+    super::accounts::AREA,
+    super::appearance::AREA,
+];
+
+/// The full-window Settings sheet; area views own their respective data and controls.
+pub(crate) struct ApplicationSettings {
+    close: CloseHandler,
+    focus_handle: FocusHandle,
+    scroll_handle: ScrollHandle,
+    anchors: [ScrollAnchor; 6],
+    expanded: [bool; 6],
+    areas: [AnyView; 6],
+    accounts: Option<Entity<super::accounts::AccountsArea>>,
+}
+
+impl ApplicationSettings {
+    /// Creates the retained settings overlay from its close action and areas.
+    pub(crate) fn new(
+        cx: &mut Context<Self>,
+        close: impl Fn(&mut Window, &mut App) + 'static,
+        areas: [AreaView; 6],
+    ) -> Self {
+        let focus_handle = cx.focus_handle();
+        let scroll_handle = ScrollHandle::default();
+
+        Self {
+            close: Rc::new(close),
+            focus_handle,
+            anchors: std::array::from_fn(|_| ScrollAnchor::for_handle(scroll_handle.clone())),
+            scroll_handle,
+            expanded: [false; 6],
+            areas,
+            accounts: None,
+        }
+    }
+
+    /// Focuses the sheet after the overlay coordinator opens or resumes it.
+    pub(crate) fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus_handle, cx);
+    }
+
+    fn toggle_section(&mut self, area: Area, cx: &mut Context<Self>) {
+        let index = area.index();
+        self.expanded[index] = !self.expanded[index];
+        cx.notify();
+    }
+
+    fn jump_to(
+        &mut self,
+        area: Area,
+        target: Option<super::accounts::GroupTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.expanded[area.index()] = true;
+        if let (Some(target), Some(accounts)) = (target, self.accounts.as_ref()) {
+            accounts.update(cx, |accounts, cx| accounts.expand_target(target, window, cx));
+        } else {
+            self.anchors[area.index()].scroll_to(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn section(&self, area: Area, cx: &mut Context<Self>) -> AnyElement {
+        let index = area.index();
+        let expanded = self.expanded[index];
+        let content = self.areas[index].clone();
+        let header = Button::new(area.id())
+            .ghost()
+            .label(area.title())
+            .dropdown_caret(true)
+            .selected(expanded)
+            .toggled(expanded)
+            .text_size(rems(1.0))
+            .rounded(px(2.0))
+            .w_full()
+            .min_h(px(32.0))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_section(area, cx)));
+
+        let mut section = div()
+            .id(area.id())
+            .anchor_scroll(Some(self.anchors[index].clone()))
+            .w_full()
+            .pb(px(16.0))
+            .mb(px(12.0))
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(header);
+
+        if expanded {
+            section = section.child(
+                div()
+                    .w_full()
+                    .mt(px(16.0))
+                    .p(px(16.0))
+                    .bg(cx.theme().sidebar)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .child(content),
+            );
+        }
+
+        section.into_any_element()
+    }
+}
+
+pub(crate) struct SettingsInputs {
+    pub(crate) runtime: Handle,
+    pub(crate) application: Arc<YachBackend>,
+    pub(crate) notifications: watch::Receiver<bool>,
+    pub(crate) appearance: watch::Receiver<AppearanceSettings>,
+    pub(crate) config_dir: PathBuf,
+    pub(crate) broadcasts: broadcast::Receiver<crate::utils::events::YachBroadcast>,
+    pub(crate) credential_owner: Arc<CredentialOwner>,
+    pub(crate) credential_service: Arc<dyn tyto::MessagingRuntimeService>,
+    pub(crate) credential_supply: CredentialSupplyState,
+    pub(crate) close: BoxedCloseHandler,
+}
+
+impl Render for ApplicationSettings {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = [
+            self.section(ORDER[0], cx),
+            self.section(ORDER[1], cx),
+            self.section(ORDER[2], cx),
+            self.section(ORDER[3], cx),
+            self.section(ORDER[4], cx),
+            self.section(ORDER[5], cx),
+        ]
+        .map(|section| section.into_any_element());
+        let bird: &'static [u8] = if cx.theme().is_dark() {
+            include_bytes!("../../../logos/yach_mark_dark.svg")
+        } else {
+            include_bytes!("../../../logos/yach_mark_light.svg")
+        };
+        let close = Rc::clone(&self.close);
+        let close_button = Button::new("settings-close")
+            .text()
+            .label(labels::CLOSE_WITH_ESCAPE)
+            .rounded(px(2.0))
+            .min_h(px(32.0))
+            .on_click(move |_, window, cx| close(window, cx));
+        let mut navigation: Vec<_> = ORDER
+            .iter()
+            .copied()
+            .map(|area| {
+                Button::new(area.jump_id())
+                    .text()
+                    .label(area.title())
+                    .rounded(px(2.0))
+                    .min_h(px(32.0))
+                    .on_click(cx.listener(move |this, _, window, cx| this.jump_to(area, None, window, cx)))
+            })
+            .collect();
+        navigation.push(
+            Button::new("settings-jump-email")
+                .text()
+                .label(account_labels::EMAIL)
+                .rounded(px(2.0))
+                .min_h(px(32.0))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.jump_to(
+                        super::accounts::AREA,
+                        Some(super::accounts::GroupTarget::Email),
+                        window,
+                        cx,
+                    )
+                })),
+        );
+        navigation.push(
+            Button::new("settings-jump-chat")
+                .text()
+                .label(account_labels::CHAT)
+                .rounded(px(2.0))
+                .min_h(px(32.0))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.jump_to(
+                        super::accounts::AREA,
+                        Some(super::accounts::GroupTarget::Chat),
+                        window,
+                        cx,
+                    )
+                })),
+        );
+
+        div()
+            .id("settings-sheet")
+            .size_full()
+            .flex()
+            .flex_row()
+            .justify_center()
+            .items_start()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll_handle)
+            .bg(cx.theme().background)
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(1000.0))
+                    .flex()
+                    .flex_col()
+                    .p(px(48.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .mb(px(24.0))
+                            .child(
+                                div()
+                                    .text_size(rems(1.625))
+                                    .text_color(cx.theme().foreground)
+                                    .child(labels::TITLE),
+                            )
+                            .child(close_button),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap(px(8.0))
+                            .mb(px(28.0))
+                            .children(navigation),
+                    )
+                    .children(sections)
+                    .child(
+                        div().flex().justify_center().pt(px(16.0)).child(
+                            gpui::svg()
+                                .data(bird)
+                                .w(px(28.0))
+                                .h(px(28.0))
+                                .text_color(cx.theme().foreground),
+                        ),
+                    ),
+            )
+            .role(gpui::Role::Dialog)
+            .aria_label(labels::TITLE)
+            .focus_trap("settings-focus-trap", &self.focus_handle)
+    }
+}
+
+/// Constructs the retained Settings sheet from the application's registered runtime state.
+///
+/// The shell calls this lazily from its Settings overlay branch, retains the returned entity
+/// through `OverlayCoordinator::settings_surface`, then renders/focuses it. Supply the existing
+/// Tokio handle, backend, notification watch and appearance watch from native startup; the
+/// factory derives the authenticated Config request context and notification writer itself.
+pub(crate) fn build_application_settings(cx: &mut App, inputs: SettingsInputs) -> Entity<ApplicationSettings> {
+    let context = inputs.application.harness_connection().bus_requests;
+    let initial_notifications = *inputs.notifications.borrow();
+    let notification_app = Arc::clone(&inputs.application);
+
+    let scroll_handle = ScrollHandle::default();
+    let notification_writer = move |enabled| {
+        let app = Arc::clone(&notification_app);
+        Box::pin(async move {
+            set_notifications(&app, enabled).await?;
+            Ok(())
+        }) as SaveFuture
+    };
+    let (views, accounts, close) = build(
+        cx,
+        inputs,
+        initial_notifications,
+        notification_writer,
+        context,
+        scroll_handle.clone(),
+    );
+    let settings = cx.new(|cx| ApplicationSettings::new(cx, close, views));
+    settings.update(cx, |settings, _| {
+        settings.scroll_handle = scroll_handle.clone();
+        settings.anchors = std::array::from_fn(|_| ScrollAnchor::for_handle(scroll_handle.clone()));
+        settings.accounts = Some(accounts);
+    });
+    settings
+}
+
+fn build(
+    cx: &mut App,
+    inputs: SettingsInputs,
+    initial_notifications: bool,
+    notification_writer: impl Fn(bool) -> SaveFuture + Send + Sync + 'static,
+    context: BusRpcContext,
+    scroll_handle: ScrollHandle,
+) -> ([AreaView; 6], Entity<super::accounts::AccountsArea>, BoxedCloseHandler) {
+    let accounts = super::accounts::view(
+        cx,
+        &inputs.runtime,
+        context.clone(),
+        inputs.credential_owner,
+        inputs.credential_service,
+        inputs.credential_supply,
+        [
+            ScrollAnchor::for_handle(scroll_handle.clone()),
+            ScrollAnchor::for_handle(scroll_handle.clone()),
+        ],
+    );
+    let views = [
+        super::desktop::view(
+            cx,
+            &inputs.runtime,
+            initial_notifications,
+            inputs.notifications,
+            notification_writer,
+        ),
+        super::flow::view(cx, &inputs.runtime, context.clone()),
+        super::appearance::view(cx, &inputs.runtime, context.clone(), inputs.appearance),
+        super::knowledge::view(
+            cx,
+            &inputs.runtime,
+            context.clone(),
+            inputs.config_dir,
+            inputs.broadcasts,
+        ),
+        super::discuss::view(cx, &inputs.runtime, context.clone()),
+        accounts.clone().into(),
+    ];
+    (views, accounts, inputs.close)
+}

@@ -1,0 +1,18 @@
+disallowed-macros = [
+    { path = "std::format", reason = "Move display-text formatting to application_ui/labels; only narrow machine-identity and approved generated-protocol exceptions are permitted" },
+]
+
+disallowed-methods = [
+    { path = "gpui::rgb", reason = "Use semantic theme colors; raw colors belong in application_ui/theme" },
+    { path = "gpui::rgba", reason = "Use semantic theme colors; raw colors belong in application_ui/theme" },
+    { path = "gpui::hsla", reason = "Use semantic theme colors; raw colors belong in application_ui/theme" },
+    { path = "gpui::Styled::font_family", reason = "Font selection belongs in application_ui/theme, not individual views" },
+    { path = "gpui_kit::component::Theme::global_mut", reason = "Use the theme owner and Kit's synchronized update API" },
+    { path = "gpui_kit::component::Theme::update", reason = "Only application_ui/theme may change the application theme" },
+    { path = "gpui_kit::component::Theme::change", reason = "Only application_ui/theme may change the application theme" },
+]
+
+disallowed-types = [
+    { path = "gpui::Hsla", reason = "Pass semantic theme roles rather than constructing raw UI colors" },
+    { path = "gpui::Rgba", reason = "Raw color definitions belong in application_ui/theme or an explicitly approved content renderer" },
+]

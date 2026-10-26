@@ -1,0 +1,70 @@
+[package]
+name = "yach"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[lib]
+# Transitional crate identity required by the unchanged pkg/ sources.
+name = "yach"
+path = "pkg/src/lib.rs"
+
+[[bin]]
+name = "yach"
+path = "pkg/src/main.rs"
+
+[features]
+# Developer QA harness (`yach qa`); built by `make build`, never by `make build_prod`.
+qa = ["gpui/test-support", "gpui_platform/test-support"]
+
+[lints.clippy]
+disallowed_macros = "deny"
+disallowed_methods = "deny"
+disallowed_types = "deny"
+
+[build-dependencies]
+vergen-gitcl = { version = "=10.0.3" }
+
+[dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.10", features = ["test-support"] }
+tempfile = { version = "=3.27.0" }
+
+[dependencies]
+# internal
+aves = { package = "aves", version = "=0.6.3" }
+corv = { package = "aves-corv", version = "=0.6.3" }
+kea = { package = "aves-kea", version = "=0.6.3" }
+tyto = { package = "aves-tyto", version = "=0.6.3" }
+
+# external
+anyhow = { version = "=1.0.104" }
+blake3 = { version = "=1.8.7" }
+clap = { version = "=4.6.7", features = ["derive", "env", "string", "unicode", "wrap_help"] }
+data-url = { version = "=0.3.2" }
+dirs = { version = "=7.0.0" }
+gif = { version = "=0.14.2", default-features = false, features = ["std"] }
+gpui = { package = "gpui-pre", version = "=0.3.10" }
+gpui-kit = { version = "=0.8.1" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.10", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+image-webp = { version = "=0.2.4" }
+keyring = { version = "=4.2.0", features = ["v1"] }
+keyring-core = { version = "=1.0.1" }
+linkme = { version = "=0.3.37" }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = { version = "=1.0.154" }
+thiserror = { version = "=2.0.21" }
+tokio = { version = "=1.54.1", features = ["io-std", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = { version = "=0.1.44" }
+tracing-subscriber = { version = "=0.3.23" }
+turso = { version = "=0.8.3", default-features = false }
+notify-rust = { version = "=4.18.2" }
+tray-icon = { version = "=0.26.1", default-features = false, features = ["ksni"] }
+uuid = { version = "=1.29.0", features = ["v4"] }
+zeroize = { version = "=1.9.1" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "=6.2.0" }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }

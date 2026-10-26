@@ -1,0 +1,118 @@
+# Yach – Agent index
+
+Yach — Yet Another Coding Harness — adapts the native Aves boilerplate to coordinate existing coding harnesses and tools around user-composed workflows. Lexomis is a reference method, not a required workflow. See [README.md](README.md), [Product](PRODUCT.md) and [Design](DESIGN.md).
+
+## Product and adaptation boundary
+
+- Yach is a coding product, not the source application's reading/writing or Outlook/Google Reader-like product. Inherited feature names and design studies do not establish Yach requirements.
+- Product direction: a ticket references a project and brings together work, workspace and a ticket-level BT of flow and gate nodes; its plan is broken into items. A project's tasks are scheduled timers, each bound to one flow and spawning a job per firing. Personal Work is user-owned, selected per project and prepared for workspaces; a separate Gate domain is under discussion. These are proposed product boundaries, not implemented domains or approved contracts. The existing `tasks` table and Aves Tasks domain are implementation facts, not this user-facing concept. For product identity, planning and PRDs start at [PRODUCT.md](PRODUCT.md); for design start at [DESIGN.md](DESIGN.md). Agreed designs are not implemented UI. Brand assets used by code are symlinks to their design masters; edit the master, not the link.
+- The first-release roadmap matrix ([PRODUCT.md](PRODUCT.md)) targets every cell against its own stated behavior: OK (5 minutes, unified for every persona), then each persona's Aha (15 minutes) and Oh yeah (1 hour), built in that order. The times are product goals for how long a person gives us, not claims of implemented behavior; detailed acceptance and verification belong to planning.
+- `../aves` owns reusable runtime and harness integration. The author's `~/.config/opencode/skills/lexomis/`, supporting core skills, commands, and agents define the method reviewed in `PRODUCT.md`. Do not modify these external sources without explicit scope.
+- The Cargo package, library, and binary are `yach`. Runtime configuration uses `yach/` as the default directory with `YACH_CONFIG` as the environment override. Use `--config <separate-directory>` for an independent launch; existing source-application installations are not migrated automatically.
+- Lexomis content registration and coding-specific orchestration are not implemented. Keep methodology content application-owned and reusable harness/provider mechanisms in Corv; do not invent a second runtime or claim the empty `AssetLibrary` is populated.
+
+## Local authority
+
+- Infrastructure and CLI: [runtime](pkg/src/application_runtime/AGENTS.md). Typed delivery: [bridges](pkg/src/bridges/AGENTS.md). Native window/event-loop rules are [below](#native-frontend).
+- [Shared UI](pkg/src/application_ui/AGENTS.md) — shell, overlays, theme, shared components, and labels. The peer [settings owner](pkg/src/config_ui/AGENTS.md) holds every user-facing preference and configuration screen.
+- Peer feature UI modules: [delivery](pkg/src/delivery_ui/AGENTS.md) — 9-fixture dashboard with fixed data across 6 phases; [chat](pkg/src/chat_ui/AGENTS.md) — phase-independent Chat interface over real Corv Discuss primitives. Integration with the shell remains in `application_ui/shell/`.
+- [Application content](pkg/content/AGENTS.md) — personas, skills, and commands.
+- Nearest `AGENTS.md` wins within its scope. Engineering docs support those rules, not override them.
+- `AGENTS.md` files state what a folder holds and the rules for working in it. They may name the key files a rule is about, but never carry inventories or generated lists of files, folders or assets: the filesystem is the list. Point to the owning folder or its `AGENTS.md` instead, so adding or moving a file doesn't mean updating a list.
+- Repository-local agent-process instructions, including `qa-application` and `product-design`, live in `.agents/skills/`; load them by explicit path when needed. The external Lexomis reference catalog is not yet bundled here.
+
+## Layout and commands
+
+- One Cargo package, declared in the root `Cargo.toml`; library and binary sources live under `pkg/src/`.
+- `pkg/src/backend.rs` owns the backend facade and shared services; `application.rs` owns process startup/shutdown and `frontend.rs` owns the native GPUI event loop/windows. `bridges/`, `application_runtime/`, and `application_ui/` are peers; CLI parsing/commands live in `application_runtime/cli.rs`. Do not recreate removed shell directory trees.
+- `application_ui/` owns the shared shell, its overlay surfaces, theme, components, and labels. The peer `config_ui/` owns the single user-facing settings area; do not split settings from configuration. Reuse GPUI Kit rather than building another control or theming framework.
+- All application-owned runtime display text and formatting lives in [application_ui/labels](pkg/src/application_ui/labels/AGENTS.md), including CLI, errors, diagnostics, and feature-page labels. Only tracing messages stay inline. Preserve non-translatable machine identities/keys, SQL, paths, compiler metadata, and test data; never derive identity from translated text. The pure-text catalog is the only permitted shared-UI dependency of backend/infrastructure code. Exception: `pkg/src/qa/` (`yach qa`, the `qa` feature built only by `make build`) is developer tooling and keeps its text inline.
+- `utils/error.rs::YachError` is the common application error boundary. Preserve typed domain errors; do not introduce a separate native/application error enum.
+- `backend.rs` owns the application facade: options/harness structs, stored configuration directory/runtime, lifecycle, and specific service getters. Resolve directories in native configuration setup, not convenience constructors on start options. Do not invent alternate facade helpers or saved database fields/accessors.
+- `pkg/src/utils/` owns shared application database, error, and broadcast helpers. The main database is `<config_dir>/data.db`, shared through a path-keyed cache. Backend startup performs maintenance and applies the ordered migration queue in `utils/database.rs`, tracked in `__yach_migrations`; shutdown performs maintenance again. Version 1 creates `tasks` with `id`, `name`, and `state`; its SQL asset lives in `utils/queries/0001_tasks.sql`. Domains receive the configuration directory and use the shared helper, not backend database accessors or database-handle construction inputs.
+- Use the root manifest as the dependency-version authority. Do not change developer-owned `.cargo/local.toml` configuration incidentally.
+- Verify implementation against source; module names and stubs do not establish completed reading or writing behavior.
+- Keep documentation links current when moving or removing files.
+- Changes outside this repository require explicit scope approval.
+
+Run commands from the repository root through the development environment. The bare shell toolchain may be incomplete:
+
+```bash
+direnv exec . make zedy  # canonical validation: fmt + check + lint + test + build
+direnv exec . cargo check
+direnv exec . cargo clippy -- -D warnings
+direnv exec . cargo test
+direnv exec . cargo build
+```
+
+## Backend domains
+
+- Each backend domain's own `AGENTS.md` is the local authority for its structure, bus identity, operations, and test commands.
+- Domain implementation files belong to the domain folder. A domain's `actor/` subdirectory holds only its actor test module, never production implementation files.
+- Inspect a domain in this order when auditing or refactoring it: `domain.rs` → `handle.rs` → `messages.rs` → `types.rs` → `actor.rs` → other implementation files → `mod.rs` last.
+- Prefer associated `impl Actor` methods over free implementation helpers. A domain may name an explicit free-function exception in its own `AGENTS.md` — `run_actor(actor)` is one — and that function stays free, outside the router and the operation methods.
+- Keep domain core code trait-based and provider-neutral. Concrete provider types, provider-enum dispatch, and provider-specific logic belong to the plugin implementation; the domain depends on traits only, and domain tests use trait mocks, never concrete provider fixtures.
+
+## Rust conventions
+
+- Use concrete types and typed errors; do not replace known contracts with strings or dynamically typed containers.
+- Prefer private items. When access is required, prefer `pub(super)` with explicit parent re-exports, then `pub(crate)` for demonstrated cross-tree consumers, and `pub` only for actual external consumers. Audit every non-private item and `mod.rs` re-export; remove unused or test-only exports. Never widen production visibility for tests or add wildcard exports without approval.
+- Treat unused code and warnings as errors rather than suppressing unfinished work.
+- Keep normal imports at module level, grouped by owner. Import concrete types rather than repeating `crate::...`, `super::...`, or dependency paths in function bodies, signatures, and struct fields. Test-only imports belong inside the test module, never in production import blocks or top-level `#[cfg(test)] use` statements.
+- Import a concern-specific text catalog with the local alias `labels`, for example `use crate::application_ui::labels::settings as labels;`, and reference its text through `labels::...`, not `settings::...`.
+- Keep comments minimal and durable. Document public APIs and error variants; give non-obvious functions, methods, and enum variants a concise description. Inline comments inside functions are reserved for unusually confusing logic. Function/method documentation has a soft cap of 5 lines and a hard cap of 15; longer explanations belong in durable docs.
+- Use exact dependency versions in the single root `Cargo.toml`. There is no Cargo workspace or package-local manifest.
+- Prefer long CLI flags in scripts and examples.
+- Production SQL belongs in owner-local `queries/*.sql` assets, bound to named module-level constants with `include_str!`. Call sites use those constants. Test-only database setup and fixture SQL may be inline.
+- Do not add tests for `backend.rs` domain composition or construction order. Domain actor tests belong with their owning domain.
+- Prefer arrays over `Vec` for fixed-size data and stack allocation where practical. Use dynamic collections when the data actually requires them; do not hand-roll allocation machinery.
+- UI appearance restrictions are configured in `clippy.toml` and denied in Cargo. Raw color construction, direct theme mutation, and font selection belong to their designated owners. Use narrow, reasoned lint expectations only at those boundaries; do not disable these lints across a view or crate. Folder/dependency conventions are enforced by privacy and scoped guidance, not AST-policy tests.
+- Clippy also denies `format!` outside `application_ui/labels/`, with narrowly documented exceptions for stable machine identities and the three Aves-generated domain response enums. This does not detect every bare display literal: the centralized-label rule is broader than the lint. Do not add AST/source-policy tests or a custom lint framework.
+
+## Testing
+
+- Backend-domain primary files carry no tests: `domain.rs`, `handle.rs`, and `messages.rs` hold none, and `types.rs` tests are rare. Collect a domain's primary-file tests — actor, domain, messages, types, handle, handler — in that domain's `actor/tests.rs`, mounted privately by `#[cfg(test)] mod tests;` at the bottom of `actor.rs`.
+- `actor/tests.rs` is the target convention. The file name and the `#[cfg(test)]` mount must agree; a renamed test file whose mount still names the old module does not compile.
+- The mounted module name gives the per-domain selector: `cargo test <domain>::actor::tests`.
+- Non-primary implementation files may keep their own focused unit tests inline, and frontend/UI tests may stay inside the source file they test.
+- Construct the domain actor directly, using a temporary configuration directory where the actor takes one. Do not boot a bus or runtime harness, and keep test-only access at `pub(super)` or below.
+- Investigate a failing test or a mock obstacle before changing anything, and prefer a production-side seam over a test edit. Unchanged relocation is allowed.
+
+## Native frontend
+
+- For Impeccable browser studies, serve mocks locally for the user to review in their own browser. **Do not install or use agent-browser, Chrome, Playwright, Puppeteer, or another agent-side browser.** Use Bash for ordinary shell tooling; Node.js is authorized when scripting is needed. **Python is not allowed**, including ad hoc validation scripts. User browser review verifies mocks only, not native GPUI behavior.
+- Use Impeccable's visual decision flow for design comparisons: serve/update its decision page and wait for the user's selection or steer through its listener. A standalone specimen or a chat question is not a substitute for that flow. Follow the active playbook; do not auto-select on the user's behalf.
+- For Impeccable, `PRODUCT.md` records `web` because its engine has no native-desktop platform value. This is a tooling compatibility classification only: the inherited Yach application is native Rust/GPUI using GPUI Kit, not a web application. Apply web-specific guidance to browser mockups, not native source; native implementation follows the repository's GPUI rules.
+- `frontend.rs` owns GPUI's main-thread event loop, window opening/activation, and desktop actions. Presentation stays in `application_ui/` and feature UI peers; tray creation/callbacks live in `application_runtime/tray.rs`.
+- Initialize Kit before opening windows and use one Kit Root per window. Retain the existing Tokio entry guard; backend work runs on that Tokio runtime, never GPUI's foreground executor.
+- GUI and daemon share the event loop/tray; daemon has no initial window. Open activates an existing window or creates one, never another backend. Closing a non-last window leaves the app running; closing the last quits. No close-to-tray, hidden dummy windows, or restart loops.
+- Tray Quit and the shared shutdown notification request GPUI quit, followed by the common backend/bridge cleanup in `application.rs`. Do not install another signal listener.
+- Notification preference writes run outside the desktop-action select loop, serialized with one write in flight and a coalesced desired value. Failures restore the persisted checkbox state.
+- User-facing text comes from `application_ui/labels/`; appearance comes from `application_ui/theme/`. Explicit pixels are appropriate for native window geometry. Report live desktop checks separately from compilation/tests.
+
+## Size and simplicity
+
+- Production files, excluding tests: soft cap 1,200 lines, hard cap 1,500.
+- Functions and methods: soft cap 100 lines, hard cap 250. Below a cap is not proof that code is simple; review every chunk over 30 lines for a clearer, smaller implementation.
+- Before implementing or refactoring functionality, explicitly check the APIs of existing imported crates and existing project helpers. Reuse them instead of rebuilding their behavior or adding parallel utilities.
+- Organize structs, impl methods, and standalone functions by runtime flow; lifecycle code follows `new` → `start` → `stop`/`shutdown` when those operations exist.
+- Refactors must make the code smaller, simpler, and easier to reason about, ending with fewer code lines overall. Moving code, compressing formatting, or adding pass-through layers is not simplification.
+
+## Behavior-preserving refactors
+
+- Audit the target file by file, including imports, types, methods, functions, and exports. Record file, current line range, symbol/block, and intended change as you inspect each chunk; cover all nonblank source, not only large functions. Write the audit down as you inspect it and keep it continuous rather than reconstructing it at the end.
+- Preserve every existing behavior and contract. Keep feature changes, speculative abstractions, and unrelated cleanup outside the refactor.
+- Do not change tests or fixtures to make a refactor pass. Unchanged tests may move to their correct owner. Test-only access must never require more than `pub(super)`.
+- New production files require explicit approval of their purpose and placement. For large refactors, work in three reviewable passes: structural moves only, with no wiring, compilation, or inspection mixed in; then per-file wiring and simplification; then a final per-file visibility, import, and export audit.
+- Recheck functions over 30 lines after structural changes. Prefer crate reuse and genuinely shared project logic over manual infrastructure or redundant helpers.
+- Review the complete export surface last and verify that all retained exports have real consumers. Run the agreed validation against the unchanged tests; report behavior gaps instead of weakening assertions.
+
+## Required context
+
+- Code changes: [Code Quality](docs/engineering/standards/code-quality.md).
+- Documentation changes: [Documentation](docs/engineering/standards/documentation.md).
+- Test changes or review: [Tests](docs/engineering/standards/tests.md).
+- Error boundaries: [Error Handling](docs/engineering/standards/error-handling.md).
+- Secrets, untrusted input, or external execution: [Security](docs/engineering/standards/security.md).
+
+Use language-server diagnostics for fast feedback. Build for tests, runtime verification, or artifacts. Report unavailable or incomplete diagnostics honestly; they are not successful validation.

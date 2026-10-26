@@ -1,0 +1,96 @@
+---
+title: Workspace Commit-Back
+type: architecture
+updated: 2026-11-10
+references:
+  - pkg/src/workspace/commit_back.rs
+  - pkg/src/workspace/jj.rs
+  - pkg/src/workspace/record.rs
+  - pkg/src/workspace/roots.rs
+  - pkg/src/workspace/mod.rs
+---
+
+# Workspace Commit-Back
+
+Commit-back converts a sequence of archived job executions into a new Git ref in the project's own repository. It writes no push, no fetch, no temporary remote, and no second Git repository. The project worktree, index, HEAD, and Git config are never touched.
+
+## Entry point
+
+`WorkspaceService::commit_back(project_path, &[execution_id], requested_ref)` is constructed in `backend.rs` and exposed via `YachBackend::workspace_service()`. It runs three stages: validate, stage, publish.
+
+## Validation
+
+`load_validated_jobs` rejects the whole call before any write:
+
+- `CommitBackEmpty` — no execution ids supplied.
+- `CommitBackDuplicate` — a repeated execution id in the list.
+- `CommitBackReleased` — the archive directory under `<config_dir>/work/<execution_id>/` is missing or the durable row is gone.
+- `JobRecordIncompleteMarker` — the `job_records` row exists but `landing_marker != 1` (a row at marker `0` can only come from outside `land`).
+- `CommitBackRecordInvalid` — the record's `record_location` does not match the expected canonical path, or the Parquet schema is wrong.
+- `CommitBackNoWork` — `work_state_id` is null, meaning the job landed without a work identity (aborted run).
+- `JobRecordExecutionMismatch` — Parquet `execution_id`/`flow_id` disagree with the durable row.
+- `CommitBackProjectMismatch` — the archive's `root.project_root` does not match the caller-authorized project path.
+- `CommitBackIdentityMismatch` — archive `landing.json` disagrees with the Parquet `work_logical_id` / `work_state_id` / `work_physical_id`.
+
+Validation opens each archive's `landing.json` and the Parquet record, compares identities, and confirms the archive is still on disk.
+
+## The ordered series
+
+`stage_series` replays the validated commits in the caller-supplied order inside the first archived jj workspace:
+
+1. Open the first archive's repo via `load_workspace_for_landing`.
+2. Start a transaction; fetch the first commit; confirm its `change_id` matches the archive; `ensure_no_conflicts` rejects `CommitBackConflict`.
+3. For each subsequent job: `import_head_commits` brings its commit into the shared Git store; if its `parent_ids()` contains the current series tip (i.e. it is a direct child), use it as-is; otherwise `CommitRewriter::new(...).rebase()` rewrites it onto the current tip.
+4. After the loop, `rebase_descendants` is awaited **before** `transaction.commit(...)` — required by jj-lib 0.45.1 to settle descendant rewrites in the transaction log.
+5. Returns `StagedSeries { commits, final_commit_id }`.
+
+No working-copy snapshot or checkout happens during staging. All transaction writes go to the project's shared Git object store via jj's external-git backend.
+
+## Ref creation
+
+`publish_staged_ref` runs inside `spawn_blocking`:
+
+1. Re-canonicalize the project path; confirm it is a directory.
+2. `gix::open(&project)`; set `Committer::NAME` and `Committer::EMAIL` from `UserSettings` via `config_snapshot_mut().set_value(...)` — gix requires a committer identity for the ref-log entry. gix's config snapshot is in-memory only, so `.git/config` is never written.
+3. Resolve the final commit as a `gix::ObjectId`; verify it is present in the project's store.
+4. Create the ref:
+
+```rust
+repo.reference(
+    "refs/heads/yach/<name>",
+    commit,
+    PreviousValue::MustNotExist,
+    "commit back ordered executions",
+)
+```
+
+`PreviousValue::MustNotExist` makes the ref **create-only**. If the ref already exists, gix returns an error; commit-back surfaces it as `CommitBackRefInvalid` for bad names or as a ref-creation failure for occupied ones. An occupied ref is never overwritten.
+
+The ref name defaults to `yach/commit-back/<id>`, where `<id>` is the ASCII-hex encoding of `execution_id.to_string()`; a caller-supplied name must start with `yach/`, contain no empty or dot-leading segments, contain no `..` or `//`, and each segment may contain only ASCII alphanumerics, `-`, `_` and `.`.
+
+## What is written to the user's .git
+
+- Commit objects for the rebased series, imported through the jj external-git backend.
+- jj keep refs (`refs/jj/keep/*`) written by jj-lib as part of transaction settlement.
+- The new `refs/heads/yach/...` ref and its ref-log entry.
+
+## What is NOT written
+
+- No change to the project worktree, `.git/index`, HEAD, `.git/config`, or branch pointers.
+- No push, no fetch, no temporary remote, no second Git repository.
+- No Git subprocess — all writes go through gix and jj-lib.
+
+## Retention bound
+
+Commit-back is possible only while the archive directory under `<config_dir>/work/<execution_id>/` and the durable `job_records` row both exist. `FlowAppWorkspaceHook::release_artifacts` deletes both at Flow's retention cleanup. After release, `load_validated_jobs` returns `CommitBackReleased`. There is no separate marker and no crash guard: release is idempotent and already-gone counts as success.
+
+## Reachability
+
+Commit-back currently has no production caller. The `commit_back.rs` entry points carry the PRD 1002 dead-code marker (`#[allow(dead_code)]` with the comment `// TODO: remove during execution of the 1002 session`); only tests exercise them.
+
+## Related
+
+- [Workspace lifecycle](workspace-lifecycle.md)
+- [Job records](../concepts/job-records.md)
+- [jj shared Git store](../concepts/jj-shared-git-store.md)
+- [Workspace folder rules](../../../pkg/src/workspace/AGENTS.md)

@@ -1,0 +1,28 @@
+//! Owns the process's Tokio executor and single Yach instance.
+
+mod cli;
+mod config;
+mod credentials;
+mod instance;
+mod logs;
+mod shutdown;
+mod tray;
+
+pub(super) use config::set_notifications;
+pub(super) use instance::DesktopAction;
+
+pub(crate) use cli::run_cmd;
+pub(crate) use config::{
+    AppearanceSettings, AssistantColorization, AssistantLineBreaks, AssistantReadingSettings, AssistantTextAlignment,
+    AssistantTypography, BindingOverride, ConfigWatches, KeybindingOverridesSettings, ShellStateSettings, Workspace,
+    load_config, register as register_config, save_assistant_reading_settings, save_keybinding_changes, setup_config,
+};
+pub(crate) use credentials::{
+    CredentialDraft, CredentialOwner, CredentialSupplyFailureKind, CredentialSupplyState, MessagingCredentialsError,
+};
+pub(crate) use instance::{Instance as YachInstance, LaunchKind};
+pub(crate) use logs::{LoggingConfig, setup_tracing};
+pub(crate) use shutdown::{Shutdown, with_shutdown};
+pub(crate) use tray::Tray;
+
+pub use cli::{Cli, Commands, run_version};

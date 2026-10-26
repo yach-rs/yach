@@ -1,0 +1,147 @@
+<script>(() => {
+
+'use strict';
+document.querySelectorAll('.sidebar nav h3').forEach(heading => {
+  const list = heading.nextElementSibling;
+  if (list?.tagName !== 'UL') return;
+  const group = document.createElement('details');
+  const summary = document.createElement('summary');
+  summary.textContent = heading.textContent;
+  group.open = !!list.querySelector('.active');
+  heading.replaceWith(group);
+  group.append(summary, list);
+});
+
+const gallery = document.querySelector('#design-gallery');
+if (!gallery) return;
+const imagePattern = /\.(png|jpe?g|webp|gif|svg)(?:[?#]|$)/i;
+const isPrd = path => /\/prd\/?$/.test(path);
+const current = location.pathname.replace(/\/$/, '');
+
+function assetUrl(raw, pageUrl) {
+  const directory = new URL(pageUrl, location.origin);
+  directory.pathname = directory.pathname.replace(/\/$/, '').replace(/\/[^/]*$/, '/');
+  const target = new URL(raw, directory);
+  if (target.origin !== location.origin) return target.href;
+  if (target.pathname.startsWith('/planning/')) target.pathname = target.pathname.replace('/planning/', '/static/');
+  else if (target.pathname.startsWith('/overview/')) target.pathname = target.pathname.slice('/overview'.length);
+  return target.href;
+}
+
+async function loadGallery() {
+  if (!isPrd(current)) return;
+  const root = current.replace('/planning/', '/static/').replace(/\/prd$/, '/designs/');
+  const response = await fetch('/asset-manifest.json');
+  if (!response.ok) throw new Error('The design image index could not be loaded.');
+  const manifest = await response.json();
+  const images = Object.entries(manifest)
+    .filter(([source]) => source.startsWith(root) && imagePattern.test(source))
+    .sort(([a], [b]) => a.localeCompare(b, undefined, {numeric: true}));
+  const groups = new Map();
+  for (const [source, url] of images) {
+    const relative = source.slice(root.length);
+    const folder = relative.slice(0, relative.lastIndexOf('/') + 1);
+    if (!groups.has(folder)) groups.set(folder, []);
+    const title = relative.split('/').pop().replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ');
+    groups.get(folder).push({url, title});
+  }
+  for (const [folder, images] of groups) {
+    const heading = document.createElement('h2');
+    heading.textContent = folder ? `Designs · ${folder.replace(/\/$/, '').replace(/[-_]+/g, ' ')}` : 'Designs';
+    const grid = document.createElement('div');
+    grid.className = 'design-grid';
+    for (const {url, title} of images) {
+      const figure = document.createElement('figure');
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      const image = document.createElement('img');
+      image.src = url;
+      image.alt = title;
+      image.loading = 'lazy';
+      anchor.append(image);
+      const caption = document.createElement('figcaption');
+      caption.textContent = title;
+      figure.append(anchor, caption);
+      grid.append(figure);
+    }
+    gallery.append(heading, grid);
+  }
+  gallery.hidden = !gallery.children.length;
+}
+
+function setupViewer() {
+  const viewer = document.querySelector('#image-viewer');
+  if (!viewer) return;
+  const image = document.querySelector('#image-full');
+  const caption = document.querySelector('#image-caption');
+  const previous = document.querySelector('#image-previous');
+  const next = document.querySelector('#image-next');
+  const zoom = document.querySelector('#image-zoom');
+  const canvas = viewer.querySelector('.viewer-canvas');
+  let items = [];
+  let selected = 0;
+  let opener;
+
+  function show(index) {
+    selected = index;
+    image.src = items[selected].url;
+    image.alt = items[selected].title;
+    caption.textContent = `${selected + 1} / ${items.length} · ${items[selected].title}`;
+    previous.disabled = selected === 0;
+    next.disabled = selected === items.length - 1;
+    zoom.setAttribute('aria-pressed', 'false');
+    canvas.classList.remove('zoomed');
+    canvas.scrollTo(0, 0);
+  }
+
+  document.addEventListener('click', event => {
+    const anchor = event.target.closest('#design-gallery a, #document a');
+    if (!anchor || !imagePattern.test(anchor.href) || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    const container = anchor.closest('#design-gallery, #document');
+    items = [...container.querySelectorAll('a[href]')]
+      .filter(item => imagePattern.test(item.href))
+      .map(item => ({url: item.href, title: item.querySelector('img')?.alt || item.textContent.trim()}));
+    event.preventDefault();
+    opener = anchor;
+    show(items.findIndex(item => item.url === anchor.href));
+    viewer.showModal();
+  });
+  previous.addEventListener('click', () => show(selected - 1));
+  next.addEventListener('click', () => show(selected + 1));
+  document.querySelector('#image-close').addEventListener('click', () => viewer.close());
+  zoom.addEventListener('click', () => {
+    zoom.setAttribute('aria-pressed', String(canvas.classList.toggle('zoomed')));
+    canvas.scrollTo(0, 0);
+  });
+  viewer.addEventListener('keydown', event => {
+    if (canvas.classList.contains('zoomed')) return;
+    if (event.key === 'ArrowLeft' && selected > 0) {
+      event.preventDefault();
+      show(selected - 1);
+    } else if (event.key === 'ArrowRight' && selected < items.length - 1) {
+      event.preventDefault();
+      show(selected + 1);
+    }
+  });
+  viewer.addEventListener('close', () => opener?.focus({preventScroll: true}));
+}
+
+setupViewer();
+
+document.querySelectorAll('#document img').forEach(image => {
+  image.src = assetUrl(image.getAttribute('src'), current);
+});
+document.querySelectorAll('#document a[href]').forEach(anchor => {
+  const raw = anchor.getAttribute('href');
+  if (imagePattern.test(raw)) anchor.href = assetUrl(raw, current);
+});
+
+loadGallery().catch(error => {
+  const notice = document.createElement('p');
+  notice.className = 'notice';
+  notice.textContent = error.message;
+  gallery.append(notice);
+  gallery.hidden = false;
+});
+
+})();</script>

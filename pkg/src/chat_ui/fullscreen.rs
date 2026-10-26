@@ -1,0 +1,884 @@
+use std::{future::Future, io::Cursor, sync::Arc};
+
+use data_url::{DataUrl, DataUrlError, forgiving_base64::InvalidBase64};
+use gif::{ColorOutput, DecodeOptions as GifDecodeOptions, DecodingError as GifDecodingError};
+use gpui::{
+    AnyElement, App, Asset, Context, EventEmitter, FocusHandle, ImageCacheError, ImageSource, Img,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, RenderImage, SharedUri,
+    Styled as _, Window, div, img,
+};
+use gpui_kit::base::text::{TableData, TextView};
+use gpui_kit::component::text::{InlineElement, MarkdownNode, MarkdownParseContext, MarkdownPlugin, markdown_ast};
+use image::{
+    AnimationDecoder, DynamicImage, Frame, Frames, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits, Rgba,
+    codecs::{gif::GifDecoder, webp::WebPDecoder},
+};
+use image_webp::{DecodingError as WebPDecodingError, WebPDecoder as WebPMetadataDecoder};
+use thiserror::Error;
+
+use crate::{
+    application_ui::{components::Button, labels::chat as labels},
+    chat_ui::view_model::is_safe_image_source,
+};
+
+/// The exact retained table or immutable image identity shared with inline rendering.
+#[derive(Clone)]
+pub(super) enum FullscreenContent {
+    Table(TableData),
+    Image(SharedUri),
+}
+
+#[derive(Clone)]
+pub(super) struct SafeImageSource {
+    uri: SharedUri,
+    image: Arc<RenderImage>,
+}
+
+#[derive(Clone)]
+pub(super) enum SafeImageAsset {}
+
+impl Asset for SafeImageAsset {
+    type Source = SharedUri;
+    type Output = Result<SafeImageSource, Arc<ImageDecodeError>>;
+
+    fn load(uri: Self::Source, _: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
+        load_safe_image(uri)
+    }
+}
+
+async fn load_safe_image(uri: SharedUri) -> Result<SafeImageSource, Arc<ImageDecodeError>> {
+    try_safe_data_image_source(&uri, MAX_DECODED_IMAGE_BYTES)
+        .map_err(Arc::new)?
+        .ok_or_else(|| Arc::new(ImageDecodeError::InvalidData))
+}
+
+/// Resolve only payload-carried image data through GPUI's deduplicated asset cache.
+pub(super) fn safe_image_asset(uri: SharedUri) -> Img {
+    img(ImageSource::Custom(Arc::new(move |window, cx| {
+        window.use_asset::<SafeImageAsset>(&uri, cx).map(|result| {
+            result
+                .map(|source| Arc::clone(&source.image))
+                .map_err(|_| ImageCacheError::Asset(labels::INVALID_IMAGE_DATA.into()))
+        })
+    })))
+}
+
+impl SafeImageSource {
+    /// Renders already-decoded GPUI-owned frames without resolving a URI.
+    pub(super) fn render(&self) -> Img {
+        img(ImageSource::Render(Arc::clone(&self.image)))
+    }
+
+    /// Return the original data URI used for the expansion action.
+    pub(super) fn data_uri(&self) -> &SharedUri {
+        &self.uri
+    }
+}
+
+#[derive(Debug, Error)]
+pub(super) enum ImageDecodeError {
+    /// The decoded RGBA frame output exceeds the configured budget.
+    #[error("{}", labels::IMAGE_DECODE_OUTPUT_LIMIT)]
+    OutputLimit,
+    /// A raster decoder rejected the image payload.
+    #[error(transparent)]
+    Decode(#[from] ImageError),
+    /// The data URL metadata is invalid.
+    #[error("{}", labels::INVALID_IMAGE_DATA)]
+    DataUrl(#[from] DataUrlError),
+    /// The base64 image payload is invalid.
+    #[error("{}", labels::INVALID_IMAGE_DATA)]
+    Base64(#[from] InvalidBase64),
+    /// The GIF decoder rejected the frame stream.
+    #[error(transparent)]
+    Gif(#[from] GifDecodingError),
+    /// The WebP decoder rejected the frame stream.
+    #[error(transparent)]
+    WebP(#[from] WebPDecodingError),
+    /// An embedded lossy frame's dimensions disagree with its animation header.
+    #[error("{}", labels::INVALID_IMAGE_DATA)]
+    WebPFrameDimensions,
+    /// The payload contains no valid image frames.
+    #[error("{}", labels::INVALID_IMAGE_DATA)]
+    InvalidData,
+}
+
+const MAX_DECODED_IMAGE_BYTES: usize = 100 * 1024 * 1024;
+
+/// Synchronous decoder adapter retained for focused unit coverage.
+#[cfg(test)]
+fn safe_data_image_source(uri: &SharedUri) -> Option<SafeImageSource> {
+    match try_safe_data_image_source(uri, MAX_DECODED_IMAGE_BYTES) {
+        Ok(source) => source,
+        Err(_) => {
+            tracing::debug!("Chat image decoding rejected the payload");
+            None
+        }
+    }
+}
+
+fn try_safe_data_image_source(
+    uri: &SharedUri,
+    max_decoded_bytes: usize,
+) -> Result<Option<SafeImageSource>, ImageDecodeError> {
+    const MAX_DATA_URI_LENGTH: usize = 1_048_576;
+    const PREFIXES: [&str; 4] = [
+        "data:image/png;base64,",
+        "data:image/jpeg;base64,",
+        "data:image/gif;base64,",
+        "data:image/webp;base64,",
+    ];
+
+    let value = uri.as_ref();
+    if value.len() > MAX_DATA_URI_LENGTH || !is_safe_image_source(value) {
+        return Ok(None);
+    }
+    let Some((prefix, format)) = PREFIXES.iter().find_map(|prefix| {
+        value.strip_prefix(*prefix).map(|_| {
+            let format = match *prefix {
+                "data:image/png;base64," => ImageFormat::Png,
+                "data:image/jpeg;base64," => ImageFormat::Jpeg,
+                "data:image/gif;base64," => ImageFormat::Gif,
+                _ => ImageFormat::WebP,
+            };
+            (*prefix, format)
+        })
+    }) else {
+        return Ok(None);
+    };
+    let encoded = &value[prefix.len()..];
+    if encoded.is_empty() || encoded.len() % 4 != 0 {
+        return Ok(None);
+    }
+    let mut padding = 0;
+    for (index, byte) in encoded.bytes().enumerate() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/' if padding == 0 => {}
+            b'=' if index >= encoded.len().saturating_sub(2) => padding += 1,
+            _ => return Ok(None),
+        }
+    }
+    if padding > 2 {
+        return Ok(None);
+    }
+    let parsed = DataUrl::process(value)?;
+    let (bytes, _) = parsed.decode_to_vec()?;
+    let image = decode_render_image(&bytes, format, max_decoded_bytes)?;
+    Ok(Some(SafeImageSource {
+        uri: uri.clone(),
+        image,
+    }))
+}
+
+fn bounded_limits(max_bytes: usize) -> Limits {
+    let mut limits = Limits::no_limits();
+    limits.max_alloc = Some(max_bytes as u64);
+    limits
+}
+
+/// Decode supported raster bytes into the BGRA frames consumed by GPUI.
+fn decode_render_image(
+    bytes: &[u8],
+    format: ImageFormat,
+    max_bytes: usize,
+) -> Result<Arc<RenderImage>, ImageDecodeError> {
+    let mut frames = Vec::new();
+    let mut used = 0usize;
+    match format {
+        ImageFormat::Gif => {
+            preflight_gif_output(bytes, max_bytes)?;
+            let mut decoder = GifDecoder::new(Cursor::new(bytes))?;
+            ensure_rgba_dimensions_fit(decoder.dimensions(), max_bytes)?;
+            // The decoder may transiently hold the prior canvas, raw frame, and composition.
+            decoder.set_limits(bounded_limits(max_bytes.saturating_mul(3)))?;
+            collect_bounded_frames(decoder.into_frames(), &mut frames, &mut used, max_bytes)?;
+        }
+        ImageFormat::WebP => {
+            preflight_webp_output(bytes, max_bytes)?;
+            let mut decoder = WebPDecoder::new(Cursor::new(bytes))?;
+            ensure_rgba_dimensions_fit(decoder.dimensions(), max_bytes)?;
+            if decoder.has_animation() {
+                decoder.set_background_color(Rgba([0, 0, 0, 0]))?;
+                collect_bounded_frames(decoder.into_frames(), &mut frames, &mut used, max_bytes)?;
+            } else {
+                let frame = decode_static(decoder, max_bytes)?;
+                append_frame(frame, &mut frames, &mut used, max_bytes)?;
+            }
+        }
+        _ => {
+            let reader = ImageReader::with_format(Cursor::new(bytes), format);
+            let mut decoder = reader.into_decoder()?;
+            ensure_rgba_dimensions_fit(decoder.dimensions(), max_bytes)?;
+            decoder.set_limits(bounded_limits(max_bytes))?;
+            let frame = Frame::new(DynamicImage::from_decoder(decoder)?.into_rgba8());
+            append_frame(frame, &mut frames, &mut used, max_bytes)?;
+        }
+    }
+    if frames.is_empty() {
+        return Err(ImageDecodeError::InvalidData);
+    }
+    for frame in &mut frames {
+        for pixel in frame.buffer_mut().chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+    }
+    Ok(Arc::new(RenderImage::new(frames)))
+}
+
+/// Preflight all GIF frame headers before the image decoder allocates any raster output.
+fn preflight_gif_output(bytes: &[u8], max_bytes: usize) -> Result<usize, ImageDecodeError> {
+    let mut options = GifDecodeOptions::new();
+    options.set_color_output(ColorOutput::RGBA);
+    options.skip_frame_decoding(true);
+    let mut decoder = options.read_info(Cursor::new(bytes))?;
+    let (width, height) = (usize::from(decoder.width()), usize::from(decoder.height()));
+    if width == 0 || height == 0 {
+        return Err(ImageDecodeError::InvalidData);
+    }
+    let frame_bytes = width
+        .checked_mul(height)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or(ImageDecodeError::OutputLimit)?;
+    if frame_bytes > max_bytes {
+        return Err(ImageDecodeError::OutputLimit);
+    }
+    let mut output_bytes = 0usize;
+    while let Some(frame) = decoder.next_frame_info()? {
+        let source_frame_bytes = usize::from(frame.width)
+            .checked_mul(usize::from(frame.height))
+            .and_then(|pixels| pixels.checked_mul(4))
+            .ok_or(ImageDecodeError::OutputLimit)?;
+        if source_frame_bytes > max_bytes {
+            return Err(ImageDecodeError::OutputLimit);
+        }
+        output_bytes = output_bytes
+            .checked_add(frame_bytes)
+            .ok_or(ImageDecodeError::OutputLimit)?;
+        if output_bytes > max_bytes {
+            return Err(ImageDecodeError::OutputLimit);
+        }
+    }
+    if output_bytes == 0 {
+        return Err(ImageDecodeError::InvalidData);
+    }
+    Ok(output_bytes)
+}
+
+/// Check parsed WebP animation metadata before decoding any frame pixels.
+fn preflight_webp_output(bytes: &[u8], max_bytes: usize) -> Result<usize, ImageDecodeError> {
+    validate_webp_alpha_frame_dimensions(bytes)?;
+    let decoder = WebPMetadataDecoder::new(Cursor::new(bytes))?;
+    let (width, height) = decoder.dimensions();
+    let frame_bytes = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or(ImageDecodeError::OutputLimit)?;
+    if frame_bytes == 0 {
+        return Err(ImageDecodeError::InvalidData);
+    }
+    let frame_count = if decoder.is_animated() {
+        usize::try_from(decoder.num_frames()).map_err(|_| ImageDecodeError::OutputLimit)?
+    } else {
+        1
+    };
+    if frame_count == 0 {
+        return Err(ImageDecodeError::InvalidData);
+    }
+    let output_bytes = frame_bytes
+        .checked_mul(frame_count)
+        .ok_or(ImageDecodeError::OutputLimit)?;
+    if output_bytes > max_bytes {
+        return Err(ImageDecodeError::OutputLimit);
+    }
+    Ok(output_bytes)
+}
+
+/// Validate ALPH+VP8 frame dimensions before image-webp's vulnerable frame fill.
+fn validate_webp_alpha_frame_dimensions(bytes: &[u8]) -> Result<(), ImageDecodeError> {
+    let riff_end = webp_riff_end(bytes).ok_or(ImageDecodeError::InvalidData)?;
+    let mut position = 12usize;
+    while position < riff_end {
+        let (kind, data_start, data_end, next) =
+            webp_chunk(bytes, position, riff_end).ok_or(ImageDecodeError::InvalidData)?;
+        if kind == b"ANMF" {
+            validate_webp_anmf(bytes, data_start, data_end)?;
+        }
+        position = next;
+    }
+    Ok(())
+}
+
+fn webp_riff_end(bytes: &[u8]) -> Option<usize> {
+    if bytes.get(..4)? != b"RIFF" || bytes.get(8..12)? != b"WEBP" {
+        return None;
+    }
+    let riff_size = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
+    let end = riff_size.checked_add(8)?;
+    (end == bytes.len() && end >= 12).then_some(end)
+}
+
+fn webp_chunk(bytes: &[u8], position: usize, parent_end: usize) -> Option<(&[u8], usize, usize, usize)> {
+    let header_end = position.checked_add(8)?;
+    if header_end > parent_end {
+        return None;
+    }
+    let kind = bytes.get(position..position + 4)?;
+    let size = u32::from_le_bytes(bytes.get(position + 4..header_end)?.try_into().ok()?) as usize;
+    let data_end = header_end.checked_add(size)?;
+    let next = data_end.checked_add(size & 1)?;
+    (next <= parent_end).then_some((kind, header_end, data_end, next))
+}
+
+fn validate_webp_anmf(bytes: &[u8], data_start: usize, data_end: usize) -> Result<(), ImageDecodeError> {
+    let header_end = data_start
+        .checked_add(16)
+        .ok_or(ImageDecodeError::InvalidData)?;
+    if header_end > data_end {
+        return Err(ImageDecodeError::InvalidData);
+    }
+    let declared_width = webp_u24(bytes, data_start + 6)
+        .and_then(|width| width.checked_add(1))
+        .ok_or(ImageDecodeError::InvalidData)?;
+    let declared_height = webp_u24(bytes, data_start + 9)
+        .and_then(|height| height.checked_add(1))
+        .ok_or(ImageDecodeError::InvalidData)?;
+    let (first_kind, _, _, next_position) =
+        webp_chunk(bytes, header_end, data_end).ok_or(ImageDecodeError::InvalidData)?;
+    if first_kind != b"ALPH" {
+        if (first_kind == b"VP8 " || first_kind == b"VP8L") && next_position == data_end {
+            return Ok(());
+        }
+        return Err(ImageDecodeError::InvalidData);
+    }
+    let (vp8_kind, vp8_start, vp8_end, vp8_next) =
+        webp_chunk(bytes, next_position, data_end).ok_or(ImageDecodeError::InvalidData)?;
+    if vp8_kind != b"VP8 " || vp8_next != data_end {
+        return Err(ImageDecodeError::InvalidData);
+    }
+    let dimensions_end = vp8_start
+        .checked_add(10)
+        .ok_or(ImageDecodeError::InvalidData)?;
+    if dimensions_end > vp8_end
+        || bytes[vp8_start] & 1 != 0
+        || bytes.get(vp8_start + 3..vp8_start + 6) != Some(&[0x9d, 0x01, 0x2a][..])
+    {
+        return Err(ImageDecodeError::InvalidData);
+    }
+    let actual_width = u16::from_le_bytes([bytes[vp8_start + 6], bytes[vp8_start + 7]]) & 0x3fff;
+    let actual_height = u16::from_le_bytes([bytes[vp8_start + 8], bytes[vp8_start + 9]]) & 0x3fff;
+    if actual_width == 0 || actual_height == 0 {
+        return Err(ImageDecodeError::InvalidData);
+    }
+    if u32::from(actual_width) != declared_width || u32::from(actual_height) != declared_height {
+        return Err(ImageDecodeError::WebPFrameDimensions);
+    }
+    Ok(())
+}
+
+fn webp_u24(bytes: &[u8], offset: usize) -> Option<u32> {
+    let value = bytes.get(offset..offset.checked_add(3)?)?;
+    Some(u32::from(value[0]) | (u32::from(value[1]) << 8) | (u32::from(value[2]) << 16))
+}
+
+fn decode_static<D: ImageDecoder>(decoder: D, max_bytes: usize) -> Result<Frame, ImageDecodeError> {
+    ensure_rgba_dimensions_fit(decoder.dimensions(), max_bytes)?;
+    Ok(Frame::new(DynamicImage::from_decoder(decoder)?.into_rgba8()))
+}
+
+/// Reject a raster canvas before asking a decoder to allocate its output.
+fn ensure_rgba_dimensions_fit((width, height): (u32, u32), max_bytes: usize) -> Result<(), ImageDecodeError> {
+    let decoded_bytes = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or(ImageDecodeError::OutputLimit)?;
+    if decoded_bytes > max_bytes {
+        return Err(ImageDecodeError::OutputLimit);
+    }
+    Ok(())
+}
+
+fn collect_bounded_frames<'a>(
+    frames_iter: Frames<'a>,
+    frames: &mut Vec<Frame>,
+    used: &mut usize,
+    max_bytes: usize,
+) -> Result<(), ImageDecodeError> {
+    for frame in frames_iter {
+        append_frame(frame?, frames, used, max_bytes)?;
+    }
+    Ok(())
+}
+
+/// Retain a decoded frame only while the aggregate output remains within budget.
+fn append_frame(
+    frame: Frame,
+    frames: &mut Vec<Frame>,
+    used: &mut usize,
+    max_bytes: usize,
+) -> Result<(), ImageDecodeError> {
+    let frame_bytes = frame.buffer().as_raw().len();
+    let next = used
+        .checked_add(frame_bytes)
+        .ok_or(ImageDecodeError::OutputLimit)?;
+    if next > max_bytes {
+        return Err(ImageDecodeError::OutputLimit);
+    }
+    *used = next;
+    frames.push(frame);
+    Ok(())
+}
+
+#[derive(Clone)]
+struct TableImageNode {
+    url: String,
+}
+
+#[derive(Clone)]
+struct FullscreenTableImagePlugin;
+
+impl MarkdownPlugin for FullscreenTableImagePlugin {
+    fn name(&self) -> &str {
+        "chat-fullscreen-table-image-policy"
+    }
+
+    fn parse(&self, node: &markdown_ast::Node, _: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let markdown_ast::Node::Image(image) = node else {
+            return None;
+        };
+        let alt = if image.alt.is_empty() {
+            labels::IMAGE_ALT
+        } else {
+            image.alt.as_str()
+        };
+        let accessible_label = if is_safe_image_source(&image.url) {
+            alt
+        } else {
+            labels::UNAVAILABLE_IMAGE
+        };
+        let markdown_node = MarkdownNode::new(self.name(), TableImageNode { url: image.url.clone() })
+            .text(alt)
+            .accessibility_label(accessible_label);
+        Some(markdown_node)
+    }
+
+    fn render_inline(
+        &self,
+        node: &MarkdownNode,
+        _: &gpui_kit::component::text::InlineRenderContext,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<InlineElement> {
+        let image = node.data::<TableImageNode>()?;
+        let url = SharedUri::from(image.url.clone());
+        let content = match window.use_asset::<SafeImageAsset>(&url, cx) {
+            Some(Ok(source)) => source.render().into_any_element(),
+            Some(Err(_)) => div().child(labels::UNAVAILABLE_IMAGE).into_any_element(),
+            None => div().child(labels::IMAGE_LOADING).into_any_element(),
+        };
+        Some(InlineElement::new(content))
+    }
+}
+
+fn deny_table_image_resolution(_: &SharedUri) -> ImageSource {
+    ImageSource::Custom(Arc::new(|_, _| None))
+}
+
+fn render_table(table: &TableData) -> AnyElement {
+    TextView::markdown("chat-fullscreen-table", table.markdown.clone())
+        .on_link_click(|_, _, _, _| {})
+        .image_source(deny_table_image_resolution)
+        .plugin(FullscreenTableImagePlugin)
+        .into_any_element()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FullscreenEvent {
+    Close,
+}
+
+/// Retained full-window presentation; closing requests return to the owner,
+/// which retains and restores the chat page and its focus target.
+pub(super) struct FullscreenView {
+    content: FullscreenContent,
+    focus_handle: FocusHandle,
+    focus_on_first_render: bool,
+}
+
+impl FullscreenView {
+    pub(super) fn new(content: FullscreenContent, cx: &mut Context<Self>) -> Self {
+        Self {
+            content,
+            focus_handle: cx.focus_handle(),
+            focus_on_first_render: true,
+        }
+    }
+
+    fn close(&self, cx: &mut Context<Self>) {
+        cx.emit(FullscreenEvent::Close);
+    }
+
+    fn render_content(&self) -> AnyElement {
+        match &self.content {
+            FullscreenContent::Table(table) => render_table(table),
+            FullscreenContent::Image(uri) => safe_image_asset(uri.clone()).into_any_element(),
+        }
+    }
+}
+
+impl EventEmitter<FullscreenEvent> for FullscreenView {}
+
+impl Render for FullscreenView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.focus_on_first_render {
+            self.focus_on_first_render = false;
+            cx.on_next_frame(window, |view, window, cx| view.focus_handle.focus(window, cx));
+        }
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    this.close(cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                div().w_full().flex().justify_end().child(
+                    Button::new("chat-fullscreen-close")
+                        .label(labels::CLOSE_FULLSCREEN)
+                        .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+                ),
+            )
+            .child(div().flex_1().min_h_0().child(self.render_content()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    use gif::{Encoder as GifEncoder, Frame as GifFrame};
+    use gpui::{
+        AppContext as _, Entity, ImageSource, Render, Subscription, TestAppContext, VisualContext as _,
+        VisualTestContext,
+    };
+    use image::{ImageBuffer, Rgba, codecs::gif::GifEncoder as ImageGifEncoder};
+
+    use super::*;
+
+    /// Normalize the decoder's data/URI pair without interpreting provider JSON.
+    fn image_source_from_message(
+        mime_type: Option<&str>,
+        data: Option<&str>,
+        uri: Option<&str>,
+    ) -> Option<SafeImageSource> {
+        if let Some(data) = data {
+            let mime_type = mime_type?;
+            let prefix = match mime_type {
+                "image/png" => "data:image/png;base64,",
+                "image/jpeg" => "data:image/jpeg;base64,",
+                "image/gif" => "data:image/gif;base64,",
+                "image/webp" => "data:image/webp;base64,",
+                _ => return None,
+            };
+            let mut data_uri = String::from(prefix);
+            data_uri.push_str(data);
+            return safe_data_image_source(&SharedUri::from(data_uri));
+        }
+        let uri = SharedUri::from(uri?.to_owned());
+        safe_data_image_source(&uri)
+    }
+
+    struct ImageTestRoot {
+        uri: SharedUri,
+        fullscreen: Entity<FullscreenView>,
+    }
+
+    impl Render for ImageTestRoot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .child(safe_image_asset(self.uri.clone()))
+                .child(self.fullscreen.clone())
+        }
+    }
+
+    struct FullscreenTestHost {
+        view: Entity<FullscreenView>,
+        _events: Subscription,
+    }
+
+    impl FullscreenTestHost {
+        fn new(content: FullscreenContent, closed: Arc<AtomicBool>, cx: &mut Context<Self>) -> Self {
+            let view = cx.new(|cx| FullscreenView::new(content, cx));
+            let events = cx.subscribe(&view, move |_, _, event, _| {
+                if *event == FullscreenEvent::Close {
+                    closed.store(true, Ordering::SeqCst);
+                }
+            });
+            Self { view, _events: events }
+        }
+    }
+
+    impl Render for FullscreenTestHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.view.clone()
+        }
+    }
+
+    #[test]
+    fn fullscreen_table_uses_the_kit_table_snapshot_verbatim() {
+        let table = TableData {
+            headers: vec!["Evidence".to_owned(), "Finding".to_owned()],
+            rows: vec![vec![
+                "retention.rs:42–43".to_owned(),
+                "Seconds divided by 86,400".to_owned(),
+            ]],
+            markdown: "| Evidence | Finding |\n| --- | --- |\n| retention.rs:42–43 | Seconds divided by 86,400 |"
+                .to_owned(),
+            span: None,
+        };
+        let FullscreenContent::Table(content) = FullscreenContent::Table(table.clone()) else {
+            unreachable!();
+        };
+        assert_eq!(content, table);
+    }
+
+    #[test]
+    fn unsupported_image_schemes_are_not_loaded() {
+        let remote = SharedUri::from("https://example.invalid/image.png");
+        let local = SharedUri::from("file:///private/image.png");
+        assert!(safe_data_image_source(&remote).is_none());
+        assert!(safe_data_image_source(&local).is_none());
+    }
+
+    #[test]
+    fn table_image_resolution_never_uses_uri_fetching() {
+        for uri in [
+            "https://provider.invalid/image.png",
+            "file:///private/image.png",
+            "data:image/png;base64,AQID",
+        ] {
+            assert!(matches!(
+                deny_table_image_resolution(&SharedUri::from(uri)),
+                ImageSource::Custom(_)
+            ));
+        }
+    }
+
+    #[gpui::test]
+    fn fullscreen_focus_receives_escape_and_retains_the_exact_table(cx: &mut TestAppContext) {
+        let table = TableData {
+            headers: vec!["Evidence".to_owned(), "Finding".to_owned()],
+            rows: vec![vec!["retention.rs:42–43".to_owned(), "Seconds divided by 86,400".to_owned()]],
+            markdown: "| Evidence | Finding |\n| --- | --- |\n| ![provider image](https://provider.invalid/image.png) | [source](file:///private/source) |".to_owned(),
+            span: None,
+        };
+        let expected_table = table.clone();
+        let closed = Arc::new(AtomicBool::new(false));
+        cx.update(gpui_kit::init);
+        let (host, visual) = cx.add_window_view({
+            let closed = Arc::clone(&closed);
+            move |_, cx| FullscreenTestHost::new(FullscreenContent::Table(table), closed, cx)
+        });
+        visual.update(|window, app| window.draw(app).clear(app));
+        visual.run_until_parked();
+
+        assert!(
+            visual.update(|window, app| window.simulate_next_frame(app)) > 0,
+            "the fullscreen render must schedule its initial focus callback",
+        );
+        visual.run_until_parked();
+
+        let window = visual.windows()[0];
+        visual.update_window_entity(&host, |host, window, app| {
+            let view = host.view.read(app);
+            assert!(view.focus_handle.is_focused(window));
+            let FullscreenContent::Table(content) = &view.content else {
+                panic!("fullscreen table content changed kind");
+            };
+            assert_eq!(content, &expected_table);
+        });
+        visual.dispatch_keystroke(window, gpui::Keystroke::parse("escape").expect("valid dismissal key"));
+        visual.run_until_parked();
+
+        assert!(closed.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn explicit_image_data_uses_the_same_safe_source_contract() {
+        let uri = SharedUri::from(
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==",
+        );
+        assert!(try_safe_data_image_source(&uri, 4).unwrap().is_some());
+        assert!(matches!(
+            try_safe_data_image_source(&uri, 3),
+            Err(ImageDecodeError::OutputLimit)
+        ));
+        let source = safe_data_image_source(&uri).unwrap();
+        assert_eq!(source.data_uri().as_ref(), uri.as_ref());
+        let inline_source = source.clone();
+        let fullscreen_source = source.clone();
+        assert!(Arc::ptr_eq(&inline_source.image, &fullscreen_source.image));
+        let from_message = image_source_from_message(
+            Some("image/png"),
+            Some("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="),
+            Some("https://example.invalid/a.png"),
+        )
+        .unwrap();
+        assert_eq!(from_message.data_uri().as_ref(), uri.as_ref());
+        assert!(image_source_from_message(Some("image/svg+xml"), Some("PHN2Zz4="), None).is_none());
+        assert!(image_source_from_message(Some("image/png"), None, Some("https://example.invalid/a.png")).is_none());
+    }
+
+    #[gpui::test]
+    fn safe_data_image_is_decoded_into_shared_gpui_render_frames(cx: &mut TestAppContext) {
+        const PNG_DATA: &str =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+        cx.update(gpui_kit::init);
+        let mut data_uri = String::from("data:image/png;base64,");
+        data_uri.push_str(PNG_DATA);
+        let uri = SharedUri::from(data_uri);
+        let (root, cx) = cx.add_window_view(move |_, cx| {
+            let fullscreen = cx.new(|cx| FullscreenView::new(FullscreenContent::Image(uri.clone()), cx));
+            ImageTestRoot { uri, fullscreen }
+        });
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        cx.update_window_entity(&root, |root, _, app| {
+            let FullscreenContent::Image(uri) = &root.fullscreen.read(app).content else {
+                panic!("fullscreen content changed kind");
+            };
+            assert_eq!(uri, &root.uri);
+            let loaded = app
+                .fetch_asset::<SafeImageAsset>(&root.uri)
+                .unwrap()
+                .unwrap();
+            let reused = app
+                .fetch_asset::<SafeImageAsset>(&root.uri)
+                .unwrap()
+                .unwrap();
+            assert!(Arc::ptr_eq(&loaded.image, &reused.image));
+            assert_eq!(loaded.data_uri(), &root.uri);
+            assert_eq!(loaded.image.frame_count(), 1);
+            assert_eq!(loaded.image.as_bytes(0), Some(&[0, 0, 255, 255][..]));
+        });
+    }
+
+    #[test]
+    fn animated_gif_output_budget_is_preflighted_before_frame_decoding() {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = ImageGifEncoder::new(&mut bytes);
+            encoder
+                .encode_frames([
+                    Frame::new(ImageBuffer::from_pixel(1, 1, Rgba([255, 0, 0, 255]))),
+                    Frame::new(ImageBuffer::from_pixel(1, 1, Rgba([0, 255, 0, 255]))),
+                ])
+                .unwrap();
+        }
+
+        assert!(matches!(
+            decode_render_image(&bytes, ImageFormat::Gif, 4),
+            Err(ImageDecodeError::OutputLimit)
+        ));
+        assert_eq!(preflight_gif_output(&bytes, 8).unwrap(), 8);
+        let rendered = decode_render_image(&bytes, ImageFormat::Gif, 8).unwrap();
+        assert_eq!(rendered.frame_count(), 2);
+        assert_eq!(rendered.as_bytes(0), Some(&[0, 0, 255, 255][..]));
+        assert_eq!(rendered.as_bytes(1), Some(&[0, 255, 0, 255][..]));
+    }
+
+    #[test]
+    fn malicious_gif_canvas_is_rejected_before_decoder_allocation() {
+        let mut bytes = Vec::new();
+        let palette = [255, 0, 0, 0, 0, 0];
+        let pixels = [0];
+        {
+            let mut encoder = GifEncoder::new(&mut bytes, u16::MAX, u16::MAX, &palette).unwrap();
+            let mut frame: GifFrame<'_> = GifFrame::default();
+            frame.width = 1;
+            frame.height = 1;
+            frame.buffer = Cow::Borrowed(&pixels);
+            encoder.write_frame(&frame).unwrap();
+        }
+        assert!(matches!(
+            decode_render_image(&bytes, ImageFormat::Gif, 16),
+            Err(ImageDecodeError::OutputLimit)
+        ));
+    }
+
+    #[test]
+    fn animated_webp_alpha_vp8_dimension_mismatch_is_rejected_before_decode() {
+        fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+            let mut chunk = kind.to_vec();
+            chunk.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            chunk.extend_from_slice(data);
+            if data.len() % 2 != 0 {
+                chunk.push(0);
+            }
+            chunk
+        }
+        fn animated_frame(encoded_width: u16, payload_type: &[u8; 4], riff_adjustment: i32) -> Vec<u8> {
+            let mut extended = [0u8; 10];
+            extended[0] = 0x02;
+            let vp8x = chunk(b"VP8X", &extended);
+            let animation = chunk(b"ANIM", &[0; 6]);
+            let alpha = chunk(b"ALPH", &[0]);
+            let mut vp8 = vec![0; 10];
+            vp8[3..6].copy_from_slice(&[0x9d, 0x01, 0x2a]);
+            vp8[6..8].copy_from_slice(&encoded_width.to_le_bytes());
+            vp8[8..10].copy_from_slice(&1u16.to_le_bytes());
+            let encoded = chunk(payload_type, &vp8);
+            let mut frame = vec![0; 16];
+            frame.extend_from_slice(&alpha);
+            frame.extend_from_slice(&encoded);
+            let anmf = chunk(b"ANMF", &frame);
+            let riff_size = (4 + vp8x.len() + animation.len() + anmf.len()) as i32 + riff_adjustment;
+            let mut bytes = b"RIFF".to_vec();
+            bytes.extend_from_slice(&(riff_size as u32).to_le_bytes());
+            bytes.extend_from_slice(b"WEBP");
+            bytes.extend_from_slice(&vp8x);
+            bytes.extend_from_slice(&animation);
+            bytes.extend_from_slice(&anmf);
+            bytes
+        }
+
+        assert!(matches!(
+            decode_render_image(&animated_frame(2, b"VP8 ", 0), ImageFormat::WebP, 4),
+            Err(ImageDecodeError::WebPFrameDimensions)
+        ));
+        assert!(matches!(
+            validate_webp_alpha_frame_dimensions(&animated_frame(1, b"JUNK", 0)),
+            Err(ImageDecodeError::InvalidData)
+        ));
+        let mut invalid_header = animated_frame(1, b"VP8 ", 0);
+        let vp8_chunk = invalid_header
+            .windows(4)
+            .position(|window| window == b"VP8 ")
+            .expect("fixture contains VP8 chunk");
+        invalid_header[vp8_chunk + 11] = 0;
+        assert!(matches!(
+            validate_webp_alpha_frame_dimensions(&invalid_header),
+            Err(ImageDecodeError::InvalidData)
+        ));
+        assert!(matches!(
+            validate_webp_alpha_frame_dimensions(&animated_frame(2, b"VP8 ", 1)),
+            Err(ImageDecodeError::InvalidData)
+        ));
+        assert!(matches!(
+            validate_webp_alpha_frame_dimensions(&animated_frame(1, b"VP8 ", -1)),
+            Err(ImageDecodeError::InvalidData)
+        ));
+        assert_eq!(preflight_webp_output(&animated_frame(1, b"VP8 ", 0), 4).unwrap(), 4);
+    }
+}

@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}{{ page.title }} · {{ site.title }}{% endblock %}
+{% block content %}
+<header class="page-heading">
+  <p class="eyebrow"><a href="{{ lang_prefix }}/">Product</a>{% if page.collection_url %} / <a href="{{ page.collection_url }}">{{ page.collection | title }}</a>{% endif %}</p>
+  <h1 id="{{ page.title | slugify }}">{{ page.title }}</h1>
+</header>
+<section id="design-gallery" aria-label="Designs" hidden></section>
+{% if page.toc %}
+<details class="contents">
+  <summary>{{ t.on_this_page }}</summary>
+  <ul>{% for entry in page.toc %}<li class="toc-level-{{ entry.level }}"><a href="#{{ entry.id | escape_attr }}">{{ entry.text | escape }}</a></li>{% endfor %}</ul>
+</details>
+{% endif %}
+<article id="document">{{ page.content | safe }}</article>
+<dialog id="image-viewer" aria-label="Image gallery" aria-describedby="image-caption">
+  <div class="viewer-toolbar">
+    <p id="image-caption" aria-live="polite"></p>
+    <button type="button" id="image-previous" aria-label="Previous image">← Previous</button>
+    <button type="button" id="image-next" aria-label="Next image">Next →</button>
+    <button type="button" id="image-zoom" aria-pressed="false">Zoom</button>
+    <button type="button" id="image-close" autofocus>Close</button>
+  </div>
+  <div class="viewer-canvas"><img id="image-full" alt=""></div>
+</dialog>
+{% endblock %}

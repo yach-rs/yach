@@ -1,0 +1,433 @@
+//! Retained owner for application-level overlay presentation and lifecycle.
+
+use std::rc::Rc;
+
+use gpui::{
+    App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, Point, Render, Subscription, Task, WeakFocusHandle, Window, div, prelude::Styled as _,
+};
+
+use crate::application_runtime::Workspace as BindingWorkspace;
+use crate::application_ui::labels::flyover as labels;
+use crate::delivery_ui::TicketId;
+use crate::delivery_ui::flyover::{TicketFlyover, TicketFlyoverEvent};
+
+use super::super::adapters::keyboard::EffectiveBindingProvider;
+use super::super::commands::Command;
+use super::super::shell::services::{SettingsSurfaceClose, UserInterfaceSurfaces};
+
+use super::application_settings::ApplicationSettingsOverlay;
+use super::command_palette::{CommandPaletteOverlay, PaletteEvent, Transition};
+use super::coordinator::{Overlay, OverlayCoordinator, TransitionPhase, transition_element};
+use super::keyboard_shortcuts::KeyboardShortcutsOverlay;
+use super::topbar_menu::{MenuEvent, ShortcutResolver, TopbarMenuOverlay};
+
+/// Application effects requested by an overlay after its own interaction completes.
+pub(crate) enum HostEvent {
+    ExecuteCommand(&'static dyn Command),
+    SettingsPresented,
+    Dismissed,
+}
+
+/// Owns overlay identity, retained surfaces, subscriptions and transition completion.
+pub(crate) struct OverlayManager {
+    coordinator: OverlayCoordinator,
+    surfaces: std::rc::Rc<dyn UserInterfaceSurfaces>,
+    workspace: BindingWorkspace,
+    settings: ApplicationSettingsOverlay,
+    shortcuts: KeyboardShortcutsOverlay,
+    palette: Option<Entity<CommandPaletteOverlay>>,
+    menu: Option<Entity<TopbarMenuOverlay>>,
+    ticket_flyover: Option<Entity<TicketFlyover>>,
+    selected_ticket: Option<TicketId>,
+    palette_events: Option<Subscription>,
+    menu_events: Option<Subscription>,
+    ticket_flyover_events: Option<Subscription>,
+    transition_generation: Option<u64>,
+    transition_task: Option<Task<()>>,
+    focus_generation: Option<(Overlay, u64)>,
+    pending_command: Option<&'static dyn Command>,
+    settings_presented: bool,
+    dismissal_pending: bool,
+    menu_revealed: bool,
+}
+
+impl EventEmitter<HostEvent> for OverlayManager {}
+
+impl OverlayManager {
+    pub(crate) fn new(
+        surfaces: std::rc::Rc<dyn UserInterfaceSurfaces>,
+        workspace: BindingWorkspace,
+        first_launch: bool,
+        return_focus: WeakFocusHandle,
+    ) -> Self {
+        let mut coordinator = OverlayCoordinator::default();
+        if first_launch {
+            coordinator.open_initial(Overlay::ApplicationSettings, Some(return_focus));
+        }
+        Self {
+            coordinator,
+            surfaces,
+            workspace,
+            settings: ApplicationSettingsOverlay::default(),
+            shortcuts: KeyboardShortcutsOverlay::default(),
+            palette: None,
+            menu: None,
+            ticket_flyover: None,
+            selected_ticket: None,
+            palette_events: None,
+            menu_events: None,
+            ticket_flyover_events: None,
+            transition_generation: None,
+            transition_task: None,
+            focus_generation: None,
+            pending_command: None,
+            settings_presented: false,
+            dismissal_pending: false,
+            menu_revealed: false,
+        }
+    }
+
+    pub(crate) fn current(&self) -> Option<Overlay> {
+        self.coordinator.current()
+    }
+
+    pub(crate) fn has_overlay(&self) -> bool {
+        self.coordinator.has_overlay()
+    }
+
+    pub(crate) fn open(&mut self, overlay: Overlay, window: &Window, cx: &App) {
+        self.prepare_surface(overlay);
+        self.coordinator.open(overlay, window, cx);
+    }
+
+    pub(crate) fn open_unfocused(&mut self, overlay: Overlay) {
+        self.prepare_surface(overlay);
+        self.coordinator.open_unfocused(overlay);
+    }
+
+    pub(crate) fn toggle(&mut self, overlay: Overlay, window: &Window, cx: &App) {
+        if self.coordinator.current() == Some(overlay) {
+            self.request_dismiss();
+        } else {
+            self.prepare_surface(overlay);
+            self.coordinator.toggle(overlay, window, cx);
+        }
+    }
+
+    pub(crate) fn dismiss(&mut self) {
+        self.request_dismiss();
+    }
+
+    /// Opens the selected fixture in the existing retained application overlay owner.
+    pub(crate) fn open_ticket_flyover(&mut self, ticket: TicketId, window: &Window, cx: &App) {
+        self.selected_ticket = Some(ticket);
+        self.prepare_surface(Overlay::TicketFlyover);
+        self.coordinator.open(Overlay::TicketFlyover, window, cx);
+    }
+
+    pub(crate) fn set_workspace(&mut self, workspace: BindingWorkspace) {
+        self.workspace = workspace;
+    }
+
+    fn prepare_surface(&mut self, overlay: Overlay) {
+        self.menu_revealed = overlay == Overlay::TopbarMenu;
+    }
+
+    pub(crate) fn update_pointer(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let allowed = self.coordinator.proximity_reveals_allowed();
+        let menu = self
+            .menu
+            .get_or_insert_with(|| cx.new(|cx| TopbarMenuOverlay::new(window, cx)))
+            .clone();
+        if self.menu_events.is_none() {
+            self.menu_events = Some(cx.subscribe(&menu, |host, _, event, cx| {
+                match event {
+                    MenuEvent::RevealRequested => host.menu_revealed = true,
+                    MenuEvent::OpenRequested => {
+                        host.open_unfocused(Overlay::TopbarMenu);
+                    }
+                    MenuEvent::DismissRequested => {
+                        host.menu_revealed = false;
+                        if host.coordinator.current() == Some(Overlay::TopbarMenu) {
+                            host.request_dismiss();
+                        }
+                    }
+                    MenuEvent::Execute(command) => {
+                        host.pending_command = Some(*command);
+                        host.request_dismiss();
+                    }
+                }
+                cx.notify();
+            }));
+        }
+        menu.update(cx, |menu, cx| {
+            menu.pointer_moved(position, window, cx, allowed);
+        });
+    }
+
+    fn configure_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<TopbarMenuOverlay> {
+        let menu = self
+            .menu
+            .get_or_insert_with(|| cx.new(|cx| TopbarMenuOverlay::new(window, cx)))
+            .clone();
+        if self.menu_events.is_none() {
+            self.menu_events = Some(cx.subscribe(&menu, |host, _, event, cx| {
+                match event {
+                    MenuEvent::RevealRequested => host.menu_revealed = true,
+                    MenuEvent::OpenRequested => host.open_unfocused(Overlay::TopbarMenu),
+                    MenuEvent::DismissRequested => {
+                        host.menu_revealed = false;
+                        if host.coordinator.current() == Some(Overlay::TopbarMenu) {
+                            host.request_dismiss();
+                        }
+                    }
+                    MenuEvent::Execute(command) => {
+                        host.pending_command = Some(*command);
+                        host.request_dismiss();
+                    }
+                }
+                cx.notify();
+            }));
+        }
+        let bindings = EffectiveBindingProvider::global(cx).clone();
+        let resolver_bindings = bindings.clone();
+        let resolver: ShortcutResolver = Rc::new(move |id, workspace| {
+            resolver_bindings
+                .for_command(id, workspace)
+                .and_then(|binding| binding.keystrokes.clone())
+        });
+        menu.update(cx, |menu, cx| {
+            menu.configure(
+                self.coordinator.current() == Some(Overlay::TopbarMenu),
+                self.menu_revealed,
+                self.workspace,
+                resolver,
+                window,
+                cx,
+            );
+        });
+        menu
+    }
+
+    fn focus_current(&self, window: &mut Window, cx: &mut App) {
+        match self.coordinator.current() {
+            Some(Overlay::ApplicationSettings) => self.settings.focus(window, cx),
+            Some(Overlay::KeyboardShortcuts) => self.shortcuts.focus(window, cx),
+            Some(Overlay::CommandPalette) => {
+                if let Some(surface) = &self.palette {
+                    surface.update(cx, |surface, cx| surface.focus(window, cx));
+                }
+            }
+            Some(Overlay::TopbarMenu) => {
+                if let Some(surface) = &self.menu {
+                    surface.update(cx, |surface, cx| surface.focus(window, cx));
+                }
+            }
+            Some(Overlay::TicketFlyover) => {
+                if let Some(surface) = &self.ticket_flyover {
+                    surface.update(cx, |surface, cx| surface.focus(window, cx));
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn schedule_focus(&mut self, overlay: Overlay, window: &mut Window, cx: &mut Context<Self>) {
+        let generation = self.coordinator.generation();
+        if self.coordinator.phase() == Some(TransitionPhase::Exiting)
+            || self.focus_generation == Some((overlay, generation))
+        {
+            return;
+        }
+        self.focus_generation = Some((overlay, generation));
+        cx.on_next_frame(window, move |host, window, cx| {
+            if host.coordinator.current() == Some(overlay) && host.coordinator.generation() == generation {
+                host.focus_current(window, cx);
+            }
+        });
+    }
+
+    fn request_dismiss(&mut self) {
+        self.dismissal_pending |= self.coordinator.has_overlay();
+        self.menu_revealed = false;
+        self.coordinator.dismiss();
+    }
+
+    pub(crate) fn handle_key_down(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "escape" && self.coordinator.has_overlay() {
+            self.request_dismiss();
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    fn active_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<(Overlay, gpui::AnyElement)> {
+        let overlay = self.coordinator.current()?;
+        if overlay == Overlay::TopbarMenu {
+            return None;
+        }
+        if overlay == Overlay::TicketFlyover && self.selected_ticket.is_none() {
+            return None;
+        }
+        let close = {
+            let host = cx.weak_entity();
+            Box::new(move |_window: &mut Window, app: &mut App| {
+                let _ = host.update(app, |host, cx| {
+                    host.request_dismiss();
+                    cx.notify();
+                });
+            }) as SettingsSurfaceClose
+        };
+        let element = match overlay {
+            Overlay::ApplicationSettings => {
+                let factory = self.surfaces.clone();
+                let surface = self.settings.surface(|| factory.settings(cx, close));
+                div()
+                    .size_full()
+                    .debug_selector(|| "settings-sheet".to_owned())
+                    .child(surface)
+                    .into_any_element()
+            }
+            Overlay::KeyboardShortcuts => {
+                let factory = self.surfaces.clone();
+                let surface = self
+                    .shortcuts
+                    .surface(|| factory.shortcuts(close, window, cx));
+                surface.into_any_element()
+            }
+            Overlay::CommandPalette => {
+                let workspace = self.workspace;
+                let surface = self
+                    .palette
+                    .get_or_insert_with(|| cx.new(|cx| CommandPaletteOverlay::new(workspace, window, cx)))
+                    .clone();
+                let transition = Transition {
+                    phase: self.coordinator.phase(),
+                    generation: self.coordinator.generation(),
+                    reduced_motion: cx.reduce_motion(),
+                };
+                let prepare_open = transition.phase == Some(TransitionPhase::Entering)
+                    && self.focus_generation != Some((overlay, transition.generation));
+                surface.update(cx, |palette, cx| {
+                    if prepare_open {
+                        palette.prepare_open(workspace, transition, window, cx);
+                    } else {
+                        palette.set_workspace(workspace);
+                        if transition.phase.is_none() {
+                            palette.clear_transition();
+                        } else {
+                            palette.set_transition(transition);
+                        }
+                    }
+                });
+                if self.palette_events.is_none() {
+                    self.palette_events = Some(cx.subscribe(&surface, |host, _, event, cx| {
+                        match event {
+                            PaletteEvent::Dismiss => host.request_dismiss(),
+                            PaletteEvent::Execute(command) => {
+                                host.pending_command = Some(*command);
+                                host.request_dismiss();
+                            }
+                        }
+                        cx.notify();
+                    }));
+                }
+                surface.into_any_element()
+            }
+            Overlay::TicketFlyover => {
+                let ticket = self
+                    .selected_ticket
+                    .expect(labels::SELECTED_FIXTURE_MISSING);
+                let surface = self
+                    .ticket_flyover
+                    .get_or_insert_with(|| cx.new(|cx| TicketFlyover::new(ticket, window, cx)))
+                    .clone();
+                surface.update(cx, |surface, cx| surface.select_ticket(ticket, window, cx));
+                if self.ticket_flyover_events.is_none() {
+                    self.ticket_flyover_events = Some(cx.subscribe(&surface, |host, _, event, cx| {
+                        match event {
+                            TicketFlyoverEvent::DismissRequested => host.request_dismiss(),
+                        }
+                        cx.notify();
+                    }));
+                }
+                surface.into_any_element()
+            }
+            Overlay::TopbarMenu => unreachable!("the menu renders separately"),
+        };
+        Some((overlay, element))
+    }
+}
+
+impl Render for OverlayManager {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.coordinator.transitioning() {
+            self.transition_generation = None;
+            self.transition_task = None;
+        } else if self.transition_generation != Some(self.coordinator.generation()) {
+            self.transition_task = None;
+            let generation = self.coordinator.generation();
+            self.transition_generation = Some(generation);
+            if cx.reduce_motion() {
+                self.coordinator.complete_transition();
+                self.transition_generation = None;
+            } else {
+                self.transition_task = Some(cx.spawn(async move |host, cx| {
+                    cx.background_executor()
+                        .timer(super::coordinator::OVERLAY_TRANSITION_DURATION)
+                        .await;
+                    let _ = host.update(cx, |host, cx| {
+                        if host.coordinator.generation() == generation {
+                            host.transition_generation = None;
+                            host.transition_task = None;
+                            host.coordinator.complete_transition();
+                        }
+                        cx.notify();
+                    });
+                }));
+            }
+        }
+        let active = self.active_surface(window, cx);
+        if let Some(overlay) = self.coordinator.current() {
+            self.schedule_focus(overlay, window, cx);
+        }
+        let rendered = active.map(|(overlay, element)| {
+            transition_element(
+                element,
+                overlay,
+                self.coordinator.phase(),
+                self.coordinator.generation(),
+                window.bounds().size.width,
+                window.bounds().size.height,
+                cx.reduce_motion(),
+            )
+        });
+        if rendered.is_some()
+            && self.coordinator.current() == Some(Overlay::ApplicationSettings)
+            && !self.settings_presented
+        {
+            self.settings_presented = true;
+            cx.emit(HostEvent::SettingsPresented);
+        }
+        if !self.coordinator.has_overlay() {
+            self.coordinator.restore_focus(window, cx);
+            if self.dismissal_pending {
+                self.dismissal_pending = false;
+                cx.emit(HostEvent::Dismissed);
+            }
+            if let Some(command) = self.pending_command.take() {
+                cx.emit(HostEvent::ExecuteCommand(command));
+            }
+        }
+        let menu = self.configure_menu(window, cx);
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .children(rendered)
+            .child(menu)
+    }
+}

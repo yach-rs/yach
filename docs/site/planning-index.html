@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}Product planning — {{ site.title }}{% endblock %}
+{% block body_class %}planning-board{% endblock %}
+{% block content %}
+<h1>Product planning</h1>
+<div class="roadmap-kanban" aria-label="PRDs by planning stage">
+{% for stage in ["01.brainstorming", "02.designed", "03.ready", "04.shipped"] %}
+    {% set_global cards = [] %}
+    {% set prefix = lang_prefix ~ "/planning/" ~ stage ~ "/" %}
+    {% for item in items %}
+        {% if item.url is starting_with(prefix) %}
+            {% set_global cards = cards | concat(with=[item]) %}
+        {% endif %}
+    {% endfor %}
+    {% set prefix = stage | truncate(length=3, end="") %}
+    {% set heading = stage | trim_start_matches(pat=prefix) | title %}
+    <section class="roadmap-column" aria-label="{{ heading }}">
+        <h2 class="roadmap-column-header">{{ heading }} <span class="roadmap-count">{{ cards | length }}</span></h2>
+        <ul class="roadmap-cards">
+        {% for item in cards %}
+            <li><a class="roadmap-card" href="{{ item.url }}">
+                {% if item.tags %}<div class="roadmap-tags">{% for tag in item.tags %}<span>{{ tag }}</span>{% endfor %}</div>{% endif %}
+                <h3>{{ item.title }}</h3>
+                {% if item.description %}<p>{{ item.description }}</p>{% endif %}
+            </a></li>
+        {% endfor %}
+        </ul>
+        {% if not cards %}<p class="roadmap-empty">No PRDs</p>{% endif %}
+    </section>
+{% endfor %}
+</div>
+{% if page.content %}
+<article>
+    <h2>{{ page.title }}</h2>
+    {{ page.content | safe }}
+</article>
+{% endif %}
+{% endblock %}

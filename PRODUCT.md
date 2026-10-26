@@ -1,0 +1,50 @@
+# Yach Product
+
+<!-- impeccable:product-schema 1 -->
+
+> **Never invade the user's disk.** Like an editor, Yach (and Sonya, and every agent it runs) only ever touches its own defined directories, such as its configuration directory, and the project directories the user explicitly gives it. It never searches, scans or wanders the user's hard drive looking for anything. This is non-negotiable and overrides convenience everywhere in the product.
+
+What Yach is, who it's for, its principles, concepts and roadmap live in one place: the [product overview](docs/product/overview/overview.md). This file keeps only what the design tooling needs and the product's current reality.
+
+## Platform
+
+web
+
+The inherited application is native Rust/GPUI with GPUI Kit. `web` above is an Impeccable tooling classification, not a browser product commitment. Linux, macOS, and Windows infrastructure is inherited, not verified platform support. Mobile and web delivery are not established targets.
+
+## Users
+
+Developers directing agent-assisted work, guided by five personas.
+
+## Product Purpose
+
+Organize coding work and coordinate existing agents and tools in a way that fits how each person works.
+
+## Product Principles
+
+Kept in the product overview.
+
+## Capabilities and Constraints
+
+- Follow native ownership and lifecycle rules in [AGENTS.md](AGENTS.md). The inherited shell and settings are scaffolding for adaptation, not a completed coding workspace.
+- **Implemented UI surfaces:** the Delivery dashboard (`pkg/src/delivery_ui/`) is a 9-ticket fixed-data overview across all 6 Lexomis phases; its tickets are code-defined in `fixtures.rs` with `chat_session_id: None`, so ticket→chat linkage and live orchestration remain unimplemented. The Chat interface (`pkg/src/chat_ui/`) is a real phase-independent page over Corv's `DiscussSessionInfo`, `DiscussStreamEvent` and `DiscussBridge` (provider/session/history), not fixed transcripts.
+- **Bundled fonts:** 12 font files in `pkg/fonts/` support 5 selectable typography sets (Lora/Nunito/Source Code Pro default, Literata/Geist, Geist, Merriweather/Roboto, Prompt/Source Serif 4/Fira Code). Native font registration and appearance preferences are implemented via `pkg/src/application_ui/theme/fonts.rs`, subject to native QA verification.
+- OpenCode is the initial harness; other harnesses come later. Making authorized Yach tools available in the familiar harness through MCP, and session continuity, remain design and verification work.
+- Aves owns the reusable runtime, typed bus, Auth, Config, Flow, and its Tasks execution domain (distinct from user-facing project tasks). Corv owns Discuss, harness/provider integration, and application-neutral content materialization. Kea owns Knowledge; Tyto owns messaging. Yach owns its product composition and methodology content.
+- `pkg/src/backend.rs` currently injects an empty Corv `AssetLibrary`. Existing provider support does not mean Lexomis is installed, phase gates are enforced, or the current OpenCode configuration can be imported losslessly.
+- Detailed harness coverage beyond OpenCode, injection format, workflow-state enforcement, project/worktree management, release platforms, privacy/offline guarantees, and performance targets remain undecided. Examples from discovery are not approved feature specifications.
+- The method's reference inputs live in the author's `~/.config/opencode/skills/lexomis/` and supporting `skills/core/`, `commands/` and `agents/`; they are not a registered Yach catalog.
+
+## Brand Commitments
+
+- [DESIGN.md](DESIGN.md) records the agreed visual and interaction decisions.
+- Preserve **Yach — Yet Another Coding Harness** and the **Lexomis** method as a supported reference, without requiring it for every workflow.
+- The source application's bird, reader-oriented copy, deep-zen product promises, and screen studies are not Yach branding or features. Yach's selected yak mark replaces the inherited swallow; see [DESIGN.md](DESIGN.md). This does not migrate runtime or storage identities.
+
+## Evidence on Hand
+
+- [README.md](README.md) states Yach's purpose and migration status.
+- [Cargo.toml](Cargo.toml) identifies the existing native Rust/GPUI stack.
+- [The backend](pkg/src/backend.rs) establishes current shared services and the empty injected library; [the shared shell](pkg/src/application_ui/shell/view.rs) establishes inherited presentation.
+- The author's reported experience and supplied screenshots illustrate supervision and status-reporting overhead. These are qualitative evidence, not independently verified execution histories.
+- No customer counts, measured savings, comparative benchmarks, or market-proof claims have been established.

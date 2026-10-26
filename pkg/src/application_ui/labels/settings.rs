@@ -1,0 +1,65 @@
+pub(crate) const TITLE: &str = "Settings";
+pub(crate) const CLOSE_WITH_ESCAPE: &str = "Close · Esc";
+pub(crate) const DESKTOP: &str = "Desktop";
+pub(crate) const FLOW: &str = "Flow";
+pub(crate) const APPEARANCE: &str = "Appearance";
+pub(crate) const KNOWLEDGE: &str = "Knowledge";
+pub(crate) const DISCUSS: &str = "Discuss";
+pub(crate) const ACCOUNTS: &str = "Accounts";
+pub(crate) const NOTIFICATIONS: &str = "Desktop notifications";
+pub(crate) const NOTIFICATIONS_SAVE_FAILED: &str =
+    "Desktop notifications could not be saved. The saved setting was restored.";
+pub(crate) const COMPLETED_RUN_RETENTION: &str = "Completed-run retention";
+pub(crate) const COMPLETED_RUN_RETENTION_UNIT: &str = "completed runs";
+pub(crate) const FLOW_CONFIG_LOADING: &str = "Loading Flow settings…";
+pub(crate) const FLOW_CONFIG_LOAD_FAILED: &str = "Flow settings could not be loaded.";
+pub(crate) const FLOW_RETENTION_INVALID: &str = "Enter a whole number from 0 to 4,294,967,295.";
+pub(crate) const FLOW_RETENTION_APPLY_PENDING: &str = "Waiting for Flow to confirm the applied value…";
+pub(crate) const COLOR_THEME: &str = "Color theme";
+pub(crate) const TYPOGRAPHY: &str = "Typography";
+pub(crate) const THEME_KIT_DARK: &str = "Kit Dark";
+pub(crate) const THEME_KIT_LIGHT: &str = "Kit Light";
+pub(crate) const THEME_TOKYO_NIGHT: &str = "Tokyo Night";
+pub(crate) const THEME_CATPPUCCIN_MOCHA: &str = "Catppuccin Mocha";
+pub(crate) const THEME_NORD: &str = "Nord";
+pub(crate) const THEME_DRACULA: &str = "Dracula";
+pub(crate) const THEME_GRUVBOX_DARK: &str = "Gruvbox Dark";
+pub(crate) const THEME_ONE_DARK: &str = "One Dark";
+pub(crate) const THEME_GITHUB_LIGHT: &str = "GitHub Light";
+pub(crate) const THEME_SOLARIZED_LIGHT: &str = "Solarized Light";
+pub(crate) const TYPOGRAPHY_DEFAULT: &str = "Literata — Geist + Geist Mono";
+pub(crate) const TYPOGRAPHY_READABLE: &str = "Default — Lora + Nunito + Source Code Pro";
+pub(crate) const TYPOGRAPHY_GEIST: &str = "Geist — Geist Mono";
+pub(crate) const TYPOGRAPHY_WARM: &str = "Warm — Merriweather + Roboto + Source Code Pro";
+pub(crate) const TYPOGRAPHY_TECHNICAL: &str = "Technical — Prompt + Source Serif 4 + Fira Code";
+pub(crate) const TYPOGRAPHY_PREVIEW_HEADING: &str = "A quieter place to read";
+pub(crate) const TYPOGRAPHY_PREVIEW_BODY: &str =
+    "Make room for a thought to settle. Keep the words clear, the rhythm steady, and the interface quiet.";
+pub(crate) const TYPOGRAPHY_SAVED: &str = "Typography saved. Applies throughout Yach.";
+pub(crate) const THEME_SAVED: &str = "Color theme saved. Applies throughout Yach.";
+pub(crate) const THEME_SAVE_FAILED: &str =
+    "Color theme could not be saved. Your previous saved theme has been restored.";
+pub(crate) const THEME_UNAVAILABLE: &str =
+    "The saved color theme could not be applied. The active theme remains in use; choose another.";
+pub(crate) const TYPOGRAPHY_SAVE_FAILED: &str =
+    "Typography could not be saved. Your previous saved pairing has been restored.";
+pub(crate) const TYPOGRAPHY_UNAVAILABLE: &str =
+    "The saved type pairing could not be applied. The active pairing remains in use; choose another.";
+pub(crate) const RETRY: &str = "Retry";
+pub(crate) const PENDING: &str = "Saving…";
+pub(crate) const SAVED: &str = "Saved.";
+
+pub(crate) fn flow_owner_update_failed(error: &str) -> String {
+    format!("Saved in Config, but Flow did not apply the completed-run retention change: {error}")
+}
+
+pub(crate) fn flow_retention_save_failed(error: &str) -> String {
+    format!("Completed-run retention could not be saved: {error}")
+}
+
+pub(crate) fn unavailable_fonts(families: &[&str]) -> String {
+    format!(
+        "These font families are unavailable: {}. Choose another type pairing.",
+        families.join(", ")
+    )
+}

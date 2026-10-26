@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="{{ lang }}">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}{{ site.title }}{% endblock %}</title>
+    {% include "seite/head.html" %}
+    {% include "helpers/styles.html" %}
+</head>
+<body class="{% block body_class %}{% endblock %}">
+    <a href="#main" class="skip-link">{{ t.skip_to_content }}</a>
+    {% block header %}<div class="sidebar">
+        <a class="sidebar-logo" href="{{ lang_prefix }}/" aria-label="Home">{% include "helpers/logo.html" %}</a>
+        <h1><a href="{{ lang_prefix }}/">{{ site.title }}</a></h1>
+        {% include "seite/search.html" %}
+        {% if nav %}
+        <nav aria-label="Documentation">
+            {% for section in nav %}
+                {% if section.label %}
+                    {% set heading = section.label %}
+                    {% if heading is matching("^[0-9]{2}[.][A-Za-z]") %}
+                        {% set prefix = heading | truncate(length=3, end="") %}
+                        {% set heading = heading | trim_start_matches(pat=prefix) %}
+                    {% endif %}
+                    <h3>{{ heading | title }}</h3>
+                {% endif %}
+                <ul>
+                {% for item in section.items %}
+                    {% if item.url != lang_prefix ~ "/" ~ page.collection ~ "/index" %}
+                    <li{% if item.active %} class="active"{% endif %}><a href="{{ item.url }}">{{ item.title }}</a></li>
+                    {% endif %}
+                {% endfor %}
+                </ul>
+            {% endfor %}
+        </nav>
+        {% endif %}
+    </div>{% endblock %}
+    <main id="main">{% block content %}{% endblock %}</main>
+    {% include "seite/scripts.html" %}
+    {% include "helpers/scripts.html" %}
+    {% block extra_js %}{% endblock %}
+</body>
+</html>

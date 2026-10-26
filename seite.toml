@@ -1,0 +1,50 @@
+[site]
+title = "Yach · Docs"
+description = "Yach's Docs."
+base_url = "http://localhost:3000"
+language = "en"
+
+[build]
+content_dir = "docs"
+template_dir = "docs/site"
+static_dir = "docs/product/planning"
+public_dir = "docs/product/overview"
+data_dir = "docs/site/data"
+output_dir = ".seite-dist"
+fingerprint = true
+
+[[collections]]
+name = "design"
+label = "Design"
+directory = "design"
+url_prefix = "/design"
+nested = true
+listed = true
+default_template = "doc.html"
+
+[[collections]]
+name = "engineering"
+label = "Engineering"
+directory = "engineering"
+url_prefix = "/engineering"
+nested = true
+listed = true
+default_template = "doc.html"
+
+[[collections]]
+name = "overview"
+label = "Product overview"
+directory = "product/overview"
+url_prefix = "/overview"
+nested = true
+listed = true
+default_template = "doc.html"
+
+[[collections]]
+name = "planning"
+label = "Product planning"
+directory = "product/planning"
+url_prefix = "/planning"
+nested = true
+listed = true
+default_template = "doc.html"

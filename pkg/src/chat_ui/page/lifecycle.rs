@@ -1,0 +1,763 @@
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+
+use aves::bus::BusRpcContext;
+use corv::{
+    DiscussError, DiscussSessionInfo, DiscussSessionSetup, GetConfigOptionsInput, ListProvidersInput,
+    ListSessionsInput, LoadSessionInput, NewSessionInput, RemoveSessionInput, RenameSessionInput, SetConfigOptionInput,
+    SluiceSessionId, dispatch_get_config_options, dispatch_list_providers, dispatch_list_sessions,
+    dispatch_load_session, dispatch_remove_session, dispatch_rename_session, dispatch_set_config_option,
+    send_new_session,
+};
+use gpui::Context;
+use tokio::{runtime::Handle, sync::watch};
+
+use super::{ChatPage, ConfigOptionsLoad, ProviderLoad, SessionListLoad, SessionSurface};
+use crate::{
+    application_runtime::AssistantReadingSettings,
+    application_ui::labels::chat as labels,
+    bridges::{BridgeError, DiscussBridge},
+    chat_ui::transcript::HistoryLoad,
+};
+
+#[derive(Debug, Eq, PartialEq)]
+enum ProviderStartSelection {
+    Start(String),
+    Choose,
+    Empty,
+    StaleSelection,
+}
+
+fn provider_start_selection(names: &[String], selected: Option<&str>) -> ProviderStartSelection {
+    match selected {
+        Some(name) if names.iter().any(|provider| provider == name) => ProviderStartSelection::Start(name.to_owned()),
+        Some(_) => ProviderStartSelection::StaleSelection,
+        None if names.len() == 1 => ProviderStartSelection::Start(names[0].clone()),
+        None if names.is_empty() => ProviderStartSelection::Empty,
+        None => ProviderStartSelection::Choose,
+    }
+}
+
+fn options_response_is_current(
+    current_session: Option<SluiceSessionId>,
+    request_session: SluiceSessionId,
+    current_generation: u64,
+    request_generation: u64,
+) -> bool {
+    current_session == Some(request_session) && current_generation == request_generation
+}
+
+fn provider_action_is_current(current_generation: u64, action_generation: u64) -> bool {
+    current_generation == action_generation
+}
+
+fn next_provider_action_generation(generation: u64) -> u64 {
+    generation.wrapping_add(1)
+}
+
+impl ChatPage {
+    /// Constructs the connected page from the shell's existing runtime inputs.
+    pub(crate) fn new(
+        bridge: DiscussBridge,
+        runtime: Handle,
+        bus: BusRpcContext,
+        assistant_reading: watch::Receiver<AssistantReadingSettings>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let bridge_watch = bridge.watch_view_with(cx, |page, cx| page.bridge_changed(cx));
+        let surface = SessionSurface::new(bridge.clone(), runtime.clone(), bus.clone(), assistant_reading, cx);
+        let mut page = Self {
+            bridge,
+            runtime,
+            bus,
+            providers: ProviderLoad::Loading,
+            providers_generation: 0,
+            provider_action_generation: 0,
+            observed_provider_names: HashSet::new(),
+            sessions: SessionListLoad::Loading,
+            session_menu_open: false,
+            session_id: None,
+            histories: HashMap::new(),
+            transcripts: HashMap::new(),
+            transcript_controls: HashMap::new(),
+            reconnect_errors: HashMap::new(),
+            created_sessions: HashSet::new(),
+            composers: HashMap::new(),
+            selecting_provider: false,
+            session_before_new_session: None,
+            launch_error: None,
+            launching: false,
+            rename_input: None,
+            rename_input_session: None,
+            rename_subscription: None,
+            rename_draft: String::new(),
+            rename_open: false,
+            conversation_menu_open: false,
+            rename_in_flight: false,
+            action_error: None,
+            histories_generation: 0,
+            sessions_generation: 0,
+            options_generation: 0,
+            options_session_id: None,
+            options: ConfigOptionsLoad::default(),
+            surface,
+            _bridge_watch: bridge_watch,
+        };
+        page.load_providers(cx);
+        page.load_sessions(cx);
+        page
+    }
+
+    pub(super) fn load_providers(&mut self, cx: &mut Context<Self>) {
+        self.providers_generation = self.providers_generation.wrapping_add(1);
+        let generation = self.providers_generation;
+        self.providers = ProviderLoad::Loading;
+        let bus = self.bus.clone();
+        let runtime = self.runtime.clone();
+        let task = runtime.spawn(async move { dispatch_list_providers(&bus, ListProvidersInput {}).await });
+        cx.spawn(async move |weak, app| {
+            let result = task.await;
+            let _ = weak.update(app, |this, cx| {
+                if this.providers_generation != generation {
+                    return;
+                }
+                this.providers = match result {
+                    Ok(Ok(output)) => ProviderLoad::Ready(output.providers),
+                    Ok(Err(error)) => ProviderLoad::Failed(Arc::new(error)),
+                    Err(error) => {
+                        tracing::error!(%error, "Provider list request task failed");
+                        return;
+                    }
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_providers_for_start(&mut self, selected: Option<String>, cx: &mut Context<Self>) {
+        self.providers_generation = self.providers_generation.wrapping_add(1);
+        let providers_generation = self.providers_generation;
+        let action_generation = self.provider_action_generation;
+        self.providers = ProviderLoad::Loading;
+        let bus = self.bus.clone();
+        let runtime = self.runtime.clone();
+        let task = runtime.spawn(async move { dispatch_list_providers(&bus, ListProvidersInput {}).await });
+        cx.spawn(async move |weak, app| {
+            let result = task.await;
+            let _ = weak.update(app, |this, cx| {
+                if this.providers_generation != providers_generation
+                    || !provider_action_is_current(this.provider_action_generation, action_generation)
+                {
+                    return;
+                }
+                let providers = match result {
+                    Ok(Ok(output)) => output.providers,
+                    Ok(Err(error)) => {
+                        this.providers = ProviderLoad::Failed(Arc::new(error));
+                        this.selecting_provider = false;
+                        cx.notify();
+                        return;
+                    }
+                    Err(error) => {
+                        tracing::error!(%error, "Provider list request task failed");
+                        return;
+                    }
+                };
+                let names = providers
+                    .iter()
+                    .map(|provider| provider.provider_name.clone())
+                    .collect::<Vec<_>>();
+                this.providers = ProviderLoad::Ready(providers);
+                match provider_start_selection(&names, selected.as_deref()) {
+                    ProviderStartSelection::Start(name) => {
+                        this.selecting_provider = false;
+                        this.start_new_session(name, cx);
+                    }
+                    ProviderStartSelection::StaleSelection => this.selecting_provider = false,
+                    ProviderStartSelection::Choose | ProviderStartSelection::Empty => this.selecting_provider = true,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn load_sessions(&mut self, cx: &mut Context<Self>) {
+        self.sessions_generation = self.sessions_generation.wrapping_add(1);
+        let generation = self.sessions_generation;
+        self.sessions = SessionListLoad::Loading;
+        let bus = self.bus.clone();
+        let runtime = self.runtime.clone();
+        let task = runtime.spawn(async move { dispatch_list_sessions(&bus, ListSessionsInput {}).await });
+        cx.spawn(async move |weak, app| {
+            if let Ok(result) = task.await {
+                let _ = weak.update(app, |this, cx| {
+                    if this.sessions_generation != generation {
+                        return;
+                    }
+                    this.sessions = match result {
+                        Ok(output) => SessionListLoad::Ready(output.sessions),
+                        Err(error) => SessionListLoad::Failed(Arc::new(error)),
+                    };
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn start_new_session(&mut self, provider_name: String, cx: &mut Context<Self>) {
+        if self.launching {
+            return;
+        }
+        self.launching = true;
+        self.launch_error = None;
+        self.action_error = None;
+        let session_id = SluiceSessionId::new();
+        if let Err(error) = self
+            .bridge
+            .prepare_reconnect(session_id)
+            .and_then(|reserved| reserved.then_some(()).ok_or(BridgeError::SessionCapacity))
+        {
+            self.launching = false;
+            self.launch_error = Some(Arc::new(error));
+            cx.notify();
+            return;
+        }
+        let bus = self.bus.clone();
+        let bridge = self.bridge.clone();
+        let runtime = self.runtime.clone();
+        let task = runtime.spawn(async move {
+            dispatch_new_session_request(
+                &bridge,
+                &bus,
+                NewSessionInput {
+                    sluice_session_id: session_id,
+                    agent_key: provider_name,
+                    session_name: Some(labels::DEFAULT_SESSION_NAME.to_owned()),
+                    setup: Some(DiscussSessionSetup::Provider {
+                        config_overrides: Default::default(),
+                    }),
+                },
+            )
+            .await
+        });
+        cx.spawn(async move |weak, app| {
+            let result = task.await.unwrap_or_else(|error| {
+                tracing::error!(%error, "Chat session startup task failed");
+                Err(BridgeError::ServiceUnavailable)
+            });
+            let _ = weak.update(app, |this, cx| {
+                this.launching = false;
+                match result {
+                    Ok(_) => {
+                        this.reset_options_for_session(session_id);
+                        this.session_id = Some(session_id);
+                        this.created_sessions.insert(session_id);
+                        this.session_menu_open = false;
+                        this.selecting_provider = false;
+                        this.session_before_new_session = None;
+                        this.rename_open = false;
+                        this.conversation_menu_open = false;
+                        this.load_sessions(cx);
+                        this.load_options_if_ready(session_id, cx);
+                    }
+                    Err(error) => this.launch_error = Some(Arc::new(error)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Starts directly for one configured provider or opens provider selection.
+    pub(crate) fn start_new_session_action(&mut self, cx: &mut Context<Self>) {
+        if self.launching {
+            return;
+        }
+        self.navigation_away_from_current_session(cx);
+        self.session_before_new_session = self.session_id;
+        self.selecting_provider = true;
+        self.launch_error = None;
+        self.provider_action_generation = next_provider_action_generation(self.provider_action_generation);
+        self.refresh_providers_for_start(None, cx);
+    }
+
+    pub(super) fn start_selected_provider_action(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.launching {
+            return;
+        }
+        self.provider_action_generation = next_provider_action_generation(self.provider_action_generation);
+        self.refresh_providers_for_start(Some(name), cx);
+    }
+
+    pub(super) fn return_to_chat(&mut self, cx: &mut Context<Self>) {
+        self.provider_action_generation = next_provider_action_generation(self.provider_action_generation);
+        self.session_id = self.session_before_new_session.take();
+        self.selecting_provider = false;
+        self.launch_error = None;
+        cx.notify();
+    }
+
+    fn navigation_away_from_current_session(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.session_id
+            && let Some(composer) = self.composers.get(&id)
+        {
+            composer
+                .view
+                .update(cx, |view, cx| view.navigation_away(cx));
+        }
+    }
+
+    pub(super) fn select_session(&mut self, session: DiscussSessionInfo, cx: &mut Context<Self>) {
+        let id = session.sluice_session_id;
+        let saved_session = session.clone();
+        if self.session_id == Some(id) {
+            return;
+        }
+        self.provider_action_generation = next_provider_action_generation(self.provider_action_generation);
+        self.navigation_away_from_current_session(cx);
+        self.session_id = Some(id);
+        self.reset_options_for_session(id);
+        self.session_menu_open = false;
+        self.selecting_provider = false;
+        self.rename_open = false;
+        self.conversation_menu_open = false;
+        self.action_error = None;
+        self.histories_generation = self.histories_generation.wrapping_add(1);
+        let generation = self.histories_generation;
+        self.histories.entry(id).or_insert(HistoryLoad::Loading);
+        self.load_options_if_ready(id, cx);
+
+        let bus = self.bus.clone();
+        let bridge = self.bridge.clone();
+        let runtime = self.runtime.clone();
+        let task = runtime.spawn(async move {
+            let loaded = dispatch_load_session(&bus, LoadSessionInput { sluice_session_id: id }).await;
+            match loaded {
+                Err(error) => Err(error),
+                Ok(output) => {
+                    let (generation, recovery_error) = reconnect_saved_session(&bridge, &bus, id, &saved_session).await;
+                    Ok((output, generation, recovery_error))
+                }
+            }
+        });
+        cx.spawn(async move |weak, app| {
+            if let Ok(result) = task.await {
+                let _ = weak.update(app, |this, cx| {
+                    if this.session_id != Some(id) || this.histories_generation != generation {
+                        return;
+                    }
+                    match result {
+                        Ok((output, _reconnect_generation, reconnect_error)) => {
+                            let bounded_window = output.turns.len() == 10;
+                            let turn_count = output.turns.len();
+                            this.replace_session_info(output.session);
+                            this.transcripts
+                                .entry(id)
+                                .or_default()
+                                .refresh_persisted(id, &output.turns);
+                            this.histories.insert(
+                                id,
+                                HistoryLoad::Ready {
+                                    turn_count,
+                                    bounded_window,
+                                },
+                            );
+                            if let Some(error) = reconnect_error {
+                                this.reconnect_errors.insert(id, error);
+                            } else {
+                                this.reconnect_errors.remove(&id);
+                            }
+                        }
+                        Err(error) => {
+                            this.histories
+                                .insert(id, HistoryLoad::Failed(Arc::new(error)));
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn replace_session_info(&mut self, session: DiscussSessionInfo) {
+        if let SessionListLoad::Ready(sessions) = &mut self.sessions
+            && let Some(existing) = sessions
+                .iter_mut()
+                .find(|existing| existing.sluice_session_id == session.sluice_session_id)
+        {
+            let provider_session_id = existing.acp_session_id.clone();
+            *existing = session;
+            if existing.acp_session_id.is_none() {
+                existing.acp_session_id = provider_session_id;
+            }
+        }
+    }
+
+    fn reset_options_for_session(&mut self, id: SluiceSessionId) {
+        self.options_generation = self.options_generation.wrapping_add(1);
+        self.options_session_id = Some(id);
+        self.options = ConfigOptionsLoad::default();
+    }
+
+    fn load_options(&mut self, id: SluiceSessionId, cx: &mut Context<Self>) {
+        self.options_generation = self.options_generation.wrapping_add(1);
+        let generation = self.options_generation;
+        self.options = ConfigOptionsLoad {
+            loading: true,
+            options: None,
+            error: None,
+        };
+        let bus = self.bus.clone();
+        let runtime = self.runtime.clone();
+        let task = runtime.spawn(async move {
+            dispatch_get_config_options(&bus, GetConfigOptionsInput { sluice_session_id: id }).await
+        });
+        cx.spawn(async move |weak, app| {
+            if let Ok(result) = task.await {
+                let _ = weak.update(app, |this, cx| {
+                    if !options_response_is_current(this.session_id, id, this.options_generation, generation)
+                        || this.options_session_id != Some(id)
+                    {
+                        return;
+                    }
+                    this.options = match result {
+                        Ok(output) => ConfigOptionsLoad {
+                            loading: false,
+                            options: Some(output.options),
+                            error: None,
+                        },
+                        Err(error) => ConfigOptionsLoad {
+                            loading: false,
+                            options: None,
+                            error: Some(Arc::new(error)),
+                        },
+                    };
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn load_options_if_ready(&mut self, id: SluiceSessionId, cx: &mut Context<Self>) {
+        if self.session_id != Some(id)
+            || self.options_session_id != Some(id)
+            || self.options.loading
+            || self.options.options.is_some()
+            || self.options.error.is_some()
+        {
+            return;
+        }
+        let ready = self.bridge.snapshot().ok().is_some_and(|snapshot| {
+            snapshot
+                .sessions
+                .iter()
+                .any(|session| session.id == id && !session.is_inspector && session.is_ready())
+        });
+        if ready {
+            self.load_options(id, cx);
+        }
+    }
+
+    pub(super) fn set_config_option(
+        &mut self,
+        id: SluiceSessionId,
+        config_id: String,
+        value: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.session_id != Some(id) || self.options.loading {
+            return;
+        }
+        self.options_generation = self.options_generation.wrapping_add(1);
+        let generation = self.options_generation;
+        self.options = ConfigOptionsLoad {
+            loading: true,
+            options: None,
+            error: None,
+        };
+        let bus = self.bus.clone();
+        let runtime = self.runtime.clone();
+        let task = runtime.spawn(async move {
+            let saved = dispatch_set_config_option(
+                &bus,
+                SetConfigOptionInput {
+                    sluice_session_id: id,
+                    config_id,
+                    value,
+                },
+            )
+            .await;
+            let refreshed = dispatch_get_config_options(&bus, GetConfigOptionsInput { sluice_session_id: id }).await;
+            (saved, refreshed)
+        });
+        cx.spawn(async move |weak, app| {
+            if let Ok((saved, refreshed)) = task.await {
+                let _ = weak.update(app, |this, cx| {
+                    if !options_response_is_current(this.session_id, id, this.options_generation, generation)
+                        || this.options_session_id != Some(id)
+                    {
+                        return;
+                    }
+                    let (options, refresh_error) = match refreshed {
+                        Ok(output) => (Some(output.options), None),
+                        Err(error) => (None, Some(Arc::new(error))),
+                    };
+                    let save_error = saved.err().map(Arc::new);
+                    this.options = ConfigOptionsLoad {
+                        loading: false,
+                        options,
+                        error: save_error.or(refresh_error),
+                    };
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn rename_session(&mut self, id: SluiceSessionId, cx: &mut Context<Self>) {
+        let display_title = self.rename_draft.trim().to_owned();
+        if display_title.is_empty() || self.rename_in_flight {
+            return;
+        }
+        self.rename_in_flight = true;
+        self.action_error = None;
+        let display_title_for_ui = display_title.clone();
+        let bus = self.bus.clone();
+        let runtime = self.runtime.clone();
+        let task = runtime.spawn(async move {
+            let renamed = dispatch_rename_session(
+                &bus,
+                RenameSessionInput {
+                    sluice_session_id: id,
+                    display_title,
+                },
+            )
+            .await;
+            let sessions = dispatch_list_sessions(&bus, ListSessionsInput {}).await;
+            (renamed, sessions)
+        });
+        cx.spawn(async move |weak, app| {
+            if let Ok((renamed, loaded_sessions)) = task.await {
+                let _ = weak.update(app, |this, cx| {
+                    this.rename_in_flight = false;
+                    match renamed {
+                        Ok(_) => {
+                            if let SessionListLoad::Ready(sessions) = &mut this.sessions
+                                && let Some(session) = sessions
+                                    .iter_mut()
+                                    .find(|session| session.sluice_session_id == id)
+                            {
+                                session.display_title = Some(display_title_for_ui);
+                            }
+                            match loaded_sessions {
+                                Ok(output) => {
+                                    this.sessions = SessionListLoad::Ready(output.sessions);
+                                    this.rename_open = false;
+                                }
+                                Err(error) => this.action_error = Some(Arc::new(BridgeError::from(error))),
+                            }
+                        }
+                        Err(error) => this.action_error = Some(Arc::new(BridgeError::from(error))),
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn remove_session(&mut self, id: SluiceSessionId, cx: &mut Context<Self>) {
+        let bus = self.bus.clone();
+        let bridge = self.bridge.clone();
+        let runtime = self.runtime.clone();
+        let weak = cx.weak_entity();
+        let task = runtime.spawn(async move {
+            let result = dispatch_remove_session(&bus, RemoveSessionInput { sluice_session_id: id }).await;
+            let dismissal = result.as_ref().ok().map(|_| bridge.dismiss(id));
+            if let Some(Err(error)) = &dismissal {
+                tracing::error!(%error, %id, "Provider session was removed but local Discuss state could not be dismissed");
+            }
+            (result, dismissal)
+        });
+        cx.spawn(async move |_, app| {
+            if let Ok((result, dismissal)) = task.await {
+                let _ = weak.update(app, |this, cx| {
+                    match result {
+                        Ok(_) => {
+                            this.histories.remove(&id);
+                            this.transcripts.remove(&id);
+                            this.transcript_controls.remove(&id);
+                            this.reconnect_errors.remove(&id);
+                            this.created_sessions.remove(&id);
+                            this.composers.remove(&id);
+                            if this.session_id == Some(id) {
+                                this.session_id = None;
+                                this.rename_open = false;
+                                this.conversation_menu_open = false;
+                            }
+                            this.load_sessions(cx);
+                            this.action_error = dismissal.and_then(|result| result.err()).map(Arc::new);
+                        }
+                        Err(error) => this.action_error = Some(Arc::new(BridgeError::from(error))),
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn retry_restore(&mut self, id: SluiceSessionId, cx: &mut Context<Self>) {
+        let Some(session) = self
+            .session_info(id)
+            .filter(|_| self.session_id == Some(id))
+            .cloned()
+        else {
+            return;
+        };
+        self.session_id = None;
+        self.select_session(session, cx);
+    }
+}
+
+async fn reconnect_saved_session(
+    bridge: &DiscussBridge,
+    bus: &BusRpcContext,
+    id: SluiceSessionId,
+    saved: &DiscussSessionInfo,
+) -> (Option<u64>, Option<Arc<BridgeError>>) {
+    if saved.acp_session_id.as_deref().is_none_or(str::is_empty) {
+        return (None, None);
+    }
+    let snapshot = match bridge.snapshot() {
+        Ok(snapshot) => snapshot,
+        Err(error) => return (None, Some(Arc::new(error))),
+    };
+    if snapshot
+        .sessions
+        .iter()
+        .any(|session| session.id == id && !session.is_inspector && session.accepting_stream())
+    {
+        return (None, None);
+    }
+    let should_reconnect = match bridge.prepare_reconnect(id) {
+        Ok(should_reconnect) => should_reconnect,
+        Err(error) => return (None, Some(Arc::new(error))),
+    };
+    if !should_reconnect {
+        return (None, None);
+    }
+    let generation = bridge
+        .snapshot()
+        .ok()
+        .and_then(|snapshot| {
+            snapshot
+                .sessions
+                .into_iter()
+                .find(|session| session.id == id)
+        })
+        .map(|session| session.connection_generation);
+    let result = dispatch_new_session_request(
+        bridge,
+        bus,
+        NewSessionInput {
+            sluice_session_id: id,
+            agent_key: saved.agent_name.clone(),
+            session_name: Some(saved.session_name.clone()),
+            setup: None,
+        },
+    )
+    .await;
+    match result {
+        Ok(_) => (generation, None),
+        Err(error) => (generation, Some(Arc::new(error))),
+    }
+}
+
+async fn dispatch_new_session_request(
+    bridge: &DiscussBridge,
+    bus: &BusRpcContext,
+    input: NewSessionInput,
+) -> Result<(), BridgeError> {
+    let session_id = input.sluice_session_id;
+    let result = async {
+        let jwt = bus.jwt().map_err(DiscussError::from)?;
+        let sender = bus.bus_sender().map_err(DiscussError::from)?;
+        send_new_session(jwt, &sender, input)
+            .await
+            .map_err(DiscussError::from)?;
+        Ok::<(), DiscussError>(())
+    }
+    .await
+    .map_err(BridgeError::from);
+    if let Err(error) = &result {
+        let _ = bridge.record_command_failure(session_id, error);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ProviderStartSelection, next_provider_action_generation, options_response_is_current,
+        provider_action_is_current, provider_start_selection,
+    };
+    use corv::SluiceSessionId;
+
+    #[test]
+    fn refreshed_provider_inventory_drives_empty_single_and_multiple_start_paths() {
+        let names = Vec::new();
+        assert_eq!(provider_start_selection(&names, None), ProviderStartSelection::Empty);
+
+        let names = vec!["configured-after-settings".to_owned()];
+        assert_eq!(
+            provider_start_selection(&names, None),
+            ProviderStartSelection::Start("configured-after-settings".to_owned())
+        );
+
+        let names = vec!["first".to_owned(), "second".to_owned()];
+        assert_eq!(provider_start_selection(&names, None), ProviderStartSelection::Choose);
+        assert_eq!(
+            provider_start_selection(&names, Some("removed-during-refresh")),
+            ProviderStartSelection::StaleSelection
+        );
+    }
+
+    #[test]
+    fn config_option_response_is_rejected_after_session_or_generation_changes() {
+        let previous = SluiceSessionId::new();
+        let current = SluiceSessionId::new();
+
+        assert!(!options_response_is_current(Some(current), previous, 2, 1));
+        assert!(!options_response_is_current(Some(current), current, 2, 1));
+        assert!(options_response_is_current(Some(current), current, 2, 2));
+    }
+
+    #[test]
+    fn provider_refresh_launch_requires_uncancelled_start_action() {
+        let action_generation = 4;
+        assert!(provider_action_is_current(action_generation, action_generation));
+
+        let returned_to_chat_generation = next_provider_action_generation(action_generation);
+        assert!(!provider_action_is_current(
+            returned_to_chat_generation,
+            action_generation
+        ));
+
+        let selected_conversation_generation = next_provider_action_generation(returned_to_chat_generation);
+        assert!(!provider_action_is_current(
+            selected_conversation_generation,
+            action_generation
+        ));
+    }
+}

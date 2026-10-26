@@ -1,0 +1,5 @@
+CREATE TABLE tasks (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    state TEXT NOT NULL
+);

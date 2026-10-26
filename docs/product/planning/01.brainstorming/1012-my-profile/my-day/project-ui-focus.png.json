@@ -1,0 +1,15 @@
+{
+  "model": "openai/gpt-image-2",
+  "card": "focus",
+  "references": [
+    ".impeccable/mocks/decision/yach-app-dashboard.png",
+    ".impeccable/mocks/decision/yach-chat-locked.png",
+    ".impeccable/mocks/decision/yach-app-stage-engineer.png",
+    ".impeccable/mocks/decision/yach-app-projects.png",
+    ".impeccable/mocks/decision/yach-app-settings.png",
+    ".impeccable/mocks/decision/ticket-ui-focus-r2.png"
+  ],
+  "prompt": "A desktop screen (1440×900) of the Yach native app, edge to edge, crisp readable text, no browser or device. The attached images are Yach's approved surfaces and preliminary ticket pages; this new page belongs to the same family: same ground, type, 1px rules, control shapes, unboxed status language and spacing. Borrow their components, not their content. No global app top bar. Page-local toolbar: \"← Dashboard\", small Lora title \"Yach\", breadcrumb \"Projects / Yach\", \"Commands ⌘K\" at the far right. Footnote bottom-left \"Illustrative project data.\"\n\nThis is the PROJECT page for the Yach repository, ATTENTION-LED: calm and spacious. Upper middle, a large Lora statement at the dashboard title's scale: \"Two tickets are moving. One plan is waiting on you.\" Beneath it, one blue primary button \"Review the Overview exploration plan\" and a quiet link \"Start a ticket →\". Lower, four unboxed summaries in a row separated by 1px rules, each a bold fact, muted reason and quiet arrow link: \"Tickets · 2 running · 1 waiting on you\", \"Repository · main · clean\", \"People & machines · you, Sam, build-box\", \"Publishing · GitHub pull requests\". At the bottom, a compact steer bar labelled \"Sonya\" with \"Ask Sonya…\" and Send.",
+  "toolbarEdit": "Toolbar edit: right side reads 'Workshop · Just do it · Commands ⌘K' (Just do it = quick minimal ticket; Workshop = edit project defaults and overrides). 'Start a ticket →' becomes 'Shape a ticket in Workshop →'.",
+  "flyoverAlignEdit": "Aligned to the locked flyover: one approval waiting; columns Tickets, Changes (2 uncommitted), Machines, Actors."
+}

@@ -9,8 +9,8 @@ use corv::{
     ProviderRuntimeStatus, SluiceSessionId,
 };
 use gpui::{
-    AnyElement, Context, Entity, EventEmitter, FocusHandle, IntoElement, KeyDownEvent, ParentElement as _, Render,
-    SharedUri, Subscription, Task, Window, div, prelude::*,
+    AnyElement, AsyncWindowContext, Context, Entity, EventEmitter, FocusHandle, IntoElement, KeyDownEvent,
+    ParentElement as _, Render, SharedUri, Subscription, Task, Window, div, prelude::*,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, WindowExt,
@@ -261,6 +261,11 @@ pub(crate) struct ChatPage {
     sessions: SessionListLoad,
     session_menu_open: bool,
     session_id: Option<SluiceSessionId>,
+    requested_session: Option<SluiceSessionId>,
+    requested_session_missing: bool,
+    embedded_session: Option<SluiceSessionId>,
+    embedded_read_only: bool,
+    composer_window: Option<AsyncWindowContext>,
     histories: HashMap<SluiceSessionId, HistoryLoad>,
     transcripts: HashMap<SluiceSessionId, TranscriptProjection>,
     transcript_controls: HashMap<SluiceSessionId, TranscriptControls>,
@@ -270,6 +275,7 @@ pub(crate) struct ChatPage {
     selecting_provider: bool,
     session_before_new_session: Option<SluiceSessionId>,
     launch_error: Option<Arc<BridgeError>>,
+    provider_save_failed: bool,
     launching: bool,
     rename_input: Option<Entity<InputState>>,
     rename_input_session: Option<SluiceSessionId>,
@@ -326,7 +332,12 @@ impl ChatPage {
         cx.emit(ChatPageEvent::BackToDashboard);
     }
 
-    fn composer_view(&mut self, id: SluiceSessionId, window: &mut Window, cx: &mut Context<Self>) -> Entity<Composer> {
+    fn ensure_composer(
+        &mut self,
+        id: SluiceSessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Composer> {
         if let Some(entry) = self.composers.get(&id) {
             return entry.view.clone();
         }
@@ -584,9 +595,10 @@ impl ChatPage {
                         Button::new(labels::session_button_id(id))
                             .label(title)
                             .disabled(selected)
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.select_session(saved_session.clone(), cx)),
-                            ),
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.ensure_composer(id, window, cx);
+                                this.select_session(saved_session.clone(), cx);
+                            })),
                     );
                 }
             }
@@ -816,7 +828,7 @@ impl ChatPage {
 
     fn render_session(&mut self, id: SluiceSessionId, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.sync_transcript(id);
-        let requests = self.surface.render_requests(id, window, cx);
+        let requests = (!self.embedded_read_only).then(|| self.surface.render_requests(id, window, cx));
         let history = self.render_history(id, cx);
         let can_compose = !self.reconnect_errors.contains_key(&id)
             && (self.created_sessions.contains(&id)
@@ -832,7 +844,9 @@ impl ChatPage {
                         .iter()
                         .any(|session| session.id == id && !session.is_inspector && session.accepting_stream())
                 }));
-        let composer_view = can_compose.then(|| self.composer_view(id, window, cx));
+        let composer_view = can_compose
+            .then(|| self.composers.get(&id).map(|entry| entry.view.clone()))
+            .flatten();
         let mut body = div().flex().flex_row().gap_3().flex_1().child(history);
         let selected_tool = self
             .transcript_controls
@@ -858,12 +872,18 @@ impl ChatPage {
             .flex()
             .flex_col()
             .gap_3()
-            .child(self.render_session_header(id, window, cx))
-            .child(requests)
-            .child(body)
-            .child(self.render_options(id, cx));
-        if let Some(composer) = composer_view {
+            .children((!self.embedded_read_only).then(|| self.render_session_header(id, window, cx)))
+            .children(requests)
+            .child(body);
+        if !self.embedded_read_only {
+            content = content.child(self.render_options(id, cx));
+        }
+        if self.embedded_read_only {
+            content = content.child(crate::application_ui::labels::canvas::HARNESS_DRIVING);
+        } else if let Some(composer) = composer_view {
             content = content.child(composer);
+        } else if can_compose {
+            content = content.child(labels::COMPOSER_UNAVAILABLE);
         } else {
             content = content.child(labels::HISTORY_ONLY_SESSION);
         }
@@ -884,6 +904,21 @@ impl Render for ChatPage {
                     }
                 }))
                 .child(fullscreen);
+        }
+        if let Some(id) = self.embedded_session {
+            let mut view = div().size_full().flex().flex_col();
+            if self.session_id == Some(id) {
+                view = view.child(self.render_session(id, window, cx));
+            } else {
+                view = match &self.sessions {
+                    SessionListLoad::Loading => view.child(labels::SESSIONS_LOADING),
+                    SessionListLoad::Failed(error) => view
+                        .child(labels::SESSION_LIST_FAILED)
+                        .child(error.to_string()),
+                    SessionListLoad::Ready(_) => view.child(labels::HISTORY_ONLY_SESSION),
+                };
+            }
+            return view;
         }
         let theme = cx.theme();
         let providers_for_render = self.providers_for_render();
@@ -921,8 +956,15 @@ impl Render for ChatPage {
                 .child(labels::SESSION_ACTION_FAILED)
                 .child(error.to_string());
         }
+        if self.provider_save_failed {
+            page = page.child(crate::application_ui::labels::just_do_it::PROVIDER_SAVE_FAILED);
+        }
 
-        if let Some(id) = self.session_id.filter(|_| !self.selecting_provider) {
+        if self.requested_session_missing {
+            page = page.child(crate::application_ui::labels::tickets_ui::SESSION_NOT_FOUND);
+        } else if self.requested_session.is_some() {
+            page = page.child(labels::SESSIONS_LOADING);
+        } else if let Some(id) = self.session_id.filter(|_| !self.selecting_provider) {
             page = page.child(self.render_session(id, window, cx));
         } else {
             page = match &self.providers {
@@ -938,7 +980,7 @@ impl Render for ChatPage {
                         Button::new("chat-start-session-refresh")
                             .label(labels::NEW_SESSION)
                             .disabled(self.launching)
-                            .on_click(cx.listener(|this, _, _, cx| this.start_new_session_action(cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.start_new_session_action(window, cx))),
                     )
                     .child(
                         Button::new("chat-open-discuss-settings")
@@ -949,7 +991,7 @@ impl Render for ChatPage {
                     Button::new("chat-start-session")
                         .label(labels::NEW_SESSION)
                         .disabled(self.launching)
-                        .on_click(cx.listener(|this, _, _, cx| this.start_new_session_action(cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.start_new_session_action(window, cx))),
                 ),
                 ProviderLoad::Ready(_) => {
                     let mut choices = div()
@@ -970,8 +1012,8 @@ impl Render for ChatPage {
                                 Button::new(name.clone())
                                     .label(name.clone())
                                     .disabled(self.launching)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.start_selected_provider_action(name.clone(), cx);
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.start_selected_provider_action(name.clone(), window, cx);
                                     })),
                             )
                             .child(div().child(status));

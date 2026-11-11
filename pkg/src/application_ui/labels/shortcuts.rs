@@ -29,6 +29,8 @@ pub(crate) const LOAD_FAILED: &str = "Keyboard shortcuts could not be loaded.";
 pub(crate) const CONFIG_UNAVAILABLE: &str =
     "Keyboard shortcuts could not be loaded because settings are unavailable. Retry when settings are available.";
 pub(crate) const GLOBAL: &str = "Global";
+pub(crate) const WORKSPACE_PROJECT: &str = "Project";
+pub(crate) const WORKSPACE_TICKET: &str = "Ticket";
 pub(crate) const DEFAULT_SOURCE: &str = "Default";
 pub(crate) const USER_SOURCE: &str = "User";
 pub(crate) const UNBOUND: &str = "Unbound";

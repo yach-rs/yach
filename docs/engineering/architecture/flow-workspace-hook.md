@@ -1,5 +1,6 @@
 ---
 title: Flow Workspace Hook
+description: Aves Flow's opt-in application workspace hook and Yach's takeoff, checkpoint, restore, landing, and artifact-release behavior.
 type: architecture
 updated: 2026-11-10
 references:
@@ -7,14 +8,12 @@ references:
   - ../aves/crates/aves/src/flow/types.rs
   - ../aves/crates/aves/src/flow/actor.rs
   - ../aves/crates/aves/src/flow/checkpoints.rs
-  - pkg/src/workspace/hook.rs
+  - pkg/src/project/workspace/hook.rs
   - pkg/src/backend.rs
   - docs/engineering/architecture/workspace-lifecycle.md
 ---
 
-# Flow Workspace Hook
-
-Aves Flow exposes an opt-in `FlowAppWorkspaceHook` trait through `FlowBootOptions.app_workspace_hook`. Yach's implementation, `YachWorkspaceHook` in `pkg/src/workspace/hook.rs`, answers those calls. With no hook set, Flow's behaviour is unchanged.
+ Aves Flow exposes an opt-in `FlowAppWorkspaceHook` trait through `FlowBootOptions.app_workspace_hook`. Yach's implementation, `YachWorkspaceHook` in `pkg/src/project/workspace/hook.rs`, answers those calls. With no hook set, Flow's behaviour is unchanged.
 
 ## Steps and Yach's answers
 

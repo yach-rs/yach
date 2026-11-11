@@ -1,5 +1,6 @@
 ---
 title: Solo builder
+description: A developer shipping a product with familiar tools, seeking continuity, less supervision, and control over how work runs and ships.
 weight: 10
 ---
 

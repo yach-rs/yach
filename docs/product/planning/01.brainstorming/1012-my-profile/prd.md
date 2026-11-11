@@ -1,5 +1,6 @@
 ---
 title: 1012 My profile
+description: Undesigned personal profile and My Day surfaces, including collected Bills, their scenes, and open questions about the user's own page.
 roadmap_row: oh-yeah
 depends_on: [1003, 1004]
 type: guide

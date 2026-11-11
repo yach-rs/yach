@@ -1,0 +1,658 @@
+use std::error::Error as StdError;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use jj_lib::backend::{ChangeId, CommitId};
+use jj_lib::default_backend_factories::{default_backend_factories, default_working_copy_factories};
+use jj_lib::git;
+use jj_lib::gitignore::GitIgnoreFile;
+use jj_lib::matchers::{EverythingMatcher, NothingMatcher};
+use jj_lib::object_id::ObjectId as _;
+use jj_lib::ref_name::WorkspaceName;
+use jj_lib::repo::{ReadonlyRepo, Repo as _, StoreFactories};
+use jj_lib::repo_path::{RepoPath, RepoPathBuf};
+use jj_lib::settings::UserSettings;
+use jj_lib::working_copy::SnapshotOptions;
+use jj_lib::workspace::Workspace;
+use jj_lib::workspace::{DefaultWorkspaceLoaderFactory, WorkingCopyFactories, WorkspaceLoaderFactory};
+use tokio::runtime::Handle;
+
+use super::WorkspaceError;
+use crate::application_ui::labels::workspace as labels;
+
+/// Completes an already-written landing archive after a later stage failed.
+pub(super) async fn recover_landing(
+    execution_root: &Path,
+    config_dir: &Path,
+    execution_id: &str,
+) -> Result<Option<JjLanding>, WorkspaceError> {
+    let execution_root = execution_root.to_path_buf();
+    let archive = config_dir.join("work").join(execution_id);
+    tokio::task::spawn_blocking(move || -> Result<Option<JjLanding>, WorkspaceError> {
+        let metadata = archive.join("landing.json");
+        if !metadata.exists() {
+            return Ok(None);
+        }
+        let landing = load_landing(&metadata)?;
+        finish_archive(&archive, &execution_root)?;
+        Ok(Some(landing))
+    })
+    .await
+    .map_err(WorkspaceError::JobRecordWorker)?
+}
+
+/// Stable jj identity produced by the final execution snapshot.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct JjLanding {
+    pub(super) change_id: ChangeId,
+    pub(super) commit_id: CommitId,
+}
+
+/// Snapshots one application checkpoint and returns its committed identity.
+pub(super) async fn checkpoint(settings: &UserSettings, execution_root: &Path) -> Result<JjLanding, WorkspaceError> {
+    let (mut workspace, repo) = load_workspace_for_landing(settings, execution_root).await?;
+    let mut locked = workspace
+        .start_working_copy_mutation()
+        .await
+        .map_err(jj_error)?;
+    let options = SnapshotOptions {
+        base_ignores: GitIgnoreFile::empty()
+            .chain(
+                RepoPath::root(),
+                Path::new(".yach-flow-ignore"),
+                b"/workflow/\n/artifacts/\n",
+            )
+            .map_err(jj_error)?,
+        progress: None,
+        start_tracking_matcher: &EverythingMatcher,
+        force_tracking_matcher: &NothingMatcher,
+        max_new_file_size: u64::MAX,
+    };
+    let (tree, _) = locked
+        .locked_wc()
+        .snapshot(&options)
+        .await
+        .map_err(jj_error)?;
+    let wc_id = repo
+        .view()
+        .get_wc_commit_id(WorkspaceName::DEFAULT)
+        .ok_or(WorkspaceError::WorkingCopyCommitMissing)?;
+    let wc_commit = repo
+        .store()
+        .get_commit_async(wc_id)
+        .await
+        .map_err(jj_error)?;
+    let parent_id = wc_commit
+        .parent_ids()
+        .first()
+        .ok_or(WorkspaceError::WorkingCopyCommitMissing)?;
+    let parent = repo
+        .store()
+        .get_commit_async(parent_id)
+        .await
+        .map_err(jj_error)?;
+    if tree.tree_ids_and_labels() == parent.tree().tree_ids_and_labels() {
+        locked
+            .finish(repo.op_id().clone())
+            .await
+            .map_err(jj_error)?;
+        return Ok(JjLanding {
+            change_id: parent.change_id().clone(),
+            commit_id: parent.id().clone(),
+        });
+    }
+    let mut tx = repo.start_transaction();
+    let commit = tx
+        .repo_mut()
+        .rewrite_commit(&wc_commit)
+        .set_tree(tree.clone())
+        .write()
+        .await
+        .map_err(jj_error)?;
+    tx.repo_mut().rebase_descendants().await.map_err(jj_error)?;
+    let working_copy = tx
+        .repo_mut()
+        .new_commit(vec![commit.id().clone()], tree.clone())
+        .write()
+        .await
+        .map_err(jj_error)?;
+    tx.repo_mut()
+        .set_wc_commit(WorkspaceName::DEFAULT.to_owned(), working_copy.id().clone())
+        .map_err(jj_error)?;
+    let new_repo = tx
+        .commit("checkpoint execution workspace")
+        .await
+        .map_err(jj_error)?;
+    locked
+        .finish(new_repo.op_id().clone())
+        .await
+        .map_err(jj_error)?;
+    Ok(JjLanding {
+        change_id: commit.change_id().clone(),
+        commit_id: commit.id().clone(),
+    })
+}
+
+pub(super) async fn archive_landing(
+    execution_root: &Path,
+    config_dir: &Path,
+    execution_id: &str,
+    identity: &JjLanding,
+) -> Result<(), WorkspaceError> {
+    if let Some(existing) = recover_landing(execution_root, config_dir, execution_id).await? {
+        if existing != *identity {
+            return Err(WorkspaceError::CommitBackIdentityMismatch);
+        }
+        return Ok(());
+    }
+    let archive = config_dir.join("work").join(execution_id);
+    let metadata = archive.join("landing.json");
+    let root = execution_root.to_path_buf();
+    let identity = LandingIdentity::from_ids(&identity.change_id, &identity.commit_id);
+    tokio::task::spawn_blocking(move || archive_metadata(&archive, &metadata, &root.join(".jj"), &identity))
+        .await
+        .map_err(WorkspaceError::JobRecordWorker)??;
+    Ok(())
+}
+
+pub(super) async fn discard_workspace(execution_root: &Path) -> Result<(), WorkspaceError> {
+    let path = execution_root.join(".jj");
+    match tokio::fs::remove_dir_all(&path).await {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(WorkspaceError::JjIo { path, source }),
+    }
+}
+
+pub(super) async fn load_workspace_for_landing(
+    settings: &UserSettings,
+    execution_root: &Path,
+) -> Result<(Workspace, Arc<ReadonlyRepo>), WorkspaceError> {
+    let loader = DefaultWorkspaceLoaderFactory
+        .create(execution_root)
+        .map_err(jj_error)?;
+    let store_factories: StoreFactories = default_backend_factories();
+    let working_copy_factories: WorkingCopyFactories = default_working_copy_factories();
+    let workspace = loader
+        .load(settings, &store_factories, &working_copy_factories)
+        .map_err(jj_error)?;
+    let repo = workspace
+        .repo_loader()
+        .load_at_head()
+        .await
+        .map_err(jj_error)?;
+    Ok((workspace, repo))
+}
+
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+pub(super) struct LandingIdentity {
+    change_id: String,
+    commit_id: String,
+}
+
+impl LandingIdentity {
+    fn from_ids(change_id: &ChangeId, commit_id: &CommitId) -> Self {
+        Self {
+            change_id: change_id.hex(),
+            commit_id: commit_id.hex(),
+        }
+    }
+
+    fn change_id(&self) -> Result<ChangeId, WorkspaceError> {
+        ChangeId::try_from_hex(&self.change_id).ok_or_else(invalid_landing_id)
+    }
+
+    fn commit_id(&self) -> Result<CommitId, WorkspaceError> {
+        CommitId::try_from_hex(&self.commit_id).ok_or_else(invalid_landing_id)
+    }
+}
+
+fn archive_metadata(
+    archive: &Path,
+    marker: &Path,
+    jj_dir: &Path,
+    identity: &LandingIdentity,
+) -> Result<(), WorkspaceError> {
+    std::fs::create_dir_all(archive).map_err(|source| WorkspaceError::JjIo {
+        path: archive.to_path_buf(),
+        source,
+    })?;
+    write_identity(marker, identity)?;
+    finish_archive_paths(archive, jj_dir)
+}
+
+fn finish_archive(archive: &Path, execution_root: &Path) -> Result<(), WorkspaceError> {
+    finish_archive_paths(archive, &execution_root.join(".jj"))
+}
+
+fn finish_archive_paths(archive: &Path, jj_dir: &Path) -> Result<(), WorkspaceError> {
+    let destination = archive.join(".jj");
+    if jj_dir.exists() && !destination.exists() {
+        std::fs::rename(jj_dir, &destination).map_err(|source| WorkspaceError::JjIo {
+            path: jj_dir.to_path_buf(),
+            source,
+        })?;
+    }
+    Ok(())
+}
+
+fn write_identity(path: &Path, identity: &LandingIdentity) -> Result<(), WorkspaceError> {
+    let temporary = path.with_extension("tmp");
+    let bytes = serde_json::to_vec(identity).map_err(jj_error)?;
+    std::fs::write(&temporary, bytes).map_err(|source| WorkspaceError::JjIo {
+        path: temporary.clone(),
+        source,
+    })?;
+    std::fs::rename(&temporary, path).map_err(|source| WorkspaceError::JjIo {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+pub(super) fn load_landing(marker: &Path) -> Result<JjLanding, WorkspaceError> {
+    let identity = read_landing(marker)?;
+    Ok(JjLanding {
+        change_id: identity.change_id()?,
+        commit_id: identity.commit_id()?,
+    })
+}
+
+fn read_landing(path: &Path) -> Result<LandingIdentity, WorkspaceError> {
+    let bytes = std::fs::read(path).map_err(|source| WorkspaceError::JjIo {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    serde_json::from_slice(&bytes).map_err(jj_error)
+}
+
+/// Attaches an execution workspace to the project's existing Git object store.
+///
+/// The project worktree, index and branch are untouched; call from
+/// `spawn_blocking` because jj-lib's backend initialization is
+/// synchronous. Async jj-lib calls are driven by the caller's Tokio runtime.
+pub(crate) fn takeoff(
+    settings: &UserSettings,
+    project_root: &Path,
+    execution_root: &Path,
+    parent_id: CommitId,
+    scope: &[PathBuf],
+) -> Result<(), WorkspaceError> {
+    let runtime = Handle::try_current().map_err(jj_error)?;
+    runtime.block_on(takeoff_async(settings, project_root, execution_root, parent_id, scope))
+}
+
+async fn takeoff_async(
+    settings: &UserSettings,
+    project_root: &Path,
+    execution_root: &Path,
+    parent_id: CommitId,
+    scope: &[PathBuf],
+) -> Result<(), WorkspaceError> {
+    let execution_root = std::fs::canonicalize(execution_root).map_err(|source| WorkspaceError::JjIo {
+        path: execution_root.to_path_buf(),
+        source,
+    })?;
+    let source_repo = gix::open(project_root).map_err(jj_error)?;
+
+    let (mut workspace, repo) = Workspace::init_external_git(settings, &execution_root, source_repo.path())
+        .await
+        .map_err(jj_error)?;
+
+    let mut tx = repo.start_transaction();
+    {
+        let backend = git::get_git_backend(tx.repo().store()).map_err(jj_error)?;
+        backend
+            .import_head_commits([&parent_id])
+            .map_err(jj_error)?;
+        let commit = tx
+            .repo()
+            .store()
+            .get_commit_async(&parent_id)
+            .await
+            .map_err(jj_error)?;
+        tx.repo_mut().add_head(&commit).await.map_err(jj_error)?;
+    }
+    let base = tx
+        .repo()
+        .store()
+        .get_commit_async(&parent_id)
+        .await
+        .map_err(jj_error)?;
+    let wc_commit = tx
+        .repo_mut()
+        .new_commit(vec![parent_id.clone()], base.tree())
+        .write()
+        .await
+        .map_err(jj_error)?;
+    tx.repo_mut()
+        .set_wc_commit(WorkspaceName::DEFAULT.to_owned(), wc_commit.id().clone())
+        .map_err(jj_error)?;
+    let repo = tx
+        .commit("initialize execution workspace")
+        .await
+        .map_err(jj_error)?;
+    if !scope.is_empty() {
+        let mut locked = workspace
+            .start_working_copy_mutation()
+            .await
+            .map_err(jj_error)?;
+        let mut paths = scope
+            .iter()
+            .map(|path| RepoPathBuf::from_relative_path(path).map_err(jj_error))
+            .collect::<Result<Vec<_>, _>>()?;
+        let root_ignore = RepoPathBuf::from_relative_path(Path::new(".gitignore")).map_err(jj_error)?;
+        if !paths.contains(&root_ignore) {
+            paths.push(root_ignore);
+        }
+        for path in scope {
+            let mut ancestor = PathBuf::new();
+            let components = path.components().collect::<Vec<_>>();
+            for component in components.iter().take(components.len().saturating_sub(1)) {
+                ancestor.push(component);
+                let ignore_path = ancestor.join(".gitignore");
+                let ignore_path = RepoPathBuf::from_relative_path(&ignore_path).map_err(jj_error)?;
+                if !paths.contains(&ignore_path) {
+                    paths.push(ignore_path);
+                }
+            }
+        }
+        locked
+            .locked_wc()
+            .set_sparse_patterns(paths)
+            .await
+            .map_err(jj_error)?;
+        locked
+            .finish(repo.op_id().clone())
+            .await
+            .map_err(jj_error)?;
+    }
+    workspace
+        .check_out(repo.op_id().clone(), None, &wc_commit)
+        .await
+        .map_err(jj_error)?;
+
+    Ok(())
+}
+
+fn jj_error(error: impl StdError + Send + Sync + 'static) -> WorkspaceError {
+    WorkspaceError::Jj(Box::new(error))
+}
+
+fn invalid_landing_id() -> WorkspaceError {
+    jj_error(io::Error::new(io::ErrorKind::InvalidData, labels::INVALID_ARCHIVED_ID))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use gix::object::tree::EntryKind;
+    use jj_lib::backend::CommitId;
+    use jj_lib::config::{ConfigLayer, ConfigSource, StackedConfig};
+    use jj_lib::object_id::ObjectId as _;
+    use jj_lib::settings::UserSettings;
+    use tempfile::TempDir;
+
+    use super::{checkpoint, takeoff};
+
+    fn assert_landed_tree(project_root: &Path, commit_hex: &str, expected_parent: &str) {
+        let repo = gix::open(project_root).unwrap();
+        let id = gix::ObjectId::from_hex(commit_hex.as_bytes()).unwrap();
+        let commit = repo.find_commit(id).unwrap();
+        let parents = commit
+            .parent_ids()
+            .map(|parent| parent.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(parents, [expected_parent]);
+        let tree = commit.tree().unwrap();
+        let source = tree
+            .lookup_entry_by_path("src/main.rs")
+            .unwrap()
+            .unwrap()
+            .object()
+            .unwrap();
+        assert_eq!(source.data, b"agent source\n");
+        assert!(
+            tree.lookup_entry_by_path("target/debug/output")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            tree.lookup_entry_by_path("workflow/trigger.json")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            tree.lookup_entry_by_path("artifacts/node/result")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    fn settings() -> UserSettings {
+        let mut user = ConfigLayer::empty(ConfigSource::User);
+        user.set_value("user.name", "Fixture Author").unwrap();
+        user.set_value("user.email", "fixture@example.invalid")
+            .unwrap();
+        let mut config = StackedConfig::with_defaults();
+        config.add_layer(user);
+        UserSettings::from_config(config).unwrap()
+    }
+
+    fn project(root: &Path) -> String {
+        let repo = gix::init(root).unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src/main.rs"), "committed source\n").unwrap();
+        fs::write(root.join("README.md"), "committed readme\n").unwrap();
+        fs::write(root.join(".gitignore"), "target/\n*.log\n").unwrap();
+        let source = repo.write_blob(b"committed source\n").unwrap().detach();
+        let readme = repo.write_blob(b"committed readme\n").unwrap().detach();
+        let ignore = repo.write_blob(b"target/\n*.log\n").unwrap().detach();
+        let mut tree = repo
+            .edit_tree(gix::ObjectId::empty_tree(repo.object_hash()))
+            .unwrap();
+        tree.upsert("src/main.rs", EntryKind::Blob, source).unwrap();
+        tree.upsert("README.md", EntryKind::Blob, readme).unwrap();
+        tree.upsert(".gitignore", EntryKind::Blob, ignore).unwrap();
+        let tree_id = tree.write().unwrap().detach();
+        let signature = gix::actor::SignatureRef {
+            name: "Fixture Author".into(),
+            email: "fixture@example.invalid".into(),
+            time: "1700000000 +0000",
+        };
+        let commit = repo
+            .commit_as(
+                signature,
+                signature,
+                "HEAD",
+                "fixture",
+                tree_id,
+                std::iter::empty::<gix::ObjectId>(),
+            )
+            .unwrap();
+        repo.index_from_tree(&tree_id)
+            .unwrap()
+            .write(Default::default())
+            .unwrap();
+        commit.detach().to_string()
+    }
+
+    fn collect_files(path: &Path, current: &Path, files: &mut Vec<(PathBuf, Vec<u8>)>) {
+        for entry in fs::read_dir(current).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_name() == ".git" {
+                continue;
+            }
+            let entry_path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                collect_files(path, &entry_path, files);
+            } else if entry.file_type().unwrap().is_file() {
+                files.push((
+                    entry_path.strip_prefix(path).unwrap().to_path_buf(),
+                    fs::read(entry_path).unwrap(),
+                ));
+            }
+        }
+    }
+
+    fn bytes(path: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut files = Vec::new();
+        collect_files(path, path, &mut files);
+        files.sort_by(|left, right| left.0.cmp(&right.0));
+        files
+    }
+
+    #[tokio::test]
+    async fn takeoff_and_checkpoint_keep_only_agent_changes() {
+        let temp = TempDir::new().unwrap();
+        let project_root = temp.path().join("project");
+        let execution_root = temp.path().join("execution");
+        let config_dir = temp.path().join("config");
+        fs::create_dir_all(&project_root).unwrap();
+        fs::create_dir_all(&execution_root).unwrap();
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::create_dir_all(execution_root.join("workflow")).unwrap();
+        fs::write(execution_root.join("workflow/trigger.json"), "{}").unwrap();
+        fs::create_dir_all(execution_root.join("artifacts/node")).unwrap();
+        fs::write(execution_root.join("artifacts/node/result"), "scratch").unwrap();
+        let parent = project(&project_root);
+        let project_index = fs::read(project_root.join(".git/index")).unwrap();
+        let project_config = fs::read(project_root.join(".git/config")).unwrap();
+        let project_before = bytes(&project_root);
+        fs::write(project_root.join("README.md"), "uncommitted user edit\n").unwrap();
+        fs::write(project_root.join("untracked.txt"), "untracked user file\n").unwrap();
+        let project_after_edits = bytes(&project_root);
+        let parent_id = CommitId::try_from_hex(&parent).unwrap();
+
+        let checkout_root = execution_root.clone();
+        let takeoff_project_root = project_root.clone();
+        let user_settings = settings();
+        tokio::task::spawn_blocking(move || {
+            takeoff(&user_settings, &takeoff_project_root, &checkout_root, parent_id, &[])
+        })
+        .await
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(
+            fs::read(execution_root.join("src/main.rs")).unwrap(),
+            b"committed source\n"
+        );
+        assert_eq!(
+            fs::read(execution_root.join("README.md")).unwrap(),
+            b"committed readme\n"
+        );
+        assert!(!execution_root.join("untracked.txt").exists());
+        assert!(execution_root.join(".jj").is_dir());
+        assert!(!execution_root.join(".git").exists());
+        assert!(!project_root.join(".jj").exists());
+        assert_ne!(project_before, project_after_edits);
+        assert_eq!(bytes(&project_root), project_after_edits);
+        fs::write(execution_root.join("src/main.rs"), "agent source\n").unwrap();
+        fs::create_dir_all(execution_root.join("target/debug")).unwrap();
+        fs::write(execution_root.join("target/debug/output"), "scratch").unwrap();
+        let user_settings = settings();
+        let landed = checkpoint(&user_settings, &execution_root).await.unwrap();
+        assert_landed_tree(&project_root, &landed.commit_id.hex(), &parent);
+        let again = checkpoint(&user_settings, &execution_root).await.unwrap();
+        assert_eq!(landed, again);
+        assert_eq!(bytes(&project_root), project_after_edits);
+        assert_eq!(fs::read(project_root.join(".git/index")).unwrap(), project_index);
+        assert_eq!(fs::read(project_root.join(".git/config")).unwrap(), project_config);
+        assert_eq!(
+            gix::open(&project_root)
+                .unwrap()
+                .head_id()
+                .unwrap()
+                .to_string(),
+            parent
+        );
+    }
+
+    #[tokio::test]
+    async fn scoped_takeoff_materializes_only_requested_paths() {
+        let temp = TempDir::new().unwrap();
+        let project_root = temp.path().join("project");
+        let execution_root = temp.path().join("execution");
+        fs::create_dir_all(&project_root).unwrap();
+        fs::create_dir_all(&execution_root).unwrap();
+        let parent = project(&project_root);
+        let user_settings = settings();
+        let parent_id = CommitId::try_from_hex(&parent).unwrap();
+        let config_dir = temp.path().join("config");
+        fs::create_dir_all(&config_dir).unwrap();
+        let takeoff_project_root = project_root.clone();
+        let takeoff_execution_root = execution_root.clone();
+        tokio::task::spawn_blocking(move || {
+            takeoff(
+                &user_settings,
+                &takeoff_project_root,
+                &takeoff_execution_root,
+                parent_id,
+                &[PathBuf::from("src")],
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            fs::read(execution_root.join("src/main.rs")).unwrap(),
+            b"committed source\n"
+        );
+        assert!(!execution_root.join("README.md").exists());
+        assert_eq!(
+            fs::read(execution_root.join(".gitignore")).unwrap(),
+            b"target/\n*.log\n"
+        );
+        fs::write(execution_root.join("src/main.rs"), "agent source\n").unwrap();
+        fs::write(execution_root.join("src/build.log"), "scratch\n").unwrap();
+        let user_settings = settings();
+        let landed = checkpoint(&user_settings, &execution_root).await.unwrap();
+        let repo = gix::open(&project_root).unwrap();
+        let id = gix::ObjectId::from_hex(landed.commit_id.hex().as_bytes()).unwrap();
+        let tree = repo.find_commit(id).unwrap().tree().unwrap();
+        let source = tree
+            .lookup_entry_by_path("src/main.rs")
+            .unwrap()
+            .unwrap()
+            .object()
+            .unwrap();
+        assert_eq!(source.data, b"agent source\n");
+        assert!(
+            tree.lookup_entry_by_path("src/build.log")
+                .unwrap()
+                .is_none()
+        );
+        let readme = tree
+            .lookup_entry_by_path("README.md")
+            .unwrap()
+            .unwrap()
+            .object()
+            .unwrap();
+        assert_eq!(readme.data, b"committed readme\n");
+    }
+
+    #[tokio::test]
+    async fn unchanged_checkpoint_reuses_parent_commit() {
+        let temp = TempDir::new().unwrap();
+        let project_root = temp.path().join("project");
+        let execution_root = temp.path().join("execution");
+        fs::create_dir_all(&project_root).unwrap();
+        fs::create_dir_all(&execution_root).unwrap();
+        let parent = project(&project_root);
+        let parent_id = CommitId::try_from_hex(&parent).unwrap();
+        let user_settings = settings();
+        let project_path = project_root.clone();
+        let execution_path = execution_root.clone();
+        tokio::task::spawn_blocking(move || takeoff(&user_settings, &project_path, &execution_path, parent_id, &[]))
+            .await
+            .unwrap()
+            .unwrap();
+        let first = checkpoint(&settings(), &execution_root).await.unwrap();
+        let second = checkpoint(&settings(), &execution_root).await.unwrap();
+        assert_eq!(first.commit_id.hex(), parent);
+        assert_eq!(second, first);
+    }
+}

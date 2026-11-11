@@ -1,8 +1,10 @@
 # UI — Shared Presentation
 
-Owns the shared shell, its overlay surfaces, appearance, reusable components, and the application text catalog. Peer feature modules: `delivery_ui/` owns the dashboard; `chat_ui/` owns the Chat page. The peer `config_ui/` owns user-facing settings and configuration screens. Do not create placeholder pages to populate the layout.
+Owns the shared shell, its overlay surfaces, appearance, reusable components, and the application text catalog. Peer feature modules: `dashboard_ui/` owns the dashboard; `chat_ui/` owns the Chat page. The peer `config_ui/` owns user-facing settings and configuration screens. Do not create placeholder pages to populate the layout.
 
 ## Ownership
+
+**1002 approved target, not yet implemented:** the shell gains Project and Ticket workspaces. `delivery_ui/` becomes `dashboard_ui/` over real tickets; ticket full pages and the flyover move to `tickets_ui/`, while `canvas_ui/` renders agent-written Rhai layouts using themed Yach blocks. The overlay manager still retains and coordinates the flyover. Commands gain project/ticket context; retain workspace scopes for Back to project, available from Ticket and navigating to its Project workspace. Scripts invoke registered commands only, never a separate script-action registry. Existing owner descriptions below describe current code until implementation moves it.
 
 - `shell/`, `overlays/`, `theme/`, `components/`, `labels/`, and `adapters/` are peer directories that each own one concern. Keep the native event loop in `frontend.rs`, tray infrastructure in `application_runtime/`, and backend communication in `bridges/`.
 - `shell/view.rs` holds `YachUserInterface`, which composes the retained workspace view with one retained overlay owner, `overlays/manager.rs`. The view creates `workspace_focus_handle` before constructing the manager so the manager's first-launch `open_initial` can capture its weak return handle through the existing focus-return machinery — there is no second focus system. `shell/presentation.rs` composes the workspace view, `shell/workspace.rs` holds the workspace enum (Delivery and Chat variants), and `shell/services.rs` owns cloneable prepared UI inputs (including live configuration watches and the shared serialized shell-state writer) plus the settings-surface factory. `shell/mod.rs` holds module declarations and explicit re-exports only. `frontend.rs` uses only `YachUserInterface` and `UserInterfaceInputs` for the UI boundary; initialization remains before window creation and native lifecycle/tray ownership stays in the frontend.
@@ -14,7 +16,7 @@ Owns the shared shell, its overlay surfaces, appearance, reusable components, an
 - `theme/` owns appearance defaults and changes; load [theme rules](theme/AGENTS.md).
 - `components/` owns the shared Kit import surface and genuinely repeated presentation; load [component rules](components/AGENTS.md).
 - The peer `config_ui/` owns every user-facing preference/configuration screen; load [settings rules](../config_ui/AGENTS.md). There is no separate config page hierarchy.
-- Peer feature UI modules: `delivery_ui/` (9-fixture dashboard with fixed data across 6 phases) and `chat_ui/` (phase-independent Chat interface). Their `AGENTS.md` files are local authority; integration remains in the shell.
+- Peer feature UI modules: `dashboard_ui/` (9-fixture dashboard with fixed data across 6 phases) and `chat_ui/` (phase-independent Chat interface). Their `AGENTS.md` files are local authority; integration remains in the shell.
 - `labels/` owns all application-authored display text and formatting, including text consumed by CLI, errors, and feature pages; load [label rules](labels/AGENTS.md). Do not create inline or feature-local label catalogs.
 - Keep feature-specific dialogs and supporting views beside their feature page. Shared UI must not import a feature's private implementation.
 

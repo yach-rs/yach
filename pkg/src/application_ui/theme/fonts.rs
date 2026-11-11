@@ -7,8 +7,8 @@ use std::{
 };
 
 use gpui::{
-    App, Global, HighlightStyle, IntoElement, ParentElement as _, RenderOnce, StyleRefinement, Styled, TextAlign,
-    Window, div, px, relative, rems,
+    App, Global, HighlightStyle, IntoElement, ParentElement as _, RenderOnce, SharedString, StyleRefinement, Styled,
+    TextAlign, Window, div, px, relative, rems,
 };
 use gpui_kit::base::text::{CodeBlock, TextView as BaseTextView, TextViewStyle as BaseTextViewStyle};
 use gpui_kit::component::{ActiveTheme as _, Theme};
@@ -98,27 +98,52 @@ enum HeadingSize {
     Ticket,
 }
 
-#[derive(Clone, Copy, IntoElement)]
+#[derive(Clone, IntoElement)]
 struct HeadingText {
-    text: &'static str,
+    text: SharedString,
     size: HeadingSize,
 }
 
 const DEFAULT_HEADING_FAMILY: &str = "Lora";
 
 /// Renders a page title using the active pairing's heading role.
-pub(crate) fn page_heading(text: &'static str) -> impl IntoElement {
+pub(crate) fn page_heading(text: impl Into<SharedString>) -> impl IntoElement {
     HeadingText {
-        text,
+        text: text.into(),
         size: HeadingSize::Page,
     }
 }
 
 /// Renders a delivery title using the active pairing's heading role.
-pub(crate) fn ticket_heading(text: &'static str) -> impl IntoElement {
+pub(crate) fn ticket_heading(text: impl Into<SharedString>) -> impl IntoElement {
     HeadingText {
-        text,
+        text: text.into(),
         size: HeadingSize::Ticket,
+    }
+}
+
+/// Renders literal code using Kit's current monospace role.
+pub(crate) fn code_text(text: impl Into<SharedString>) -> impl IntoElement {
+    CodeText { text: text.into() }
+}
+
+#[derive(IntoElement)]
+struct CodeText {
+    text: SharedString,
+}
+
+impl RenderOnce for CodeText {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "The appearance owner applies Kit's monospace role"
+    )]
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .font_family(theme.mono_font_family.clone())
+            .bg(theme.muted)
+            .p_2()
+            .child(self.text)
     }
 }
 

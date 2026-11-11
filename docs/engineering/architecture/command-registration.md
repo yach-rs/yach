@@ -1,5 +1,6 @@
 ---
 title: Command Registration
+description: Decentralized compile-time registration of native desktop commands, their stable identities, scopes, shortcuts, and execution entry points.
 type: architecture
 updated: 2026-10-31
 references:
@@ -11,8 +12,6 @@ references:
   - pkg/src/application_ui/overlays/command_palette.rs
   - pkg/src/application_ui/shell/view.rs
 ---
-
-# Command Registration
 
 The inherited native shell uses `linkme::distributed_slice` for decentralized, compile-time command registration. Each command is a static `&'static dyn Command` placed into the `COMMANDS` slice from the file that owns it; no runtime registration call exists. These desktop commands are not the Lexomis harness commands described in [Product](../../../PRODUCT.md).
 

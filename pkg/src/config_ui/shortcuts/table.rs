@@ -6,7 +6,7 @@ use crate::application_runtime::Workspace;
 use crate::application_ui::{
     BindingSource, EffectiveBinding, EffectiveBindingProvider,
     components::{Button, Input},
-    labels::{chat as chat_labels, dashboard as delivery_labels, shortcuts},
+    labels::{chat as chat_labels, dashboard as dashboard_labels, shortcuts},
 };
 use crate::utils::error::YachError;
 use crate::utils::host_os::host_os;
@@ -206,8 +206,10 @@ fn row_id(key: BindingKey) -> ElementId {
     id.push('#');
     id.push_str(match key.workspace {
         Workspace::Global => "global",
-        Workspace::Delivery => "delivery",
+        Workspace::Dashboard => "delivery",
         Workspace::Chat => "chat",
+        Workspace::Project => "project",
+        Workspace::Ticket => "ticket",
     });
     ElementId::Name(id.into())
 }
@@ -229,8 +231,10 @@ pub(super) fn display_sequence(sequence: &str) -> String {
 pub(super) fn workspace_label(workspace: Workspace) -> &'static str {
     match workspace {
         Workspace::Global => shortcuts::GLOBAL,
-        Workspace::Delivery => delivery_labels::WORKSPACE_DELIVERY,
+        Workspace::Dashboard => dashboard_labels::WORKSPACE_DASHBOARD,
         Workspace::Chat => chat_labels::WORKSPACE_CHAT,
+        Workspace::Project => shortcuts::WORKSPACE_PROJECT,
+        Workspace::Ticket => shortcuts::WORKSPACE_TICKET,
     }
 }
 

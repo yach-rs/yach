@@ -7,6 +7,10 @@ use corv::DiscussBroadcast;
 use kea::KnowledgeBroadcast;
 use tyto::MessagingBroadcast;
 
+use crate::gate::GateBroadcast;
+use crate::project::ProjectBroadcast;
+use crate::ticket::TicketBroadcast;
+
 /// Aggregate broadcast contract for Yach consumers.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum YachBroadcast {
@@ -20,6 +24,12 @@ pub enum YachBroadcast {
     Knowledge(KnowledgeBroadcast),
     /// Messaging events.
     Messaging(MessagingBroadcast),
+    /// Project record changes.
+    Project(ProjectBroadcast),
+    /// Gate decisions for downstream ticket coordination.
+    Gate(GateBroadcast),
+    /// Durable ticket changes.
+    Ticket(TicketBroadcast),
     /// Script execution events from Aves Tasks.
     Scripts(TasksBroadcast),
 }
@@ -62,6 +72,24 @@ impl From<KnowledgeBroadcast> for YachBroadcast {
 impl From<MessagingBroadcast> for YachBroadcast {
     fn from(event: MessagingBroadcast) -> Self {
         Self::Messaging(event)
+    }
+}
+
+impl From<ProjectBroadcast> for YachBroadcast {
+    fn from(event: ProjectBroadcast) -> Self {
+        Self::Project(event)
+    }
+}
+
+impl From<GateBroadcast> for YachBroadcast {
+    fn from(event: GateBroadcast) -> Self {
+        Self::Gate(event)
+    }
+}
+
+impl From<TicketBroadcast> for YachBroadcast {
+    fn from(event: TicketBroadcast) -> Self {
+        Self::Ticket(event)
     }
 }
 

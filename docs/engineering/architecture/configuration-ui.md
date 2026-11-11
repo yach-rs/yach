@@ -1,5 +1,6 @@
 ---
 title: Configuration UI
+description: Ownership of the retained Settings and Keyboard Shortcuts views, their configuration areas, and typed preference persistence.
 type: architecture
 updated: 2026-10-31
 references:
@@ -18,8 +19,6 @@ references:
   - pkg/src/application_ui/overlays/manager.rs
   - pkg/src/application_runtime/config.rs
 ---
-
-# Configuration UI
 
 This describes the inherited settings implementation. `config_ui/` owns the `ApplicationSettings` sheet and the `KeyboardShortcuts` editor as retained views. The shell's `OverlayManager` retains **wrapper structs** (`ApplicationSettingsOverlay`, `KeyboardShortcutsOverlay`) holding `Option<Entity<_>>`; these are plain Rust structs, not GPUI entities.
 

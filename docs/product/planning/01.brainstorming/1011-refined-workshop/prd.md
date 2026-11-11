@@ -1,7 +1,8 @@
 ---
 title: 1011 Refined Workshop
+description: Proposed detailed Workshop room screens and Terrain views, including research on hardware root keys for machine pairing.
 roadmap_row: oh-yeah
-depends_on: [1005, 1008]
+depends_on: [1006, 1008]
 type: guide
 updated: 2026-11-09
 references:
@@ -58,7 +59,7 @@ Related: 1008 Workshop and its full pages · [Oh yeah story](../../../overview/0
 
 The detailed screens inside the Workshop's **Publication** room: choosing and connecting pushers (one per destination: GitHub, crates.io, a Yach pusher for sharing with teammates), what each does at its destination (open a PR, merge on green, cut a release), and whether a shepherd session works the result through review using pusher-backed tools. Agents never hold a pusher's credential. Includes the publication researcher's replays of past publications.
 
-Related: 1008 Workshop and its full pages · 1007 Publishing (the pushers themselves) · [Oh yeah story](../../../overview/03.stories/0000-onboarding/oh-yeah.md#merge-without-babysitting) (open-source contributor, Bill 03 for Publication) · [archived orchestration draft](../../../zarchives/early-iterations/orchestration.md) (ORCH-10a, ORCH-10c).
+Related: 1008 Workshop and its full pages · 1005 Publishing (external-destination pushers) · 1007 Coordination (encrypted sharing through the Yach pusher) · [Oh yeah story](../../../overview/03.stories/0000-onboarding/oh-yeah.md#merge-without-babysitting) (open-source contributor, Bill 03 for Publication) · [archived orchestration draft](../../../zarchives/early-iterations/orchestration.md) (ORCH-10a, ORCH-10c).
 
 ### Open
 
@@ -105,7 +106,7 @@ Sharing with teammates (what you share with someone known by their key, encrypte
 
 **Status:** Research in progress — not an approved design  
 **Updated:** 2026-11-05  
-**Related:** [Archived orchestration draft](../../../zarchives/early-iterations/orchestration.md) · 1005 Machine · [Refined Terrain screens](#refined-terrain-screens) (where machine pairing and keys are done, inside the Workshop's Terrain room)
+**Related:** [Archived orchestration draft](../../../zarchives/early-iterations/orchestration.md) · 1006 Machine · [Refined Terrain screens](#refined-terrain-screens) (where machine pairing and keys are done, inside the Workshop's Terrain room)
 
 This page records agreed product direction for envelope encryption and hardware-held root keys, with evidence gathered in the [hardware-root-keys external notes](../../../../external/hardware-keys/hardware-root-keys.md). Evidence below is summarized from that page; one scout finding was corrected after verification against Yubico's documentation. Nothing here is a verified cryptographic design.
 

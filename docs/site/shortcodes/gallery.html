@@ -1,0 +1,12 @@
+<section class="gallery-row">
+  <div class="gallery-description">
+    <h2 class="gallery-title">{{ label | default(value="Storyboard") | escape }}</h2>
+    <a class="gallery-link" href="{{ src | escape }}">Open gallery</a>
+  </div>
+  <div class="gallery-strip" tabindex="0" role="region" aria-label="{{ label | default(value='Storyboard') | escape }} thumbnails">
+    <a href="{{ src | escape }}">
+      <img src="{{ src | escape }}" width="{{ width | default(value=160) }}" height="{{ height | default(value=90) }}" alt="{{ title | escape }}" loading="lazy">
+      <span class="gallery-caption">{{ title | escape }}</span>
+    </a>
+  </div>
+</section>

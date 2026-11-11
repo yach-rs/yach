@@ -11,13 +11,13 @@ use corv::{
     dispatch_load_session, dispatch_remove_session, dispatch_rename_session, dispatch_set_config_option,
     send_new_session,
 };
-use gpui::Context;
+use gpui::{Context, VisualContext as _, Window};
 use tokio::{runtime::Handle, sync::watch};
 
 use super::{ChatPage, ConfigOptionsLoad, ProviderLoad, SessionListLoad, SessionSurface};
 use crate::{
     application_runtime::AssistantReadingSettings,
-    application_ui::labels::chat as labels,
+    application_ui::{labels::chat as labels, shell::services::DomainServices},
     bridges::{BridgeError, DiscussBridge},
     chat_ui::transcript::HistoryLoad,
 };
@@ -79,6 +79,11 @@ impl ChatPage {
             sessions: SessionListLoad::Loading,
             session_menu_open: false,
             session_id: None,
+            requested_session: None,
+            requested_session_missing: false,
+            embedded_session: None,
+            embedded_read_only: false,
+            composer_window: None,
             histories: HashMap::new(),
             transcripts: HashMap::new(),
             transcript_controls: HashMap::new(),
@@ -88,6 +93,7 @@ impl ChatPage {
             selecting_provider: false,
             session_before_new_session: None,
             launch_error: None,
+            provider_save_failed: false,
             launching: false,
             rename_input: None,
             rename_input_session: None,
@@ -108,6 +114,56 @@ impl ChatPage {
         page.load_providers(cx);
         page.load_sessions(cx);
         page
+    }
+
+    /// Construct a retained chat surface pinned to a durable session identity.
+    pub(crate) fn new_embedded(
+        bridge: DiscussBridge,
+        domains: &DomainServices,
+        assistant_reading: watch::Receiver<AssistantReadingSettings>,
+        session_id: SluiceSessionId,
+        read_only: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut page = Self::new(
+            bridge,
+            domains.runtime.clone(),
+            domains.requests.clone(),
+            assistant_reading,
+            cx,
+        );
+        page.embedded_session = Some(session_id);
+        page.embedded_read_only = read_only;
+        page.ensure_composer(session_id, window, cx)
+            .update(cx, |composer, cx| composer.set_read_only(read_only, cx));
+        page
+    }
+
+    /// Apply the freshly read durable driver without losing the retained draft.
+    pub(crate) fn set_embedded_read_only(&mut self, read_only: bool, reconnect: bool, cx: &mut Context<Self>) {
+        if self.embedded_read_only == read_only {
+            return;
+        }
+        self.embedded_read_only = read_only;
+        if let Some(id) = self.embedded_session {
+            if let Some(composer) = self.composers.get(&id) {
+                composer.view.update(cx, |view, cx| {
+                    view.set_read_only(read_only || reconnect, cx);
+                    if !read_only && !reconnect {
+                        view.resume_queued(cx);
+                    }
+                });
+            }
+            if !read_only
+                && reconnect
+                && let Some(session) = self.session_info(id).cloned()
+            {
+                self.session_id = None;
+                self.select_session(session, cx);
+            }
+        }
+        cx.notify();
     }
 
     pub(super) fn load_providers(&mut self, cx: &mut Context<Self>) {
@@ -202,11 +258,35 @@ impl ChatPage {
                         Ok(output) => SessionListLoad::Ready(output.sessions),
                         Err(error) => SessionListLoad::Failed(Arc::new(error)),
                     };
+                    if let Some(id) = this.requested_session.take() {
+                        if let Some(session) = this.session_info(id).cloned() {
+                            this.select_session(session, cx);
+                        } else {
+                            this.requested_session_missing = true;
+                        }
+                    }
+                    if let Some(id) = this.embedded_session
+                        && this.session_id != Some(id)
+                        && let Some(session) = this.session_info(id).cloned()
+                    {
+                        this.select_session(session, cx);
+                    }
                     cx.notify();
                 });
             }
         })
         .detach();
+    }
+
+    /// Navigate to an existing provider session without creating a new one.
+    pub(crate) fn open_existing_session(&mut self, id: SluiceSessionId, cx: &mut Context<Self>) {
+        self.requested_session_missing = false;
+        if let Some(session) = self.session_info(id).cloned() {
+            self.select_session(session, cx);
+        } else {
+            self.requested_session = Some(id);
+            self.load_sessions(cx);
+        }
     }
 
     fn start_new_session(&mut self, provider_name: String, cx: &mut Context<Self>) {
@@ -215,6 +295,7 @@ impl ChatPage {
         }
         self.launching = true;
         self.launch_error = None;
+        self.provider_save_failed = false;
         self.action_error = None;
         let session_id = SluiceSessionId::new();
         if let Err(error) = self
@@ -230,30 +311,52 @@ impl ChatPage {
         let bus = self.bus.clone();
         let bridge = self.bridge.clone();
         let runtime = self.runtime.clone();
+        let mut window = self.composer_window.clone();
         let task = runtime.spawn(async move {
             dispatch_new_session_request(
                 &bridge,
                 &bus,
                 NewSessionInput {
                     sluice_session_id: session_id,
-                    agent_key: provider_name,
+                    agent_key: provider_name.clone(),
                     session_name: Some(labels::DEFAULT_SESSION_NAME.to_owned()),
+                    session_cwd: None,
                     setup: Some(DiscussSessionSetup::Provider {
                         config_overrides: Default::default(),
                     }),
                 },
             )
             .await
+            .map(|output| (output, provider_name, bus))
         });
         cx.spawn(async move |weak, app| {
             let result = task.await.unwrap_or_else(|error| {
                 tracing::error!(%error, "Chat session startup task failed");
                 Err(BridgeError::ServiceUnavailable)
             });
+            if result.is_ok()
+                && let Some(window) = window.as_mut()
+                && let Some(page) = weak.upgrade()
+            {
+                let _ = window.update_window_entity(&page, |page, window, cx| {
+                    page.ensure_composer(session_id, window, cx);
+                });
+            }
             let _ = weak.update(app, |this, cx| {
                 this.launching = false;
                 match result {
-                    Ok(_) => {
+                    Ok((_, provider, bus)) => {
+                        let task = this.runtime.spawn(async move {
+                            crate::application_runtime::save_last_chat_provider(&bus, &provider).await
+                        });
+                        cx.spawn(async move |weak, cx| {
+                            let failed = !matches!(task.await, Ok(Ok(())));
+                            let _ = weak.update(cx, |page, cx| {
+                                page.provider_save_failed = failed;
+                                cx.notify();
+                            });
+                        })
+                        .detach();
                         this.reset_options_for_session(session_id);
                         this.session_id = Some(session_id);
                         this.created_sessions.insert(session_id);
@@ -274,10 +377,11 @@ impl ChatPage {
     }
 
     /// Starts directly for one configured provider or opens provider selection.
-    pub(crate) fn start_new_session_action(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn start_new_session_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.launching {
             return;
         }
+        self.composer_window = Some(window.to_async(cx));
         self.navigation_away_from_current_session(cx);
         self.session_before_new_session = self.session_id;
         self.selecting_provider = true;
@@ -286,10 +390,11 @@ impl ChatPage {
         self.refresh_providers_for_start(None, cx);
     }
 
-    pub(super) fn start_selected_provider_action(&mut self, name: String, cx: &mut Context<Self>) {
+    pub(super) fn start_selected_provider_action(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.launching {
             return;
         }
+        self.composer_window = Some(window.to_async(cx));
         self.provider_action_generation = next_provider_action_generation(self.provider_action_generation);
         self.refresh_providers_for_start(Some(name), cx);
     }
@@ -315,6 +420,7 @@ impl ChatPage {
     pub(super) fn select_session(&mut self, session: DiscussSessionInfo, cx: &mut Context<Self>) {
         let id = session.sluice_session_id;
         let saved_session = session.clone();
+        let read_only = self.embedded_read_only;
         if self.session_id == Some(id) {
             return;
         }
@@ -340,7 +446,11 @@ impl ChatPage {
             match loaded {
                 Err(error) => Err(error),
                 Ok(output) => {
-                    let (generation, recovery_error) = reconnect_saved_session(&bridge, &bus, id, &saved_session).await;
+                    let (generation, recovery_error) = if read_only {
+                        (None, None)
+                    } else {
+                        reconnect_saved_session(&bridge, &bus, id, &saved_session).await
+                    };
                     Ok((output, generation, recovery_error))
                 }
             }
@@ -371,6 +481,12 @@ impl ChatPage {
                                 this.reconnect_errors.insert(id, error);
                             } else {
                                 this.reconnect_errors.remove(&id);
+                                if let Some(composer) = this.composers.get(&id) {
+                                    composer.view.update(cx, |view, cx| {
+                                        view.set_read_only(this.embedded_read_only, cx);
+                                        view.resume_queued(cx);
+                                    });
+                                }
                             }
                         }
                         Err(error) => {
@@ -667,6 +783,10 @@ async fn reconnect_saved_session(
                 .find(|session| session.id == id)
         })
         .map(|session| session.connection_generation);
+    let session_cwd = match bridge.ticket_session_root(id).await {
+        Ok(root) => root,
+        Err(error) => return (generation, Some(Arc::new(error))),
+    };
     let result = dispatch_new_session_request(
         bridge,
         bus,
@@ -674,6 +794,7 @@ async fn reconnect_saved_session(
             sluice_session_id: id,
             agent_key: saved.agent_name.clone(),
             session_name: Some(saved.session_name.clone()),
+            session_cwd,
             setup: None,
         },
     )

@@ -1,5 +1,6 @@
 ---
 title: Overlay Lifecycle
+description: Shared overlay coordination, retained surfaces, transition phases, generations, and focus return in the native shell.
 type: architecture
 updated: 2026-11-03
 references:
@@ -12,8 +13,6 @@ references:
   - pkg/src/delivery_ui/flyover.rs
   - pkg/src/application_ui/shell/view.rs
 ---
-
-# Overlay Lifecycle
 
 This is inherited shell behavior, not a Yach coding-workspace specification. The overlay variants have been extended with a new delivery-ticket surface.
 

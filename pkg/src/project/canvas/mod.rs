@@ -1,0 +1,18 @@
+//! Pure, backend-owned contract for agent-authored ticket canvases.
+
+mod blocks;
+mod builtins;
+mod check;
+mod engine;
+mod version;
+
+pub use blocks::CanvasErrorReason;
+pub(crate) use blocks::{CanvasBlock, CanvasError, CanvasErrorKind, CommandCall, CommandScope, StatusKind};
+pub(crate) use builtins::{
+    CanvasBuiltins, CanvasCommit, CanvasController, CanvasDecision, CanvasDisplayLevel, CanvasGate, CanvasGateState,
+    CanvasLanding, CanvasSelection, CanvasSelectionKind, CanvasSession, CanvasSlotValue, CanvasStage,
+    CanvasStageStatus, CanvasSurface, CanvasTicket,
+};
+pub(crate) use check::{CanvasCheckContext, check_script_set};
+pub(crate) use engine::{CanvasEngine, evaluate_script};
+pub(crate) use version::{CanvasScript, CanvasScriptSet, upgrade_script_set};

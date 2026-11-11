@@ -12,6 +12,7 @@ use aves::config::{
 };
 
 use crate::backend::YachBackend;
+use crate::ticket::{CAPABILITIES_SECTION, CapabilitySettings};
 use crate::utils::error::YachError;
 
 const KEYBINDING_OVERRIDES_VERSION: u32 = 1;
@@ -21,6 +22,84 @@ const APPEARANCE_SECTION: &str = "appearance";
 const ASSISTANT_READING_SECTION: &str = "assistant_reading";
 const KEYBINDING_OVERRIDES_SECTION: &str = "keybinding_overrides";
 const SHELL_STATE_SECTION: &str = "shell_state";
+const CONTINUE_IN_SECTION: &str = "continue_in";
+const CHAT_PROVIDER_SECTION: &str = "chat_provider";
+static CHAT_PROVIDER_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+struct ChatProviderSettings {
+    last_used: Option<String>,
+}
+
+pub(crate) async fn load_last_chat_provider(context: &BusRpcContext) -> Result<Option<String>, ConfigError> {
+    let result = dispatch_get_config_section(
+        context,
+        GetConfigSectionInput {
+            section: CHAT_PROVIDER_SECTION.to_owned(),
+        },
+    )
+    .await?;
+    Ok(serde_json::from_value::<ChatProviderSettings>(result.value)?.last_used)
+}
+
+pub(crate) async fn save_last_chat_provider(context: &BusRpcContext, provider: &str) -> Result<(), ConfigError> {
+    let _guard = CHAT_PROVIDER_WRITE.lock().await;
+    let value = serde_json::json!({ "last_used": provider });
+    dispatch_save_config_section(
+        context,
+        SaveConfigSectionInput {
+            section: CHAT_PROVIDER_SECTION.to_owned(),
+            value,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+/// The destination used by the primary Continue action.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ContinueTarget {
+    #[default]
+    Harness,
+    Editor,
+    Forge,
+}
+
+/// Editor arguments are stored as individual argv entries, never shell text.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct ContinueSettings {
+    pub(crate) target: ContinueTarget,
+    pub(crate) editor_argv: Vec<String>,
+}
+
+pub(crate) async fn load_continue_settings(context: &BusRpcContext) -> Result<ContinueSettings, ConfigError> {
+    let result = dispatch_get_config_section(
+        context,
+        GetConfigSectionInput {
+            section: CONTINUE_IN_SECTION.to_owned(),
+        },
+    )
+    .await?;
+    Ok(serde_json::from_value(result.value)?)
+}
+
+pub(crate) async fn save_continue_settings(
+    context: &BusRpcContext,
+    settings: &ContinueSettings,
+) -> Result<(), ConfigError> {
+    dispatch_save_config_section(
+        context,
+        SaveConfigSectionInput {
+            section: CONTINUE_IN_SECTION.to_owned(),
+            value: serde_json::to_value(settings)?,
+        },
+    )
+    .await?;
+    Ok(())
+}
 
 pub(crate) fn setup_config(config_dir: Option<PathBuf>) -> Result<PathBuf, YachError> {
     let data_dir = match config_dir {
@@ -152,9 +231,11 @@ impl Default for AssistantReadingSettings {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub(crate) enum Workspace {
     Global,
-    #[serde(alias = "Read", alias = "Write", alias = "Organize")]
-    Delivery,
+    #[serde(alias = "Read", alias = "Write", alias = "Organize", rename = "Delivery")]
+    Dashboard,
     Chat,
+    Project,
+    Ticket,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -233,7 +314,7 @@ impl Default for ShellStateSettings {
     fn default() -> Self {
         Self {
             first_launch_complete: false,
-            last_workspace: Workspace::Delivery,
+            last_workspace: Workspace::Dashboard,
         }
     }
 }
@@ -249,6 +330,18 @@ pub(crate) async fn register(app: &YachBackend, enabled: watch::Sender<bool>) ->
                 Ok(())
             }
         });
+    service
+        .register_section(RegisterSectionInput { registration })
+        .await?;
+    let registration = SectionRegistration::new::<CapabilitySettings>(CAPABILITIES_SECTION)?;
+    service
+        .register_section(RegisterSectionInput { registration })
+        .await?;
+    let registration = SectionRegistration::new::<ContinueSettings>(CONTINUE_IN_SECTION)?;
+    service
+        .register_section(RegisterSectionInput { registration })
+        .await?;
+    let registration = SectionRegistration::new::<ChatProviderSettings>(CHAT_PROVIDER_SECTION)?;
     service
         .register_section(RegisterSectionInput { registration })
         .await?;
@@ -682,7 +775,7 @@ mod tests {
                 "last_workspace": legacy
             });
             let settings: ShellStateSettings = serde_json::from_value(value).unwrap();
-            assert_eq!(settings.last_workspace, Workspace::Delivery);
+            assert_eq!(settings.last_workspace, Workspace::Dashboard);
         }
 
         let settings: KeybindingOverridesSettings = serde_json::from_value(serde_json::json!({
@@ -695,7 +788,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(settings.bindings.len(), 1);
-        assert_eq!(settings.bindings[0].workspace, Workspace::Delivery);
+        assert_eq!(settings.bindings[0].workspace, Workspace::Dashboard);
         assert_eq!(settings.bindings[0].command_id, "yach.select-read");
     }
 
@@ -730,7 +823,7 @@ mod tests {
             },
             BindingOverride {
                 command_id: "command.read".to_owned(),
-                workspace: Workspace::Delivery,
+                workspace: Workspace::Dashboard,
                 binding: Some("ctrl+shift+r".to_owned()),
             },
         ];
@@ -812,7 +905,7 @@ mod tests {
                 },
                 BindingOverride {
                     command_id: "write.save".to_owned(),
-                    workspace: Workspace::Delivery,
+                    workspace: Workspace::Dashboard,
                     binding: None,
                 },
             ],

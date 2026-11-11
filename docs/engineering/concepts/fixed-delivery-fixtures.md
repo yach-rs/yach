@@ -1,5 +1,6 @@
 ---
 title: Fixed Delivery Fixtures
+description: Nine code-defined example tickets across six Lexomis phases, shared by the dashboard, navigator, and flyover without live orchestration.
 type: concept
 updated: 2026-11-03
 references:
@@ -7,8 +8,6 @@ references:
   - pkg/src/application_ui/labels/dashboard.rs
   - pkg/src/application_ui/labels/flyover.rs
 ---
-
-# Fixed Delivery Fixtures
 
 Code-defined inventory of nine illustrative deliveries across six Lexomis phases, presented by the delivery dashboard and its flyover. No live provider, chat session, or scheduling backs these tickets; they exist to demonstrate the approved composition.
 

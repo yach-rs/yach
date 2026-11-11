@@ -8,10 +8,9 @@ use gpui::{
 };
 use tokio::sync::watch;
 
+use super::super::commands::{self, Command, CommandScope};
 use crate::application_runtime::{KeybindingOverridesSettings, Workspace};
 use crate::utils::host_os::host_os;
-
-use super::super::commands::{self, Command, CommandScope};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum BindingSource {
@@ -44,6 +43,8 @@ impl EffectiveBindingProvider {
             let workspaces = match command.scope() {
                 CommandScope::Global => &[Workspace::Global][..],
                 CommandScope::Workspaces(workspaces) => workspaces,
+                CommandScope::Project => &[Workspace::Project, Workspace::Ticket],
+                CommandScope::Ticket => &[Workspace::Ticket],
             };
             for &workspace in workspaces {
                 let override_row = settings
@@ -138,8 +139,10 @@ pub(crate) fn init(cx: &mut App, mut updates: watch::Receiver<KeybindingOverride
 pub(crate) fn workspace_key_context(workspace: Workspace) -> &'static str {
     match workspace {
         Workspace::Global => "YachWorkspaceGlobal",
-        Workspace::Delivery => "YachWorkspaceDelivery",
+        Workspace::Dashboard => "YachWorkspaceDelivery",
         Workspace::Chat => "YachWorkspaceChat",
+        Workspace::Project => "YachWorkspaceProject",
+        Workspace::Ticket => "YachWorkspaceTicket",
     }
 }
 
@@ -329,7 +332,7 @@ mod tests {
                 command_id: "yach.open-command-palette",
                 label: "Command palette",
                 keystrokes: Some("ctrl+q".to_owned()),
-                workspace: Workspace::Delivery,
+                workspace: Workspace::Dashboard,
                 source: BindingSource::SavedOverride,
             },
         ]);
@@ -343,10 +346,10 @@ mod tests {
             provider
                 .bindings()
                 .iter()
-                .any(|row| { row.command_id == "yach.open-command-palette" && row.workspace == Workspace::Delivery })
+                .any(|row| { row.command_id == "yach.open-command-palette" && row.workspace == Workspace::Dashboard })
         );
 
-        let overlaps = provider.overlapping("other", Workspace::Delivery, "ctrl+k");
+        let overlaps = provider.overlapping("other", Workspace::Dashboard, "ctrl+k");
         assert!(
             overlaps
                 .iter()
@@ -358,10 +361,10 @@ mod tests {
                 .any(|row| row.command_id == "yach.open-command-palette")
         );
         assert!(!overlaps.iter().any(|row| {
-            (row.command_id == "yach.open-command-palette" && row.workspace == Workspace::Delivery)
+            (row.command_id == "yach.open-command-palette" && row.workspace == Workspace::Dashboard)
                 || (row.command_id == "yach.open-keyboard-shortcuts" && row.workspace == Workspace::Chat)
         }));
         assert!(super::scopes_overlap(Workspace::Global, Workspace::Chat));
-        assert!(!super::scopes_overlap(Workspace::Delivery, Workspace::Chat));
+        assert!(!super::scopes_overlap(Workspace::Dashboard, Workspace::Chat));
     }
 }

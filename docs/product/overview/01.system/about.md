@@ -1,5 +1,6 @@
 ---
 title: About Yach
+description: Yach's purpose, product principles, and core concepts for organizing coding work around the agents and tools people already use.
 weight: 1
 ---
 

@@ -1,5 +1,6 @@
 ---
 title: Small team
+description: A small team's goals for sharing review context and keeping documentation current without requiring everyone to change their existing tools.
 weight: 14
 ---
 

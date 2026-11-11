@@ -1,5 +1,6 @@
 ---
 title: Chat Transcript Projection
+description: How typed Corv stream events become bounded chat transcripts, tool details, and separately retained permission and elicitation requests.
 type: architecture
 updated: 2026-10-31
 references:
@@ -10,8 +11,6 @@ references:
   - pkg/src/chat_ui/composer.rs
   - pkg/src/bridges/discuss/state.rs
 ---
-
-# Chat Transcript Projection
 
 Typed consumer-boundary projection of Corv's serialized ACP session stream. Provider JSON is interpreted only in `view_model.rs`; rendering receives typed data and treats every provider-supplied string, path, and image source as data. Live events, persisted turns, and actionable requests are retained separately and merged into a bounded transcript.
 

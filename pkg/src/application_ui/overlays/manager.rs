@@ -7,26 +7,29 @@ use gpui::{
     Pixels, Point, Render, Subscription, Task, WeakFocusHandle, Window, div, prelude::Styled as _,
 };
 
-use crate::application_runtime::Workspace as BindingWorkspace;
-use crate::application_ui::labels::flyover as labels;
-use crate::delivery_ui::TicketId;
-use crate::delivery_ui::flyover::{TicketFlyover, TicketFlyoverEvent};
-
 use super::super::adapters::keyboard::EffectiveBindingProvider;
-use super::super::commands::Command;
+use super::super::commands::CommandContext;
+use super::super::shell::services::DomainServices;
 use super::super::shell::services::{SettingsSurfaceClose, UserInterfaceSurfaces};
-
 use super::application_settings::ApplicationSettingsOverlay;
 use super::command_palette::{CommandPaletteOverlay, PaletteEvent, Transition};
 use super::coordinator::{Overlay, OverlayCoordinator, TransitionPhase, transition_element};
 use super::keyboard_shortcuts::KeyboardShortcutsOverlay;
-use super::topbar_menu::{MenuEvent, ShortcutResolver, TopbarMenuOverlay};
+use super::topbar_menu::{MenuConfiguration, MenuEvent, ShortcutResolver, TopbarMenuOverlay};
+use crate::application_runtime::AssistantReadingSettings;
+use crate::application_runtime::Workspace as BindingWorkspace;
+use crate::bridges::DiscussBridge;
+use crate::ticket::{Ticket, TicketId};
+use crate::tickets_ui::{TicketFlyover, TicketFlyoverEvent, TicketPageEvent};
+use tokio::sync::watch;
 
 /// Application effects requested by an overlay after its own interaction completes.
 pub(crate) enum HostEvent {
-    ExecuteCommand(&'static dyn Command),
+    ExecuteCommand(&'static str, CommandContext),
     SettingsPresented,
     Dismissed,
+    OpenTicket(Ticket),
+    OpenSession(corv::SluiceSessionId),
 }
 
 /// Owns overlay identity, retained surfaces, subscriptions and transition completion.
@@ -34,19 +37,22 @@ pub(crate) struct OverlayManager {
     coordinator: OverlayCoordinator,
     surfaces: std::rc::Rc<dyn UserInterfaceSurfaces>,
     workspace: BindingWorkspace,
+    context: CommandContext,
     settings: ApplicationSettingsOverlay,
     shortcuts: KeyboardShortcutsOverlay,
     palette: Option<Entity<CommandPaletteOverlay>>,
     menu: Option<Entity<TopbarMenuOverlay>>,
     ticket_flyover: Option<Entity<TicketFlyover>>,
     selected_ticket: Option<TicketId>,
+    ticket_inputs: Option<(DomainServices, DiscussBridge, watch::Receiver<AssistantReadingSettings>)>,
+    pending_ticket_event: Option<HostEvent>,
     palette_events: Option<Subscription>,
     menu_events: Option<Subscription>,
     ticket_flyover_events: Option<Subscription>,
     transition_generation: Option<u64>,
     transition_task: Option<Task<()>>,
     focus_generation: Option<(Overlay, u64)>,
-    pending_command: Option<&'static dyn Command>,
+    pending_command: Option<(&'static str, CommandContext)>,
     settings_presented: bool,
     dismissal_pending: bool,
     menu_revealed: bool,
@@ -69,12 +75,15 @@ impl OverlayManager {
             coordinator,
             surfaces,
             workspace,
+            context: CommandContext::None,
             settings: ApplicationSettingsOverlay::default(),
             shortcuts: KeyboardShortcutsOverlay::default(),
             palette: None,
             menu: None,
             ticket_flyover: None,
             selected_ticket: None,
+            ticket_inputs: None,
+            pending_ticket_event: None,
             palette_events: None,
             menu_events: None,
             ticket_flyover_events: None,
@@ -119,7 +128,14 @@ impl OverlayManager {
         self.request_dismiss();
     }
 
-    /// Opens the selected fixture in the existing retained application overlay owner.
+    pub(crate) fn set_ticket_inputs(
+        &mut self,
+        inputs: (DomainServices, DiscussBridge, watch::Receiver<AssistantReadingSettings>),
+    ) {
+        self.ticket_inputs = Some(inputs);
+    }
+
+    /// Opens a durable ticket in the retained application overlay owner.
     pub(crate) fn open_ticket_flyover(&mut self, ticket: TicketId, window: &Window, cx: &App) {
         self.selected_ticket = Some(ticket);
         self.prepare_surface(Overlay::TicketFlyover);
@@ -128,6 +144,11 @@ impl OverlayManager {
 
     pub(crate) fn set_workspace(&mut self, workspace: BindingWorkspace) {
         self.workspace = workspace;
+    }
+
+    pub(crate) fn set_command_context(&mut self, context: CommandContext, cx: &mut Context<Self>) {
+        self.context = context;
+        cx.notify();
     }
 
     fn prepare_surface(&mut self, overlay: Overlay) {
@@ -154,7 +175,7 @@ impl OverlayManager {
                         }
                     }
                     MenuEvent::Execute(command) => {
-                        host.pending_command = Some(*command);
+                        host.pending_command = Some((command.id(), host.context.clone()));
                         host.request_dismiss();
                     }
                 }
@@ -183,7 +204,7 @@ impl OverlayManager {
                         }
                     }
                     MenuEvent::Execute(command) => {
-                        host.pending_command = Some(*command);
+                        host.pending_command = Some((command.id(), host.context.clone()));
                         host.request_dismiss();
                     }
                 }
@@ -199,10 +220,13 @@ impl OverlayManager {
         });
         menu.update(cx, |menu, cx| {
             menu.configure(
-                self.coordinator.current() == Some(Overlay::TopbarMenu),
-                self.menu_revealed,
-                self.workspace,
-                resolver,
+                MenuConfiguration {
+                    open: self.coordinator.current() == Some(Overlay::TopbarMenu),
+                    revealed: self.menu_revealed,
+                    workspace: self.workspace,
+                    context: self.context.clone(),
+                    shortcut_resolver: resolver,
+                },
                 window,
                 cx,
             );
@@ -298,9 +322,12 @@ impl OverlayManager {
             }
             Overlay::CommandPalette => {
                 let workspace = self.workspace;
+                let context = self.context.clone();
                 let surface = self
                     .palette
-                    .get_or_insert_with(|| cx.new(|cx| CommandPaletteOverlay::new(workspace, window, cx)))
+                    .get_or_insert_with(|| {
+                        cx.new(|cx| CommandPaletteOverlay::new(workspace, context.clone(), window, cx))
+                    })
                     .clone();
                 let transition = Transition {
                     phase: self.coordinator.phase(),
@@ -311,9 +338,10 @@ impl OverlayManager {
                     && self.focus_generation != Some((overlay, transition.generation));
                 surface.update(cx, |palette, cx| {
                     if prepare_open {
-                        palette.prepare_open(workspace, transition, window, cx);
+                        palette.prepare_open(workspace, context.clone(), transition, window, cx);
                     } else {
-                        palette.set_workspace(workspace);
+                        palette.set_workspace(workspace, cx);
+                        palette.set_context(context.clone(), cx);
                         if transition.phase.is_none() {
                             palette.clear_transition();
                         } else {
@@ -326,7 +354,7 @@ impl OverlayManager {
                         match event {
                             PaletteEvent::Dismiss => host.request_dismiss(),
                             PaletteEvent::Execute(command) => {
-                                host.pending_command = Some(*command);
+                                host.pending_command = Some((command.id(), host.context.clone()));
                                 host.request_dismiss();
                             }
                         }
@@ -336,18 +364,44 @@ impl OverlayManager {
                 surface.into_any_element()
             }
             Overlay::TicketFlyover => {
-                let ticket = self
-                    .selected_ticket
-                    .expect(labels::SELECTED_FIXTURE_MISSING);
+                let ticket = self.selected_ticket.clone()?;
+                let (domains, bridge, reading) = self.ticket_inputs.clone()?;
+                if self
+                    .ticket_flyover
+                    .as_ref()
+                    .is_some_and(|surface| surface.read(cx).ticket_id() != &ticket)
+                {
+                    self.ticket_flyover = None;
+                    self.ticket_flyover_events = None;
+                }
                 let surface = self
                     .ticket_flyover
-                    .get_or_insert_with(|| cx.new(|cx| TicketFlyover::new(ticket, window, cx)))
+                    .get_or_insert_with(|| {
+                        cx.new(|cx| TicketFlyover::new(ticket, domains, bridge, reading, window, cx))
+                    })
                     .clone();
-                surface.update(cx, |surface, cx| surface.select_ticket(ticket, window, cx));
                 if self.ticket_flyover_events.is_none() {
-                    self.ticket_flyover_events = Some(cx.subscribe(&surface, |host, _, event, cx| {
+                    self.ticket_flyover_events = Some(cx.subscribe(&surface, |host, surface, event, cx| {
                         match event {
                             TicketFlyoverEvent::DismissRequested => host.request_dismiss(),
+                            TicketFlyoverEvent::OpenTicket(ticket) => {
+                                host.pending_ticket_event = Some(HostEvent::OpenTicket(ticket.clone()));
+                                host.request_dismiss();
+                            }
+                            TicketFlyoverEvent::Page(TicketPageEvent::ExecuteCommand(id, context)) => {
+                                if let Some(ticket) = surface.read(cx).ticket(cx) {
+                                    host.pending_ticket_event = Some(HostEvent::OpenTicket(ticket));
+                                }
+                                host.pending_command = Some((*id, context.clone()));
+                                host.request_dismiss();
+                            }
+                            TicketFlyoverEvent::Page(TicketPageEvent::OpenSession(id)) => {
+                                host.pending_ticket_event = Some(HostEvent::OpenSession(*id));
+                                host.request_dismiss();
+                            }
+                            TicketFlyoverEvent::Page(TicketPageEvent::Dashboard | TicketPageEvent::Commands) => {
+                                host.request_dismiss()
+                            }
                         }
                         cx.notify();
                     }));
@@ -416,8 +470,11 @@ impl Render for OverlayManager {
                 self.dismissal_pending = false;
                 cx.emit(HostEvent::Dismissed);
             }
-            if let Some(command) = self.pending_command.take() {
-                cx.emit(HostEvent::ExecuteCommand(command));
+            if let Some(event) = self.pending_ticket_event.take() {
+                cx.emit(event);
+            }
+            if let Some((command, context)) = self.pending_command.take() {
+                cx.emit(HostEvent::ExecuteCommand(command, context));
             }
         }
         let menu = self.configure_menu(window, cx);

@@ -25,8 +25,11 @@ use tyto::MessagingError;
 
 use crate::application_runtime::MessagingCredentialsError;
 use crate::application_ui::labels::errors as labels;
+use crate::gate::GateError;
+use crate::project::ProjectError;
 #[cfg(feature = "qa")]
 use crate::qa::QaError;
+use crate::ticket::{TicketError, TicketStorageError};
 
 /// Typed failures from Yach's application and composed domains.
 #[derive(Debug, Error)]
@@ -76,6 +79,15 @@ pub enum YachError {
     /// Messaging credential storage or lifecycle operation failed.
     #[error(transparent)]
     Credentials(#[from] MessagingCredentialsError),
+    /// A Project operation failed.
+    #[error(transparent)]
+    Project(#[from] ProjectError),
+    /// A Gate operation failed.
+    #[error(transparent)]
+    Gate(#[from] GateError),
+    /// A Ticket operation failed.
+    #[error(transparent)]
+    Ticket(#[from] TicketError),
     /// Two compiled-in commands declared the same stable identity.
     #[error("{}", labels::duplicate_command_id(.0))]
     DuplicateCommandId(&'static str),
@@ -125,6 +137,9 @@ pub(crate) fn client_error_details(error: &YachError) -> Value {
         YachError::AlreadyRunning => ("yach", "already_running"),
         YachError::ConfigServiceUnavailable => ("yach", "config_service_unavailable"),
         YachError::Credentials(_) => ("yach", "credentials"),
+        YachError::Project(error) => ("project", error.rpc_code()),
+        YachError::Gate(error) => ("gate", error.rpc_code()),
+        YachError::Ticket(error) => ("ticket", error.rpc_code()),
         YachError::DuplicateCommandId(_) => ("yach", "duplicate_command_id"),
         YachError::Tray(_) => ("yach", "tray"),
         YachError::Menu(_) => ("yach", "menu"),
@@ -139,4 +154,10 @@ pub(crate) fn client_error_details(error: &YachError) -> Value {
         YachError::ActivationTimeout(_) => ("yach", "activation_timeout"),
     };
     json!({"domain": domain, "code": code, "message": labels::operation_failed(domain)})
+}
+
+impl From<TicketStorageError> for YachError {
+    fn from(error: TicketStorageError) -> Self {
+        Self::Ticket(error.into())
+    }
 }

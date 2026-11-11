@@ -1,5 +1,6 @@
 ---
 title: "0000 Onboarding: 01 - OK"
+description: The shared first-use journey from provider setup and meeting Sonya to a Just do it ticket, the first approval, and the Flows unlock.
 weight: 60
 ---
 
@@ -21,15 +22,15 @@ weight: 60
 
 Three first-chat layouts are drawn and none is chosen as the default yet: one calm column, the chat beside a ledger of what she set up, and her orientation written as a short note.
 
-![Calm column: Sonya asks for a directory, orients herself and shows Project, Just do it and Session as inline cards](01.ok/1-calm-column.png)
+{{< gallery(src="01.ok/1-calm-column.png", width=1585, height=992, title="Calm column: Sonya asks for a directory, orients herself and shows Project, Just do it and Session as inline cards") >}}
 
-![Chat and what I set up: the same conversation with a live ledger; facts are read-only, choices carry Edit](01.ok/2-setup-ledger.png)
+{{< gallery(src="01.ok/2-setup-ledger.png", width=1585, height=992, title="Chat and what I set up: the same conversation with a live ledger; facts are read-only, choices carry Edit") >}}
 
-![A note from Sonya: her orientation as a short signed note, then the conversation continues](01.ok/3-letter.png)
+{{< gallery(src="01.ok/3-letter.png", width=1584, height=993, title="A note from Sonya: her orientation as a short signed note, then the conversation continues") >}}
 
-![The app grows around her: just after the first Approve, Flows enables and the other views stay visible but disabled](01.ok/4-app-grows.png)
+{{< gallery(src="01.ok/4-app-grows.png", width=1586, height=992, title="The app grows around her: just after the first Approve, Flows enables and the other views stay visible but disabled") >}}
 
-![Bill 01, the welcome: a once-only full-window takeover with Sonya's letter, "Unlocked: Flows" and Let's build something real](01.ok/5-bill-01.png)
+{{< gallery(src="01.ok/5-bill-01.png", width=1585, height=992, title="Bill 01, the welcome: a once-only full-window takeover with Sonya's letter, \"Unlocked: Flows\" and Let's build something real") >}}
 
 ## What comes after
 

@@ -12,6 +12,37 @@ document.querySelectorAll('.sidebar nav h3').forEach(heading => {
   group.append(summary, list);
 });
 
+const shipped = new Set([...document.querySelectorAll('.roadmap-card[href*="/04.shipped/"]')]
+  .map(card => new URL(card.href).pathname.match(/\/04\.shipped\/(\d+)(?:-|\/)/)?.[1]));
+
+document.querySelectorAll('.roadmap-card').forEach(async card => {
+  const line = document.createElement('p');
+  line.className = 'roadmap-dependencies';
+  try {
+    const response = await fetch(card.href);
+    if (!response.ok) throw new Error(`Dependencies unavailable: ${response.status}`);
+    const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+    const dependencies = page.querySelector('#document')?.dataset.dependsOn;
+    if (!dependencies) return;
+    line.append('Depends on: ');
+    dependencies.split(',').forEach((value, index) => {
+      const id = value.trim();
+      if (index) line.append(', ');
+      if (shipped.has(id)) {
+        const completed = document.createElement('s');
+        completed.textContent = id;
+        line.append(completed);
+      } else {
+        line.append(id);
+      }
+    });
+  } catch (error) {
+    line.textContent = 'Dependencies unavailable';
+    console.error(error);
+  }
+  card.append(line);
+});
+
 const gallery = document.querySelector('#design-gallery');
 if (!gallery) return;
 const imagePattern = /\.(png|jpe?g|webp|gif|svg)(?:[?#]|$)/i;
@@ -46,25 +77,23 @@ async function loadGallery() {
     groups.get(folder).push({url, title});
   }
   for (const [folder, images] of groups) {
-    const heading = document.createElement('h2');
-    heading.textContent = folder ? `Designs · ${folder.replace(/\/$/, '').replace(/[-_]+/g, ' ')}` : 'Designs';
-    const grid = document.createElement('div');
-    grid.className = 'design-grid';
+    const title = folder ? `Designs · ${folder.replace(/\/$/, '').replace(/[-_]+/g, ' ')}` : 'Designs';
+    const row = document.querySelector('#gallery-row').content.firstElementChild.cloneNode(true);
+    row.querySelector('.gallery-title').textContent = title;
+    row.querySelector('.gallery-link').href = images[0].url;
+    const strip = row.querySelector('.gallery-strip');
+    strip.setAttribute('aria-label', `${title} thumbnails`);
+    const thumbnail = strip.firstElementChild;
+    strip.replaceChildren();
     for (const {url, title} of images) {
-      const figure = document.createElement('figure');
-      const anchor = document.createElement('a');
-      anchor.href = url;
-      const image = document.createElement('img');
-      image.src = url;
-      image.alt = title;
-      image.loading = 'lazy';
-      anchor.append(image);
-      const caption = document.createElement('figcaption');
-      caption.textContent = title;
-      figure.append(anchor, caption);
-      grid.append(figure);
+      const item = thumbnail.cloneNode(true);
+      item.href = url;
+      item.querySelector('img').src = url;
+      item.querySelector('img').alt = title;
+      item.querySelector('.gallery-caption').textContent = title;
+      strip.append(item);
     }
-    gallery.append(heading, grid);
+    gallery.append(row);
   }
   gallery.hidden = !gallery.children.length;
 }
@@ -97,8 +126,9 @@ function setupViewer() {
   document.addEventListener('click', event => {
     const anchor = event.target.closest('#design-gallery a, #document a');
     if (!anchor || !imagePattern.test(anchor.href) || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    const container = anchor.closest('#design-gallery, #document');
-    items = [...container.querySelectorAll('a[href]')]
+    const row = anchor.closest('.gallery-row');
+    const container = row || anchor.closest('#design-gallery, #document');
+    items = [...container.querySelectorAll(row ? '.gallery-strip a[href]' : 'a[href]')]
       .filter(item => imagePattern.test(item.href))
       .map(item => ({url: item.href, title: item.querySelector('img')?.alt || item.textContent.trim()}));
     event.preventDefault();

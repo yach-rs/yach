@@ -1,5 +1,6 @@
 ---
 title: Appearance Runtime
+description: How the appearance owner initializes GPUI Kit, registers fonts and themes, restores preferences, and watches for changes.
 type: reference
 updated: 2026-11-03
 references:
@@ -10,8 +11,6 @@ references:
   - pkg/src/application_ui/shell/view.rs
   - pkg/src/application_runtime/config.rs
 ---
-
-# Appearance Runtime
 
 This documents inherited appearance behavior. See [Design context](../../../DESIGN.md) for the distinction between source-app choices and Yach design approval.
 

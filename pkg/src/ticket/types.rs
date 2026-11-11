@@ -1,0 +1,437 @@
+use aves::auth::AvesAuthError;
+use aves::bus::DispatchContextError;
+use aves::flow::{FlowError, FlowExecutionId, FlowId};
+use aves::runtime::GeneratedCallError;
+use aves::utils::database::DatabaseError;
+use corv::SluiceSessionId;
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use super::storage_error::TicketStorageError;
+use crate::application_ui::labels::ticket as labels;
+use crate::gate::GateError;
+use crate::gate::GateRule;
+use crate::project::ProjectError;
+
+/// Identity of a durable Ticket, distinct from Flow and fixture identities.
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(transparent)]
+pub struct TicketId(pub String);
+
+/// The project record referenced by a Ticket.
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(transparent)]
+pub struct ProjectId(pub String);
+
+/// Configuration for the existing non-interactive agent actor.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentConfig {
+    pub provider: String,
+    pub agent: String,
+    pub prompt: String,
+    pub max_turns: Option<u64>,
+    pub max_tool_calls: Option<u64>,
+    pub timeout_seconds: Option<u64>,
+    pub max_ticks: Option<u64>,
+    pub max_duration_ms: Option<u64>,
+    pub sluice_mcp_enabled: bool,
+}
+
+/// Configuration for an interactive session actor.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InteractiveConfig {
+    pub provider: String,
+}
+
+/// A regular Flow source, either referenced or composed at launch.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ChildSource {
+    Referenced {
+        #[schemars(with = "String")]
+        flow_id: FlowId,
+    },
+    Agent {
+        config: AgentConfig,
+    },
+    Interactive {
+        config: InteractiveConfig,
+    },
+}
+
+/// The stage pair is represented together, so it cannot omit its gate.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StageDefinition {
+    pub child: ChildSource,
+    pub gate: GateRule,
+    /// Project-resolved permission sets attached to this stage's child Flow.
+    #[serde(default)]
+    pub permission_set_ids: Vec<String>,
+}
+
+/// A publication has a child Flow but no gate.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum SequenceDefinition {
+    Stage { stage: StageDefinition },
+    Publication { child: ChildSource },
+}
+
+/// Outcome of a stage that was started.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum FinishedStage {
+    Completed,
+    OverrideSettled,
+    Declined,
+}
+
+/// Persisted per-entry execution status.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum EntryStatus {
+    Upcoming,
+    Running,
+    /// Flow rejected start and reconciliation found no execution.
+    LaunchFailed,
+    Finished {
+        outcome: FinishedStage,
+    },
+    NeverStartedDeclined,
+}
+
+/// Actual Project landing evidence, independent of gate policy.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum StageLandingState {
+    Landed { record_location: String, has_work: bool },
+    NotLanded { reason: Option<String> },
+    Unavailable,
+}
+
+/// Durable gate evaluation and the pending opening effect.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SequenceState {
+    pub landing: StageLandingState,
+    pub gate: crate::gate::GateEvaluation,
+    pub effect_pending: bool,
+    /// Durable result remains visible after the ticket advances or closes.
+    #[serde(default)]
+    pub effect_outcome: Option<OpeningEffectOutcome>,
+}
+
+/// Result of processing one stage's create-only ref effect.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum OpeningEffectOutcome {
+    Done {
+        local_ref: String,
+        commit_id: String,
+    },
+    LandingAbsent {
+        reason: Option<String>,
+    },
+    NoWork,
+    RefOccupied,
+    /// Project returned a ref that does not identify this run's landed work.
+    CommitIdentityMismatch,
+    CommitBackFailed {
+        code: String,
+    },
+}
+
+/// Provider continuity is unknown after restart until Discuss reports readiness.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum InteractiveSessionState {
+    UnknownInterrupted,
+    Ready,
+}
+
+/// A durable open-gate effect awaiting the commit-back owner.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingOpeningEffect {
+    pub ticket_id: TicketId,
+    pub stage_number: u32,
+    #[schemars(with = "String")]
+    pub flow_id: FlowId,
+    #[schemars(with = "String")]
+    pub execution_id: FlowExecutionId,
+}
+
+/// Persisted, non-stringly classification of a failed launch attempt.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum LaunchFailure {
+    StartRejected,
+    FlowOperation,
+    Workspace,
+    LandingUnavailable,
+    Storage,
+    InvalidStage,
+    /// A claimed settle has no matching durable Flow execution.
+    SettleExecutionMissing,
+}
+
+/// Close reason is distinct from the status of the final child.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum CloseReason {
+    Completed,
+    Published,
+    Declined,
+}
+
+/// Durable Ticket lifecycle state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum TicketState {
+    Active,
+    Closed { reason: CloseReason },
+}
+
+/// User-facing approval policy for a stage.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ApprovalBehavior {
+    NormalCompletion,
+    Override,
+}
+
+/// A sequence entry and its distinct one-run Flow identities.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketEntry {
+    pub stage_number: u32,
+    pub definition: SequenceDefinition,
+    pub status: EntryStatus,
+    #[schemars(with = "Option<String>")]
+    pub child_flow_id: Option<FlowId>,
+    #[schemars(with = "Option<String>")]
+    pub execution_id: Option<FlowExecutionId>,
+    /// The durable interactive session identity for this stage, if one was started.
+    pub session_id: Option<SluiceSessionId>,
+    /// Live provider evidence, not inferred from the persisted session identity.
+    #[serde(default)]
+    pub session_state: Option<InteractiveSessionState>,
+    /// Most recent launch failure, cleared when an execution is adopted.
+    #[serde(default)]
+    pub launch_failure: Option<LaunchFailure>,
+    /// Last durable terminal evidence and gate evaluation.
+    #[serde(default)]
+    pub sequence_state: Option<SequenceState>,
+    /// Explains when a reopened stage uses a Git ref instead of an earlier workspace record.
+    #[serde(default)]
+    pub reopen_reason: Option<String>,
+}
+
+/// Ticket-owned ordered shape and progress; a Ticket is not an Aves Flow.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Ticket {
+    pub id: TicketId,
+    pub project_id: ProjectId,
+    pub title: String,
+    pub state: TicketState,
+    pub current_stage: u32,
+    pub entries: Vec<TicketEntry>,
+}
+
+/// Identity supplied to each child Flow's blackboard by the later launch protocol.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StageIdentity {
+    pub ticket_id: TicketId,
+    pub stage_number: u32,
+}
+
+/// Typed causes reported through the ticket shape failure boundary.
+#[derive(Debug, Error)]
+pub enum TicketShapeError {
+    /// Shape file access failed.
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+    /// Arrow record construction failed.
+    #[error("{0}")]
+    Arrow(#[from] arrow::error::ArrowError),
+    /// Parquet writing failed.
+    #[error("{0}")]
+    Parquet(#[from] parquet::errors::ParquetError),
+    /// A blocking operation failed to join.
+    #[error("{0}")]
+    Join(#[from] tokio::task::JoinError),
+    /// A stored execution identity was invalid.
+    #[error("{0}")]
+    Uuid(#[from] uuid::Error),
+    /// A session operation failed.
+    #[error("{0}")]
+    Discuss(#[from] corv::DiscussError),
+    /// Dispatching a session operation failed.
+    #[error("{0}")]
+    DiscussCall(#[from] GeneratedCallError<corv::DiscussError>),
+    /// A gate operation failed.
+    #[error("{0}")]
+    Gate(#[from] GateError),
+}
+
+/// Failures validating or persisting a ticket and its immutable shape.
+#[derive(Debug, Error, specta::Type)]
+pub enum TicketError {
+    #[error("{}", labels::DATABASE_FAILED)]
+    #[specta(skip)]
+    Database(#[from] DatabaseError),
+    #[error("{}", labels::QUERY_FAILED)]
+    #[specta(skip)]
+    Query(#[from] turso::Error),
+    #[error("{}", labels::DISPATCH_FAILED)]
+    #[specta(skip)]
+    DispatchContext(#[from] DispatchContextError),
+    #[error("{}", labels::AUTH_FAILED)]
+    #[specta(skip)]
+    Auth(#[from] AvesAuthError),
+    #[error("{}", labels::CHANNEL_SEND_FAILED)]
+    ChannelSend {
+        target_domain: String,
+        operation: String,
+        cause: String,
+    },
+    #[error("{}", labels::CHANNEL_RECEIVE_FAILED)]
+    ChannelRecv {
+        target_domain: String,
+        operation: String,
+        cause: String,
+    },
+    #[error("{}", labels::STAGE_REQUIRED)]
+    StageRequired,
+    #[error("{}", labels::PUBLICATION_POSITION_INVALID)]
+    PublicationPositionInvalid,
+    #[error("{}", labels::TITLE_REQUIRED)]
+    TitleRequired,
+    #[error("{}", labels::NOT_FOUND)]
+    NotFound,
+    /// The requested Project does not exist.
+    #[error("{}", labels::PROJECT_NOT_FOUND)]
+    ProjectNotFound,
+    /// No project slot has this identity.
+    #[error("{}", labels::UNKNOWN_SLOT)]
+    UnknownSlot,
+    /// Project validation failed for a reason other than absence.
+    #[error(transparent)]
+    #[specta(skip)]
+    ProjectValidation(Box<ProjectError>),
+    #[error("{}", labels::STORED_DATA_INVALID)]
+    #[specta(skip)]
+    StoredData(#[from] serde_json::Error),
+    #[error("{}", labels::SHAPE_FAILED)]
+    #[specta(skip)]
+    Shape(#[source] Box<TicketShapeError>),
+    #[error("{}", labels::STAGE_NUMBER_INVALID)]
+    StageNumberInvalid,
+    /// A stage is already claimed, started, or finished, or the shape changed concurrently.
+    #[error("{}", labels::STAGE_FROZEN)]
+    StageFrozen,
+    /// A closed ticket can only reopen with an interactive first stage.
+    #[error("{}", labels::REOPEN_INTERACTIVE_REQUIRED)]
+    ReopenInteractiveRequired,
+    /// More than one execution exists for a supposedly single-run child Flow.
+    #[error("{}", labels::LAUNCH_AMBIGUOUS)]
+    LaunchAmbiguous,
+    /// A stage launch is already in flight for this ticket.
+    #[error("{}", labels::LAUNCH_BUSY)]
+    LaunchBusy,
+    /// The previous stage does not have a usable landed workspace.
+    #[error("{}", labels::LANDING_REQUIRED)]
+    LandingRequired,
+    /// Approval requires terminal evidence for the exact child execution.
+    #[error("{}", labels::WORK_NOT_FINISHED)]
+    WorkNotFinished,
+    /// Gate policy or decision storage rejected the request.
+    #[error(transparent)]
+    #[specta(skip)]
+    Gate(#[from] GateError),
+    /// Flow rejected a start and reconciliation found no execution.
+    #[error("{}", labels::LAUNCH_START_FAILED)]
+    #[specta(skip)]
+    StartFailed(#[source] Box<FlowError>),
+    /// A known session failure could not be recorded; interactive status is uncertain.
+    #[error("{}", labels::INTERACTIVE_FAILURE_RECORDING_UNAVAILABLE)]
+    InteractiveFailureRecordingUnavailable,
+    /// Session persistence failed with its original typed cause.
+    #[error("{}", labels::SESSION_FAILED)]
+    #[specta(skip)]
+    Session(#[source] Box<TicketStorageError>),
+    #[error("{}", labels::unexpected_response(.expected, .actual))]
+    UnexpectedResponse { expected: String, actual: String },
+}
+
+impl From<TicketStorageError> for TicketError {
+    fn from(error: TicketStorageError) -> Self {
+        Self::Session(Box::new(error))
+    }
+}
+
+impl rspc::Error for TicketError {
+    fn into_procedure_error(self) -> rspc::ProcedureError {
+        rspc::ProcedureError::Resolver(rspc::ResolverError::new(self.to_string(), Some(self)))
+    }
+}
+
+impl TicketError {
+    pub(crate) fn rpc_code(&self) -> &'static str {
+        match self {
+            Self::Database(_) | Self::Query(_) => "database",
+            Self::DispatchContext(_) | Self::Auth(_) | Self::ChannelSend { .. } | Self::ChannelRecv { .. } => {
+                "infrastructure"
+            }
+            Self::StageRequired => "stage_required",
+            Self::PublicationPositionInvalid => "publication_position_invalid",
+            Self::TitleRequired => "title_required",
+            Self::NotFound => "ticket_not_found",
+            Self::ProjectNotFound => "project_not_found",
+            Self::UnknownSlot => "unknown_slot",
+            Self::ProjectValidation(error) => error.rpc_code(),
+            Self::StoredData(_) => "ticket_stored_data_invalid",
+            Self::Shape(_) => "ticket_shape_failed",
+            Self::StageNumberInvalid => "stage_number_invalid",
+            Self::StageFrozen => "stage_frozen",
+            Self::ReopenInteractiveRequired => "reopen_interactive_required",
+            Self::LaunchAmbiguous => "launch_ambiguous",
+            Self::LaunchBusy => "launch_busy",
+            Self::LandingRequired => "landing_required",
+            Self::WorkNotFinished => "work_not_finished",
+            Self::Gate(error) => error.rpc_code(),
+            Self::StartFailed(_) => "launch_start_failed",
+            Self::InteractiveFailureRecordingUnavailable => "interactive_failure_recording_unavailable",
+            Self::Session(error) => error.rpc_code(),
+            Self::UnexpectedResponse { .. } => "unexpected_response",
+        }
+    }
+}
+
+impl From<GeneratedCallError<TicketError>> for TicketError {
+    fn from(error: GeneratedCallError<TicketError>) -> Self {
+        match error {
+            GeneratedCallError::DomainError(error) => error,
+            GeneratedCallError::Authentication(error) => error.into(),
+            GeneratedCallError::InputClosed => Self::ChannelSend {
+                target_domain: "ticket".to_owned(),
+                operation: "dispatch".to_owned(),
+                cause: labels::CHANNEL_SEND_FAILED.to_owned(),
+            },
+            GeneratedCallError::ReplyDropped => Self::ChannelRecv {
+                target_domain: "ticket".to_owned(),
+                operation: "dispatch".to_owned(),
+                cause: labels::CHANNEL_RECEIVE_FAILED.to_owned(),
+            },
+            GeneratedCallError::UnexpectedResponse { expected, actual } => Self::UnexpectedResponse {
+                expected: expected.to_owned(),
+                actual: actual.to_owned(),
+            },
+        }
+    }
+}

@@ -1,0 +1,5 @@
+ALTER TABLE job_records ADD COLUMN root_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE job_records ADD COLUMN scope_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE job_records ADD COLUMN root_kind TEXT NOT NULL DEFAULT 'FreshCheckout';
+ALTER TABLE job_records ADD COLUMN root_mount TEXT NOT NULL DEFAULT '';
+ALTER TABLE job_records ADD COLUMN root_commit TEXT NOT NULL DEFAULT '';

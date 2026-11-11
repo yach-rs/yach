@@ -1,14 +1,13 @@
 ---
 title: App-Owned Checkpoints
+description: Yach-owned jj snapshots and durable checkpoint identities that replace Flow's own checkpoint capture when a workspace intent exists.
 type: concept
 updated: 2026-11-10
 references:
-  - pkg/src/workspace/jj.rs
-  - pkg/src/workspace/hook.rs
-  - pkg/src/workspace/queries/0009_workspace_checkpoints.sql
+  - pkg/src/project/workspace/jj.rs
+  - pkg/src/project/workspace/hook.rs
+  - pkg/src/project/workspace/queries/0009_workspace_checkpoints.sql
 ---
-
-# App-Owned Checkpoints
 
 Each Flow checkpoint produces a jj commit in the project's Git store. Yach owns that sequence; Flow stores no checkpoint of its own when a workspace intent is present.
 
@@ -61,4 +60,4 @@ On abort, no checkpoint is taken and no archive is written. `jj::discard_workspa
 - [Workspace lifecycle](../architecture/workspace-lifecycle.md)
 - [jj shared Git store](jj-shared-git-store.md)
 - [Job records](job-records.md)
-- [Workspace folder rules](../../../pkg/src/workspace/AGENTS.md)
+- [Project workspace rules](../../../pkg/src/project/workspace/AGENTS.md)

@@ -1,8 +1,12 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use aves::bus::BusRpcContext;
 use gpui::{App, AppContext as _, Context, Entity, Task, Window};
-use tokio::{runtime::Handle, sync::watch};
+use tokio::{
+    runtime::Handle,
+    sync::{broadcast, watch},
+};
 
 use crate::application_runtime::{
     AppearanceSettings, AssistantReadingSettings, ConfigWatches, CredentialOwner, CredentialSupplyState,
@@ -11,6 +15,10 @@ use crate::application_runtime::{
 use crate::backend::YachBackend;
 use crate::bridges::{DiscussBridge, watch_bus};
 use crate::config_ui::{self, ApplicationSettings, KeyboardShortcuts};
+use crate::gate::GateSudoService;
+use crate::project::ProjectSudoService;
+use crate::ticket::TicketSudoService;
+use crate::utils::events::YachBroadcast;
 
 use super::super::overlays::coordinator::{UserInterfaceStatePersistence, UserInterfaceStateWriter};
 
@@ -18,10 +26,55 @@ use super::view::YachUserInterface;
 
 pub(crate) type SettingsSurfaceClose = Box<dyn Fn(&mut Window, &mut App)>;
 
+/// In-process domain authorities and executor for retained UI surfaces.
+#[derive(Clone)]
+pub(crate) struct DomainServices {
+    pub(crate) requests: BusRpcContext,
+    pub(crate) project: Arc<dyn ProjectSudoService>,
+    pub(crate) ticket: Arc<dyn TicketSudoService>,
+    pub(crate) gate: Arc<dyn GateSudoService>,
+    pub(crate) runtime: Handle,
+    subscribe: Arc<dyn Fn() -> broadcast::Receiver<YachBroadcast> + Send + Sync>,
+    generation: watch::Sender<u64>,
+}
+
+impl DomainServices {
+    /// Observe shell-wide invalidation generation; use scoped events for targeted reads.
+    pub(crate) fn generation(&self) -> watch::Receiver<u64> {
+        self.generation.subscribe()
+    }
+
+    pub(super) fn invalidate(&self) {
+        self.generation
+            .send_modify(|value| *value = value.wrapping_add(1));
+    }
+
+    /// Subscribe before an authoritative read; handle lag by rereading affected state.
+    pub(crate) fn subscribe(&self) -> broadcast::Receiver<YachBroadcast> {
+        (self.subscribe)()
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test(requests: BusRpcContext, runtime: Handle) -> Self {
+        let (broadcasts, _) = broadcast::channel(16);
+        let (generation, _) = watch::channel(0);
+        Self {
+            requests,
+            project: crate::project::unavailable_test_service(),
+            ticket: crate::ticket::unavailable_test_service(),
+            gate: crate::gate::unavailable_test_service(),
+            runtime,
+            subscribe: Arc::new(move || broadcasts.subscribe()),
+            generation,
+        }
+    }
+}
+
 /// Shared live inputs for shell initialization and each newly created window.
 #[derive(Clone)]
 pub(crate) struct UserInterfaceInputs {
     pub(super) application: Arc<YachBackend>,
+    pub(super) domains: DomainServices,
     pub(super) discuss: DiscussBridge,
     pub(super) shell_state: watch::Receiver<ShellStateSettings>,
     pub(super) shell_state_writer: UserInterfaceStateWriter,
@@ -57,8 +110,22 @@ impl UserInterfaceInputs {
             ..
         } = config_watches;
         let shell_state_writer = UserInterfaceStateWriter::new(Arc::clone(&application), &runtime);
+        let (generation, _) = watch::channel(0);
+        let domains = DomainServices {
+            requests: application.harness_connection().bus_requests,
+            project: application.project_sudo_service(),
+            ticket: application.ticket_sudo_service(),
+            gate: application.gate_sudo_service(),
+            runtime: runtime.clone(),
+            subscribe: {
+                let application = Arc::clone(&application);
+                Arc::new(move || application.subscribe_broadcasts())
+            },
+            generation,
+        };
         Self {
             application,
+            domains,
             discuss,
             shell_state,
             shell_state_writer,
@@ -75,6 +142,9 @@ impl UserInterfaceInputs {
 }
 
 pub(crate) trait UserInterfaceSurfaces {
+    fn domains(&self) -> Option<DomainServices> {
+        None
+    }
     fn watch_events(&self, cx: &mut Context<YachUserInterface>) -> UserInterfaceEventTasks;
     fn settings(&self, cx: &mut App, close: SettingsSurfaceClose) -> Entity<ApplicationSettings>;
     fn shortcuts(&self, close: SettingsSurfaceClose, window: &mut Window, cx: &mut App) -> Entity<KeyboardShortcuts>;
@@ -82,6 +152,7 @@ pub(crate) trait UserInterfaceSurfaces {
 
 pub(super) struct UserInterfaceRuntime {
     pub(super) shell_state_writer: Arc<dyn UserInterfaceStatePersistence>,
+    pub(super) domains: Option<DomainServices>,
 }
 
 pub(crate) struct UserInterfaceEventTasks {
@@ -91,6 +162,7 @@ pub(crate) struct UserInterfaceEventTasks {
 
 pub(super) struct LiveSettingsSurfaceFactory {
     pub(super) application: Arc<YachBackend>,
+    pub(super) domains: DomainServices,
     pub(super) discuss: DiscussBridge,
     pub(super) runtime: Handle,
     pub(super) notifications: watch::Receiver<bool>,
@@ -101,10 +173,13 @@ pub(super) struct LiveSettingsSurfaceFactory {
 }
 
 impl UserInterfaceSurfaces for LiveSettingsSurfaceFactory {
+    fn domains(&self) -> Option<DomainServices> {
+        Some(self.domains.clone())
+    }
     fn watch_events(&self, cx: &mut Context<YachUserInterface>) -> UserInterfaceEventTasks {
         UserInterfaceEventTasks {
             discuss: self.discuss.watch_view(cx),
-            bus: watch_bus(&self.application, cx),
+            bus: watch_bus(&self.application, cx, |view, event| view.record_domain_event(event)),
         }
     }
 

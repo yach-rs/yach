@@ -124,7 +124,7 @@ impl YachApplication {
 
     pub fn shutdown(self) -> Result<(), YachError> {
         let result = self.executor.block_on(self.app.shutdown());
-        self.bridges.shutdown();
+        self.executor.block_on(self.bridges.shutdown());
         let instance = self.executor.block_on(self.instance.close());
 
         drop(self.shutdown);

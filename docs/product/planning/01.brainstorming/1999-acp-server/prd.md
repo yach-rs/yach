@@ -1,5 +1,6 @@
 ---
 title: 1999 Zed ACP integration
+description: Unapproved research into Zed as a surface for a Yach-supervised ACP session, including missing ingress, fidelity, and security boundaries.
 roadmap_row: oh-yeah
 depends_on: [1001]
 type: architecture

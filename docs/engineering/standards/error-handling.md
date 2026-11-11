@@ -1,12 +1,11 @@
 ---
 title: Error Handling Standards
+description: Preserve typed failures through YachError, retain error sources, use existing conversions, and expose safe details at presentation boundaries.
 type: standard
 updated: 2026-10-30
 references:
   - AGENTS.md
 ---
-
-# Error Handling Standards
 
 The application facade retains typed failures in `YachError`. Native UI calls use the in-process bus, not a frontend RPC envelope.
 

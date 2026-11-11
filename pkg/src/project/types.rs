@@ -1,0 +1,330 @@
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use aves::auth::AvesAuthError;
+use aves::bus::DispatchContextError;
+use aves::flow::{FlowExecutionId, FlowId};
+use aves::runtime::GeneratedCallError;
+use aves::utils::database::DatabaseError;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use thiserror::Error;
+use uuid::Uuid;
+
+use super::canvas::CanvasErrorReason;
+use crate::application_ui::labels::project as labels;
+use crate::project::workspace::{WorkspaceAgentIdentity, WorkspaceCancelMode, WorkspaceError, WorkspaceIntentSource};
+use crate::ticket::TicketError;
+
+/// Durable metadata for one user-selected Git project.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub root_path: String,
+    pub created_at: i64,
+}
+
+/// A named project-defined schema for a ticket value.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSlotDefinition {
+    pub name: String,
+    pub schema: Value,
+}
+
+/// A project-local capability definition, keyed by the global set identity.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectPermissionSet {
+    pub id: String,
+    pub name: String,
+    pub created_at: i64,
+}
+
+/// Validates a value against a project schema without fetching external resources.
+pub fn validate_slot_value(schema: &Value, value: &Value) -> Result<(), ProjectError> {
+    let validator = jsonschema::options()
+        .offline()
+        .build(schema)
+        .map_err(|error| ProjectError::InvalidSchema(Box::new(error)))?;
+    validator
+        .validate(value)
+        .map_err(|error| ProjectError::InvalidSlotValue(Box::new(error.to_owned())))
+}
+
+/// Typed, per-run workspace intent supplied by Ticket before starting its child Flow.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProjectWorkspaceIntent {
+    pub(crate) flow_id: FlowId,
+    pub(crate) source: WorkspaceIntentSource,
+    pub(crate) scope: Option<Vec<PathBuf>>,
+    pub(crate) agent_identity: Option<WorkspaceAgentIdentity>,
+    pub(crate) cancel_mode: WorkspaceCancelMode,
+}
+
+/// Durable evidence for one child execution's workspace landing.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ProjectLanding {
+    #[schemars(with = "String")]
+    pub flow_id: FlowId,
+    #[schemars(with = "String")]
+    pub execution_id: FlowExecutionId,
+    pub record_location: String,
+    pub root_id: String,
+    pub workspace_path: PathBuf,
+    pub work: Option<ProjectWorkIdentity>,
+}
+
+/// Distinct identities of the work archived by a landing.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ProjectWorkIdentity {
+    pub logical: String,
+    pub state: String,
+    pub physical: String,
+}
+
+/// Current durable landing evidence, independent of Flow terminal status.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub enum ProjectLandingState {
+    Landed { landing: ProjectLanding },
+    NotLanded { reason: Option<String> },
+    Unavailable,
+}
+
+/// Result of creating or recognizing the stage's create-only ref.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ProjectCommitBack {
+    pub local_ref: String,
+    pub commit_id: String,
+    pub commits: Vec<String>,
+    pub git_baseline: Option<String>,
+    pub already_done: bool,
+}
+
+/// A ticket ref resolved within its explicitly handed-over project repository.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ProjectTicketCommit {
+    pub root_path: String,
+    pub commit_id: String,
+    pub reason: String,
+}
+
+/// Availability of the recorded workspace dependencies for one execution.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub enum ProjectRecordDependency {
+    Available,
+    RootUnavailable,
+    ObjectUnavailable,
+    ChainUnavailable,
+}
+
+/// Typed Project persistence and handed-over-root failures.
+#[derive(Debug, Error, specta::Type)]
+pub enum ProjectError {
+    /// Shared application database opening failed.
+    #[error("{}", labels::PROJECT_DATABASE_FAILED)]
+    #[specta(skip)]
+    Database(#[from] DatabaseError),
+    /// Project SQL failed.
+    #[error("{}", labels::PROJECT_QUERY_FAILED)]
+    #[specta(skip)]
+    Query(#[from] turso::Error),
+    /// A bus dispatch context was rejected before reaching Project.
+    #[error("{}", labels::PROJECT_DISPATCH_CONTEXT_INVALID)]
+    #[specta(skip)]
+    DispatchContext(#[from] DispatchContextError),
+    /// Authentication failed before the request reached Project.
+    #[error("{}", labels::PROJECT_AUTHENTICATION_FAILED)]
+    #[specta(skip)]
+    Auth(#[from] AvesAuthError),
+    /// The generated actor request could not be delivered.
+    #[error("{}", labels::PROJECT_CHANNEL_SEND_FAILED)]
+    ChannelSend,
+    /// The generated actor reply could not be received.
+    #[error("{}", labels::PROJECT_CHANNEL_RECEIVE_FAILED)]
+    ChannelReceive,
+    /// A generated dispatcher received an unexpected response variant.
+    #[error("{}", labels::project_unexpected_response(.expected, .actual))]
+    UnexpectedResponse { expected: String, actual: String },
+    /// The selected filesystem path could not be resolved.
+    #[error("{}", labels::PROJECT_ROOT_UNAVAILABLE)]
+    #[specta(skip)]
+    RootUnavailable(#[from] std::io::Error),
+    /// The supplied path is not a valid directory.
+    #[error("{}", labels::PROJECT_ROOT_INVALID)]
+    InvalidRoot,
+    /// The supplied directory is not a Git repository.
+    #[error("{reason}")]
+    #[specta(skip)]
+    NotGitRepository {
+        reason: String,
+        #[source]
+        source: Box<gix::open::Error>,
+    },
+    /// The selected root cannot be stored as a UTF-8 path.
+    #[error("{}", labels::PROJECT_ROOT_INVALID)]
+    InvalidRootEncoding,
+    /// A project name was empty or whitespace-only.
+    #[error("{}", labels::PROJECT_NAME_REQUIRED)]
+    NameRequired,
+    /// A project identifier does not resolve to a stored project.
+    #[error("{}", labels::PROJECT_NOT_FOUND)]
+    NotFound,
+    /// The system clock could not provide a Unix timestamp.
+    #[error("{}", labels::PROJECT_CLOCK_UNAVAILABLE)]
+    Clock,
+    /// A schema is invalid or references an unavailable external resource.
+    #[error("{}", labels::invalid_schema(.0.kind().keyword(), .0))]
+    #[specta(skip)]
+    InvalidSchema(#[source] Box<jsonschema::ValidationError<'static>>),
+    /// A value failed a schema keyword, retaining the validator's typed operands.
+    #[error("{}", labels::invalid_slot_value(.0.kind().keyword(), .0))]
+    #[specta(skip)]
+    InvalidSlotValue(#[source] Box<jsonschema::ValidationError<'static>>),
+    /// A persisted schema cannot be decoded.
+    #[error("{}", labels::PROJECT_STORED_JSON_INVALID)]
+    #[specta(skip)]
+    InvalidStoredSchema(#[from] serde_json::Error),
+    /// A slot identity is empty.
+    #[error("{}", labels::PROJECT_SLOT_NAME_REQUIRED)]
+    SlotNameRequired,
+    /// A permission set identity or name is empty.
+    #[error("{}", labels::PROJECT_PERMISSION_SET_REQUIRED)]
+    PermissionSetRequired,
+    /// A project-local permission set could not be read after writing it.
+    #[error("{}", labels::PROJECT_PERMISSION_SET_NOT_FOUND)]
+    PermissionSetNotFound,
+    /// A workspace operation failed without losing its concrete workspace cause.
+    #[error(transparent)]
+    #[specta(skip)]
+    Workspace(Box<WorkspaceError>),
+    /// Ticket domain lookup failed.
+    #[error(transparent)]
+    #[specta(skip)]
+    Ticket(Box<TicketError>),
+    /// Ticket service has not been published.
+    #[error("{}", labels::PROJECT_TICKET_SERVICE_UNAVAILABLE)]
+    TicketServiceUnavailable,
+    /// The selected ticket belongs to a different project.
+    #[error("{}", crate::application_ui::labels::canvas::TICKET_PROJECT_MISMATCH)]
+    TicketProjectMismatch,
+    /// A script set failed representative validation.
+    #[error("{}", crate::application_ui::labels::canvas::check_refusal(.script, .context, .reason))]
+    CanvasRefused {
+        script: String,
+        context: String,
+        line: Option<usize>,
+        column: Option<usize>,
+        #[source]
+        reason: Box<CanvasErrorReason>,
+    },
+}
+
+impl From<WorkspaceError> for ProjectError {
+    fn from(error: WorkspaceError) -> Self {
+        Self::Workspace(Box::new(error))
+    }
+}
+
+impl From<TicketError> for ProjectError {
+    fn from(error: TicketError) -> Self {
+        Self::Ticket(Box::new(error))
+    }
+}
+
+impl rspc::Error for ProjectError {
+    fn into_procedure_error(self) -> rspc::ProcedureError {
+        rspc::ProcedureError::Resolver(rspc::ResolverError::new(self.to_string(), Some(self)))
+    }
+}
+
+impl ProjectError {
+    /// Stable client-facing error code for Project bus failures.
+    pub(crate) fn rpc_code(&self) -> &'static str {
+        match self {
+            Self::Database(_) | Self::Query(_) => "database",
+            Self::DispatchContext(_) | Self::Auth(_) | Self::ChannelSend | Self::ChannelReceive => "infrastructure",
+            Self::UnexpectedResponse { .. } => "unexpected_response",
+            Self::RootUnavailable(_) => "project_root_unavailable",
+            Self::InvalidRoot => "invalid_project_root",
+            Self::NotGitRepository { .. } => "not_git_repository",
+            Self::InvalidRootEncoding => "invalid_project_root_encoding",
+            Self::NameRequired => "project_name_required",
+            Self::NotFound => "project_not_found",
+            Self::Clock => "clock_unavailable",
+            Self::InvalidSchema(_) => "invalid_slot_schema",
+            Self::InvalidSlotValue(_) => "invalid_slot_value",
+            Self::InvalidStoredSchema(_) => "invalid_stored_schema",
+            Self::SlotNameRequired => "slot_name_required",
+            Self::PermissionSetRequired => "permission_set_required",
+            Self::PermissionSetNotFound => "permission_set_not_found",
+            Self::Workspace(error) => error.rpc_code(),
+            Self::Ticket(error) => error.rpc_code(),
+            Self::TicketServiceUnavailable => "ticket_service_unavailable",
+            Self::TicketProjectMismatch => "ticket_project_mismatch",
+            Self::CanvasRefused { .. } => "canvas_refused",
+        }
+    }
+}
+
+impl From<GeneratedCallError<ProjectError>> for ProjectError {
+    fn from(error: GeneratedCallError<ProjectError>) -> Self {
+        match error {
+            GeneratedCallError::DomainError(error) => error,
+            GeneratedCallError::Authentication(error) => error.into(),
+            GeneratedCallError::InputClosed => Self::ChannelSend,
+            GeneratedCallError::ReplyDropped => Self::ChannelReceive,
+            GeneratedCallError::UnexpectedResponse { expected, actual } => Self::UnexpectedResponse {
+                expected: expected.to_owned(),
+                actual: actual.to_owned(),
+            },
+        }
+    }
+}
+
+/// Canonicalized path explicitly handed to Yach by the caller.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct HandedOverProjectRoot(PathBuf);
+
+impl HandedOverProjectRoot {
+    pub(super) fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// Canonicalizes only the supplied path and opens it without searching parent directories.
+    pub(super) fn validate(path: &Path) -> Result<(Self, String), ProjectError> {
+        let canonical = std::fs::canonicalize(path)?;
+        let metadata = std::fs::symlink_metadata(&canonical)?;
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err(ProjectError::InvalidRoot);
+        }
+        let _repository = gix::open(&canonical).map_err(|source| ProjectError::NotGitRepository {
+            reason: labels::PROJECT_NOT_GIT_REPOSITORY.to_owned(),
+            source: Box::new(source),
+        })?;
+        let name = canonical
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.trim().is_empty())
+            .ok_or(ProjectError::InvalidRootEncoding)?
+            .to_owned();
+        Ok((Self(canonical), name))
+    }
+}
+
+/// Creates a UUID string for a new project record.
+pub(super) fn project_id() -> String {
+    Uuid::new_v4().to_string()
+}
+
+/// Returns a checked Unix timestamp for a persisted project.
+pub(super) fn created_at() -> Result<i64, ProjectError> {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| ProjectError::Clock)?
+        .as_secs();
+    i64::try_from(seconds).map_err(|_| ProjectError::Clock)
+}

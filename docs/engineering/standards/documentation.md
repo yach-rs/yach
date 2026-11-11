@@ -1,12 +1,11 @@
 ---
 title: Documentation Standards
+description: Rules for documentation ownership, source verification, frontmatter, references, concise writing, and durable maintenance.
 type: standard
 updated: 2026-11-07
 references:
   - AGENTS.md
 ---
-
-# Documentation Standards
 
 ## Ownership
 

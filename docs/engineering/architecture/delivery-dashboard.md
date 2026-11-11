@@ -1,5 +1,6 @@
 ---
 title: Delivery Dashboard Architecture
+description: Retained dashboard, project navigator, and ticket flyover over shared fixed fixtures, with selection, reorder, and shell event routing.
 type: architecture
 updated: 2026-11-03
 references:
@@ -12,8 +13,6 @@ references:
   - pkg/src/application_ui/overlays/coordinator.rs
   - pkg/src/application_ui/shell/view.rs
 ---
-
-# Delivery Dashboard Architecture
 
 Owns the retained multi-project delivery overview, its on-demand project navigator, and the per-ticket summary flyover. All data is code-defined fixture; no live provider, scheduling, or gate automation backs this surface.
 

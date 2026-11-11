@@ -1,24 +1,21 @@
 ---
 title: Readiness Service
+description: Yach's in-process readiness service for permission sets, session tracking, observed joins, durable flow completion, and workspace sessions.
 type: architecture
 updated: 2026-11-10
 references:
-  - pkg/src/readiness/mod.rs
-  - pkg/src/readiness/service.rs
-  - pkg/src/readiness/permission_sets.rs
-  - pkg/src/readiness/session_tracker.rs
-  - pkg/src/readiness/join_results.rs
-  - pkg/src/readiness/flow_completion.rs
-  - pkg/src/readiness/workspace_session.rs
+  - pkg/src/ticket/capabilities.rs
+  - pkg/src/ticket/session.rs
+  - pkg/src/ticket/join_results.rs
+  - pkg/src/ticket/completion.rs
+  - pkg/src/ticket/compose.rs
   - pkg/src/bridges/discuss/manager.rs
   - pkg/src/bridges/mod.rs
   - pkg/src/backend.rs
-  - pkg/src/application_ui/labels/readiness.rs
+  - pkg/src/application_ui/labels/ticket.rs
 ---
 
-# Readiness Service
-
-Yach-owned backend service that stores readiness data and composes workspace sessions. It is not a bus domain: no MCP publication, no bus identity, no extra runtime. It holds no locks beyond database transactions and is consumed only by the Discuss bridge.
+**Historical:** the readiness service has been dissolved. Ticket now owns these concerns; the implementation description below records the former service and is not current architecture.
 
 ## Composition and lifecycle
 
@@ -96,4 +93,4 @@ Backend APIs waiting for PRD 1002 callers carry `#[allow(dead_code)]` with the c
 - [Honest session continuity](../concepts/honest-session-continuity.md)
 - [Flow completion evidence](../concepts/flow-completion-evidence.md)
 - [Chat session lifecycle](chat-session-lifecycle.md)
-- [Readiness scope rules](../../../pkg/src/readiness/AGENTS.md)
+- [Workspace scope rules](../../../pkg/src/project/workspace/AGENTS.md)

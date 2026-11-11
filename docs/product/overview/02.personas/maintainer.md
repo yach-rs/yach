@@ -1,5 +1,6 @@
 ---
 title: Maintainer
+description: A maintainer's goals for familiar checks, trustworthy releases, remote builds, and clear decisions without losing execution evidence.
 weight: 16
 ---
 

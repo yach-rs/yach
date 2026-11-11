@@ -3,15 +3,13 @@
 use gpui::{App, Context, Div, Entity, Window};
 use linkme::distributed_slice;
 
-use crate::config_ui::ApplicationSettings;
-
 use super::super::commands::{
-    COMMANDS, Command, CommandScope, MenuPlacement, MenuSection, MenuSubsection, install_handler,
+    COMMANDS, Command, CommandContext, CommandScope, MenuPlacement, MenuSection, MenuSubsection, install_handler,
 };
 use super::super::labels::palette as labels;
 use super::super::shell::YachUserInterface;
-
 use super::coordinator::Overlay;
+use crate::config_ui::ApplicationSettings;
 
 #[distributed_slice(COMMANDS)]
 static OPEN_SETTINGS: &dyn Command = &OpenSettings;
@@ -49,7 +47,13 @@ impl Command for OpenSettings {
         install_handler::<OpenSettings>(root, cx)
     }
 
-    fn execute(&self, shell: &mut YachUserInterface, window: &mut Window, cx: &mut Context<YachUserInterface>) {
+    fn execute(
+        &self,
+        shell: &mut YachUserInterface,
+        _: CommandContext,
+        window: &mut Window,
+        cx: &mut Context<YachUserInterface>,
+    ) {
         shell.toggle_overlay(Overlay::ApplicationSettings, window, cx);
     }
 }

@@ -1,5 +1,6 @@
 ---
 title: Assistant Reading Preferences
+description: Separate assistant-reading settings for chat typography, scales, layout, and colorization without mutating the global application theme.
 type: concept
 updated: 2026-10-31
 references:
@@ -8,8 +9,6 @@ references:
   - pkg/src/chat_ui/reading.rs
   - pkg/src/chat_ui/transcript.rs
 ---
-
-# Assistant Reading Preferences
 
 Assistant-content rendering preferences live in a separate Config section (`assistant_reading`, `ASSISTANT_READING_SECTION` in `application_runtime/config.rs`) from the global Appearance settings. They style **only** assistant turns in the chat transcript and never mutate Kit's global `Theme`.
 

@@ -1,0 +1,4 @@
+INSERT OR REPLACE INTO workspace_intents (
+    flow_id, project_root, scope_json, recorded_root_ref, provider_name, agent_name, cancel_mode
+)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7);

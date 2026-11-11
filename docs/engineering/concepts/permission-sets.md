@@ -1,14 +1,13 @@
 ---
 title: Permission Sets
+description: Harness-neutral permission definitions and per-flow grants stored by Yach, separate from enforcement and harness-specific translation.
 type: concept
 updated: 2026-11-10
 references:
-  - pkg/src/readiness/permission_sets.rs
-  - pkg/src/readiness/queries/0002_permission_sets.sql
-  - pkg/src/application_ui/labels/readiness.rs
+  - pkg/src/ticket/capabilities.rs
+  - pkg/src/ticket/queries/0002_permission_sets.sql
+  - pkg/src/application_ui/labels/ticket.rs
 ---
-
-# Permission Sets
 
 Harness-neutral permission definitions stored by Yach. Like skills, they describe capability categories without prescribing how any specific harness enforces them.
 

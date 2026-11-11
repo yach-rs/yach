@@ -14,8 +14,10 @@ pub(super) use instance::DesktopAction;
 pub(crate) use cli::run_cmd;
 pub(crate) use config::{
     AppearanceSettings, AssistantColorization, AssistantLineBreaks, AssistantReadingSettings, AssistantTextAlignment,
-    AssistantTypography, BindingOverride, ConfigWatches, KeybindingOverridesSettings, ShellStateSettings, Workspace,
-    load_config, register as register_config, save_assistant_reading_settings, save_keybinding_changes, setup_config,
+    AssistantTypography, BindingOverride, ConfigWatches, ContinueSettings, ContinueTarget, KeybindingOverridesSettings,
+    ShellStateSettings, Workspace, load_config, load_continue_settings, load_last_chat_provider,
+    register as register_config, save_assistant_reading_settings, save_continue_settings, save_keybinding_changes,
+    save_last_chat_provider, setup_config,
 };
 pub(crate) use credentials::{
     CredentialDraft, CredentialOwner, CredentialSupplyFailureKind, CredentialSupplyState, MessagingCredentialsError,

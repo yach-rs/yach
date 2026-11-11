@@ -1,5 +1,6 @@
 ---
 title: Open-source contributor
+description: A contributor's goals for respecting upstream guidance, passing project checks, collaborating, and submitting conventional contributions.
 weight: 18
 ---
 

@@ -1,16 +1,15 @@
 ---
 title: Honest Session Continuity
+description: Observed same-session join outcomes distinguish successful joins, failed attempts, and missing evidence without guessing continuity.
 type: concept
 updated: 2026-11-10
 references:
-  - pkg/src/readiness/join_results.rs
-  - pkg/src/readiness/queries/session_join_outcome_record.sql
-  - pkg/src/readiness/queries/session_join_outcome_query.sql
+  - pkg/src/ticket/join_results.rs
+  - pkg/src/ticket/queries/session_join_outcome_record.sql
+  - pkg/src/ticket/queries/session_join_outcome_query.sql
 ---
 
-# Honest Session Continuity
-
-Cached, observed join outcomes. The service records what actually happened when Yach tried to rejoin a session, and it refuses to guess when no observation exists.
+Cached, observed join outcomes. Ticket can record an observed outcome, but the current harness UI does not supply an automatic observation; absent evidence remains unknown.
 
 ## The no-answer rule
 

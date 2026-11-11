@@ -1,5 +1,6 @@
 ---
 title: Conversational builder
+description: A builder who explores through conversation and iteration, with Yach journeys for recovering versions, collaborating, and reducing repeated steers.
 weight: 12
 ---
 

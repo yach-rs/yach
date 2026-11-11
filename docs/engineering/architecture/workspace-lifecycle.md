@@ -1,20 +1,19 @@
 ---
 title: Workspace Lifecycle
+description: jj-backed execution workspaces attached to a project's Git store, driven by workspace intents and Aves Flow lifecycle callbacks.
 type: architecture
 updated: 2026-11-10
 references:
-  - pkg/src/workspace/hook.rs
-  - pkg/src/workspace/jj.rs
-  - pkg/src/workspace/intent.rs
-  - pkg/src/workspace/roots.rs
-  - pkg/src/workspace/record.rs
-  - pkg/src/workspace/mod.rs
-  - pkg/src/readiness/workspace_session.rs
+  - pkg/src/project/workspace/hook.rs
+  - pkg/src/project/workspace/jj.rs
+  - pkg/src/project/workspace/intent.rs
+  - pkg/src/project/workspace/roots.rs
+  - pkg/src/project/workspace/record.rs
+  - pkg/src/project/workspace/mod.rs
+  - pkg/src/ticket/compose.rs
   - ../aves/crates/aves/src/flow/hook.rs
   - pkg/src/backend.rs
 ---
-
-# Workspace Lifecycle
 
 Yach's workspace machinery attaches a jj workspace to a project's existing Git store for the duration of one Flow execution. Every step is driven by a `FlowAppWorkspaceHook` callback; every step short-circuits when the Flow has no recorded `WorkspaceIntent`.
 
@@ -90,4 +89,4 @@ No marker, no crash guard. Calling release twice is safe. After release, commit-
 - [App-owned checkpoints](../concepts/app-owned-checkpoints.md)
 - [Workspace root and scope](../concepts/workspace-root-and-scope.md)
 - [Job records](../concepts/job-records.md)
-- [Workspace folder rules](../../../pkg/src/workspace/AGENTS.md)
+- [Project workspace rules](../../../pkg/src/project/workspace/AGENTS.md)

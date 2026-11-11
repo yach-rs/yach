@@ -1,5 +1,6 @@
 ---
 title: "0000 Onboarding: 03 - Oh my ..."
+description: Proposed one-hour journeys with Workshop researchers for reusable context, checks, publication, upkeep, and work across machines.
 ---
 
 **This is how I'll work now.** One hour is the product goal, not a measured result. Each story earns a **Bill 03** by working with a Workshop researcher and opens that room. Helping someone of the next generation reach their own OK earns **Bill 04**.
@@ -10,7 +11,7 @@ title: "0000 Onboarding: 03 - Oh my ..."
 
 **Persona:** [conversational builder](../../02.personas/conversational-builder.md). **Room:** Context, with the context researcher. **Bill:** 03 for Context, then Bill 04.
 
-![Storyboard: the conversational builder in the Context room](03.oh-yeah/conversational-builder-context.png)
+{{< gallery(src="03.oh-yeah/conversational-builder-context.png", width=1585, height=992, title="Storyboard: the conversational builder in the Context room") >}}
 
 ### The story
 
@@ -59,7 +60,7 @@ Sonya decides who, if anyone, to suggest, and writes the invitation herself. For
 
 **Persona:** [maintainer](../../02.personas/maintainer.md). **Room:** Stages, with the stage researcher. **Bill:** 03 for Stages, then Bill 04.
 
-![Storyboard: the maintainer in the Stages room](03.oh-yeah/maintainer-stages.png)
+{{< gallery(src="03.oh-yeah/maintainer-stages.png", width=1585, height=992, title="Storyboard: the maintainer in the Stages room") >}}
 
 ### The story
 
@@ -108,7 +109,7 @@ Sonya decides who, if anyone, to suggest, and writes the invitation herself. For
 
 **Persona:** [open-source contributor](../../02.personas/open-source-contributor.md). **Room:** Publication, with the publication researcher. **Bill:** 03 for Publication, then Bill 04.
 
-![Storyboard: the open-source contributor in the Publication room](03.oh-yeah/open-source-contributor-publication.png)
+{{< gallery(src="03.oh-yeah/open-source-contributor-publication.png", width=1585, height=992, title="Storyboard: the open-source contributor in the Publication room") >}}
 
 ### The story
 
@@ -157,7 +158,7 @@ Sonya decides who, if anyone, to suggest, and writes the invitation herself. For
 
 **Persona:** [small team](../../02.personas/small-team.md). **Room:** Tasks, with the task researcher. **Bill:** 03 for Tasks, then Bill 04.
 
-![Storyboard: the small team in the Tasks room](03.oh-yeah/small-team-tasks.png)
+{{< gallery(src="03.oh-yeah/small-team-tasks.png", width=1586, height=992, title="Storyboard: the small team in the Tasks room") >}}
 
 ### The story
 
@@ -206,7 +207,7 @@ Sonya decides who, if anyone, to suggest, and writes the invitation herself. For
 
 **Persona:** [solo builder](../../02.personas/solo-builder.md). **Room:** Terrain, with the terrain researcher. **Bill:** 03 for Terrain, then Bill 04.
 
-![Storyboard: your laptop is yours again](03.oh-yeah/solo-builder-terrain.png)
+{{< gallery(src="03.oh-yeah/solo-builder-terrain.png", width=1584, height=993, title="Storyboard: your laptop is yours again") >}}
 
 ### The story
 

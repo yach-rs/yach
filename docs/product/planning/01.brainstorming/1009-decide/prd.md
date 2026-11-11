@@ -1,5 +1,6 @@
 ---
 title: 1009 Decide domain
+description: Proposed provider-neutral decision nodes that ask bounded typed questions, use separate model credentials, and record their answers.
 roadmap_row: oh-yeah
 depends_on: [1002, 1003, 1008]
 type: guide

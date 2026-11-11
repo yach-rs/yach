@@ -1,29 +1,34 @@
 //! Workspace-aware command palette results and selection state.
 
-use crate::application_runtime::Workspace;
-
-use super::super::commands::{self, Command};
+use super::super::commands::{self, Command, CommandContext};
 use super::keyboard::EffectiveBindingProvider;
+use crate::application_runtime::Workspace;
 
 /// Retained palette state, independent of the overlay presentation.
 pub(crate) struct PaletteModel {
     query: String,
     workspace: Workspace,
+    context: CommandContext,
     results: Vec<&'static dyn Command>,
     selected_index: usize,
-    catalog: fn(Workspace) -> Vec<&'static dyn Command>,
+    catalog: fn(Workspace, &CommandContext) -> Vec<&'static dyn Command>,
 }
 
 impl PaletteModel {
     /// Creates a model for the caller's current workspace.
-    pub(crate) fn new(workspace: Workspace) -> Self {
-        Self::with_catalog(workspace, commands::available_in)
+    pub(crate) fn new(workspace: Workspace, context: CommandContext) -> Self {
+        Self::with_catalog(workspace, context, commands::available_in)
     }
 
-    fn with_catalog(workspace: Workspace, catalog: fn(Workspace) -> Vec<&'static dyn Command>) -> Self {
+    fn with_catalog(
+        workspace: Workspace,
+        context: CommandContext,
+        catalog: fn(Workspace, &CommandContext) -> Vec<&'static dyn Command>,
+    ) -> Self {
         let mut model = Self {
             query: String::new(),
             workspace,
+            context,
             results: Vec::new(),
             selected_index: 0,
             catalog,
@@ -40,16 +45,36 @@ impl PaletteModel {
         }
     }
 
-    pub(crate) fn set_workspace(&mut self, workspace: Workspace) {
+    pub(crate) fn set_workspace(&mut self, workspace: Workspace) -> bool {
         if self.workspace != workspace {
             self.workspace = workspace;
             self.selected_index = 0;
             self.refresh();
+            return true;
         }
+        false
+    }
+
+    pub(crate) fn set_context(&mut self, context: CommandContext) -> bool {
+        if self.context != context {
+            self.context = context;
+            self.selected_index = 0;
+            self.refresh();
+            return true;
+        }
+        false
     }
 
     pub(crate) fn refresh(&mut self) {
-        self.results = matching_commands_from(&self.query, &(self.catalog)(self.workspace));
+        let mut commands = (self.catalog)(self.workspace, &self.context);
+        if self.workspace == Workspace::Ticket
+            && matches!(self.context, CommandContext::Ticket { .. })
+            && let Some(approve) = commands::registered_command(commands::ticket::APPROVE_ID)
+            && !commands.iter().any(|command| command.id() == approve.id())
+        {
+            commands.push(approve);
+        }
+        self.results = matching_commands_from(&self.query, &commands);
         self.selected_index = self
             .selected_index
             .min(self.results.len().saturating_sub(1));
@@ -68,7 +93,23 @@ impl PaletteModel {
     }
 
     pub(crate) fn selected_command(&self) -> Option<&'static dyn Command> {
-        self.results.get(self.selected_index).copied()
+        self.results
+            .get(self.selected_index)
+            .copied()
+            .filter(|command| command.available(self.workspace, &self.context))
+    }
+
+    pub(crate) fn disabled_reason(&self, command: &dyn Command) -> Option<&'static str> {
+        if command.available(self.workspace, &self.context) {
+            return None;
+        }
+        match &self.context {
+            CommandContext::Ticket {
+                gate_controls: Some(controls),
+                ..
+            } => controls.approve_reason,
+            _ => Some(crate::application_ui::labels::tickets_commands::LOAD_FAILED),
+        }
     }
 
     pub(crate) fn selected_index(&self) -> usize {
@@ -112,7 +153,7 @@ mod tests {
 
     use super::{PaletteModel, matching_commands_from};
     use crate::application_runtime::Workspace;
-    use crate::application_ui::commands::{Command, CommandScope};
+    use crate::application_ui::commands::{Command, CommandContext, CommandScope};
     use crate::application_ui::shell::YachUserInterface;
 
     #[derive(Clone, Debug, PartialEq, Action)]
@@ -139,7 +180,14 @@ mod tests {
         fn menu(&self) -> Option<crate::application_ui::commands::MenuPlacement> {
             None
         }
-        fn execute(&self, _shell: &mut YachUserInterface, _window: &mut Window, _cx: &mut Context<YachUserInterface>) {}
+        fn execute(
+            &self,
+            _shell: &mut YachUserInterface,
+            _: CommandContext,
+            _window: &mut Window,
+            _cx: &mut Context<YachUserInterface>,
+        ) {
+        }
         fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
             crate::application_ui::commands::install_handler::<Self>(root, cx)
         }
@@ -148,7 +196,7 @@ mod tests {
     static READ: MockCommand = MockCommand {
         id: "mock.read",
         label: "Read",
-        scope: CommandScope::Workspaces(&[Workspace::Delivery]),
+        scope: CommandScope::Workspaces(&[Workspace::Dashboard]),
     };
     static WRITE: MockCommand = MockCommand {
         id: "mock.write",
@@ -161,13 +209,10 @@ mod tests {
         scope: CommandScope::Global,
     };
 
-    fn test_catalog(workspace: Workspace) -> Vec<&'static dyn Command> {
+    fn test_catalog(workspace: Workspace, context: &CommandContext) -> Vec<&'static dyn Command> {
         [&READ as &dyn Command, &WRITE, &GLOBAL]
             .into_iter()
-            .filter(|command| match command.scope() {
-                CommandScope::Global => true,
-                CommandScope::Workspaces(workspaces) => workspaces.contains(&workspace),
-            })
+            .filter(|command| command.available(workspace, context))
             .collect()
     }
 
@@ -199,7 +244,7 @@ mod tests {
 
     #[test]
     fn model_clamps_selection_and_resets_query() {
-        let mut model = PaletteModel::new(Workspace::Global);
+        let mut model = PaletteModel::new(Workspace::Global, CommandContext::None);
         model.move_selection(1);
         assert!(model.selected_command().is_some());
         model.set_query("no registered command has this label".to_owned());
@@ -210,7 +255,7 @@ mod tests {
 
     #[test]
     fn workspace_switch_filters_scoped_commands_and_keeps_selection_valid() {
-        let mut model = PaletteModel::with_catalog(Workspace::Delivery, test_catalog);
+        let mut model = PaletteModel::with_catalog(Workspace::Dashboard, CommandContext::None, test_catalog);
         assert_eq!(result_ids(&model), ["mock.read", "mock.global"]);
         model.move_selection(1);
         assert_eq!(model.selected_command().map(Command::id), Some("mock.global"));
@@ -224,7 +269,7 @@ mod tests {
 
     #[test]
     fn query_updates_reset_selection_and_refresh_clamps_it() {
-        let mut model = PaletteModel::with_catalog(Workspace::Delivery, test_catalog);
+        let mut model = PaletteModel::with_catalog(Workspace::Dashboard, CommandContext::None, test_catalog);
         model.move_selection(1);
         model.set_query("Read".to_owned());
         assert_eq!(model.selected_index(), 0);
@@ -239,7 +284,7 @@ mod tests {
 
     #[test]
     fn selection_moves_within_bounds_and_selected_command_matches_row() {
-        let mut model = PaletteModel::with_catalog(Workspace::Delivery, test_catalog);
+        let mut model = PaletteModel::with_catalog(Workspace::Dashboard, CommandContext::None, test_catalog);
         model.move_selection(1);
         assert_eq!(model.selected_index(), 1);
         assert_eq!(model.selected_command().map(Command::id), Some("mock.global"));
@@ -253,7 +298,7 @@ mod tests {
 
     #[test]
     fn empty_results_clear_selection() {
-        let mut model = PaletteModel::with_catalog(Workspace::Delivery, test_catalog);
+        let mut model = PaletteModel::with_catalog(Workspace::Dashboard, CommandContext::None, test_catalog);
         model.move_selection(1);
         model.set_query("no match".to_owned());
         model.move_selection(1);

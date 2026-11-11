@@ -1,7 +1,8 @@
 ---
 title: 1008 Workshop
+description: Brainstorming for the user's personal Work lab, with researcher-led rooms for building reusable processes, skills, tools, and configuration.
 roadmap_row: oh-yeah
-depends_on: [1001, 1002, 1003, 1004, 1005, 1007]
+depends_on: [1001, 1002, 1003, 1004, 1005, 1006, 1007]
 type: guide
 updated: 2026-11-09
 references:
@@ -36,7 +37,7 @@ A (flow, gate) pair is a **stage**: a flow and its gate, built, tuned and moved 
 |---|---|---|
 | **Stages** | The detail inside one stage: its actors, steps, capabilities, settings; and its gate's policy (whether the preceding flow must pass or just finish, whether the gate opens automatically or waits for an approval, who may approve, override settings). Gates do no technical work. | **Stage researcher:** reads the project's listed files, ticket records and decisions, builds, and uses decision nodes. |
 | **Tasks** | One flow on a timer, no gate. Built here, then adopted at the project level, where the project's Flows tab and flyover show them. | **Task researcher:** reads past task jobs and runs a task's flow on trial timers. |
-| **Publication** | Setting up the pushers (built by 1007 Publishing), one per destination; what each does there (open a PR, merge on green, release); any shepherding session. Agents never hold a pusher. | **Publication researcher:** reads ticket records and the forge's history read-only and replays publications against finished tickets (for example, would merge-on-green ever have merged something later reverted); never holds a pusher. |
+| **Publication** | Setting up the pushers (external destinations built by 1005 Publishing; encrypted Yach sharing by 1007 Coordination), one per destination; what each does there (open a PR, merge on green, release); any shepherding session. Agents never hold a pusher. | **Publication researcher:** reads ticket records and the forge's history read-only and replays publications against finished tickets (for example, would merge-on-green ever have merged something later reverted); never holds a pusher. |
 | **Context** | The user's personal context sets: instructions, guidance, sources and learning agents work from. The project keeps its own **established project context** (what each actor such as a codebuilder does there, plus warm-marked items); the Workshop supplies the personal sets ([archived orchestration draft](../../../zarchives/early-iterations/orchestration.md)). | **Context researcher:** reads records and runs a harness session with no forge or network. |
 | **Terrain** | Machines and network: machine setups, caches, capacity, which stages they may run, how work moves between machines, provider fallbacks, delivery edges, known keys and sharing defaults. | **Terrain researcher:** runs on the user's paired machines, reads provider limits and builds on the target machine. The only researcher with network access. |
 
@@ -147,7 +148,7 @@ Actor **roles** live in project context; the flyover's **Actors** section lists 
 5. **Proposed tweaks change only the user's Work, and only when accepted;** they come from finished tickets and past task jobs.
 6. **Bills:** each Bill 03 is earned by a tangible result; holding any Bill 03 opens Bill 04.
 7. **Researchers are always reachable;** a room's interface unlocks only with its Bill 03 (1003 Onboarding sequences).
-8. **The Publication room sets up and tunes the pushers** that 1007 Publishing builds and runs: what each does at its destination (open a PR, merge on green, release) and any shepherding session.
+8. **The Publication room sets up and tunes the pushers:** external-destination pushers from 1005 Publishing and the Yach pusher for encrypted sharing from 1007 Coordination. It tunes what each does at its destination (open a PR, merge on green, release, share) and any shepherding session.
 
 ### Interface
 

@@ -2,6 +2,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use aves::bus::BusRpcContext;
 use gpui::{Context, Task};
 use tokio::sync::{broadcast, broadcast::error::RecvError, mpsc, watch};
 use tokio::time::timeout;
@@ -14,6 +15,10 @@ use corv::{
 };
 
 use crate::application_ui::labels::discuss as labels;
+use crate::ticket::{
+    GetInteractiveSessionRootInput, GetSessionDriverInput, RecordInteractiveFailureInput, SessionDriver,
+    TicketSudoService, dispatch_get_session_driver,
+};
 use crate::utils::events::YachBroadcast;
 
 use super::super::BridgeError;
@@ -23,35 +28,77 @@ use super::state::{Snapshot, State};
 pub struct DiscussBridge {
     state: Arc<Mutex<State>>,
     service: Option<Arc<dyn DiscussStreamingService>>,
+    bus_requests: Option<BusRpcContext>,
+    ticket_service: Option<Arc<dyn TicketSudoService>>,
     pub(super) changed: watch::Sender<u64>,
 }
 
 impl DiscussBridge {
-    pub fn new(service: Option<Arc<dyn DiscussStreamingService>>) -> Self {
+    pub fn new(service: Option<Arc<dyn DiscussStreamingService>>, bus_requests: Option<BusRpcContext>) -> Self {
         let (changed, _) = watch::channel(0);
         Self {
             state: Arc::new(Mutex::new(State::default())),
             changed,
             service,
+            bus_requests,
+            ticket_service: None,
         }
     }
 
-    pub async fn start_discuss_bridge(
+    pub(crate) fn with_ticket_service(mut self, service: Arc<dyn TicketSudoService>) -> Self {
+        self.ticket_service = Some(service);
+        self
+    }
+
+    pub(crate) async fn ticket_session_root(
+        &self,
+        id: SluiceSessionId,
+    ) -> Result<Option<std::path::PathBuf>, BridgeError> {
+        match &self.ticket_service {
+            Some(service) => Ok(service
+                .get_interactive_session_root(GetInteractiveSessionRootInput { session_id: id })
+                .await?
+                .execution_root),
+            None => Err(BridgeError::ServiceUnavailable),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) async fn start_discuss_bridge(
+        &self,
+        stream: mpsc::Receiver<DiscussStreamEvent>,
+        broadcasts: broadcast::Receiver<YachBroadcast>,
+    ) {
+        let (_shutdown_tx, shutdown) = watch::channel(false);
+        self.start_discuss_bridge_until(stream, broadcasts, shutdown)
+            .await;
+    }
+
+    pub(crate) async fn start_discuss_bridge_until(
         &self,
         mut stream: mpsc::Receiver<DiscussStreamEvent>,
         mut broadcasts: broadcast::Receiver<YachBroadcast>,
+        mut shutdown: watch::Receiver<bool>,
     ) {
         let mut stream_open = true;
         let mut broadcasts_open = true;
         while stream_open || broadcasts_open {
             tokio::select! {
+                changed = shutdown.changed() => {
+                    if changed.is_err() || *shutdown.borrow() { break; }
+                },
                 event = stream.recv(), if stream_open => match event {
                     Some(event) => {
+                        let failure = match &event {
+                            DiscussStreamEvent::SessionFailed { sluice_session_id, error, .. } => Some(RecordInteractiveFailureInput { session_id: *sluice_session_id, error: error.clone() }),
+                            _ => None,
+                        };
                         let overflow = match self.state.lock() {
                             Ok(mut state) => state.stream(event),
                             Err(_) => { tracing::error!("Discuss view state is unavailable"); break; }
                         };
                         self.changed.send_modify(|generation| *generation = generation.wrapping_add(1));
+                        if let Some(failure) = failure { self.relay_session_failure(failure).await; }
                         if let Some(id) = overflow && self.cancel_session(id).await.is_err() {
                             tracing::error!("Could not cancel Discuss session after pending-request overflow");
                         }
@@ -75,7 +122,45 @@ impl DiscussBridge {
                 }
             }
         }
+        stream.close();
+        while let Some(event) = stream.recv().await {
+            let failure = match &event {
+                DiscussStreamEvent::SessionFailed {
+                    sluice_session_id,
+                    error,
+                    ..
+                } => Some(RecordInteractiveFailureInput {
+                    session_id: *sluice_session_id,
+                    error: error.clone(),
+                }),
+                _ => None,
+            };
+            if self
+                .update(|state| {
+                    state.stream(event);
+                })
+                .is_err()
+            {
+                break;
+            }
+            if let Some(failure) = failure {
+                self.relay_session_failure(failure).await;
+            }
+        }
         let _ = self.update(|state| state.broadcast(DiscussBroadcast::ServerStopped));
+    }
+
+    async fn relay_session_failure(&self, input: RecordInteractiveFailureInput) {
+        let result = match &self.ticket_service {
+            Some(service) => service.record_interactive_failure(input).await.map(|_| ()),
+            None => {
+                return;
+            }
+        };
+        if result.is_err() {
+            tracing::warn!("Interactive session failure could not be delivered to Ticket");
+            let _ = self.update(|state| state.interrupted(labels::FAILURE_RELAY_UNAVAILABLE.into()));
+        }
     }
 
     pub fn snapshot(&self) -> Result<Snapshot, BridgeError> {
@@ -118,6 +203,14 @@ impl DiscussBridge {
 
     /// Sends one user turn through the existing Discuss streaming service.
     pub async fn send_user_turn(&self, id: SluiceSessionId, text: String) -> Result<(), BridgeError> {
+        if let Some(bus_requests) = &self.bus_requests
+            && dispatch_get_session_driver(bus_requests, GetSessionDriverInput { session_id: id })
+                .await?
+                .driver
+                == SessionDriver::Harness
+        {
+            return Err(BridgeError::HarnessDrivenSession);
+        }
         self.call(id, |service| async move {
             service
                 .send_user_turn(SendUserTurnInput {

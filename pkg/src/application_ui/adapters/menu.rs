@@ -1,11 +1,10 @@
 //! Typed projection of registered commands for the application menu.
 
-use crate::application_runtime::Workspace;
-
 use super::super::commands::{
-    Command as RegisteredCommand, CommandScope, MenuSection, MenuSubsection, available_in, ordered_menu_commands,
+    Command as RegisteredCommand, CommandContext, MenuSection, MenuSubsection, available_in, ordered_menu_commands,
 };
 use super::super::labels::menubar as labels;
+use crate::application_runtime::Workspace;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Category {
@@ -105,11 +104,11 @@ pub(crate) struct Group {
     pub(crate) commands: Vec<Command>,
 }
 
-pub(crate) fn available_categories(workspace: Workspace) -> Vec<Category> {
+pub(crate) fn available_categories(workspace: Workspace, context: &CommandContext) -> Vec<Category> {
     Category::all()
         .into_iter()
         .filter(|category| {
-            available_in(workspace).iter().any(|command| {
+            available_in(workspace, context).iter().any(|command| {
                 command
                     .menu()
                     .is_some_and(|placement| Category::from(placement.section) == *category)
@@ -122,13 +121,11 @@ pub(crate) fn category_commands(
     category: Category,
     shortcut_for_command: &dyn Fn(&str, Workspace) -> Option<String>,
     workspace: Workspace,
+    context: &CommandContext,
 ) -> Vec<Command> {
     ordered_menu_commands()
         .into_iter()
-        .filter(|command| match command.scope() {
-            CommandScope::Global => true,
-            CommandScope::Workspaces(workspaces) => workspaces.contains(&workspace),
-        })
+        .filter(|command| command.available(workspace, context))
         .filter_map(|command| {
             let placement = command.menu()?;
             (Category::from(placement.section) == category).then(|| Command {

@@ -2,7 +2,7 @@ use std::{
     cell::RefCell,
     rc::Rc,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -18,12 +18,88 @@ use corv::{
     SluiceSessionId,
 };
 
-use crate::utils::events::YachBroadcast;
+use aves::{auth::Jwt, bus::BusRpcContext, utils::test_support::MockBus};
+
+use crate::{
+    ticket::{SessionDriver, TicketDomain, TicketRequest, TicketRequestPayload, TicketResponse},
+    utils::events::YachBroadcast,
+};
 
 use super::super::BridgeError;
 
 use super::manager::DiscussBridge;
 use super::state::{SessionPhase, State};
+
+fn driver_query(id: SluiceSessionId, driver: Arc<Mutex<SessionDriver>>) -> BusRpcContext {
+    let (sender, mut bus) = MockBus::new(1);
+    tokio::spawn(async move {
+        let request = bus
+            .expect_request::<TicketDomain, TicketRequest>(Duration::from_secs(1))
+            .await;
+        assert!(matches!(request.payload, TicketRequestPayload::GetSessionDriver { session_id } if session_id == id));
+        let driver = *driver.lock().unwrap();
+        let _ = request
+            .reply_to
+            .send(Ok(TicketResponse::SessionDriverFound { driver }));
+    });
+    BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned()))
+}
+
+#[tokio::test]
+async fn harness_driven_session_skips_sends_but_remains_readable() {
+    let id = SluiceSessionId::new();
+    let driver = Arc::new(Mutex::new(SessionDriver::Harness));
+    let bridge = DiscussBridge::new(None, Some(driver_query(id, driver)));
+
+    assert!(matches!(
+        bridge.send_user_turn(id, "not dispatched".to_owned()).await,
+        Err(BridgeError::HarnessDrivenSession)
+    ));
+
+    bridge
+        .update(|state| {
+            state.broadcast(DiscussBroadcast::SessionReady { sluice_session_id: id });
+            state.stream(permission(id, PermissionRequestId::new()));
+        })
+        .unwrap();
+    let session = bridge.snapshot().unwrap().sessions.remove(0);
+    assert_eq!(session.id, id);
+    assert_eq!(session.phase, SessionPhase::Ready);
+    assert_eq!(session.pending.len(), 1);
+}
+
+#[tokio::test]
+async fn untracked_session_send_matches_bridge_without_readiness() {
+    let id = SluiceSessionId::new();
+    let driver = Arc::new(Mutex::new(SessionDriver::Yach));
+    let bridge = DiscussBridge::new(None, Some(driver_query(id, driver)));
+    let without_readiness = DiscussBridge::new(None, None);
+
+    let result = bridge.send_user_turn(id, "hello".to_owned()).await;
+    let baseline = without_readiness
+        .send_user_turn(id, "hello".to_owned())
+        .await;
+
+    assert!(matches!(result, Err(BridgeError::ServiceUnavailable)));
+    assert!(matches!(baseline, Err(BridgeError::ServiceUnavailable)));
+}
+
+#[tokio::test]
+async fn taken_back_session_send_matches_bridge_without_readiness() {
+    let id = SluiceSessionId::new();
+    let driver = Arc::new(Mutex::new(SessionDriver::Harness));
+    *driver.lock().unwrap() = SessionDriver::Yach;
+    let bridge = DiscussBridge::new(None, Some(driver_query(id, driver)));
+    let without_readiness = DiscussBridge::new(None, None);
+
+    let result = bridge.send_user_turn(id, "hello".to_owned()).await;
+    let baseline = without_readiness
+        .send_user_turn(id, "hello".to_owned())
+        .await;
+
+    assert!(matches!(result, Err(BridgeError::ServiceUnavailable)));
+    assert!(matches!(baseline, Err(BridgeError::ServiceUnavailable)));
+}
 
 fn permission(id: SluiceSessionId, request: PermissionRequestId) -> DiscussStreamEvent {
     serde_json::from_value(json!({
@@ -71,7 +147,7 @@ fn routes_requests_by_application_session_not_provider_session() {
 
 #[test]
 fn reconnect_capacity_refusal_is_typed_and_preserves_pending_decisions() {
-    let bridge = DiscussBridge::new(None);
+    let bridge = DiscussBridge::new(None, None);
     let ids: Vec<_> = (0..64).map(|_| SluiceSessionId::new()).collect();
     for id in &ids {
         bridge
@@ -105,7 +181,7 @@ fn reconnect_capacity_refusal_is_typed_and_preserves_pending_decisions() {
 
 #[test]
 fn reconnect_reuses_active_and_loading_sessions_without_resetting_them() {
-    let bridge = DiscussBridge::new(None);
+    let bridge = DiscussBridge::new(None, None);
     let active_id = SluiceSessionId::new();
     let loading_id = SluiceSessionId::new();
     bridge
@@ -153,7 +229,7 @@ fn reconnect_reuses_active_and_loading_sessions_without_resetting_them() {
 
 #[test]
 fn snapshot_readiness_distinguishes_ready_from_starting() {
-    let bridge = DiscussBridge::new(None);
+    let bridge = DiscussBridge::new(None, None);
     let id = SluiceSessionId::new();
 
     assert!(bridge.prepare_reconnect(id).unwrap());
@@ -246,7 +322,7 @@ fn pending_overflow_requests_cancellation_instead_of_silently_losing_decision() 
 
 #[test]
 fn status_and_pending_requests_are_available_before_any_view_attaches() {
-    let bridge = DiscussBridge::new(None);
+    let bridge = DiscussBridge::new(None, None);
     let id = SluiceSessionId::new();
     bridge
         .update(|state| {
@@ -262,7 +338,7 @@ fn status_and_pending_requests_are_available_before_any_view_attaches() {
 
 #[tokio::test]
 async fn command_failure_keeps_pending_permission_and_exposes_typed_error() {
-    let bridge = DiscussBridge::new(None);
+    let bridge = DiscussBridge::new(None, None);
     let id = SluiceSessionId::new();
     let request = PermissionRequestId::new();
     bridge
@@ -287,7 +363,7 @@ async fn command_failure_keeps_pending_permission_and_exposes_typed_error() {
 
 #[tokio::test]
 async fn inspector_start_success_returns_reserved_binding_and_marks_viewer() {
-    let bridge = DiscussBridge::new(None);
+    let bridge = DiscussBridge::new(None, None);
     let parent = SluiceSessionId::new();
     let viewer = SluiceSessionId::new();
     bridge
@@ -326,7 +402,7 @@ async fn inspector_start_success_returns_reserved_binding_and_marks_viewer() {
 
 #[tokio::test]
 async fn inspector_start_failure_disposes_the_reserved_viewer_and_preserves_typed_error() {
-    let bridge = DiscussBridge::new(None);
+    let bridge = DiscussBridge::new(None, None);
     let parent = SluiceSessionId::new();
     let viewer = SluiceSessionId::new();
     bridge
@@ -380,7 +456,7 @@ async fn inspector_start_failure_disposes_the_reserved_viewer_and_preserves_type
 
 #[tokio::test]
 async fn inspector_capacity_rejection_disposes_binding_without_starting_viewer() {
-    let bridge = DiscussBridge::new(None);
+    let bridge = DiscussBridge::new(None, None);
     bridge
         .update(|state| {
             for _ in 0..64 {
@@ -425,7 +501,7 @@ async fn inspector_capacity_rejection_disposes_binding_without_starting_viewer()
 
 #[tokio::test]
 async fn inspector_reservation_failure_is_typed_and_does_not_create_a_viewer() {
-    let bridge = DiscussBridge::new(None);
+    let bridge = DiscussBridge::new(None, None);
     let result = bridge
         .open_inspector(SluiceSessionId::new(), "provider-child".to_owned())
         .await;
@@ -436,7 +512,7 @@ async fn inspector_reservation_failure_is_typed_and_does_not_create_a_viewer() {
 
 #[tokio::test]
 async fn inspector_disposal_failure_does_not_cancel_parent() {
-    let bridge = DiscussBridge::new(None);
+    let bridge = DiscussBridge::new(None, None);
     let parent = SluiceSessionId::new();
     let viewer = SluiceSessionId::new();
     bridge
@@ -473,7 +549,7 @@ async fn inspector_disposal_failure_does_not_cancel_parent() {
 
 #[test]
 fn dismiss_only_closes_terminal_target_and_preserves_active_sessions() {
-    let bridge = DiscussBridge::new(None);
+    let bridge = DiscussBridge::new(None, None);
     let terminal = SluiceSessionId::new();
     let active = SluiceSessionId::new();
     bridge
@@ -504,7 +580,7 @@ fn dismiss_only_closes_terminal_target_and_preserves_active_sessions() {
 
 #[tokio::test]
 async fn cancel_failure_keeps_pending_elicitation() {
-    let bridge = DiscussBridge::new(None);
+    let bridge = DiscussBridge::new(None, None);
     let id = SluiceSessionId::new();
     let request = ElicitationRequestId::new();
     bridge
@@ -530,7 +606,7 @@ async fn cancel_failure_keeps_pending_elicitation() {
 
 #[tokio::test]
 async fn answer_failure_keeps_pending_elicitation() {
-    let bridge = DiscussBridge::new(None);
+    let bridge = DiscussBridge::new(None, None);
     let id = SluiceSessionId::new();
     let request = ElicitationRequestId::new();
     bridge
@@ -557,7 +633,7 @@ async fn answer_failure_keeps_pending_elicitation() {
 
 #[tokio::test]
 async fn router_consumes_reliable_stream_and_lifecycle_broadcasts() {
-    let bridge = DiscussBridge::new(None);
+    let bridge = DiscussBridge::new(None, None);
     let id = SluiceSessionId::new();
     let (stream_tx, stream_rx) = mpsc::channel(4);
     let (broadcast_tx, broadcast_rx) = broadcast::channel(4);

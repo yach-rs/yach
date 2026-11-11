@@ -1,0 +1,303 @@
+use std::collections::HashSet;
+use std::fs;
+use std::path::Path;
+
+use aves::flow::FlowId;
+use aves::utils::database::connect_database;
+use uuid::Uuid;
+
+use crate::project::ProjectTicketCommit;
+use crate::utils::database::open_local_db;
+
+use super::actor::write_shape;
+use super::types::{ChildSource, EntryStatus, SequenceDefinition, Ticket, TicketEntry, TicketError, TicketState};
+
+const SHAPE_PATH: &str = include_str!("queries/shape_path.sql");
+const REPLACE_TICKET: &str = include_str!("queries/replace_shape_ticket.sql");
+const DELETE_STAGE: &str = include_str!("queries/delete_unstarted_shape_stage.sql");
+const CREATE_STAGE: &str = include_str!("queries/create_stage.sql");
+const NEXT_REVISION: &str = include_str!("queries/shape_revision.sql");
+const INSERT_HISTORY: &str = include_str!("queries/insert_shape_history.sql");
+const MARK_REOPENED: &str = include_str!("queries/mark_reopened_interactive.sql");
+const INSERT_REOPEN_SOURCE: &str = include_str!("queries/insert_reopen_source.sql");
+const LATEST_REOPEN: &str = include_str!("queries/latest_reopen_stage.sql");
+const DELETE_LAUNCH: &str = include_str!("queries/delete_unstarted_launch.sql");
+const REPLACE_REOPEN_STAGE: &str = include_str!("queries/replace_reopen_stage.sql");
+
+/// Replace a ticket's unclaimed suffix, or append an interactive stage to a closed ticket.
+pub(super) async fn replace(
+    config_dir: &Path,
+    original: Ticket,
+    from_stage: u32,
+    definitions: Vec<SequenceDefinition>,
+    reopen_source: Option<ProjectTicketCommit>,
+    absent: &HashSet<FlowId>,
+) -> Result<(), TicketError> {
+    let closed = matches!(original.state, TicketState::Closed { .. });
+    let database = open_local_db(config_dir).await?;
+    let mut connection = connect_database(&database).await?;
+    let mut rows = connection
+        .query(LATEST_REOPEN, (original.id.0.as_str(),))
+        .await?;
+    let active_start = rows
+        .next()
+        .await?
+        .ok_or(TicketError::NotFound)?
+        .get::<Option<i64>>(0)?
+        .unwrap_or(1);
+    drop(rows);
+    let next = original
+        .entries
+        .last()
+        .map_or(1, |entry| entry.stage_number.saturating_add(1));
+    if from_stage == 0 || from_stage > next {
+        return Err(TicketError::StageNumberInvalid);
+    }
+    if !closed && i64::from(from_stage) < active_start {
+        return Err(TicketError::StageFrozen);
+    }
+    if !closed && from_stage <= original.current_stage && definitions.is_empty() {
+        return Err(TicketError::StageRequired);
+    }
+    if closed {
+        if reopen_source.is_none() {
+            return Err(TicketError::LandingRequired);
+        }
+        if from_stage != next
+            || !matches!(definitions.first(), Some(SequenceDefinition::Stage { stage }) if matches!(stage.child, ChildSource::Interactive { .. }))
+        {
+            return Err(TicketError::ReopenInteractiveRequired);
+        }
+    } else {
+        for entry in &original.entries {
+            if i64::from(entry.stage_number) < active_start {
+                continue;
+            }
+            let replaceable = entry.execution_id.is_none()
+                && match (entry.status, entry.child_flow_id) {
+                    (EntryStatus::Upcoming | EntryStatus::LaunchFailed, None) => true,
+                    (EntryStatus::LaunchFailed, Some(flow_id)) => absent.contains(&flow_id),
+                    _ => false,
+                };
+            if (entry.stage_number >= from_stage && !replaceable) || (entry.stage_number < from_stage && replaceable) {
+                return Err(TicketError::StageFrozen);
+            }
+        }
+    }
+    let retained = if closed {
+        original.entries.len()
+    } else {
+        original
+            .entries
+            .iter()
+            .take_while(|entry| entry.stage_number < from_stage)
+            .count()
+    };
+    let preserve_reopen = !closed
+        && i64::from(from_stage) == active_start
+        && original
+            .entries
+            .get(retained)
+            .is_some_and(|entry| entry.reopen_reason.is_some());
+    if preserve_reopen
+        && !matches!(definitions.first(), Some(SequenceDefinition::Stage { stage }) if matches!(stage.child, ChildSource::Interactive { .. }))
+    {
+        return Err(TicketError::ReopenInteractiveRequired);
+    }
+    let mut ticket = original.clone();
+    ticket.entries.truncate(retained);
+    for (index, definition) in definitions.into_iter().enumerate() {
+        let offset = u32::try_from(index).map_err(|_| TicketError::StageNumberInvalid)?;
+        let stage_number = from_stage
+            .checked_add(offset)
+            .ok_or(TicketError::StageNumberInvalid)?;
+        ticket.entries.push(TicketEntry {
+            stage_number,
+            definition,
+            status: EntryStatus::Upcoming,
+            child_flow_id: None,
+            execution_id: None,
+            session_id: None,
+            session_state: None,
+            launch_failure: None,
+            sequence_state: None,
+            reopen_reason: if index == 0 && closed {
+                reopen_source.as_ref().map(|source| source.reason.clone())
+            } else if index == 0 && preserve_reopen {
+                original.entries[retained].reopen_reason.clone()
+            } else {
+                None
+            },
+        });
+    }
+    let active_index = if closed {
+        retained
+    } else {
+        ticket
+            .entries
+            .iter()
+            .position(|entry| i64::from(entry.stage_number) >= active_start)
+            .unwrap_or(ticket.entries.len())
+    };
+    let active = &ticket.entries[active_index..];
+    if active.is_empty()
+        || !active
+            .iter()
+            .any(|entry| matches!(entry.definition, SequenceDefinition::Stage { .. }))
+    {
+        return Err(TicketError::StageRequired);
+    }
+    for (index, entry) in active.iter().enumerate() {
+        if matches!(entry.definition, SequenceDefinition::Publication { .. }) && index + 1 != active.len() {
+            return Err(TicketError::PublicationPositionInvalid);
+        }
+    }
+    if closed {
+        ticket.state = TicketState::Active;
+        ticket.current_stage = from_stage;
+    }
+    let mut rows = connection
+        .query(SHAPE_PATH, (ticket.id.0.as_str(),))
+        .await?;
+    let previous_path: String = rows.next().await?.ok_or(TicketError::NotFound)?.get(0)?;
+    drop(rows);
+    let directory = config_dir.join("ticket_shapes");
+    let path = directory.join([ticket.id.0.as_str(), "-", &Uuid::new_v4().to_string(), ".parquet"].concat());
+    let write_path = path.clone();
+    let write_ticket = ticket.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        fs::create_dir_all(&directory).map_err(|error| TicketError::Shape(Box::new(error.into())))?;
+        write_shape(&write_path, &write_ticket)
+    })
+    .await
+    .map_err(|error| TicketError::Shape(Box::new(error.into())))?;
+    result?;
+    let result = async {
+        let path_text = path.to_str().ok_or(TicketError::StageNumberInvalid)?;
+        let transaction = connection.transaction().await?;
+        let old_state = serde_json::to_string(&original.state)?;
+        let new_state = serde_json::to_string(&ticket.state)?;
+        if transaction
+            .execute(
+                REPLACE_TICKET,
+                (
+                    ticket.id.0.as_str(),
+                    old_state.as_str(),
+                    i64::from(original.current_stage),
+                    new_state.as_str(),
+                    i64::from(ticket.current_stage),
+                    path_text,
+                    previous_path.as_str(),
+                ),
+            )
+            .await?
+            != 1
+        {
+            return Err(TicketError::StageFrozen);
+        }
+        if !closed {
+            for entry in &original.entries[retained..] {
+                let status = serde_json::to_string(&entry.status)?;
+                let definition = serde_json::to_string(&entry.definition)?;
+                let flow = entry.child_flow_id.map(|id| id.to_string());
+                if let Some(flow_id) = flow.as_deref()
+                    && transaction
+                        .execute(
+                            DELETE_LAUNCH,
+                            (ticket.id.0.as_str(), i64::from(entry.stage_number), flow_id),
+                        )
+                        .await?
+                        != 1
+                {
+                    return Err(TicketError::StageFrozen);
+                }
+                if preserve_reopen && entry.stage_number == from_stage {
+                    let new_definition = serde_json::to_string(&ticket.entries[retained].definition)?;
+                    if transaction
+                        .execute(
+                            REPLACE_REOPEN_STAGE,
+                            (
+                                ticket.id.0.as_str(),
+                                i64::from(entry.stage_number),
+                                status.as_str(),
+                                definition.as_str(),
+                                new_definition,
+                                flow,
+                            ),
+                        )
+                        .await?
+                        != 1
+                    {
+                        return Err(TicketError::StageFrozen);
+                    }
+                } else if transaction
+                    .execute(
+                        DELETE_STAGE,
+                        (
+                            ticket.id.0.as_str(),
+                            i64::from(entry.stage_number),
+                            status.as_str(),
+                            definition.as_str(),
+                            flow,
+                        ),
+                    )
+                    .await?
+                    != 1
+                {
+                    return Err(TicketError::StageFrozen);
+                }
+            }
+        }
+        let insert_start = retained + usize::from(preserve_reopen);
+        for entry in &ticket.entries[insert_start..] {
+            transaction
+                .execute(
+                    CREATE_STAGE,
+                    (
+                        ticket.id.0.as_str(),
+                        i64::from(entry.stage_number),
+                        serde_json::to_string(&entry.definition)?,
+                        serde_json::to_string(&entry.status)?,
+                    ),
+                )
+                .await?;
+        }
+        if closed
+            && transaction
+                .execute(MARK_REOPENED, (ticket.id.0.as_str(), i64::from(from_stage)))
+                .await?
+                != 1
+        {
+            return Err(TicketError::StageFrozen);
+        }
+        if let Some(source) = reopen_source {
+            transaction
+                .execute(
+                    INSERT_REOPEN_SOURCE,
+                    (
+                        ticket.id.0.as_str(),
+                        i64::from(from_stage),
+                        source.root_path,
+                        source.commit_id,
+                        source.reason,
+                    ),
+                )
+                .await?;
+        }
+        let mut rows = transaction
+            .query(NEXT_REVISION, (ticket.id.0.as_str(),))
+            .await?;
+        let revision: i64 = rows.next().await?.ok_or(TicketError::NotFound)?.get(0)?;
+        drop(rows);
+        transaction
+            .execute(INSERT_HISTORY, (ticket.id.0.as_str(), revision, path_text))
+            .await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+    .await;
+    if result.is_err() {
+        let _ = fs::remove_file(&path);
+    }
+    result
+}

@@ -1,5 +1,6 @@
 ---
 title: Chat Session Lifecycle
+description: Ownership and lifecycle of real chat sessions, including provider inventory, session controls, reconnect guards, and bridge state.
 type: architecture
 updated: 2026-10-31
 references:
@@ -11,8 +12,6 @@ references:
   - pkg/src/bridges/discuss/state.rs
   - pkg/src/bridges/mod.rs
 ---
-
-# Chat Session Lifecycle
 
 The chat surface is a phase-independent real session view driven by Corv's existing ACP contracts. It serves all six Lexomis phases from a single design; a displayed phase is ticket context, not the provider's mode or the bridge's connection lifecycle. The dashboard's nine fixed tickets are fixture values that drive the presentation shell; they are not live sessions and do not require chat to use fixed messages or fake transcripts. Historic no-provider Chat entry and Back were observed; full provider-backed and post-fix native acceptance have not been verified.
 

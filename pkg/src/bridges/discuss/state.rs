@@ -98,11 +98,7 @@ impl SessionSnapshot {
 #[derive(Clone, Default)]
 pub struct Snapshot {
     pub sessions: Vec<SessionSnapshot>,
-    // TODO: REMOVE THE ALLOWANCE
-    #[allow(dead_code)]
     pub providers: Vec<ProviderRuntimeState>,
-    // TODO: REMOVE THE ALLOWANCE
-    #[allow(dead_code)]
     pub issue: Option<String>,
 }
 
@@ -244,8 +240,6 @@ impl State {
         }
     }
 
-    // TODO: REMOVE THE ALLOWANCE
-    #[allow(dead_code)]
     pub(super) fn permission_answered(&mut self, id: SluiceSessionId, request: PermissionRequestId) {
         if let Some(session) = self.sessions.get_mut(&id) {
             session.pending.retain(|event| !matches!(event.as_ref(), DiscussStreamEvent::PermissionRequested { permission_request_id, .. } if *permission_request_id == request));
@@ -253,8 +247,6 @@ impl State {
         }
     }
 
-    // TODO: REMOVE THE ALLOWANCE
-    #[allow(dead_code)]
     pub(super) fn elicitation_answered(&mut self, id: SluiceSessionId, request: ElicitationRequestId) {
         if let Some(session) = self.sessions.get_mut(&id) {
             session.pending.retain(|event| !matches!(event.as_ref(), DiscussStreamEvent::ElicitationRequested { elicitation_request_id, .. } if *elicitation_request_id == request));

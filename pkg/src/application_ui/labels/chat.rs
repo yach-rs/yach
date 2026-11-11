@@ -43,6 +43,7 @@ pub(crate) const MCP_FALLBACK: &str = "Fallback";
 pub(crate) const MCP_BROKEN: &str = "Broken";
 pub(crate) const SESSION_LIST: &str = "Recent conversations";
 pub(crate) const SESSIONS_LOADING: &str = "Loading conversations…";
+pub(crate) const COMPOSER_UNAVAILABLE: &str = "The composer is not ready.";
 pub(crate) const SESSION_LIST_FAILED: &str = "Conversations could not be loaded.";
 pub(crate) const RETRY_SESSIONS: &str = "Retry";
 pub(crate) const NO_SAVED_SESSIONS: &str = "No saved conversations.";

@@ -171,6 +171,7 @@ fn is_restored_queue_duplicate(
 /// Retained composer controls over the page's session-owned message input.
 pub(super) struct Composer {
     session_id: SluiceSessionId,
+    read_only: bool,
     bridge: DiscussBridge,
     runtime: Handle,
     input: Entity<InputState>,
@@ -244,6 +245,7 @@ impl Composer {
         let bridge_watch = bridge.watch_view_with(cx, |this, cx| this.bridge_changed(cx));
         Self {
             session_id,
+            read_only: false,
             bridge,
             runtime,
             input,
@@ -323,6 +325,9 @@ impl Composer {
                 cx.notify();
             }
             InputEvent::PressEnter { .. } => {
+                if self.read_only {
+                    return;
+                }
                 if self.commands_open || self.slash_query.is_some() {
                     if !self.choose_command(window, cx) && !self.commands_open {
                         self.submit_draft(window, cx);
@@ -375,7 +380,7 @@ impl Composer {
     }
 
     fn submit_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending_text.failed {
+        if self.read_only || self.pending_text.failed {
             return;
         }
         let text = String::from(self.input.read(cx).value().to_string().trim());
@@ -437,6 +442,9 @@ impl Composer {
     }
 
     fn drain_queued_text(&mut self, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         if self.turn_busy() {
             self.refresh_queue(cx);
             return;
@@ -667,6 +675,18 @@ impl Composer {
                 .update(cx, |view, cx| view.update_settings(settings, cx));
         }
         cx.notify();
+    }
+
+    /// Pause all new sends without discarding the draft or queued messages.
+    pub(super) fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
+        if self.read_only != read_only {
+            self.read_only = read_only;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn resume_queued(&mut self, cx: &mut Context<Self>) {
+        self.drain_queued_text(cx);
     }
 
     pub(super) fn inspector_view(&self) -> Option<Entity<InspectorView>> {

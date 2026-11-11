@@ -1,22 +1,21 @@
 ---
 title: Workspace Commit-Back
+description: Validation, staging, and create-only ref publication for archived executions, without changing the project's working tree or Git configuration.
 type: architecture
 updated: 2026-11-10
 references:
-  - pkg/src/workspace/commit_back.rs
-  - pkg/src/workspace/jj.rs
-  - pkg/src/workspace/record.rs
-  - pkg/src/workspace/roots.rs
-  - pkg/src/workspace/mod.rs
+  - pkg/src/project/workspace/commit_back.rs
+  - pkg/src/project/workspace/jj.rs
+  - pkg/src/project/workspace/record.rs
+  - pkg/src/project/workspace/roots.rs
+  - pkg/src/project/workspace/mod.rs
 ---
-
-# Workspace Commit-Back
 
 Commit-back converts a sequence of archived job executions into a new Git ref in the project's own repository. It writes no push, no fetch, no temporary remote, and no second Git repository. The project worktree, index, HEAD, and Git config are never touched.
 
 ## Entry point
 
-`WorkspaceService::commit_back(project_path, &[execution_id], requested_ref)` is constructed in `backend.rs` and exposed via `YachBackend::workspace_service()`. It runs three stages: validate, stage, publish.
+Project owns the configuration directory and jj settings used by its commit-back implementation. The Project actor's commit-back seam runs three stages: validate, stage, publish; gate integration is not yet wired.
 
 ## Validation
 
@@ -93,4 +92,4 @@ Commit-back currently has no production caller. The `commit_back.rs` entry point
 - [Workspace lifecycle](workspace-lifecycle.md)
 - [Job records](../concepts/job-records.md)
 - [jj shared Git store](../concepts/jj-shared-git-store.md)
-- [Workspace folder rules](../../../pkg/src/workspace/AGENTS.md)
+- [Project workspace rules](../../../pkg/src/project/workspace/AGENTS.md)

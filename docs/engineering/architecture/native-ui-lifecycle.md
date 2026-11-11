@@ -1,5 +1,6 @@
 ---
 title: Native UI Lifecycle
+description: How one Tokio backend runtime integrates with GPUI's main-thread window lifecycle, shared configuration watches, and retained workspaces.
 type: architecture
 updated: 2026-10-31
 references:
@@ -11,8 +12,6 @@ references:
   - pkg/src/application_ui/shell/presentation.rs
   - pkg/src/application_ui/overlays/coordinator.rs
 ---
-
-# Native UI Lifecycle
 
 One Tokio runtime owns backend work. GPUI owns the main thread. `frontend.rs::run_yach_window` bridges them through a single `WindowRunOptions` bundle; no second runtime or frontend RPC layer exists. The shell hosts exactly **two workspaces**: `Delivery` and `Chat`.
 

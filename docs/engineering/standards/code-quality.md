@@ -1,12 +1,11 @@
 ---
 title: Code Quality Standards
+description: Implementation and validation standards for typed boundaries, shared mechanisms, explicit failures, and verified runtime behavior in Yach.
 type: standard
 updated: 2026-10-30
 references:
   - AGENTS.md
 ---
-
-# Code Quality Standards
 
 The [root rules](../../../AGENTS.md) and nearest package `AGENTS.md` own binding typing, visibility, dependency, SQL, and import conventions. Do not substitute Sluice's domain layout or frontend stack for Yach's design.
 

@@ -1,17 +1,16 @@
 ---
 title: Session Driver Tracking
+description: Best-effort Yach or harness driver marks and the Discuss bridge's user-turn send gate, without claiming exclusive session control.
 type: concept
 updated: 2026-11-10
 references:
-  - pkg/src/readiness/session_tracker.rs
-  - pkg/src/readiness/queries/session_tracker_mark.sql
-  - pkg/src/readiness/queries/session_tracker_get.sql
+  - pkg/src/ticket/session.rs
+  - pkg/src/ticket/queries/session_tracker_mark.sql
+  - pkg/src/ticket/queries/session_tracker_get.sql
   - pkg/src/bridges/discuss/manager.rs
   - pkg/src/bridges/errors.rs
-  - pkg/src/application_ui/labels/readiness.rs
+  - pkg/src/application_ui/labels/ticket.rs
 ---
-
-# Session Driver Tracking
 
 A best-effort record of whether a provider-owned session is driven by Yach or by the harness app. It is a routing hint, not exclusive control.
 

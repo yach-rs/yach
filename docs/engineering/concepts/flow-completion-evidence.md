@@ -1,14 +1,13 @@
 ---
 title: Flow Completion Evidence
+description: Durable terminal execution outcomes retained for gate evaluation after Flow prunes its own execution history.
 type: concept
 updated: 2026-11-10
 references:
-  - pkg/src/readiness/flow_completion.rs
-  - pkg/src/readiness/queries/flow_completion_record.sql
-  - pkg/src/readiness/queries/flow_completion_query.sql
+  - pkg/src/ticket/completion.rs
+  - pkg/src/ticket/queries/record_completion.sql
+  - pkg/src/ticket/queries/completion_for_execution.sql
 ---
-
-# Flow Completion Evidence
 
 Durable terminal outcomes that outlive Flow's retention pruning, available to gate evaluation.
 

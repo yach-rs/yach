@@ -1,15 +1,14 @@
 ---
 title: Job Records
+description: Self-describing Parquet records and database index rows for landed executions, including work identity, commit-back, and retention.
 type: concept
 updated: 2026-11-10
 references:
-  - pkg/src/workspace/record.rs
-  - pkg/src/workspace/queries/0005_job_records.sql
-  - pkg/src/workspace/queries/job_landing_insert.sql
-  - pkg/src/workspace/queries/job_landing_get.sql
+  - pkg/src/project/workspace/record.rs
+  - pkg/src/project/workspace/queries/0005_job_records.sql
+  - pkg/src/project/workspace/queries/job_landing_insert.sql
+  - pkg/src/project/workspace/queries/job_landing_get.sql
 ---
-
-# Job Records
 
 Each landed Flow execution produces one self-describing Parquet record and one database index row. The Parquet file is the durable work product; the row is the index that commit-back and retention use.
 
@@ -81,4 +80,4 @@ CREATE TABLE job_records (
 - [Workspace lifecycle](../architecture/workspace-lifecycle.md)
 - [Workspace commit-back](../architecture/workspace-commit-back.md)
 - [App-owned checkpoints](app-owned-checkpoints.md)
-- [Workspace folder rules](../../../pkg/src/workspace/AGENTS.md)
+- [Project workspace rules](../../../pkg/src/project/workspace/AGENTS.md)

@@ -3,15 +3,13 @@
 use gpui::{App, Context, Div, Entity, Window};
 use linkme::distributed_slice;
 
-use crate::config_ui::KeyboardShortcuts;
-
 use super::super::commands::{
-    COMMANDS, Command, CommandScope, MenuPlacement, MenuSection, MenuSubsection, install_handler,
+    COMMANDS, Command, CommandContext, CommandScope, MenuPlacement, MenuSection, MenuSubsection, install_handler,
 };
 use super::super::labels::palette as labels;
 use super::super::shell::YachUserInterface;
-
 use super::coordinator::Overlay;
+use crate::config_ui::KeyboardShortcuts;
 
 #[distributed_slice(COMMANDS)]
 static OPEN_SHORTCUTS: &dyn Command = &OpenKeyboardShortcuts;
@@ -49,7 +47,13 @@ impl Command for OpenKeyboardShortcuts {
         install_handler::<Self>(root, cx)
     }
 
-    fn execute(&self, shell: &mut YachUserInterface, window: &mut Window, cx: &mut Context<YachUserInterface>) {
+    fn execute(
+        &self,
+        shell: &mut YachUserInterface,
+        _: CommandContext,
+        window: &mut Window,
+        cx: &mut Context<YachUserInterface>,
+    ) {
         shell.toggle_overlay(Overlay::KeyboardShortcuts, window, cx);
     }
 }

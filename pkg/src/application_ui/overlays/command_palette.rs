@@ -1,27 +1,25 @@
-//! Search and execution state for the native command palette.
-
+/// Search and execution state for the native command palette.
 use gpui::{
     Action, Anchor, Animation, AnimationExt as _, App, AppContext as _, Context, Div, ElementId, Entity, EventEmitter,
     Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, Role, ScrollHandle,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, relative,
 };
+use gpui_kit::component::Disableable;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, button::ButtonVariants as _};
 use linkme::distributed_slice;
 
-use crate::application_runtime::Workspace as BindingWorkspace;
-
 use super::super::adapters::command_palette::PaletteModel;
 use super::super::adapters::keyboard::EffectiveBindingProvider;
 use super::super::commands::{
-    COMMANDS, Command, CommandScope, MenuPlacement, MenuSection, MenuSubsection, install_handler,
+    COMMANDS, Command, CommandContext, CommandScope, MenuPlacement, MenuSection, MenuSubsection, install_handler,
 };
 use super::super::components;
 use super::super::labels::{menubar as menu_labels, palette as labels};
 use super::super::shell::YachUserInterface;
-
 use super::coordinator::{OVERLAY_TRANSITION_DURATION, Overlay, TransitionPhase, overlay_transition_easing};
+use crate::application_runtime::Workspace as BindingWorkspace;
 
 const PANEL_WIDTH: f32 = 580.0;
 const PANEL_TOP_RATIO: f32 = 0.1;
@@ -70,7 +68,13 @@ impl Command for OpenCommandPalette {
         install_handler::<Self>(root, cx)
     }
 
-    fn execute(&self, shell: &mut YachUserInterface, window: &mut Window, cx: &mut Context<YachUserInterface>) {
+    fn execute(
+        &self,
+        shell: &mut YachUserInterface,
+        _: CommandContext,
+        window: &mut Window,
+        cx: &mut Context<YachUserInterface>,
+    ) {
         shell.toggle_overlay(Overlay::CommandPalette, window, cx);
     }
 }
@@ -98,7 +102,12 @@ pub(crate) struct CommandPaletteOverlay {
 }
 
 impl CommandPaletteOverlay {
-    pub(crate) fn new(workspace: BindingWorkspace, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        workspace: BindingWorkspace,
+        context: CommandContext,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search = cx.new(|cx| components::InputState::new(window, cx).placeholder(labels::SEARCH));
         let subscription = cx.subscribe(&search, |this, input, event, cx| {
             if matches!(event, components::InputEvent::Change) {
@@ -109,7 +118,7 @@ impl CommandPaletteOverlay {
         Self {
             search,
             _search_subscription: subscription,
-            model: PaletteModel::new(workspace),
+            model: PaletteModel::new(workspace, context.clone()),
             workspace,
             scroll_handle: ScrollHandle::new(),
             transition: Transition {
@@ -123,11 +132,13 @@ impl CommandPaletteOverlay {
     pub(crate) fn prepare_open(
         &mut self,
         workspace: BindingWorkspace,
+        context: CommandContext,
         transition: Transition,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.model.set_workspace(workspace);
+        self.model.set_context(context.clone());
         self.workspace = workspace;
         self.model.reset();
         self.scroll_handle.scroll_to_top_of_item(0);
@@ -141,9 +152,17 @@ impl CommandPaletteOverlay {
         self.search.update(cx, |input, cx| input.focus(window, cx));
     }
 
-    pub(crate) fn set_workspace(&mut self, workspace: BindingWorkspace) {
-        self.model.set_workspace(workspace);
-        self.workspace = workspace;
+    pub(crate) fn set_workspace(&mut self, workspace: BindingWorkspace, cx: &mut Context<Self>) {
+        if self.model.set_workspace(workspace) {
+            self.workspace = workspace;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_context(&mut self, context: CommandContext, cx: &mut Context<Self>) {
+        if self.model.set_context(context) {
+            cx.notify();
+        }
     }
     pub(crate) fn clear_transition(&mut self) {
         self.transition.phase = None;
@@ -183,6 +202,7 @@ impl Render for CommandPaletteOverlay {
                     self.model
                         .shortcut_for(command.id(), &bindings, workspace)
                         .map(str::to_owned),
+                    self.model.disabled_reason(*command),
                 )
             })
             .collect::<Vec<_>>();
@@ -305,7 +325,7 @@ impl Render for CommandPaletteOverlay {
 fn render_content(
     entity: &Entity<CommandPaletteOverlay>,
     search: &Entity<components::InputState>,
-    actions: &[(&'static dyn Command, Option<String>)],
+    actions: &[(&'static dyn Command, Option<String>, Option<&'static str>)],
     selected_index: usize,
     scroll_handle: &ScrollHandle,
     result_height: f32,
@@ -319,46 +339,54 @@ fn render_content(
             .text_color(muted)
             .child(labels::NO_MATCHING_COMMANDS)
     } else {
-        div().flex().flex_col().gap_1().children(
-            actions
-                .iter()
-                .enumerate()
-                .map(|(index, (command, keystrokes))| {
-                    let command = *command;
-                    let entity = entity.clone();
-                    let on_action = move |_: &gpui::ClickEvent, _: &mut Window, app: &mut App| {
-                        entity.update(app, |_, cx| cx.emit(PaletteEvent::Execute(command)));
-                    };
-                    let shortcut = keystrokes
-                        .as_deref()
-                        .and_then(menu_labels::format_keystrokes);
-                    let mut row = div()
-                        .flex()
-                        .w_full()
-                        .justify_between()
-                        .child(command.label());
-                    if let Some(shortcut) = shortcut {
-                        row = row.child(
-                            div()
-                                .flex_shrink_0()
-                                .text_sm()
-                                .text_color(muted)
-                                .child(shortcut),
-                        );
-                    }
-                    components::Button::new(command.id())
-                        .accessibility_label(command.label())
-                        .ghost()
-                        .compact()
-                        .rounded(px(2.0))
-                        .shadow_none()
-                        .role(Role::MenuItem)
-                        .w_full()
-                        .selected(index == selected_index)
-                        .child(row)
-                        .on_click(on_action)
-                }),
-        )
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .children(
+                actions
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (command, keystrokes, reason))| {
+                        let command = *command;
+                        let entity = entity.clone();
+                        let on_action = move |_: &gpui::ClickEvent, _: &mut Window, app: &mut App| {
+                            entity.update(app, |_, cx| cx.emit(PaletteEvent::Execute(command)));
+                        };
+                        let shortcut = keystrokes
+                            .as_deref()
+                            .and_then(menu_labels::format_keystrokes);
+                        let mut row = div()
+                            .flex()
+                            .w_full()
+                            .justify_between()
+                            .child(command.label());
+                        if let Some(shortcut) = shortcut {
+                            row = row.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_sm()
+                                    .text_color(muted)
+                                    .child(shortcut),
+                            );
+                        }
+                        if let Some(reason) = reason {
+                            row = row.child(div().text_sm().text_color(muted).child(*reason));
+                        }
+                        components::Button::new(command.id())
+                            .accessibility_label(command.label())
+                            .ghost()
+                            .compact()
+                            .rounded(px(2.0))
+                            .shadow_none()
+                            .role(Role::MenuItem)
+                            .w_full()
+                            .selected(index == selected_index)
+                            .disabled(reason.is_some())
+                            .child(row)
+                            .on_click(on_action)
+                    }),
+            )
     };
     let results = div()
         .max_h(px(result_height))

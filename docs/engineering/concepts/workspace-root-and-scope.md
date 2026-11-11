@@ -1,15 +1,14 @@
 ---
 title: Workspace Root and Scope
+description: Durable workspace root records identify the parent commit and sparse checkout scope, including constraints on narrowing recorded roots.
 type: concept
 updated: 2026-11-10
 references:
-  - pkg/src/workspace/roots.rs
-  - pkg/src/workspace/intent.rs
-  - pkg/src/workspace/jj.rs
-  - pkg/src/workspace/queries/0006_workspace_roots.sql
+  - pkg/src/project/workspace/roots.rs
+  - pkg/src/project/workspace/intent.rs
+  - pkg/src/project/workspace/jj.rs
+  - pkg/src/project/workspace/queries/0006_workspace_roots.sql
 ---
-
-# Workspace Root and Scope
 
 A root record is the durable record of one execution's attachment to a project: the commit id the workspace was built against and the scope paths the sparse checkout covers. There is no blob store — the record lives in `workspace_roots`.
 
@@ -76,4 +75,4 @@ Takeoff imports only the parent commit id via `backend.import_head_commits([&par
 
 - [Workspace lifecycle](../architecture/workspace-lifecycle.md)
 - [jj shared Git store](jj-shared-git-store.md)
-- [Workspace folder rules](../../../pkg/src/workspace/AGENTS.md)
+- [Project workspace rules](../../../pkg/src/project/workspace/AGENTS.md)

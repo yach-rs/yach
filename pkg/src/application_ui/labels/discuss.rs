@@ -1,4 +1,6 @@
 pub(crate) const STREAM_CLOSED: &str = "Discuss event stream closed";
+pub(crate) const FAILURE_RELAY_UNAVAILABLE: &str =
+    "Session failure could not be recorded; ticket status may be incomplete";
 pub(crate) const UTILITY_EVICTED: &str = "Older utility state was evicted from this view";
 pub(crate) const HISTORY_EVICTED: &str =
     "Older session history was evicted; reload its persisted transcript before relying on completeness";

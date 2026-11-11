@@ -1,12 +1,11 @@
 ---
 title: Security Standards
+description: Yach's rules for private data, credentials, untrusted input, filesystem scope, sensitive operations, and runtime execution boundaries.
 type: standard
 updated: 2026-10-30
 references:
   - AGENTS.md
 ---
-
-# Security Standards
 
 Yach owns its security boundaries. Sluice wallet, venue, and trading-account contracts are not Yach requirements.
 

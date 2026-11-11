@@ -1,5 +1,6 @@
 ---
 title: Bounded Chat Images
+description: Format checks, encoded-source limits, and decoded-output budgets for safely displaying provider-supplied raster images in chat.
 type: concept
 updated: 2026-10-31
 references:
@@ -10,8 +11,6 @@ references:
   - pkg/src/application_ui/labels/chat.rs
   - Cargo.toml
 ---
-
-# Bounded Chat Images
 
 Chat images from provider payloads are decoded through a bounded raster pipeline that enforces format preflight and decoded-output caps before admitting frame pixel output. The pipeline validates an encoded-source cap, an aggregate decoded-output budget per image, a format allowlist, and format-specific preflight checks for animated containers.
 

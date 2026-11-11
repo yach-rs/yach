@@ -13,23 +13,15 @@ data_dir = "docs/site/data"
 output_dir = ".seite-dist"
 fingerprint = true
 
-[[collections]]
-name = "design"
-label = "Design"
-directory = "design"
-url_prefix = "/design"
-nested = true
-listed = true
-default_template = "doc.html"
+[images]
+widths = []
+lazy_loading = true
 
-[[collections]]
-name = "engineering"
-label = "Engineering"
-directory = "engineering"
-url_prefix = "/engineering"
-nested = true
-listed = true
-default_template = "doc.html"
+[og]
+generate = true
+background = "#1a1b26"
+foreground = "#c0caf5"
+accent = "#bb9af7"
 
 [[collections]]
 name = "overview"
@@ -45,6 +37,19 @@ name = "planning"
 label = "Product planning"
 directory = "product/planning"
 url_prefix = "/planning"
+nested = true
+listed = true
+default_template = "doc.html"
+
+[collections.fields.depends_on]
+type = "list"
+items = "integer"
+
+[[collections]]
+name = "engineering"
+label = "Engineering"
+directory = "engineering"
+url_prefix = "/engineering"
 nested = true
 listed = true
 default_template = "doc.html"

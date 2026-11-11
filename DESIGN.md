@@ -73,14 +73,16 @@ Interfaces use these words; engineering terms such as "BT", "behavior tree", "la
 | **Diff view / Review view** | The two lenses on any change: the commit, and Yach's record of how it was made. |
 | **Continue in ▾** | The one link-out control: a split button to the harness (same session), editor or forge, with "Choose where Continue goes…". |
 
-A ticket is a straight line of 1–5 (flow, gate) pairs, optionally ending in one publication. Draw each flow and its gate as one unit, and publication as a distinct end mark. How users manage their tickets is their own business; teammates never act in another user's flows or open their gates.
+A ticket is a straight line of one or more stages, each a fixed (flow, gate) pair, optionally ending in one publication. There is no upper stage limit. Draw each flow and its gate as one unit, and publication as a distinct end mark. How users manage their tickets is their own business; teammates never act in another user's flows or open their gates.
+
+Execution ownership: the Ticket domain persists the ordered stage list, a current-stage cursor and the running child's execution id. Each stage starts a regular Aves child flow, awaits its completion, awaits its gate, and advances. The ticket is not itself an Aves Flow and carries no wrapper node kinds; the existing Aves Flow runtime executes each child (child flows may themselves contain BTs). The stage list is replaceable only while stages are unstarted — running and finished stages are frozen — and there is no live Flow-graph rebase or successor orchestration.
 
 ## Approved surfaces
 
 ### Delivery dashboard — approved, built with fixed data
 
 - **Parallel delivery pathways** across all projects, reorderable, with a ticket flyover. The hamburger reveals the on-demand project navigator; no permanent sidebar and no favored project.
-- **Global orbit** at the top: weighted completion of all work in flight (weighting model unsettled). Each row uses the aligned straight track; a legend names completed, current, upcoming and decision states. No global application top bar.
+- **Global orbit** at the top: completed stages out of all stages across tickets in flight (agreed 2026-11-10). Each row uses the aligned straight track; a legend names completed, current, upcoming and decision states. No global application top bar.
 - **Unboxed status**: current fact, supporting wait or reason, quiet inspection action; a distinct visible action only when a person's move is due.
 - **Agent activity**: Working | Idle | Waiting, distinguishing the primary agent, subagents and the overall session. Activity is not completion or a request for intervention.
 - Rejected as dashboard directions: kanban (including phase bands), tables or accordion indexes, generic tiles, activity timelines.
@@ -97,7 +99,15 @@ One shell for every project view: toolbar (← Dashboard · project · Workshop 
 
 ### Ticket flyover — agreed 2026-11-05
 
-A full-height flyover for one ticket, always carrying its project. Tabs **Flows · Context · River** (the project views filtered to one ticket); title with **Open chat**; a quiet **↑ project** link; the ticket's horizontal map as the navigator, with "You are here" on the current point and selected-point details below; Sonya's steer bar at the bottom. Flow details and gate details differ. It supersedes the six Lexomis stage flyovers for flow-and-gate tickets.
+A full-height flyover for one ticket, always carrying its project. Tabs **Flows · River · Context · Terrain**; title with **Open chat**; a quiet **↑ project** link; the ticket's horizontal map as the navigator, with "You are here" on the current point and selected-point details below; Sonya's steer bar at the bottom. Flow details and gate details differ. It supersedes the six Lexomis stage flyovers for flow-and-gate tickets.
+
+### Ticket full pages and canvases — agreed 2026-11-10, not built
+
+The ticket full page uses the page-local toolbar, title, quiet ↑ project link, **Flows · River · Context · Terrain** tabs, Continue in ▾, stage strip and Sonya's bar. These form the fixed frame on the full page and flyover. The body below the strip is an agent-composed Rhai canvas, not a hard-coded rendition of the comps.
+
+Scripts arrange Yach building blocks styled by the appearance owner; they cannot select colours, fonts or pixel sizes. Buttons invoke registered application, project or ticket commands. Scripts read built-in ticket facts and ticket values validated against project-defined JSON Schema slots. Layouts live in the database: user defaults overridden per project, with optional flyover scripts falling back to page scripts. Onboarding supplies defaults; without a script, show a plain no-layout state. Landings retain resolved scripts, schemas and values; the Rhai-to-canvas API is versioned and older scripts upgrade on read.
+
+In 1002, Sonya's bar is visible but disabled. Back to project and ↑ project return to the minimal Project workspace, using the agreed project shell with only the Flows Tickets section active; the remaining tabs are visible but disabled. The real-ticket dashboard replaces the fixtures and `delivery_ui/` becomes `dashboard_ui/`. Ticket surfaces belong in `tickets_ui/`; rendering belongs in `canvas_ui/`. These are approved implementation targets, not claims of shipped code.
 
 **Flyover rules that carry over:** full viewport height, flush top and bottom; deep work (plan review, findings adjudication) belongs on full pages, not in the flyover; **Open chat** beside the title goes to the session; **Quick steer** is a one-off message to Sonya, distinct from chat Steer.
 
@@ -124,7 +134,7 @@ Inherited and retained; page design lives in [config_ui/DESIGN.md](pkg/src/confi
 ## In design next
 
 1. **Manage: Sonya's chat as first touch and editing home.** After provider setup, a new user sees only Sonya's chat; it is the Manage view and stays the app's safe space. She sets up the user's first journey, explains each view as it unlocks (locked tabs stay visible but disabled, never hidden; every unlock is a full-window moment with a numbered Bill), and is where project values are changed by conversation. Project values (machines, actors, delivery) are edited on project screens; the **Workshop** is a separate space, parked in its own PRD (the earlier project-scoped wizard baselines are superseded). Which view a project opens on once unlocked is open.
-2. **Ticket full pages:** plus the Refined Ticket screens (full Diff view and Review view).
+2. **Refined Ticket screens:** full Diff view and Review view; ticket full pages are agreed above.
 3. **Sharing with teammates:** tabled.
 4. **App-level screens:** **Machines** (every project and approved flow per machine, including moving a ticket's work to another machine) and **My Day** curated by Sonya, modelled on Hiru's dated, dismissible overlay.
 

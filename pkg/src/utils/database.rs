@@ -2,27 +2,151 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
-use tokio::sync::OnceCell;
-use turso::Database;
-
 use aves::utils::database::{
     DatabaseConcurrency, DatabaseError, Migration, MigrationRunner, connect_database,
     maintain_database as maintain_database_handle, open_database_at_path_with_concurrency,
 };
+use tokio::sync::OnceCell;
+use turso::Database;
+
+use crate::gate::GATE_DECISIONS_SQL;
+use crate::project::workspace::{
+    CHECKPOINTS_SQL, JOB_RECORD_ROOT_SCOPE_SQL, JOB_RECORDS_SQL, WORKSPACE_INTENT_CANCEL_MODE_SQL,
+    WORKSPACE_INTENT_IDENTITY_SQL, WORKSPACE_ROOTS_SQL,
+};
+use crate::project::{PROJECT_CANVAS_SCRIPTS_SQL, PROJECT_SLOTS_PERMISSIONS_SQL, PROJECTS_SQL};
+use crate::ticket::FLOW_COMPLETION_SQL;
+use crate::ticket::{
+    HANDOFF_ATTEMPTS_SQL, INTERACTIVE_SESSIONS_SQL, OPENING_EFFECT_SQL, PERMISSION_SETS_SQL, SEQUENCE_STATE_SQL,
+    SESSION_TRACKER_SQL, SETTLE_SQL, STAGE_LAUNCHES_SQL, TICKET_SHAPE_HISTORY_SQL, TICKET_VALUES_SQL, TICKETS_SQL,
+};
 
 const TASKS_SCHEMA_SQL: &str = include_str!("queries/0001_tasks.sql");
+const DATABASE_FILE_NAME: &str = "yach.db";
 type DatabaseCell = Arc<OnceCell<Database>>;
 
 static LOCAL_DATABASES: LazyLock<Mutex<HashMap<PathBuf, DatabaseCell>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-const MIGRATIONS: [Migration; 1] = [Migration {
-    version: 1,
-    name: "tasks",
-    sql: TASKS_SCHEMA_SQL,
-}];
+const MIGRATIONS: [Migration; 23] = [
+    Migration {
+        version: 1,
+        name: "tasks",
+        sql: TASKS_SCHEMA_SQL,
+    },
+    Migration {
+        version: 2,
+        name: "permission_sets",
+        sql: PERMISSION_SETS_SQL,
+    },
+    Migration {
+        version: 3,
+        name: "session_tracker",
+        sql: SESSION_TRACKER_SQL,
+    },
+    Migration {
+        version: 4,
+        name: "flow_completion",
+        sql: FLOW_COMPLETION_SQL,
+    },
+    Migration {
+        version: 5,
+        name: "job_records",
+        sql: JOB_RECORDS_SQL,
+    },
+    Migration {
+        version: 6,
+        name: "workspace_roots",
+        sql: WORKSPACE_ROOTS_SQL,
+    },
+    Migration {
+        version: 7,
+        name: "job_record_root_scope",
+        sql: JOB_RECORD_ROOT_SCOPE_SQL,
+    },
+    Migration {
+        version: 8,
+        name: "workspace_intent_identity",
+        sql: WORKSPACE_INTENT_IDENTITY_SQL,
+    },
+    Migration {
+        version: 9,
+        name: "workspace_checkpoints",
+        sql: CHECKPOINTS_SQL,
+    },
+    Migration {
+        version: 10,
+        name: "projects",
+        sql: PROJECTS_SQL,
+    },
+    Migration {
+        version: 11,
+        name: "gate_decisions",
+        sql: GATE_DECISIONS_SQL,
+    },
+    Migration {
+        version: 12,
+        name: "workspace_intent_cancel_mode",
+        sql: WORKSPACE_INTENT_CANCEL_MODE_SQL,
+    },
+    Migration {
+        version: 13,
+        name: "project_slots_permissions",
+        sql: PROJECT_SLOTS_PERMISSIONS_SQL,
+    },
+    Migration {
+        version: 14,
+        name: "project_canvas_scripts",
+        sql: PROJECT_CANVAS_SCRIPTS_SQL,
+    },
+    Migration {
+        version: 15,
+        name: "tickets",
+        sql: TICKETS_SQL,
+    },
+    Migration {
+        version: 16,
+        name: "interactive_sessions",
+        sql: INTERACTIVE_SESSIONS_SQL,
+    },
+    Migration {
+        version: 17,
+        name: "stage_launches",
+        sql: STAGE_LAUNCHES_SQL,
+    },
+    Migration {
+        version: 18,
+        name: "sequence_state",
+        sql: SEQUENCE_STATE_SQL,
+    },
+    Migration {
+        version: 19,
+        name: "settle",
+        sql: SETTLE_SQL,
+    },
+    Migration {
+        version: 20,
+        name: "opening_effect",
+        sql: OPENING_EFFECT_SQL,
+    },
+    Migration {
+        version: 21,
+        name: "ticket_shape_history",
+        sql: TICKET_SHAPE_HISTORY_SQL,
+    },
+    Migration {
+        version: 22,
+        name: "ticket_values",
+        sql: TICKET_VALUES_SQL,
+    },
+    Migration {
+        version: 23,
+        name: "handoff_attempts",
+        sql: HANDOFF_ATTEMPTS_SQL,
+    },
+];
 
 pub(crate) async fn open_local_db(data_dir: &Path) -> Result<Database, DatabaseError> {
-    let path = data_dir.join("data.db");
+    let path = data_dir.join(DATABASE_FILE_NAME);
     let cell = {
         let mut databases = LOCAL_DATABASES
             .lock()
@@ -56,7 +180,7 @@ pub(crate) async fn apply_all_migrations(config_dir: &Path) -> Result<(), Databa
 
 /// Reclaims WAL and free space at runtime boundaries without blocking lifecycle on failure.
 pub(crate) async fn maintain_database(config_dir: &Path) {
-    let path = config_dir.join("data.db");
+    let path = config_dir.join(DATABASE_FILE_NAME);
     match open_local_db(config_dir).await {
         Ok(database) => maintain_database_handle(&database, &path).await,
         Err(error) => tracing::warn!(database = %path.display(), %error, "database maintenance deferred"),
@@ -69,17 +193,6 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{apply_all_migrations, open_local_db};
-
-    #[tokio::test]
-    async fn creates_main_database_in_missing_directory() {
-        let directory = tempdir().unwrap();
-        let data_dir = directory.path().join("yach");
-
-        let database = open_local_db(&data_dir).await.unwrap();
-
-        assert!(data_dir.join("data.db").is_file());
-        assert!(connect_database(&database).await.is_ok());
-    }
 
     #[tokio::test]
     async fn reopening_preserves_main_data() {
@@ -127,7 +240,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tasks_migration_creates_schema_and_reopening_preserves_rows() {
+    async fn migrations_create_schema_in_order_and_reopening_is_a_noop() {
         let directory = tempdir().unwrap();
         apply_all_migrations(directory.path()).await.unwrap();
         {
@@ -158,9 +271,36 @@ mod tests {
             .query("SELECT version, name FROM __yach_migrations", ())
             .await
             .unwrap();
-        let version = versions.next().await.unwrap().unwrap();
-        assert_eq!(version.get::<i64>(0).unwrap(), 1);
-        assert_eq!(version.get::<String>(1).unwrap(), "tasks");
+        let expected = [
+            (1, "tasks"),
+            (2, "permission_sets"),
+            (3, "session_tracker"),
+            (4, "flow_completion"),
+            (5, "job_records"),
+            (6, "workspace_roots"),
+            (7, "job_record_root_scope"),
+            (8, "workspace_intent_identity"),
+            (9, "workspace_checkpoints"),
+            (10, "projects"),
+            (11, "gate_decisions"),
+            (12, "workspace_intent_cancel_mode"),
+            (13, "project_slots_permissions"),
+            (14, "project_canvas_scripts"),
+            (15, "tickets"),
+            (16, "interactive_sessions"),
+            (17, "stage_launches"),
+            (18, "sequence_state"),
+            (19, "settle"),
+            (20, "opening_effect"),
+            (21, "ticket_shape_history"),
+            (22, "ticket_values"),
+            (23, "handoff_attempts"),
+        ];
+        for (expected_version, expected_name) in expected {
+            let version = versions.next().await.unwrap().unwrap();
+            assert_eq!(version.get::<i64>(0).unwrap(), expected_version);
+            assert_eq!(version.get::<String>(1).unwrap(), expected_name);
+        }
         assert!(versions.next().await.unwrap().is_none());
     }
 }

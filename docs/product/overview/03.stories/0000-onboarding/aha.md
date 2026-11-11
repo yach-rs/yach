@@ -1,5 +1,6 @@
 ---
 title: "0000 Onboarding: 02 - Aha"
+description: Proposed Shape, Connect, and Recall journeys that demonstrate new value, earn Bills, and progressively open Yach's project views.
 ---
 
 **It does something my existing tools can't.** Fifteen minutes is the product goal, not a measured result. Every Aha earns one of three skills asked of Sonya:
@@ -12,7 +13,7 @@ title: "0000 Onboarding: 02 - Aha"
 
 The first skill also opens **Now**. The other two follow through Sonya, each with its own Bill 02; all three open the whole project screen and make the Workshop appear.
 
-![After a first Aha (here Shape), the user asks Sonya for Connect and Recall, earning Bills 02c and 02r and opening Terrain and River](02.aha/the-other-two-skills.png)
+{{< gallery(src="02.aha/the-other-two-skills.png", width=1717, height=916, title="After a first Aha (here Shape), the user asks Sonya for Connect and Recall, earning Bills 02c and 02r and opening Terrain and River") >}}
 
 Each Aha makes one thing safer: a privilege people over-grant their harness becomes a pusher or a Yach capability. Copy says "your harness no longer needs …", never "can't"; what a session can reach still depends on the harness and the user's isolation.
 
@@ -40,7 +41,7 @@ They try an idea in a Just do it ticket and steer the agent through conversation
 
 **Skill:** Connect (Bill 02c · localhost · unlocks Terrain). **Suits:** [maintainer](../../02.personas/maintainer.md).
 
-![Storyboard: release from my own machine, verifiably](02.aha/connect-release-from-my-machine.png)
+{{< gallery(src="02.aha/connect-release-from-my-machine.png", width=1717, height=916, title="Storyboard: release from my own machine, verifiably") >}}
 
 They pair their build box and choose a crates.io pusher there. A release runs on their own machine only after approval, and anyone can verify what was built and who approved it.
 
@@ -50,7 +51,7 @@ They pair their build box and choose a crates.io pusher there. A release runs on
 
 **Skill:** Connect (Bill 02c · localhost · unlocks Terrain). **Suits:** [small team](../../02.personas/small-team.md).
 
-![Storyboard: reviewed in two minutes, and the fix came back by itself](02.aha/connect-reviewed-in-two-minutes.png)
+{{< gallery(src="02.aha/connect-reviewed-in-two-minutes.png", width=1755, height=896, title="Storyboard: reviewed in two minutes, and the fix came back by itself") >}}
 
 One developer brings an existing issue and a familiar check into a ticket, connects one teammate (known by their key, outside the user's circle) and selects the work to share. A Yach pusher shares the ticket's story, encrypted for the teammate's approved machines. The teammate gets intent, change and evidence together and returns a finding that guides another work and check iteration. The rest of the team need not migrate.
 
@@ -84,7 +85,7 @@ They work on a small real change with an interactive agent, authorize their lapt
 
 **Skill:** Recall (Bill 02r · rebase · unlocks River). **Suits:** [conversational builder](../../02.personas/conversational-builder.md).
 
-![Storyboard: never lose the version that worked](02.aha/recall-never-lose-what-worked.png)
+{{< gallery(src="02.aha/recall-never-lose-what-worked.png", width=1670, height=941, title="Storyboard: never lose the version that worked") >}}
 
 They make something with an agent and steer it several times. Every steer is a version Yach keeps; a bad turn is undone by restoring the version that worked, in one click.
 
@@ -94,7 +95,7 @@ They make something with an agent and steer it several times. Every steer is a v
 
 **Skill:** Shape (Bill 02s · rubber duck · unlocks Context). **Suits:** [solo builder](../../02.personas/solo-builder.md).
 
-![Storyboard: approve once, and it ships](02.aha/shape-approve-once.png)
+{{< gallery(src="02.aha/shape-approve-once.png", width=1448, height=1086, title="Storyboard: approve once, and it ships") >}}
 
 They do real work in their familiar harness on the ticket they started from Yach. Sonya proposes a new default graph, build → approve → publish, beside the old just-do-it → approve. The gate's policy is *checks pass plus your approval*, so Approve is a real decision; then the GitHub pusher opens and merges the PR. Tickets land on main one after another, each with its checks and publish.
 
@@ -104,7 +105,7 @@ They do real work in their familiar harness on the ticket they started from Yach
 
 **Skill:** Shape (Bill 02s · rubber duck · unlocks Context). **Suits:** [open-source contributor](../../02.personas/open-source-contributor.md).
 
-![Storyboard: it passed their checks on the first try](02.aha/shape-passed-their-checks.png)
+{{< gallery(src="02.aha/shape-passed-their-checks.png", width=1774, height=887, title="Storyboard: it passed their checks on the first try") >}}
 
 They start a ticket from an upstream issue. Upstream's own CONTRIBUTING and agent instructions shape how the ticket runs, and takeoff prepares an environment from them that just builds, even in an unfamiliar repo. They work with an agent in their normal environment, run the relevant check, review against the issue and prepare a normal pull request.
 

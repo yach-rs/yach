@@ -1,0 +1,510 @@
+use serde::{Deserialize, Serialize};
+
+use crate::application_ui::labels::ticket as labels;
+use crate::gate::{ApprovalBasis, DecisionKind, DecisionSigner};
+use crate::project::RecordColumns;
+
+/// Exact visual context supplied by the target surface.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CanvasSurface {
+    Page,
+    Flyover,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CanvasDisplayLevel {
+    Full,
+    Raw,
+    GitOnly,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CanvasController {
+    Yach,
+    Harness,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CanvasStageStatus {
+    Upcoming,
+    Running,
+    Finished,
+    Waiting,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CanvasGateState {
+    WaitingForWork,
+    WaitingForApproval,
+    Open,
+    Overridden,
+    Declined,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CanvasLanding {
+    Landed,
+    LandedWithoutWork,
+    NotLanded,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CanvasSelectionKind {
+    Flow,
+    Gate,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CanvasSelection {
+    pub stage_number: usize,
+    pub kind: CanvasSelectionKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CanvasGate {
+    pub rule: String,
+    pub state: Option<CanvasGateState>,
+    pub history: Vec<CanvasDecision>,
+}
+
+/// A durable decision, independent of its translated display label.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CanvasDecision {
+    pub id: String,
+    pub kind: DecisionKind,
+    pub signer: DecisionSigner,
+    pub recorded_at: i64,
+    pub basis: Option<ApprovalBasis>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CanvasStage {
+    pub stage_number: u32,
+    pub flow_name: Option<String>,
+    pub status: CanvasStageStatus,
+    pub actor: Option<String>,
+    pub controller: Option<CanvasController>,
+    pub capabilities: Option<Vec<String>>,
+    pub session_id: Option<String>,
+    pub landing: Option<CanvasLanding>,
+    pub blocked_reason: Option<String>,
+    pub gate: Option<CanvasGate>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CanvasCommit {
+    pub id: String,
+    pub summary: Option<String>,
+    pub has_record: Option<bool>,
+}
+
+/// One supplied ticket slot, including the schema used to validate its current value.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CanvasSlotValue {
+    pub name: String,
+    pub schema: serde_json::Value,
+    pub value: serde_json::Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CanvasSession {
+    pub session_id: String,
+    pub controller: CanvasController,
+}
+
+/// Typed ticket facts and actual/default slot values for one evaluation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CanvasTicket {
+    pub title: Option<String>,
+    pub project_id: Option<String>,
+    pub project_name: Option<String>,
+    pub stages: Option<Vec<CanvasStage>>,
+    pub selected: Option<CanvasSelection>,
+    pub surface: CanvasSurface,
+    pub width: f64,
+    pub commits: Option<Vec<CanvasCommit>>,
+    pub display_level: CanvasDisplayLevel,
+    pub fields: Option<Vec<CanvasSlotValue>>,
+    pub raw_files: Option<Vec<RecordColumns>>,
+    pub session: Option<CanvasSession>,
+}
+
+/// Explicit input to checking or rendering; fields are already selected by the caller.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CanvasBuiltins {
+    pub ticket: CanvasTicket,
+}
+
+impl CanvasBuiltins {
+    /// Declared empty representative facts, not a promise about arbitrary ticket inputs.
+    pub(crate) fn representative() -> Self {
+        Self {
+            ticket: CanvasTicket {
+                title: Some(String::new()),
+                project_id: Some(String::new()),
+                project_name: Some(String::new()),
+                stages: Some(Vec::new()),
+                selected: None,
+                surface: CanvasSurface::Page,
+                width: 1024.0,
+                commits: Some(Vec::new()),
+                display_level: CanvasDisplayLevel::Full,
+                fields: Some(Vec::new()),
+                raw_files: None,
+                session: None,
+            },
+        }
+    }
+
+    pub(super) fn to_rhai(&self) -> rhai::Dynamic {
+        let ticket = &self.ticket;
+        let mut root = rhai::Map::new();
+        if let Some(value) = &ticket.title {
+            root.insert("title".into(), value.clone().into());
+        }
+        if let Some(value) = &ticket.project_id {
+            root.insert("project_id".into(), value.clone().into());
+        }
+        if let Some(value) = &ticket.project_name {
+            root.insert("project_name".into(), value.clone().into());
+        }
+        if let Some(stages) = &ticket.stages {
+            root.insert(
+                "stages".into(),
+                stages.iter().map(stage_map).collect::<rhai::Array>().into(),
+            );
+        }
+        root.insert(
+            "selected".into(),
+            ticket
+                .selected
+                .as_ref()
+                .map(selection_map)
+                .map(rhai::Dynamic::from)
+                .unwrap_or(rhai::Dynamic::UNIT),
+        );
+        root.insert(
+            "surface".into(),
+            match ticket.surface {
+                CanvasSurface::Page => "page",
+                CanvasSurface::Flyover => "flyover",
+            }
+            .into(),
+        );
+        root.insert("width".into(), ticket.width.into());
+        if let Some(commits) = &ticket.commits {
+            root.insert(
+                "commits".into(),
+                commits
+                    .iter()
+                    .map(commit_map)
+                    .collect::<rhai::Array>()
+                    .into(),
+            );
+        }
+        root.insert(
+            "display_level".into(),
+            match ticket.display_level {
+                CanvasDisplayLevel::Full => "full",
+                CanvasDisplayLevel::Raw => "raw",
+                CanvasDisplayLevel::GitOnly => "git_only",
+            }
+            .into(),
+        );
+        if let Some(fields) = &ticket.fields {
+            root.insert(
+                "fields".into(),
+                fields
+                    .iter()
+                    .map(|slot| (slot.name.clone().into(), json_to_dynamic(&slot.value)))
+                    .collect::<rhai::Map>()
+                    .into(),
+            );
+        }
+        if let Some(files) = &ticket.raw_files {
+            root.insert(
+                "raw_files".into(),
+                files
+                    .iter()
+                    .map(raw_file_map)
+                    .collect::<rhai::Array>()
+                    .into(),
+            );
+        }
+        if ticket.stages.is_some() {
+            root.insert("session_available".into(), ticket.session.is_some().into());
+        }
+        root.into()
+    }
+}
+
+fn raw_file_map(file: &RecordColumns) -> rhai::Dynamic {
+    let mut map = rhai::Map::new();
+    map.insert(
+        "schema_version".into(),
+        file.schema_version
+            .clone()
+            .map(rhai::Dynamic::from)
+            .unwrap_or(rhai::Dynamic::UNIT),
+    );
+    let columns: rhai::Map = file
+        .columns
+        .iter()
+        .map(|(name, values)| {
+            let values: rhai::Array = values
+                .iter()
+                .map(|value| {
+                    value
+                        .clone()
+                        .map(rhai::Dynamic::from)
+                        .unwrap_or(rhai::Dynamic::UNIT)
+                })
+                .collect();
+            (name.clone().into(), values.into())
+        })
+        .collect();
+    map.insert("columns".into(), columns.into());
+    map.insert(
+        "column_types".into(),
+        file.column_types
+            .iter()
+            .map(|(key, value)| (key.clone().into(), value.clone().into()))
+            .collect::<rhai::Map>()
+            .into(),
+    );
+    map.insert(
+        "column_errors".into(),
+        file.column_errors
+            .iter()
+            .map(|(key, value)| (key.clone().into(), value.clone().into()))
+            .collect::<rhai::Map>()
+            .into(),
+    );
+    map.into()
+}
+
+fn stage_map(stage: &CanvasStage) -> rhai::Dynamic {
+    let mut map = rhai::Map::new();
+    map.insert("stage_number".into(), i64::from(stage.stage_number).into());
+    if let Some(value) = &stage.flow_name {
+        map.insert("flow_name".into(), value.clone().into());
+    }
+    map.insert("status".into(), stage_status(&stage.status).into());
+    if let Some(value) = &stage.actor {
+        map.insert("actor".into(), value.clone().into());
+    }
+    if let Some(controller) = stage.controller {
+        map.insert(
+            "controller".into(),
+            match controller {
+                CanvasController::Yach => "yach",
+                CanvasController::Harness => "harness",
+            }
+            .into(),
+        );
+    }
+    if let Some(capabilities) = &stage.capabilities {
+        map.insert(
+            "capabilities".into(),
+            capabilities
+                .iter()
+                .cloned()
+                .map(Into::into)
+                .collect::<rhai::Array>()
+                .into(),
+        );
+    }
+    if let Some(session_id) = &stage.session_id {
+        map.insert("session_id".into(), session_id.clone().into());
+    }
+    if let Some(landing) = &stage.landing {
+        map.insert(
+            "landing".into(),
+            match landing {
+                CanvasLanding::Landed => "landed",
+                CanvasLanding::LandedWithoutWork => "landed_without_work",
+                CanvasLanding::NotLanded => "not_landed",
+                CanvasLanding::Unavailable => "unavailable",
+            }
+            .into(),
+        );
+    }
+    if let Some(reason) = &stage.blocked_reason {
+        map.insert("blocked_reason".into(), reason.clone().into());
+    }
+    if let Some(stage_gate) = &stage.gate {
+        let mut gate = rhai::Map::new();
+        gate.insert("rule".into(), stage_gate.rule.clone().into());
+        if let Some(state) = &stage_gate.state {
+            gate.insert("state".into(), gate_state(state).into());
+        }
+        // Preserve the v1 display-only history; decisions carry machine-readable facts.
+        gate.insert(
+            "history".into(),
+            stage_gate
+                .history
+                .iter()
+                .map(|decision| {
+                    match decision.kind {
+                        DecisionKind::Approval => labels::GATE_APPROVED,
+                        DecisionKind::Override => labels::GATE_OVERRIDDEN,
+                        DecisionKind::Decline => labels::GATE_DECLINED,
+                    }
+                    .into()
+                })
+                .collect::<rhai::Array>()
+                .into(),
+        );
+        gate.insert(
+            "decisions".into(),
+            stage_gate
+                .history
+                .iter()
+                .map(decision_map)
+                .collect::<rhai::Array>()
+                .into(),
+        );
+        map.insert("gate".into(), gate.into());
+    }
+    map.into()
+}
+
+fn decision_map(decision: &CanvasDecision) -> rhai::Dynamic {
+    let mut map = rhai::Map::new();
+    map.insert("id".into(), decision.id.clone().into());
+    map.insert(
+        "kind".into(),
+        match decision.kind {
+            DecisionKind::Approval => "approval",
+            DecisionKind::Decline => "decline",
+            DecisionKind::Override => "override",
+        }
+        .into(),
+    );
+    map.insert(
+        "signer".into(),
+        match decision.signer {
+            DecisionSigner::User => "user",
+            DecisionSigner::Unsigned => "unsigned",
+        }
+        .into(),
+    );
+    map.insert("recorded_at".into(), decision.recorded_at.into());
+    let basis = decision
+        .basis
+        .as_ref()
+        .map(|basis| {
+            let mut map = rhai::Map::new();
+            map.insert("ticket_id".into(), basis.ticket_id.clone().into());
+            map.insert("stage_number".into(), i64::from(basis.stage_number).into());
+            map.insert("execution_id".into(), basis.execution_id.to_string().into());
+            rhai::Dynamic::from(map)
+        })
+        .unwrap_or(rhai::Dynamic::UNIT);
+    map.insert("basis".into(), basis);
+    map.into()
+}
+
+fn selection_map(selection: &CanvasSelection) -> rhai::Map {
+    let mut map = rhai::Map::new();
+    map.insert("stage_number".into(), (selection.stage_number as i64).into());
+    map.insert(
+        "kind".into(),
+        match selection.kind {
+            CanvasSelectionKind::Flow => "flow",
+            CanvasSelectionKind::Gate => "gate",
+        }
+        .into(),
+    );
+    map
+}
+
+fn commit_map(commit: &CanvasCommit) -> rhai::Dynamic {
+    let mut map = rhai::Map::new();
+    map.insert("id".into(), commit.id.clone().into());
+    if let Some(summary) = &commit.summary {
+        map.insert("summary".into(), summary.clone().into());
+    }
+    if let Some(has_record) = commit.has_record {
+        map.insert("has_record".into(), has_record.into());
+    }
+    map.into()
+}
+
+fn json_to_dynamic(value: &serde_json::Value) -> rhai::Dynamic {
+    match value {
+        serde_json::Value::Null => rhai::Dynamic::UNIT,
+        serde_json::Value::Bool(value) => (*value).into(),
+        serde_json::Value::Number(value) => value
+            .as_i64()
+            .map(Into::into)
+            .or_else(|| value.as_f64().map(Into::into))
+            .unwrap_or(rhai::Dynamic::UNIT),
+        serde_json::Value::String(value) => value.clone().into(),
+        serde_json::Value::Array(values) => values
+            .iter()
+            .map(json_to_dynamic)
+            .collect::<rhai::Array>()
+            .into(),
+        serde_json::Value::Object(values) => values
+            .iter()
+            .map(|(key, value)| (key.into(), json_to_dynamic(value)))
+            .collect::<rhai::Map>()
+            .into(),
+    }
+}
+
+fn stage_status(status: &CanvasStageStatus) -> &'static str {
+    match status {
+        CanvasStageStatus::Upcoming => "upcoming",
+        CanvasStageStatus::Running => "running",
+        CanvasStageStatus::Finished => "finished",
+        CanvasStageStatus::Waiting => "waiting",
+        CanvasStageStatus::Failed => "failed",
+    }
+}
+
+fn gate_state(state: &CanvasGateState) -> &'static str {
+    match state {
+        CanvasGateState::WaitingForWork => "waiting_for_work",
+        CanvasGateState::WaitingForApproval => "waiting_for_approval",
+        CanvasGateState::Open => "open",
+        CanvasGateState::Overridden => "overridden",
+        CanvasGateState::Declined => "declined",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CanvasBuiltins;
+
+    #[test]
+    fn absent_ticket_builtins_are_missing_from_rhai_map() {
+        let mut builtins = CanvasBuiltins::representative();
+        builtins.ticket.title = None;
+        builtins.ticket.fields = None;
+        builtins.ticket.stages = None;
+        let map = builtins.to_rhai().cast::<rhai::Map>();
+        assert!(!map.contains_key("title"));
+        assert!(!map.contains_key("fields"));
+        assert!(!map.contains_key("stages"));
+    }
+}

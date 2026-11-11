@@ -1,13 +1,12 @@
 ---
 title: jj Shared Git Store
+description: How execution workspaces share the project's Git object store through jj without copying uncommitted work, fetching, or spawning Git.
 type: concept
 updated: 2026-11-10
 references:
-  - pkg/src/workspace/jj.rs
+  - pkg/src/project/workspace/jj.rs
   - Cargo.toml
 ---
-
-# jj Shared Git Store
 
 Yach's workspace attaches jj to the project's own Git repository. jj reads and writes objects against that store; no copy, no fetch, no subprocess.
 
@@ -52,4 +51,4 @@ gix = { version = "=0.87.1", ... }
 - [Workspace lifecycle](../architecture/workspace-lifecycle.md)
 - [App-owned checkpoints](app-owned-checkpoints.md)
 - [Workspace root and scope](workspace-root-and-scope.md)
-- [Workspace folder rules](../../../pkg/src/workspace/AGENTS.md)
+- [Project workspace rules](../../../pkg/src/project/workspace/AGENTS.md)

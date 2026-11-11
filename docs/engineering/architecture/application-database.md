@@ -1,22 +1,21 @@
 ---
 title: Application Database
+description: Shared SQLite storage in yach.db, with owner-local migrations, a path-keyed connection cache, and startup and shutdown maintenance.
 type: architecture
 updated: 2026-11-10
 references:
   - pkg/src/utils/database.rs
   - pkg/src/utils/queries/0001_tasks.sql
-  - pkg/src/readiness/queries/0002_permission_sets.sql
-  - pkg/src/readiness/queries/0003_session_tracker.sql
-  - pkg/src/readiness/queries/0004_flow_completion.sql
-  - pkg/src/workspace/queries/0005_job_records.sql
-  - pkg/src/workspace/queries/0006_workspace_roots.sql
-  - pkg/src/workspace/queries/0007_job_record_root_scope.sql
-  - pkg/src/workspace/queries/0008_workspace_intent_identity.sql
-  - pkg/src/workspace/queries/0009_workspace_checkpoints.sql
+  - pkg/src/ticket/queries/0002_permission_sets.sql
+  - pkg/src/ticket/queries/0003_session_tracker.sql
+  - pkg/src/ticket/queries/0004_flow_completion.sql
+  - pkg/src/project/workspace/queries/0005_job_records.sql
+  - pkg/src/project/workspace/queries/0006_workspace_roots.sql
+  - pkg/src/project/workspace/queries/0007_job_record_root_scope.sql
+  - pkg/src/project/workspace/queries/0008_workspace_intent_identity.sql
+  - pkg/src/project/workspace/queries/0009_workspace_checkpoints.sql
   - pkg/src/backend.rs
 ---
-
-# Application Database
 
 Yach keeps one SQLite database per configuration directory, `<config_dir>/yach.db`, shared by every Yach-owned domain through a path-keyed cache. The Aves database helpers (`connect_database`, `MigrationRunner`, `maintain_database`) are reused unchanged.
 

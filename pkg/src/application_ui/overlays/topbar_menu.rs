@@ -12,21 +12,19 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, button::ButtonVariants as _};
 use linkme::distributed_slice;
 
-use crate::application_runtime::Workspace as BindingWorkspace;
-
 use super::super::adapters::menu::{
     Category, Section, available_categories, category_commands, matching_groups, sections,
 };
 use super::super::commands::{
-    COMMANDS, Command as RegisteredCommand, CommandScope, MenuPlacement, MenuSection, MenuSubsection, install_handler,
+    COMMANDS, Command as RegisteredCommand, CommandContext, CommandScope, MenuPlacement, MenuSection, MenuSubsection,
+    install_handler,
 };
 use super::super::components;
-use super::super::labels::menubar as labels;
-use super::super::labels::palette as command_labels;
 use super::super::labels::tray::APPLICATION_NAME;
+use super::super::labels::{menubar as labels, palette as command_labels};
 use super::super::shell::YachUserInterface;
-
 use super::coordinator::Overlay;
+use crate::application_runtime::Workspace as BindingWorkspace;
 
 pub(crate) type ShortcutResolver = Rc<dyn Fn(&str, BindingWorkspace) -> Option<String>>;
 
@@ -35,6 +33,14 @@ pub(crate) type MenuAction = Box<dyn Fn(&'static dyn RegisteredCommand, &mut Win
 pub(crate) type MenuCallback<T> = Box<dyn Fn(&T, &mut Window, &mut App)>;
 
 type SharedMenuCallbacks = Rc<MenuCallbacks>;
+
+pub(super) struct MenuConfiguration {
+    pub(super) open: bool,
+    pub(super) revealed: bool,
+    pub(super) workspace: BindingWorkspace,
+    pub(super) context: CommandContext,
+    pub(super) shortcut_resolver: ShortcutResolver,
+}
 
 const REVEAL_WIDTH: f32 = 76.0;
 const REVEAL_HEIGHT: f32 = 70.0;
@@ -83,7 +89,13 @@ impl RegisteredCommand for ToggleBirdMenu {
         install_handler::<Self>(root, cx)
     }
 
-    fn execute(&self, shell: &mut YachUserInterface, window: &mut Window, cx: &mut Context<YachUserInterface>) {
+    fn execute(
+        &self,
+        shell: &mut YachUserInterface,
+        _: CommandContext,
+        window: &mut Window,
+        cx: &mut Context<YachUserInterface>,
+    ) {
         if shell.current_overlay(cx).is_some() {
             shell.dismiss_overlay(cx);
         } else {
@@ -100,6 +112,7 @@ struct MenuContent<'a> {
     search_input: &'a Entity<components::InputState>,
     shortcut_for_command: &'a dyn Fn(&str, BindingWorkspace) -> Option<String>,
     workspace: BindingWorkspace,
+    context: CommandContext,
     scroll_handle: &'a ScrollHandle,
     callbacks: SharedMenuCallbacks,
 }
@@ -125,6 +138,7 @@ pub(crate) struct TopbarMenuOverlay {
     open: bool,
     revealed: bool,
     workspace: BindingWorkspace,
+    context: CommandContext,
     shortcut_resolver: ShortcutResolver,
     active_category: Category,
     active_section: Option<Section>,
@@ -161,7 +175,8 @@ impl TopbarMenuOverlay {
         Self {
             open: false,
             revealed: false,
-            workspace: BindingWorkspace::Delivery,
+            workspace: BindingWorkspace::Dashboard,
+            context: CommandContext::None,
             shortcut_resolver: Rc::new(|_, _| None),
             active_category: Category::File,
             active_section: None,
@@ -174,15 +189,14 @@ impl TopbarMenuOverlay {
         }
     }
 
-    pub(crate) fn configure(
-        &mut self,
-        open: bool,
-        revealed: bool,
-        workspace: BindingWorkspace,
-        shortcut_resolver: ShortcutResolver,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn configure(&mut self, configuration: MenuConfiguration, window: &mut Window, cx: &mut Context<Self>) {
+        let MenuConfiguration {
+            open,
+            revealed,
+            workspace,
+            context,
+            shortcut_resolver,
+        } = configuration;
         if self.workspace != workspace || open && !self.open {
             self.active_category = Category::File;
             self.active_section = None;
@@ -190,6 +204,7 @@ impl TopbarMenuOverlay {
             self.scroll_handle.scroll_to_top_of_item(0);
         }
         self.workspace = workspace;
+        self.context = context;
         self.open = open;
         self.revealed = revealed;
         self.shortcut_resolver = shortcut_resolver;
@@ -264,13 +279,14 @@ impl Render for TopbarMenuOverlay {
         let focus_handle = self.focus_handle.clone();
         let menu_open = self.open;
         let workspace = self.workspace;
+        let context = self.context.clone();
         let shortcut_for_command = self.shortcut_resolver.clone();
         let top = if self.revealed || self.open {
             BIRD_TOP
         } else {
             -BIRD_SIZE - BIRD_TOP
         };
-        let categories = available_categories(workspace);
+        let categories = available_categories(workspace, &context);
         let bird_name = labels::bird_menu_accessible_name(APPLICATION_NAME);
         let bird = components::Button::new(TRIGGER_ID)
             .ghost()
@@ -328,6 +344,7 @@ impl Render for TopbarMenuOverlay {
             }),
         });
         let shortcuts = Rc::clone(&shortcut_for_command);
+        let context_for_content = context;
         let section_for_content = section;
         let scroll_for_content = scroll_handle.clone();
         let input_for_content = search_input.clone();
@@ -361,6 +378,7 @@ impl Render for TopbarMenuOverlay {
             let section = section_for_content;
             let input = input_for_content.clone();
             let scroll = scroll_for_content.clone();
+            let context_for_content = context_for_content.clone();
             let active_category = category;
             let content_callbacks = Rc::clone(&callbacks);
             Popover::new(tab.popover_id())
@@ -385,6 +403,7 @@ impl Render for TopbarMenuOverlay {
                             search_input: &input,
                             shortcut_for_command: shortcuts.as_ref(),
                             workspace,
+                            context: context_for_content.clone(),
                             scroll_handle: &scroll,
                             callbacks: Rc::clone(&content_callbacks),
                         },
@@ -424,11 +443,12 @@ fn render_menu_content(
         search_input,
         shortcut_for_command,
         workspace,
+        context,
         scroll_handle,
         callbacks,
     } = content;
     let normalized_query = query.trim().to_lowercase();
-    let commands = category_commands(active_category, shortcut_for_command, workspace);
+    let commands = category_commands(active_category, shortcut_for_command, workspace, &context);
     let sections = sections(&commands);
     let selected = if active_section.is_some() {
         active_section
@@ -613,8 +633,9 @@ mod test {
         VisualContext as _, Window, div, px,
     };
 
-    use super::{Category, MenuEvent, TopbarMenuOverlay};
+    use super::{Category, MenuConfiguration, MenuEvent, TopbarMenuOverlay};
     use crate::application_runtime::Workspace;
+    use crate::application_ui::commands::CommandContext;
 
     struct OverlayHost {
         menu: gpui::Entity<TopbarMenuOverlay>,
@@ -654,7 +675,17 @@ mod test {
                 observed_events.borrow_mut().push(*event);
             }));
             menu.update(cx, |menu, cx| {
-                menu.configure(false, false, Workspace::Delivery, Rc::new(|_, _| None), window, cx);
+                menu.configure(
+                    MenuConfiguration {
+                        open: false,
+                        revealed: false,
+                        workspace: Workspace::Dashboard,
+                        context: CommandContext::None,
+                        shortcut_resolver: Rc::new(|_, _| None),
+                    },
+                    window,
+                    cx,
+                );
             });
             OverlayHost { menu }
         });
@@ -677,7 +708,17 @@ mod test {
             menu.pointer_moved(Point::new(px(20.0), px(20.0)), window, app, true);
         });
         cx.update_window_entity(&menu, |menu, window, app| {
-            menu.configure(false, true, Workspace::Delivery, Rc::new(|_, _| None), window, app);
+            menu.configure(
+                MenuConfiguration {
+                    open: false,
+                    revealed: true,
+                    workspace: Workspace::Dashboard,
+                    context: CommandContext::None,
+                    shortcut_resolver: Rc::new(|_, _| None),
+                },
+                window,
+                app,
+            );
         });
         cx.update(|window, app| {
             window.draw(app).clear(app);
@@ -707,7 +748,17 @@ mod test {
         );
 
         cx.update_window_entity(&menu, |menu, window, app| {
-            menu.configure(true, true, Workspace::Delivery, Rc::new(|_, _| None), window, app);
+            menu.configure(
+                MenuConfiguration {
+                    open: true,
+                    revealed: true,
+                    workspace: Workspace::Dashboard,
+                    context: CommandContext::None,
+                    shortcut_resolver: Rc::new(|_, _| None),
+                },
+                window,
+                app,
+            );
         });
         cx.update(|window, app| {
             window.draw(app).clear(app);
@@ -729,7 +780,17 @@ mod test {
         );
 
         cx.update_window_entity(&menu, |menu, window, app| {
-            menu.configure(false, true, Workspace::Delivery, Rc::new(|_, _| None), window, app);
+            menu.configure(
+                MenuConfiguration {
+                    open: false,
+                    revealed: true,
+                    workspace: Workspace::Dashboard,
+                    context: CommandContext::None,
+                    shortcut_resolver: Rc::new(|_, _| None),
+                },
+                window,
+                app,
+            );
         });
         cx.update(|window, app| {
             window.draw(app).clear(app);

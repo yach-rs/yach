@@ -19,13 +19,20 @@ use corv::{
     AssetLibrary, DiscussBootOptions, DiscussDomain, DiscussStreamEvent, DiscussStreamingService, discuss_mcp_domains,
     discuss_operation_descriptors_with_root_error, run_mcp,
 };
+use jj_lib::config::{ConfigLayer, ConfigSource, StackedConfig};
+use jj_lib::settings::UserSettings;
 use kea::{KnowledgeDomain, knowledge_operation_descriptors_with_root_error};
 use tyto::{
     MessagingDomain, MessagingRuntimeService, messaging_operation_descriptors_with_root_error,
     messaging_trigger_registry,
 };
 
-use crate::application_ui::labels::{credentials as credentials_labels, diagnostics, errors as error_labels};
+use crate::application_ui::labels::gate as gate_labels;
+use crate::application_ui::labels::{credentials as credentials_labels, diagnostics as labels, errors as error_labels};
+use crate::gate::{GateDomain, GateSudoService, gate_operation_descriptors_with_root_error};
+use crate::project::workspace::YachWorkspaceHook;
+use crate::project::{ProjectDomain, ProjectSudoService, project_operation_descriptors_with_root_error};
+use crate::ticket::{TicketDomain, TicketSudoService, ticket_operation_descriptors_with_root_error};
 use crate::utils::database::{apply_all_migrations, maintain_database};
 use crate::utils::error::{YachError, client_error_details};
 use crate::utils::events::YachBroadcast;
@@ -66,6 +73,12 @@ static KNOWLEDGE_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcConte
     LazyLock::new(knowledge_operation_descriptors_with_root_error::<YachError>);
 static MESSAGING_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
     LazyLock::new(messaging_operation_descriptors_with_root_error::<YachError>);
+static PROJECT_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
+    LazyLock::new(project_operation_descriptors_with_root_error::<YachError>);
+static GATE_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
+    LazyLock::new(gate_operation_descriptors_with_root_error::<YachError>);
+static TICKET_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
+    LazyLock::new(ticket_operation_descriptors_with_root_error::<YachError>);
 fn domains() -> Vec<DomainDescriptor<EventBus<YachBroadcast>>> {
     vec![
         // aves core domains
@@ -75,6 +88,10 @@ fn domains() -> Vec<DomainDescriptor<EventBus<YachBroadcast>>> {
         DomainDescriptor::for_domain::<DiscussDomain>("discuss"),
         DomainDescriptor::for_domain::<KnowledgeDomain>("knowledge"),
         DomainDescriptor::for_domain::<MessagingDomain>("messaging"),
+        // Yach's bus domains are constructed before Flow, which drains registrations.
+        DomainDescriptor::for_domain::<ProjectDomain>("project"),
+        DomainDescriptor::for_domain::<TicketDomain>("ticket"),
+        DomainDescriptor::for_domain::<GateDomain>("gate"),
         // aves flow domain (must be last)
         DomainDescriptor::for_domain::<FlowDomain>("flow"),
     ]
@@ -87,6 +104,9 @@ fn agent_publications() -> Vec<DomainPublication<BusRpcContext, YachError>> {
         ("yach flow", "flow", FLOW_OPERATIONS.as_slice()),
         ("yach knowledge", "knowledge", KNOWLEDGE_OPERATIONS.as_slice()),
         ("yach messaging", "messaging", MESSAGING_OPERATIONS.as_slice()),
+        ("yach project", "project", PROJECT_OPERATIONS.as_slice()),
+        ("yach ticket", "ticket", TICKET_OPERATIONS.as_slice()),
+        ("yach gate", "gate", GATE_OPERATIONS.as_slice()),
         ("yach scripts", "scripts", &[]),
     ]
     .into_iter()
@@ -113,9 +133,21 @@ impl YachBackend {
         } = options;
         maintain_database(&config_path).await;
         apply_all_migrations(&config_path).await?;
+        let mut jj_user_config = ConfigLayer::empty(ConfigSource::User);
+        jj_user_config
+            .set_value("user.name", "Yach")
+            .expect(labels::DEFAULT_JJ_AUTHOR_NAME_VALID);
+        jj_user_config
+            .set_value("user.email", "yach@localhost")
+            .expect(labels::DEFAULT_JJ_AUTHOR_EMAIL_VALID);
+        let mut jj_config = StackedConfig::with_defaults();
+        jj_config.add_layer(jj_user_config);
+        let jj_settings = UserSettings::from_config(jj_config).expect(labels::DEFAULT_JJ_SETTINGS_VALID);
+        let workspace_hook = Arc::new(YachWorkspaceHook::new(config_path.clone(), jj_settings.clone()));
         let node_registration_supply = NodeRegistrationSupply::default();
         let flow_options = FlowBootOptions {
             node_registration_supply: node_registration_supply.clone(),
+            app_workspace_hook: Some(workspace_hook.clone()),
             ..FlowBootOptions::open(config_path.clone()).await?
         };
 
@@ -126,6 +158,8 @@ impl YachBackend {
 
         let construction_inputs = ConstructionInputs::new()
             .with(ConfigDirectory(config_path.clone()))
+            .with(jj_settings.clone())
+            .with(workspace_hook)
             .with(YachStartOptions {
                 config_dir: config_path.clone(),
                 harness: harness.clone(),
@@ -173,13 +207,16 @@ impl YachBackend {
         .await?;
         Ok(Self {
             runtime,
-            config_dir: config_path,
+            config_dir: config_path.clone(),
         })
     }
 
     /// Seals configuration registration and starts the installed domains.
     pub async fn start(&mut self) -> Result<(), YachError> {
         self.runtime.start().await?;
+        self.ticket_sudo_service()
+            .reconcile_sequences(crate::ticket::ReconcileSequencesInput {})
+            .await?;
         Ok(())
     }
 
@@ -201,7 +238,7 @@ impl YachBackend {
         self.runtime
             .service_reader::<dyn AuthSudoService>()
             .get()
-            .expect(diagnostics::AUTH_SERVICE_REQUIRED)
+            .expect(labels::AUTH_SERVICE_REQUIRED)
     }
 
     /// Returns the runtime-owned bus transport controller.
@@ -209,7 +246,7 @@ impl YachBackend {
         self.runtime
             .service_reader::<dyn BusSudoService>()
             .get()
-            .expect(diagnostics::BUS_SERVICE_REQUIRED)
+            .expect(labels::BUS_SERVICE_REQUIRED)
     }
 
     /// Returns the narrow Config setup authority for native owners.
@@ -217,7 +254,7 @@ impl YachBackend {
         self.runtime
             .service_reader::<dyn ConfigRegistrationSudoService>()
             .get()
-            .expect(diagnostics::CONFIG_SERVICE_REQUIRED)
+            .expect(labels::CONFIG_SERVICE_REQUIRED)
     }
 
     /// Returns Tyto's privileged in-memory messaging credential service.
@@ -233,7 +270,31 @@ impl YachBackend {
         self.runtime
             .service_reader::<dyn DiscussStreamingService>()
             .get()
-            .expect(diagnostics::DISCUSS_SERVICE_REQUIRED)
+            .expect(labels::DISCUSS_SERVICE_REQUIRED)
+    }
+
+    /// Returns the typed Gate decision and evaluation service.
+    pub fn gate_sudo_service(&self) -> Arc<dyn GateSudoService> {
+        self.runtime
+            .service_reader::<dyn GateSudoService>()
+            .get()
+            .expect(gate_labels::GATE_SERVICE_REQUIRED)
+    }
+
+    /// Returns the runtime-owned Project service.
+    pub(crate) fn project_sudo_service(&self) -> Arc<dyn ProjectSudoService> {
+        self.runtime
+            .service_reader::<dyn ProjectSudoService>()
+            .get()
+            .expect(labels::PROJECT_SERVICE_REQUIRED)
+    }
+
+    /// Returns the Ticket service for internal lifecycle events.
+    pub(crate) fn ticket_sudo_service(&self) -> Arc<dyn TicketSudoService> {
+        self.runtime
+            .service_reader::<dyn TicketSudoService>()
+            .get()
+            .expect(labels::DISCUSS_SERVICE_REQUIRED)
     }
 
     /// Stops the runtime and its owned ingress.

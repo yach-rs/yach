@@ -783,11 +783,11 @@ mod test {
 
     #[test]
     fn ordinary_save_refuses_conflicts() {
-        let conflict = effective("yach.conflict", Workspace::Delivery, Some("secondary-r"));
+        let conflict = effective("yach.conflict", Workspace::Dashboard, Some("secondary-r"));
         assert!(
             plan_binding_changes(
                 "yach.target",
-                &[Workspace::Delivery],
+                &[Workspace::Dashboard],
                 "secondary-r".into(),
                 &[conflict],
                 false
@@ -799,10 +799,10 @@ mod test {
     #[test]
     fn replacement_unbinds_all_unique_supplied_conflicts() {
         let global = effective("yach.global-conflict", Workspace::Global, Some("secondary-r"));
-        let read = effective("yach.read-conflict", Workspace::Delivery, Some("secondary-r"));
+        let read = effective("yach.read-conflict", Workspace::Dashboard, Some("secondary-r"));
         let changes = plan_binding_changes(
             "yach.target",
-            &[Workspace::Delivery, Workspace::Chat],
+            &[Workspace::Dashboard, Workspace::Chat],
             "secondary-r".into(),
             &[global.clone(), read.clone()],
             true,
@@ -817,7 +817,7 @@ mod test {
             2
         );
         assert!(changes.iter().any(|row| row.command_id == "yach.target"
-            && row.workspace == Workspace::Delivery
+            && row.workspace == Workspace::Dashboard
             && row.binding.as_deref() == Some("secondary-r")));
         assert!(changes.iter().any(|row| row.command_id == "yach.target"
             && row.workspace == Workspace::Chat
@@ -840,7 +840,7 @@ mod test {
         let conflict = effective("yach.global-conflict", Workspace::Global, Some("secondary-r"));
         let changes = plan_binding_changes(
             "yach.target",
-            &[Workspace::Delivery, Workspace::Chat],
+            &[Workspace::Dashboard, Workspace::Chat],
             "secondary-r".into(),
             &[conflict.clone(), conflict],
             true,
@@ -857,10 +857,10 @@ mod test {
 
     #[test]
     fn clearing_target_binding_is_an_explicit_unbind() {
-        let changes = plan_binding_changes("yach.target", &[Workspace::Delivery], String::new(), &[], false).unwrap();
+        let changes = plan_binding_changes("yach.target", &[Workspace::Dashboard], String::new(), &[], false).unwrap();
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].command_id, "yach.target");
-        assert_eq!(changes[0].workspace, Workspace::Delivery);
+        assert_eq!(changes[0].workspace, Workspace::Dashboard);
         assert!(changes[0].binding.is_none());
     }
 
@@ -868,7 +868,7 @@ mod test {
     fn target_gets_one_binding_row_for_each_declared_scope() {
         let changes = plan_binding_changes(
             "yach.target",
-            &[Workspace::Delivery, Workspace::Chat],
+            &[Workspace::Dashboard, Workspace::Chat],
             "secondary-r".into(),
             &[],
             false,
@@ -882,7 +882,7 @@ mod test {
         );
         assert_eq!(
             changes.iter().map(|row| row.workspace).collect::<Vec<_>>(),
-            [Workspace::Delivery, Workspace::Chat]
+            [Workspace::Dashboard, Workspace::Chat]
         );
     }
 }

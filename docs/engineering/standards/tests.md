@@ -1,5 +1,6 @@
 ---
 title: Testing Standards
+description: Behavioral test ownership, isolated fixtures, private access, typed failure coverage, and runtime verification across application boundaries.
 type: standard
 updated: 2026-11-03
 references:
@@ -8,8 +9,6 @@ references:
   - pkg/src/application_ui/shell/view.rs
   - pkg/src/chat_ui/fullscreen.rs
 ---
-
-# Testing Standards
 
 ## Scope and coverage
 

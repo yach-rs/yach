@@ -6,13 +6,17 @@
   <h1 id="{{ page.title | slugify }}">{{ page.title }}</h1>
 </header>
 <section id="design-gallery" aria-label="Designs" hidden></section>
+<template id="gallery-row">
+  {% set src = "" %}{% set title = "Gallery image" %}
+  {% include "shortcodes/gallery.html" %}
+</template>
 {% if page.toc %}
 <details class="contents">
   <summary>{{ t.on_this_page }}</summary>
   <ul>{% for entry in page.toc %}<li class="toc-level-{{ entry.level }}"><a href="#{{ entry.id | escape_attr }}">{{ entry.text | escape }}</a></li>{% endfor %}</ul>
 </details>
 {% endif %}
-<article id="document">{{ page.content | safe }}</article>
+<article id="document" data-depends-on="{{ page.extra.depends_on | default(value=[]) | join(sep=', ') | escape_attr }}">{{ page.content | safe }}</article>
 <dialog id="image-viewer" aria-label="Image gallery" aria-describedby="image-caption">
   <div class="viewer-toolbar">
     <p id="image-caption" aria-live="polite"></p>

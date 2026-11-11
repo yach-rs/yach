@@ -1,5 +1,6 @@
 ---
 title: Command Adapters
+description: How the native command registry feeds effective keyboard bindings, menu entries, and retained command-palette results.
 type: architecture
 updated: 2026-10-31
 references:
@@ -12,8 +13,6 @@ references:
   - pkg/src/application_runtime/config.rs
   - pkg/src/utils/host_os.rs
 ---
-
-# Command Adapters
 
 These are inherited desktop-command adapters, not Lexomis command injection.
 

@@ -1,0 +1,823 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use aves::bus::BusRpcContext;
+use aves::flow::{FlowExecutionStatus, GetFlowInput, dispatch_get_flow};
+use serde::{Deserialize, Serialize};
+
+use crate::application_ui::labels::ticket as labels;
+use crate::gate::{
+    DecisionKind, EvaluateGateInput, GateDecision, GateEvaluation, GateRule, GateSudoService, ListDecisionsInput,
+    StageOutcomeEvidence,
+};
+use crate::project::canvas::{
+    CanvasBuiltins, CanvasCommit, CanvasController, CanvasDecision, CanvasDisplayLevel, CanvasGate, CanvasGateState,
+    CanvasLanding, CanvasSelection, CanvasSession, CanvasStage, CanvasStageStatus, CanvasSurface, CanvasTicket,
+};
+use crate::project::{
+    GetProjectInput, ListProjectSlotDefinitionsInput, ProjectCanvasScripts, ProjectLandingState, ProjectSudoService,
+    ReadCurrentScriptsInput, ReadLandingColumnsInput, ReadStageLandingInput, RecordColumns, dispatch_get_project,
+    dispatch_list_project_slot_definitions,
+};
+
+use super::capabilities::CapabilityStore;
+use super::record_levels::{self, RecordDisplayLevel, TicketRecordView};
+use super::session::{SessionDriver, SessionStore};
+use super::types::{
+    ApprovalBehavior, ChildSource, EntryStatus, OpeningEffectOutcome, SequenceDefinition, StageLandingState, Ticket,
+    TicketEntry, TicketError,
+};
+
+/// The kind of current fact; waiting for work is never a user decision.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum CurrentFactKind {
+    ActiveWork,
+    Waiting,
+    DecisionDue,
+    Failure,
+    Closed,
+}
+
+/// A complete phrase with a machine-readable classification.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CurrentFact {
+    pub kind: CurrentFactKind,
+    pub text: String,
+}
+
+/// A stage's policy and durable decision history.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GateReadView {
+    pub rule: GateRule,
+    pub state: Option<GateEvaluation>,
+    pub history: Vec<GateDecision>,
+    pub flow_completed: bool,
+    pub flow_failed: bool,
+}
+
+/// Ticket progress and record availability for a dashboard or project list.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketReadView {
+    pub ticket: Ticket,
+    pub project_name: String,
+    pub gates: Vec<Option<GateReadView>>,
+    pub current_fact: CurrentFact,
+    pub record: TicketRecordView,
+}
+
+/// Additional facts resolved independently for each durable stage.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct TicketStageDetail {
+    pub stage_number: u32,
+    pub approval_behavior: Option<ApprovalBehavior>,
+    pub flow_name: Option<String>,
+    pub actor: Option<String>,
+    pub session_id: Option<corv::SluiceSessionId>,
+    pub session_state: Option<super::types::InteractiveSessionState>,
+    pub controller: Option<SessionDriver>,
+    pub capabilities: Option<Vec<String>>,
+    pub landing: Option<StageLandingState>,
+    pub blocked_reason: Option<String>,
+    pub captured: Option<TicketCapturedCanvas>,
+}
+
+/// One verified commit and, when determinable, whether its landing record exists.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct TicketCommitDetail {
+    pub id: String,
+    pub has_record: Option<bool>,
+}
+
+/// A ticket detail response; view context is deliberately not persisted here.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct TicketDetail {
+    pub view: TicketReadView,
+    pub stages: Option<Vec<TicketStageDetail>>,
+    pub commits: Vec<TicketCommitDetail>,
+    pub current_fields: Option<Vec<TicketField>>,
+    pub current_scripts: Option<ProjectCanvasScripts>,
+}
+
+/// A value together with the project's schema used for canvas validation.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct TicketField {
+    pub name: String,
+    pub schema: serde_json::Value,
+    pub value: serde_json::Value,
+}
+
+/// The exact canvas inputs captured in a version-5 landing, including no script.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct TicketCapturedCanvas {
+    pub schemas: BTreeMap<String, serde_json::Value>,
+    pub fields: Vec<TicketField>,
+    pub scripts: Option<ProjectCanvasScripts>,
+}
+
+/// Distinguishes a known lack of scripts from an unavailable historical capture.
+pub(crate) enum TicketCanvasScripts<'a> {
+    Current(Option<&'a ProjectCanvasScripts>),
+    Captured(Option<&'a ProjectCanvasScripts>),
+    RawCapture(Option<ProjectCanvasScripts>),
+    Unavailable,
+}
+
+impl TicketDetail {
+    /// Supply the current surface context without writing it into the ticket record.
+    pub(crate) fn canvas_builtins(
+        &self,
+        surface: CanvasSurface,
+        width: f64,
+        selected: Option<CanvasSelection>,
+    ) -> CanvasBuiltins {
+        let full = matches!(self.view.record.level, RecordDisplayLevel::Full);
+        let stages = self.stages.as_ref().and_then(|details| {
+            let entries = &self.view.ticket.entries;
+            if details.len() != entries.len()
+                || self.view.gates.len() != entries.len()
+                || details
+                    .iter()
+                    .zip(entries)
+                    .any(|(detail, entry)| detail.stage_number != entry.stage_number)
+            {
+                return None;
+            }
+            Some(
+                details
+                    .iter()
+                    .zip(entries)
+                    .zip(&self.view.gates)
+                    .map(|((detail, entry), gate)| {
+                        let gate = gate.as_ref();
+                        let status = match entry.status {
+                            EntryStatus::Upcoming => CanvasStageStatus::Upcoming,
+                            EntryStatus::Running
+                                if gate.is_some_and(|gate| {
+                                    gate.flow_failed
+                                        && !gate.history.iter().any(|decision| {
+                                            matches!(decision.kind, DecisionKind::Decline | DecisionKind::Override)
+                                        })
+                                }) =>
+                            {
+                                CanvasStageStatus::Failed
+                            }
+                            EntryStatus::Running if gate.is_some_and(|gate| gate.flow_completed) => {
+                                CanvasStageStatus::Waiting
+                            }
+                            EntryStatus::Running => CanvasStageStatus::Running,
+                            EntryStatus::Finished { .. } => CanvasStageStatus::Finished,
+                            EntryStatus::LaunchFailed => CanvasStageStatus::Failed,
+                            EntryStatus::NeverStartedDeclined => CanvasStageStatus::Waiting,
+                        };
+                        let canvas_gate = gate.map(|gate| {
+                            let state = match gate.history.last().map(|decision| decision.kind) {
+                                Some(DecisionKind::Decline) => Some(CanvasGateState::Declined),
+                                Some(DecisionKind::Override) => Some(CanvasGateState::Overridden),
+                                _ => gate.state.map(|state| match state {
+                                    GateEvaluation::Open => CanvasGateState::Open,
+                                    GateEvaluation::WaitingForWork => CanvasGateState::WaitingForWork,
+                                    GateEvaluation::WaitingForApproval => CanvasGateState::WaitingForApproval,
+                                }),
+                            };
+                            CanvasGate {
+                                rule: match gate.rule {
+                                    GateRule::FlowCompletes => "flow_completes",
+                                    GateRule::FlowCompletesWithApproval => "flow_completes_with_approval",
+                                }
+                                .to_owned(),
+                                state,
+                                history: gate
+                                    .history
+                                    .iter()
+                                    .map(|decision| CanvasDecision {
+                                        id: decision.id.clone(),
+                                        kind: decision.kind,
+                                        signer: decision.signer,
+                                        recorded_at: decision.recorded_at,
+                                        basis: decision.basis.clone(),
+                                    })
+                                    .collect(),
+                            }
+                        });
+                        CanvasStage {
+                            stage_number: detail.stage_number,
+                            flow_name: detail.flow_name.clone(),
+                            status,
+                            actor: detail.actor.clone(),
+                            controller: detail.controller.map(canvas_controller),
+                            capabilities: detail.capabilities.clone(),
+                            session_id: detail.session_id.map(|id| id.to_string()),
+                            landing: detail.landing.as_ref().map(|landing| match landing {
+                                StageLandingState::Landed { has_work: true, .. } => CanvasLanding::Landed,
+                                StageLandingState::Landed { has_work: false, .. } => CanvasLanding::LandedWithoutWork,
+                                StageLandingState::NotLanded { .. } => CanvasLanding::NotLanded,
+                                StageLandingState::Unavailable => CanvasLanding::Unavailable,
+                            }),
+                            blocked_reason: detail.blocked_reason.clone(),
+                            gate: canvas_gate,
+                        }
+                    })
+                    .collect(),
+            )
+        });
+        let selected_stage = selected
+            .as_ref()
+            .map(|selection| selection.stage_number)
+            .unwrap_or(self.view.ticket.current_stage as usize);
+        let session = if full {
+            self.view
+                .ticket
+                .entries
+                .iter()
+                .find(|entry| entry.stage_number as usize == selected_stage)
+                .and_then(|entry| {
+                    if !matches!(entry.session_state, Some(super::types::InteractiveSessionState::Ready)) {
+                        return None;
+                    }
+                    let detail = self
+                        .stages
+                        .as_ref()?
+                        .iter()
+                        .find(|stage| stage.stage_number == entry.stage_number)?;
+                    Some(CanvasSession {
+                        session_id: entry.session_id?.to_string(),
+                        controller: canvas_controller(detail.controller?),
+                    })
+                })
+        } else {
+            None
+        };
+        let fields = self.selected_fields(selected.as_ref()).map(|fields| {
+            fields
+                .iter()
+                .map(|field| crate::project::canvas::CanvasSlotValue {
+                    name: field.name.clone(),
+                    schema: field.schema.clone(),
+                    value: field.value.clone(),
+                })
+                .collect()
+        });
+        CanvasBuiltins {
+            ticket: CanvasTicket {
+                title: full.then(|| self.view.ticket.title.clone()),
+                project_id: full.then(|| self.view.ticket.project_id.0.clone()),
+                project_name: full.then(|| self.view.project_name.clone()),
+                stages,
+                selected,
+                surface,
+                width,
+                commits: Some(
+                    self.commits
+                        .iter()
+                        .map(|commit| CanvasCommit {
+                            id: commit.id.clone(),
+                            summary: None,
+                            has_record: commit.has_record,
+                        })
+                        .collect(),
+                ),
+                display_level: match self.view.record.level {
+                    RecordDisplayLevel::Full => CanvasDisplayLevel::Full,
+                    RecordDisplayLevel::Raw => CanvasDisplayLevel::Raw,
+                    RecordDisplayLevel::GitOnly => CanvasDisplayLevel::GitOnly,
+                },
+                fields,
+                raw_files: matches!(self.view.record.level, RecordDisplayLevel::Raw)
+                    .then(|| self.view.record.files.clone()),
+                session,
+            },
+        }
+    }
+
+    /// Select current or captured scripts without confusing missing capture with no script.
+    pub(crate) fn canvas_scripts(&self, selected: Option<&CanvasSelection>) -> TicketCanvasScripts<'_> {
+        if matches!(self.view.record.level, RecordDisplayLevel::GitOnly) {
+            return TicketCanvasScripts::Current(self.current_scripts.as_ref());
+        }
+        if matches!(self.view.record.level, RecordDisplayLevel::Raw) {
+            return self.raw_canvas_scripts(selected);
+        }
+        match self.historical_stage(selected) {
+            Some(Some(stage)) => match &stage.captured {
+                Some(capture) => TicketCanvasScripts::Captured(capture.scripts.as_ref()),
+                None => TicketCanvasScripts::Unavailable,
+            },
+            Some(None) => TicketCanvasScripts::Current(self.current_scripts.as_ref()),
+            None => TicketCanvasScripts::Unavailable,
+        }
+    }
+
+    fn raw_canvas_scripts(&self, selected: Option<&CanvasSelection>) -> TicketCanvasScripts<'_> {
+        let number = selected
+            .map(|selection| selection.stage_number)
+            .unwrap_or(self.view.ticket.current_stage as usize);
+        let record = self
+            .view
+            .ticket
+            .entries
+            .iter()
+            .find(|entry| entry.stage_number as usize == number)
+            .and_then(|entry| Some((entry.child_flow_id?.to_string(), entry.execution_id?.to_string())))
+            .and_then(|(flow, execution)| {
+                self.view.record.files.iter().find(|record| {
+                    let first = |name: &str| {
+                        record
+                            .columns
+                            .get(name)
+                            .and_then(|values| values.first())
+                            .and_then(Option::as_deref)
+                    };
+                    first("flow_id") == Some(flow.as_str()) && first("execution_id") == Some(execution.as_str())
+                })
+            });
+        if let Some(scripts) = record.and_then(decode_recorded_scripts) {
+            return TicketCanvasScripts::RawCapture(scripts);
+        }
+        TicketCanvasScripts::Current(self.current_scripts.as_ref())
+    }
+
+    fn selected_fields(&self, selected: Option<&CanvasSelection>) -> Option<&[TicketField]> {
+        match self.historical_stage(selected)? {
+            Some(stage) => stage
+                .captured
+                .as_ref()
+                .map(|capture| capture.fields.as_slice()),
+            None => self.current_fields.as_deref(),
+        }
+    }
+
+    fn historical_stage(&self, selected: Option<&CanvasSelection>) -> Option<Option<&TicketStageDetail>> {
+        if !matches!(self.view.record.level, RecordDisplayLevel::Full) {
+            return None;
+        }
+        let number = selected
+            .map(|selection| selection.stage_number)
+            .unwrap_or(self.view.ticket.current_stage as usize);
+        let entry = self
+            .view
+            .ticket
+            .entries
+            .iter()
+            .find(|entry| entry.stage_number as usize == number)?;
+        let stage = self
+            .stages
+            .as_ref()?
+            .iter()
+            .find(|stage| stage.stage_number == entry.stage_number)?;
+        let historical = matches!(entry.status, EntryStatus::Finished { .. })
+            || (entry.execution_id.is_some()
+                && (entry.stage_number != self.view.ticket.current_stage
+                    || matches!(self.view.ticket.state, super::types::TicketState::Closed { .. })));
+        Some(if historical { Some(stage) } else { None })
+    }
+}
+
+fn decode_recorded_scripts(record: &RecordColumns) -> Option<Option<ProjectCanvasScripts>> {
+    if record.schema_version.as_deref() != Some("5")
+        || record.column_errors.contains_key("capture_status")
+        || record.column_errors.contains_key("canvas_scripts")
+    {
+        return None;
+    }
+    let column = |name: &str| record.columns.get(name).and_then(|values| values.first());
+    if column("capture_status")?.as_deref() != Some("captured") {
+        return None;
+    }
+    match column("canvas_scripts")? {
+        None => Some(None),
+        Some(value) => {
+            let mut scripts: ProjectCanvasScripts = serde_json::from_str(value).ok()?;
+            scripts.upgrade().ok()?;
+            Some(Some(scripts))
+        }
+    }
+}
+
+fn canvas_controller(driver: SessionDriver) -> CanvasController {
+    match driver {
+        SessionDriver::Yach => CanvasController::Yach,
+        SessionDriver::Harness => CanvasController::Harness,
+    }
+}
+
+/// Decode only complete version-5 captures; version 4 and malformed captures stay absent.
+fn decode_capture(record: &RecordColumns) -> Option<TicketCapturedCanvas> {
+    if record.schema_version.as_deref() != Some("5") || !record.column_errors.is_empty() {
+        return None;
+    }
+    let column = |name: &str| record.columns.get(name).and_then(|values| values.first());
+    if column("capture_status")?.as_deref() != Some("captured") {
+        return None;
+    }
+    let schemas: BTreeMap<String, serde_json::Value> = serde_json::from_str(column("slot_schemas")?.as_ref()?).ok()?;
+    let values: BTreeMap<String, serde_json::Value> = serde_json::from_str(column("ticket_values")?.as_ref()?).ok()?;
+    let scripts = match column("canvas_scripts")? {
+        Some(value) => {
+            let mut scripts: ProjectCanvasScripts = serde_json::from_str(value).ok()?;
+            scripts.upgrade().ok()?;
+            Some(scripts)
+        }
+        None => None,
+    };
+    let fields = values
+        .into_iter()
+        .map(|(name, value)| {
+            Some(TicketField {
+                schema: schemas.get(&name)?.clone(),
+                name,
+                value,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(TicketCapturedCanvas {
+        schemas,
+        fields,
+        scripts,
+    })
+}
+
+fn blocked_reason(entry: &TicketEntry, landing: Option<&StageLandingState>) -> Option<String> {
+    if let Some(failure) = entry
+        .sequence_state
+        .as_ref()
+        .and_then(|state| state.effect_outcome.as_ref())
+        .filter(|outcome| !matches!(outcome, OpeningEffectOutcome::Done { .. }))
+    {
+        return match failure {
+            OpeningEffectOutcome::Done { .. } => unreachable!(),
+            OpeningEffectOutcome::LandingAbsent { reason } => Some(
+                reason
+                    .clone()
+                    .unwrap_or_else(|| labels::LANDING_REQUIRED.to_owned()),
+            ),
+            OpeningEffectOutcome::NoWork => Some(labels::LANDING_REQUIRED.to_owned()),
+            OpeningEffectOutcome::RefOccupied => Some(labels::FACT_REF_OCCUPIED.to_owned()),
+            OpeningEffectOutcome::CommitIdentityMismatch => Some(labels::FACT_REF_MISMATCH.to_owned()),
+            OpeningEffectOutcome::CommitBackFailed { .. } => Some(labels::FACT_COMMIT_FAILED.to_owned()),
+        };
+    }
+    match landing {
+        Some(StageLandingState::NotLanded { reason }) => Some(
+            reason
+                .clone()
+                .unwrap_or_else(|| labels::LANDING_REQUIRED.to_owned()),
+        ),
+        _ if entry.launch_failure.is_some() => Some(labels::LAUNCH_START_FAILED.to_owned()),
+        _ => None,
+    }
+}
+
+/// Load full detail without holding the Ticket actor across cross-domain calls.
+pub(super) async fn detail(
+    config_dir: &Path,
+    context: &BusRpcContext,
+    gate: &dyn GateSudoService,
+    project: &dyn ProjectSudoService,
+    ticket: Ticket,
+) -> Result<TicketDetail, TicketError> {
+    let view = read(config_dir, context, gate, project, ticket).await?;
+    let current_scripts = project
+        .read_current_scripts(ReadCurrentScriptsInput {
+            project_id: view.ticket.project_id.0.clone(),
+        })
+        .await
+        .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
+        .scripts;
+    let mut commits = Vec::new();
+    for id in &view.record.commits {
+        let mut has_record = None;
+        for entry in &view.ticket.entries {
+            let effect_matches = matches!(entry.sequence_state.as_ref().and_then(|state| state.effect_outcome.as_ref()), Some(OpeningEffectOutcome::Done { commit_id, .. }) if id == commit_id);
+            if let (Some(flow_id), Some(execution_id)) = (entry.child_flow_id, entry.execution_id)
+                && let Ok(output) = project
+                    .read_landing_columns(ReadLandingColumnsInput { flow_id, execution_id })
+                    .await
+            {
+                let work_matches = output
+                    .columns
+                    .as_ref()
+                    .and_then(|columns| columns.columns.get("work_state_id"))
+                    .and_then(|values| values.first())
+                    .and_then(Option::as_ref)
+                    .is_some_and(|work| work == id);
+                if effect_matches || work_matches {
+                    has_record = Some(output.columns.is_some());
+                }
+            }
+        }
+        commits.push(TicketCommitDetail {
+            id: id.clone(),
+            has_record,
+        });
+    }
+    if !matches!(view.record.level, RecordDisplayLevel::Full) {
+        return Ok(TicketDetail {
+            view,
+            stages: None,
+            commits,
+            current_fields: None,
+            current_scripts,
+        });
+    }
+    let definitions = dispatch_list_project_slot_definitions(
+        context,
+        ListProjectSlotDefinitionsInput {
+            project_id: view.ticket.project_id.0.clone(),
+        },
+    )
+    .await
+    .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
+    .definitions;
+    let values = super::capture::capture(config_dir, &view.ticket.id).await?;
+    let fields = super::values::canvas_fields(&definitions, values)?
+        .into_iter()
+        .map(|slot| TicketField {
+            name: slot.name,
+            schema: slot.schema,
+            value: slot.value,
+        })
+        .collect();
+    let sessions = SessionStore {
+        config_dir: config_dir.to_path_buf(),
+    };
+    let capabilities = CapabilityStore {
+        config_dir: config_dir.to_path_buf(),
+        bus_requests: context.clone(),
+    };
+    let mut stages = Vec::new();
+    for (index, entry) in view.ticket.entries.iter().enumerate() {
+        let source = match &entry.definition {
+            SequenceDefinition::Stage { stage } => &stage.child,
+            SequenceDefinition::Publication { child } => child,
+        };
+        let flow_id = entry.child_flow_id.or(match source {
+            ChildSource::Referenced { flow_id } => Some(*flow_id),
+            _ => None,
+        });
+        let flow_name = match flow_id {
+            Some(flow_id) => dispatch_get_flow(context, GetFlowInput { flow_id })
+                .await
+                .ok()
+                .map(|output| output.flow.name),
+            None => None,
+        };
+        let actor = match source {
+            ChildSource::Agent { config } => Some(config.agent.clone()),
+            ChildSource::Interactive { config } => Some(config.provider.clone()),
+            ChildSource::Referenced { .. } => None,
+        };
+        let controller = match entry.session_id {
+            Some(id) => Some(sessions.session_driver(id).await?),
+            None => None,
+        };
+        let grants = match entry.child_flow_id {
+            Some(id) => Some(
+                capabilities
+                    .flow_permission_grants(id)
+                    .await?
+                    .into_iter()
+                    .filter(|grant| grant.granted)
+                    .map(|grant| grant.permission_set_id)
+                    .collect(),
+            ),
+            None => None,
+        };
+        let landing = match (entry.child_flow_id, entry.execution_id) {
+            (Some(flow_id), Some(execution_id)) => Some(
+                match project
+                    .read_stage_landing(ReadStageLandingInput { flow_id, execution_id })
+                    .await
+                    .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
+                    .state
+                {
+                    ProjectLandingState::Landed { landing } => StageLandingState::Landed {
+                        record_location: landing.record_location,
+                        has_work: landing.work.is_some(),
+                    },
+                    ProjectLandingState::NotLanded { reason } => StageLandingState::NotLanded { reason },
+                    ProjectLandingState::Unavailable => StageLandingState::Unavailable,
+                },
+            ),
+            _ => None,
+        };
+        let captured = match (entry.child_flow_id, entry.execution_id) {
+            (Some(flow_id), Some(execution_id)) => project
+                .read_landing_columns(ReadLandingColumnsInput { flow_id, execution_id })
+                .await
+                .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
+                .columns
+                .as_ref()
+                .and_then(decode_capture),
+            _ => None,
+        };
+        let landing_block = if entry.status == EntryStatus::Running
+            && !view
+                .gates
+                .get(index)
+                .and_then(Option::as_ref)
+                .is_some_and(|gate| gate.flow_completed)
+        {
+            None
+        } else {
+            landing.as_ref()
+        };
+        let blocked_reason = blocked_reason(entry, landing_block);
+        let approval_behavior = if matches!(entry.definition, SequenceDefinition::Stage { .. }) {
+            Some(super::approve::approval_behavior(config_dir, &view.ticket.id, entry.stage_number).await?)
+        } else {
+            None
+        };
+        stages.push(TicketStageDetail {
+            stage_number: entry.stage_number,
+            approval_behavior,
+            flow_name,
+            actor,
+            session_id: entry.session_id,
+            session_state: entry.session_state,
+            controller,
+            capabilities: grants,
+            landing,
+            blocked_reason,
+            captured,
+        });
+    }
+    Ok(TicketDetail {
+        view,
+        stages: Some(stages),
+        commits,
+        current_fields: Some(fields),
+        current_scripts,
+    })
+}
+
+/// Compose cross-domain data outside the Ticket actor so Project may call it back.
+pub(super) async fn read(
+    config_dir: &Path,
+    context: &BusRpcContext,
+    gate: &dyn GateSudoService,
+    project: &dyn ProjectSudoService,
+    ticket: Ticket,
+) -> Result<TicketReadView, TicketError> {
+    let project_name = dispatch_get_project(
+        context,
+        GetProjectInput {
+            project_id: ticket.project_id.0.clone(),
+        },
+    )
+    .await
+    .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
+    .project
+    .name;
+    let record = record_levels::read(config_dir, project, ticket.clone()).await?;
+    let mut gates = Vec::with_capacity(ticket.entries.len());
+    for entry in &ticket.entries {
+        let SequenceDefinition::Stage { stage } = &entry.definition else {
+            gates.push(None);
+            continue;
+        };
+        let history = gate
+            .list_decisions(ListDecisionsInput {
+                ticket_id: ticket.id.0.clone(),
+                stage_number: entry.stage_number,
+            })
+            .await?
+            .decisions;
+        let completion = match (entry.child_flow_id, entry.execution_id) {
+            (Some(flow), Some(execution)) => super::completion::flow_completion(config_dir, execution)
+                .await?
+                .filter(|completion| completion.flow_id == flow),
+            _ => None,
+        };
+        let flow_completed = completion.is_some();
+        let flow_failed = completion.is_some_and(|completion| {
+            matches!(
+                completion.status,
+                FlowExecutionStatus::Failed | FlowExecutionStatus::Aborted
+            )
+        });
+        let state = if let Some(execution_id) = entry.execution_id {
+            let evidence = StageOutcomeEvidence {
+                ticket_id: ticket.id.0.clone(),
+                stage_number: entry.stage_number,
+                execution_id,
+                flow_completed,
+            };
+            Some(
+                gate.evaluate_gate(EvaluateGateInput {
+                    rule: stage.gate,
+                    evidence,
+                })
+                .await?
+                .evaluation,
+            )
+        } else {
+            None
+        };
+        gates.push(Some(GateReadView {
+            rule: stage.gate,
+            state,
+            history,
+            flow_completed,
+            flow_failed,
+        }));
+    }
+    let current_fact = fact(&ticket, &gates);
+    Ok(TicketReadView {
+        ticket,
+        project_name,
+        gates,
+        current_fact,
+        record,
+    })
+}
+
+fn fact(ticket: &Ticket, gates: &[Option<GateReadView>]) -> CurrentFact {
+    let failure = ticket.entries.iter().any(has_failure)
+        || gates.iter().flatten().any(|gate| {
+            gate.flow_failed
+                && !gate
+                    .history
+                    .iter()
+                    .any(|decision| matches!(decision.kind, DecisionKind::Decline | DecisionKind::Override))
+        });
+    let current = ticket
+        .entries
+        .iter()
+        .position(|entry| entry.stage_number == ticket.current_stage);
+    let (kind, text) = if failure {
+        (CurrentFactKind::Failure, labels::FACT_FAILURE)
+    } else if matches!(ticket.state, super::types::TicketState::Closed { .. }) {
+        (CurrentFactKind::Closed, labels::FACT_CLOSED)
+    } else if let Some(index) = current {
+        let entry = &ticket.entries[index];
+        let gate = gates.get(index).and_then(Option::as_ref);
+        if gate.is_some_and(|gate| {
+            gate.history
+                .last()
+                .is_some_and(|decision| decision.kind == DecisionKind::Decline)
+        }) {
+            (CurrentFactKind::Waiting, labels::FACT_SETTLING)
+        } else if gate.is_some_and(|gate| gate.state == Some(GateEvaluation::WaitingForApproval)) {
+            (CurrentFactKind::DecisionDue, labels::FACT_APPROVAL)
+        } else if entry.status == EntryStatus::Running && !gate.is_some_and(|gate| gate.flow_completed) {
+            (CurrentFactKind::ActiveWork, labels::FACT_WORKING)
+        } else {
+            (CurrentFactKind::Waiting, labels::FACT_WAITING)
+        }
+    } else {
+        (CurrentFactKind::Waiting, labels::FACT_WAITING)
+    };
+    CurrentFact {
+        kind,
+        text: text.to_owned(),
+    }
+}
+
+fn has_failure(entry: &TicketEntry) -> bool {
+    if entry.launch_failure.is_some() || entry.status == EntryStatus::LaunchFailed {
+        return true;
+    }
+    entry.sequence_state.as_ref().is_some_and(|state| {
+        matches!(state.landing, StageLandingState::NotLanded { .. })
+            || matches!(
+                state.effect_outcome.as_ref(),
+                Some(
+                    OpeningEffectOutcome::LandingAbsent { .. }
+                        | OpeningEffectOutcome::NoWork
+                        | OpeningEffectOutcome::RefOccupied
+                        | OpeningEffectOutcome::CommitIdentityMismatch
+                        | OpeningEffectOutcome::CommitBackFailed { .. }
+                )
+            )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::decode_recorded_scripts;
+    use crate::project::RecordColumns;
+
+    #[test]
+    fn raw_record_preserves_known_no_script_and_rejects_unreadable_capture() {
+        let mut record = RecordColumns {
+            schema_version: Some("5".into()),
+            columns: BTreeMap::from([
+                ("capture_status".into(), vec![Some("captured".into())]),
+                ("canvas_scripts".into(), vec![None]),
+            ]),
+            column_types: BTreeMap::new(),
+            column_errors: BTreeMap::new(),
+        };
+        assert!(matches!(decode_recorded_scripts(&record), Some(None)));
+        record
+            .column_errors
+            .insert("canvas_scripts".into(), "unreadable".into());
+        assert!(decode_recorded_scripts(&record).is_none());
+    }
+}

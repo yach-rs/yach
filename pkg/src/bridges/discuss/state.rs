@@ -2,8 +2,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use corv::{
-    DiscussBroadcast, DiscussMcpStatus, DiscussStreamEvent, DiscussUtilityPayload, ElicitationRequestId,
-    PermissionRequestId, ProviderRuntimeState, SluiceSessionId,
+    DiscussBroadcast, DiscussMcpStatus, DiscussSessionId, DiscussStreamEvent, DiscussUtilityPayload,
+    ElicitationRequestId, PermissionRequestId, ProviderRuntimeState,
 };
 
 use super::super::BridgeError;
@@ -31,7 +31,7 @@ impl SessionPhase {
 
 #[derive(Clone)]
 pub struct SessionSnapshot {
-    pub id: SluiceSessionId,
+    pub id: DiscussSessionId,
     pub phase: SessionPhase,
     pub events: VecDeque<Arc<DiscussStreamEvent>>,
     pub pending: Vec<Arc<DiscussStreamEvent>>,
@@ -46,6 +46,8 @@ pub struct SessionSnapshot {
     pub command_error: Option<String>,
     /// Per-session stream epoch; advances when a terminal or failed-start session is reconnected.
     pub(crate) connection_generation: u64,
+    /// Whether this connection received an explicit SessionReady broadcast.
+    pub(crate) ready_broadcast: bool,
     last_sequence: u64,
     created_sequence: u64,
 }
@@ -53,6 +55,10 @@ pub struct SessionSnapshot {
 impl SessionSnapshot {
     pub(crate) fn is_ready(&self) -> bool {
         self.phase == SessionPhase::Ready
+    }
+
+    pub(crate) fn connection_failed(&self) -> bool {
+        self.phase.terminal() || self.command_error.is_some()
     }
 
     pub(crate) fn accepting_stream(&self) -> bool {
@@ -104,7 +110,7 @@ pub struct Snapshot {
 
 #[derive(Default)]
 pub(super) struct State {
-    sessions: HashMap<SluiceSessionId, SessionSnapshot>,
+    sessions: HashMap<DiscussSessionId, SessionSnapshot>,
     providers: HashMap<String, ProviderRuntimeState>,
     sequence: u64,
     issue: Option<String>,
@@ -121,7 +127,7 @@ impl State {
         }
     }
 
-    fn session(&mut self, id: SluiceSessionId) -> Option<&mut SessionSnapshot> {
+    fn session(&mut self, id: DiscussSessionId) -> Option<&mut SessionSnapshot> {
         if !self.sessions.contains_key(&id) && self.sessions.len() == SESSION_LIMIT {
             let oldest = self
                 .sessions
@@ -151,12 +157,13 @@ impl State {
             epoch_start_offset: 0,
             command_error: None,
             connection_generation: 0,
+            ready_broadcast: false,
             last_sequence: self.sequence,
             created_sequence: self.sequence,
         }))
     }
 
-    pub(super) fn stream(&mut self, event: DiscussStreamEvent) -> Option<SluiceSessionId> {
+    pub(super) fn stream(&mut self, event: DiscussStreamEvent) -> Option<DiscussSessionId> {
         let id = session_id(&event);
         let critical = matches!(
             event,
@@ -196,28 +203,29 @@ impl State {
 
     pub(super) fn broadcast(&mut self, event: DiscussBroadcast) {
         match event {
-            DiscussBroadcast::SessionReady { sluice_session_id } => {
-                if let Some(session) = self.session(sluice_session_id)
+            DiscussBroadcast::SessionReady { discuss_session_id } => {
+                if let Some(session) = self.session(discuss_session_id)
                     && !session.phase.terminal()
                 {
                     session.phase = SessionPhase::Ready;
+                    session.ready_broadcast = true;
                 }
             }
             DiscussBroadcast::SessionWarning {
-                sluice_session_id,
+                discuss_session_id,
                 warning,
                 ..
             } => {
-                if let Some(session) = self.session(sluice_session_id) {
+                if let Some(session) = self.session(discuss_session_id) {
                     session.warning = Some(warning);
                 }
             }
             DiscussBroadcast::McpStatus {
-                sluice_session_id,
+                discuss_session_id,
                 status,
                 ..
             } => {
-                if let Some(session) = self.session(sluice_session_id) {
+                if let Some(session) = self.session(discuss_session_id) {
                     session.mcp_status = Some(status);
                 }
             }
@@ -240,21 +248,21 @@ impl State {
         }
     }
 
-    pub(super) fn permission_answered(&mut self, id: SluiceSessionId, request: PermissionRequestId) {
+    pub(super) fn permission_answered(&mut self, id: DiscussSessionId, request: PermissionRequestId) {
         if let Some(session) = self.sessions.get_mut(&id) {
             session.pending.retain(|event| !matches!(event.as_ref(), DiscussStreamEvent::PermissionRequested { permission_request_id, .. } if *permission_request_id == request));
             session.command_error = None;
         }
     }
 
-    pub(super) fn elicitation_answered(&mut self, id: SluiceSessionId, request: ElicitationRequestId) {
+    pub(super) fn elicitation_answered(&mut self, id: DiscussSessionId, request: ElicitationRequestId) {
         if let Some(session) = self.sessions.get_mut(&id) {
             session.pending.retain(|event| !matches!(event.as_ref(), DiscussStreamEvent::ElicitationRequested { elicitation_request_id, .. } if *elicitation_request_id == request));
             session.command_error = None;
         }
     }
 
-    pub(super) fn close(&mut self, id: SluiceSessionId, dispose: bool) {
+    pub(super) fn close(&mut self, id: DiscussSessionId, dispose: bool) {
         if let Some(session) = self.sessions.get_mut(&id) {
             session.phase = if dispose {
                 SessionPhase::Disposed
@@ -266,7 +274,7 @@ impl State {
         }
     }
 
-    pub(super) fn prepare_reconnect(&mut self, id: SluiceSessionId) -> Result<bool, BridgeError> {
+    pub(super) fn prepare_reconnect(&mut self, id: DiscussSessionId) -> Result<bool, BridgeError> {
         let was_known = self.sessions.contains_key(&id);
         let Some(session) = self.session(id) else {
             return Err(BridgeError::SessionCapacity);
@@ -284,13 +292,14 @@ impl State {
                 .saturating_add(session.events.len() as u64);
             session.phase = SessionPhase::Starting;
             session.connection_generation = session.connection_generation.wrapping_add(1);
+            session.ready_broadcast = false;
             session.command_error = None;
             return Ok(true);
         }
         Ok(false)
     }
 
-    pub(super) fn dismiss(&mut self, id: SluiceSessionId) {
+    pub(super) fn dismiss(&mut self, id: DiscussSessionId) {
         if self
             .sessions
             .get(&id)
@@ -300,7 +309,7 @@ impl State {
         }
     }
 
-    pub(super) fn register_inspector(&mut self, id: SluiceSessionId) -> bool {
+    pub(super) fn register_inspector(&mut self, id: DiscussSessionId) -> bool {
         if let Some(session) = self.session(id) {
             session.is_inspector = true;
             return true;
@@ -308,7 +317,7 @@ impl State {
         false
     }
 
-    pub(super) fn command_failed(&mut self, id: SluiceSessionId, message: String) {
+    pub(super) fn command_failed(&mut self, id: DiscussSessionId, message: String) {
         if let Some(session) = self.sessions.get_mut(&id) {
             session.command_error = Some(message);
         }
@@ -319,13 +328,13 @@ impl State {
     }
 }
 
-fn session_id(event: &DiscussStreamEvent) -> SluiceSessionId {
+fn session_id(event: &DiscussStreamEvent) -> DiscussSessionId {
     match event {
-        DiscussStreamEvent::SessionFailed { sluice_session_id, .. }
-        | DiscussStreamEvent::AgentMessage { sluice_session_id, .. }
-        | DiscussStreamEvent::UtilityUpdate { sluice_session_id, .. }
-        | DiscussStreamEvent::PermissionRequested { sluice_session_id, .. }
-        | DiscussStreamEvent::ElicitationRequested { sluice_session_id, .. } => *sluice_session_id,
+        DiscussStreamEvent::SessionFailed { discuss_session_id, .. }
+        | DiscussStreamEvent::AgentMessage { discuss_session_id, .. }
+        | DiscussStreamEvent::UtilityUpdate { discuss_session_id, .. }
+        | DiscussStreamEvent::PermissionRequested { discuss_session_id, .. }
+        | DiscussStreamEvent::ElicitationRequested { discuss_session_id, .. } => *discuss_session_id,
     }
 }
 
@@ -336,10 +345,10 @@ mod tests {
     #[test]
     fn reconnect_prepares_terminal_session_without_losing_retained_state() {
         let mut state = State::default();
-        let id = SluiceSessionId::new();
+        let id = DiscussSessionId::new();
         let request = PermissionRequestId::new();
         let event = DiscussStreamEvent::PermissionRequested {
-            sluice_session_id: id,
+            discuss_session_id: id,
             acp_session_id: "provider-session".into(),
             permission_request_id: request,
             payload: Box::new(
@@ -371,7 +380,7 @@ mod tests {
     #[test]
     fn reconnect_does_not_revive_disposed_inspector_identity() {
         let mut state = State::default();
-        let id = SluiceSessionId::new();
+        let id = DiscussSessionId::new();
         assert!(state.register_inspector(id));
         state.close(id, true);
 

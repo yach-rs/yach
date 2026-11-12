@@ -1,0 +1,103 @@
+---
+title: User Domain
+description: Per-profile bus domain owning identity, unlocks with Sonya's recorded reasons, first-touch progress, and the durable Bill 01 reader that auto-grants Flows on the first qualifying gate decision.
+type: architecture
+updated: 2026-11-12
+references:
+  - pkg/src/user/domain.rs
+  - pkg/src/user/handle.rs
+  - pkg/src/user/messages.rs
+  - pkg/src/user/types.rs
+  - pkg/src/user/actor.rs
+  - pkg/src/user/actor/tests.rs
+  - pkg/migrations/0024_user.sql
+  - pkg/src/utils/migrations.rs
+  - pkg/src/gate/actor.rs
+  - pkg/src/gate/queries/unlock_candidates.sql
+  - pkg/src/ticket/compose.rs
+---
+
+User is the per-profile bus domain. One record, cross-project. Holds the user's identity basics, the set of unlocked project views, the durable earned Bills with Sonya's recorded reason and timestamp, the per-Bill celebration-shown flag, and the first-touch progress needed by the shell.
+
+## State model
+
+`UserState` is a single JSON row in the singleton `user_state` table (`id=1`). Fields:
+
+- `display_name`, `avatar_letter`, `identity_collected` — captured during first touch through the public `setIdentity` op. `avatar_letter` must be exactly one non-whitespace character; invalid input returns `UserError::InvalidInput`.
+- `unlocked_views: BTreeSet<ViewKey>` — `Now`, `Flows`, `River`, `Context`, `Terrain`. Once unlocked, a view stays unlocked in every project.
+- `visited_views: BTreeSet<ViewKey>` — drives the new-dot indicator on newly unlocked tabs.
+- `bills: Vec<Bill>` — each `Bill { number, reason, earned_at, celebration_shown }`. `BillNumber` is `Bill01 | Bill02s | Bill02r | Bill02c`; `view()` maps each to its primary `ViewKey` (Bill01→Flows, Bill02s→Context, Bill02r→River, Bill02c→Terrain). The `grant` function also inserts `ViewKey::Now` when granting any Bill other than Bill01, so the first Bill 02 unlocks both its primary view and Now. Any non-Bill01 grant also recomputes `identity_collected` from whether `display_name` and `avatar_letter` are both set.
+- `first_touch: FirstTouch` — independent facts: `provider_connected`, `existing_profile_observed`, `finished`, `welcome_session_id: Option<DiscussSessionId>`, `selected_provider`, `project_id`. **Configuration is not connection.** A provider entry in the `discuss` Config section is "configured"; only a recorded live welcome session is evidence of "connected".
+
+`DiscussSessionId` is typed (from `corv`); the persisted form is validated at deserialization, so malformed stored identity surfaces as a typed failure rather than silently counting as incomplete progress.
+
+## Public vs privileged operations
+
+`UserSudoService` is generated from `UserRequestPayload`. Two tiers:
+
+- **Public (agent MCP, Sonya's tools):** `getUserState`, `setIdentity`, `grantUnlock { bill, reason }`, `grantEverything { reason }`, `recordProviderConnected`, `recordWelcomeSession`, `selectFirstTouchProvider`, `recordFirstTouchProject`, `recordExistingProfile`, `finishFirstTouch`. The unlock authority is Sonya's — she grants Bills with her reason, and the reason is durably recorded alongside the Bill.
+- **Privileged (`#[privileged]`, `#[serde(skip)]`):** `MarkCelebrationShown`, `MarkViewVisited`. These are application-owned bookkeeping — not an agent action — so they are sudo-only. The shell's celebration overlay and new-dot tracking call these after display.
+
+The F10 reviewer proposal to move the onboarding bookkeeping ops (`recordProviderConnected`, `recordWelcomeSession`, `recordExistingProfile`, `finishFirstTouch`) to privileged was **declined by the user**: these are progress records, not authentication or security boundaries.
+
+## Automatic Bill 01: the durable reader
+
+Bill 01 / Flows is the one unlock Yach grants automatically, on the user's first qualifying gate decision. The predicate: **the earliest durable gate decision whose kind is `Approval`, or whose kind is `Override` on a just-do-it stage.** `Decline` never qualifies. On a just-do-it ticket the user's Approve takes the override path, so the gate decisions row has kind `Override` with the durable just-do-it marker; on an ordinary ticket it records `Approval`.
+
+`Actor::qualifying_decision` reads via `GateSudoService::list_unlock_candidates(ListUnlockCandidatesInput { after })`, which queries `gate_decisions WHERE kind IN ('approval', 'override')` (the SQL excludes Decline at the query level), paging through candidates with cursor advancement. For each:
+
+- `Approval` → qualifies immediately.
+- `Override` → narrow via `TicketSudoService::is_just_do_it_stage`; qualifies only when the stage is the durable just-do-it marker.
+- `Decline` is excluded by the SQL, so the reader never advances over one; the `Decline` match arm is a defensive no-op.
+
+When `GetUserState` runs, the actor first runs `qualifying_decision` (before opening the database), then loads state in a transaction; if a qualifying decision exists, it calls the shared `grant` function (a no-op when Flows is already unlocked), writes only if state changed, commits, then sends `UserBroadcast::UnlockChanged { views: [Flows], bills: [Bill01] }`. The broadcast is the shell's single source for enabling tabs and triggering the Bill 01 celebration.
+
+**Live + durable.** The broadcast is not durable — a crash between decision and grant could lose the live notification — so the reader runs again on every `GetUserState`. Per source, a missed broadcast or restart does not by itself drop the unlock: each `GetUserState` replays qualifying decisions and grants idempotently (this path has no direct test, see Accepted unresolved). This is Yach-side reconciliation through a new read-only Gate query `ListUnlockCandidates` (added in this work, `pkg/src/gate/queries/unlock_candidates.sql`, paginated by rowid with a fixed limit of 128) and the existing `TicketSudoService::is_just_do_it_stage` reader.
+
+## Broadcasts
+
+Two events:
+
+- `StateChanged` — the profile or first-touch progress changed.
+- `UnlockChanged { views, bills }` — an unlock was committed; carries the exact views and Bills that changed, so the shell can enable specific tabs and trigger specific celebrations without re-reading the whole state.
+
+Broadcast sends are best-effort (return ignored); persistence is authoritative.
+
+## Storage
+
+`user_state` is a singleton table (`id INTEGER PRIMARY KEY CHECK (id = 1)`, `state TEXT NOT NULL`). Created by `pkg/migrations/0024_user.sql`, applied through the centralized ordered migration queue in `pkg/src/utils/migrations.rs` (`__yach_migrations`).
+
+## First touch
+
+The shell's first-touch state machine consults `FirstTouch` at boot. The state transitions enforce generation guards:
+
+- `SelectFirstTouchProvider` — if the provider differs from the recorded `selected_provider`, clears `provider_connected` and `welcome_session_id`, then records the new selection.
+- `RecordWelcomeSession` — requires matching `selected_provider`. If the session differs from the recorded `welcome_session_id`, clears `provider_connected`. Records the new session.
+- `RecordProviderConnected` — requires matching `selected_provider` AND `welcome_session_id`. Sets `provider_connected = true`.
+- `FinishFirstTouch` — requires matching `selected_provider`, `welcome_session_id`, AND `project_id`. Sets `finished = true`. Any mismatch returns `FirstTouchStale`.
+- `RecordFirstTouchProject` — requires `project_id` is non-empty and `finished` is false. Records the project.
+
+The shell's boot state machine:
+
+The shell reads `GetUserState` at boot (`shell/view.rs`, around lines 694-730) and decides in this order:
+
+- `first_touch.finished` → finished; the app proceeds as shipped.
+- Otherwise, a recorded `selected_provider` → `start_welcome(provider)`, regardless of `provider_connected`.
+- Otherwise (no selected provider) → provider screen.
+- A failed read or failed task is a separate failed state, not treated as pending progress.
+
+`provider_connected` is not consulted by this boot decision.
+
+`FirstTouchStale` is returned when the recorded provider, session, or project no longer match the operation's inputs; callers treat it as a retry boundary, not a data failure.
+
+## Accepted unresolved
+
+- **The automatic Bill 01 reader path is untested end-to-end.** The actor tests in `actor/tests.rs` cover the pure `qualifies` predicate (`approval_is_unconditional_and_only_marked_override_qualifies`), manual grants, persistence, first-touch state-machine transitions and stale-provider handling. None of them runs `qualifying_decision` against an actual `GateSudoService` reader, so the paged-cursor walk, the `is_just_do_it_stage` narrowing call, the commit-then-broadcast sequence, and the idempotent auto-grant have no direct actor-level test. The reader path is source-verified but not runtime-exercised.
+- The live end-to-end path through the shell's welcome screen, the actual Gate `DecisionRecorded` broadcast, and the celebration overlay has **not been exercised in native QA**. The provider screen was reached; later onboarding was blocked by the installed-harness discovery gap (review-01 F1 NO FIX).
+
+## Related
+
+- [Gate domain](gate-domain.md) — the `DecisionRecorded` broadcast source and `ListUnlockCandidates` reader.
+- [Ticket domain](ticket-domain.md) — `IsJustDoItStage` and the durable just-do-it marker.
+- [Ticket canvases](../concepts/ticket-canvases.md) — the unlocked canvas surfaces that appear once views unlock.
+- [Overlay lifecycle](overlay-lifecycle.md) — the celebration overlay coordinated by the existing manager.

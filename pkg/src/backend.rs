@@ -16,7 +16,7 @@ use aves::flow::{FlowBootOptions, FlowDomain, NodeRegistrationSupply, flow_opera
 use aves::runtime::{ConstructionInputs, DomainDescriptor, Runtime, RuntimeOptions};
 use aves::tasks::{TasksDomain as ScriptsDomain, generated_guest_rpc_factory};
 use corv::{
-    AssetLibrary, DiscussBootOptions, DiscussDomain, DiscussStreamEvent, DiscussStreamingService, discuss_mcp_domains,
+    DiscussBootOptions, DiscussDomain, DiscussStreamEvent, DiscussStreamingService, discuss_mcp_domains,
     discuss_operation_descriptors_with_root_error, run_mcp,
 };
 use jj_lib::config::{ConfigLayer, ConfigSource, StackedConfig};
@@ -31,11 +31,16 @@ use crate::application_ui::labels::gate as gate_labels;
 use crate::application_ui::labels::{credentials as credentials_labels, diagnostics as labels, errors as error_labels};
 use crate::gate::{GateDomain, GateSudoService, gate_operation_descriptors_with_root_error};
 use crate::project::workspace::YachWorkspaceHook;
-use crate::project::{ProjectDomain, ProjectSudoService, project_operation_descriptors_with_root_error};
+use crate::project::{
+    ProjectDomain, ProjectSudoService, ensure_sonya_project, project_operation_descriptors_with_root_error,
+};
 use crate::ticket::{TicketDomain, TicketSudoService, ticket_operation_descriptors_with_root_error};
-use crate::utils::database::{apply_all_migrations, maintain_database};
+use crate::user::{UserDomain, UserSudoService, user_operation_descriptors_with_root_error};
+use crate::utils::agents as content_registry;
+use crate::utils::database::maintain_database;
 use crate::utils::error::{YachError, client_error_details};
 use crate::utils::events::YachBroadcast;
+use crate::utils::migrations::apply_all_migrations;
 
 const APPLICATION_NAME: &str = "yach";
 
@@ -71,6 +76,12 @@ static DISCUSS_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext
     LazyLock::new(discuss_operation_descriptors_with_root_error::<YachError>);
 static KNOWLEDGE_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
     LazyLock::new(knowledge_operation_descriptors_with_root_error::<YachError>);
+
+pub(crate) fn knowledge_list_operation() -> Option<&'static RequestOperationDescriptor<BusRpcContext, YachError>> {
+    KNOWLEDGE_OPERATIONS
+        .iter()
+        .find(|operation| operation.operation == "listKnowledge")
+}
 static MESSAGING_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
     LazyLock::new(messaging_operation_descriptors_with_root_error::<YachError>);
 static PROJECT_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
@@ -79,6 +90,8 @@ static GATE_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, Y
     LazyLock::new(gate_operation_descriptors_with_root_error::<YachError>);
 static TICKET_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
     LazyLock::new(ticket_operation_descriptors_with_root_error::<YachError>);
+static USER_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
+    LazyLock::new(user_operation_descriptors_with_root_error::<YachError>);
 fn domains() -> Vec<DomainDescriptor<EventBus<YachBroadcast>>> {
     vec![
         // aves core domains
@@ -92,6 +105,7 @@ fn domains() -> Vec<DomainDescriptor<EventBus<YachBroadcast>>> {
         DomainDescriptor::for_domain::<ProjectDomain>("project"),
         DomainDescriptor::for_domain::<TicketDomain>("ticket"),
         DomainDescriptor::for_domain::<GateDomain>("gate"),
+        DomainDescriptor::for_domain::<UserDomain>("user"),
         // aves flow domain (must be last)
         DomainDescriptor::for_domain::<FlowDomain>("flow"),
     ]
@@ -107,6 +121,7 @@ fn agent_publications() -> Vec<DomainPublication<BusRpcContext, YachError>> {
         ("yach project", "project", PROJECT_OPERATIONS.as_slice()),
         ("yach ticket", "ticket", TICKET_OPERATIONS.as_slice()),
         ("yach gate", "gate", GATE_OPERATIONS.as_slice()),
+        ("yach user", "user", USER_OPERATIONS.as_slice()),
         ("yach scripts", "scripts", &[]),
     ]
     .into_iter()
@@ -133,6 +148,7 @@ impl YachBackend {
         } = options;
         maintain_database(&config_path).await;
         apply_all_migrations(&config_path).await?;
+        ensure_sonya_project(&config_path).await?;
         let mut jj_user_config = ConfigLayer::empty(ConfigSource::User);
         jj_user_config
             .set_value("user.name", "Yach")
@@ -169,7 +185,7 @@ impl YachBackend {
             .with(messaging_trigger_registry())
             .with(generated_guest_rpc_factory(operations))
             .with(DiscussBootOptions {
-                library: AssetLibrary::new(&[], &[], &[], &[]),
+                library: content_registry::library(),
                 config_dir: config_path.clone(),
                 mcp_domains: || discuss_mcp_domains(&agent_publications(), client_error_details, APPLICATION_NAME),
                 stream_tx: harness.discuss_stream_tx.clone(),
@@ -217,6 +233,7 @@ impl YachBackend {
         self.ticket_sudo_service()
             .reconcile_sequences(crate::ticket::ReconcileSequencesInput {})
             .await?;
+        crate::user::dispatch_get_user_state(&self.runtime.rpc_context(), crate::user::GetUserStateInput {}).await?;
         Ok(())
     }
 
@@ -279,6 +296,14 @@ impl YachBackend {
             .service_reader::<dyn GateSudoService>()
             .get()
             .expect(gate_labels::GATE_SERVICE_REQUIRED)
+    }
+
+    /// Returns the runtime-owned User bookkeeping service.
+    pub fn user_sudo_service(&self) -> Arc<dyn UserSudoService> {
+        self.runtime
+            .service_reader::<dyn UserSudoService>()
+            .get()
+            .expect(crate::application_ui::labels::user::SERVICE_FAILED)
     }
 
     /// Returns the runtime-owned Project service.

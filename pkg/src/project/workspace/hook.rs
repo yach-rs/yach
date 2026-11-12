@@ -1,4 +1,4 @@
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -8,20 +8,25 @@ use aves::flow::{
 };
 use aves::runtime::ServiceReader;
 use aves::utils::database::connect_database;
+use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt, OpenOptionsSyncExt};
+use cap_std::{ambient_authority, fs::Dir};
 use jj_lib::backend::{ChangeId, CommitId};
 use jj_lib::object_id::ObjectId as _;
 use jj_lib::settings::UserSettings;
 use tokio::runtime::Handle;
+use tokio::sync::mpsc;
 
-use super::jj::{JjLanding, recover_landing};
+use super::jj::{JjLanding, recover_landing, validate_cache_destinations};
 use super::record::{CaptureAbsentReason, LandingCapture};
+use super::roots::{CacheLandingStatus, ExecutionCache};
 use super::{
     AgentIdentity, DELETE_CHECKPOINT_SQL, JobRecord, JobRecordStore, LOAD_CHECKPOINT_SQL, LOAD_EXECUTION_ROOT_SQL,
     NodeCorrelation, RootAssemblyRecord, RootStore, SAVE_CHECKPOINT_SQL, WorkIdentity, WorkspaceCancelMode,
     WorkspaceError, WorkspaceIntent, WorkspaceIntentSource, archive_landing, checkpoint_jj, discard_workspace,
     takeoff_jj,
 };
-use crate::project::{GET_PROJECT_SQL, scripts::read_resolved_scripts, types::ProjectError};
+use crate::project::caches::{CacheMapping, CacheMode, authorized_source, load_mappings, validate_destination};
+use crate::project::{GET_PROJECT_SQL, ProjectBroadcast, scripts::read_resolved_scripts, types::ProjectError};
 use crate::ticket::{CaptureLandingInput, TicketSudoService};
 use crate::utils::database::open_local_db;
 
@@ -29,6 +34,7 @@ pub(crate) struct YachWorkspaceHook {
     config_dir: PathBuf,
     settings: UserSettings,
     tickets: OnceLock<ServiceReader<dyn TicketSudoService>>,
+    project_broadcasts: OnceLock<mpsc::Sender<ProjectBroadcast>>,
 }
 
 impl YachWorkspaceHook {
@@ -37,11 +43,16 @@ impl YachWorkspaceHook {
             config_dir,
             settings,
             tickets: OnceLock::new(),
+            project_broadcasts: OnceLock::new(),
         }
     }
 
     pub(crate) fn set_ticket_reader(&self, tickets: ServiceReader<dyn TicketSudoService>) {
         let _ = self.tickets.set(tickets);
+    }
+
+    pub(crate) fn set_project_broadcasts(&self, broadcasts: mpsc::Sender<ProjectBroadcast>) {
+        let _ = self.project_broadcasts.set(broadcasts);
     }
 
     async fn capture_landing(&self, flow_id: aves::flow::FlowId, execution_id: FlowExecutionId) -> LandingCapture {
@@ -108,7 +119,7 @@ impl YachWorkspaceHook {
             return Ok(());
         };
         let roots = RootStore::new(&self.config_dir);
-        let (project_root, commit_hex, scope, kind) = match intent.source {
+        let (project_root, commit_hex, scope, kind, prior_root) = match intent.source {
             WorkspaceIntentSource::Project { root } => {
                 let path = root.as_path().to_path_buf();
                 let commit = tokio::task::spawn_blocking(move || git_head(&path))
@@ -120,13 +131,20 @@ impl YachWorkspaceHook {
                     commit,
                     intent.scope.clone().unwrap_or_default(),
                     false,
+                    None,
                 )
             }
             WorkspaceIntentSource::RecordedRoot { reference } => {
                 let prior = roots.load(&reference).await?;
                 let scope = intent.scope.clone().unwrap_or_else(|| prior.scope.clone());
                 RootStore::ensure_narrower(&prior.scope, &scope)?;
-                (prior.project_root, prior.commit_id, scope, true)
+                (
+                    prior.project_root.clone(),
+                    prior.commit_id.clone(),
+                    scope,
+                    true,
+                    Some(prior),
+                )
             }
             WorkspaceIntentSource::RecordedLanding { flow_id, execution_id } => {
                 let landing = JobRecordStore::new(&self.config_dir)
@@ -139,17 +157,21 @@ impl YachWorkspaceHook {
                 let prior = roots.load(&landing.root_id).await?;
                 let scope = intent.scope.clone().unwrap_or_else(|| prior.scope.clone());
                 RootStore::ensure_narrower(&prior.scope, &scope)?;
-                (prior.project_root, work.state, scope, true)
+                if prior.execution_id != execution_id || prior.flow_id != flow_id {
+                    return Err(WorkspaceError::JobRecordExecutionMismatch);
+                }
+                (prior.project_root.clone(), work.state, scope, true, Some(prior))
             }
             WorkspaceIntentSource::GitCommit { root, commit_id } => (
                 root.as_path().to_path_buf(),
                 commit_id,
                 intent.scope.clone().unwrap_or_default(),
                 false,
+                None,
             ),
         };
         let commit = CommitId::try_from_hex(&commit_hex).ok_or(WorkspaceError::RootGitCommitKeyInvalid)?;
-        let record = RootStore::record(
+        let mut record = RootStore::record(
             context.flow_id,
             context.execution_id,
             &project_root,
@@ -159,12 +181,84 @@ impl YachWorkspaceHook {
             kind,
         )?;
         let settings = self.settings.clone();
-        let destination = context.execution_root;
+        let destination = context.execution_root.clone();
         let scope_for_jj = scope.clone();
         tokio::task::spawn_blocking(move || takeoff_jj(&settings, &project_root, &destination, commit, &scope_for_jj))
             .await
             .map_err(WorkspaceError::JobRecordWorker)??;
-        roots.save(&record).await
+        // Team assets go only into this execution root, never the central homebase or the user's project.
+        if let Some(team) = intent.team.clone() {
+            let leader = corv::AgentId::try_from(team.agent.clone())
+                .map_err(|error| WorkspaceError::RootRecord(Box::new(error)))?;
+            let root = context.execution_root.clone();
+            let library = crate::utils::agents::library();
+            tokio::task::spawn_blocking(move || corv::install_team_at_root(&team.provider, library, &root, &leader))
+                .await
+                .map_err(WorkspaceError::JobRecordWorker)?
+                .map_err(|error| WorkspaceError::RootRecord(Box::new(error)))?;
+        }
+        if let Some(project_id) = &intent.project_id {
+            let mappings = load_mappings(&self.config_dir, &project_id.0)
+                .await
+                .map_err(|error| WorkspaceError::RootRecord(Box::new(error)))?;
+            record.caches = mappings
+                .into_iter()
+                .map(|mapping| ExecutionCache {
+                    mapping,
+                    applied: false,
+                    landing_status: None,
+                })
+                .collect();
+        }
+        roots.save(&record).await?;
+        let settings = self.settings.clone();
+        let root = context.execution_root.clone();
+        let destinations = record
+            .caches
+            .iter()
+            .map(|cache| cache.mapping.destination.clone())
+            .collect::<Vec<_>>();
+        tokio::task::spawn_blocking(move || {
+            Handle::current().block_on(validate_cache_destinations(&settings, &root, &destinations))
+        })
+        .await
+        .map_err(WorkspaceError::JobRecordWorker)??;
+        for index in 0..record.caches.len() {
+            let root = context.execution_root.clone();
+            let mapping = record.caches[index].mapping.clone();
+            let prior = prior_root.as_ref().and_then(|prior| {
+                prior
+                    .caches
+                    .iter()
+                    .find(|cache| cache.mapping.id == mapping.id)
+                    .map(|cache| (prior.execution_id, cache.clone()))
+            });
+            let config = self.config_dir.clone();
+            let mut outcomes = tokio::task::spawn_blocking(move || match prior {
+                Some((execution_id, cache)) if cache.mapping == mapping => {
+                    restore_recorded_cache(&root, &config, execution_id, cache).map(|cache| vec![cache])
+                }
+                Some(_) => Ok(vec![ExecutionCache {
+                    mapping,
+                    applied: false,
+                    landing_status: Some(CacheLandingStatus::Failed),
+                }]),
+                None => materialize_caches(&root, vec![mapping]),
+            })
+            .await
+            .map_err(WorkspaceError::JobRecordWorker)??;
+            record.caches[index] = outcomes.remove(0);
+            roots.save(&record).await?;
+        }
+        // Start-time notification so project task Running state refreshes when a run begins, not only at landing.
+        if let (Some(project_id), Some(broadcasts)) = (intent.project_id, self.project_broadcasts.get()) {
+            let _ = broadcasts
+                .send(ProjectBroadcast::ProjectChanged {
+                    project_id: project_id.0,
+                })
+                .await;
+        }
+        Ok(())
     }
 
     async fn landing_inner(&self, context: FlowAppLandingContext) -> Result<(), WorkspaceError> {
@@ -175,16 +269,34 @@ impl YachWorkspaceHook {
         let execution_id = execution.execution_id.to_string();
         let execution_root = execution.execution_root.clone();
         let config_dir = self.config_dir.clone();
+        let mut root = load_execution_root(&self.config_dir, execution.execution_id).await?;
+        for cache in &mut root.caches {
+            cache.landing_status = Some(if !cache.applied {
+                CacheLandingStatus::SourceGone
+            } else if cache.mapping.mode == CacheMode::Link {
+                CacheLandingStatus::Mapped
+            } else {
+                CacheLandingStatus::Failed
+            });
+        }
         let landed = if context.status == FlowExecutionStatus::Aborted {
             if intent.cancel_mode == WorkspaceCancelMode::Archive {
                 if let Some(identity) = recover_landing(&execution_root, &config_dir, &execution_id).await? {
                     Some(identity)
                 } else {
+                    let caches = RootStore::new(&self.config_dir)
+                        .load_execution(execution.flow_id, execution.execution_id)
+                        .await?
+                        .ok_or(WorkspaceError::RootRecordNotFound)?
+                        .caches
+                        .into_iter()
+                        .map(|cache| cache.mapping.destination)
+                        .collect::<Vec<_>>();
                     let settings = self.settings.clone();
                     let root = execution_root.clone();
                     let runtime = Handle::current();
                     let identity =
-                        tokio::task::spawn_blocking(move || runtime.block_on(checkpoint_jj(&settings, &root)))
+                        tokio::task::spawn_blocking(move || runtime.block_on(checkpoint_jj(&settings, &root, &caches)))
                             .await
                             .map_err(WorkspaceError::JobRecordWorker)??;
                     let database = open_local_db(&self.config_dir).await?;
@@ -214,7 +326,21 @@ impl YachWorkspaceHook {
             archive_landing(&execution_root, &config_dir, &execution_id, &identity).await?;
             Some(identity)
         };
-        let root = load_execution_root(&self.config_dir, execution.execution_id).await?;
+        if landed.is_some() && !root.caches.is_empty() {
+            let archive = config_dir.join("work").join(&execution_id);
+            let source_root = execution_root.clone();
+            let caches = root.caches.clone();
+            match tokio::task::spawn_blocking(move || archive_caches(&source_root, &archive, caches)).await {
+                Ok(caches) => {
+                    let archive = config_dir.join("work").join(&execution_id);
+                    match tokio::task::spawn_blocking(move || copy_back_caches(&archive, caches)).await {
+                        Ok(caches) => root.caches = caches,
+                        Err(error) => tracing::warn!(%error, "cache copy-back worker failed"),
+                    }
+                }
+                Err(error) => tracing::warn!(%error, "cache archive worker failed"),
+            }
+        }
         let capture = self
             .capture_landing(execution.flow_id, execution.execution_id)
             .await;
@@ -253,7 +379,15 @@ impl YachWorkspaceHook {
                     physical: execution.execution_id.to_string(),
                 }),
             })
-            .await
+            .await?;
+        if let (Some(project_id), Some(broadcasts)) = (intent.project_id, self.project_broadcasts.get()) {
+            let _ = broadcasts
+                .send(ProjectBroadcast::ProjectChanged {
+                    project_id: project_id.0,
+                })
+                .await;
+        }
+        Ok(())
     }
 
     async fn release_inner(&self, context: FlowAppHookContext) -> Result<(), WorkspaceError> {
@@ -287,6 +421,352 @@ impl YachWorkspaceHook {
     }
 }
 
+/// Restore only a still-selected mapping from its recorded execution's completed archive.
+fn restore_recorded_cache(
+    root: &Path,
+    config: &Path,
+    execution_id: FlowExecutionId,
+    mut cache: ExecutionCache,
+) -> Result<ExecutionCache, WorkspaceError> {
+    cache.landing_status = None;
+    if !cache.applied {
+        cache.landing_status = Some(CacheLandingStatus::SourceGone);
+        return Ok(cache);
+    }
+    if cache.mapping.mode == CacheMode::Link {
+        return Ok(materialize_caches(root, vec![cache.mapping])?.remove(0));
+    }
+    let source = authorized_source(&cache.mapping).map_err(|error| WorkspaceError::RootRecord(Box::new(error)))?;
+    let Some(source) = source else {
+        cache.applied = false;
+        cache.landing_status = Some(CacheLandingStatus::SourceGone);
+        return Ok(cache);
+    };
+    open_authorized_cache(&source).map_err(|source_error| WorkspaceError::WorkspaceIo {
+        path: source,
+        source: source_error,
+    })?;
+    let archive = config.join("work").join(execution_id.to_string());
+    let manifest = std::fs::read(archive.join("caches.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Vec<ExecutionCache>>(&bytes).ok());
+    let id = &cache.mapping.id;
+    let safe_id = !id.is_empty()
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+    let complete = safe_id
+        && std::fs::read(archive.join("caches").join([".", id, ".complete"].concat()))
+            .is_ok_and(|bytes| bytes == b"complete");
+    let recorded = manifest
+        .as_ref()
+        .and_then(|entries| entries.iter().find(|entry| entry.mapping == cache.mapping));
+    if !complete || !recorded.is_some_and(|entry| entry.applied) {
+        cache.applied = false;
+        cache.landing_status = Some(CacheLandingStatus::Failed);
+        return Ok(cache);
+    }
+    let archive_path = archive.join("caches").join(id);
+    let copy = (|| -> std::io::Result<()> {
+        let source = open_authorized_cache(&archive_path)?;
+        let root_dir = open_authorized_cache(root)?;
+        let destination = Path::new(&cache.mapping.destination);
+        validate_destination(&root_dir, destination).map_err(std::io::Error::other)?;
+        let parent = cache_parent(&root_dir, destination.parent().unwrap_or(Path::new("")), true)?;
+        let name = destination.file_name().ok_or(ErrorKind::InvalidInput)?;
+        parent.create_dir(name)?;
+        let target = parent.open_dir_nofollow(name)?;
+        copy_cache(&source, &target)
+    })();
+    copy.map_err(|source| WorkspaceError::WorkspaceIo {
+        path: root.join(&cache.mapping.destination),
+        source,
+    })?;
+    Ok(cache)
+}
+
+fn materialize_caches(root: &Path, mappings: Vec<CacheMapping>) -> Result<Vec<ExecutionCache>, WorkspaceError> {
+    let dir = Dir::open_ambient_dir(root, ambient_authority()).map_err(|source| WorkspaceError::WorkspaceIo {
+        path: root.to_path_buf(),
+        source,
+    })?;
+    let mut outcomes = Vec::new();
+    for mapping in mappings {
+        let source = authorized_source(&mapping).map_err(|error| WorkspaceError::RootRecord(Box::new(error)))?;
+        let Some(source) = source else {
+            outcomes.push(ExecutionCache {
+                mapping,
+                applied: false,
+                landing_status: None,
+            });
+            continue;
+        };
+        let destination = Path::new(&mapping.destination);
+        validate_destination(&dir, destination).map_err(|error| WorkspaceError::RootRecord(Box::new(error)))?;
+        let parent = destination.parent().unwrap_or(Path::new(""));
+        if !parent.as_os_str().is_empty() {
+            dir.create_dir_all(parent)
+                .map_err(|source| WorkspaceError::WorkspaceIo {
+                    path: root.join(parent),
+                    source,
+                })?;
+        }
+        let parent_dir = if parent.as_os_str().is_empty() {
+            dir.try_clone()
+        } else {
+            dir.open_dir(parent)
+        }
+        .map_err(|source| WorkspaceError::WorkspaceIo {
+            path: root.join(parent),
+            source,
+        })?;
+        let name = destination
+            .file_name()
+            .ok_or_else(|| WorkspaceError::RootRecord(Box::new(ProjectError::InvalidCacheDestination)))?;
+        if mapping.mode == CacheMode::Copy {
+            let source_dir = open_authorized_cache(&source).map_err(|source_error| WorkspaceError::WorkspaceIo {
+                path: source.clone(),
+                source: source_error,
+            })?;
+            parent_dir
+                .create_dir(name)
+                .map_err(|source| WorkspaceError::WorkspaceIo {
+                    path: root.join(destination),
+                    source,
+                })?;
+            let target = parent_dir
+                .open_dir_nofollow(name)
+                .map_err(|source| WorkspaceError::WorkspaceIo {
+                    path: root.join(destination),
+                    source,
+                })?;
+            copy_cache(&source_dir, &target).map_err(|source| WorkspaceError::WorkspaceIo {
+                path: root.join(destination),
+                source,
+            })?;
+            outcomes.push(ExecutionCache {
+                mapping,
+                applied: true,
+                landing_status: None,
+            });
+            continue;
+        }
+        #[cfg(not(windows))]
+        parent_dir
+            .symlink_contents(&source, name)
+            .map_err(|source| WorkspaceError::WorkspaceIo {
+                path: root.join(destination),
+                source,
+            })?;
+        #[cfg(windows)]
+        return Err(WorkspaceError::WorkspaceIo {
+            path: root.join(destination),
+            source: std::io::Error::from(ErrorKind::Unsupported),
+        });
+        #[cfg(not(windows))]
+        outcomes.push(ExecutionCache {
+            mapping,
+            applied: true,
+            landing_status: None,
+        });
+    }
+    Ok(outcomes)
+}
+
+/// Acquires each canonical path component without following replacement symlinks.
+fn open_authorized_cache(path: &Path) -> std::io::Result<Dir> {
+    let root = path
+        .ancestors()
+        .last()
+        .filter(|root| root.is_absolute())
+        .ok_or(ErrorKind::InvalidInput)?;
+    let mut dir = Dir::open_ambient_dir(root, ambient_authority())?;
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| ErrorKind::InvalidInput)?;
+    for component in relative.components() {
+        let std::path::Component::Normal(name) = component else {
+            return Err(ErrorKind::InvalidInput.into());
+        };
+        dir = dir.open_dir_nofollow(name)?;
+    }
+    Ok(dir)
+}
+
+/// Archive applied copies without publishing them back to their source.
+fn archive_caches(root: &Path, archive: &Path, mut caches: Vec<ExecutionCache>) -> Vec<ExecutionCache> {
+    for cache in &mut caches {
+        if cache.applied && cache.mapping.mode == CacheMode::Copy {
+            cache.landing_status = Some(match archive_cache(root, archive, cache) {
+                Ok(()) => CacheLandingStatus::Archived,
+                Err(error) => {
+                    tracing::warn!(cache_id = %cache.mapping.id, %error, "cache archive failed");
+                    CacheLandingStatus::Failed
+                }
+            });
+        }
+    }
+    // The job record also carries these outcomes; this manifest keeps them beside the archive.
+    if let Err(error) = save_outcomes(archive, &caches) {
+        tracing::warn!(%error, "cache archive manifest failed");
+        for cache in &mut caches {
+            if cache.landing_status == Some(CacheLandingStatus::Archived) {
+                cache.landing_status = Some(CacheLandingStatus::Failed);
+            }
+        }
+    }
+    caches
+}
+
+fn archive_cache(root: &Path, archive: &Path, cache: &ExecutionCache) -> std::io::Result<()> {
+    let id = &cache.mapping.id;
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let caches = archive.join("caches");
+    std::fs::create_dir_all(&caches)?;
+    let target = caches.join(id);
+    let marker = caches.join([".", id, ".complete"].concat());
+    if std::fs::read(&marker).is_ok_and(|contents| contents == b"complete") && target.is_dir() {
+        return Ok(());
+    }
+    // Never overwrite an unmarked archive: it may be a completed copy interrupted before the marker.
+    if target.exists() {
+        return Err(ErrorKind::AlreadyExists.into());
+    }
+    let destination = Path::new(&cache.mapping.destination);
+    let root_dir = open_authorized_cache(root)?;
+    validate_destination(&root_dir, destination).map_err(std::io::Error::other)?;
+    let mut source = root_dir;
+    for component in destination.components() {
+        let std::path::Component::Normal(name) = component else {
+            return Err(ErrorKind::InvalidInput.into());
+        };
+        source = source.open_dir_nofollow(name)?;
+    }
+    let temporary = caches.join([".", id, ".", &uuid::Uuid::new_v4().to_string(), ".tmp"].concat());
+    std::fs::create_dir(&temporary)?;
+    let result = (|| -> std::io::Result<()> {
+        let target_dir = open_authorized_cache(&temporary)?;
+        copy_cache(&source, &target_dir)?;
+        std::fs::create_dir(&target)?;
+        let final_dir = open_authorized_cache(&target)?;
+        copy_cache(&target_dir, &final_dir)?;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&marker)?;
+        file.write_all(b"complete")?;
+        file.sync_all()
+    })();
+    let _ = std::fs::remove_dir_all(&temporary);
+    result
+}
+
+/// Copies each archived Copy-mode cache back into its authorized source, overwriting files in place.
+fn copy_back_caches(archive: &Path, mut caches: Vec<ExecutionCache>) -> Vec<ExecutionCache> {
+    for cache in &mut caches {
+        if cache.landing_status != Some(CacheLandingStatus::Archived) {
+            continue;
+        }
+        cache.landing_status = Some(match copy_back_cache(archive, cache) {
+            Ok(status) => status,
+            Err(error) => {
+                tracing::warn!(cache_id = %cache.mapping.id, %error, "cache copy-back failed");
+                CacheLandingStatus::Failed
+            }
+        });
+    }
+    if let Err(error) = save_outcomes(archive, &caches) {
+        tracing::warn!(%error, "cache outcome manifest failed");
+    }
+    caches
+}
+
+fn copy_back_cache(archive: &Path, cache: &ExecutionCache) -> std::io::Result<CacheLandingStatus> {
+    let Some(source_path) = authorized_source(&cache.mapping).map_err(std::io::Error::other)? else {
+        return Ok(CacheLandingStatus::SourceGone);
+    };
+    let source = match open_authorized_cache(&source_path) {
+        Ok(dir) => dir,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(CacheLandingStatus::SourceGone),
+        Err(error) => return Err(error),
+    };
+    let landed = open_authorized_cache(&archive.join("caches").join(&cache.mapping.id))?;
+    copy_cache(&landed, &source)?;
+    Ok(CacheLandingStatus::Mapped)
+}
+
+/// Writes the cache outcome manifest beside the archive through a temporary file.
+fn save_outcomes(archive: &Path, caches: &[ExecutionCache]) -> std::io::Result<()> {
+    let manifest = archive.join("caches.json");
+    let temporary = archive.join("caches.json.tmp");
+    let bytes = serde_json::to_vec(caches).map_err(std::io::Error::other)?;
+    let mut file = std::fs::File::create(&temporary)?;
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    std::fs::rename(&temporary, &manifest)
+}
+
+fn cache_parent(root: &Dir, path: &Path, create: bool) -> std::io::Result<Dir> {
+    let mut dir = root.try_clone()?;
+    for component in path.components() {
+        let std::path::Component::Normal(name) = component else {
+            return Err(ErrorKind::InvalidInput.into());
+        };
+        if create {
+            match dir.create_dir(name) {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+        dir = dir.open_dir_nofollow(name)?;
+    }
+    Ok(dir)
+}
+
+/// Copies a cache tree, reusing existing directories and overwriting files; symlinks and special files are rejected.
+fn copy_cache(source: &Dir, target: &Dir) -> std::io::Result<()> {
+    for entry in source.entries()? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            match target.create_dir(&name) {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+            let child = source.open_dir_nofollow(&name)?;
+            let dest = target.open_dir_nofollow(&name)?;
+            copy_cache(&child, &dest)?;
+        } else if kind.is_file() {
+            let mut options = cap_std::fs::OpenOptions::new();
+            options.read(true).follow(FollowSymlinks::No).nonblock(true);
+            let mut input = source.open_with(&name, &options)?;
+            if !input.metadata()?.is_file() {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            let mut output_options = cap_std::fs::OpenOptions::new();
+            output_options
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .follow(FollowSymlinks::No);
+            let mut output = target.open_with(&name, &output_options)?;
+            std::io::copy(&mut input, &mut output)?;
+        } else {
+            return Err(ErrorKind::InvalidData.into());
+        }
+    }
+    Ok(())
+}
+
 impl FlowAppWorkspaceHook for YachWorkspaceHook {
     fn checkpoint(&self, context: FlowAppHookContext) -> FlowAppCheckpointFuture<'_> {
         Box::pin(async move { self.checkpoint_inner(context).await.map_err(hook_error) })
@@ -313,10 +793,18 @@ impl YachWorkspaceHook {
         {
             return Ok(FlowAppCheckpoint::Flow);
         }
+        let caches = RootStore::new(&self.config_dir)
+            .load_execution(context.flow_id, context.execution_id)
+            .await?
+            .ok_or(WorkspaceError::RootRecordNotFound)?
+            .caches
+            .into_iter()
+            .map(|cache| cache.mapping.destination)
+            .collect::<Vec<_>>();
         let settings = self.settings.clone();
         let root = context.execution_root.clone();
         let runtime = Handle::current();
-        let identity = tokio::task::spawn_blocking(move || runtime.block_on(checkpoint_jj(&settings, &root)))
+        let identity = tokio::task::spawn_blocking(move || runtime.block_on(checkpoint_jj(&settings, &root, &caches)))
             .await
             .map_err(WorkspaceError::JobRecordWorker)??;
         let db = open_local_db(&self.config_dir).await?;
@@ -423,12 +911,32 @@ mod tests {
     #[cfg(unix)]
     use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
+    use tempfile::TempDir;
+    use uuid::Uuid;
 
+    use super::super::roots::{CacheLandingStatus, ExecutionCache, RootStore};
+    #[cfg(unix)]
+    use super::open_authorized_cache;
+    use super::{
+        YachWorkspaceHook, archive_cache, archive_caches, copy_back_cache, copy_back_caches, load_execution_root,
+        materialize_caches, restore_recorded_cache,
+    };
+    use crate::project::ProjectBroadcast;
+    #[cfg(unix)]
+    use crate::project::caches::authorized_source;
+    use crate::project::caches::{CacheMapping, CacheMode};
+    use crate::project::workspace::{
+        HandedOverProjectRoot, WorkspaceCancelMode, WorkspaceError, WorkspaceIntent, WorkspaceIntentSource,
+        WorkspaceService,
+    };
+    use crate::ticket::ProjectId;
+    use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
     use arrow::array::Array as _;
     use aves::flow::{
         FlowAppCheckpoint, FlowAppHookContext, FlowAppLandingContext, FlowAppWorkspaceHook, FlowExecutionId,
         FlowExecutionStatus, FlowId, FlowInvocationKind,
     };
+    use aves::utils::database::connect_database;
     use gix::config::tree::Committer;
     use gix::object::tree::EntryKind;
     use gix::refs::transaction::PreviousValue;
@@ -436,16 +944,332 @@ mod tests {
     use jj_lib::object_id::ObjectId as _;
     use jj_lib::settings::UserSettings;
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
-    use tempfile::TempDir;
-    use uuid::Uuid;
 
-    use super::{YachWorkspaceHook, load_execution_root};
-    use crate::project::workspace::{
-        HandedOverProjectRoot, WorkspaceCancelMode, WorkspaceError, WorkspaceIntent, WorkspaceIntentSource,
-        WorkspaceService,
-    };
-    use crate::utils::database::{apply_all_migrations, open_local_db};
-    use aves::utils::database::connect_database;
+    struct CacheFixture {
+        temp: TempDir,
+        source: PathBuf,
+        root: PathBuf,
+        archive: PathBuf,
+        execution: FlowExecutionId,
+        cache: ExecutionCache,
+    }
+
+    impl CacheFixture {
+        fn new() -> Self {
+            let temp = TempDir::new().unwrap();
+            let source = temp.path().join("source");
+            let root = temp.path().join("root");
+            fs::create_dir(&source).unwrap();
+            fs::create_dir(&root).unwrap();
+            fs::write(source.join("existing"), b"original").unwrap();
+            let execution = FlowExecutionId(Uuid::new_v4());
+            let archive = temp.path().join("work").join(execution.to_string());
+            fs::create_dir_all(&archive).unwrap();
+            let mapping = CacheMapping {
+                id: "cache-one".into(),
+                label: "cache".into(),
+                source: source.to_str().unwrap().into(),
+                authorized_source: source.canonicalize().unwrap().to_str().unwrap().into(),
+                destination: "build/cache".into(),
+                mode: CacheMode::Copy,
+            };
+            let cache = materialize_caches(&root, vec![mapping]).unwrap().remove(0);
+            Self {
+                temp,
+                source,
+                root,
+                archive,
+                execution,
+                cache,
+            }
+        }
+
+        fn archive(&self) -> ExecutionCache {
+            let mut cache = self.cache.clone();
+            archive_cache(&self.root, &self.archive, &cache).unwrap();
+            cache.landing_status = Some(CacheLandingStatus::Archived);
+            cache
+        }
+    }
+
+    #[test]
+    fn copy_back_with_authorized_source_succeeds() {
+        let fixture = CacheFixture::new();
+        fs::write(fixture.root.join("build/cache/existing"), b"updated").unwrap();
+        let archived = fixture.archive();
+        assert_eq!(
+            copy_back_cache(&fixture.archive, &archived).unwrap(),
+            CacheLandingStatus::Mapped
+        );
+        assert_eq!(fs::read(fixture.source.join("existing")).unwrap(), b"updated");
+    }
+
+    #[test]
+    fn landing_copies_modified_file_back_to_source() {
+        let fixture = CacheFixture::new();
+        fs::write(fixture.root.join("build/cache/existing"), b"updated").unwrap();
+        let archived = fixture.archive();
+        let result = copy_back_caches(&fixture.archive, vec![archived]).remove(0);
+        assert_eq!(result.landing_status, Some(CacheLandingStatus::Mapped));
+        assert_eq!(fs::read(fixture.source.join("existing")).unwrap(), b"updated");
+        assert_eq!(
+            fs::read(fixture.archive.join("caches/cache-one/existing")).unwrap(),
+            b"updated"
+        );
+    }
+
+    #[test]
+    fn landing_overwrites_changed_source_from_archive() {
+        let fixture = CacheFixture::new();
+        fs::write(fixture.root.join("build/cache/existing"), b"workspace").unwrap();
+        let archived = fixture.archive();
+        fs::write(fixture.source.join("existing"), b"user change").unwrap();
+        let result = copy_back_caches(&fixture.archive, vec![archived]).remove(0);
+        assert_eq!(result.landing_status, Some(CacheLandingStatus::Mapped));
+        assert_eq!(fs::read(fixture.source.join("existing")).unwrap(), b"workspace");
+        assert_eq!(
+            fs::read(fixture.archive.join("caches/cache-one/existing")).unwrap(),
+            b"workspace"
+        );
+        let manifest: Vec<ExecutionCache> =
+            serde_json::from_slice(&fs::read(fixture.archive.join("caches.json")).unwrap()).unwrap();
+        assert_eq!(manifest[0].landing_status, Some(CacheLandingStatus::Mapped));
+    }
+
+    #[test]
+    fn landing_records_a_missing_source_directory() {
+        let fixture = CacheFixture::new();
+        let archived = fixture.archive();
+        fs::remove_dir_all(&fixture.source).unwrap();
+        let result = copy_back_caches(&fixture.archive, vec![archived]).remove(0);
+        assert_eq!(result.landing_status, Some(CacheLandingStatus::SourceGone));
+        assert_eq!(
+            fs::read(fixture.archive.join("caches/cache-one/existing")).unwrap(),
+            b"original"
+        );
+    }
+
+    #[test]
+    fn landing_publishes_new_files_and_overwrites_collisions() {
+        let fixture = CacheFixture::new();
+        fs::write(fixture.root.join("build/cache/new"), b"generated").unwrap();
+        let archived = fixture.archive();
+        let result = copy_back_caches(&fixture.archive, vec![archived]).remove(0);
+        assert_eq!(result.landing_status, Some(CacheLandingStatus::Mapped));
+        assert_eq!(fs::read(fixture.source.join("new")).unwrap(), b"generated");
+
+        let other = CacheFixture::new();
+        fs::write(other.root.join("build/cache/new"), b"generated").unwrap();
+        let archived = other.archive();
+        fs::write(other.source.join("new"), b"user file").unwrap();
+        let result = copy_back_caches(&other.archive, vec![archived]).remove(0);
+        assert_eq!(result.landing_status, Some(CacheLandingStatus::Mapped));
+        assert_eq!(fs::read(other.source.join("new")).unwrap(), b"generated");
+    }
+
+    #[test]
+    fn copied_back_cache_restores_from_recorded_archive() {
+        let fixture = CacheFixture::new();
+        fs::write(fixture.root.join("build/cache/existing"), b"updated").unwrap();
+        fs::write(fixture.root.join("build/cache/new"), b"new bytes").unwrap();
+        let archived = fixture.archive();
+        let result = copy_back_caches(&fixture.archive, vec![archived]).remove(0);
+        assert_eq!(result.landing_status, Some(CacheLandingStatus::Mapped));
+        assert_eq!(fs::read(fixture.source.join("existing")).unwrap(), b"updated");
+        assert_eq!(fs::read(fixture.source.join("new")).unwrap(), b"new bytes");
+
+        let restored_root = fixture.temp.path().join("restored");
+        fs::create_dir(&restored_root).unwrap();
+        let restored = restore_recorded_cache(
+            &restored_root,
+            fixture.temp.path(),
+            fixture.execution,
+            fixture.cache.clone(),
+        )
+        .unwrap();
+        assert!(restored.applied);
+        assert_eq!(
+            fs::read(restored_root.join("build/cache/existing")).unwrap(),
+            b"updated"
+        );
+        assert_eq!(fs::read(restored_root.join("build/cache/new")).unwrap(), b"new bytes");
+    }
+
+    #[test]
+    fn changed_mapping_does_not_restore_another_mapping_archive() {
+        let fixture = CacheFixture::new();
+        fixture.archive();
+        let root = fixture.temp.path().join("changed-root");
+        fs::create_dir(&root).unwrap();
+        let mut cache = fixture.cache.clone();
+        cache.mapping.destination = "different".into();
+        let result = restore_recorded_cache(&root, fixture.temp.path(), fixture.execution, cache).unwrap();
+        assert!(!result.applied);
+        assert_eq!(result.landing_status, Some(CacheLandingStatus::Failed));
+        assert!(!root.join("different").exists());
+    }
+
+    #[tokio::test]
+    async fn recorded_takeoff_does_not_restore_removed_or_changed_mappings() {
+        let (temp, project_root, context, hook, _) = workspace_fixture().await;
+        let source = temp.path().join("cache-source");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("file"), b"cache data").unwrap();
+        let mapping = CacheMapping {
+            id: "changed".into(),
+            label: "cache".into(),
+            source: source.to_str().unwrap().into(),
+            authorized_source: source.canonicalize().unwrap().to_str().unwrap().into(),
+            destination: "changed-cache".into(),
+            mode: CacheMode::Copy,
+        };
+        let mut removed = mapping.clone();
+        removed.id = "removed".into();
+        removed.destination = "removed-cache".into();
+        let prior_caches = materialize_caches(&context.execution_root, vec![mapping.clone(), removed]).unwrap();
+        let roots = RootStore::new(temp.path());
+        let mut prior = load_execution_root(temp.path(), context.execution_id)
+            .await
+            .unwrap();
+        prior.caches = prior_caches.clone();
+        roots.save(&prior).await.unwrap();
+        let archive = temp
+            .path()
+            .join("work")
+            .join(context.execution_id.to_string());
+        fs::create_dir_all(&archive).unwrap();
+        let archived = archive_caches(&context.execution_root, &archive, prior_caches);
+        assert!(
+            archived
+                .iter()
+                .all(|cache| cache.landing_status == Some(CacheLandingStatus::Archived))
+        );
+
+        let db = open_local_db(temp.path()).await.unwrap();
+        let connection = connect_database(&db).await.unwrap();
+        connection
+            .execute(
+                "INSERT INTO projects (id, name, root_path, created_at) VALUES (?1, ?2, ?3, ?4)",
+                ("project-test", "Project", project_root.to_str().unwrap(), 1_i64),
+            )
+            .await
+            .unwrap();
+        connection.execute(
+            "INSERT INTO project_caches (id, project_id, label, source, authorized_source, destination, mode) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            ("changed", "project-test", "cache", mapping.source.as_str(), mapping.authorized_source.as_str(), "new-destination", "copy"),
+        ).await.unwrap();
+        let next = FlowAppHookContext {
+            execution_id: FlowExecutionId(Uuid::new_v4()),
+            flow_id: FlowId(Uuid::new_v4()),
+            definition_revision: 1,
+            execution_root: temp.path().join("next-root"),
+            invocation_kind: FlowInvocationKind::Manual,
+        };
+        fs::create_dir(&next.execution_root).unwrap();
+        WorkspaceIntent::save(
+            temp.path(),
+            WorkspaceIntent {
+                flow_id: next.flow_id,
+                project_id: Some(ProjectId("project-test".into())),
+                source: WorkspaceIntentSource::RecordedRoot {
+                    reference: prior.root_id,
+                },
+                scope: None,
+                agent_identity: None,
+                team: None,
+                cancel_mode: WorkspaceCancelMode::Discard,
+            },
+        )
+        .await
+        .unwrap();
+        hook.takeoff(next.clone()).await.unwrap();
+        let result = load_execution_root(temp.path(), next.execution_id)
+            .await
+            .unwrap();
+        assert_eq!(result.caches.len(), 1);
+        assert_eq!(result.caches[0].mapping.id, "changed");
+        assert!(!result.caches[0].applied);
+        assert_eq!(result.caches[0].landing_status, Some(CacheLandingStatus::Failed));
+        assert!(!next.execution_root.join("changed-cache").exists());
+        assert!(!next.execution_root.join("new-destination").exists());
+        assert!(!next.execution_root.join("removed-cache").exists());
+        assert_eq!(fs::read(archive.join("caches/removed/file")).unwrap(), b"cache data");
+    }
+
+    #[test]
+    fn copy_cache_materializes_files_and_records_missing_source() {
+        let temp = TempDir::new().unwrap();
+        let source = temp.path().join("source");
+        let root = temp.path().join("root");
+        fs::create_dir_all(source.join("nested")).unwrap();
+        fs::create_dir(&root).unwrap();
+        fs::write(source.join("nested/file"), b"cache content").unwrap();
+        let mapping = CacheMapping {
+            id: "one".into(),
+            label: "cache".into(),
+            source: source.to_str().unwrap().into(),
+            authorized_source: source.canonicalize().unwrap().to_str().unwrap().into(),
+            destination: "build/cache".into(),
+            mode: CacheMode::Copy,
+        };
+        let result = materialize_caches(&root, vec![mapping.clone()]).unwrap();
+        assert!(result[0].applied);
+        assert_eq!(
+            fs::read(root.join("build/cache/nested/file")).unwrap(),
+            b"cache content"
+        );
+        fs::remove_dir_all(source).unwrap();
+        let cold = materialize_caches(&root, vec![mapping]).unwrap();
+        assert!(!cold[0].applied);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_cache_rejects_symlinks() {
+        let temp = TempDir::new().unwrap();
+        let source = temp.path().join("source");
+        let root = temp.path().join("root");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&root).unwrap();
+        symlink("/etc", source.join("escape")).unwrap();
+        let mapping = CacheMapping {
+            id: "one".into(),
+            label: "cache".into(),
+            source: source.to_str().unwrap().into(),
+            authorized_source: source.canonicalize().unwrap().to_str().unwrap().into(),
+            destination: "cache".into(),
+            mode: CacheMode::Copy,
+        };
+        assert!(materialize_caches(&root, vec![mapping]).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_source_acquisition_rejects_replaced_root_and_ancestor() {
+        let temp = TempDir::new().unwrap();
+        let parent = temp.path().join("parent");
+        let source = parent.join("source");
+        let outside = temp.path().join("outside");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir(&outside).unwrap();
+        let mapping = CacheMapping {
+            id: "one".into(),
+            label: "cache".into(),
+            source: source.to_str().unwrap().into(),
+            authorized_source: source.canonicalize().unwrap().to_str().unwrap().into(),
+            destination: "cache".into(),
+            mode: CacheMode::Copy,
+        };
+        let authorized = authorized_source(&mapping).unwrap().unwrap();
+        fs::rename(&source, parent.join("original")).unwrap();
+        symlink(&outside, &source).unwrap();
+        assert!(open_authorized_cache(&authorized).is_err());
+        fs::remove_file(&source).unwrap();
+        fs::rename(parent.join("original"), &source).unwrap();
+        fs::rename(&parent, temp.path().join("original-parent")).unwrap();
+        symlink(&outside, &parent).unwrap();
+        assert!(open_authorized_cache(&authorized).is_err());
+    }
 
     fn project(root: &Path) -> String {
         let repo = gix::init(root).unwrap();
@@ -528,11 +1352,13 @@ mod tests {
             temp.path(),
             WorkspaceIntent {
                 flow_id: context.flow_id,
+                project_id: None,
                 source: WorkspaceIntentSource::Project {
                     root: HandedOverProjectRoot::new(&project_root).unwrap(),
                 },
                 scope: None,
                 agent_identity: None,
+                team: None,
                 cancel_mode: WorkspaceCancelMode::Discard,
             },
         )
@@ -541,6 +1367,108 @@ mod tests {
         let hook = YachWorkspaceHook::new(temp.path().to_path_buf(), settings());
         hook.takeoff(context.clone()).await.unwrap();
         (temp, project_root, context, hook, project_commit)
+    }
+
+    #[tokio::test]
+    async fn landing_notifies_project_only_after_record_is_durable() {
+        let (temp, project_root, context, hook, _) = workspace_fixture().await;
+        WorkspaceIntent::save(
+            temp.path(),
+            WorkspaceIntent {
+                flow_id: context.flow_id,
+                project_id: Some(ProjectId("project-1".to_owned())),
+                source: WorkspaceIntentSource::Project {
+                    root: HandedOverProjectRoot::new(&project_root).unwrap(),
+                },
+                scope: None,
+                agent_identity: None,
+                team: None,
+                cancel_mode: WorkspaceCancelMode::Discard,
+            },
+        )
+        .await
+        .unwrap();
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(2);
+        hook.set_project_broadcasts(sender);
+        assert!(
+            hook.landing(FlowAppLandingContext {
+                execution: context.clone(),
+                status: FlowExecutionStatus::Succeeded,
+                correlations: Vec::new(),
+            })
+            .await
+            .is_err()
+        );
+        assert!(receiver.try_recv().is_err());
+        hook.checkpoint(context.clone()).await.unwrap();
+        hook.landing(FlowAppLandingContext {
+            execution: context.clone(),
+            status: FlowExecutionStatus::Succeeded,
+            correlations: Vec::new(),
+        })
+        .await
+        .unwrap();
+        assert!(
+            matches!(receiver.try_recv(), Ok(ProjectBroadcast::ProjectChanged { project_id }) if project_id == "project-1")
+        );
+        let database = open_local_db(temp.path()).await.unwrap();
+        let connection = connect_database(&database).await.unwrap();
+        let mut rows = connection
+            .query(
+                "SELECT landing_marker FROM job_records WHERE execution_id = ?1",
+                (context.execution_id.to_string(),),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn takeoff_notifies_project_after_root_is_durable() {
+        let temp = TempDir::new().unwrap();
+        apply_all_migrations(temp.path()).await.unwrap();
+        let project_root = temp.path().join("project");
+        let execution_root = temp.path().join("run");
+        fs::create_dir_all(&project_root).unwrap();
+        fs::create_dir_all(&execution_root).unwrap();
+        project(&project_root);
+        let context = FlowAppHookContext {
+            execution_id: FlowExecutionId(Uuid::new_v4()),
+            flow_id: FlowId(Uuid::new_v4()),
+            definition_revision: 1,
+            execution_root: execution_root.clone(),
+            invocation_kind: FlowInvocationKind::Manual,
+        };
+        WorkspaceIntent::save(
+            temp.path(),
+            WorkspaceIntent {
+                flow_id: context.flow_id,
+                project_id: Some(ProjectId("project-1".to_owned())),
+                source: WorkspaceIntentSource::Project {
+                    root: HandedOverProjectRoot::new(&project_root).unwrap(),
+                },
+                scope: None,
+                agent_identity: None,
+                team: None,
+                cancel_mode: WorkspaceCancelMode::Discard,
+            },
+        )
+        .await
+        .unwrap();
+        let hook = YachWorkspaceHook::new(temp.path().to_path_buf(), settings());
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(2);
+        hook.set_project_broadcasts(sender);
+        hook.takeoff(context.clone()).await.unwrap();
+        assert!(
+            matches!(receiver.try_recv(), Ok(ProjectBroadcast::ProjectChanged { project_id }) if project_id == "project-1")
+        );
+        assert!(
+            RootStore::new(temp.path())
+                .load_execution(context.flow_id, context.execution_id)
+                .await
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[tokio::test]
@@ -612,11 +1540,13 @@ mod tests {
             temp.path(),
             WorkspaceIntent {
                 flow_id,
+                project_id: None,
                 source: WorkspaceIntentSource::Project {
                     root: HandedOverProjectRoot::new(&project_root).unwrap(),
                 },
                 scope: None,
                 agent_identity: None,
+                team: None,
                 cancel_mode: WorkspaceCancelMode::Discard,
             },
         )

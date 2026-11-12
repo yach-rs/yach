@@ -13,10 +13,9 @@ What we build technically, and who owns it. Each build PRD carries its release r
 | Yach | **Ticket** (new) | 1–5 stages (a flow and its gate, run whole on one machine), then an optional publication; items; tasks as timers that spawn jobs; each job is Created, then Landed or Cancelled |
 | Yach | **Gate** (new) | Opens on the preceding flow's completion, an approval, or a signed override: the user's (irrevocable) or the chief of staff's (revocable); no technical work |
 | Yach | **Workshop** (new) | Backend of the Workshop (the personal Work lab): five rooms, one researcher per room, proposed tweaks. Some parts sit with the Config domain and Machine domain pairing; boundary open |
-| Yach | **Publishing** (new) | Publication flows and credential-holding pushers for external destinations; builds before Machine and Coordination |
-| Aves | **Machine** (new) | Machine identity, user authorization, pairing ceremony, capacity, user-record envelope encryption |
+| Aves | **Machine** (new) | Machine identity, user authorization, pairing ceremony, capacity, user-record envelope encryption; builds first |
 | Aves | **Coordination** (new) | Personal chain from first use (reconcile or retire on pairing) and project collectives, over iroh; registers each job's state on the chain, pointing at its content in iroh |
-| Yach | **Encrypted sharing** (Coordination delivery) | Yach pusher shares selected work and ticket records with approved recipient machines, using Machine's envelope encryption and Publishing's publication flow |
+| Yach | **Publishing** (new) | Publication flows and credential-holding pushers for external destinations, plus the Yach pusher sharing selected work and ticket records with approved recipient machines using Machine's envelope encryption; builds after Machine and Coordination |
 | Aves | **Flow** (changed) | App-controllable takeoff (prepare the workspace before the first tick) and landing (settle and record after the last tick or a timeout; only work survives; never publishes). Defaults unchanged; checks machine capacity at node start |
 | Aves | **Auth** (changed) | Narrows to tokens, admission and capability checks |
 | Corv | **Discuss** (changed) | Harness sessions with one controller, Yach tools via MCP, permissions per flow, continuity |

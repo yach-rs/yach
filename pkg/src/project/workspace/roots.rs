@@ -7,6 +7,7 @@ use aves::utils::database::connect_database;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::project::caches::CacheMapping;
 use crate::utils::database::open_local_db;
 
 use super::{
@@ -30,6 +31,26 @@ pub(crate) struct RootAssemblyRecord {
     pub(crate) mount_point: PathBuf,
     pub(crate) commit_id: String,
     pub(crate) scope: Vec<PathBuf>,
+    #[serde(default)]
+    pub(crate) caches: Vec<ExecutionCache>,
+}
+
+/// The outcome of applying a selected cache to this execution.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct ExecutionCache {
+    pub(crate) mapping: CacheMapping,
+    pub(crate) applied: bool,
+    #[serde(default)]
+    pub(crate) landing_status: Option<CacheLandingStatus>,
+}
+
+/// A cache outcome recorded with the execution's landing root.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) enum CacheLandingStatus {
+    Mapped,
+    Archived,
+    SourceGone,
+    Failed,
 }
 
 pub(crate) struct RootStore {
@@ -75,6 +96,7 @@ impl RootStore {
             mount_point,
             commit_id,
             scope,
+            caches: Vec::new(),
         })
     }
 

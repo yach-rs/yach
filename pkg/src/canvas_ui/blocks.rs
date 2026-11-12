@@ -1,14 +1,16 @@
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
+
 use gpui::{
     AnyElement, App, Context, IntoElement as _, ParentElement as _, Styled as _, Window, div, relative, rems, svg,
 };
-use gpui_kit::component::{ActiveTheme as _, Disableable as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, accordion::Accordion};
 
 use crate::application_runtime::Workspace;
 use crate::application_ui::{
     CommandContext, CommandScope as RegistryScope, code_text, components::Button, labels::canvas as labels,
     registered_command, ticket_heading,
 };
-use crate::project::canvas::{CanvasBlock, CommandCall, CommandScope, StatusKind};
+use crate::project::canvas::{AccordionSection, CanvasBlock, CommandCall, CommandScope, StatusKind};
 
 use super::render::{CanvasEvent, CanvasHost, CanvasView};
 
@@ -31,13 +33,18 @@ const CHECK: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 25
 const CROSS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></svg>"#;
 const ACTIVE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M232,128a104,104,0,0,1-208,0c0-41,23.81-78.36,60.66-95.27a8,8,0,0,1,6.68,14.54C60.15,61.59,40,93.27,40,128a88,88,0,0,0,176,0c0-34.73-20.15-66.41-51.34-80.73a8,8,0,0,1,6.68-14.54C208.19,49.64,232,87,232,128Z"/></svg>"#;
 
+pub(super) struct RenderState<'a> {
+    pub(super) workspace: &'a Workspace,
+    pub(super) context: &'a CommandContext,
+    pub(super) host: &'a dyn CanvasHost,
+    pub(super) accordion_state: &'a Rc<RefCell<HashMap<String, usize>>>,
+}
+
 /// Render only the validated tree; interaction is forwarded to the owning shell.
 pub(super) fn render_block(
     block: CanvasBlock,
     path: String,
-    workspace: Workspace,
-    context: &CommandContext,
-    host: &dyn CanvasHost,
+    state: &RenderState<'_>,
     window: &mut Window,
     cx: &mut Context<CanvasView>,
 ) -> AnyElement {
@@ -129,7 +136,9 @@ pub(super) fn render_block(
             }
             bar.into_any_element()
         }
-        CanvasBlock::CommandButton { label, command } => command_button(label, command, path, workspace, context, cx),
+        CanvasBlock::CommandButton { label, command } => {
+            command_button(label, command, path, *state.workspace, state.context, cx)
+        }
         CanvasBlock::Avatar { name, identity } => div()
             .flex()
             .items_center()
@@ -169,15 +178,19 @@ pub(super) fn render_block(
             }
             list.into_any_element()
         }
-        CanvasBlock::LiveSession { session } => host.live_session(&session, window, cx).unwrap_or_else(|| {
-            div()
-                .text_color(muted)
-                .child(labels::SESSION_UNAVAILABLE)
-                .into_any_element()
-        }),
+        CanvasBlock::LiveSession { session } => state
+            .host
+            .live_session(&session, window, cx)
+            .unwrap_or_else(|| {
+                div()
+                    .text_color(muted)
+                    .child(labels::SESSION_UNAVAILABLE)
+                    .into_any_element()
+            }),
         block @ (CanvasBlock::Row { .. } | CanvasBlock::Column { .. }) => {
-            render_children(block, path, workspace, context, host, window, cx)
+            render_children(block, path, state, window, cx)
         }
+        CanvasBlock::Accordion { sections } => render_accordion(sections, path, state, window, cx),
     }
 }
 
@@ -209,9 +222,7 @@ fn status_icon(status: StatusKind, cx: &App) -> AnyElement {
 fn render_children(
     block: CanvasBlock,
     path: String,
-    workspace: Workspace,
-    context: &CommandContext,
-    host: &dyn CanvasHost,
+    state: &RenderState<'_>,
     window: &mut Window,
     cx: &mut Context<CanvasView>,
 ) -> AnyElement {
@@ -226,9 +237,44 @@ fn render_children(
     }
     for (index, child) in children.into_iter().enumerate() {
         let child_path = [path.as_str(), ".", &index.to_string()].concat();
-        container = container.child(render_block(child, child_path, workspace, context, host, window, cx));
+        container = container.child(render_block(child, child_path, state, window, cx));
     }
     container.into_any_element()
+}
+
+fn render_accordion(
+    sections: Vec<AccordionSection>,
+    path: String,
+    state: &RenderState<'_>,
+    window: &mut Window,
+    cx: &mut Context<CanvasView>,
+) -> AnyElement {
+    let open = state
+        .accordion_state
+        .borrow()
+        .get(&path)
+        .copied()
+        .unwrap_or(0)
+        .min(sections.len() - 1);
+    let accordion_state = Rc::clone(state.accordion_state);
+    let weak = cx.weak_entity();
+    let key = path.clone();
+    let mut accordion = Accordion::new(["canvas-accordion-", &path].concat())
+        .multiple(false)
+        .on_toggle_click(move |indices, _, cx| {
+            let selected = indices.first().copied().unwrap_or(open);
+            accordion_state.borrow_mut().insert(key.clone(), selected);
+            let _ = weak.update(cx, |_, cx| cx.notify());
+        });
+    for (index, section) in sections.into_iter().enumerate() {
+        let mut content = div().flex().flex_col().gap_3();
+        for (child_index, child) in section.children.into_iter().enumerate() {
+            let child_path = [path.as_str(), ".s", &index.to_string(), ".", &child_index.to_string()].concat();
+            content = content.child(render_block(child, child_path, state, window, cx));
+        }
+        accordion = accordion.item(|item| item.title(section.title).open(index == open).child(content));
+    }
+    accordion.into_any_element()
 }
 
 fn command_button(

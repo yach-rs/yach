@@ -1,0 +1,12 @@
+{
+  "model": "openai/gpt-image-2",
+  "card": "myself-r15-1",
+  "references": [
+    "docs/design/03.shipped/product/2026-10-29-dashboard-fixed-values/yach-app-dashboard.png",
+    "docs/design/03.shipped/product/2026-10-29-dashboard-fixed-values/yach-chat-locked.png",
+    "docs/design/03.shipped/product/2026-10-29-dashboard-fixed-values/yach-app-settings.png",
+    "docs/design/01.designing/brand/bill/bill-welcome.png"
+  ],
+  "prompt": "Edit the attached image in place. Keep the look exactly as it is (Tokyo Night navy, same fonts, colours, 1px lines, box styles, no glow, no shadows) and keep everything at the top unchanged: the Myself title, Commands ⌘K, the avatar R, Rae Lindqvist, Root key · 7F3A…C21E, harness: OpenCode, the three small Bill stamps and \"5 of 10 Bills · All Bills →\", plus the footer links \"Show my personal chain → · Rotate my root key\" and the footnote. Change only the machines area so Rae has exactly 1 machine: keep the workstation column exactly as drawn (its card, its Keys box and its Credentials box) and the dashed \"Pair another machine\" card beside it; remove laptop and build-box and their boxes entirely. Centre the workstation column and the Pair card together horizontally in the window. The line from the avatar drops to a rail above them that branches to both: the workstation branch carries a tiny muted \"certified\" label; the branch to Pair another machine is dashed and unlabelled. The emptied space stays calm navy.",
+  "approved": true
+}

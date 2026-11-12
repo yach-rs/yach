@@ -13,6 +13,7 @@ use super::types::{
     StageOutcomeEvidence, decision_id, decode_stage, encode_stage, recorded_at,
 };
 use super::{EVALUATE_DECISIONS_SQL, INSERT_DECISION_SQL, LIST_DECISIONS_SQL};
+const UNLOCK_CANDIDATES_SQL: &str = include_str!("queries/unlock_candidates.sql");
 
 /// Single owner of durable Gate decision history and policy evaluation.
 pub(super) struct Actor {
@@ -46,6 +47,21 @@ impl Actor {
             } => {
                 let decisions = self.list_decisions(&ticket_id, stage_number).await?;
                 Ok(GateResponse::GateDecisionsListed { decisions })
+            }
+            GateRequestPayload::ListUnlockCandidates { after } => {
+                let database = open_local_db(&self.config_dir).await?;
+                let connection = connect_database(&database).await?;
+                let mut rows = connection.query(UNLOCK_CANDIDATES_SQL, (after,)).await?;
+                let mut candidates = Vec::new();
+                while let Some(row) = rows.next().await? {
+                    candidates.push((
+                        row.get(0)?,
+                        row.get(1)?,
+                        decode_stage(row.get(2)?)?,
+                        DecisionKind::parse(&row.get::<String>(3)?)?,
+                    ));
+                }
+                Ok(GateResponse::UnlockCandidatesListed { candidates })
             }
             GateRequestPayload::Approve {
                 ticket_id,

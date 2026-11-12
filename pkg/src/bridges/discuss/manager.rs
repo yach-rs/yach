@@ -9,8 +9,8 @@ use tokio::time::timeout;
 
 use corv::{
     AnswerElicitationInput, AnswerPermissionInput, CancelElicitationInput, CancelSessionInput, CancelTurnInput,
-    DiscussBroadcast, DiscussElicitationAnswer, DiscussError, DiscussStreamEvent, DiscussStreamingService,
-    DisposeInspectorInput, InspectorBinding, ReserveInspectorInput, SendUserTurnInput, SluiceSessionId,
+    DiscussBroadcast, DiscussElicitationAnswer, DiscussError, DiscussSessionId, DiscussStreamEvent,
+    DiscussStreamingService, DisposeInspectorInput, InspectorBinding, ReserveInspectorInput, SendUserTurnInput,
     StartInspectorInput,
 };
 
@@ -52,7 +52,7 @@ impl DiscussBridge {
 
     pub(crate) async fn ticket_session_root(
         &self,
-        id: SluiceSessionId,
+        id: DiscussSessionId,
     ) -> Result<Option<std::path::PathBuf>, BridgeError> {
         match &self.ticket_service {
             Some(service) => Ok(service
@@ -90,7 +90,7 @@ impl DiscussBridge {
                 event = stream.recv(), if stream_open => match event {
                     Some(event) => {
                         let failure = match &event {
-                            DiscussStreamEvent::SessionFailed { sluice_session_id, error, .. } => Some(RecordInteractiveFailureInput { session_id: *sluice_session_id, error: error.clone() }),
+                            DiscussStreamEvent::SessionFailed { discuss_session_id, error, .. } => Some(RecordInteractiveFailureInput { session_id: *discuss_session_id, error: error.clone() }),
                             _ => None,
                         };
                         let overflow = match self.state.lock() {
@@ -126,11 +126,11 @@ impl DiscussBridge {
         while let Some(event) = stream.recv().await {
             let failure = match &event {
                 DiscussStreamEvent::SessionFailed {
-                    sluice_session_id,
+                    discuss_session_id,
                     error,
                     ..
                 } => Some(RecordInteractiveFailureInput {
-                    session_id: *sluice_session_id,
+                    session_id: *discuss_session_id,
                     error: error.clone(),
                 }),
                 _ => None,
@@ -170,19 +170,19 @@ impl DiscussBridge {
     /// Prepares a saved session's local connection state before worker attach.
     /// Returns whether the caller should reconnect; active sessions and disposed
     /// inspector identities are deliberately left untouched.
-    pub(crate) fn prepare_reconnect(&self, id: SluiceSessionId) -> Result<bool, BridgeError> {
+    pub(crate) fn prepare_reconnect(&self, id: DiscussSessionId) -> Result<bool, BridgeError> {
         let mut reconnect = Ok(false);
         self.update(|state| reconnect = state.prepare_reconnect(id))?;
         reconnect
     }
 
     /// Retains a typed command failure so a starting session can be retried.
-    pub(crate) fn record_command_failure(&self, id: SluiceSessionId, error: &BridgeError) -> Result<(), BridgeError> {
+    pub(crate) fn record_command_failure(&self, id: DiscussSessionId, error: &BridgeError) -> Result<(), BridgeError> {
         self.update(|state| state.command_failed(id, error.to_string()))
     }
 
     /// Calls Corv's typed controls directly, including send, cancellation, and inspector operations.
-    pub async fn call<T, F, Fut>(&self, id: SluiceSessionId, operation: F) -> Result<T, BridgeError>
+    pub async fn call<T, F, Fut>(&self, id: DiscussSessionId, operation: F) -> Result<T, BridgeError>
     where
         F: FnOnce(Arc<dyn DiscussStreamingService>) -> Fut,
         Fut: Future<Output = Result<T, DiscussError>>,
@@ -202,7 +202,7 @@ impl DiscussBridge {
     }
 
     /// Sends one user turn through the existing Discuss streaming service.
-    pub async fn send_user_turn(&self, id: SluiceSessionId, text: String) -> Result<(), BridgeError> {
+    pub async fn send_user_turn(&self, id: DiscussSessionId, text: String) -> Result<(), BridgeError> {
         if let Some(bus_requests) = &self.bus_requests
             && dispatch_get_session_driver(bus_requests, GetSessionDriverInput { session_id: id })
                 .await?
@@ -214,7 +214,7 @@ impl DiscussBridge {
         self.call(id, |service| async move {
             service
                 .send_user_turn(SendUserTurnInput {
-                    sluice_session_id: id,
+                    discuss_session_id: id,
                     text,
                 })
                 .await
@@ -261,7 +261,7 @@ impl DiscussBridge {
     }
 
     pub async fn answer_permission(&self, input: AnswerPermissionInput) -> Result<(), BridgeError> {
-        let id = input.sluice_session_id;
+        let id = input.discuss_session_id;
         let request = input.permission_request_id;
         self.call(id, |service| async move { service.answer_permission(input).await })
             .await?;
@@ -269,7 +269,7 @@ impl DiscussBridge {
     }
 
     pub async fn answer_elicitation(&self, input: AnswerElicitationInput) -> Result<(), BridgeError> {
-        let id = input.sluice_session_id;
+        let id = input.discuss_session_id;
         let request = input.elicitation_request_id;
         self.call(id, |service| async move { service.answer_elicitation(input).await })
             .await?;
@@ -278,12 +278,12 @@ impl DiscussBridge {
 
     /// Maps typed cancellation to Corv's exported typed Cancel answer.
     pub async fn cancel_elicitation(&self, input: CancelElicitationInput) -> Result<(), BridgeError> {
-        let id = input.sluice_session_id;
+        let id = input.discuss_session_id;
         let request = input.elicitation_request_id;
         self.call(id, |service| async move {
             service
                 .answer_elicitation(AnswerElicitationInput {
-                    sluice_session_id: id,
+                    discuss_session_id: id,
                     elicitation_request_id: request,
                     answer: DiscussElicitationAnswer::Cancel,
                 })
@@ -293,17 +293,17 @@ impl DiscussBridge {
         self.update(|state| state.elicitation_answered(id, request))
     }
 
-    pub async fn cancel_turn(&self, id: SluiceSessionId) -> Result<(), BridgeError> {
+    pub async fn cancel_turn(&self, id: DiscussSessionId) -> Result<(), BridgeError> {
         self.call(id, |service| async move {
             service
-                .cancel_turn(CancelTurnInput { sluice_session_id: id })
+                .cancel_turn(CancelTurnInput { discuss_session_id: id })
                 .await
         })
         .await?;
         Ok(())
     }
 
-    pub async fn cancel_session(&self, id: SluiceSessionId) -> Result<(), BridgeError> {
+    pub async fn cancel_session(&self, id: DiscussSessionId) -> Result<(), BridgeError> {
         if self
             .snapshot()?
             .sessions
@@ -314,21 +314,21 @@ impl DiscussBridge {
         }
         self.call(id, |service| async move {
             service
-                .cancel_session(CancelSessionInput { sluice_session_id: id })
+                .cancel_session(CancelSessionInput { discuss_session_id: id })
                 .await
         })
         .await?;
         self.update(|state| state.close(id, false))
     }
 
-    pub(crate) fn dismiss(&self, id: SluiceSessionId) -> Result<(), BridgeError> {
+    pub(crate) fn dismiss(&self, id: DiscussSessionId) -> Result<(), BridgeError> {
         self.update(|state| state.dismiss(id))
     }
 
     /// Reserves, admits, and starts a provider child viewer, returning its binding on success.
     pub(crate) async fn open_inspector(
         &self,
-        parent: SluiceSessionId,
+        parent: DiscussSessionId,
         child: String,
     ) -> Result<InspectorBinding, BridgeError> {
         let binding = self
@@ -365,16 +365,16 @@ impl DiscussBridge {
     /// Completes the reserved-viewer lifecycle with capacity and start-failure cleanup.
     pub(super) async fn start_reserved_inspector<Binding, Start, StartFuture, Dispose, DisposeFuture>(
         &self,
-        parent: SluiceSessionId,
-        viewer: SluiceSessionId,
+        parent: DiscussSessionId,
+        viewer: DiscussSessionId,
         binding: Binding,
         start: Start,
         dispose: Dispose,
     ) -> Result<Binding, BridgeError>
     where
-        Start: FnOnce(SluiceSessionId) -> StartFuture,
+        Start: FnOnce(DiscussSessionId) -> StartFuture,
         StartFuture: Future<Output = Result<(), BridgeError>>,
-        Dispose: FnOnce(SluiceSessionId) -> DisposeFuture,
+        Dispose: FnOnce(DiscussSessionId) -> DisposeFuture,
         DisposeFuture: Future<Output = Result<(), BridgeError>>,
     {
         let mut admitted = false;
@@ -395,7 +395,7 @@ impl DiscussBridge {
     }
 
     /// Disposes an inspector viewer and closes its retained bridge state only after acknowledgement.
-    pub(crate) async fn dispose_inspector(&self, id: SluiceSessionId) -> Result<(), BridgeError> {
+    pub(crate) async fn dispose_inspector(&self, id: DiscussSessionId) -> Result<(), BridgeError> {
         self.call(id, |service| async move {
             service
                 .dispose_inspector(DisposeInspectorInput { viewer_session_id: id })

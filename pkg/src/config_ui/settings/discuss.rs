@@ -192,7 +192,9 @@ impl DiscussArea {
     fn open_provider_editor(&mut self, name: String, value: Value, cx: &mut Context<Self>) {
         let editor = super::discuss_provider::view(cx, name, value, &self.runtime, self.context.clone());
         let subscription = cx.subscribe(&editor, |this, _, event: &ProviderEditEvent, cx| match event {
-            ProviderEditEvent::Saved { settings, providers } => {
+            ProviderEditEvent::Saved {
+                settings, providers, ..
+            } => {
                 this.provider_generation = this.provider_generation.wrapping_add(1);
                 this.settings_cache = Some(settings.clone());
                 this.providers = providers.clone();
@@ -479,7 +481,7 @@ impl Render for DiscussArea {
         }
         root = root.child(div().child(labels::PROVIDERS));
         root = root.child(Button::new("discuss-provider-add").label(labels::ADD_PROVIDER).on_click(cx.listener(|this, _, _, cx| {
-            let value = json!({"type":"stdio","name":"","command":"","args":[],"env":[],"meta":null,"default_session_config":null,"sluice_mcp_enabled":false,"workspace_copy_sources":null});
+            let value = json!({"type":"stdio","name":"","command":"","args":[],"env":[],"meta":null,"default_session_config":null,"application_mcp_enabled":false,"workspace_copy_sources":null});
             this.open_provider_editor(String::new(), value, cx);
             cx.notify();
         })));

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use arrow::array::{Array as _, ArrayRef, BooleanArray, StringArray};
-use arrow::datatypes::{Field, Schema};
+use arrow::datatypes::{Field, Metadata, Schema};
 use arrow::record_batch::RecordBatch;
 use aves::flow::{FlowExecutionId, FlowExecutionStatus, FlowId, FlowNodeId, NodeExecutionId};
 use aves::utils::database::connect_database;
@@ -506,14 +506,13 @@ fn write_record_file(path: &Path, record: &JobRecord) -> Result<(), WorkspaceErr
         .collect::<Vec<_>>();
     let schema = Arc::new(Schema::new_with_metadata(
         fields,
-        [
+        Metadata::from([
             (
                 "yach.job_record.schema_version".to_owned(),
                 RECORD_SCHEMA_VERSION.to_owned(),
             ),
             ("yach.job_record.encoding".to_owned(), "parquet-zstd".to_owned()),
-        ]
-        .into(),
+        ]),
     ));
     let batch = RecordBatch::try_new(schema.clone(), columns.into_iter().map(|(_, array)| array).collect())
         .map_err(record_error)?;
@@ -571,7 +570,7 @@ mod tests {
 
     use super::{CaptureAbsentReason, JobRecord, JobRecordStore, LandingCapture, WorkIdentity};
     use crate::project::workspace::roots::{RootAssemblyRecord, RootKind};
-    use crate::utils::database::apply_all_migrations;
+    use crate::utils::migrations::apply_all_migrations;
 
     #[tokio::test]
     async fn landing_writes_atomic_parquet_record_with_work_and_root_identity() {
@@ -595,6 +594,7 @@ mod tests {
                 mount_point: temp.path().join("execution"),
                 commit_id: "independent-project-commit".to_owned(),
                 scope: vec![PathBuf::from("src")],
+                caches: Vec::new(),
             },
             work: Some(WorkIdentity {
                 logical: "independent-change-identity".to_owned(),

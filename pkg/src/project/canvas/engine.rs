@@ -69,6 +69,15 @@ impl CanvasEngine {
         engine.register_fn("column", |children: rhai::Array| {
             node("column", [("children", children.into())])
         });
+        engine.register_fn("accordion_section", |title: String, children: rhai::Array| {
+            node(
+                "accordion_section",
+                [("title", title.into()), ("children", children.into())],
+            )
+        });
+        engine.register_fn("accordion", |sections: rhai::Array| {
+            node("accordion", [("sections", sections.into())])
+        });
         engine.register_fn("canvas", |children: rhai::Array| {
             node("canvas", [("children", children.into())])
         });
@@ -135,7 +144,19 @@ pub(crate) fn evaluate_script(
     })?;
     validate_function_calls(engine, &ast, script_id)?;
     let mut scope = Scope::new();
-    scope.push_dynamic("ticket", builtins.to_rhai());
+    if !builtins.project_only {
+        scope.push_dynamic("ticket", builtins.to_rhai());
+    }
+    if let Some(project) = &builtins.project {
+        let value = project.to_rhai().map_err(|error| CanvasError {
+            script: script_id.to_owned(),
+            line: None,
+            column: None,
+            reason: CanvasErrorReason::Interpreter(error.to_string()),
+            kind: CanvasErrorKind::Evaluation,
+        })?;
+        scope.push_dynamic("project", value);
+    }
     let result = catch_unwind(AssertUnwindSafe(|| {
         engine
             .engine

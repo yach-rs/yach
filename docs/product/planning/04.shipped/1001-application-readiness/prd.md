@@ -4,7 +4,7 @@ description: Foundational requirements for application storage, flow execution w
 roadmap_row: ok
 depends_on: []
 type: guide
-updated: 2026-11-09
+updated: 2026-11-12
 references:
   - PRODUCT.md
   - DESIGN.md
@@ -39,10 +39,10 @@ Everything here works on a single machine; nothing in OK needs a second machine 
 
 1. **Takeoff is workspace setup that completes before the flow's blackboard may begin ticking,** and landing is workspace settling that runs once the last tick has completed or a timeout has fired ([ORCH-07a](../../../zarchives/early-iterations/orchestration.md)).
 2. **Aves Flow's rudimentary workspace setup and teardown evolves into takeoff and landing the application can control:** seeding, materializing the execution root, checkpoint 0, discard on restart; Flow's current behaviour stays the default ([ORCH-07a](../../../zarchives/early-iterations/orchestration.md); Design detail below).
-3. **Every job has a takeoff that obtains and decrypts the authorized inputs required for its work and prepares the resulting state and execution posture.** Mechanical invariants are distinguished from user/agent-configurable preparation, containment and capability choices; takeoff must not proceed with encrypted inputs it cannot access or decrypt ([ORCH-08](../../../zarchives/early-iterations/orchestration.md)). Until 1006 Machine nothing is encrypted, so in OK takeoff has no encrypted inputs; that risk is accepted.
+3. **Every job has a takeoff that obtains and decrypts the authorized inputs required for its work and prepares the resulting state and execution posture.** Mechanical invariants are distinguished from user/agent-configurable preparation, containment and capability choices; takeoff must not proceed with encrypted inputs it cannot access or decrypt ([ORCH-08](../../../zarchives/early-iterations/orchestration.md)). Until 1005 Machine nothing is encrypted, so in OK takeoff has no encrypted inputs; that risk is accepted.
 4. **A job can use a defined workspace root and scope;** in the planning/perform example, planning can designate an equal or narrower root for subsequent work ([ORCH-09](../../../zarchives/early-iterations/orchestration.md)).
 5. **Every job has a landing that settles the workspace and records the work:** it reads the final state (never a dirty working directory), archives it, produces the job's piece of the ticket's record (its Parquet file and decoding schema, stamped for the participating agents), and records the job's state; landing runs whatever the outcome (succeeded, failed, timed out or otherwise) ([ORCH-10](../../../zarchives/early-iterations/orchestration.md)).
-6. **Landing archives and records; it never publishes.** Publishing is the ticket's optional last node, built by 1005 Publishing; agents never receive a pusher's credential ([ORCH-10a](../../../zarchives/early-iterations/orchestration.md); [ORCH-11](../../../zarchives/early-iterations/orchestration.md)).
+6. **Landing archives and records; it never publishes.** Publishing is the ticket's optional last node, built by 1007 Publishing; agents never receive a pusher's credential ([ORCH-10a](../../../zarchives/early-iterations/orchestration.md); [ORCH-11](../../../zarchives/early-iterations/orchestration.md)).
 7. **Everything in a session is one of three kinds: root, work or scratch, and only work survives landing.** The root is added at takeoff (loaded into the workspace, and referenced from the job's Parquet so takeoff can rebuild it); the work (the jj changes) is the one thing landing keeps, as the commit and the job's Parquet; everything else is scratch (build outputs, caches added during the session, anything the session changed outside its work), mutable, never surviving, cleared by landing's archiving ([ORCH-10g](../../../zarchives/early-iterations/orchestration.md)).
 8. **Landing records how the root was assembled, typed so takeoff can always map it again:** for each seed, what kind it is, where it was mounted in the workspace, its `iroh-blob://` reference, and what it was keyed on (for example the commit). If a seed's content is gone, takeoff still knows exactly what was loaded and rebuilds it from Git, saying so ([ORCH-10h](../../../zarchives/early-iterations/orchestration.md)).
 9. **Builds, verification and publishing run in flows, not as part of landing;** the exact lifecycle of landing and its capabilities remains to be specified ([ORCH-11](../../../zarchives/early-iterations/orchestration.md)).
@@ -84,9 +84,9 @@ These add to the requirements above. Anything marked candidate or open is not se
 
 - The takeoff schema's exact fields and scope: open.
 - The lifecycle of landing's capabilities: open.
-- Publication flows and external-destination pushers (GitHub, crates.io): 1005 Publishing. Encrypted sharing through the Yach pusher: 1007 Coordination.
+- Publication flows, external-destination pushers (GitHub, crates.io) and encrypted sharing through the Yach pusher: 1007 Publishing.
 - The ticket's record as a whole (reopening, display levels, provenance): owned by 1002 Ticket system.
-- More than one machine: capacity across machines and moving work between them come with 1006 Machine; how Work preferences and project selections reach the user's other authorized machines is to be designed.
+- More than one machine: capacity across machines and moving work between them come with 1005 Machine; how Work preferences and project selections reach the user's other authorized machines is to be designed.
 - The bucket set's final composition and who defines it (platform defaults, Workshop, project): open.
 - How a session shows which buckets it holds: open.
 - Detailed harness coverage beyond OpenCode: open.

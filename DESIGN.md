@@ -36,9 +36,9 @@ spacing:
   fields: 24px
 ---
 
-# Yach Design Context
+# Yach Design Rules
 
-This file records Yach's current, user-approved design. It translates [PRODUCT.md](PRODUCT.md) into interface guidance. Approval of a design is not proof of native implementation; [AGENTS.md](AGENTS.md) remains the implementation authority. Comps use illustrative data, and their counts, names and branch formats are not data contracts.
+The design rules for every Yach interface. They translate [PRODUCT.md](PRODUCT.md) into interface guidance; [AGENTS.md](AGENTS.md) is the implementation authority. Comps use illustrative data, and their counts, names and branch formats are not data contracts.
 
 > **Never invade the user's disk.** Every surface, flow and Sonya conversation works only inside Yach's own directories and the project directories the user explicitly hands over. No interface may search, scan, suggest or reveal anything from elsewhere on the user's drive; when Yach needs a location, it asks the user for it. See [PRODUCT.md](PRODUCT.md).
 
@@ -73,74 +73,61 @@ Interfaces use these words; engineering terms such as "BT", "behavior tree", "la
 | **Diff view / Review view** | The two lenses on any change: the commit, and Yach's record of how it was made. |
 | **Continue in ▾** | The one link-out control: a split button to the harness (same session), editor or forge, with "Choose where Continue goes…". |
 
-A ticket is a straight line of one or more stages, each a fixed (flow, gate) pair, optionally ending in one publication. There is no upper stage limit. Draw each flow and its gate as one unit, and publication as a distinct end mark. How users manage their tickets is their own business; teammates never act in another user's flows or open their gates.
+A ticket is a straight line of one or more stages, each a fixed (flow, gate) pair, optionally ending in one publication. Draw each flow and its gate as one unit, and publication as a distinct end mark. How users manage their tickets is their own business; teammates never act in another user's flows or open their gates.
 
-Execution ownership: the Ticket domain persists the ordered stage list, a current-stage cursor and the running child's execution id. Each stage starts a regular Aves child flow, awaits its completion, awaits its gate, and advances. The ticket is not itself an Aves Flow and carries no wrapper node kinds; the existing Aves Flow runtime executes each child (child flows may themselves contain BTs). The stage list is replaceable only while stages are unstarted — running and finished stages are frozen — and there is no live Flow-graph rebase or successor orchestration.
+## Surfaces
 
-## Approved surfaces
-
-### Delivery dashboard — approved, built with fixed data
+### Delivery dashboard
 
 - **Parallel delivery pathways** across all projects, reorderable, with a ticket flyover. The hamburger reveals the on-demand project navigator; no permanent sidebar and no favored project.
-- **Global orbit** at the top: completed stages out of all stages across tickets in flight (agreed 2026-11-10). Each row uses the aligned straight track; a legend names completed, current, upcoming and decision states. No global application top bar.
+- **Global orbit** at the top: completed stages out of all stages across tickets in flight. Each row uses the aligned straight track; a legend names completed, current, upcoming and decision states. No global application top bar.
 - **Unboxed status**: current fact, supporting wait or reason, quiet inspection action; a distinct visible action only when a person's move is due.
 - **Agent activity**: Working | Idle | Waiting, distinguishing the primary agent, subagents and the overall session. Activity is not completion or a request for intervention.
-- Rejected as dashboard directions: kanban (including phase bands), tables or accordion indexes, generic tiles, activity timelines.
-- **Built reality:** `delivery_ui/` renders nine fixed tickets across the six Lexomis stages with the earlier stage-specific flyovers. Those stage labels and flyovers are the fixture's Lexomis example; the target is flows and gates with the ticket flyover below.
-- **Desired, undesigned:** "waiting on me" / "progressing without me" as shortcut-invoked HUD overlays that fly down.
+- Not dashboard directions: kanban (including phase bands), tables or accordion indexes, generic tiles, activity timelines.
 
-### Project flyover — agreed 2026-11-05
+### Project flyover
 
 The project's own sidebar, openable from the project page or anything below it. Six accordion sections, one open at a time, Sonya pinned at the bottom: **Readiness, Changes, Machines, Actors, Network, Tasks.** Changes opens the River view.
 
-### Project full pages — agreed 2026-11-05
+### Project full pages
 
-One shell for every project view: toolbar (← Dashboard · project · Workshop · **Just do it** as the only filled button · Commands ⌘K), the project title, six tabs in order **Now · Flows · River · Context · Terrain · Manage**, and Sonya's bar full width at the bottom. Now leads with what most needs you; Flows holds tickets and, below them, tasks; River is the change map with each change's Diff view and Review view; Context is what agents work from, proposed and learned; Terrain places work on machines and delivery ports; Manage is Sonya's briefing and the planned home for editing project values.
+One shell for every project view: toolbar (← Dashboard · project · Workshop · **Just do it** as the only filled button · Commands ⌘K), the project title, six tabs in order **Now · Flows · River · Context · Terrain · Manage**, and Sonya's bar full width at the bottom. Now leads with what most needs you; Flows holds tickets and, below them, tasks; River is the change map with each change's Diff view and Review view; Context is what agents work from, proposed and learned; Terrain places work on machines and delivery ports; Manage is Sonya's briefing and the home for editing project values. Locked tabs stay visible but disabled, never hidden; each unlock is a once-only full-window moment with a numbered Bill.
 
-### Ticket flyover — agreed 2026-11-05
+### Ticket flyover
 
-A full-height flyover for one ticket, always carrying its project. Tabs **Flows · River · Context · Terrain**; title with **Open chat**; a quiet **↑ project** link; the ticket's horizontal map as the navigator, with "You are here" on the current point and selected-point details below; Sonya's steer bar at the bottom. Flow details and gate details differ. It supersedes the six Lexomis stage flyovers for flow-and-gate tickets.
+A full-height flyover for one ticket, always carrying its project. Tabs **Flows · River · Context · Terrain**; title with **Open chat**; a quiet **↑ project** link; the ticket's horizontal map as the navigator, with "You are here" on the current point and selected-point details below; Sonya's steer bar at the bottom. Flow details and gate details differ.
 
-### Ticket full pages and canvases — agreed 2026-11-10, not built
+### Ticket full pages and canvases
 
 The ticket full page uses the page-local toolbar, title, quiet ↑ project link, **Flows · River · Context · Terrain** tabs, Continue in ▾, stage strip and Sonya's bar. These form the fixed frame on the full page and flyover. The body below the strip is an agent-composed Rhai canvas, not a hard-coded rendition of the comps.
 
-Scripts arrange Yach building blocks styled by the appearance owner; they cannot select colours, fonts or pixel sizes. Buttons invoke registered application, project or ticket commands. Scripts read built-in ticket facts and ticket values validated against project-defined JSON Schema slots. Layouts live in the database: user defaults overridden per project, with optional flyover scripts falling back to page scripts. Onboarding supplies defaults; without a script, show a plain no-layout state. Landings retain resolved scripts, schemas and values; the Rhai-to-canvas API is versioned and older scripts upgrade on read.
+Scripts arrange Yach building blocks styled by the appearance owner; they cannot select colours, fonts or pixel sizes. Buttons invoke registered application, project or ticket commands. Scripts read built-in ticket facts and ticket values validated against project-defined JSON Schema slots. Without a script, show a plain no-layout state.
 
-In 1002, Sonya's bar is visible but disabled. Back to project and ↑ project return to the minimal Project workspace, using the agreed project shell with only the Flows Tickets section active; the remaining tabs are visible but disabled. The real-ticket dashboard replaces the fixtures and `delivery_ui/` becomes `dashboard_ui/`. Ticket surfaces belong in `tickets_ui/`; rendering belongs in `canvas_ui/`. These are approved implementation targets, not claims of shipped code.
+**Flyover rules:** full viewport height, flush top and bottom; deep work (plan review, findings adjudication) belongs on full pages, not in the flyover; **Open chat** beside the title goes to the session; **Quick steer** is a one-off message to Sonya, distinct from chat Steer.
 
-**Flyover rules that carry over:** full viewport height, flush top and bottom; deep work (plan review, findings adjudication) belongs on full pages, not in the flyover; **Open chat** beside the title goes to the session; **Quick steer** is a one-off message to Sonya, distinct from chat Steer.
+### Chat
 
-### Chat — shipped
-
-One real chat for every ticket and flow, over Corv's existing contracts only (no new backend features).
+One chat for every ticket and flow.
 
 - Tool-detail rail; page-local toolbar with ticket context; small, restrained titles.
 - Compact session header (identity, activity, provider-advertised model/effort, rename/remove menu).
 - Message actions: copy as Markdown, tool-call and thinking visibility. Tool rows expand; tables and images open full screen and return.
 - Composer: input first; a footer **under** it with Commands, Subagents and Todos on the left and **Cancel / Send / Steer** on the right.
-- Reading preferences: Color/Mono rendering, text/table/header scale, content width, line height, alignment, line-break handling, within the five agreed typography sets.
+- Reading preferences: Color/Mono rendering, text/table/header scale, content width, line height, alignment, line-break handling, within the five typography sets.
 - Subagent inspection is read-only.
 
 ### Settings and Keyboard Shortcuts
 
-Inherited and retained; page design lives in [config_ui/DESIGN.md](pkg/src/config_ui/DESIGN.md). The application menu and command palette are retained.
+Page design lives in [config_ui/DESIGN.md](pkg/src/config_ui/DESIGN.md). The application menu and command palette stay.
 
 ### Identity
 
-- **Logo:** the Moderate-taper yak mark (masters in [03.shipped/](docs/design/03.shipped/)). Wordmark and wider identity are open.
-- **Bill, the "build is fine" yak:** still in design, not agreed and not a logo.
-
-## In design next
-
-1. **Manage: Sonya's chat as first touch and editing home.** After provider setup, a new user sees only Sonya's chat; it is the Manage view and stays the app's safe space. She sets up the user's first journey, explains each view as it unlocks (locked tabs stay visible but disabled, never hidden; every unlock is a full-window moment with a numbered Bill), and is where project values are changed by conversation. Project values (machines, actors, delivery) are edited on project screens; the **Workshop** is a separate space, parked in its own PRD (the earlier project-scoped wizard baselines are superseded). Which view a project opens on once unlocked is open.
-2. **Refined Ticket screens:** full Diff view and Review view; ticket full pages are agreed above.
-3. **Sharing with teammates:** tabled.
-4. **App-level screens:** **Machines** (every project and approved flow per machine, including moving a ticket's work to another machine) and **My Day** curated by Sonya, modelled on Hiru's dated, dismissible overlay.
+- **Logo:** the Moderate-taper yak mark (masters in [03.shipped/](docs/design/03.shipped/)).
+- **Bill, the "build is fine" yak,** is a character, never a logo.
 
 ## Visual system
 
-**Every comp and brand asset is mastered in [docs/design/](docs/design/README.md) ([rules](docs/design/AGENTS.md)); the build reads brand assets through symlinks. It holds design work of every kind by phase; product comps that belong to a PRD live in that PRD.** Anchor every comp prompt on `03.shipped/`, the app dashboard and the chat first, and state the visual law below; never use an edited comp as a reference.
+**Every comp and brand asset is mastered in [docs/design/](docs/design/README.md) ([rules](docs/design/AGENTS.md)); the build reads brand assets through symlinks. Product comps that belong to a PRD live in that PRD.** Anchor every comp prompt on `03.shipped/`, the app dashboard and the chat first, and state the visual law below; never use an edited comp as a reference.
 
 ### Color
 
@@ -155,18 +142,18 @@ Inherited and retained; page design lives in [config_ui/DESIGN.md](pkg/src/confi
 | Active | An agent or flow is working now | cyan `#7dcfff` | pulse or spinner |
 | Passed | Check or flow finished green | green `#9ece6a` | check |
 | Failed | Check or flow finished red | red `#f7768e` | cross |
-| Warning | Finished with a non-blocking issue | orange `#ff9e64` (new token) | small triangle |
+| Warning | Finished with a non-blocking issue | orange `#ff9e64` | small triangle |
 | Waiting | On work, capacity or a queue; not on you | muted `#565f89` | hollow point + reason |
 | Unavailable | Machine offline, peer unreachable | muted | dashed outline |
 | Upcoming | Not started | outline | hollow point |
 
-Blue also marks selection and primary actions. Records (overrides, passed-with-failures) take no hue: a signature glyph plus the signer in normal text. Flows are segments (pills), gates are points (diamonds). Green only ever means passed; yellow never means warning or running. The `approval`, `decision`, `active` and `warning` tokens are not yet in `pkg/themes/themes.json`.
+Blue also marks selection and primary actions. Records (overrides, passed-with-failures) take no hue: a signature glyph plus the signer in normal text. Flows are segments (pills), gates are points (diamonds). Green only ever means passed; yellow never means warning or running.
 
 **Avatars** mark identities only (you, Sonya, pushers, the builder, known keys) and network peers. Checklists and machine rows stay plain; no decorative emoji.
 
 ### Typography
 
-Five complete, user-approved sets; default is **Lora / Nunito / Source Code Pro**.
+Five complete typography sets; default is **Lora / Nunito / Source Code Pro**.
 
 | Set | Headings | Interface / metadata | Prose | Code / output |
 |---|---|---|---|---|
@@ -178,7 +165,6 @@ Five complete, user-approved sets; default is **Lora / Nunito / Source Code Pro*
 
 - Quiet hierarchy: regular-weight titles 26px, sections 20px, groups 16px; interface 13px (line height 1.5), metadata 12px, reading 16px (line height 1.65). Desktop baselines; native scaling may grow them.
 - Flow and gate names, commits and identifiers use the code face.
-- **Built:** all twelve font files are bundled in `pkg/fonts/` with OFL licenses and registered in `pkg/src/application_ui/theme/fonts.rs` (`PAIRINGS`); preference persistence works through the appearance owner. The legacy persisted id `"default"` still maps to the Literata/Geist pairing.
 
 ### Layout and spacing
 
@@ -207,20 +193,13 @@ Selection uses a tonal background, not elevation.
 
 ### Icons and motion — Gentle companion
 
-- **Phosphor regular**, monochrome: 16px in 32px controls, 20px for section identity. Visible labels for unfamiliar actions; accessible names for icon-only controls. Kit's internal Lucide glyphs need a consistency review before implementation.
+- **Phosphor regular**, monochrome: 16px in 32px controls, 20px for section identity. Visible labels for unfamiliar actions; accessible names for icon-only controls.
 - Feedback fades and settles 2px over 160ms; menus fade over 120ms with a fast ease-out. Disclosures change layout immediately. No entrance animation, bounce, sound or shadows. Reduced motion removes decorative movement and keeps immediate state changes.
 - Errors and recovery stay inline; confirmations don't vanish on a timer; empty states are concise text plus an action.
-
-## Native constraints to resolve
-
-- Kit applies popover and dialog shadows unconditionally; the no-shadow rule needs supported customization or a scoped upstream change, not rebuilt overlays.
-- Controls and popovers share one theme radius; the 2px control / 4px floating split needs per-control overrides.
-- Kit has no dedicated heading-family role; headings are applied through the appearance owner.
 
 ## Do's and Don'ts
 
 - **Do** compare genuinely different alternatives through the Impeccable decision flow, reviewed in the user's own browser; never auto-select.
-- **Do** keep approved, in-design and built states explicit.
 - **Do** design every surface for flows and gates, with Lexomis as one example composition.
 - **Don't** reopen agreed or shipped surfaces without an explicit decision.
 - **Don't** show teammates inside the user's circle: they never run on the user's machines, open their gates or appear in Actors.

@@ -3,6 +3,8 @@
 pub(crate) mod just_do_it;
 pub(crate) mod ticket;
 
+use crate::application_ui::labels::project_view as project_labels;
+
 use gpui::{Action, App, Context, Div, InteractiveElement, Window};
 use linkme::distributed_slice;
 
@@ -15,6 +17,89 @@ use crate::utils::error::YachError;
 pub(crate) static COMMANDS: [&'static dyn Command];
 
 pub(crate) const BACK_TO_PROJECT_ID: &str = "yach.back-to-project";
+pub(crate) const SHOW_EVERYTHING_ID: &str = "yach.show-everything";
+
+#[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
+#[action(namespace = yach, no_json)]
+struct ShowEverything;
+
+#[distributed_slice(COMMANDS)]
+static SHOW_EVERYTHING: &dyn Command = &ShowEverything;
+
+#[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
+#[action(namespace = yach, no_json)]
+struct EditCaches;
+
+#[distributed_slice(COMMANDS)]
+static EDIT_CACHES: &dyn Command = &EditCaches;
+
+impl Command for EditCaches {
+    fn id(&self) -> &'static str {
+        "yach.project.edit-caches"
+    }
+    fn label(&self) -> &'static str {
+        project_labels::CACHE_COMMAND
+    }
+    fn scope(&self) -> CommandScope {
+        CommandScope::Project
+    }
+    fn default_shortcut(&self) -> Option<&'static str> {
+        None
+    }
+    fn menu(&self) -> Option<MenuPlacement> {
+        None
+    }
+    fn execute(
+        &self,
+        shell: &mut YachUserInterface,
+        context: CommandContext,
+        window: &mut Window,
+        cx: &mut Context<YachUserInterface>,
+    ) {
+        if let Some(project_id) = context.project_id() {
+            shell.edit_project_caches(project_id.clone(), window, cx);
+        }
+    }
+    fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
+        install_handler::<Self>(root, cx)
+    }
+}
+
+impl Command for ShowEverything {
+    fn id(&self) -> &'static str {
+        SHOW_EVERYTHING_ID
+    }
+    fn label(&self) -> &'static str {
+        project_labels::SHOW_EVERYTHING
+    }
+    fn scope(&self) -> CommandScope {
+        CommandScope::Project
+    }
+    fn default_shortcut(&self) -> Option<&'static str> {
+        None
+    }
+    fn menu(&self) -> Option<MenuPlacement> {
+        None
+    }
+    fn execute(
+        &self,
+        shell: &mut YachUserInterface,
+        context: CommandContext,
+        window: &mut Window,
+        cx: &mut Context<YachUserInterface>,
+    ) {
+        if let Some(project_id) = context.project_id() {
+            shell.request_sonya(
+                super::shell::SonyaRequest::ShowEverything(project_id.clone()),
+                window,
+                cx,
+            );
+        }
+    }
+    fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
+        install_handler::<Self>(root, cx)
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CommandScope {
@@ -326,7 +411,7 @@ mod test {
             .iter()
             .map(|command| command.id())
             .collect::<Vec<_>>();
-        assert_eq!(ids.len(), 11);
+        assert_eq!(ids.len(), 16);
         for id in [
             "yach.start-new-session",
             "yach.just-do-it",
@@ -336,6 +421,8 @@ mod test {
             "yach.toggle-bird-menu",
             "yach.quit",
             "yach.back-to-project",
+            "yach.show-everything",
+            "yach.project.edit-caches",
             "yach.ticket.approve",
             "yach.ticket.decline",
             "yach.ticket.override",

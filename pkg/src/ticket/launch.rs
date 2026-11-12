@@ -12,7 +12,7 @@ use aves::utils::database::connect_database;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use super::storage_error::TicketStorageError as ReadinessError;
+use super::storage_error::TicketStorageError;
 use crate::project::workspace::{
     HandedOverProjectRoot, WorkspaceAgentIdentity, WorkspaceCancelMode, WorkspaceIntentSource,
 };
@@ -22,12 +22,13 @@ use crate::project::{
 };
 use crate::utils::database::open_local_db;
 
+use super::capabilities::{CapabilityStore, CapabilitySubject};
 use super::compose::compose_child;
 use super::domain::TicketSudoService;
 use super::messages::{AttachProjectCapabilitiesInput, TicketBroadcast};
 use super::types::{
-    ChildSource, EntryStatus, FinishedStage, LaunchFailure, SequenceDefinition, StageIdentity, Ticket, TicketError,
-    TicketState,
+    ChildSource, EntryStatus, FinishedStage, LaunchFailure, ProjectId, SequenceDefinition, StageIdentity, Ticket,
+    TicketError, TicketState,
 };
 
 const CLAIM_STAGE_LAUNCH: &str = include_str!("queries/claim_stage_launch.sql");
@@ -53,10 +54,10 @@ pub(super) enum LaunchRecovery {
 pub(super) async fn recover_child(context: &BusRpcContext, flow_id: FlowId) -> Result<LaunchRecovery, TicketError> {
     let active = dispatch_list_active_executions(context, ListActiveExecutionsInput {})
         .await
-        .map_err(ReadinessError::from)?;
+        .map_err(TicketStorageError::from)?;
     let terminal = dispatch_list_terminal_executions(context, ListTerminalExecutionsInput {})
         .await
-        .map_err(ReadinessError::from)?;
+        .map_err(TicketStorageError::from)?;
     let mut matches = active
         .executions
         .into_iter()
@@ -78,7 +79,7 @@ pub(super) async fn recover_child(context: &BusRpcContext, flow_id: FlowId) -> R
         },
     )
     .await
-    .map_err(ReadinessError::from)?
+    .map_err(TicketStorageError::from)?
     .detail;
     if matches!(
         &detail.execution.status,
@@ -157,20 +158,24 @@ async fn prepare_child(
     match dispatch_get_flow(context, GetFlowInput { flow_id }).await {
         Ok(_) => {}
         Err(FlowError::DefinitionNotFound) => {
-            let flow = compose_child(context, source, flow_id, &stage).await?;
+            tickets
+                .attach_project_capabilities(AttachProjectCapabilitiesInput {
+                    project_id: project_id.clone(),
+                    flow_id,
+                    permission_set_ids: permission_set_ids.clone(),
+                })
+                .await?;
+            let store = CapabilityStore {
+                config_dir: config_dir.to_owned(),
+                bus_requests: context.clone(),
+            };
+            let flow = compose_child(context, source, flow_id, &stage, &store, &project_id).await?;
             dispatch_create_flow(context, CreateFlowInput { flow })
                 .await
-                .map_err(ReadinessError::from)?;
+                .map_err(TicketStorageError::from)?;
         }
-        Err(error) => return Err(ReadinessError::from(error).into()),
+        Err(error) => return Err(TicketStorageError::from(error).into()),
     }
-    tickets
-        .attach_project_capabilities(AttachProjectCapabilitiesInput {
-            project_id,
-            flow_id,
-            permission_set_ids,
-        })
-        .await?;
     let agent_identity = match source {
         ChildSource::Agent { config } => Some(WorkspaceAgentIdentity {
             provider: config.provider.clone(),
@@ -178,13 +183,26 @@ async fn prepare_child(
         }),
         _ => None,
     };
+    // Only an explicitly selected Team subject on an interactive stage installs Team assets at takeoff.
+    let team = match source {
+        ChildSource::Interactive { config } => match &config.subject {
+            Some(CapabilitySubject::Team(leader)) => Some(WorkspaceAgentIdentity {
+                provider: config.provider.clone(),
+                agent: leader.clone(),
+            }),
+            _ => None,
+        },
+        _ => None,
+    };
     project
         .save_workspace_intent(SaveWorkspaceIntentInput {
             intent: ProjectWorkspaceIntent {
                 flow_id,
+                project_id: Some(ProjectId(project_id)),
                 source: workspace_source,
                 scope: None,
                 agent_identity,
+                team,
                 cancel_mode: WorkspaceCancelMode::Discard,
             },
         })

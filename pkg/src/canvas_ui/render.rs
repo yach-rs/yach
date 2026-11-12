@@ -1,4 +1,6 @@
 use std::{
+    cell::RefCell,
+    collections::HashMap,
     panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
 };
@@ -10,7 +12,7 @@ use crate::application_ui::{CommandContext, components::Button, labels::canvas a
 use crate::project::canvas::{
     CanvasBuiltins, CanvasEngine, CanvasError, CanvasErrorKind, CanvasSession, evaluate_script,
 };
-use gpui_kit::component::{Disableable as _, button::ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariants as _;
 
 use super::{blocks, errors};
 
@@ -24,6 +26,7 @@ pub(crate) trait CanvasHost {
 /// services or execute a command directly. The ticket host owns that wiring.
 pub(crate) enum CanvasEvent {
     ExecuteCommand(&'static str, CommandContext),
+    AskSonya,
 }
 
 /// All data and capabilities are supplied by the embedding surface.
@@ -33,6 +36,7 @@ pub(crate) struct CanvasView {
     workspace: Workspace,
     context: CommandContext,
     host: Rc<dyn CanvasHost>,
+    accordion_state: Rc<RefCell<HashMap<String, usize>>>,
 }
 
 impl EventEmitter<CanvasEvent> for CanvasView {}
@@ -51,6 +55,7 @@ impl CanvasView {
             workspace,
             context,
             host,
+            accordion_state: Rc::new(RefCell::new(HashMap::new())),
         }
     }
 
@@ -63,6 +68,9 @@ impl CanvasView {
         context: CommandContext,
         cx: &mut Context<Self>,
     ) {
+        if self.script != script {
+            self.accordion_state.borrow_mut().clear();
+        }
         self.script = script;
         self.builtins = builtins;
         self.workspace = workspace;
@@ -82,8 +90,8 @@ impl Render for CanvasView {
                 .child(
                     Button::new("canvas-ask-sonya")
                         .label(labels::ASK_SONYA)
-                        .disabled(true)
-                        .ghost(),
+                        .ghost()
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(CanvasEvent::AskSonya))),
                 );
         };
         // Catch the entire compilation, evaluation and tree validation boundary.
@@ -102,16 +110,14 @@ impl Render for CanvasView {
         match result {
             Ok(tree) => {
                 let mut root = div().flex().flex_col().gap_3();
+                let state = blocks::RenderState {
+                    workspace: &self.workspace,
+                    context: &self.context,
+                    host: self.host.as_ref(),
+                    accordion_state: &self.accordion_state,
+                };
                 for (index, block) in tree.into_iter().enumerate() {
-                    root = root.child(blocks::render_block(
-                        block,
-                        index.to_string(),
-                        self.workspace,
-                        &self.context,
-                        self.host.as_ref(),
-                        window,
-                        cx,
-                    ));
+                    root = root.child(blocks::render_block(block, index.to_string(), &state, window, cx));
                 }
                 root
             }

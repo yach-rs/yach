@@ -73,6 +73,16 @@ pub(crate) enum CanvasBlock {
     Column {
         children: Vec<CanvasBlock>,
     },
+    Accordion {
+        sections: Vec<AccordionSection>,
+    },
+}
+
+/// A titled section whose contents are validated canvas blocks.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct AccordionSection {
+    pub title: String,
+    pub children: Vec<CanvasBlock>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -231,6 +241,21 @@ impl CanvasBlock {
                 }
                 children.iter().try_for_each(Self::validate)
             }
+            Self::Accordion { sections } => {
+                if sections.is_empty() {
+                    return Err(CanvasValidationError::EmptyContainer);
+                }
+                for section in sections {
+                    if section.title.trim().is_empty() {
+                        return Err(CanvasValidationError::EmptyLabel);
+                    }
+                    if section.children.is_empty() {
+                        return Err(CanvasValidationError::EmptyContainer);
+                    }
+                    section.children.iter().try_for_each(Self::validate)?;
+                }
+                Ok(())
+            }
             Self::Table { columns, rows } => {
                 if columns.is_empty() || rows.iter().any(|row| row.len() != columns.len()) {
                     return Err(CanvasValidationError::TableColumnsRequired);
@@ -307,6 +332,9 @@ fn decode_node(value: rhai::Dynamic, builtins: &CanvasBuiltins, script: &str) ->
         },
         "row" => CanvasBlock::Row { children: children()? },
         "column" => CanvasBlock::Column { children: children()? },
+        "accordion" => CanvasBlock::Accordion {
+            sections: decode_sections(map.get("sections"), builtins, script)?,
+        },
         "command_button" => {
             let identity = text("command")?;
             let scope = match text("scope")?.as_str() {
@@ -355,6 +383,35 @@ fn decode_node(value: rhai::Dynamic, builtins: &CanvasBuiltins, script: &str) ->
     };
     block.validate().map_err(|reason| invalid(script, reason))?;
     Ok(block)
+}
+
+fn decode_sections(
+    value: Option<&rhai::Dynamic>,
+    builtins: &CanvasBuiltins,
+    script: &str,
+) -> Result<Vec<AccordionSection>, CanvasError> {
+    value
+        .and_then(|value| value.clone().try_cast::<rhai::Array>())
+        .ok_or_else(|| invalid(script, CanvasValidationError::InvalidField))?
+        .into_iter()
+        .map(|section| {
+            let section = section
+                .try_cast::<rhai::Map>()
+                .ok_or_else(|| invalid(script, CanvasValidationError::InvalidField))?;
+            let title = section
+                .get("title")
+                .and_then(|value| value.clone().try_cast::<String>())
+                .ok_or_else(|| invalid(script, CanvasValidationError::InvalidField))?;
+            let children = section
+                .get("children")
+                .and_then(|value| value.clone().try_cast::<rhai::Array>())
+                .ok_or_else(|| invalid(script, CanvasValidationError::InvalidChildren))?
+                .into_iter()
+                .map(|child| decode_node(child, builtins, script))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(AccordionSection { title, children })
+        })
+        .collect()
 }
 
 fn decode_strings(value: Option<&rhai::Dynamic>, script: &str) -> Result<Vec<String>, CanvasError> {

@@ -8,17 +8,21 @@ use aves::flow::{
     SideEffectDisposition, WorkspacePreparation,
 };
 use aves::utils::database::connect_database;
-use corv::{CancelSessionInput, DiscussError, DiscussSessionSetup, NewSessionInput, SluiceSessionId, send_new_session};
+use corv::{
+    CancelSessionInput, DiscussError, DiscussSessionId, DiscussSessionSetup, NewSessionInput, send_new_session,
+};
 
 use crate::application_ui::labels::ticket as labels;
 use crate::gate::{DecisionKind, ListDecisionsInput};
 use crate::utils::database::open_local_db;
 
 use super::actor::{Actor, shape_error};
+use super::capabilities::{CapabilityStore, CapabilitySubject};
 use super::domain::TicketSudoService;
 use super::messages::{
     CancelInteractiveSessionInput, StartInteractiveSessionInput, TickInteractiveSessionInput, TicketBroadcast,
 };
+use super::session_tooling::compose;
 use super::types::{InteractiveConfig, StageIdentity, TicketError};
 
 const INSERT_INTERACTIVE_SESSION: &str = include_str!("queries/insert_interactive_session.sql");
@@ -131,7 +135,7 @@ fn owner_service(context: &NodeLifecycleContext) -> Result<&Arc<dyn TicketSudoSe
 impl Actor {
     pub(super) async fn record_interactive_failure(
         &mut self,
-        session_id: SluiceSessionId,
+        session_id: DiscussSessionId,
         error: DiscussError,
     ) -> Result<(), TicketError> {
         let database = open_local_db(&self.config_dir).await?;
@@ -147,7 +151,7 @@ impl Actor {
 
     pub(super) async fn interactive_session_root(
         &self,
-        session_id: SluiceSessionId,
+        session_id: DiscussSessionId,
     ) -> Result<Option<PathBuf>, TicketError> {
         let database = open_local_db(&self.config_dir).await?;
         let connection = connect_database(&database).await?;
@@ -168,7 +172,7 @@ impl Actor {
         execution_id: FlowExecutionId,
         config: InteractiveConfig,
         execution_root: PathBuf,
-    ) -> Result<SluiceSessionId, TicketError> {
+    ) -> Result<DiscussSessionId, TicketError> {
         let ticket = self.get_ticket(&stage.ticket_id).await?;
         let entry = ticket
             .entries
@@ -178,10 +182,22 @@ impl Actor {
         if ticket.current_stage != stage.stage_number || entry.child_flow_id != Some(flow_id) {
             return Err(TicketError::NotFound);
         }
+        let store = CapabilityStore {
+            config_dir: self.config_dir.clone(),
+            bus_requests: self.bus_context.clone(),
+        };
+        let launch_config = compose(
+            &store,
+            &ticket.project_id.0,
+            flow_id,
+            config.subject.as_ref(),
+            &config.tooling,
+        )
+        .await?;
         let session_id = if entry.session_id.is_some() {
             self.interactive_session(flow_id, execution_id).await?.2
         } else {
-            let session_id = SluiceSessionId::new();
+            let session_id = DiscussSessionId::new();
             let database = open_local_db(&self.config_dir).await?;
             let connection = connect_database(&database).await?;
             let root = execution_root
@@ -217,13 +233,20 @@ impl Actor {
             jwt,
             &sender,
             NewSessionInput {
-                sluice_session_id: session_id,
+                launch_config,
+                discuss_session_id: session_id,
                 agent_key: config.provider,
                 session_name: Some(ticket.title),
-                setup: Some(DiscussSessionSetup::Provider {
-                    config_overrides: Default::default(),
+                setup: Some(match &config.subject {
+                    Some(CapabilitySubject::Team(leader_id)) => DiscussSessionSetup::TeamAtRoot {
+                        leader_id: leader_id.clone(),
+                    },
+                    _ => DiscussSessionSetup::Provider {
+                        config_overrides: Default::default(),
+                    },
                 }),
                 session_cwd: Some(execution_root),
+                application_mcp_enabled: None,
             },
         )
         .await
@@ -235,7 +258,7 @@ impl Actor {
         &self,
         flow_id: FlowId,
         execution_id: FlowExecutionId,
-    ) -> Result<(String, u32, SluiceSessionId, Option<DiscussError>), TicketError> {
+    ) -> Result<(String, u32, DiscussSessionId, Option<DiscussError>), TicketError> {
         let database = open_local_db(&self.config_dir).await?;
         let connection = connect_database(&database).await?;
         let mut rows = connection
@@ -297,12 +320,12 @@ impl Actor {
         Ok(())
     }
 
-    async fn cancel_recorded_session(&self, session_id: SluiceSessionId) {
+    async fn cancel_recorded_session(&self, session_id: DiscussSessionId) {
         if let Some(service) = self.discuss.get() {
             match tokio::time::timeout(
                 Duration::from_secs(1),
                 service.cancel_session(CancelSessionInput {
-                    sluice_session_id: session_id,
+                    discuss_session_id: session_id,
                 }),
             )
             .await

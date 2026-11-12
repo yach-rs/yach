@@ -9,6 +9,23 @@ use super::types::{ApprovalBehavior, EntryStatus, SequenceDefinition, Ticket, Ti
 
 const IS_JUST_DO_IT: &str = include_str!("queries/is_just_do_it.sql");
 
+/// Returns false when the stage no longer exists.
+pub(super) async fn is_just_do_it(
+    config_dir: &std::path::Path,
+    ticket_id: &TicketId,
+    stage_number: u32,
+) -> Result<bool, TicketError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let mut rows = connection
+        .query(IS_JUST_DO_IT, (ticket_id.0.as_str(), i64::from(stage_number)))
+        .await?;
+    match rows.next().await? {
+        Some(row) => Ok(row.get::<i64>(0)? != 0),
+        None => Ok(false),
+    }
+}
+
 /// Read the same durable policy marker used when recording a decision.
 pub(super) async fn approval_behavior(
     config_dir: &std::path::Path,

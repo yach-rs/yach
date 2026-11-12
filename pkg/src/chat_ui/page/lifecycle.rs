@@ -5,11 +5,10 @@ use std::{
 
 use aves::bus::BusRpcContext;
 use corv::{
-    DiscussError, DiscussSessionInfo, DiscussSessionSetup, GetConfigOptionsInput, ListProvidersInput,
+    DiscussError, DiscussSessionId, DiscussSessionInfo, DiscussSessionSetup, GetConfigOptionsInput, ListProvidersInput,
     ListSessionsInput, LoadSessionInput, NewSessionInput, RemoveSessionInput, RenameSessionInput, SetConfigOptionInput,
-    SluiceSessionId, dispatch_get_config_options, dispatch_list_providers, dispatch_list_sessions,
-    dispatch_load_session, dispatch_remove_session, dispatch_rename_session, dispatch_set_config_option,
-    send_new_session,
+    dispatch_get_config_options, dispatch_list_providers, dispatch_list_sessions, dispatch_load_session,
+    dispatch_remove_session, dispatch_rename_session, dispatch_set_config_option, send_new_session,
 };
 use gpui::{Context, VisualContext as _, Window};
 use tokio::{runtime::Handle, sync::watch};
@@ -41,8 +40,8 @@ fn provider_start_selection(names: &[String], selected: Option<&str>) -> Provide
 }
 
 fn options_response_is_current(
-    current_session: Option<SluiceSessionId>,
-    request_session: SluiceSessionId,
+    current_session: Option<DiscussSessionId>,
+    request_session: DiscussSessionId,
     current_generation: u64,
     request_generation: u64,
 ) -> bool {
@@ -121,7 +120,7 @@ impl ChatPage {
         bridge: DiscussBridge,
         domains: &DomainServices,
         assistant_reading: watch::Receiver<AssistantReadingSettings>,
-        session_id: SluiceSessionId,
+        session_id: DiscussSessionId,
         read_only: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -279,7 +278,7 @@ impl ChatPage {
     }
 
     /// Navigate to an existing provider session without creating a new one.
-    pub(crate) fn open_existing_session(&mut self, id: SluiceSessionId, cx: &mut Context<Self>) {
+    pub(crate) fn open_existing_session(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
         self.requested_session_missing = false;
         if let Some(session) = self.session_info(id).cloned() {
             self.select_session(session, cx);
@@ -297,7 +296,7 @@ impl ChatPage {
         self.launch_error = None;
         self.provider_save_failed = false;
         self.action_error = None;
-        let session_id = SluiceSessionId::new();
+        let session_id = DiscussSessionId::new();
         if let Err(error) = self
             .bridge
             .prepare_reconnect(session_id)
@@ -317,10 +316,12 @@ impl ChatPage {
                 &bridge,
                 &bus,
                 NewSessionInput {
-                    sluice_session_id: session_id,
+                    launch_config: None,
+                    discuss_session_id: session_id,
                     agent_key: provider_name.clone(),
                     session_name: Some(labels::DEFAULT_SESSION_NAME.to_owned()),
                     session_cwd: None,
+                    application_mcp_enabled: None,
                     setup: Some(DiscussSessionSetup::Provider {
                         config_overrides: Default::default(),
                     }),
@@ -418,7 +419,7 @@ impl ChatPage {
     }
 
     pub(super) fn select_session(&mut self, session: DiscussSessionInfo, cx: &mut Context<Self>) {
-        let id = session.sluice_session_id;
+        let id = session.discuss_session_id;
         let saved_session = session.clone();
         let read_only = self.embedded_read_only;
         if self.session_id == Some(id) {
@@ -442,7 +443,7 @@ impl ChatPage {
         let bridge = self.bridge.clone();
         let runtime = self.runtime.clone();
         let task = runtime.spawn(async move {
-            let loaded = dispatch_load_session(&bus, LoadSessionInput { sluice_session_id: id }).await;
+            let loaded = dispatch_load_session(&bus, LoadSessionInput { discuss_session_id: id }).await;
             match loaded {
                 Err(error) => Err(error),
                 Ok(output) => {
@@ -506,7 +507,7 @@ impl ChatPage {
         if let SessionListLoad::Ready(sessions) = &mut self.sessions
             && let Some(existing) = sessions
                 .iter_mut()
-                .find(|existing| existing.sluice_session_id == session.sluice_session_id)
+                .find(|existing| existing.discuss_session_id == session.discuss_session_id)
         {
             let provider_session_id = existing.acp_session_id.clone();
             *existing = session;
@@ -516,13 +517,13 @@ impl ChatPage {
         }
     }
 
-    fn reset_options_for_session(&mut self, id: SluiceSessionId) {
+    fn reset_options_for_session(&mut self, id: DiscussSessionId) {
         self.options_generation = self.options_generation.wrapping_add(1);
         self.options_session_id = Some(id);
         self.options = ConfigOptionsLoad::default();
     }
 
-    fn load_options(&mut self, id: SluiceSessionId, cx: &mut Context<Self>) {
+    fn load_options(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
         self.options_generation = self.options_generation.wrapping_add(1);
         let generation = self.options_generation;
         self.options = ConfigOptionsLoad {
@@ -533,7 +534,7 @@ impl ChatPage {
         let bus = self.bus.clone();
         let runtime = self.runtime.clone();
         let task = runtime.spawn(async move {
-            dispatch_get_config_options(&bus, GetConfigOptionsInput { sluice_session_id: id }).await
+            dispatch_get_config_options(&bus, GetConfigOptionsInput { discuss_session_id: id }).await
         });
         cx.spawn(async move |weak, app| {
             if let Ok(result) = task.await {
@@ -562,7 +563,7 @@ impl ChatPage {
         .detach();
     }
 
-    pub(super) fn load_options_if_ready(&mut self, id: SluiceSessionId, cx: &mut Context<Self>) {
+    pub(super) fn load_options_if_ready(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
         if self.session_id != Some(id)
             || self.options_session_id != Some(id)
             || self.options.loading
@@ -584,7 +585,7 @@ impl ChatPage {
 
     pub(super) fn set_config_option(
         &mut self,
-        id: SluiceSessionId,
+        id: DiscussSessionId,
         config_id: String,
         value: String,
         cx: &mut Context<Self>,
@@ -605,13 +606,13 @@ impl ChatPage {
             let saved = dispatch_set_config_option(
                 &bus,
                 SetConfigOptionInput {
-                    sluice_session_id: id,
+                    discuss_session_id: id,
                     config_id,
                     value,
                 },
             )
             .await;
-            let refreshed = dispatch_get_config_options(&bus, GetConfigOptionsInput { sluice_session_id: id }).await;
+            let refreshed = dispatch_get_config_options(&bus, GetConfigOptionsInput { discuss_session_id: id }).await;
             (saved, refreshed)
         });
         cx.spawn(async move |weak, app| {
@@ -640,7 +641,7 @@ impl ChatPage {
         cx.notify();
     }
 
-    pub(super) fn rename_session(&mut self, id: SluiceSessionId, cx: &mut Context<Self>) {
+    pub(super) fn rename_session(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
         let display_title = self.rename_draft.trim().to_owned();
         if display_title.is_empty() || self.rename_in_flight {
             return;
@@ -654,7 +655,7 @@ impl ChatPage {
             let renamed = dispatch_rename_session(
                 &bus,
                 RenameSessionInput {
-                    sluice_session_id: id,
+                    discuss_session_id: id,
                     display_title,
                 },
             )
@@ -671,7 +672,7 @@ impl ChatPage {
                             if let SessionListLoad::Ready(sessions) = &mut this.sessions
                                 && let Some(session) = sessions
                                     .iter_mut()
-                                    .find(|session| session.sluice_session_id == id)
+                                    .find(|session| session.discuss_session_id == id)
                             {
                                 session.display_title = Some(display_title_for_ui);
                             }
@@ -692,13 +693,13 @@ impl ChatPage {
         .detach();
     }
 
-    pub(super) fn remove_session(&mut self, id: SluiceSessionId, cx: &mut Context<Self>) {
+    pub(super) fn remove_session(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
         let bus = self.bus.clone();
         let bridge = self.bridge.clone();
         let runtime = self.runtime.clone();
         let weak = cx.weak_entity();
         let task = runtime.spawn(async move {
-            let result = dispatch_remove_session(&bus, RemoveSessionInput { sluice_session_id: id }).await;
+            let result = dispatch_remove_session(&bus, RemoveSessionInput { discuss_session_id: id }).await;
             let dismissal = result.as_ref().ok().map(|_| bridge.dismiss(id));
             if let Some(Err(error)) = &dismissal {
                 tracing::error!(%error, %id, "Provider session was removed but local Discuss state could not be dismissed");
@@ -733,7 +734,7 @@ impl ChatPage {
         .detach();
     }
 
-    pub(super) fn retry_restore(&mut self, id: SluiceSessionId, cx: &mut Context<Self>) {
+    pub(super) fn retry_restore(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
         let Some(session) = self
             .session_info(id)
             .filter(|_| self.session_id == Some(id))
@@ -749,7 +750,7 @@ impl ChatPage {
 async fn reconnect_saved_session(
     bridge: &DiscussBridge,
     bus: &BusRpcContext,
-    id: SluiceSessionId,
+    id: DiscussSessionId,
     saved: &DiscussSessionInfo,
 ) -> (Option<u64>, Option<Arc<BridgeError>>) {
     if saved.acp_session_id.as_deref().is_none_or(str::is_empty) {
@@ -791,10 +792,12 @@ async fn reconnect_saved_session(
         bridge,
         bus,
         NewSessionInput {
-            sluice_session_id: id,
+            launch_config: None,
+            discuss_session_id: id,
             agent_key: saved.agent_name.clone(),
             session_name: Some(saved.session_name.clone()),
             session_cwd,
+            application_mcp_enabled: None,
             setup: None,
         },
     )
@@ -810,7 +813,7 @@ async fn dispatch_new_session_request(
     bus: &BusRpcContext,
     input: NewSessionInput,
 ) -> Result<(), BridgeError> {
-    let session_id = input.sluice_session_id;
+    let session_id = input.discuss_session_id;
     let result = async {
         let jwt = bus.jwt().map_err(DiscussError::from)?;
         let sender = bus.bus_sender().map_err(DiscussError::from)?;
@@ -833,7 +836,7 @@ mod tests {
         ProviderStartSelection, next_provider_action_generation, options_response_is_current,
         provider_action_is_current, provider_start_selection,
     };
-    use corv::SluiceSessionId;
+    use corv::DiscussSessionId;
 
     #[test]
     fn refreshed_provider_inventory_drives_empty_single_and_multiple_start_paths() {
@@ -856,8 +859,8 @@ mod tests {
 
     #[test]
     fn config_option_response_is_rejected_after_session_or_generation_changes() {
-        let previous = SluiceSessionId::new();
-        let current = SluiceSessionId::new();
+        let previous = DiscussSessionId::new();
+        let current = DiscussSessionId::new();
 
         assert!(!options_response_is_current(Some(current), previous, 2, 1));
         assert!(!options_response_is_current(Some(current), current, 2, 1));

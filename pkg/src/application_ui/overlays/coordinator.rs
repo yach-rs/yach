@@ -8,7 +8,7 @@ use gpui::{
     WeakFocusHandle, Window, div, px,
 };
 use tokio::runtime::Handle;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 
 use aves::config::{SaveConfigSectionInput, dispatch_save_config_section};
 
@@ -31,11 +31,17 @@ pub(crate) enum Overlay {
     TopbarMenu,
     /// The selected fixed delivery ticket's retained summary surface.
     TicketFlyover,
+    /// The selected project's retained overview.
+    ProjectFlyover,
+    /// An earned achievement awaiting the user's choice.
+    Celebration,
+    /// The local project collection selector.
+    WorkspaceSelector,
 }
 
 impl Overlay {
     fn animates_lifecycle(self) -> bool {
-        !matches!(self, Self::TopbarMenu)
+        !matches!(self, Self::TopbarMenu | Self::Celebration | Self::WorkspaceSelector)
     }
 }
 
@@ -198,72 +204,35 @@ impl OverlayCoordinator {
     }
 }
 
-struct UserInterfaceStateWrite {
-    settings: ShellStateSettings,
-    acknowledgement: Option<oneshot::Sender<bool>>,
-}
-
 /// Serializes shell-state persistence on the application's existing Tokio runtime.
 #[derive(Clone)]
 pub(crate) struct UserInterfaceStateWriter {
-    sender: mpsc::UnboundedSender<UserInterfaceStateWrite>,
+    sender: mpsc::UnboundedSender<ShellStateSettings>,
 }
 
 impl UserInterfaceStateWriter {
     pub(crate) fn new(app: Arc<YachBackend>, runtime: &Handle) -> Self {
-        let (sender, mut writes) = mpsc::unbounded_channel::<UserInterfaceStateWrite>();
+        let (sender, mut writes) = mpsc::unbounded_channel::<ShellStateSettings>();
         runtime.spawn(async move {
-            while let Some(write) = writes.recv().await {
-                let saved = save_shell_state(&app, write.settings).await;
-                if let Some(acknowledgement) = write.acknowledgement {
-                    let _ = acknowledgement.send(saved);
-                }
+            while let Some(settings) = writes.recv().await {
+                save_shell_state(&app, settings).await;
             }
         });
         Self { sender }
     }
 
     pub(crate) fn save(&self, settings: ShellStateSettings) {
-        let _ = self.sender.send(UserInterfaceStateWrite {
-            settings,
-            acknowledgement: None,
-        });
-    }
-
-    pub(super) async fn save_onboarding(&self, settings: ShellStateSettings) -> bool {
-        let (acknowledgement, result) = oneshot::channel();
-        if self
-            .sender
-            .send(UserInterfaceStateWrite {
-                settings,
-                acknowledgement: Some(acknowledgement),
-            })
-            .is_err()
-        {
-            return false;
-        }
-        result.await.unwrap_or(false)
+        let _ = self.sender.send(settings);
     }
 }
 
 pub(crate) trait UserInterfaceStatePersistence: Send + Sync {
     fn save(&self, settings: ShellStateSettings);
-    fn save_onboarding(
-        &self,
-        settings: ShellStateSettings,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>>;
 }
 
 impl UserInterfaceStatePersistence for UserInterfaceStateWriter {
     fn save(&self, settings: ShellStateSettings) {
         UserInterfaceStateWriter::save(self, settings);
-    }
-
-    fn save_onboarding(
-        &self,
-        settings: ShellStateSettings,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>> {
-        Box::pin(UserInterfaceStateWriter::save_onboarding(self, settings))
     }
 }
 
@@ -290,12 +259,12 @@ pub(crate) fn transition_element(
     let identity = ElementId::Integer(generation);
     match (overlay_type, phase.expect("transition phase checked above")) {
         (Overlay::TopbarMenu, _) => element.into_any_element(),
-        (Overlay::TicketFlyover, TransitionPhase::Entering) => element
+        (Overlay::TicketFlyover | Overlay::ProjectFlyover, TransitionPhase::Entering) => element
             .with_animation(identity, animation, move |element, progress| {
                 element.left(px(width.as_f32() * (1.0 - progress)))
             })
             .into_any_element(),
-        (Overlay::TicketFlyover, TransitionPhase::Exiting) => element
+        (Overlay::TicketFlyover | Overlay::ProjectFlyover, TransitionPhase::Exiting) => element
             .with_animation(identity, animation, move |element, progress| {
                 element.left(px(width.as_f32() * progress))
             })

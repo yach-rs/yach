@@ -19,6 +19,9 @@ pub enum TicketStorageError {
     FlowNotFound,
     #[error("{}", labels::PERMISSION_SET_NOT_FOUND)]
     PermissionSetNotFound,
+    /// A permission set references itself through a cycle.
+    #[error("{}", labels::PERMISSION_SET_CYCLE)]
+    PermissionSetCycle,
     #[error("{}", labels::CLOCK_UNAVAILABLE)]
     Clock,
     #[error(transparent)]
@@ -49,6 +52,7 @@ impl TicketStorageError {
             Self::InvalidSessionDriver => "invalid_session_driver",
             Self::FlowNotFound => "flow_not_found",
             Self::PermissionSetNotFound => "permission_set_not_found",
+            Self::PermissionSetCycle => "permission_set_cycle",
             Self::Clock => "clock_unavailable",
             Self::Flow(_) => "flow_operation_failed",
             Self::Project(error) => error.rpc_code(),

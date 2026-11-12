@@ -1,6 +1,6 @@
 use std::{collections::HashMap, rc::Rc};
 
-use corv::SluiceSessionId;
+use corv::DiscussSessionId;
 use gpui::{
     AnyElement, App, AppContext as _, AsyncWindowContext, Context, Entity, IntoElement as _, ParentElement as _,
     Render, Styled as _, Subscription, Task, VisualContext as _, WeakEntity, Window, div,
@@ -22,7 +22,7 @@ use crate::utils::events::YachBroadcast;
 use super::CanvasHost;
 
 /// Navigation is supplied by the embedding ticket surface.
-pub(crate) type OpenSession = Rc<dyn Fn(SluiceSessionId, &mut Window, &mut App)>;
+pub(crate) type OpenSession = Rc<dyn Fn(DiscussSessionId, &mut Window, &mut App)>;
 
 /// Host capability retaining the owner independently of canvas renders.
 pub(crate) struct LiveSessionBuilder {
@@ -244,7 +244,7 @@ impl SessionOwner {
 }
 
 struct SessionBlock {
-    id: SluiceSessionId,
+    id: DiscussSessionId,
     driver: SessionDriver,
     domains: DomainServices,
     open: OpenSession,
@@ -256,7 +256,7 @@ struct SessionBlock {
 
 impl SessionBlock {
     fn new(
-        id: SluiceSessionId,
+        id: DiscussSessionId,
         driver: SessionDriver,
         owner: &SessionOwner,
         refresh: WeakEntity<SessionOwner>,

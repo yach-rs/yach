@@ -10,6 +10,7 @@ use tyto::MessagingBroadcast;
 use crate::gate::GateBroadcast;
 use crate::project::ProjectBroadcast;
 use crate::ticket::TicketBroadcast;
+use crate::user::UserBroadcast;
 
 /// Aggregate broadcast contract for Yach consumers.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -30,6 +31,8 @@ pub enum YachBroadcast {
     Gate(GateBroadcast),
     /// Durable ticket changes.
     Ticket(TicketBroadcast),
+    /// Per-user unlock changes.
+    User(UserBroadcast),
     /// Script execution events from Aves Tasks.
     Scripts(TasksBroadcast),
 }
@@ -96,5 +99,11 @@ impl From<TicketBroadcast> for YachBroadcast {
 impl From<TasksBroadcast> for YachBroadcast {
     fn from(event: TasksBroadcast) -> Self {
         Self::Scripts(event)
+    }
+}
+
+impl From<UserBroadcast> for YachBroadcast {
+    fn from(event: UserBroadcast) -> Self {
+        Self::User(event)
     }
 }

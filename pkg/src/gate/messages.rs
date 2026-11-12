@@ -29,6 +29,9 @@ pub enum GateRequestPayload {
     #[privileged(reason = "Gate decision history is internal ticket state")]
     #[serde(skip)]
     ListDecisions { ticket_id: String, stage_number: u32 },
+    #[privileged(reason = "User reconciles onboarding from durable gate decisions")]
+    #[serde(skip)]
+    ListUnlockCandidates { after: i64 },
     #[privileged(reason = "User approval decisions are internal gate authority")]
     #[serde(skip)]
     Approve {
@@ -49,6 +52,7 @@ pub enum GateRequestPayload {
     reason = "Aves-generated protocol diagnostics use format!"
 )]
 mod responses {
+    use super::super::types::DecisionKind;
     use super::{GateDecision, GateEvaluation};
     use serde::{Deserialize, Serialize};
 
@@ -56,13 +60,25 @@ mod responses {
     #[aves::bus_responses]
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub enum GateResponse {
-        GateEvaluated { evaluation: GateEvaluation },
-        GateDecisionsListed { decisions: Vec<GateDecision> },
-        GateDecisionRecorded { decision: GateDecision },
+        GateEvaluated {
+            evaluation: GateEvaluation,
+        },
+        GateDecisionsListed {
+            decisions: Vec<GateDecision>,
+        },
+        GateDecisionRecorded {
+            decision: GateDecision,
+        },
+        UnlockCandidatesListed {
+            candidates: Vec<(i64, String, u32, DecisionKind)>,
+        },
     }
 }
 
-pub use responses::{GateDecisionRecordedOutput, GateDecisionsListedOutput, GateEvaluatedOutput, GateResponse};
+pub use responses::{
+    GateDecisionRecordedOutput, GateDecisionsListedOutput, GateEvaluatedOutput, GateResponse,
+    UnlockCandidatesListedOutput,
+};
 
 /// Outbound-only Gate domain events.
 #[derive(Clone, Debug, Serialize, Deserialize)]

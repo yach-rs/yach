@@ -1,0 +1,2 @@
+CREATE TABLE capability_set_references (project_id TEXT NOT NULL, set_id TEXT NOT NULL, referenced_set_id TEXT NOT NULL, PRIMARY KEY (project_id, set_id, referenced_set_id));
+CREATE TABLE capability_assignments (project_id TEXT NOT NULL, subject_kind TEXT NOT NULL CHECK (subject_kind IN ('agent', 'team')), subject_id TEXT NOT NULL, set_id TEXT NOT NULL, PRIMARY KEY (project_id, subject_kind, subject_id, set_id));

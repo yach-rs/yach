@@ -32,3 +32,12 @@ pub(crate) fn project_unexpected_response(expected: &str, actual: &str) -> Strin
     format!("Expected {expected}, received {actual}")
 }
 pub const PROJECT_TICKET_SERVICE_UNAVAILABLE: &str = "Ticket service is unavailable.";
+pub(crate) const PROJECT_SLOT_NOT_FOUND: &str = "The project does not define this slot.";
+/// A task requires a valid five-field cron schedule.
+pub const PROJECT_TASK_CRON_INVALID: &str = "Invalid task schedule; enter a five-field cron expression.";
+pub(crate) const PROJECT_CACHE_INVALID: &str = "The cache mapping is invalid.";
+pub(crate) const PROJECT_CACHE_DESTINATION_INVALID: &str =
+    "The cache destination is outside the workspace or reserved.";
+pub(crate) const PROJECT_CACHE_SOURCE_CHANGED: &str = "The authorized cache source has changed or is unavailable.";
+/// Name of the application-owned chief-of-staff project.
+pub const SONYA_PROJECT_NAME: &str = "Sonya";

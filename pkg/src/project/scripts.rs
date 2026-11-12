@@ -7,7 +7,7 @@ use std::path::Path;
 use super::actor::Actor;
 use super::canvas::{
     CanvasBuiltins, CanvasCheckContext, CanvasEngine, CanvasErrorReason, CanvasScript, CanvasScriptSet,
-    CanvasSlotValue, CanvasSurface, check_script_set, upgrade_script_set,
+    CanvasSlotValue, CanvasSurface, ProjectCanvasContext, check_script_set, upgrade_script_set,
 };
 use super::messages::ProjectResponse;
 use super::types::ProjectError;
@@ -26,7 +26,7 @@ pub struct CanvasTabScripts {
     pub flyover: Option<String>,
 }
 
-/// Complete replacement for the four ticket tabs.
+/// Complete replacement for ticket and project canvas scripts.
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectCanvasScripts {
@@ -35,12 +35,23 @@ pub struct ProjectCanvasScripts {
     pub river: CanvasTabScripts,
     pub context: CanvasTabScripts,
     pub terrain: CanvasTabScripts,
+    #[serde(default)]
+    pub project_now: Option<String>,
+    #[serde(default)]
+    pub project_river: Option<String>,
+    #[serde(default)]
+    pub project_context: Option<String>,
+    #[serde(default)]
+    pub project_terrain: Option<String>,
+    #[serde(default)]
+    pub project_flyover: Option<String>,
 }
 
 /// Stable tab identity independent of translated labels.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CanvasTab {
+    Now,
     Flows,
     River,
     Context,
@@ -53,6 +64,8 @@ pub enum CanvasTab {
 pub enum ScriptSurface {
     Page,
     Flyover,
+    ProjectPage,
+    ProjectFlyover,
 }
 
 /// A resolved script or an explicit absence of layout.
@@ -68,7 +81,20 @@ pub enum ResolvedCanvasScript {
     NoScript,
 }
 
+/// Representative project facts used to validate project-scope scripts.
+pub(super) struct ProjectScriptCheckContext {
+    pub(super) project: ProjectCanvasContext,
+}
+
 impl ProjectCanvasScripts {
+    pub(super) fn has_project_scripts(&self) -> bool {
+        self.project_now.is_some()
+            || self.project_river.is_some()
+            || self.project_context.is_some()
+            || self.project_terrain.is_some()
+            || self.project_flyover.is_some()
+    }
+
     fn tabs(&self) -> [(&str, &CanvasTabScripts); 4] {
         [
             ("flows", &self.flows),
@@ -94,7 +120,12 @@ impl ProjectCanvasScripts {
         Ok(())
     }
 
-    fn check(&self, builtins: &CanvasBuiltins, context: &str) -> Result<(), ProjectError> {
+    fn check(
+        &self,
+        builtins: &CanvasBuiltins,
+        project: Option<&ProjectScriptCheckContext>,
+        context: &str,
+    ) -> Result<(), ProjectError> {
         let engine = CanvasEngine::new();
         for (tab, scripts) in self.tabs() {
             for (surface, source) in [
@@ -141,6 +172,52 @@ impl ProjectCanvasScripts {
                 })?;
             }
         }
+        for (id, source, surface) in [
+            ("project_now.page", &self.project_now, CanvasSurface::Page),
+            ("project_river.page", &self.project_river, CanvasSurface::Page),
+            ("project_context.page", &self.project_context, CanvasSurface::Page),
+            ("project_terrain.page", &self.project_terrain, CanvasSurface::Page),
+            ("project.flyover", &self.project_flyover, CanvasSurface::Flyover),
+        ] {
+            let Some(source) = source else { continue };
+            if source.trim().is_empty() {
+                return Err(ProjectError::CanvasRefused {
+                    script: id.to_owned(),
+                    context: context.to_owned(),
+                    line: None,
+                    column: None,
+                    reason: Box::new(CanvasErrorReason::ScriptRequired),
+                });
+            }
+            let project = project.ok_or_else(|| ProjectError::CanvasRefused {
+                script: id.to_owned(),
+                context: context.to_owned(),
+                line: None,
+                column: None,
+                reason: Box::new(CanvasErrorReason::Interpreter(
+                    labels::PROJECT_CHECK_UNAVAILABLE.to_owned(),
+                )),
+            })?;
+            let input = CanvasBuiltins::for_project(project.project.clone(), surface, builtins.ticket.width);
+            let set = CanvasScriptSet {
+                version: self.version,
+                scripts: vec![CanvasScript {
+                    id: id.to_owned(),
+                    source: source.clone(),
+                }],
+            };
+            let check = CanvasCheckContext {
+                name: context.to_owned(),
+                builtins: input,
+            };
+            check_script_set(&engine, &set, &check).map_err(|error| ProjectError::CanvasRefused {
+                script: error.script,
+                context: error.context,
+                line: error.line,
+                column: error.column,
+                reason: error.reason,
+            })?;
+        }
         Ok(())
     }
 }
@@ -165,6 +242,7 @@ impl Actor {
         project_id: Option<String>,
         mut scripts: ProjectCanvasScripts,
         capture: Option<(Ticket, BTreeMap<String, Value>)>,
+        project_context: Option<ProjectCanvasContext>,
     ) -> Result<ProjectResponse, ProjectError> {
         scripts.upgrade()?;
         let mut builtins = CanvasBuiltins::representative();
@@ -204,7 +282,8 @@ impl Actor {
             labels::GLOBAL_CHECK_CONTEXT.to_owned()
         };
         let checked = scripts.clone();
-        tokio::task::spawn_blocking(move || checked.check(&builtins, &context))
+        let project = project_context.map(|project| ProjectScriptCheckContext { project });
+        tokio::task::spawn_blocking(move || checked.check(&builtins, project.as_ref(), &context))
             .await
             .map_err(super::workspace::WorkspaceError::JobRecordWorker)??;
         let json = serde_json::to_string(&scripts)?;
@@ -239,15 +318,33 @@ impl Actor {
                 result: ResolvedCanvasScript::NoScript,
             });
         };
-        let tab = match tab {
-            CanvasTab::Flows => scripts.flows,
-            CanvasTab::River => scripts.river,
-            CanvasTab::Context => scripts.context,
-            CanvasTab::Terrain => scripts.terrain,
-        };
         let source = match surface {
-            ScriptSurface::Page => tab.page,
-            ScriptSurface::Flyover => tab.flyover.unwrap_or(tab.page),
+            ScriptSurface::ProjectFlyover => scripts.project_flyover,
+            ScriptSurface::ProjectPage => match tab {
+                CanvasTab::Now => scripts.project_now,
+                CanvasTab::River => scripts.project_river,
+                CanvasTab::Context => scripts.project_context,
+                CanvasTab::Terrain => scripts.project_terrain,
+                CanvasTab::Flows => None,
+            },
+            ScriptSurface::Page | ScriptSurface::Flyover => {
+                let tab = match tab {
+                    CanvasTab::Now => None,
+                    CanvasTab::Flows => Some(scripts.flows),
+                    CanvasTab::River => Some(scripts.river),
+                    CanvasTab::Context => Some(scripts.context),
+                    CanvasTab::Terrain => Some(scripts.terrain),
+                };
+                tab.map(|tab| match surface {
+                    ScriptSurface::Page => tab.page,
+                    _ => tab.flyover.unwrap_or(tab.page),
+                })
+            }
+        };
+        let Some(source) = source else {
+            return Ok(ProjectResponse::CanvasScriptResolved {
+                result: ResolvedCanvasScript::NoScript,
+            });
         };
         Ok(ProjectResponse::CanvasScriptResolved {
             result: ResolvedCanvasScript::Script {
@@ -257,5 +354,31 @@ impl Actor {
                 width,
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ProjectCanvasScripts;
+
+    #[test]
+    fn legacy_sets_keep_ticket_scripts_and_absent_project_scripts() {
+        let tab = serde_json::json!({"page": "canvas([])", "flyover": null});
+        let mut scripts: ProjectCanvasScripts = serde_json::from_value(serde_json::json!({
+            "version": 1, "flows": tab, "river": tab, "context": tab, "terrain": tab
+        }))
+        .unwrap();
+        scripts.upgrade().unwrap();
+        assert_eq!(scripts.version, 2);
+        assert_eq!(scripts.flows.page, "canvas([])");
+        assert!(scripts.flows.flyover.is_none());
+        assert!(scripts.project_now.is_none());
+        assert!(scripts.project_river.is_none());
+        assert!(scripts.project_context.is_none());
+        assert!(scripts.project_terrain.is_none());
+        assert!(scripts.project_flyover.is_none());
+        assert!(!scripts.has_project_scripts());
+        scripts.project_flyover = Some("canvas([])".to_owned());
+        assert!(scripts.has_project_scripts());
     }
 }

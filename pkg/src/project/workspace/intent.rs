@@ -6,6 +6,7 @@ use aves::utils::database::connect_database;
 use serde::{Deserialize, Serialize};
 
 use super::WorkspaceError;
+use crate::ticket::ProjectId;
 use crate::utils::database::open_local_db;
 
 const SAVE_WORKSPACE_INTENT_SQL: &str = include_str!("queries/save_workspace_intent.sql");
@@ -86,9 +87,12 @@ pub(crate) enum WorkspaceIntentSource {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct WorkspaceIntent {
     pub(crate) flow_id: FlowId,
+    pub(crate) project_id: Option<ProjectId>,
     pub(crate) source: WorkspaceIntentSource,
     pub(crate) scope: Option<Vec<PathBuf>>,
     pub(crate) agent_identity: Option<WorkspaceAgentIdentity>,
+    /// Team whose agent and skill assets takeoff writes into the execution root; `agent` is the leader id.
+    pub(crate) team: Option<WorkspaceAgentIdentity>,
     pub(crate) cancel_mode: WorkspaceCancelMode,
 }
 
@@ -147,6 +151,10 @@ impl WorkspaceIntent {
             .agent_identity
             .map(|identity| (Some(identity.provider), Some(identity.agent)))
             .unwrap_or((None, None));
+        let (team_provider, team_leader) = intent
+            .team
+            .map(|identity| (Some(identity.provider), Some(identity.agent)))
+            .unwrap_or((None, None));
         let database = open_local_db(config_dir).await?;
         let connection = connect_database(&database).await?;
         connection
@@ -160,6 +168,9 @@ impl WorkspaceIntent {
                     provider,
                     agent,
                     intent.cancel_mode.as_str(),
+                    intent.project_id.map(|id| id.0),
+                    team_provider,
+                    team_leader,
                 ),
             )
             .await
@@ -184,6 +195,9 @@ impl WorkspaceIntent {
         let provider: Option<String> = row.get(3).map_err(record_error)?;
         let agent: Option<String> = row.get(4).map_err(record_error)?;
         let cancel_mode: String = row.get(5).map_err(record_error)?;
+        let project_id: Option<String> = row.get(6).map_err(record_error)?;
+        let team_provider: Option<String> = row.get(7).map_err(record_error)?;
+        let team_leader: Option<String> = row.get(8).map_err(record_error)?;
         let source = match (project_root, recorded_root_ref) {
             (Some(path), None) => WorkspaceIntentSource::Project {
                 root: HandedOverProjectRoot::new(Path::new(&path))?,
@@ -206,11 +220,18 @@ impl WorkspaceIntent {
                 return Err(WorkspaceError::AgentIdentityIncomplete);
             }
         };
+        let team = match (team_provider, team_leader) {
+            (Some(provider), Some(agent)) => Some(WorkspaceAgentIdentity { provider, agent }),
+            (None, None) => None,
+            _ => return Err(WorkspaceError::AgentIdentityIncomplete),
+        };
         Ok(Some(Self {
             flow_id,
+            project_id: project_id.map(ProjectId),
             source,
             scope,
             agent_identity,
+            team,
             cancel_mode: WorkspaceCancelMode::from_db(&cancel_mode)?,
         }))
     }
@@ -235,4 +256,66 @@ impl WorkspaceCancelMode {
 
 fn record_error(error: impl StdError + Send + Sync + 'static) -> WorkspaceError {
     WorkspaceError::RootRecord(Box::new(error))
+}
+
+#[cfg(test)]
+mod tests {
+    use aves::flow::FlowId;
+    use aves::utils::database::connect_database;
+    use tempfile::tempdir;
+    use uuid::Uuid;
+
+    use super::{WorkspaceCancelMode, WorkspaceIntent, WorkspaceIntentSource};
+    use crate::ticket::ProjectId;
+    use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
+
+    #[tokio::test]
+    async fn project_identity_round_trips_without_inferring_legacy_identity() {
+        let directory = tempdir().unwrap();
+        apply_all_migrations(directory.path()).await.unwrap();
+        let flow_id = FlowId(Uuid::new_v4());
+        let intent = WorkspaceIntent {
+            flow_id,
+            project_id: Some(ProjectId("project-1".into())),
+            source: WorkspaceIntentSource::RecordedRoot {
+                reference: "root-1".into(),
+            },
+            scope: None,
+            agent_identity: None,
+            team: None,
+            cancel_mode: WorkspaceCancelMode::Discard,
+        };
+        WorkspaceIntent::save(directory.path(), intent.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            WorkspaceIntent::load(directory.path(), flow_id)
+                .await
+                .unwrap(),
+            Some(intent)
+        );
+
+        let legacy_flow = FlowId(Uuid::new_v4());
+        let database = open_local_db(directory.path()).await.unwrap();
+        connect_database(&database)
+            .await
+            .unwrap()
+            .execute(
+                "INSERT INTO workspace_intents (flow_id, recorded_root_ref) VALUES (?1, ?2)",
+                (legacy_flow.to_string(), "root-legacy"),
+            )
+            .await
+            .unwrap();
+        let legacy = WorkspaceIntent::load(directory.path(), legacy_flow)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(legacy.project_id, None);
+        assert_eq!(
+            legacy.source,
+            WorkspaceIntentSource::RecordedRoot {
+                reference: "root-legacy".into()
+            }
+        );
+    }
 }

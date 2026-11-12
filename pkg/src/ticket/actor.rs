@@ -4,13 +4,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use arrow::array::{ArrayRef, StringArray};
-use arrow::datatypes::{Field, Schema};
+use arrow::datatypes::{Field, Metadata, Schema};
 use arrow::record_batch::RecordBatch;
 use aves::bus::BusRpcContext;
 use aves::flow::{FlowExecutionId, FlowId};
 use aves::runtime::ServiceReader;
 use aves::utils::database::connect_database;
-use corv::{DiscussStreamingService, SluiceSessionId};
+use corv::{DiscussSessionId, DiscussStreamingService};
 use parquet::arrow::ArrowWriter;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{JoinError, JoinSet};
@@ -24,7 +24,7 @@ use crate::project::{
 };
 use crate::utils::database::open_local_db;
 
-use super::capabilities::CapabilityStore;
+use super::capabilities::{CapabilityScope, CapabilityStore};
 use super::completion::SequenceEvent;
 use super::domain::TicketSudoService;
 use super::engine::{Services as EngineServices, StageRun};
@@ -96,12 +96,13 @@ enum ActorEvent {
 }
 
 enum OperationCompletion {
-    Validation(ValidationCompletion),
+    Validation(Box<ValidationCompletion>),
     Shape(ShapeCompletion),
     Complete,
 }
 
 const CREATE_TICKET: &str = include_str!("queries/create_ticket.sql");
+const TICKET_BY_CREATION_KEY: &str = include_str!("queries/ticket_by_creation_key.sql");
 const INSERT_SHAPE_HISTORY: &str = include_str!("queries/insert_shape_history.sql");
 const CREATE_STAGE: &str = include_str!("queries/create_stage.sql");
 const MARK_JUST_DO_IT: &str = include_str!("queries/mark_reopened_interactive.sql");
@@ -150,7 +151,7 @@ pub(super) struct Actor {
     pub(super) interactive_failure_recording_failed: bool,
     sequence_sender: mpsc::Sender<SequenceEvent>,
     sequence_events: mpsc::Receiver<SequenceEvent>,
-    ready_sessions: HashSet<SluiceSessionId>,
+    ready_sessions: HashSet<DiscussSessionId>,
 }
 
 impl Actor {
@@ -220,6 +221,10 @@ impl Actor {
                 | TicketRequestPayload::GrantPermissionSetToFlow { .. }
                 | TicketRequestPayload::WithholdPermissionSetFromFlow { .. }
                 | TicketRequestPayload::ResolveProjectCapabilities { .. }
+                | TicketRequestPayload::SetCapabilityReferences { .. }
+                | TicketRequestPayload::SetGlobalCapabilityReferences { .. }
+                | TicketRequestPayload::SetCapabilityAssignment { .. }
+                | TicketRequestPayload::ResolveCapabilityAssignment { .. }
                 | TicketRequestPayload::AttachProjectCapabilities { .. } => {
                     self.start_capability_operation(request, &mut work.operations);
                     return;
@@ -241,16 +246,27 @@ impl Actor {
                     project_id,
                     title,
                     provider,
+                    creation_key,
                 } => {
                     let stage = StageDefinition {
                         child: ChildSource::Interactive {
-                            config: InteractiveConfig { provider },
+                            config: InteractiveConfig {
+                                provider,
+                                subject: None,
+                                tooling: Default::default(),
+                            },
                         },
                         gate: GateRule::FlowCompletesWithApproval,
                         permission_set_ids: Vec::new(),
                     };
                     let ticket = self
-                        .create_ticket_inner(project_id, title, vec![SequenceDefinition::Stage { stage }], true)
+                        .create_ticket_inner(
+                            project_id,
+                            title,
+                            vec![SequenceDefinition::Stage { stage }],
+                            true,
+                            creation_key,
+                        )
                         .await?;
                     Ok(TicketResponse::JustDoItCreated { ticket })
                 }
@@ -272,6 +288,12 @@ impl Actor {
                 TicketRequestPayload::ReconcileSequences => unreachable!(),
                 TicketRequestPayload::ListPendingOpeningEffects => Ok(TicketResponse::PendingOpeningEffectsListed {
                     effects: opening_effects::pending(&self.config_dir).await?,
+                }),
+                TicketRequestPayload::IsJustDoItStage {
+                    ticket_id,
+                    stage_number,
+                } => Ok(TicketResponse::JustDoItStageChecked {
+                    marked: approve::is_just_do_it(&self.config_dir, &ticket_id, stage_number).await?,
                 }),
                 TicketRequestPayload::ApproveStage {
                     ticket_id,
@@ -347,6 +369,17 @@ impl Actor {
                         .await;
                     Ok(TicketResponse::PermissionSetAdded { permission_set })
                 }
+                TicketRequestPayload::SetPermissionRules { project_id, id, rules } => {
+                    let permission_set = self
+                        .capabilities()
+                        .set_permission_rules(project_id, id, rules)
+                        .await?;
+                    let _ = self
+                        .broadcasts
+                        .send(TicketBroadcast::GlobalCapabilitiesChanged)
+                        .await;
+                    Ok(TicketResponse::PermissionRulesSet { permission_set })
+                }
                 TicketRequestPayload::SetFlowPermissionGrant { .. }
                 | TicketRequestPayload::GrantPermissionSetToFlow { .. }
                 | TicketRequestPayload::WithholdPermissionSetFromFlow { .. } => unreachable!(),
@@ -356,6 +389,10 @@ impl Actor {
                     })
                 }
                 TicketRequestPayload::ResolveProjectCapabilities { .. }
+                | TicketRequestPayload::SetCapabilityReferences { .. }
+                | TicketRequestPayload::SetGlobalCapabilityReferences { .. }
+                | TicketRequestPayload::SetCapabilityAssignment { .. }
+                | TicketRequestPayload::ResolveCapabilityAssignment { .. }
                 | TicketRequestPayload::AttachProjectCapabilities { .. } => unreachable!(),
                 TicketRequestPayload::TickInteractiveSession { flow_id, execution_id } => {
                     Ok(TicketResponse::InteractiveSessionTicked {
@@ -409,7 +446,7 @@ impl Actor {
         title: String,
         definitions: Vec<SequenceDefinition>,
     ) -> Result<Ticket, TicketError> {
-        self.create_ticket_inner(project_id, title, definitions, false)
+        self.create_ticket_inner(project_id, title, definitions, false, None)
             .await
     }
 
@@ -419,6 +456,7 @@ impl Actor {
         title: String,
         definitions: Vec<SequenceDefinition>,
         just_do_it: bool,
+        creation_key: Option<String>,
     ) -> Result<Ticket, TicketError> {
         if title.trim().is_empty() {
             return Err(TicketError::TitleRequired);
@@ -468,11 +506,15 @@ impl Actor {
         .await
         .map_err(shape_error)?;
         written?;
-        let result = self.insert_ticket(&ticket, &path, just_do_it).await;
-        if result.is_err() {
+        let result = self
+            .insert_ticket(&ticket, &path, just_do_it, creation_key.as_deref())
+            .await;
+        if !matches!(&result, Ok(None)) {
             let _ = fs::remove_file(&path);
         }
-        result?;
+        if let Some(existing) = result? {
+            return self.get_ticket(&existing).await;
+        }
         let _ = self
             .broadcasts
             .send(TicketBroadcast::TicketCreated {
@@ -483,13 +525,19 @@ impl Actor {
         Ok(ticket)
     }
 
-    async fn insert_ticket(&self, ticket: &Ticket, path: &Path, just_do_it: bool) -> Result<(), TicketError> {
+    async fn insert_ticket(
+        &self,
+        ticket: &Ticket,
+        path: &Path,
+        just_do_it: bool,
+        creation_key: Option<&str>,
+    ) -> Result<Option<TicketId>, TicketError> {
         let database = open_local_db(&self.config_dir).await?;
         let mut connection = connect_database(&database).await?;
         let transaction = connection.transaction().await?;
         let state = serde_json::to_string(&ticket.state)?;
         let path = path.to_str().ok_or(TicketError::StageNumberInvalid)?;
-        transaction
+        let inserted = transaction
             .execute(
                 CREATE_TICKET,
                 (
@@ -499,9 +547,17 @@ impl Actor {
                     state,
                     i64::from(ticket.current_stage),
                     path,
+                    creation_key,
                 ),
             )
             .await?;
+        if inserted == 0 {
+            let mut rows = transaction
+                .query(TICKET_BY_CREATION_KEY, (ticket.project_id.0.as_str(), creation_key))
+                .await?;
+            let row = rows.next().await?.ok_or(TicketError::NotFound)?;
+            return Ok(Some(TicketId(row.get(0)?)));
+        }
         transaction
             .execute(INSERT_SHAPE_HISTORY, (ticket.id.0.as_str(), 0_i64, path))
             .await?;
@@ -524,7 +580,7 @@ impl Actor {
             return Err(TicketError::StageFrozen);
         }
         transaction.commit().await?;
-        Ok(())
+        Ok(None)
     }
 
     async fn list_ids(&self, project_id: Option<&str>) -> Result<Vec<String>, TicketError> {
@@ -750,7 +806,7 @@ impl Actor {
             let result = dispatch_get_project(&context, GetProjectInput { project_id })
                 .await
                 .map(|_| ());
-            OperationCompletion::Validation((request, result))
+            OperationCompletion::Validation(Box::new((request, result)))
         });
     }
 
@@ -758,6 +814,10 @@ impl Actor {
         let capabilities = self.capabilities();
         let broadcasts = self.broadcasts.clone();
         operations.spawn(async move {
+            let changed_global = matches!(
+                &request.payload,
+                TicketRequestPayload::SetGlobalCapabilityReferences { .. }
+            );
             let changed_flow = match &request.payload {
                 TicketRequestPayload::SetFlowPermissionGrant { flow_id, .. }
                 | TicketRequestPayload::GrantPermissionSetToFlow { flow_id, .. }
@@ -795,6 +855,30 @@ impl Actor {
                     .resolve_project(project_id)
                     .await
                     .map(|permission_sets| TicketResponse::ProjectCapabilitiesResolved { permission_sets }),
+                TicketRequestPayload::SetCapabilityReferences {
+                    project_id,
+                    set_id,
+                    references,
+                } => capabilities
+                    .set_references(CapabilityScope::Project(project_id), set_id, references)
+                    .await
+                    .map(|()| TicketResponse::CapabilityReferencesSet),
+                TicketRequestPayload::SetGlobalCapabilityReferences { set_id, references } => capabilities
+                    .set_references(CapabilityScope::Global, set_id, references)
+                    .await
+                    .map(|()| TicketResponse::GlobalCapabilityReferencesSet),
+                TicketRequestPayload::SetCapabilityAssignment {
+                    project_id,
+                    subject,
+                    set_ids,
+                } => capabilities
+                    .set_assignment(project_id, subject, set_ids)
+                    .await
+                    .map(|()| TicketResponse::CapabilityAssignmentSet),
+                TicketRequestPayload::ResolveCapabilityAssignment { project_id, subject } => capabilities
+                    .resolve_assignment(project_id, subject)
+                    .await
+                    .map(|permission_sets| TicketResponse::CapabilityAssignmentResolved { permission_sets }),
                 TicketRequestPayload::AttachProjectCapabilities {
                     project_id,
                     flow_id,
@@ -810,6 +894,11 @@ impl Actor {
             {
                 let _ = broadcasts
                     .send(TicketBroadcast::FlowCapabilitiesChanged { flow_id })
+                    .await;
+            }
+            if result.is_ok() && changed_global {
+                let _ = broadcasts
+                    .send(TicketBroadcast::GlobalCapabilitiesChanged)
                     .await;
             }
             let _ = request.reply_to.send(result);
@@ -1128,7 +1217,7 @@ impl Actor {
             ActorEvent::Sequence(event) => self.handle_sequence_event(event, &mut work.sequence).await,
             ActorEvent::SequenceComplete(completed) => self.complete_sequence(completed, &mut work.sequence),
             ActorEvent::Operation(Some(Ok(OperationCompletion::Validation(completed)))) => {
-                self.complete_validation(completed, work).await
+                self.complete_validation(*completed, work).await
             }
             ActorEvent::Operation(Some(Ok(OperationCompletion::Shape(completed)))) => {
                 self.complete_shape(completed, &mut work.launching).await
@@ -1142,7 +1231,7 @@ impl Actor {
         }
     }
 
-    async fn session_ready(&mut self, session_id: SluiceSessionId) {
+    async fn session_ready(&mut self, session_id: DiscussSessionId) {
         if !self.ready_sessions.insert(session_id) {
             return;
         }
@@ -1398,11 +1487,10 @@ fn write_shape_file(file: std::fs::File, ticket: &Ticket) -> Result<(), TicketEr
     let shape = serde_json::to_string(ticket)?;
     let schema = Arc::new(Schema::new_with_metadata(
         vec![Field::new("shape", arrow::datatypes::DataType::Utf8, false)],
-        [
+        Metadata::from([
             ("yach.ticket_shape.schema_version".to_owned(), "1".to_owned()),
             ("yach.record.kind".to_owned(), "ticket_shape".to_owned()),
-        ]
-        .into(),
+        ]),
     ));
     let column: ArrayRef = Arc::new(StringArray::from(vec![shape]));
     let batch = RecordBatch::try_new(schema.clone(), vec![column]).map_err(shape_error)?;
@@ -1423,3 +1511,6 @@ pub(super) async fn run_actor(mut actor: Actor) {
         actor.dispatch_event(event, &mut work).await;
     }
 }
+
+#[cfg(test)]
+mod tests;

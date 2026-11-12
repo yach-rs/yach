@@ -1,0 +1,12 @@
+{
+  "model": "openai/gpt-image-2",
+  "card": "myself-r15-3",
+  "references": [
+    "docs/design/03.shipped/product/2026-10-29-dashboard-fixed-values/yach-app-dashboard.png",
+    "docs/design/03.shipped/product/2026-10-29-dashboard-fixed-values/yach-chat-locked.png",
+    "docs/design/03.shipped/product/2026-10-29-dashboard-fixed-values/yach-app-settings.png",
+    "docs/design/01.designing/brand/bill/bill-welcome.png"
+  ],
+  "prompt": "Edit the attached image in place. Keep the look exactly as it is (Tokyo Night navy, same fonts, colours, 1px lines, box styles, no glow, no shadows) and keep everything at the top unchanged: the Myself title, Commands ⌘K, the avatar R, Rae Lindqvist, Root key · 7F3A…C21E, harness: OpenCode, the three small Bill stamps and \"5 of 10 Bills · All Bills →\", plus the footer links \"Show my personal chain → · Rotate my root key\" and the footnote. Change only the machines area so Rae has exactly 6 machines, laid out as two rows of three columns drawn exactly like the current columns (card with icon, name and state line; then its Keys box; then its Credentials box). First row: workstation, laptop and build-box exactly as drawn now. The rail from the avatar continues down the left edge to a second horizontal rail for the second row, so every column hangs from the root; every branch to a machine carries a tiny muted \"certified\" label. Second row:\n- home-desktop — desktop monitor icon, \"seen yesterday · locked\". Keys: You · App password · Rotate; Sonya · certified by you · Revoke · Rotate. Credentials: GitHub · rae-lindqvist (gh).\n- ci-runner — server icon, \"busy · server, stays locked\". Keys: You · App password · Rotate; Sonya · certified by you · Revoke · Rotate; Release agent · certified by you · Revoke · Rotate. Credentials: \"No credentials\" in muted text.\n- mac-mini — small desktop box icon, \"offline 3 days · locked\". Keys: You · YubiKey C Bio · Rotate; Sonya · certified by you · Revoke · Rotate. Credentials: GitHub · rae-lindqvist (gh); crates.io · rae (cargo).\nA padlock leads only Rae's own key rows (open on workstation, closed elsewhere); agent rows have no padlock. Move the dashed \"Pair another machine\" to sit below the second row on a dashed unlabelled branch. Make the columns compact enough that both rows fit; the page may run a little taller.",
+  "approved": true
+}

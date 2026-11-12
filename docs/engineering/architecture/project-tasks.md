@@ -1,0 +1,91 @@
+---
+title: Project Tasks
+description: Scheduled Aves cron flows linked to a project, with standing workspace intents, the attach sequence that orders intent-before-enablement, and the read view that joins scheduler cursors and Parquet landings.
+type: architecture
+updated: 2026-11-12
+references:
+  - pkg/src/project/tasks.rs
+  - pkg/src/project/actor.rs
+  - pkg/src/project/types.rs
+  - pkg/src/project/queries/insert_project_task.sql
+  - pkg/src/project/queries/list_project_tasks.sql
+  - pkg/src/project/queries/latest_task_job.sql
+  - pkg/migrations/0029_project_tasks.sql
+  - pkg/src/project/workspace/intent.rs
+  - pkg/src/project/workspace/hook.rs
+  - pkg/src/ticket/capabilities.rs
+---
+
+A task in Yach is an Aves Flow with a cron trigger, linked to exactly one project. Tasks reuse Aves' existing cron machinery (`aves/src/flow/cron.rs` five-field cron, `fire_due_triggers`); no retry is added and a firing is skipped while the flow is still running, both deliberately unchanged.
+
+## Storage
+
+`project_tasks` (`pkg/migrations/0029_project_tasks.sql`):
+
+```sql
+CREATE TABLE project_tasks (
+    flow_id TEXT PRIMARY KEY NOT NULL,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    name TEXT NOT NULL,
+    schedule TEXT NOT NULL,
+    trigger_id TEXT NOT NULL UNIQUE
+);
+```
+
+The `flow_id` primary key matches the Aves Flow identity; `trigger_id` is the cron trigger row. Applied through the centralized ordered queue in `pkg/src/utils/migrations.rs`.
+
+## Attach sequence
+
+`PlannedProjectTask::run` in `pkg/src/project/tasks.rs:41-107` performs the sequence off the Project actor loop so the actor stays responsive:
+
+1. `configure_graph_agents(&store, &project_id, flow_id, &mut self.definition.graph)` resolves any explicitly assigned permission sets through `CapabilityStore`. For each `AgentNode` in the graph, it constructs `CapabilitySubject::Agent(config.agent_name.clone())` and calls `configure_agent_node` with the node's existing `launch_config` (read from the config and deserialized into `SessionLaunchConfig`). The resolved `launch_config` (containing applicable permission sets and tooling) is written back into the node's configuration.
+2. `dispatch_create_flow` with `automatic_enabled = false` — the Flow is created disabled.
+3. `dispatch_create_flow_trigger` with `enabled: false` — the cron trigger is created disabled.
+4. `WorkspaceIntent::save` writes the standing workspace intent keyed by `flow_id` with `source: WorkspaceIntentSource::Project { root }`.
+5. INSERT into `project_tasks`.
+6. `dispatch_set_enabled(flow_id, enabled = true)` — enables the Flow for execution. The Flow is now eligible to run but has no active scheduler yet.
+7. `dispatch_update_flow_trigger` with `trigger.enabled = true` — enables the cron trigger, which activates scheduling. Only after this step does Aves' `fire_due_triggers` pick up the Flow for cron firing.
+
+Because the trigger is not created until step 3 and not enabled until step 7, the intent is guaranteed on disk before any firing — Yach-side sequencing, no Aves seam. A Flow enabled without its trigger enabled would never auto-fire.
+
+## Standing workspace intent
+
+`WorkspaceIntent` is keyed by `FlowId`. The intent is saved once at attach time with `source: WorkspaceIntentSource::Project { root }`. Each firing calls `takeoff_inner` (in `pkg/src/project/workspace/hook.rs`), which reads the standing intent and calls `git_head(root)` to resolve the parent commit **at takeoff** (per firing, not at attach). This means each firing takes off from the project's current commit, with no per-firing write to the intent record itself. The workspace hook then checkpoints and lands each firing through the Parquet job-record path unchanged.
+
+`takeoff_inner` broadcasts `ProjectBroadcast::ProjectChanged { project_id }` after materializing the intent's caches (hook.rs:253-260), so project task Running state refreshes when a run begins — not only at landing. This is the F8 fix applied in execution-03.
+
+## Read view
+
+`Actor::list_project_tasks` joins three sources per task:
+
+- `dispatch_list_flow_triggers` — returns the cron trigger record with `next_fire_at`.
+- `dispatch_list_active_executions` — whether the flow is currently running (`is_active`).
+- `latest_task_job.sql` against the indexed Parquet landing — `ProjectTaskResult { outcome: ProjectTaskOutcome, execution_id: FlowExecutionId, landed_at: i64 }`. The `outcome` field is an enum (`Succeeded`, `Failed`, `Aborted`) read from the Parquet record's `outcome` column.
+
+The view is built on every read; no caching or projection state is retained in the actor.
+
+## Capability composition
+
+Explicit permission sets attached to a task's agent flow through `configure_graph_agents` via the shared `CapabilityStore` path (`pkg/src/ticket/capabilities.rs`). Every `AgentNode` receives a `CapabilitySubject::Agent(agent_name)` constructed from its `agent_name` field; an agent with no assigned sets simply resolves to no sets (the subject is never `None` on this path). The node's existing explicit tooling is preserved: `launch_config` stays absent only when there are no sets and no tooling, in which case the agent inherits the provider default. Yach ships no default sets; the user assigns explicitly.
+
+## Accepted unresolved — F26
+
+The generated Project handler awaits the attach reply before forwarding another request. `PlannedProjectTask::run` retains the original reply in its owned worker and calls `configure_graph_agents`, which, when there are non-empty explicit assignments, dispatches `ListProjectPermissionSets` through Project's bus handler. The handler cannot serve that self-read while it awaits the original attachment reply.
+
+The actor-loop regression test demonstrates actor availability but **manually delivers the self-read**, bypassing the handler that blocks in production. Its passing result does not refute F26.
+
+**User adjudication:** NO FIX. The deadlock is recorded as an accepted unresolved defect; it has not been corrected. Do not re-raise.
+
+## What a task is not
+
+- Not a Yach-internal retry loop — Aves' skip-while-running is preserved.
+- Not a source of default permission sets — explicit assignments only.
+- Not a cache discovery mechanism — see [Project build caches](../concepts/project-build-caches.md).
+
+## Related
+
+- [Project domain](project-domain.md) — the owning domain and its privileged surface.
+- [Workspace lifecycle](workspace-lifecycle.md) — intent-driven takeoff and landing that each firing reuses.
+- [Flow workspace hook](flow-workspace-hook.md) — the Aves trait that drives takeoff and landing.
+- [Job records](../concepts/job-records.md) — the Parquet v5 record each firing lands.
+- [Permission sets](../concepts/permission-sets.md) — the harness-neutral set definitions tasks can attach.

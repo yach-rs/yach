@@ -15,13 +15,21 @@ use crate::application_ui::{
     shell::services::DomainServices,
     ticket_heading,
 };
+use crate::project::{
+    ListProjectTasksInput, ListProjectsInput, Project, ProjectMachineKind, ProjectTaskView,
+    dispatch_list_project_tasks, dispatch_list_projects,
+};
+use crate::ticket::ProjectId;
 use crate::ticket::{
     CurrentFactKind, EntryStatus, FinishedStage, GetTicketDetailInput, ListTicketViewsInput, SequenceDefinition,
     TicketId, TicketReadView, TicketState, dispatch_get_ticket_detail, dispatch_list_ticket_views,
 };
-use crate::tickets_ui::{ContinueIn, WorkLocation, row_strip};
+use crate::ticket_ui::{ContinueIn, WorkLocation, row_strip};
 
 use super::navigator::{NavigatorEvent, ProjectNavigator};
+
+pub(super) type ProjectWithTasks = (Project, Result<Vec<ProjectTaskView>, ()>);
+pub(super) type ProjectLoadResult = Result<Vec<ProjectWithTasks>, ()>;
 
 #[derive(Clone)]
 struct TicketDrag {
@@ -81,6 +89,7 @@ fn move_ticket_by(order: &mut [TicketId], id: &TicketId, offset: isize) -> bool 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum DashboardEvent {
     OpenTicket(TicketId),
+    OpenProject(ProjectId),
     StartNewSessionRequested,
     OpenCommandPalette,
 }
@@ -88,6 +97,8 @@ pub(crate) enum DashboardEvent {
 pub(crate) struct DeliveryDashboard {
     domains: Option<DomainServices>,
     tickets: Option<Vec<TicketRow>>,
+    projects: Option<ProjectLoadResult>,
+    machine_kind: ProjectMachineKind,
     controls: Vec<(TicketId, Entity<ContinueIn>)>,
     controls_dirty: bool,
     controls_scheduled: bool,
@@ -109,6 +120,7 @@ impl DeliveryDashboard {
         let navigator = cx.new(|_| ProjectNavigator::new(Rc::clone(&selected)));
         let navigator_events = cx.subscribe(&navigator, |this, _, event, cx| match event {
             NavigatorEvent::OpenTicket(id) => this.open(id.clone(), cx),
+            NavigatorEvent::OpenProject(id) => cx.emit(DashboardEvent::OpenProject(id.clone())),
             NavigatorEvent::Start => cx.emit(DashboardEvent::StartNewSessionRequested),
         });
         let watch = domains.as_ref().map(|domains| {
@@ -127,6 +139,8 @@ impl DeliveryDashboard {
         let mut dashboard = Self {
             domains,
             tickets: None,
+            projects: None,
+            machine_kind: ProjectMachineKind::UserRepository,
             controls: Vec::new(),
             controls_dirty: false,
             controls_scheduled: false,
@@ -143,6 +157,52 @@ impl DeliveryDashboard {
         dashboard
     }
 
+    /// Selects the local project collection shown by both dashboard surfaces.
+    pub(crate) fn set_machine_kind(&mut self, kind: ProjectMachineKind, cx: &mut Context<Self>) {
+        if self.machine_kind != kind {
+            self.machine_kind = kind;
+            self.sync_navigator(cx);
+            cx.notify();
+        }
+    }
+
+    fn sync_navigator(&mut self, cx: &mut Context<Self>) {
+        let projects = self.projects.clone().map(|result| {
+            result.map(|projects| {
+                projects
+                    .into_iter()
+                    .filter(|(project, _)| project.machine_kind == self.machine_kind)
+                    .collect::<Vec<_>>()
+            })
+        });
+        let tickets = self
+            .tickets
+            .as_ref()
+            .map(|rows| {
+                rows.iter()
+                    .filter(|row| {
+                        projects
+                            .as_ref()
+                            .and_then(|result| result.as_ref().ok())
+                            .is_some_and(|projects| {
+                                projects
+                                    .iter()
+                                    .any(|(project, _)| project.id == row.view.ticket.project_id.0)
+                            })
+                    })
+                    .map(|row| row.view.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.navigator.update(cx, |navigator, cx| {
+            match projects {
+                Some(projects) => navigator.set_projects(projects, cx),
+                None => navigator.begin_projects_load(cx),
+            }
+            navigator.set_tickets(tickets, cx);
+        });
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let Some(domains) = &self.domains else {
             self.failed = true;
@@ -151,6 +211,41 @@ impl DeliveryDashboard {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         let requests = domains.requests.clone();
+        self.projects = None;
+        self.navigator
+            .update(cx, |navigator, cx| navigator.begin_projects_load(cx));
+        let project_requests = requests.clone();
+        let project_task = domains.runtime.spawn(async move {
+            let projects = dispatch_list_projects(&project_requests, ListProjectsInput {})
+                .await
+                .map_err(|_| ())?
+                .projects;
+            let mut result = Vec::with_capacity(projects.len());
+            for project in projects {
+                let tasks = dispatch_list_project_tasks(
+                    &project_requests,
+                    ListProjectTasksInput {
+                        project_id: project.id.clone(),
+                    },
+                )
+                .await
+                .map(|output| output.tasks)
+                .map_err(|_| ());
+                result.push((project, tasks));
+            }
+            Ok::<_, ()>(result)
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = project_task.await;
+            let _ = weak.update(cx, |view, cx| {
+                if view.generation == generation {
+                    view.projects = Some(result.unwrap_or(Err(())));
+                    view.sync_navigator(cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         let task = domains.runtime.spawn(async move {
             let tickets = dispatch_list_ticket_views(&requests, ListTicketViewsInput { project_id: None })
                 .await
@@ -220,10 +315,8 @@ impl DeliveryDashboard {
                         if missing {
                             *view.selected.borrow_mut() = None;
                         }
-                        view.navigator.update(cx, |navigator, cx| {
-                            navigator.set_tickets(tickets.iter().map(|row| row.view.clone()).collect(), cx)
-                        });
                         view.tickets = Some(tickets);
+                        view.sync_navigator(cx);
                         view.controls_dirty = true;
                         view.failed = false;
                     }
@@ -277,12 +370,25 @@ impl Render for DeliveryDashboard {
             self.controls_scheduled = true;
             cx.on_next_frame(window, |dashboard, window, cx| dashboard.sync_controls(window, cx));
         }
-        let progress = if self.failed {
+        let projects = self
+            .projects
+            .as_ref()
+            .and_then(|result| result.as_ref().ok());
+        let allowed = |row: &TicketRow| {
+            projects.is_some_and(|projects| {
+                projects.iter().any(|(project, _)| {
+                    project.machine_kind == self.machine_kind && project.id == row.view.ticket.project_id.0
+                })
+            })
+        };
+        let project_failed = self.projects.as_ref().is_some_and(Result::is_err);
+        let progress = if self.failed || project_failed || projects.is_none() {
             None
         } else {
             self.tickets.as_ref().map(|tickets| {
                 tickets
                     .iter()
+                    .filter(|row| allowed(row))
                     .map(|row| &row.view)
                     .filter(|view| matches!(view.ticket.state, TicketState::Active))
                     .flat_map(|view| &view.ticket.entries)
@@ -310,14 +416,19 @@ impl Render for DeliveryDashboard {
             .gap(px(28.0))
             .p(px(48.0))
             .child(dashboard_header(window.bounds().size.width < px(960.0), progress, cx));
-        if self.failed {
+        if self.failed || project_failed {
             content = content.child(ticket_labels::LOAD_FAILED);
+        } else if projects.is_none() {
+            content = content.child(ticket_labels::LOADING);
         } else if let Some(tickets) = &self.tickets {
-            if tickets.is_empty() {
+            if !tickets.iter().any(&allowed) {
                 content = content.child(labels::EMPTY);
             }
             for id in &self.order {
-                let Some(ticket_row) = tickets.iter().find(|ticket| &ticket.view.ticket.id == id) else {
+                let Some(ticket_row) = tickets
+                    .iter()
+                    .find(|ticket| &ticket.view.ticket.id == id && allowed(ticket))
+                else {
                     continue;
                 };
                 let view = &ticket_row.view;

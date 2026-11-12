@@ -3,7 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use aves::auth::AvesAuthError;
 use aves::bus::DispatchContextError;
-use aves::flow::{FlowExecutionId, FlowId};
+use aves::flow::{FlowError, FlowExecutionId, FlowId, FlowTimestamp};
 use aves::runtime::GeneratedCallError;
 use aves::utils::database::DatabaseError;
 use serde::{Deserialize, Serialize};
@@ -14,7 +14,7 @@ use uuid::Uuid;
 use super::canvas::CanvasErrorReason;
 use crate::application_ui::labels::project as labels;
 use crate::project::workspace::{WorkspaceAgentIdentity, WorkspaceCancelMode, WorkspaceError, WorkspaceIntentSource};
-use crate::ticket::TicketError;
+use crate::ticket::{ProjectId, TicketError};
 
 /// Durable metadata for one user-selected Git project.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
@@ -24,6 +24,56 @@ pub struct Project {
     pub name: String,
     pub root_path: String,
     pub created_at: i64,
+    pub machine_kind: ProjectMachineKind,
+}
+
+/// Classification on this machine, not a statement about remote peers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub enum ProjectMachineKind {
+    UserRepository,
+    YachAgent,
+}
+
+impl ProjectMachineKind {
+    pub(super) fn from_db(value: &str) -> Result<Self, ProjectError> {
+        match value {
+            "user_repository" => Ok(Self::UserRepository),
+            "yach_agent" => Ok(Self::YachAgent),
+            _ => Err(ProjectError::TaskDataInvalid),
+        }
+    }
+}
+
+/// Terminal outcome of the latest durable task execution.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub enum ProjectTaskOutcome {
+    Succeeded,
+    Failed,
+    Aborted,
+}
+
+/// Durable result; the execution identity is a detail field, not a display label.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectTaskResult {
+    pub outcome: ProjectTaskOutcome,
+    #[schemars(with = "String")]
+    pub execution_id: FlowExecutionId,
+    pub landed_at: i64,
+}
+
+/// Live schedule, execution activity, and latest durable result for a project task.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectTaskView {
+    #[schemars(with = "String")]
+    pub flow_id: FlowId,
+    pub name: String,
+    pub schedule: String,
+    pub next_fire_at: Option<FlowTimestamp>,
+    /// Whether Aves currently reports an active or aborting execution for this task's flow.
+    pub is_active: bool,
+    pub last_result: Option<ProjectTaskResult>,
 }
 
 /// A named project-defined schema for a ticket value.
@@ -59,9 +109,11 @@ pub fn validate_slot_value(schema: &Value, value: &Value) -> Result<(), ProjectE
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ProjectWorkspaceIntent {
     pub(crate) flow_id: FlowId,
+    pub(crate) project_id: Option<ProjectId>,
     pub(crate) source: WorkspaceIntentSource,
     pub(crate) scope: Option<Vec<PathBuf>>,
     pub(crate) agent_identity: Option<WorkspaceAgentIdentity>,
+    pub(crate) team: Option<WorkspaceAgentIdentity>,
     pub(crate) cancel_mode: WorkspaceCancelMode,
 }
 
@@ -162,7 +214,7 @@ pub enum ProjectError {
     NotGitRepository {
         reason: String,
         #[source]
-        source: Box<gix::open::Error>,
+        source: Box<gix::Error>,
     },
     /// The selected root cannot be stored as a UTF-8 path.
     #[error("{}", labels::PROJECT_ROOT_INVALID)]
@@ -170,6 +222,17 @@ pub enum ProjectError {
     /// A project name was empty or whitespace-only.
     #[error("{}", labels::PROJECT_NAME_REQUIRED)]
     NameRequired,
+    /// A task schedule is not a valid five-field cron expression.
+    #[error("{}", labels::PROJECT_TASK_CRON_INVALID)]
+    #[specta(skip)]
+    InvalidTaskCron(#[source] serde_json::Error),
+    /// A Flow catalog operation failed.
+    #[error(transparent)]
+    #[specta(skip)]
+    Flow(#[from] Box<FlowError>),
+    /// A stored task or its corresponding trigger is invalid or unavailable.
+    #[error("{}", labels::PROJECT_QUERY_FAILED)]
+    TaskDataInvalid,
     /// A project identifier does not resolve to a stored project.
     #[error("{}", labels::PROJECT_NOT_FOUND)]
     NotFound,
@@ -191,12 +254,24 @@ pub enum ProjectError {
     /// A slot identity is empty.
     #[error("{}", labels::PROJECT_SLOT_NAME_REQUIRED)]
     SlotNameRequired,
+    /// The requested project slot has no definition.
+    #[error("{}", labels::PROJECT_SLOT_NOT_FOUND)]
+    SlotNotFound,
     /// A permission set identity or name is empty.
     #[error("{}", labels::PROJECT_PERMISSION_SET_REQUIRED)]
     PermissionSetRequired,
     /// A project-local permission set could not be read after writing it.
     #[error("{}", labels::PROJECT_PERMISSION_SET_NOT_FOUND)]
     PermissionSetNotFound,
+    /// The cache mapping or its stored representation is invalid.
+    #[error("{}", labels::PROJECT_CACHE_INVALID)]
+    InvalidCache,
+    /// A destination is reserved or cannot be confined to the workspace.
+    #[error("{}", labels::PROJECT_CACHE_DESTINATION_INVALID)]
+    InvalidCacheDestination,
+    /// The source no longer resolves to the user-authorized location.
+    #[error("{}", labels::PROJECT_CACHE_SOURCE_CHANGED)]
+    CacheSourceChanged,
     /// A workspace operation failed without losing its concrete workspace cause.
     #[error(transparent)]
     #[specta(skip)]
@@ -211,6 +286,10 @@ pub enum ProjectError {
     /// The selected ticket belongs to a different project.
     #[error("{}", crate::application_ui::labels::canvas::TICKET_PROJECT_MISMATCH)]
     TicketProjectMismatch,
+    /// The configured Knowledge vault could not be read.
+    #[error("{}", labels::PROJECT_QUERY_FAILED)]
+    #[specta(skip)]
+    Knowledge(#[source] Box<super::knowledge_summary::KnowledgeSummaryError>),
     /// A script set failed representative validation.
     #[error("{}", crate::application_ui::labels::canvas::check_refusal(.script, .context, .reason))]
     CanvasRefused {
@@ -253,18 +332,26 @@ impl ProjectError {
             Self::NotGitRepository { .. } => "not_git_repository",
             Self::InvalidRootEncoding => "invalid_project_root_encoding",
             Self::NameRequired => "project_name_required",
+            Self::InvalidTaskCron(_) => "invalid_task_cron",
+            Self::Flow(_) => "flow_operation_failed",
+            Self::TaskDataInvalid => "task_data_invalid",
             Self::NotFound => "project_not_found",
             Self::Clock => "clock_unavailable",
             Self::InvalidSchema(_) => "invalid_slot_schema",
             Self::InvalidSlotValue(_) => "invalid_slot_value",
             Self::InvalidStoredSchema(_) => "invalid_stored_schema",
             Self::SlotNameRequired => "slot_name_required",
+            Self::SlotNotFound => "slot_not_found",
             Self::PermissionSetRequired => "permission_set_required",
             Self::PermissionSetNotFound => "permission_set_not_found",
+            Self::InvalidCache => "invalid_cache",
+            Self::InvalidCacheDestination => "invalid_cache_destination",
+            Self::CacheSourceChanged => "cache_source_changed",
             Self::Workspace(error) => error.rpc_code(),
             Self::Ticket(error) => error.rpc_code(),
             Self::TicketServiceUnavailable => "ticket_service_unavailable",
             Self::TicketProjectMismatch => "ticket_project_mismatch",
+            Self::Knowledge(_) => "knowledge_unavailable",
             Self::CanvasRefused { .. } => "canvas_refused",
         }
     }

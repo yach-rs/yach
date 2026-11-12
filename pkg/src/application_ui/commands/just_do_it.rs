@@ -3,7 +3,7 @@ use linkme::distributed_slice;
 
 use crate::application_ui::labels::just_do_it as labels;
 use crate::application_ui::shell::YachUserInterface;
-use crate::tickets_ui::just_do_it;
+use crate::ticket_ui::just_do_it;
 
 use super::{
     COMMANDS, Command, CommandContext, CommandScope, MenuPlacement, MenuSection, MenuSubsection, install_handler,

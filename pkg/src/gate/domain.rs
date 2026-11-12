@@ -10,8 +10,9 @@ use super::handle;
 use super::messages::{
     ApproveInput, DeclineInput, EvaluateGateInput, GateBroadcast, GateDecisionRecordedOutput,
     GateDecisionsListedOutput, GateEvaluatedOutput, GatePrivilegedApprove, GatePrivilegedDecline,
-    GatePrivilegedEvaluateGate, GatePrivilegedListDecisions, GatePrivilegedOverrideGate, GateRequest,
-    GateRequestPayload, GateSudoServicePrivilegeMapping, ListDecisionsInput, OverrideGateInput,
+    GatePrivilegedEvaluateGate, GatePrivilegedListDecisions, GatePrivilegedListUnlockCandidates,
+    GatePrivilegedOverrideGate, GateRequest, GateRequestPayload, GateSudoServicePrivilegeMapping, ListDecisionsInput,
+    ListUnlockCandidatesInput, OverrideGateInput, UnlockCandidatesListedOutput,
 };
 use super::types::GateError;
 
@@ -30,6 +31,7 @@ aves::domain! {
     pub service GateSudoService {
         EvaluateGate => GateEvaluated,
         ListDecisions => GateDecisionsListed,
+        ListUnlockCandidates => UnlockCandidatesListed,
         Approve => GateDecisionRecorded,
         Decline => GateDecisionRecorded,
         OverrideGate => GateDecisionRecorded,

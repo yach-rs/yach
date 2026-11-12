@@ -2,13 +2,11 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aves::utils::database::connect_database;
-use corv::SluiceSessionId;
+use corv::DiscussSessionId;
 
 use crate::utils::database::open_local_db;
 
-#[cfg(test)]
-use super::ReadinessService;
-use super::storage_error::TicketStorageError as ReadinessError;
+use super::storage_error::TicketStorageError;
 use serde::{Deserialize, Serialize};
 
 const MARK_SESSION_DRIVER_SQL: &str = include_str!("queries/session_tracker_mark.sql");
@@ -30,19 +28,15 @@ pub enum SessionDriver {
 
 #[cfg(test)]
 mod tests {
-    use aves::bus::BusRpcContext;
-    use corv::SluiceSessionId;
+    use corv::DiscussSessionId;
     use tempfile::tempdir;
-    use tokio::sync::broadcast;
 
-    use crate::utils::database::apply_all_migrations;
-    use crate::utils::events::YachBroadcast;
+    use crate::utils::migrations::apply_all_migrations;
 
-    use super::{ReadinessService, SessionDriver};
+    use super::{SessionDriver, SessionStore};
 
-    fn service(config_dir: std::path::PathBuf) -> ReadinessService {
-        let (_, receiver) = broadcast::channel::<YachBroadcast>(8);
-        ReadinessService::new(config_dir, BusRpcContext::unavailable(), receiver)
+    fn service(config_dir: std::path::PathBuf) -> SessionStore {
+        SessionStore { config_dir }
     }
 
     #[tokio::test]
@@ -50,7 +44,7 @@ mod tests {
         let directory = tempdir().unwrap();
         apply_all_migrations(directory.path()).await.unwrap();
         let service = service(directory.path().to_path_buf());
-        let session_id = SluiceSessionId::new();
+        let session_id = DiscussSessionId::new();
         assert_eq!(
             service.session_driver(session_id.clone()).await.unwrap(),
             SessionDriver::Yach
@@ -68,7 +62,7 @@ mod tests {
     async fn driver_state_survives_reopening_database() {
         let directory = tempdir().unwrap();
         apply_all_migrations(directory.path()).await.unwrap();
-        let session_id = SluiceSessionId::new();
+        let session_id = DiscussSessionId::new();
         service(directory.path().to_path_buf())
             .mark_handed_over(session_id.clone())
             .await
@@ -89,30 +83,33 @@ impl SessionDriver {
         }
     }
 
-    fn from_database_value(value: &str) -> Result<Self, ReadinessError> {
+    fn from_database_value(value: &str) -> Result<Self, TicketStorageError> {
         match value {
             "yach" => Ok(Self::Yach),
             "harness" => Ok(Self::Harness),
-            _ => Err(ReadinessError::InvalidSessionDriver),
+            _ => Err(TicketStorageError::InvalidSessionDriver),
         }
     }
 }
 
 impl SessionStore {
     /// Marks the session as intended for the harness app; no relinquishment or exclusivity is implied.
-    pub(crate) async fn mark_handed_over(&self, session_id: SluiceSessionId) -> Result<(), ReadinessError> {
+    pub(crate) async fn mark_handed_over(&self, session_id: DiscussSessionId) -> Result<(), TicketStorageError> {
         self.mark_session_driver(session_id, SessionDriver::Harness)
             .await
     }
 
     /// Marks the session as intended for Yach; this does not prove the harness app stopped using it.
-    pub(crate) async fn mark_taken_back(&self, session_id: SluiceSessionId) -> Result<(), ReadinessError> {
+    pub(crate) async fn mark_taken_back(&self, session_id: DiscussSessionId) -> Result<(), TicketStorageError> {
         self.mark_session_driver(session_id, SessionDriver::Yach)
             .await
     }
 
     /// Returns the best-effort tracked driver, defaulting sessions without a row to Yach.
-    pub(super) async fn session_driver(&self, session_id: SluiceSessionId) -> Result<SessionDriver, ReadinessError> {
+    pub(super) async fn session_driver(
+        &self,
+        session_id: DiscussSessionId,
+    ) -> Result<SessionDriver, TicketStorageError> {
         let database = open_local_db(&self.config_dir).await?;
         let connection = connect_database(&database).await?;
         let mut rows = connection
@@ -126,9 +123,9 @@ impl SessionStore {
 
     async fn mark_session_driver(
         &self,
-        session_id: SluiceSessionId,
+        session_id: DiscussSessionId,
         driver: SessionDriver,
-    ) -> Result<(), ReadinessError> {
+    ) -> Result<(), TicketStorageError> {
         let database = open_local_db(&self.config_dir).await?;
         let mut connection = connect_database(&database).await?;
         let transaction = connection.transaction().await?;
@@ -149,34 +146,5 @@ impl SessionStore {
         }
         transaction.commit().await?;
         Ok(())
-    }
-}
-
-#[cfg(test)]
-impl ReadinessService {
-    pub(super) async fn session_driver(&self, session_id: SluiceSessionId) -> Result<SessionDriver, ReadinessError> {
-        SessionStore {
-            config_dir: self.config_dir().to_path_buf(),
-        }
-        .session_driver(session_id)
-        .await
-    }
-
-    #[cfg(test)]
-    pub(super) async fn mark_handed_over(&self, session_id: SluiceSessionId) -> Result<(), ReadinessError> {
-        SessionStore {
-            config_dir: self.config_dir().to_path_buf(),
-        }
-        .mark_handed_over(session_id)
-        .await
-    }
-
-    #[cfg(test)]
-    pub(super) async fn mark_taken_back(&self, session_id: SluiceSessionId) -> Result<(), ReadinessError> {
-        SessionStore {
-            config_dir: self.config_dir().to_path_buf(),
-        }
-        .mark_taken_back(session_id)
-        .await
     }
 }

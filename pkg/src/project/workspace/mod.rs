@@ -8,15 +8,21 @@ use tokio::task::JoinError;
 
 use crate::application_ui::labels::workspace as labels;
 
+mod agent_repository;
+pub(crate) mod codeowners;
 mod commit_back;
+mod git_reads;
 mod hook;
 mod intent;
 mod jj;
 mod record;
 mod roots;
+pub(super) use agent_repository::ensure_sonya_repository;
 #[cfg(test)]
 pub(crate) use commit_back::WorkspaceService;
 pub(crate) use commit_back::commit_back;
+pub use git_reads::{ProjectDirtyCount, ProjectGitHistory, ProjectHistoryEvidence, ProjectRefComparison};
+pub(crate) use git_reads::{checked_out_branch, compare_ref, read_dirty_count, read_history};
 pub(crate) use hook::YachWorkspaceHook;
 pub(crate) use hook::git_head;
 pub(crate) use intent::WorkspaceAgentIdentity;
@@ -27,8 +33,6 @@ pub(crate) use record::read_columns;
 pub(crate) use record::{AgentIdentity, JobRecord, JobRecordStore, NodeCorrelation, WorkIdentity};
 pub(crate) use roots::{RootAssemblyRecord, RootStore};
 
-pub(crate) const JOB_RECORDS_SQL: &str = include_str!("queries/0005_job_records.sql");
-pub(crate) const WORKSPACE_ROOTS_SQL: &str = include_str!("queries/0006_workspace_roots.sql");
 pub(crate) const ROOT_RECORD_SAVE_SQL: &str = include_str!("queries/root_record_save.sql");
 pub(crate) const ROOT_RECORD_GET_SQL: &str = include_str!("queries/root_record_get.sql");
 pub(crate) const ROOT_RECORDS_DELETE_EXECUTION_SQL: &str = include_str!("queries/root_records_delete_execution.sql");
@@ -36,10 +40,6 @@ pub(crate) const LOAD_EXECUTION_ROOT_SQL: &str = include_str!("queries/load_exec
 pub(crate) const GET_JOB_LANDING_SQL: &str = include_str!("queries/job_landing_get.sql");
 pub(crate) const INSERT_JOB_LANDING_SQL: &str = include_str!("queries/job_landing_insert.sql");
 pub(crate) const DELETE_JOB_RECORD_SQL: &str = include_str!("queries/job_record_delete.sql");
-pub(crate) const JOB_RECORD_ROOT_SCOPE_SQL: &str = include_str!("queries/0007_job_record_root_scope.sql");
-pub(crate) const WORKSPACE_INTENT_IDENTITY_SQL: &str = include_str!("queries/0008_workspace_intent_identity.sql");
-pub(crate) const CHECKPOINTS_SQL: &str = include_str!("queries/0009_workspace_checkpoints.sql");
-pub(crate) const WORKSPACE_INTENT_CANCEL_MODE_SQL: &str = include_str!("queries/0012_workspace_intent_cancel_mode.sql");
 pub(crate) const SET_WORKSPACE_INTENT_CANCEL_MODE_SQL: &str =
     include_str!("queries/set_workspace_intent_cancel_mode.sql");
 const SAVE_CHECKPOINT_SQL: &str = include_str!("queries/save_workspace_checkpoint.sql");

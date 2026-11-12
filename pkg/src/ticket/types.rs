@@ -3,10 +3,11 @@ use aves::bus::DispatchContextError;
 use aves::flow::{FlowError, FlowExecutionId, FlowId};
 use aves::runtime::GeneratedCallError;
 use aves::utils::database::DatabaseError;
-use corv::SluiceSessionId;
+use corv::DiscussSessionId;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use super::capabilities::CapabilitySubject;
 use super::storage_error::TicketStorageError;
 use crate::application_ui::labels::ticket as labels;
 use crate::gate::GateError;
@@ -39,10 +40,16 @@ pub struct AgentConfig {
 }
 
 /// Configuration for an interactive session actor.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InteractiveConfig {
     pub provider: String,
+    /// Only an explicitly selected subject supplies an assignment.
+    #[serde(default)]
+    pub subject: Option<CapabilitySubject>,
+    /// Explicit session tooling, including independent native rule sources.
+    #[serde(default)]
+    pub tooling: corv::SessionLaunchConfig,
 }
 
 /// A regular Flow source, either referenced or composed at launch.
@@ -215,7 +222,7 @@ pub struct TicketEntry {
     #[schemars(with = "Option<String>")]
     pub execution_id: Option<FlowExecutionId>,
     /// The durable interactive session identity for this stage, if one was started.
-    pub session_id: Option<SluiceSessionId>,
+    pub session_id: Option<DiscussSessionId>,
     /// Live provider evidence, not inferred from the persisted session identity.
     #[serde(default)]
     pub session_state: Option<InteractiveSessionState>,

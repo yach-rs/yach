@@ -1,26 +1,23 @@
 use aves::bus::EventBus;
-use aves::config::ConfigDirectory;
-use aves::runtime::{ConstructionFacade, DomainCallbacks, DomainDescriptorFactory, DomainFuture, ServicePublisher};
+use aves::runtime::{ConstructionFacade, DomainCallbacks, DomainDescriptorFactory, DomainFuture};
 use aves::utils::errors::SharedInfraError;
-use jj_lib::settings::UserSettings;
-use std::sync::Arc;
 
-use crate::application_ui::labels::project as labels;
-use crate::ticket::TicketSudoService;
 use crate::utils::events::YachBroadcast;
 
 use super::handle;
 use super::messages::{
-    CheckRecordDependencyInput, CommitBackStageInput, CurrentScriptsReadOutput, LandingColumnsReadOutput,
-    ProjectBroadcast, ProjectPrivilegedCheckRecordDependency, ProjectPrivilegedCommitBackStage,
+    AddProjectCacheInput, CheckRecordDependencyInput, CommitBackStageInput, CurrentScriptsReadOutput,
+    LandingColumnsReadOutput, ProjectBroadcast, ProjectCacheAddedOutput, ProjectCacheRemovedOutput,
+    ProjectPrivilegedAddProjectCache, ProjectPrivilegedCheckRecordDependency, ProjectPrivilegedCommitBackStage,
     ProjectPrivilegedReadCurrentScripts, ProjectPrivilegedReadLandingColumns, ProjectPrivilegedReadStageLanding,
-    ProjectPrivilegedReadWorkLocation, ProjectPrivilegedResolveTicketCommit, ProjectPrivilegedSaveWorkspaceIntent,
-    ProjectPrivilegedSetWorkspaceCancelMode, ProjectPrivilegedValidateProjectRoot, ProjectRequest,
-    ProjectRequestPayload, ProjectRootValidatedOutput, ProjectSudoServicePrivilegeMapping, ReadCurrentScriptsInput,
-    ReadLandingColumnsInput, ReadStageLandingInput, ReadWorkLocationInput, RecordDependencyCheckedOutput,
-    ResolveTicketCommitInput, SaveWorkspaceIntentInput, SetWorkspaceCancelModeInput, StageCommittedBackOutput,
-    StageLandingReadOutput, TicketCommitResolvedOutput, ValidateProjectRootInput, WorkLocationReadOutput,
-    WorkspaceCancelModeSetOutput, WorkspaceIntentSavedOutput,
+    ProjectPrivilegedReadWorkLocation, ProjectPrivilegedRemoveProjectCache, ProjectPrivilegedResolveTicketCommit,
+    ProjectPrivilegedSaveWorkspaceIntent, ProjectPrivilegedSetWorkspaceCancelMode,
+    ProjectPrivilegedValidateProjectRoot, ProjectRequest, ProjectRequestPayload, ProjectRootValidatedOutput,
+    ProjectSudoServicePrivilegeMapping, ReadCurrentScriptsInput, ReadLandingColumnsInput, ReadStageLandingInput,
+    ReadWorkLocationInput, RecordDependencyCheckedOutput, RemoveProjectCacheInput, ResolveTicketCommitInput,
+    SaveWorkspaceIntentInput, SetWorkspaceCancelModeInput, StageCommittedBackOutput, StageLandingReadOutput,
+    TicketCommitResolvedOutput, ValidateProjectRootInput, WorkLocationReadOutput, WorkspaceCancelModeSetOutput,
+    WorkspaceIntentSavedOutput,
 };
 use super::types::ProjectError;
 
@@ -37,6 +34,8 @@ aves::domain! {
     target = "project";
 
     pub service ProjectSudoService {
+        AddProjectCache => ProjectCacheAdded,
+        RemoveProjectCache => ProjectCacheRemoved,
         ValidateProjectRoot => ProjectRootValidated,
         SaveWorkspaceIntent => WorkspaceIntentSaved,
         SetWorkspaceCancelMode => WorkspaceCancelModeSet,
@@ -83,24 +82,8 @@ where
             YachBroadcast: Clone + Send + 'static,
             ProjectBroadcast: Into<YachBroadcast> + Clone + Send + 'static,
         {
-            let config_dir = facade
-                .input::<ConfigDirectory>()
-                .expect(labels::PROJECT_CONFIG_DIRECTORY_REQUIRED)
-                .0
-                .clone();
-            let settings = facade
-                .input::<UserSettings>()
-                .expect(labels::PROJECT_WORKSPACE_SETTINGS_REQUIRED)
-                .clone();
-            let service: ServicePublisher<dyn ProjectSudoService> = facade.publisher();
-            let tickets = facade.reader::<dyn TicketSudoService>();
-            if let Some(hook) = facade.input::<Arc<super::workspace::YachWorkspaceHook>>() {
-                hook.set_ticket_reader(tickets.clone());
-            }
-            let context = facade.root_context().clone();
-            let future = handle::new(facade.bus_mut(), config_dir, settings, service, tickets, context);
             Box::pin(async move {
-                let handler = future.await;
+                let handler = handle::new(facade).await;
                 tokio::spawn(async move { handler.run().await });
             })
         }

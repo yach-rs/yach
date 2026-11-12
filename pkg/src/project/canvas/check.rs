@@ -7,7 +7,7 @@ use super::version::{CanvasScriptSet, upgrade_script_set};
 use crate::application_ui::labels::canvas as labels;
 
 /// Explicit context and slot values against which an upload is checked.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CanvasCheckContext {
     pub name: String,

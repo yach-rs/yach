@@ -49,20 +49,77 @@ pub(super) struct JjLanding {
     pub(super) commit_id: CommitId,
 }
 
+/// Rejects cache destinations that overlap any tracked parent path, including sparse paths.
+pub(super) async fn validate_cache_destinations(
+    settings: &UserSettings,
+    execution_root: &Path,
+    destinations: &[String],
+) -> Result<(), WorkspaceError> {
+    let (_, repo) = load_workspace_for_landing(settings, execution_root).await?;
+    let wc_id = repo
+        .view()
+        .get_wc_commit_id(WorkspaceName::DEFAULT)
+        .ok_or(WorkspaceError::WorkingCopyCommitMissing)?;
+    let wc = repo
+        .store()
+        .get_commit_async(wc_id)
+        .await
+        .map_err(jj_error)?;
+    let parent_id = wc
+        .parent_ids()
+        .first()
+        .ok_or(WorkspaceError::WorkingCopyCommitMissing)?;
+    let parent = repo
+        .store()
+        .get_commit_async(parent_id)
+        .await
+        .map_err(jj_error)?;
+    for (path, value) in parent.tree().entries() {
+        value.map_err(jj_error)?;
+        let tracked = Path::new(path.as_internal_file_string());
+        if let Some(destination) = destinations.iter().find(|destination| {
+            let destination = Path::new(destination);
+            tracked.starts_with(destination) || destination.starts_with(tracked)
+        }) {
+            return Err(WorkspaceError::WorkspaceIo {
+                path: execution_root.join(destination),
+                source: io::Error::from(io::ErrorKind::AlreadyExists),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Snapshots one application checkpoint and returns its committed identity.
-pub(super) async fn checkpoint(settings: &UserSettings, execution_root: &Path) -> Result<JjLanding, WorkspaceError> {
+pub(super) async fn checkpoint(
+    settings: &UserSettings,
+    execution_root: &Path,
+    cache_destinations: &[String],
+) -> Result<JjLanding, WorkspaceError> {
     let (mut workspace, repo) = load_workspace_for_landing(settings, execution_root).await?;
     let mut locked = workspace
         .start_working_copy_mutation()
         .await
         .map_err(jj_error)?;
+    let mut patterns = String::from("/workflow/\n/artifacts/\n");
+    for destination in cache_destinations {
+        patterns.push('/');
+        for component in Path::new(destination).components() {
+            if !patterns.ends_with('/') {
+                patterns.push('/');
+            }
+            for character in component.as_os_str().to_string_lossy().chars() {
+                if matches!(character, '\\' | '*' | '?' | '[' | ']' | ' ') {
+                    patterns.push('\\');
+                }
+                patterns.push(character);
+            }
+        }
+        patterns.push('\n');
+    }
     let options = SnapshotOptions {
         base_ignores: GitIgnoreFile::empty()
-            .chain(
-                RepoPath::root(),
-                Path::new(".yach-flow-ignore"),
-                b"/workflow/\n/artifacts/\n",
-            )
+            .chain(RepoPath::root(), Path::new(".yach-flow-ignore"), patterns.as_bytes())
             .map_err(jj_error)?,
         progress: None,
         start_tracking_matcher: &EverythingMatcher,
@@ -553,10 +610,39 @@ mod tests {
         fs::write(execution_root.join("src/main.rs"), "agent source\n").unwrap();
         fs::create_dir_all(execution_root.join("target/debug")).unwrap();
         fs::write(execution_root.join("target/debug/output"), "scratch").unwrap();
+        fs::create_dir_all(execution_root.join("src/cache[1]")).unwrap();
+        fs::write(execution_root.join("src/cache[1]/data"), "cache").unwrap();
+        fs::create_dir_all(execution_root.join("src/cache1")).unwrap();
+        fs::write(execution_root.join("src/cache1/data"), "ordinary").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("cache1", execution_root.join("src/cache-link")).unwrap();
         let user_settings = settings();
-        let landed = checkpoint(&user_settings, &execution_root).await.unwrap();
+        let caches = vec!["src/cache[1]".to_owned(), "src/cache-link".to_owned()];
+        let landed = checkpoint(&user_settings, &execution_root, &caches)
+            .await
+            .unwrap();
         assert_landed_tree(&project_root, &landed.commit_id.hex(), &parent);
-        let again = checkpoint(&user_settings, &execution_root).await.unwrap();
+        let repo = gix::open(&project_root).unwrap();
+        let id = gix::ObjectId::from_hex(landed.commit_id.hex().as_bytes()).unwrap();
+        let tree = repo.find_commit(id).unwrap().tree().unwrap();
+        assert!(
+            tree.lookup_entry_by_path("src/cache[1]/data")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            tree.lookup_entry_by_path("src/cache-link")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            tree.lookup_entry_by_path("src/cache1/data")
+                .unwrap()
+                .is_some()
+        );
+        let again = checkpoint(&user_settings, &execution_root, &caches)
+            .await
+            .unwrap();
         assert_eq!(landed, again);
         assert_eq!(bytes(&project_root), project_after_edits);
         assert_eq!(fs::read(project_root.join(".git/index")).unwrap(), project_index);
@@ -609,7 +695,9 @@ mod tests {
         fs::write(execution_root.join("src/main.rs"), "agent source\n").unwrap();
         fs::write(execution_root.join("src/build.log"), "scratch\n").unwrap();
         let user_settings = settings();
-        let landed = checkpoint(&user_settings, &execution_root).await.unwrap();
+        let landed = checkpoint(&user_settings, &execution_root, &[])
+            .await
+            .unwrap();
         let repo = gix::open(&project_root).unwrap();
         let id = gix::ObjectId::from_hex(landed.commit_id.hex().as_bytes()).unwrap();
         let tree = repo.find_commit(id).unwrap().tree().unwrap();
@@ -650,8 +738,8 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let first = checkpoint(&settings(), &execution_root).await.unwrap();
-        let second = checkpoint(&settings(), &execution_root).await.unwrap();
+        let first = checkpoint(&settings(), &execution_root, &[]).await.unwrap();
+        let second = checkpoint(&settings(), &execution_root, &[]).await.unwrap();
         assert_eq!(first.commit_id.hex(), parent);
         assert_eq!(second, first);
     }

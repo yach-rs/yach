@@ -1,14 +1,12 @@
 use std::path::{Path, PathBuf};
 
 use aves::utils::database::connect_database;
-use corv::SluiceSessionId;
+use corv::DiscussSessionId;
 
 use crate::utils::database::open_local_db;
 
-#[cfg(test)]
-use super::ReadinessService;
 use super::session::SessionStore;
-use super::storage_error::TicketStorageError as ReadinessError;
+use super::storage_error::TicketStorageError;
 use serde::{Deserialize, Serialize};
 
 const RECORD_JOIN_OUTCOME_SQL: &str = include_str!("queries/session_join_outcome_record.sql");
@@ -24,7 +22,7 @@ pub enum JoinTarget {
 /// Stable Yach-side session identity and the anchor used for the join.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 pub struct SessionJoinAnchor {
-    pub session_id: SluiceSessionId,
+    pub session_id: DiscussSessionId,
     pub acp_session_id: String,
     pub session_directory: PathBuf,
 }
@@ -47,12 +45,12 @@ impl JoinOutcome {
 
 impl SessionStore {
     /// Persist the result of an actual join attempt and its exact session anchor.
-    pub(crate) async fn record_join_outcome(&self, outcome: &JoinOutcome) -> Result<(), ReadinessError> {
+    pub(crate) async fn record_join_outcome(&self, outcome: &JoinOutcome) -> Result<(), TicketStorageError> {
         let session_directory = outcome
             .anchor
             .session_directory
             .to_str()
-            .ok_or(ReadinessError::SessionDirectoryEncoding)?;
+            .ok_or(TicketStorageError::SessionDirectoryEncoding)?;
         let database = open_local_db(Path::new(&self.config_dir)).await?;
         let connection = connect_database(&database).await?;
         connection
@@ -73,8 +71,8 @@ impl SessionStore {
     /// Return the cached observation, or `None` when no join result is known.
     pub(crate) async fn join_outcome(
         &self,
-        session_id: SluiceSessionId,
-    ) -> Result<Option<JoinOutcome>, ReadinessError> {
+        session_id: DiscussSessionId,
+    ) -> Result<Option<JoinOutcome>, TicketStorageError> {
         let database = open_local_db(Path::new(&self.config_dir)).await?;
         let connection = connect_database(&database).await?;
         let mut rows = connection
@@ -97,45 +95,23 @@ impl SessionStore {
 }
 
 #[cfg(test)]
-impl ReadinessService {
-    async fn record_join_outcome(&self, outcome: &JoinOutcome) -> Result<(), ReadinessError> {
-        SessionStore {
-            config_dir: self.config_dir().to_path_buf(),
-        }
-        .record_join_outcome(outcome)
-        .await
-    }
-    async fn join_outcome(&self, session_id: SluiceSessionId) -> Result<Option<JoinOutcome>, ReadinessError> {
-        SessionStore {
-            config_dir: self.config_dir().to_path_buf(),
-        }
-        .join_outcome(session_id)
-        .await
-    }
-}
-
-#[cfg(test)]
 mod tests {
-    use aves::bus::BusRpcContext;
-    use corv::SluiceSessionId;
+    use corv::DiscussSessionId;
     use tempfile::tempdir;
-    use tokio::sync::broadcast;
 
-    use crate::utils::database::apply_all_migrations;
-    use crate::utils::events::YachBroadcast;
+    use crate::utils::migrations::apply_all_migrations;
 
-    use super::{JoinOutcome, JoinTarget, ReadinessService, SessionJoinAnchor};
+    use super::{JoinOutcome, JoinTarget, SessionJoinAnchor, SessionStore};
 
-    fn service(config_dir: std::path::PathBuf) -> ReadinessService {
-        let (_, receiver) = broadcast::channel::<YachBroadcast>(8);
-        ReadinessService::new(config_dir, BusRpcContext::unavailable(), receiver)
+    fn service(config_dir: std::path::PathBuf) -> SessionStore {
+        SessionStore { config_dir }
     }
 
     #[tokio::test]
     async fn uncached_and_recorded_join_outcomes_are_distinct() {
         let directory = tempdir().unwrap();
         apply_all_migrations(directory.path()).await.unwrap();
-        let session_id = SluiceSessionId::new();
+        let session_id = DiscussSessionId::new();
         let session_path = directory.path().join("session");
         std::fs::create_dir(&session_path).unwrap();
         let service = service(directory.path().to_path_buf());
@@ -171,7 +147,7 @@ mod tests {
     async fn join_outcome_survives_reopening_database() {
         let directory = tempdir().unwrap();
         apply_all_migrations(directory.path()).await.unwrap();
-        let session_id = SluiceSessionId::new();
+        let session_id = DiscussSessionId::new();
         let session_path = directory.path().join("session-2");
         std::fs::create_dir(&session_path).unwrap();
         let outcome = JoinOutcome {

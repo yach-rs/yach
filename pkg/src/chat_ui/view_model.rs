@@ -7,8 +7,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use corv::{
-    AcpAgentMessagePayload, AcpDispatchPayload, AcpDispatchResponsePayload, DiscussChatTurnRecord, DiscussStreamEvent,
-    SluiceSessionId,
+    AcpAgentMessagePayload, AcpDispatchPayload, AcpDispatchResponsePayload, DiscussChatTurnRecord, DiscussSessionId,
+    DiscussStreamEvent,
 };
 use serde_json::Value;
 
@@ -117,7 +117,7 @@ pub(crate) struct Turn {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct AcknowledgedUserTurn {
-    pub(super) session: SluiceSessionId,
+    pub(super) session: DiscussSessionId,
     pub(super) generation: u64,
     pub(super) event_offset: u64,
     pub(super) dispatch_id: u64,
@@ -127,7 +127,7 @@ pub(super) struct AcknowledgedUserTurn {
 impl AcknowledgedUserTurn {
     pub(super) fn from_dispatch_result<E>(
         result: &Result<(), E>,
-        session: SluiceSessionId,
+        session: DiscussSessionId,
         generation: u64,
         event_offset: u64,
         dispatch_id: u64,
@@ -147,12 +147,12 @@ impl AcknowledgedUserTurn {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum TurnIdentity {
     Live {
-        session: SluiceSessionId,
+        session: DiscussSessionId,
         generation: u64,
         offset: u64,
     },
     Persisted {
-        session: SluiceSessionId,
+        session: DiscussSessionId,
         position: i64,
     },
 }
@@ -654,11 +654,11 @@ fn string_field(object: &serde_json::Map<String, Value>, field: &str) -> Option<
 /// Retains live events by their actual snapshot offset; identical payloads are not deduplicated.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct TranscriptProjection {
-    session: Option<SluiceSessionId>,
+    session: Option<DiscussSessionId>,
     generation: Option<u64>,
     next_offset: u64,
     items: VecDeque<TranscriptItem>,
-    persisted: HashMap<(SluiceSessionId, i64), Turn>,
+    persisted: HashMap<(DiscussSessionId, i64), Turn>,
     has_live: bool,
     pending_echoes: VecDeque<(u64, u64, String)>,
 }
@@ -748,7 +748,7 @@ impl TranscriptProjection {
     /// Consume a snapshot suffix using the explicit bridge epoch and event offset.
     pub(crate) fn consume_snapshot(
         &mut self,
-        session: SluiceSessionId,
+        session: DiscussSessionId,
         generation: u64,
         offset: u64,
         epoch_start_offset: u64,
@@ -779,13 +779,13 @@ impl TranscriptProjection {
     }
 
     /// Replace persisted turns by their authoritative `(session, position)` keys.
-    pub(crate) fn refresh_persisted(&mut self, session: SluiceSessionId, records: &[DiscussChatTurnRecord]) {
+    pub(crate) fn refresh_persisted(&mut self, session: DiscussSessionId, records: &[DiscussChatTurnRecord]) {
         self.select_session(session);
         for record in records {
-            if record.sluice_session_id != session {
+            if record.discuss_session_id != session {
                 continue;
             }
-            let key = (record.sluice_session_id, record.position);
+            let key = (record.discuss_session_id, record.position);
             self.persisted.insert(key, persisted_turn(record));
         }
         while self.persisted.len() > TRANSCRIPT_LIMIT {
@@ -803,8 +803,8 @@ impl TranscriptProjection {
         self.rebuild_items();
     }
 
-    fn project_event(&mut self, session: SluiceSessionId, generation: u64, offset: u64, event: &DiscussStreamEvent) {
-        if !matches!(event, DiscussStreamEvent::AgentMessage { sluice_session_id, .. } if *sluice_session_id == session)
+    fn project_event(&mut self, session: DiscussSessionId, generation: u64, offset: u64, event: &DiscussStreamEvent) {
+        if !matches!(event, DiscussStreamEvent::AgentMessage { discuss_session_id, .. } if *discuss_session_id == session)
         {
             return;
         }
@@ -884,7 +884,7 @@ impl TranscriptProjection {
 
     fn append_turn_parts(
         &mut self,
-        session: SluiceSessionId,
+        session: DiscussSessionId,
         generation: u64,
         offset: u64,
         speaker: Speaker,
@@ -970,7 +970,7 @@ impl TranscriptProjection {
         self.items = rebuilt;
     }
 
-    fn select_session(&mut self, session: SluiceSessionId) {
+    fn select_session(&mut self, session: DiscussSessionId) {
         if self.session != Some(session) {
             self.session = Some(session);
             self.generation = None;
@@ -1125,7 +1125,7 @@ fn persisted_turn(record: &DiscussChatTurnRecord) -> Turn {
     };
     Turn {
         identity: TurnIdentity::Persisted {
-            session: record.sluice_session_id,
+            session: record.discuss_session_id,
             position: record.position,
         },
         speaker,
@@ -1391,9 +1391,9 @@ fn parse_persisted_parts(value: &Value) -> Vec<MessagePart> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn dispatch_event(session: SluiceSessionId, dispatch: AcpDispatchPayload) -> std::sync::Arc<DiscussStreamEvent> {
+    fn dispatch_event(session: DiscussSessionId, dispatch: AcpDispatchPayload) -> std::sync::Arc<DiscussStreamEvent> {
         std::sync::Arc::new(DiscussStreamEvent::AgentMessage {
-            sluice_session_id: session,
+            discuss_session_id: session,
             acp_session_id: "provider-session".into(),
             payload: AcpAgentMessagePayload::Dispatch {
                 session_id: "provider-session".to_owned(),
@@ -1402,7 +1402,7 @@ mod tests {
         })
     }
 
-    fn event_with_params(session: SluiceSessionId, method: &str, params: Value) -> std::sync::Arc<DiscussStreamEvent> {
+    fn event_with_params(session: DiscussSessionId, method: &str, params: Value) -> std::sync::Arc<DiscussStreamEvent> {
         dispatch_event(
             session,
             AcpDispatchPayload::Notification {
@@ -1412,7 +1412,7 @@ mod tests {
         )
     }
 
-    fn event(session: SluiceSessionId, method: &str, update: Value) -> std::sync::Arc<DiscussStreamEvent> {
+    fn event(session: DiscussSessionId, method: &str, update: Value) -> std::sync::Arc<DiscussStreamEvent> {
         event_with_params(
             session,
             method,
@@ -1422,7 +1422,7 @@ mod tests {
 
     #[test]
     fn snapshot_keeps_identical_chunks_and_event_order() {
-        let session = SluiceSessionId::new();
+        let session = DiscussSessionId::new();
         let first = event(
             session,
             "session/update",
@@ -1451,7 +1451,7 @@ mod tests {
 
     #[test]
     fn acknowledged_send_is_visible_without_a_provider_echo() {
-        let session = SluiceSessionId::new();
+        let session = DiscussSessionId::new();
         let mut projection = TranscriptProjection::default();
         projection.consume_snapshot(session, 3, 0, 0, &[]);
         projection.acknowledge_outgoing(AcknowledgedUserTurn {
@@ -1475,7 +1475,7 @@ mod tests {
 
     #[test]
     fn acknowledgement_keeps_prompt_before_a_fast_assistant_response() {
-        let session = SluiceSessionId::new();
+        let session = DiscussSessionId::new();
         let response = event(
             session,
             "session/update",
@@ -1507,7 +1507,7 @@ mod tests {
 
     #[test]
     fn successive_identical_acknowledgements_remain_distinct_turns() {
-        let session = SluiceSessionId::new();
+        let session = DiscussSessionId::new();
         let mut projection = TranscriptProjection::default();
         projection.consume_snapshot(session, 3, 0, 0, &[]);
         for (dispatch_id, event_offset) in [(1, 0), (2, 1)] {
@@ -1537,7 +1537,7 @@ mod tests {
 
     #[test]
     fn provider_echo_at_dispatch_cursor_is_reconciled_without_duplicate_turn() {
-        let session = SluiceSessionId::new();
+        let session = DiscussSessionId::new();
         let mut projection = TranscriptProjection::default();
         projection.consume_snapshot(session, 3, 0, 0, &[]);
         projection.acknowledge_outgoing(AcknowledgedUserTurn {
@@ -1572,7 +1572,7 @@ mod tests {
 
     #[test]
     fn identical_user_chunk_outside_dispatch_cursor_is_not_globally_deduplicated() {
-        let session = SluiceSessionId::new();
+        let session = DiscussSessionId::new();
         let mut projection = TranscriptProjection::default();
         projection.consume_snapshot(session, 3, 0, 0, &[]);
         projection.acknowledge_outgoing(AcknowledgedUserTurn {
@@ -1607,9 +1607,9 @@ mod tests {
 
     #[test]
     fn acknowledgement_preserves_existing_history_and_rejects_another_generation() {
-        let session = SluiceSessionId::new();
+        let session = DiscussSessionId::new();
         let record = DiscussChatTurnRecord {
-            sluice_session_id: session,
+            discuss_session_id: session,
             position: 3,
             role: "assistant".to_owned(),
             acp_session_id: None,
@@ -1656,7 +1656,7 @@ mod tests {
 
     #[test]
     fn repeated_snapshot_offset_consumes_only_new_events() {
-        let session = SluiceSessionId::new();
+        let session = DiscussSessionId::new();
         let first = event(
             session,
             "session/update",
@@ -1706,7 +1706,7 @@ mod tests {
 
     #[test]
     fn reconnect_skips_old_retained_events_at_the_epoch_start_offset() {
-        let session = SluiceSessionId::new();
+        let session = DiscussSessionId::new();
         let old = event(
             session,
             "session/update",
@@ -1745,9 +1745,9 @@ mod tests {
 
     #[test]
     fn persisted_refresh_replaces_by_identity_and_reconnect_marks_boundary() {
-        let session = SluiceSessionId::new();
+        let session = DiscussSessionId::new();
         let record = DiscussChatTurnRecord {
-            sluice_session_id: session,
+            discuss_session_id: session,
             position: 4,
             role: "assistant".to_owned(),
             acp_session_id: None,
@@ -1774,7 +1774,7 @@ mod tests {
         let refreshed = DiscussChatTurnRecord {
             position: 4,
             role: "assistant".to_owned(),
-            sluice_session_id: session,
+            discuss_session_id: session,
             acp_session_id: None,
             content_json: r#"{"text":"refreshed"}"#.to_owned(),
             created_at: 1,
@@ -1803,9 +1803,9 @@ mod tests {
 
     #[test]
     fn ignored_other_session_events_do_not_hide_the_persisted_live_boundary() {
-        let session = SluiceSessionId::new();
+        let session = DiscussSessionId::new();
         let record = DiscussChatTurnRecord {
-            sluice_session_id: session,
+            discuss_session_id: session,
             position: 1,
             role: "assistant".to_owned(),
             acp_session_id: None,
@@ -1813,7 +1813,7 @@ mod tests {
             created_at: 0,
         };
         let ignored = event(
-            SluiceSessionId::new(),
+            DiscussSessionId::new(),
             "session/update",
             serde_json::json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"wrong session"}}),
         );
@@ -1835,7 +1835,7 @@ mod tests {
 
     #[test]
     fn unknown_dispatch_is_retained_honestly() {
-        let event = event(SluiceSessionId::new(), "future/method", serde_json::json!({}));
+        let event = event(DiscussSessionId::new(), "future/method", serde_json::json!({}));
         assert_eq!(
             decode_event(&event),
             Some(DispatchProjection::Unknown {
@@ -1846,7 +1846,7 @@ mod tests {
 
     #[test]
     fn bounded_projection_reports_dropped_items_without_exceeding_its_limit() {
-        let session = SluiceSessionId::new();
+        let session = DiscussSessionId::new();
         let mut projection = TranscriptProjection::default();
         for position in 0..TRANSCRIPT_LIMIT + 2 {
             projection.push(TranscriptItem::Turn(Turn {
@@ -1873,7 +1873,7 @@ mod tests {
 
     #[test]
     fn request_notification_response_and_malformed_shapes_remain_distinct() {
-        let session = SluiceSessionId::new();
+        let session = DiscussSessionId::new();
         let request = dispatch_event(
             session,
             AcpDispatchPayload::Request {
@@ -1910,7 +1910,7 @@ mod tests {
 
     #[test]
     fn image_code_and_table_payloads_project_to_typed_parts() {
-        let session = SluiceSessionId::new();
+        let session = DiscussSessionId::new();
         let image = event(
             session,
             "session/update",
@@ -1947,7 +1947,7 @@ mod tests {
     fn assistant_copy_preserves_markdown_code_and_tables_but_excludes_thoughts_and_tools() {
         let turn = Turn {
             identity: TurnIdentity::Persisted {
-                session: SluiceSessionId::new(),
+                session: DiscussSessionId::new(),
                 position: 1,
             },
             speaker: Speaker::Assistant,
@@ -1989,7 +1989,7 @@ mod tests {
 
     #[test]
     fn advertised_commands_and_config_are_decoded_from_corv_metadata_shape() {
-        let session = SluiceSessionId::new();
+        let session = DiscussSessionId::new();
         let commands = event_with_params(
             session,
             "session/update",
@@ -2019,7 +2019,7 @@ mod tests {
 
     #[test]
     fn tool_call_updates_merge_by_provider_tool_identity_without_opening_locations() {
-        let session = SluiceSessionId::new();
+        let session = DiscussSessionId::new();
         let opened = event(
             session,
             "session/update",
@@ -2061,14 +2061,14 @@ mod tests {
 
     #[test]
     fn stop_reason_completes_the_active_assistant_turn() {
-        let session = SluiceSessionId::new();
+        let session = DiscussSessionId::new();
         let chunk = event(
             session,
             "session/update",
             serde_json::json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"reply"}}),
         );
         let stop = std::sync::Arc::new(DiscussStreamEvent::AgentMessage {
-            sluice_session_id: session,
+            discuss_session_id: session,
             acp_session_id: "provider-session".into(),
             payload: serde_json::from_value(
                 serde_json::json!({"kind":"stopReason","sessionId":"provider-session","stopReason":"end_turn"}),
@@ -2088,7 +2088,7 @@ mod tests {
 
     #[test]
     fn activity_stops_at_the_current_epoch_turn_boundary() {
-        let session = SluiceSessionId::new();
+        let session = DiscussSessionId::new();
         let chunk = event(
             session,
             "session/update",
@@ -2110,7 +2110,7 @@ mod tests {
         );
         assert!(latest_stream_activity_is_active(&VecDeque::from([plan]), 0));
         let stop = std::sync::Arc::new(DiscussStreamEvent::AgentMessage {
-            sluice_session_id: session,
+            discuss_session_id: session,
             acp_session_id: "provider-session".into(),
             payload: serde_json::from_value(
                 serde_json::json!({"kind":"stopReason","sessionId":"provider-session","stopReason":"end_turn"}),
@@ -2123,7 +2123,7 @@ mod tests {
         assert!(!latest_stream_activity_is_active(&events, 2));
 
         let failed = std::sync::Arc::new(DiscussStreamEvent::SessionFailed {
-            sluice_session_id: session,
+            discuss_session_id: session,
             error: corv::DiscussError::ProtocolError {
                 message: "session failed".to_owned(),
             },

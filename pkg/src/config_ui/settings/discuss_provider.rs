@@ -1,23 +1,168 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
+use agent_client_protocol::schema::v1::{EnvVariable, McpServer, McpServerStdio};
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, EventEmitter, IntoElement, Render, Window, div, px};
 use gpui_kit::component::{
     Disableable as _,
     input::{Input, InputContentType, InputEvent, InputState},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::{runtime::Handle, sync::oneshot};
 
-use aves::bus::BusRpcContext;
-use corv::{AcpProvider, AddProviderInput, DiscussSettings, dispatch_add_provider};
+use aves::{
+    bus::BusRpcContext,
+    config::{ConfigError, SaveConfigSectionInput, dispatch_save_config_section},
+};
+use corv::{
+    AcpProvider, AddProviderInput, DiscoveryOutcome, DiscussSettings, ListProvidersInput, ProviderLaunch,
+    ProviderRuntimeState, dispatch_add_provider, dispatch_list_providers,
+};
 
 use crate::application_ui::{components::Button, labels::discuss_settings as labels};
 use crate::utils::error::YachError;
 
 const SECTION: &str = "discuss";
 
-pub(super) struct ProviderEditor {
+/// A configured provider whose registration failed, with its typed cause for display.
+pub(crate) struct ProviderFailure {
+    pub(crate) provider_name: String,
+    pub(crate) error: YachError,
+}
+
+/// Configured providers usable now, plus one failure for each provider that did not start.
+pub(crate) struct ConfiguredProviders {
+    pub(crate) available: Vec<String>,
+    pub(crate) failures: Vec<ProviderFailure>,
+}
+
+/// A persisted discovery choice: `chosen` is set only after authoritative confirmation.
+pub(crate) struct DiscoveryPersistence {
+    pub(crate) chosen: Option<String>,
+    pub(crate) failures: Vec<ProviderFailure>,
+}
+
+/// Registers each configured provider missing from the runtime and returns one failure per provider that did not start.
+async fn register_missing(
+    context: &BusRpcContext,
+    agents: &HashMap<String, AcpProvider>,
+    runtime: &[ProviderRuntimeState],
+) -> Vec<ProviderFailure> {
+    let mut failures = Vec::new();
+    for (name, spec) in agents {
+        if runtime
+            .iter()
+            .any(|provider| &provider.provider_name == name)
+        {
+            continue;
+        }
+        let input = AddProviderInput {
+            provider_name: name.clone(),
+            provider_spec: spec.clone(),
+        };
+        if let Err(error) = dispatch_add_provider(context, input).await {
+            tracing::warn!(provider = %name, ?error, "configured provider could not be registered");
+            failures.push(ProviderFailure {
+                provider_name: name.clone(),
+                error: error.into(),
+            });
+        }
+    }
+    failures
+}
+
+/// Loads configured providers. A failed registration affects only its own provider.
+pub(crate) async fn configured_providers(context: &BusRpcContext) -> Result<ConfiguredProviders, YachError> {
+    let settings = crate::config_ui::edit::read_section::<DiscussSettings>(context, SECTION).await?;
+    let runtime = dispatch_list_providers(context, ListProvidersInput {}).await?;
+    let failures = register_missing(context, &settings.agents, &runtime.providers).await;
+    let confirmed = dispatch_list_providers(context, ListProvidersInput {}).await?;
+    let mut available: Vec<String> = settings
+        .agents
+        .keys()
+        .filter(|name| {
+            confirmed
+                .providers
+                .iter()
+                .any(|provider| &provider.provider_name == *name)
+        })
+        .cloned()
+        .collect();
+    available.sort();
+    Ok(ConfiguredProviders { available, failures })
+}
+
+/// Builds the ACP stdio provider for a discovered launch through typed SDK constructors.
+fn discovered_provider(launch: &ProviderLaunch) -> AcpProvider {
+    let env = launch
+        .env
+        .iter()
+        .map(|variable| EnvVariable::new(variable.name.clone(), variable.value.clone()))
+        .collect();
+    let server = McpServerStdio::new(launch.name.clone(), launch.command.clone())
+        .args(launch.args.clone())
+        .env(env);
+    AcpProvider::from(McpServer::Stdio(server))
+}
+
+/// Merges discovery into persisted providers. `chosen` is set only after authoritative confirmation.
+pub(crate) async fn persist_discovered_providers(
+    context: &BusRpcContext,
+    outcome: &DiscoveryOutcome,
+    chosen_id: &str,
+) -> Result<DiscoveryPersistence, YachError> {
+    let incomplete = DiscoveryPersistence {
+        chosen: None,
+        failures: Vec::new(),
+    };
+    if !outcome.path_lookup_complete
+        || !outcome
+            .providers
+            .iter()
+            .any(|provider| provider.id == chosen_id)
+    {
+        return Ok(incomplete);
+    }
+
+    let mut settings = crate::config_ui::edit::read_section::<DiscussSettings>(context, SECTION).await?;
+    for provider in &outcome.providers {
+        if !settings.agents.contains_key(&provider.id) {
+            settings
+                .agents
+                .insert(provider.id.clone(), discovered_provider(&provider.launch));
+        }
+    }
+    let expected = serde_json::to_value(&settings.agents).map_err(ConfigError::from)?;
+    dispatch_save_config_section(
+        context,
+        SaveConfigSectionInput {
+            section: SECTION.to_owned(),
+            value: json!({ "agents": expected }),
+        },
+    )
+    .await?;
+
+    let saved = crate::config_ui::edit::read_section::<DiscussSettings>(context, SECTION).await?;
+    if serde_json::to_value(&saved.agents).map_err(ConfigError::from)? != expected {
+        return Ok(incomplete);
+    }
+    let runtime = dispatch_list_providers(context, ListProvidersInput {}).await?;
+    let failures = register_missing(context, &saved.agents, &runtime.providers).await;
+    let confirmed = crate::config_ui::edit::read_section::<DiscussSettings>(context, SECTION).await?;
+    let runtime = dispatch_list_providers(context, ListProvidersInput {}).await?;
+    let confirmed_chosen = serde_json::to_value(&confirmed.agents).map_err(ConfigError::from)? == expected
+        && runtime
+            .providers
+            .iter()
+            .any(|provider| provider.provider_name == chosen_id);
+    Ok(DiscoveryPersistence {
+        chosen: confirmed_chosen.then(|| chosen_id.to_owned()),
+        failures,
+    })
+}
+
+pub(crate) struct ProviderEditor {
     provider_name: String,
     is_new: bool,
     draft: Value,
@@ -35,8 +180,9 @@ pub(super) struct ProviderEditor {
     _subscriptions: Vec<gpui::Subscription>,
 }
 
-pub(super) enum ProviderEditEvent {
+pub(crate) enum ProviderEditEvent {
     Saved {
+        provider_name: String,
         settings: DiscussSettings,
         providers: Vec<corv::ProviderRuntimeState>,
     },
@@ -116,7 +262,7 @@ impl ProviderEditor {
         let fields = self
             .inputs
             .iter()
-            .filter(|(key, _)| matches!(key.as_str(), "args" | "env" | "headers" | "sluice_mcp_enabled"))
+            .filter(|(key, _)| matches!(key.as_str(), "args" | "env" | "headers" | "application_mcp_enabled"))
             .map(|(key, input)| (key.as_str(), input.read(cx).value().to_string()));
         let (provider, expected) = match assemble_provider(
             &self.provider_name,
@@ -204,7 +350,11 @@ impl ProviderEditor {
             self.confirmation_error = false;
             self.refresh_error = None;
             self.submit_error = None;
-            cx.emit(ProviderEditEvent::Saved { settings, providers });
+            cx.emit(ProviderEditEvent::Saved {
+                provider_name: self.provider_name.clone(),
+                settings,
+                providers,
+            });
         } else {
             self.confirmation_error = true;
         }
@@ -300,9 +450,9 @@ fn assemble_provider<'a>(
     for (key, text) in fields {
         let value = serde_json::from_str::<Value>(&text).map_err(|_| AssemblyError::Field)?;
         match key {
-            "sluice_mcp_enabled" if value.is_boolean() => edited[key] = value,
+            "application_mcp_enabled" if value.is_boolean() => edited[key] = value,
             "args" | "env" | "headers" if value.is_array() => edited[key] = value,
-            "args" | "env" | "headers" | "sluice_mcp_enabled" => return Err(AssemblyError::Field),
+            "args" | "env" | "headers" | "application_mcp_enabled" => return Err(AssemblyError::Field),
             _ => continue,
         }
     }
@@ -338,7 +488,7 @@ mod tests {
                 "options": {"reasoning": "high", "temperature": 0.2}
             },
             "workspace_copy_sources": ["notes"],
-            "sluice_mcp_enabled": true
+            "application_mcp_enabled": true
         })
     }
 
@@ -366,7 +516,31 @@ mod tests {
             })
         );
         assert_eq!(assembled["workspace_copy_sources"], json!(["notes"]));
-        assert_eq!(assembled["sluice_mcp_enabled"], true);
+        assert_eq!(assembled["application_mcp_enabled"], true);
+    }
+
+    #[test]
+    fn application_mcp_choice_is_applied_without_changing_other_provider_fields() {
+        let draft = provider_fixture();
+        let (_, assembled) = assemble_provider(
+            "provider-id",
+            &draft,
+            r#"{"model":"careful","options":{"reasoning":"high","temperature":0.2}}"#,
+            r#"["notes"]"#,
+            [("application_mcp_enabled", "false".to_owned())],
+        )
+        .expect("valid provider with tools disabled");
+
+        let (_, mut expected) = assemble_provider(
+            "provider-id",
+            &draft,
+            r#"{"model":"careful","options":{"reasoning":"high","temperature":0.2}}"#,
+            r#"["notes"]"#,
+            std::iter::empty(),
+        )
+        .expect("valid original provider");
+        expected["application_mcp_enabled"] = json!(false);
+        assert_eq!(assembled, expected);
     }
 
     #[test]
@@ -394,7 +568,7 @@ impl Render for ProviderEditor {
             .is_new
             .then(|| self.input("providerName", self.provider_name.clone(), window, cx));
         let kind = self.draft["type"].as_str().unwrap_or_default();
-        let is_stdio = kind == "stdio";
+        let is_stdio = kind == "stdio" || (kind.is_empty() && self.draft.get("command").is_some());
         let is_acp = kind == "acp";
         let name = self.input(
             "name",
@@ -437,8 +611,8 @@ impl Render for ProviderEditor {
             )
         });
         let tools = self.input(
-            "sluice_mcp_enabled",
-            self.draft["sluice_mcp_enabled"].to_string(),
+            "application_mcp_enabled",
+            self.draft["application_mcp_enabled"].to_string(),
             window,
             cx,
         );
@@ -560,7 +734,7 @@ impl ProviderEditor {
     }
 }
 
-pub(super) fn view(
+pub(crate) fn view(
     cx: &mut App,
     name: String,
     value: Value,

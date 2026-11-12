@@ -1,0 +1,12 @@
+{
+  "model": "openai/gpt-image-2",
+  "card": "myself-r14-2",
+  "references": [
+    "docs/design/03.shipped/product/2026-10-29-dashboard-fixed-values/yach-app-dashboard.png",
+    "docs/design/03.shipped/product/2026-10-29-dashboard-fixed-values/yach-chat-locked.png",
+    "docs/design/03.shipped/product/2026-10-29-dashboard-fixed-values/yach-app-settings.png",
+    "docs/design/01.designing/brand/bill/bill-welcome.png"
+  ],
+  "prompt": "Edit the attached first image in place. Keep everything else exactly as it is: same layout, text, colours, fonts, lines, boxes and spacing; Tokyo Night navy, no glow, no shadows. Change: Replace the three Bill pictures at the top right with three smaller perforated postage stamps in a short row, each about two thirds of the current size, each stamp holding the same yak scene inside a white perforated border with its label inside the stamp (Bill 02r, Bill 02c, Bill 03 · Context), slightly rotated by a degree or two; keep \"5 of 10 Bills · All Bills →\" beside them.",
+  "approved": true
+}

@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use aves::bus::BusRpcContext;
+use corv::DiscussSessionId;
 use gpui::{App, AppContext as _, Context, Entity, Task, Window};
 use tokio::{
     runtime::Handle,
@@ -14,10 +15,12 @@ use crate::application_runtime::{
 };
 use crate::backend::YachBackend;
 use crate::bridges::{DiscussBridge, watch_bus};
+use crate::chat_ui::ChatPage;
 use crate::config_ui::{self, ApplicationSettings, KeyboardShortcuts};
 use crate::gate::GateSudoService;
 use crate::project::ProjectSudoService;
 use crate::ticket::TicketSudoService;
+use crate::user::UserSudoService;
 use crate::utils::events::YachBroadcast;
 
 use super::super::overlays::coordinator::{UserInterfaceStatePersistence, UserInterfaceStateWriter};
@@ -26,6 +29,36 @@ use super::view::YachUserInterface;
 
 pub(crate) type SettingsSurfaceClose = Box<dyn Fn(&mut Window, &mut App)>;
 
+/// Prepared inputs for a retained chat bound to an existing Discuss session.
+#[derive(Clone)]
+pub(crate) struct EmbeddedChatInputs {
+    pub(crate) bridge: DiscussBridge,
+    pub(crate) reading: watch::Receiver<AssistantReadingSettings>,
+    pub(crate) config_dir: PathBuf,
+}
+
+impl EmbeddedChatInputs {
+    pub(crate) fn bind(
+        &self,
+        id: DiscussSessionId,
+        domains: &DomainServices,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<ChatPage> {
+        cx.new(|cx| {
+            ChatPage::new_embedded(
+                self.bridge.clone(),
+                domains,
+                self.reading.clone(),
+                id,
+                false,
+                window,
+                cx,
+            )
+        })
+    }
+}
+
 /// In-process domain authorities and executor for retained UI surfaces.
 #[derive(Clone)]
 pub(crate) struct DomainServices {
@@ -33,6 +66,7 @@ pub(crate) struct DomainServices {
     pub(crate) project: Arc<dyn ProjectSudoService>,
     pub(crate) ticket: Arc<dyn TicketSudoService>,
     pub(crate) gate: Arc<dyn GateSudoService>,
+    pub(crate) user: Arc<dyn UserSudoService>,
     pub(crate) runtime: Handle,
     subscribe: Arc<dyn Fn() -> broadcast::Receiver<YachBroadcast> + Send + Sync>,
     generation: watch::Sender<u64>,
@@ -63,6 +97,7 @@ impl DomainServices {
             project: crate::project::unavailable_test_service(),
             ticket: crate::ticket::unavailable_test_service(),
             gate: crate::gate::unavailable_test_service(),
+            user: crate::user::unavailable_test_service(),
             runtime,
             subscribe: Arc::new(move || broadcasts.subscribe()),
             generation,
@@ -116,6 +151,7 @@ impl UserInterfaceInputs {
             project: application.project_sudo_service(),
             ticket: application.ticket_sudo_service(),
             gate: application.gate_sudo_service(),
+            user: application.user_sudo_service(),
             runtime: runtime.clone(),
             subscribe: {
                 let application = Arc::clone(&application);
@@ -178,7 +214,9 @@ impl UserInterfaceSurfaces for LiveSettingsSurfaceFactory {
     }
     fn watch_events(&self, cx: &mut Context<YachUserInterface>) -> UserInterfaceEventTasks {
         UserInterfaceEventTasks {
-            discuss: self.discuss.watch_view(cx),
+            discuss: self
+                .discuss
+                .watch_view_with(cx, |shell, cx| shell.welcome_bridge_changed(cx)),
             bus: watch_bus(&self.application, cx, |view, event| view.record_domain_event(event)),
         }
     }

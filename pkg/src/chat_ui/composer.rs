@@ -1,8 +1,8 @@
 use std::{collections::VecDeque, sync::Arc};
 
 use corv::{
-    DiscussError, DiscussStreamEvent, DiscussSubagentRecord, DiscussSubagentSurfaceState, DiscussTodoStatus,
-    DiscussUtilityPayload, InspectorBinding, SluiceSessionId,
+    DiscussError, DiscussSessionId, DiscussStreamEvent, DiscussSubagentRecord, DiscussSubagentSurfaceState,
+    DiscussTodoStatus, DiscussUtilityPayload, InspectorBinding,
 };
 use gpui::{
     AsyncWindowContext, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render, Subscription, Task,
@@ -69,13 +69,13 @@ pub(super) enum ComposerEvent {
     /// Returns to the dashboard after child disposal succeeds.
     BackToDashboard,
     /// Removes a parent session after inspector disposal succeeds.
-    RetireSession(SluiceSessionId),
+    RetireSession(DiscussSessionId),
     /// Projects the exact acknowledged send batch into its originating session stream.
     Acknowledge(AcknowledgedUserTurn),
 }
 
 struct InspectorSurface {
-    viewer_session_id: SluiceSessionId,
+    viewer_session_id: DiscussSessionId,
     capture_id: String,
     view: Entity<InspectorView>,
     _events: Subscription,
@@ -147,7 +147,7 @@ fn is_busy_rejection(error: &BridgeError) -> bool {
         if message == "user turn received while the prior turn is active")
 }
 
-fn retry_inspector_disposal(bridge: DiscussBridge, runtime: Handle, viewer: SluiceSessionId) {
+fn retry_inspector_disposal(bridge: DiscussBridge, runtime: Handle, viewer: DiscussSessionId) {
     runtime.spawn(async move {
         if bridge.dispose_inspector(viewer).await.is_err() && bridge.dispose_inspector(viewer).await.is_err() {
             tracing::error!(%viewer, "Inspector disposal retry failed after its composer was released");
@@ -170,7 +170,7 @@ fn is_restored_queue_duplicate(
 
 /// Retained composer controls over the page's session-owned message input.
 pub(super) struct Composer {
-    session_id: SluiceSessionId,
+    session_id: DiscussSessionId,
     read_only: bool,
     bridge: DiscussBridge,
     runtime: Handle,
@@ -179,7 +179,7 @@ pub(super) struct Composer {
     command_search: Entity<InputState>,
     commands: Vec<AdvertisedCommand>,
     utilities: Vec<DiscussUtilityPayload>,
-    parent_session_id: Option<SluiceSessionId>,
+    parent_session_id: Option<DiscussSessionId>,
     queue: QueuePresentation,
     pending_text: PendingTextQueue,
     restored_failed_text: Option<String>,
@@ -212,7 +212,7 @@ impl EventEmitter<ComposerEvent> for Composer {}
 impl Composer {
     /// Builds retained per-session input, command and inspector state.
     pub(super) fn new(
-        session_id: SluiceSessionId,
+        session_id: DiscussSessionId,
         bridge: DiscussBridge,
         runtime: Handle,
         commands: Vec<AdvertisedCommand>,
@@ -285,7 +285,7 @@ impl Composer {
     /// Applies a provider-command delivery; selection resets only when its advertised list changes.
     pub(super) fn update_advertised_commands(
         &mut self,
-        session_id: SluiceSessionId,
+        session_id: DiscussSessionId,
         commands: Vec<AdvertisedCommand>,
         cx: &mut Context<Self>,
     ) {
@@ -888,7 +888,7 @@ impl Composer {
         }).detach();
     }
 
-    fn dispose_inspector(&mut self, viewer_session_id: SluiceSessionId, cx: &mut Context<Self>) {
+    fn dispose_inspector(&mut self, viewer_session_id: DiscussSessionId, cx: &mut Context<Self>) {
         let Some(inspector) = &mut self.inspector else {
             return;
         };
@@ -1189,7 +1189,7 @@ impl Render for Composer {
 #[derive(Clone, Debug)]
 enum InspectorViewEvent {
     /// Requests one explicit disposal of this reserved viewer session.
-    Dispose(SluiceSessionId),
+    Dispose(DiscussSessionId),
     /// Routes table/image expansion through the existing fullscreen owner.
     Expand(TranscriptExpansion),
 }
@@ -1197,7 +1197,7 @@ enum InspectorViewEvent {
 /// Read-only child transcript bound to Corv's reserved viewer session.
 pub(super) struct InspectorView {
     binding: InspectorBinding,
-    parent_session_id: SluiceSessionId,
+    parent_session_id: DiscussSessionId,
     subagent: DiscussSubagentRecord,
     bridge: DiscussBridge,
     settings: AssistantReadingSettings,
@@ -1217,7 +1217,7 @@ impl InspectorView {
     /// Owns one observer task; dropping this view stops observation without cancelling its parent.
     fn new(
         binding: InspectorBinding,
-        parent_session_id: SluiceSessionId,
+        parent_session_id: DiscussSessionId,
         subagent: DiscussSubagentRecord,
         bridge: DiscussBridge,
         settings: AssistantReadingSettings,
@@ -1471,16 +1471,16 @@ fn reported_subagent_state(state: DiscussSubagentSurfaceState) -> &'static str {
     }
 }
 
-fn inspector_close_button_id(viewer_session_id: SluiceSessionId) -> String {
+fn inspector_close_button_id(viewer_session_id: DiscussSessionId) -> String {
     let mut id = String::from("chat-inspector-close:");
     id.push_str(&viewer_session_id.to_string());
     id
 }
 
 fn inspector_request_is_current(
-    requested_session: SluiceSessionId,
+    requested_session: DiscussSessionId,
     requested_generation: u64,
-    current_session: SluiceSessionId,
+    current_session: DiscussSessionId,
     current_generation: u64,
 ) -> bool {
     requested_session == current_session && requested_generation == current_generation
@@ -1527,8 +1527,8 @@ mod tests {
 
     #[test]
     fn late_inspector_binding_is_stale_after_session_or_generation_change() {
-        let parent = SluiceSessionId::new();
-        let other = SluiceSessionId::new();
+        let parent = DiscussSessionId::new();
+        let other = DiscussSessionId::new();
         assert!(inspector_request_is_current(parent, 4, parent, 4));
         assert!(!inspector_request_is_current(parent, 4, parent, 5));
         assert!(!inspector_request_is_current(parent, 4, other, 4));
@@ -1601,7 +1601,7 @@ mod tests {
 
     #[test]
     fn acknowledged_turn_requires_a_successful_send_result() {
-        let session = SluiceSessionId::new();
+        let session = DiscussSessionId::new();
         assert!(
             AcknowledgedUserTurn::from_dispatch_result(
                 &Err(BridgeError::ServiceUnavailable),
@@ -1627,7 +1627,7 @@ mod tests {
 
     #[test]
     fn queued_batch_acknowledges_the_same_joined_text_dispatched_to_its_session() {
-        let session = SluiceSessionId::new();
+        let session = DiscussSessionId::new();
         let mut queue = PendingTextQueue::default();
         queue.enqueue("first".to_owned());
         queue.enqueue("second".to_owned());

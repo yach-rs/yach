@@ -76,7 +76,7 @@ pub struct TicketStageDetail {
     pub approval_behavior: Option<ApprovalBehavior>,
     pub flow_name: Option<String>,
     pub actor: Option<String>,
-    pub session_id: Option<corv::SluiceSessionId>,
+    pub session_id: Option<corv::DiscussSessionId>,
     pub session_state: Option<super::types::InteractiveSessionState>,
     pub controller: Option<SessionDriver>,
     pub capabilities: Option<Vec<String>>,
@@ -122,7 +122,7 @@ pub struct TicketCapturedCanvas {
 pub(crate) enum TicketCanvasScripts<'a> {
     Current(Option<&'a ProjectCanvasScripts>),
     Captured(Option<&'a ProjectCanvasScripts>),
-    RawCapture(Option<ProjectCanvasScripts>),
+    RawCapture(Box<Option<ProjectCanvasScripts>>),
     Unavailable,
 }
 
@@ -262,6 +262,8 @@ impl TicketDetail {
                 .collect()
         });
         CanvasBuiltins {
+            project: None,
+            project_only: false,
             ticket: CanvasTicket {
                 title: full.then(|| self.view.ticket.title.clone()),
                 project_id: full.then(|| self.view.ticket.project_id.0.clone()),
@@ -335,7 +337,7 @@ impl TicketDetail {
                 })
             });
         if let Some(scripts) = record.and_then(decode_recorded_scripts) {
-            return TicketCanvasScripts::RawCapture(scripts);
+            return TicketCanvasScripts::RawCapture(Box::new(scripts));
         }
         TicketCanvasScripts::Current(self.current_scripts.as_ref())
     }

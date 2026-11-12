@@ -6,7 +6,9 @@ use crate::application_ui::commands::{
     BACK_TO_PROJECT_ID, COMMANDS, Command, CommandContext, CommandScope, MenuPlacement, MenuSection, MenuSubsection,
     install_handler,
 };
+use crate::application_ui::labels::switcher as switcher_labels;
 use crate::application_ui::labels::{chat as labels, palette as palette_labels, tickets_commands as ticket_labels};
+use crate::application_ui::overlays::workspace_selector::WorkspaceChoice;
 use crate::application_ui::shell::YachUserInterface;
 
 #[distributed_slice(COMMANDS)]
@@ -17,6 +19,118 @@ static QUIT_APPLICATION: &dyn Command = &QuitApplication;
 
 #[distributed_slice(COMMANDS)]
 static BACK_TO_PROJECT: &dyn Command = &BackToProject;
+
+#[distributed_slice(COMMANDS)]
+static OPEN_PROJECT_FLYOVER: &dyn Command = &OpenProjectFlyover;
+
+#[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
+#[action(namespace = yach, no_json)]
+struct OpenProjectFlyover;
+
+impl Command for OpenProjectFlyover {
+    fn id(&self) -> &'static str {
+        crate::ticket_ui::OPEN_PROJECT_FLYOVER_ID
+    }
+    fn label(&self) -> &'static str {
+        crate::application_ui::labels::project_view::OPEN_FLYOVER
+    }
+    fn scope(&self) -> CommandScope {
+        CommandScope::Project
+    }
+    fn default_shortcut(&self) -> Option<&'static str> {
+        Some("secondary-alt-p")
+    }
+    fn menu(&self) -> Option<MenuPlacement> {
+        None
+    }
+    fn execute(
+        &self,
+        shell: &mut YachUserInterface,
+        context: CommandContext,
+        window: &mut Window,
+        cx: &mut Context<YachUserInterface>,
+    ) {
+        if let Some(project_id) = context.project_id() {
+            shell.open_project_flyover(project_id.clone(), window, cx);
+        }
+    }
+    fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
+        install_handler::<Self>(root, cx)
+    }
+}
+
+#[distributed_slice(COMMANDS)]
+static SHOW_MACHINE: &dyn Command = &ShowMachine;
+#[distributed_slice(COMMANDS)]
+static SHOW_AGENTS: &dyn Command = &ShowAgents;
+
+#[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
+#[action(namespace = yach, no_json)]
+struct ShowMachine;
+
+impl Command for ShowMachine {
+    fn id(&self) -> &'static str {
+        "yach.show-machine-projects"
+    }
+    fn label(&self) -> &'static str {
+        switcher_labels::SELECT_MACHINE
+    }
+    fn scope(&self) -> CommandScope {
+        CommandScope::Global
+    }
+    fn default_shortcut(&self) -> Option<&'static str> {
+        None
+    }
+    fn menu(&self) -> Option<MenuPlacement> {
+        None
+    }
+    fn execute(
+        &self,
+        shell: &mut YachUserInterface,
+        _: CommandContext,
+        _: &mut Window,
+        cx: &mut Context<YachUserInterface>,
+    ) {
+        shell.select_project_collection(WorkspaceChoice::Machine, cx);
+    }
+    fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
+        install_handler::<Self>(root, cx)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
+#[action(namespace = yach, no_json)]
+struct ShowAgents;
+
+impl Command for ShowAgents {
+    fn id(&self) -> &'static str {
+        "yach.show-agent-projects"
+    }
+    fn label(&self) -> &'static str {
+        switcher_labels::SELECT_AGENTS
+    }
+    fn scope(&self) -> CommandScope {
+        CommandScope::Global
+    }
+    fn default_shortcut(&self) -> Option<&'static str> {
+        None
+    }
+    fn menu(&self) -> Option<MenuPlacement> {
+        None
+    }
+    fn execute(
+        &self,
+        shell: &mut YachUserInterface,
+        _: CommandContext,
+        _: &mut Window,
+        cx: &mut Context<YachUserInterface>,
+    ) {
+        shell.select_project_collection(WorkspaceChoice::Agents, cx);
+    }
+    fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
+        install_handler::<Self>(root, cx)
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
 #[action(namespace = yach, no_json)]

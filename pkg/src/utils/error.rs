@@ -30,6 +30,7 @@ use crate::project::ProjectError;
 #[cfg(feature = "qa")]
 use crate::qa::QaError;
 use crate::ticket::{TicketError, TicketStorageError};
+use crate::user::UserError;
 
 /// Typed failures from Yach's application and composed domains.
 #[derive(Debug, Error)]
@@ -88,6 +89,9 @@ pub enum YachError {
     /// A Ticket operation failed.
     #[error(transparent)]
     Ticket(#[from] TicketError),
+    /// A User operation failed.
+    #[error(transparent)]
+    User(#[from] UserError),
     /// Two compiled-in commands declared the same stable identity.
     #[error("{}", labels::duplicate_command_id(.0))]
     DuplicateCommandId(&'static str),
@@ -140,6 +144,7 @@ pub(crate) fn client_error_details(error: &YachError) -> Value {
         YachError::Project(error) => ("project", error.rpc_code()),
         YachError::Gate(error) => ("gate", error.rpc_code()),
         YachError::Ticket(error) => ("ticket", error.rpc_code()),
+        YachError::User(error) => ("user", error.rpc_code()),
         YachError::DuplicateCommandId(_) => ("yach", "duplicate_command_id"),
         YachError::Tray(_) => ("yach", "tray"),
         YachError::Menu(_) => ("yach", "menu"),

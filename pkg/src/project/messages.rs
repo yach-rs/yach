@@ -1,16 +1,20 @@
 use aves::bus::BusRpcContext;
-use aves::flow::{FlowExecutionId, FlowId};
+use aves::flow::{FlowDefinition, FlowExecutionId, FlowId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::oneshot;
 
+use super::caches::{CacheMapping, CacheMode};
+use super::canvas::ProjectCanvasContext;
 use super::domain::ProjectDomain;
 use super::scripts::{CanvasTab, ProjectCanvasScripts, ResolvedCanvasScript, ScriptSurface};
 use super::types::{
     Project, ProjectCommitBack, ProjectError, ProjectLandingState, ProjectPermissionSet, ProjectRecordDependency,
-    ProjectSlotDefinition, ProjectTicketCommit, ProjectWorkspaceIntent,
+    ProjectSlotDefinition, ProjectTaskView, ProjectTicketCommit, ProjectWorkspaceIntent,
 };
-use crate::project::workspace::{RecordColumns, WorkspaceCancelMode};
+use crate::project::workspace::{
+    ProjectDirtyCount, ProjectGitHistory, ProjectRefComparison, RecordColumns, WorkspaceCancelMode,
+};
 use crate::ticket::TicketId;
 
 /// Project actor request routed over the application bus.
@@ -63,6 +67,39 @@ pub enum ProjectRequestPayload {
         response_variant = "ProjectTicketsListed"
     )]
     ListProjectTickets { project_id: String },
+    #[operation(name = "listProjectCaches", kind = "query", response = ProjectCachesListedOutput, response_variant = "ProjectCachesListed")]
+    ListProjectCaches { project_id: String },
+    #[privileged(reason = "Only the user may authorize a cache source")]
+    #[serde(skip)]
+    AddProjectCache {
+        project_id: String,
+        label: String,
+        source: String,
+        destination: String,
+        mode: CacheMode,
+    },
+    #[privileged(reason = "Only the user may change authorized cache mappings")]
+    #[serde(skip)]
+    RemoveProjectCache { project_id: String, id: String },
+    #[operation(name = "attachProjectTask", kind = "mutation", response = ProjectTaskAttachedOutput, response_variant = "ProjectTaskAttached")]
+    AttachProjectTask {
+        project_id: String,
+        name: String,
+        schedule: String,
+        definition: FlowDefinition,
+    },
+    #[operation(name = "listProjectTasks", kind = "query", response = ProjectTasksListedOutput, response_variant = "ProjectTasksListed")]
+    ListProjectTasks { project_id: String },
+    #[operation(name = "readProjectGitHistory", kind = "query", response = ProjectGitHistoryReadOutput, response_variant = "ProjectGitHistoryRead")]
+    ReadProjectGitHistory { project_id: String },
+    #[operation(name = "getProjectCanvasContext", kind = "query", response = ProjectCanvasContextFoundOutput, response_variant = "ProjectCanvasContextFound")]
+    GetProjectCanvasContext { project_id: String },
+    #[operation(name = "compareProjectTicketRef", kind = "query", response = ProjectTicketRefComparedOutput, response_variant = "ProjectTicketRefCompared")]
+    CompareProjectTicketRef { project_id: String, name: String },
+    #[operation(name = "readProjectDirtyCount", kind = "query", response = ProjectDirtyCountReadOutput, response_variant = "ProjectDirtyCountRead")]
+    ReadProjectDirtyCount { project_id: String },
+    #[operation(name = "compareProjectUserCopy", kind = "query", response = ProjectUserCopyComparedOutput, response_variant = "ProjectUserCopyCompared")]
+    CompareProjectUserCopy { project_id: String },
     #[operation(name = "upsertProjectSlotDefinition", kind = "mutation", response = ProjectSlotDefinitionUpsertedOutput, response_variant = "ProjectSlotDefinitionUpserted")]
     UpsertProjectSlotDefinition {
         project_id: String,
@@ -71,6 +108,14 @@ pub enum ProjectRequestPayload {
     },
     #[operation(name = "listProjectSlotDefinitions", kind = "query", response = ProjectSlotDefinitionsListedOutput, response_variant = "ProjectSlotDefinitionsListed")]
     ListProjectSlotDefinitions { project_id: String },
+    #[operation(name = "upsertProjectSlotValue", kind = "mutation", response = ProjectSlotValueUpsertedOutput, response_variant = "ProjectSlotValueUpserted")]
+    UpsertProjectSlotValue {
+        project_id: String,
+        name: String,
+        value: Value,
+    },
+    #[operation(name = "listProjectSlotValues", kind = "query", response = ProjectSlotValuesListedOutput, response_variant = "ProjectSlotValuesListed")]
+    ListProjectSlotValues { project_id: String },
     #[operation(name = "defineProjectPermissionSet", kind = "mutation", response = ProjectPermissionSetDefinedOutput, response_variant = "ProjectPermissionSetDefined")]
     DefineProjectPermissionSet {
         project_id: String,
@@ -80,7 +125,11 @@ pub enum ProjectRequestPayload {
     #[operation(name = "listProjectPermissionSets", kind = "query", response = ProjectPermissionSetsListedOutput, response_variant = "ProjectPermissionSetsListed")]
     ListProjectPermissionSets { project_id: String },
     #[operation(name = "uploadGlobalCanvasScripts", kind = "mutation", response = GlobalCanvasScriptsUploadedOutput, response_variant = "GlobalCanvasScriptsUploaded")]
-    UploadGlobalCanvasScripts { scripts: ProjectCanvasScripts },
+    UploadGlobalCanvasScripts {
+        scripts: ProjectCanvasScripts,
+        #[serde(default)]
+        project_context: Option<ProjectCanvasContext>,
+    },
     #[operation(name = "uploadProjectCanvasScripts", kind = "mutation", response = ProjectCanvasScriptsUploadedOutput, response_variant = "ProjectCanvasScriptsUploaded")]
     UploadProjectCanvasScripts {
         project_id: String,
@@ -165,10 +214,15 @@ pub enum ProjectRequestPayload {
 )]
 mod responses {
     use super::{
-        Project, ProjectCanvasScripts, ProjectCommitBack, ProjectLandingState, ProjectPermissionSet,
-        ProjectRecordDependency, ProjectSlotDefinition, ProjectTicketCommit, RecordColumns, ResolvedCanvasScript,
+        CacheMapping, Project, ProjectCanvasContext, ProjectCanvasScripts, ProjectCommitBack, ProjectDirtyCount,
+        ProjectGitHistory, ProjectLandingState, ProjectPermissionSet, ProjectRecordDependency, ProjectRefComparison,
+        ProjectSlotDefinition, ProjectTaskView, ProjectTicketCommit, RecordColumns, ResolvedCanvasScript,
     };
+    use aves::flow::FlowId;
     use serde::{Deserialize, Serialize};
+    use serde_json::Value;
+    use std::collections::BTreeMap;
+    use uuid::Uuid;
 
     /// Responses to Project actor requests.
     #[aves::bus_responses]
@@ -189,11 +243,47 @@ mod responses {
         ProjectTicketsListed {
             ticket_ids: Vec<String>,
         },
+        ProjectCacheAdded {
+            mapping: CacheMapping,
+        },
+        ProjectCachesListed {
+            mappings: Vec<CacheMapping>,
+        },
+        ProjectCacheRemoved,
+        ProjectTaskAttached {
+            flow_id: FlowId,
+            trigger_id: Uuid,
+        },
+        ProjectTasksListed {
+            tasks: Vec<ProjectTaskView>,
+        },
+        ProjectGitHistoryRead {
+            history: ProjectGitHistory,
+        },
+        ProjectCanvasContextFound {
+            context: ProjectCanvasContext,
+        },
+        ProjectTicketRefCompared {
+            comparison: ProjectRefComparison,
+        },
+        ProjectDirtyCountRead {
+            count: ProjectDirtyCount,
+        },
+        ProjectUserCopyCompared {
+            comparison: ProjectRefComparison,
+        },
         ProjectSlotDefinitionUpserted {
             definition: ProjectSlotDefinition,
         },
         ProjectSlotDefinitionsListed {
             definitions: Vec<ProjectSlotDefinition>,
+        },
+        ProjectSlotValueUpserted {
+            name: String,
+            value: Value,
+        },
+        ProjectSlotValuesListed {
+            values: BTreeMap<String, Value>,
         },
         ProjectPermissionSetDefined {
             permission_set: ProjectPermissionSet,
@@ -240,11 +330,14 @@ mod responses {
 
 pub use responses::{
     CanvasScriptResolvedOutput, CurrentScriptsReadOutput, GlobalCanvasScriptsUploadedOutput, LandingColumnsReadOutput,
-    ProjectCanvasScriptsUploadedOutput, ProjectCreatedOutput, ProjectFoundOutput, ProjectPermissionSetDefinedOutput,
-    ProjectPermissionSetsListedOutput, ProjectRenamedOutput, ProjectResponse, ProjectRootValidatedOutput,
-    ProjectSlotDefinitionUpsertedOutput, ProjectSlotDefinitionsListedOutput, ProjectTicketsListedOutput,
-    ProjectsListedOutput, RecordDependencyCheckedOutput, StageCommittedBackOutput, StageLandingReadOutput,
-    TicketCanvasScriptsUploadedOutput, TicketCommitResolvedOutput, WorkLocationReadOutput,
+    ProjectCacheAddedOutput, ProjectCacheRemovedOutput, ProjectCachesListedOutput, ProjectCanvasContextFoundOutput,
+    ProjectCanvasScriptsUploadedOutput, ProjectCreatedOutput, ProjectDirtyCountReadOutput, ProjectFoundOutput,
+    ProjectGitHistoryReadOutput, ProjectPermissionSetDefinedOutput, ProjectPermissionSetsListedOutput,
+    ProjectRenamedOutput, ProjectResponse, ProjectRootValidatedOutput, ProjectSlotDefinitionUpsertedOutput,
+    ProjectSlotDefinitionsListedOutput, ProjectSlotValueUpsertedOutput, ProjectSlotValuesListedOutput,
+    ProjectTaskAttachedOutput, ProjectTasksListedOutput, ProjectTicketRefComparedOutput, ProjectTicketsListedOutput,
+    ProjectUserCopyComparedOutput, ProjectsListedOutput, RecordDependencyCheckedOutput, StageCommittedBackOutput,
+    StageLandingReadOutput, TicketCanvasScriptsUploadedOutput, TicketCommitResolvedOutput, WorkLocationReadOutput,
     WorkspaceCancelModeSetOutput, WorkspaceIntentSavedOutput,
 };
 

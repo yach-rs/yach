@@ -1,13 +1,13 @@
 use aves::bus::BusRpcContext;
 use aves::flow::{FlowExecutionId, FlowId};
-use corv::{DiscussError, SluiceSessionId};
+use corv::{DiscussError, DiscussSessionId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use tokio::sync::oneshot;
 
-use super::capabilities::{FlowPermissionGrant, PermissionSet};
+use super::capabilities::{CapabilitySubject, FlowPermissionGrant, PermissionRule, PermissionSet};
 use super::capture::TicketLandingCapture;
 use super::domain::TicketDomain;
 use super::join_results::JoinOutcome;
@@ -34,12 +34,13 @@ pub enum TicketRequestPayload {
         title: String,
         entries: Vec<SequenceDefinition>,
     },
-    #[privileged(reason = "Only a user may create an interactive stage with override approval")]
-    #[serde(skip)]
+    #[operation(name = "createJustDoIt", kind = "mutation", response = JustDoItCreatedOutput, response_variant = "JustDoItCreated")]
     CreateJustDoIt {
         project_id: String,
         title: String,
         provider: String,
+        #[serde(default)]
+        creation_key: Option<String>,
     },
     #[operation(name = "setUpcomingStages", kind = "mutation", response = UpcomingStagesSetOutput, response_variant = "UpcomingStagesSet")]
     SetUpcomingStages {
@@ -96,11 +97,36 @@ pub enum TicketRequestPayload {
     #[serde(skip)]
     ListPendingOpeningEffects,
     #[operation(name = "getSessionDriver", kind = "query", response = SessionDriverFoundOutput, response_variant = "SessionDriverFound")]
-    GetSessionDriver { session_id: SluiceSessionId },
+    GetSessionDriver { session_id: DiscussSessionId },
     #[operation(name = "listPermissionSets", kind = "query", response = PermissionSetsListedOutput, response_variant = "PermissionSetsListed")]
     ListPermissionSets,
     #[operation(name = "addPermissionSet", kind = "mutation", response = PermissionSetAddedOutput, response_variant = "PermissionSetAdded")]
     AddPermissionSet { id: String, name: String },
+    #[operation(name = "setPermissionRules", kind = "mutation", response = PermissionRulesSetOutput, response_variant = "PermissionRulesSet")]
+    SetPermissionRules {
+        project_id: Option<String>,
+        id: String,
+        rules: Vec<PermissionRule>,
+    },
+    #[operation(name = "setCapabilityReferences", kind = "mutation", response = CapabilityReferencesSetOutput, response_variant = "CapabilityReferencesSet")]
+    SetCapabilityReferences {
+        project_id: String,
+        set_id: String,
+        references: Vec<String>,
+    },
+    #[operation(name = "setGlobalCapabilityReferences", kind = "mutation", response = GlobalCapabilityReferencesSetOutput, response_variant = "GlobalCapabilityReferencesSet")]
+    SetGlobalCapabilityReferences { set_id: String, references: Vec<String> },
+    #[operation(name = "setCapabilityAssignment", kind = "mutation", response = CapabilityAssignmentSetOutput, response_variant = "CapabilityAssignmentSet")]
+    SetCapabilityAssignment {
+        project_id: String,
+        subject: CapabilitySubject,
+        set_ids: Vec<String>,
+    },
+    #[operation(name = "resolveCapabilityAssignment", kind = "query", response = CapabilityAssignmentResolvedOutput, response_variant = "CapabilityAssignmentResolved")]
+    ResolveCapabilityAssignment {
+        project_id: String,
+        subject: CapabilitySubject,
+    },
     #[operation(name = "setFlowPermissionGrant", kind = "mutation", response = FlowPermissionGrantSetOutput, response_variant = "FlowPermissionGrantSet")]
     SetFlowPermissionGrant {
         flow_id: FlowId,
@@ -124,19 +150,22 @@ pub enum TicketRequestPayload {
     },
     #[privileged(reason = "Only the user may hand session control to a harness")]
     #[serde(skip)]
-    HandOverSession { session_id: SluiceSessionId },
+    HandOverSession { session_id: DiscussSessionId },
     #[privileged(reason = "Only the user may bring session control back to Yach")]
     #[serde(skip)]
-    TakeBackSession { session_id: SluiceSessionId },
+    TakeBackSession { session_id: DiscussSessionId },
     #[privileged(reason = "Join outcomes record internal session continuity evidence")]
     #[serde(skip)]
     RecordJoinOutcome { outcome: JoinOutcome },
     #[privileged(reason = "Join outcomes are internal session continuity evidence")]
     #[serde(skip)]
-    GetJoinOutcome { session_id: SluiceSessionId },
+    GetJoinOutcome { session_id: DiscussSessionId },
     #[privileged(reason = "Project reads its ticket identities from the Ticket owner")]
     #[serde(skip)]
     ListProjectTicketIds { project_id: String },
+    #[privileged(reason = "User verifies the durable Just-do-it stage marker")]
+    #[serde(skip)]
+    IsJustDoItStage { ticket_id: TicketId, stage_number: u32 },
     #[privileged(reason = "Only Flow may start an interactive stage session")]
     #[serde(skip)]
     StartInteractiveSession {
@@ -161,12 +190,12 @@ pub enum TicketRequestPayload {
     #[privileged(reason = "The Discuss stream reports terminal session failures internally")]
     #[serde(skip)]
     RecordInteractiveFailure {
-        session_id: SluiceSessionId,
+        session_id: DiscussSessionId,
         error: DiscussError,
     },
     #[privileged(reason = "Ticket session reconnect uses its recorded execution directory")]
     #[serde(skip)]
-    GetInteractiveSessionRoot { session_id: SluiceSessionId },
+    GetInteractiveSessionRoot { session_id: DiscussSessionId },
 }
 
 #[expect(
@@ -175,8 +204,8 @@ pub enum TicketRequestPayload {
 )]
 mod responses {
     use super::{
-        BTreeMap, FlowExecutionId, FlowId, FlowPermissionGrant, JoinOutcome, PathBuf, PendingOpeningEffect,
-        PermissionSet, SessionDriver, SluiceSessionId, Ticket, TicketDetail, TicketLandingCapture, TicketReadView,
+        BTreeMap, DiscussSessionId, FlowExecutionId, FlowId, FlowPermissionGrant, JoinOutcome, PathBuf,
+        PendingOpeningEffect, PermissionSet, SessionDriver, Ticket, TicketDetail, TicketLandingCapture, TicketReadView,
         TicketRecordView, Value,
     };
     use serde::{Deserialize, Serialize};
@@ -228,6 +257,9 @@ mod responses {
         ProjectTicketIdsListed {
             ticket_ids: Vec<String>,
         },
+        JustDoItStageChecked {
+            marked: bool,
+        },
         SessionDriverFound {
             driver: SessionDriver,
         },
@@ -236,6 +268,15 @@ mod responses {
         },
         PermissionSetAdded {
             permission_set: PermissionSet,
+        },
+        PermissionRulesSet {
+            permission_set: PermissionSet,
+        },
+        CapabilityReferencesSet,
+        GlobalCapabilityReferencesSet,
+        CapabilityAssignmentSet,
+        CapabilityAssignmentResolved {
+            permission_sets: Vec<PermissionSet>,
         },
         FlowPermissionGrantSet {
             grant: FlowPermissionGrant,
@@ -262,7 +303,7 @@ mod responses {
             outcome: Option<JoinOutcome>,
         },
         InteractiveSessionStarted {
-            session_id: SluiceSessionId,
+            session_id: DiscussSessionId,
         },
         InteractiveSessionTicked {
             decision: Option<crate::gate::DecisionKind>,
@@ -276,16 +317,18 @@ mod responses {
 }
 
 pub use responses::{
+    CapabilityAssignmentResolvedOutput, CapabilityAssignmentSetOutput, CapabilityReferencesSetOutput,
     FlowPermissionGrantSetOutput, FlowPermissionGrantedOutput, FlowPermissionGrantsListedOutput,
-    FlowPermissionWithheldOutput, InteractiveFailureRecordedOutput, InteractiveSessionCancelledOutput,
-    InteractiveSessionRootFoundOutput, InteractiveSessionStartedOutput, InteractiveSessionTickedOutput,
-    JoinOutcomeFoundOutput, JoinOutcomeRecordedOutput, JustDoItCreatedOutput, LandingCapturedOutput,
-    PendingOpeningEffectsListedOutput, PermissionSetAddedOutput, PermissionSetsListedOutput,
-    ProjectCapabilitiesAttachedOutput, ProjectCapabilitiesResolvedOutput, ProjectTicketIdsListedOutput,
-    SequencesReconciledOutput, SessionDriverFoundOutput, SessionHandedOverOutput, SessionTakenBackOutput,
-    StageApprovedOutput, StageLaunchedOutput, TicketCreatedOutput, TicketDetailFoundOutput, TicketFoundOutput,
-    TicketRecordFoundOutput, TicketResponse, TicketValueUpsertedOutput, TicketValuesCapturedOutput,
-    TicketViewsListedOutput, TicketsListedOutput, UpcomingStagesSetOutput,
+    FlowPermissionWithheldOutput, GlobalCapabilityReferencesSetOutput, InteractiveFailureRecordedOutput,
+    InteractiveSessionCancelledOutput, InteractiveSessionRootFoundOutput, InteractiveSessionStartedOutput,
+    InteractiveSessionTickedOutput, JoinOutcomeFoundOutput, JoinOutcomeRecordedOutput, JustDoItCreatedOutput,
+    JustDoItStageCheckedOutput, LandingCapturedOutput, PendingOpeningEffectsListedOutput, PermissionRulesSetOutput,
+    PermissionSetAddedOutput, PermissionSetsListedOutput, ProjectCapabilitiesAttachedOutput,
+    ProjectCapabilitiesResolvedOutput, ProjectTicketIdsListedOutput, SequencesReconciledOutput,
+    SessionDriverFoundOutput, SessionHandedOverOutput, SessionTakenBackOutput, StageApprovedOutput,
+    StageLaunchedOutput, TicketCreatedOutput, TicketDetailFoundOutput, TicketFoundOutput, TicketRecordFoundOutput,
+    TicketResponse, TicketValueUpsertedOutput, TicketValuesCapturedOutput, TicketViewsListedOutput,
+    TicketsListedOutput, UpcomingStagesSetOutput,
 };
 
 /// Changes to ticket records.
@@ -301,7 +344,7 @@ pub enum TicketBroadcast {
     },
     /// A session's control or continuity evidence changed.
     SessionChanged {
-        session_id: SluiceSessionId,
+        session_id: DiscussSessionId,
     },
     /// A flow's capability grants changed.
     FlowCapabilitiesChanged {

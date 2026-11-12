@@ -1,9 +1,11 @@
 mod interaction;
 mod presentation;
+pub(crate) mod provider_screen;
 pub(crate) mod view;
+pub(crate) mod welcome_screen;
 mod workspace;
 
 pub(crate) mod services;
 
 pub(crate) use services::UserInterfaceInputs;
-pub(crate) use view::YachUserInterface;
+pub(crate) use view::{SonyaRequest, YachUserInterface};

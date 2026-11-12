@@ -6,15 +6,14 @@ mod types;
 
 pub use domain::{GateDomain, GateSudoService};
 pub use messages::{
-    ApproveInput, DeclineInput, EvaluateGateInput, GateBroadcast, ListDecisionsInput, OverrideGateInput,
-    gate_operation_descriptors_with_root_error,
+    ApproveInput, DeclineInput, EvaluateGateInput, GateBroadcast, ListDecisionsInput, ListUnlockCandidatesInput,
+    OverrideGateInput, gate_operation_descriptors_with_root_error,
 };
 pub use types::{
     ApprovalBasis, DecisionKind, DecisionSigner, GateDecision, GateError, GateEvaluation, GateRule,
     StageOutcomeEvidence,
 };
 
-pub(crate) const GATE_DECISIONS_SQL: &str = include_str!("queries/0011_gate_decisions.sql");
 const INSERT_DECISION_SQL: &str = include_str!("queries/insert_decision.sql");
 const LIST_DECISIONS_SQL: &str = include_str!("queries/list_decisions.sql");
 const EVALUATE_DECISIONS_SQL: &str = include_str!("queries/evaluate_decisions.sql");

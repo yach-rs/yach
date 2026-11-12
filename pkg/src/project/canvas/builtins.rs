@@ -3,6 +3,141 @@ use serde::{Deserialize, Serialize};
 use crate::application_ui::labels::ticket as labels;
 use crate::gate::{ApprovalBasis, DecisionKind, DecisionSigner};
 use crate::project::RecordColumns;
+use crate::project::{ProjectDirtyCount, ProjectGitHistory, ProjectRefComparison, ProjectTaskView};
+use crate::ticket::TicketReadView;
+
+/// A declared ownership area; no user identity is inferred from its owners.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ProjectCanvasOwnershipArea {
+    pub pattern: String,
+    pub owners: Vec<String>,
+    pub user_matches: Option<bool>,
+}
+
+/// Availability of the project's ownership declarations.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectCanvasOwnershipStatus {
+    Missing,
+    ReadFailed,
+    Present,
+}
+
+/// A document from the configured vault, which is not filtered by project.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ProjectCanvasDocument {
+    pub backend_id: String,
+    pub path: String,
+    pub title: String,
+    pub tags: Vec<String>,
+    pub updated_at: Option<String>,
+}
+
+/// Bounded, vault-wide Knowledge results.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ProjectCanvasKnowledge {
+    pub documents: Vec<ProjectCanvasDocument>,
+    pub possibly_truncated: bool,
+    #[serde(default)]
+    pub status: ProjectCanvasKnowledgeStatus,
+    #[serde(default)]
+    pub error_kind: Option<ProjectCanvasKnowledgeErrorKind>,
+}
+
+/// Whether the vault-wide list was read successfully.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectCanvasKnowledgeStatus {
+    Available,
+    #[default]
+    Unavailable,
+}
+
+/// Failure category without exposing service error details.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectCanvasKnowledgeErrorKind {
+    OperationUnavailable,
+    Dispatch,
+    InvalidResponse,
+}
+
+/// Readiness evidence, without implying that deferred capabilities are configured.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectCanvasAvailability {
+    Available,
+    Invalid,
+    NotChosen,
+    Unavailable,
+}
+
+/// Project checks on this machine; publishing is not required for local work.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ProjectCanvasReadiness {
+    pub project_root: ProjectCanvasAvailability,
+    pub comparison_base: ProjectCanvasAvailability,
+    pub machine: ProjectCanvasAvailability,
+    pub network: ProjectCanvasAvailability,
+    pub pusher: ProjectCanvasAvailability,
+}
+
+/// A controlled identity; absent user data is not fabricated.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ProjectCanvasActors {
+    pub user: Option<ProjectCanvasUser>,
+    pub sonya: Option<ProjectCanvasAgent>,
+    pub pushers: ProjectCanvasAvailability,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ProjectCanvasUser {
+    pub display_name: Option<String>,
+    pub avatar_letter: Option<String>,
+    pub identity_collected: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ProjectCanvasAgent {
+    pub id: String,
+    pub name: String,
+}
+
+/// Comparison for a stage ref actually recorded by Ticket.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ProjectCanvasTicketRef {
+    pub ticket_id: String,
+    pub stage_number: u32,
+    pub ref_name: String,
+    pub comparison: Option<ProjectRefComparison>,
+}
+
+/// Project facts assembled outside the Project actor for one canvas evaluation.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ProjectCanvasContext {
+    pub project_id: String,
+    pub project_name: String,
+    pub tickets: Vec<TicketReadView>,
+    pub tasks: Vec<ProjectTaskView>,
+    pub history: ProjectGitHistory,
+    pub user_copy: ProjectRefComparison,
+    pub dirty_count: ProjectDirtyCount,
+    pub fields: std::collections::BTreeMap<String, serde_json::Value>,
+    pub knowledge: ProjectCanvasKnowledge,
+    pub ownership: Vec<ProjectCanvasOwnershipArea>,
+    pub ownership_status: ProjectCanvasOwnershipStatus,
+    pub readiness: ProjectCanvasReadiness,
+    pub actors: ProjectCanvasActors,
+    pub ticket_refs: Vec<ProjectCanvasTicketRef>,
+    pub ticket_refs_truncated: bool,
+}
+
+impl ProjectCanvasContext {
+    /// Convert only this project context; ticket canvas built-ins remain independent.
+    pub(crate) fn to_rhai(&self) -> Result<rhai::Dynamic, serde_json::Error> {
+        serde_json::to_value(self).map(|value| json_to_dynamic(&value))
+    }
+}
 
 /// Exact visual context supplied by the target surface.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -147,16 +282,43 @@ pub(crate) struct CanvasTicket {
 }
 
 /// Explicit input to checking or rendering; fields are already selected by the caller.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CanvasBuiltins {
     pub ticket: CanvasTicket,
+    #[serde(default)]
+    pub project: Option<ProjectCanvasContext>,
+    #[serde(default)]
+    pub project_only: bool,
 }
 
 impl CanvasBuiltins {
+    /// Project rendering supplies no ticket facts.
+    pub(crate) fn for_project(project: ProjectCanvasContext, surface: CanvasSurface, width: f64) -> Self {
+        Self {
+            project: Some(project),
+            project_only: true,
+            ticket: CanvasTicket {
+                title: None,
+                project_id: None,
+                project_name: None,
+                stages: None,
+                selected: None,
+                surface,
+                width,
+                commits: None,
+                display_level: CanvasDisplayLevel::Full,
+                fields: None,
+                raw_files: None,
+                session: None,
+            },
+        }
+    }
     /// Declared empty representative facts, not a promise about arbitrary ticket inputs.
     pub(crate) fn representative() -> Self {
         Self {
+            project: None,
+            project_only: false,
             ticket: CanvasTicket {
                 title: Some(String::new()),
                 project_id: Some(String::new()),

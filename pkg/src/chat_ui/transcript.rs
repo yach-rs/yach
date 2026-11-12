@@ -3,7 +3,7 @@ use std::{
     sync::Arc,
 };
 
-use corv::{DiscussError, SluiceSessionId};
+use corv::{DiscussError, DiscussSessionId};
 use gpui::{
     AnyElement, App, ImageSource, InteractiveElement as _, IntoElement, ParentElement as _, SharedUri,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
@@ -64,11 +64,11 @@ pub(crate) enum HistoryLoad {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum TranscriptExpansion {
     Table {
-        session: SluiceSessionId,
+        session: DiscussSessionId,
         data: TableData,
     },
     Image {
-        session: SluiceSessionId,
+        session: DiscussSessionId,
         source: String,
         alt: String,
     },
@@ -85,7 +85,7 @@ pub(crate) enum TranscriptAction {
 pub(crate) enum TranscriptUiAction {
     Action(TranscriptAction),
     Expand(TranscriptExpansion),
-    RetryHistory(SluiceSessionId),
+    RetryHistory(DiscussSessionId),
 }
 
 pub(crate) type TranscriptUiHandler = Arc<dyn Fn(TranscriptUiAction, &mut App) + Send + Sync>;
@@ -190,7 +190,7 @@ pub(crate) fn render_transcript(
 }
 
 pub(crate) fn render_history(
-    id: SluiceSessionId,
+    id: DiscussSessionId,
     history: Option<&HistoryLoad>,
     projection: Option<&TranscriptProjection>,
     controls: Option<&TranscriptControls>,
@@ -552,7 +552,7 @@ fn style_assistant_view(view: TextView, settings: Option<&AssistantReadingSettin
 }
 
 fn render_image(
-    session: SluiceSessionId,
+    session: DiscussSessionId,
     turn: &TurnIdentity,
     part_index: usize,
     mime_type: Option<&str>,
@@ -599,7 +599,7 @@ struct MarkdownImage {
 
 #[derive(Clone)]
 struct SafeImagePlugin {
-    session: SluiceSessionId,
+    session: DiscussSessionId,
     turn: TurnIdentity,
     part_index: usize,
     on_expand: TranscriptExpansionHandler,
@@ -683,7 +683,7 @@ fn safe_image_source(_uri: &SharedUri) -> ImageSource {
     ImageSource::Custom(Arc::new(|_, _| None))
 }
 
-fn turn_session(identity: &TurnIdentity) -> SluiceSessionId {
+fn turn_session(identity: &TurnIdentity) -> DiscussSessionId {
     match identity {
         TurnIdentity::Live { session, .. } | TurnIdentity::Persisted { session, .. } => *session,
     }
@@ -790,7 +790,7 @@ pub(super) fn element_key(prefix: &str, turn: &TurnIdentity, part_index: usize) 
 mod tests {
     use super::*;
 
-    fn turn(session: SluiceSessionId, offset: u64) -> TurnIdentity {
+    fn turn(session: DiscussSessionId, offset: u64) -> TurnIdentity {
         TurnIdentity::Live {
             session,
             generation: 1,
@@ -800,7 +800,7 @@ mod tests {
 
     #[test]
     fn tool_and_thought_disclosures_are_independent_and_never_hide_active_content() {
-        let session = SluiceSessionId::new();
+        let session = DiscussSessionId::new();
         let turn = turn(session, 0);
         let mut controls = TranscriptControls::default();
         assert!(controls.tools_visible(&turn, false));
@@ -815,7 +815,7 @@ mod tests {
 
     #[test]
     fn tool_expansion_and_selection_are_keyed_to_turn_and_part() {
-        let session = SluiceSessionId::new();
+        let session = DiscussSessionId::new();
         let identity = ToolIdentity {
             turn: turn(session, 5),
             part_index: 2,
@@ -831,7 +831,7 @@ mod tests {
 
     #[test]
     fn controls_drop_state_for_turns_outside_the_bounded_projection() {
-        let turn = turn(SluiceSessionId::new(), 8);
+        let turn = turn(DiscussSessionId::new(), 8);
         let tool = ToolIdentity {
             turn: turn.clone(),
             part_index: 2,

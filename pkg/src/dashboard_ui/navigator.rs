@@ -10,16 +10,21 @@ use crate::application_ui::{
     components::Button,
     labels::{dashboard as labels, tickets_ui as ticket_labels},
 };
-use crate::ticket::{TicketId, TicketReadView};
+use crate::project::ProjectTaskOutcome;
+use crate::ticket::{ProjectId, TicketId, TicketReadView};
+
+use super::dashboard::ProjectLoadResult;
 
 pub(super) enum NavigatorEvent {
     OpenTicket(TicketId),
+    OpenProject(ProjectId),
     Start,
 }
 
 pub(super) struct ProjectNavigator {
     selected: Rc<RefCell<Option<TicketId>>>,
     tickets: Vec<TicketReadView>,
+    projects: Option<ProjectLoadResult>,
     open: bool,
     scroll: ScrollHandle,
 }
@@ -31,12 +36,23 @@ impl ProjectNavigator {
         Self {
             selected,
             tickets: Vec::new(),
+            projects: None,
             open: false,
             scroll: ScrollHandle::new(),
         }
     }
     pub(super) fn set_tickets(&mut self, tickets: Vec<TicketReadView>, cx: &mut Context<Self>) {
         self.tickets = tickets;
+        cx.notify();
+    }
+
+    pub(super) fn begin_projects_load(&mut self, cx: &mut Context<Self>) {
+        self.projects = None;
+        cx.notify();
+    }
+
+    pub(super) fn set_projects(&mut self, projects: ProjectLoadResult, cx: &mut Context<Self>) {
+        self.projects = Some(projects);
         cx.notify();
     }
 }
@@ -93,44 +109,87 @@ impl Render for ProjectNavigator {
                         .ghost()
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(NavigatorEvent::Start))),
                 );
-            let mut projects = Vec::new();
-            for ticket in &self.tickets {
-                if !projects.contains(&ticket.ticket.project_id) {
-                    projects.push(ticket.ticket.project_id.clone());
+            if let Some(Ok(projects)) = &self.projects {
+                if projects.is_empty() {
+                    panel = panel.child(labels::PROJECTS_EMPTY);
                 }
-            }
-            for project in projects {
-                let Some(first) = self
-                    .tickets
-                    .iter()
-                    .find(|ticket| ticket.ticket.project_id == project)
-                else {
-                    continue;
-                };
-                panel = panel.child(first.project_name.clone());
-                for ticket in self
-                    .tickets
-                    .iter()
-                    .filter(|ticket| ticket.ticket.project_id == project)
-                {
-                    let id = ticket.ticket.id.clone();
-                    let label = ticket.ticket.title.clone();
-                    let selected = self.selected.borrow().as_ref() == Some(&id);
+                for (project, tasks) in projects {
+                    let project_id = ProjectId(project.id.clone());
                     panel = panel.child(
                         Button::new(ElementId::NamedChild(
-                            Arc::new(id.0.clone().into()),
-                            "navigator-ticket".into(),
+                            Arc::new(project.id.clone().into()),
+                            "navigator-project".into(),
                         ))
-                        .label(label)
+                        .label(project.name.clone())
                         .ghost()
-                        .selected(selected)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.open = false;
-                            cx.emit(NavigatorEvent::OpenTicket(id.clone()));
+                            cx.emit(NavigatorEvent::OpenProject(project_id.clone()));
                             cx.notify();
                         })),
                     );
+                    for ticket in self
+                        .tickets
+                        .iter()
+                        .filter(|ticket| ticket.ticket.project_id.0 == project.id)
+                    {
+                        let id = ticket.ticket.id.clone();
+                        let label = ticket.ticket.title.clone();
+                        let selected = self.selected.borrow().as_ref() == Some(&id);
+                        panel = panel.child(
+                            Button::new(ElementId::NamedChild(
+                                Arc::new(id.0.clone().into()),
+                                "navigator-ticket".into(),
+                            ))
+                            .label(label)
+                            .ghost()
+                            .selected(selected)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open = false;
+                                cx.emit(NavigatorEvent::OpenTicket(id.clone()));
+                                cx.notify();
+                            })),
+                        );
+                    }
+                    match tasks {
+                        Err(()) => panel = panel.child(labels::TASKS_FAILED),
+                        Ok(tasks) if tasks.is_empty() => panel = panel.child(labels::TASKS_EMPTY),
+                        Ok(tasks) => {
+                            for task in tasks {
+                                let next = task
+                                    .next_fire_at
+                                    .as_ref()
+                                    .and_then(|time| serde_json::to_value(time).ok())
+                                    .and_then(|value| value.as_str().map(str::to_owned));
+                                let next = next.as_deref().unwrap_or(if task.next_fire_at.is_some() {
+                                    labels::TASK_NEXT_RUN_UNAVAILABLE
+                                } else {
+                                    labels::TASK_NO_NEXT_RUN
+                                });
+                                let outcome = match task.last_result.as_ref().map(|result| result.outcome) {
+                                    Some(ProjectTaskOutcome::Succeeded) => labels::TASK_SUCCEEDED,
+                                    Some(ProjectTaskOutcome::Failed) => labels::TASK_FAILED,
+                                    Some(ProjectTaskOutcome::Aborted) => labels::TASK_ABORTED,
+                                    None => labels::TASK_NO_RESULT,
+                                };
+                                panel = panel.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(task.name.clone())
+                                        .child(labels::task_schedule(&task.schedule))
+                                        .child(labels::task_last_result(outcome))
+                                        .child(labels::task_next_run(next)),
+                                );
+                            }
+                        }
+                    }
                 }
+            } else if self.projects.is_some() {
+                panel = panel.child(labels::PROJECTS_FAILED);
+            } else {
+                panel = panel.child(labels::TASKS_LOADING);
             }
             root = root.child(panel);
         }

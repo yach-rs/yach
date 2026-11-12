@@ -1,0 +1,271 @@
+use std::path::Path;
+
+use aves::utils::database::{DatabaseError, Migration, MigrationRunner};
+
+use super::database::open_local_db;
+
+const MIGRATIONS: [Migration; 34] = [
+    Migration {
+        version: 1,
+        name: "tasks",
+        sql: include_str!("../../migrations/0001_tasks.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "permission_sets",
+        sql: include_str!("../../migrations/0002_permission_sets.sql"),
+    },
+    Migration {
+        version: 3,
+        name: "session_tracker",
+        sql: include_str!("../../migrations/0003_session_tracker.sql"),
+    },
+    Migration {
+        version: 4,
+        name: "flow_completion",
+        sql: include_str!("../../migrations/0004_flow_completion.sql"),
+    },
+    Migration {
+        version: 5,
+        name: "job_records",
+        sql: include_str!("../../migrations/0005_job_records.sql"),
+    },
+    Migration {
+        version: 6,
+        name: "workspace_roots",
+        sql: include_str!("../../migrations/0006_workspace_roots.sql"),
+    },
+    Migration {
+        version: 7,
+        name: "job_record_root_scope",
+        sql: include_str!("../../migrations/0007_job_record_root_scope.sql"),
+    },
+    Migration {
+        version: 8,
+        name: "workspace_intent_identity",
+        sql: include_str!("../../migrations/0008_workspace_intent_identity.sql"),
+    },
+    Migration {
+        version: 9,
+        name: "workspace_checkpoints",
+        sql: include_str!("../../migrations/0009_workspace_checkpoints.sql"),
+    },
+    Migration {
+        version: 10,
+        name: "projects",
+        sql: include_str!("../../migrations/0010_projects.sql"),
+    },
+    Migration {
+        version: 11,
+        name: "gate_decisions",
+        sql: include_str!("../../migrations/0011_gate_decisions.sql"),
+    },
+    Migration {
+        version: 12,
+        name: "workspace_intent_cancel_mode",
+        sql: include_str!("../../migrations/0012_workspace_intent_cancel_mode.sql"),
+    },
+    Migration {
+        version: 13,
+        name: "project_slots_permissions",
+        sql: include_str!("../../migrations/0013_project_slots_permissions.sql"),
+    },
+    Migration {
+        version: 14,
+        name: "project_canvas_scripts",
+        sql: include_str!("../../migrations/0014_canvas_scripts.sql"),
+    },
+    Migration {
+        version: 15,
+        name: "tickets",
+        sql: include_str!("../../migrations/0015_tickets.sql"),
+    },
+    Migration {
+        version: 16,
+        name: "interactive_sessions",
+        sql: include_str!("../../migrations/0016_interactive_sessions.sql"),
+    },
+    Migration {
+        version: 17,
+        name: "stage_launches",
+        sql: include_str!("../../migrations/0017_stage_launches.sql"),
+    },
+    Migration {
+        version: 18,
+        name: "sequence_state",
+        sql: include_str!("../../migrations/0018_sequence_state.sql"),
+    },
+    Migration {
+        version: 19,
+        name: "settle",
+        sql: include_str!("../../migrations/0019_settle.sql"),
+    },
+    Migration {
+        version: 20,
+        name: "opening_effect",
+        sql: include_str!("../../migrations/0020_opening_effect.sql"),
+    },
+    Migration {
+        version: 21,
+        name: "ticket_shape_history",
+        sql: include_str!("../../migrations/0021_ticket_shape_history.sql"),
+    },
+    Migration {
+        version: 22,
+        name: "ticket_values",
+        sql: include_str!("../../migrations/0022_ticket_values.sql"),
+    },
+    Migration {
+        version: 23,
+        name: "handoff_attempts",
+        sql: include_str!("../../migrations/0023_handoff_attempts.sql"),
+    },
+    Migration {
+        version: 24,
+        name: "user_state",
+        sql: include_str!("../../migrations/0024_user.sql"),
+    },
+    Migration {
+        version: 27,
+        name: "project_slot_values",
+        sql: include_str!("../../migrations/0027_project_slot_values.sql"),
+    },
+    Migration {
+        version: 28,
+        name: "project_comparison_base",
+        sql: include_str!("../../migrations/0028_project_comparison_base.sql"),
+    },
+    Migration {
+        version: 29,
+        name: "project_tasks",
+        sql: include_str!("../../migrations/0029_project_tasks.sql"),
+    },
+    Migration {
+        version: 30,
+        name: "project_caches",
+        sql: include_str!("../../migrations/0030_project_caches.sql"),
+    },
+    Migration {
+        version: 31,
+        name: "project_machine_kind",
+        sql: include_str!("../../migrations/0031_project_machine_kind.sql"),
+    },
+    Migration {
+        version: 32,
+        name: "workspace_intent_project",
+        sql: include_str!("../../migrations/0032_workspace_intent_project.sql"),
+    },
+    Migration {
+        version: 33,
+        name: "capability_composition",
+        sql: include_str!("../../migrations/0033_capability_composition.sql"),
+    },
+    Migration {
+        version: 34,
+        name: "ticket_creation_key",
+        sql: include_str!("../../migrations/0034_ticket_creation_key.sql"),
+    },
+    Migration {
+        version: 35,
+        name: "project_sonya_sessions",
+        sql: include_str!("../../migrations/0035_sonya_sessions.sql"),
+    },
+    Migration {
+        version: 36,
+        name: "workspace_intent_team",
+        sql: include_str!("../../migrations/0036_workspace_intent_team.sql"),
+    },
+];
+
+pub(crate) async fn apply_all_migrations(config_dir: &Path) -> Result<(), DatabaseError> {
+    let database = open_local_db(config_dir).await?;
+    MigrationRunner::new("__yach_migrations", &MIGRATIONS)
+        .apply(&database)
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use aves::utils::database::connect_database;
+    use tempfile::tempdir;
+
+    use super::apply_all_migrations;
+    use crate::utils::database::open_local_db;
+
+    #[tokio::test]
+    async fn migrations_create_schema_in_order_and_reopening_is_a_noop() {
+        let directory = tempdir().unwrap();
+        apply_all_migrations(directory.path()).await.unwrap();
+        {
+            let database = open_local_db(directory.path()).await.unwrap();
+            let connection = connect_database(&database).await.unwrap();
+            connection
+                .execute(
+                    "INSERT INTO tasks (id, name, state) VALUES (?1, ?2, ?3)",
+                    ("task-1", "First task", "pending"),
+                )
+                .await
+                .unwrap();
+        }
+
+        let database = open_local_db(directory.path()).await.unwrap();
+        let connection = connect_database(&database).await.unwrap();
+        let mut tasks = connection
+            .query("SELECT id, name, state FROM tasks", ())
+            .await
+            .unwrap();
+        let task = tasks.next().await.unwrap().unwrap();
+        assert_eq!(task.get::<String>(0).unwrap(), "task-1");
+        assert_eq!(task.get::<String>(1).unwrap(), "First task");
+        assert_eq!(task.get::<String>(2).unwrap(), "pending");
+        assert!(tasks.next().await.unwrap().is_none());
+
+        let mut versions = connection
+            .query("SELECT version, name FROM __yach_migrations", ())
+            .await
+            .unwrap();
+        let expected = [
+            (1, "tasks"),
+            (2, "permission_sets"),
+            (3, "session_tracker"),
+            (4, "flow_completion"),
+            (5, "job_records"),
+            (6, "workspace_roots"),
+            (7, "job_record_root_scope"),
+            (8, "workspace_intent_identity"),
+            (9, "workspace_checkpoints"),
+            (10, "projects"),
+            (11, "gate_decisions"),
+            (12, "workspace_intent_cancel_mode"),
+            (13, "project_slots_permissions"),
+            (14, "project_canvas_scripts"),
+            (15, "tickets"),
+            (16, "interactive_sessions"),
+            (17, "stage_launches"),
+            (18, "sequence_state"),
+            (19, "settle"),
+            (20, "opening_effect"),
+            (21, "ticket_shape_history"),
+            (22, "ticket_values"),
+            (23, "handoff_attempts"),
+            (24, "user_state"),
+            (27, "project_slot_values"),
+            (28, "project_comparison_base"),
+            (29, "project_tasks"),
+            (30, "project_caches"),
+            (31, "project_machine_kind"),
+            (32, "workspace_intent_project"),
+            (33, "capability_composition"),
+            (34, "ticket_creation_key"),
+            (35, "project_sonya_sessions"),
+            (36, "workspace_intent_team"),
+        ];
+        for (expected_version, expected_name) in expected {
+            let version = versions.next().await.unwrap().unwrap();
+            assert_eq!(version.get::<i64>(0).unwrap(), expected_version);
+            assert_eq!(version.get::<String>(1).unwrap(), expected_name);
+        }
+        assert!(versions.next().await.unwrap().is_none());
+    }
+}

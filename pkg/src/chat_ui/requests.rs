@@ -7,8 +7,8 @@ use std::{
 use corv::{
     AnswerElicitationInput, AnswerPermissionInput, CancelElicitationInput, DiscussElicitationAnswer,
     DiscussElicitationClassification, DiscussPermissionOption, DiscussRestrictedFormField,
-    DiscussRestrictedFormFieldType, DiscussRestrictedFormSchema, DiscussStreamEvent, ElicitationRequestId,
-    PermissionRequestId, SluiceSessionId,
+    DiscussRestrictedFormFieldType, DiscussRestrictedFormSchema, DiscussSessionId, DiscussStreamEvent,
+    ElicitationRequestId, PermissionRequestId,
 };
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render, SharedString,
@@ -32,37 +32,37 @@ use crate::{
 #[derive(Clone)]
 enum PendingRequestCard {
     Permission {
-        session_id: SluiceSessionId,
+        session_id: DiscussSessionId,
         request_id: PermissionRequestId,
         event: Arc<DiscussStreamEvent>,
     },
     Elicitation {
-        session_id: SluiceSessionId,
+        session_id: DiscussSessionId,
         request_id: ElicitationRequestId,
         event: Arc<DiscussStreamEvent>,
     },
 }
 
 impl PendingRequestCard {
-    fn from_pending(session_id: SluiceSessionId, pending: &[Arc<DiscussStreamEvent>]) -> Vec<Self> {
+    fn from_pending(session_id: DiscussSessionId, pending: &[Arc<DiscussStreamEvent>]) -> Vec<Self> {
         pending
             .iter()
             .filter_map(|event| match event.as_ref() {
                 DiscussStreamEvent::PermissionRequested {
-                    sluice_session_id,
+                    discuss_session_id,
                     permission_request_id,
                     ..
-                } if *sluice_session_id == session_id => Some(Self::Permission {
-                    session_id: *sluice_session_id,
+                } if *discuss_session_id == session_id => Some(Self::Permission {
+                    session_id: *discuss_session_id,
                     request_id: *permission_request_id,
                     event: Arc::clone(event),
                 }),
                 DiscussStreamEvent::ElicitationRequested {
-                    sluice_session_id,
+                    discuss_session_id,
                     elicitation_request_id,
                     ..
-                } if *sluice_session_id == session_id => Some(Self::Elicitation {
-                    session_id: *sluice_session_id,
+                } if *discuss_session_id == session_id => Some(Self::Elicitation {
+                    session_id: *discuss_session_id,
                     request_id: *elicitation_request_id,
                     event: Arc::clone(event),
                 }),
@@ -113,7 +113,7 @@ impl PendingRequestCard {
             Self::Permission {
                 session_id, request_id, ..
             } => Some(AnswerPermissionInput {
-                sluice_session_id: *session_id,
+                discuss_session_id: *session_id,
                 permission_request_id: *request_id,
                 option,
             }),
@@ -126,7 +126,7 @@ impl PendingRequestCard {
             Self::Elicitation {
                 session_id, request_id, ..
             } => Some(AnswerElicitationInput {
-                sluice_session_id: *session_id,
+                discuss_session_id: *session_id,
                 elicitation_request_id: *request_id,
                 answer,
             }),
@@ -139,7 +139,7 @@ impl PendingRequestCard {
             Self::Elicitation {
                 session_id, request_id, ..
             } => Some(CancelElicitationInput {
-                sluice_session_id: *session_id,
+                discuss_session_id: *session_id,
                 elicitation_request_id: *request_id,
             }),
             Self::Permission { .. } => None,
@@ -180,17 +180,17 @@ impl PendingRequestCard {
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(super) enum RequestKey {
     Permission {
-        session_id: SluiceSessionId,
+        session_id: DiscussSessionId,
         request_id: PermissionRequestId,
     },
     Elicitation {
-        session_id: SluiceSessionId,
+        session_id: DiscussSessionId,
         request_id: ElicitationRequestId,
     },
 }
 
 impl RequestKey {
-    pub(super) fn session_id(&self) -> SluiceSessionId {
+    pub(super) fn session_id(&self) -> DiscussSessionId {
         match self {
             Self::Permission { session_id, .. } | Self::Elicitation { session_id, .. } => *session_id,
         }
@@ -663,7 +663,7 @@ impl RequestsView {
     pub(super) fn new(
         bridge: DiscussBridge,
         runtime: Handle,
-        session_id: Option<SluiceSessionId>,
+        session_id: Option<DiscussSessionId>,
         pending: &[Arc<DiscussStreamEvent>],
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -681,7 +681,7 @@ impl RequestsView {
     /// Reconciles only the selected session's retained bridge events; history and view lifetime do not own requests.
     pub(super) fn update_pending(
         &mut self,
-        session_id: Option<SluiceSessionId>,
+        session_id: Option<DiscussSessionId>,
         pending: &[Arc<DiscussStreamEvent>],
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1148,15 +1148,15 @@ mod tests {
 
     #[test]
     fn request_projection_keeps_canonical_session_and_offered_permission_options() {
-        let id = SluiceSessionId::new();
+        let id = DiscussSessionId::new();
         let request_id = PermissionRequestId::new();
         let event: Arc<DiscussStreamEvent> = Arc::new(serde_json::from_value(json!({
-            "kind": "permissionRequested", "sluice_session_id": id,
+            "kind": "permissionRequested", "discuss_session_id": id,
             "acp_session_id": "provider-session", "permission_request_id": request_id,
             "payload": { "sessionId": "provider-session", "toolCall": { "toolCallId": "read", "title": "Read a file", "name": "read_file" },
                 "options": [{ "optionId": "allow_once", "name": "Allow once", "kind": "allow_once" }] }
         })).unwrap());
-        assert!(PendingRequestCard::from_pending(SluiceSessionId::new(), &[Arc::clone(&event)]).is_empty());
+        assert!(PendingRequestCard::from_pending(DiscussSessionId::new(), &[Arc::clone(&event)]).is_empty());
         let cards = PendingRequestCard::from_pending(id, &[Arc::clone(&event)]);
         let card = &cards[0];
         let input = card
@@ -1173,7 +1173,7 @@ mod tests {
             })
             .is_none()
         );
-        assert_eq!(input.sluice_session_id, id);
+        assert_eq!(input.discuss_session_id, id);
         assert_eq!(input.permission_request_id, request_id);
         let DiscussStreamEvent::PermissionRequested { payload, .. } = card.event().as_ref() else {
             panic!("permission payload was not retained");
@@ -1191,10 +1191,10 @@ mod tests {
 
     #[test]
     fn elicitation_projection_keeps_restricted_schema_and_typed_answer_ids() {
-        let id = SluiceSessionId::new();
+        let id = DiscussSessionId::new();
         let request_id = ElicitationRequestId::new();
         let event: Arc<DiscussStreamEvent> = Arc::new(serde_json::from_value(json!({
-            "kind": "elicitationRequested", "sluice_session_id": id,
+            "kind": "elicitationRequested", "discuss_session_id": id,
             "acp_session_id": "provider-session", "elicitation_request_id": request_id,
             "payload": { "classification": { "kind": "restrictedForm", "schema": {
                 "title": "Details", "fields": [
@@ -1218,9 +1218,9 @@ mod tests {
             .unwrap();
         let cancel = card.cancel_elicitation().unwrap();
 
-        assert_eq!(answer.sluice_session_id, id);
+        assert_eq!(answer.discuss_session_id, id);
         assert_eq!(answer.elicitation_request_id, request_id);
-        assert_eq!(cancel.sluice_session_id, id);
+        assert_eq!(cancel.discuss_session_id, id);
         assert_eq!(cancel.elicitation_request_id, request_id);
         let DiscussStreamEvent::ElicitationRequested { payload, .. } = card.event().as_ref() else {
             panic!("elicitation payload was not retained");

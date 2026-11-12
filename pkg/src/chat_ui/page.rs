@@ -5,8 +5,8 @@ use std::{
 
 use aves::bus::BusRpcContext;
 use corv::{
-    DiscussConfigOption, DiscussError, DiscussMcpStatus, DiscussSessionInfo, DiscussStreamEvent, ProviderRuntimeState,
-    ProviderRuntimeStatus, SluiceSessionId,
+    DiscussConfigOption, DiscussError, DiscussMcpStatus, DiscussSessionId, DiscussSessionInfo, DiscussStreamEvent,
+    ProviderRuntimeState, ProviderRuntimeStatus,
 };
 use gpui::{
     AnyElement, AsyncWindowContext, Context, Entity, EventEmitter, FocusHandle, IntoElement, KeyDownEvent,
@@ -53,7 +53,7 @@ struct SessionSurface {
     runtime: Handle,
     requests: Option<Entity<RequestsView>>,
     _requests_events: Option<Subscription>,
-    requests_snapshot: Option<(SluiceSessionId, Vec<Arc<DiscussStreamEvent>>)>,
+    requests_snapshot: Option<(DiscussSessionId, Vec<Arc<DiscussStreamEvent>>)>,
     fullscreen: Option<Entity<FullscreenView>>,
     _fullscreen_events: Option<Subscription>,
     focus_before_fullscreen: Option<FocusHandle>,
@@ -130,7 +130,7 @@ impl SessionSurface {
 
     fn render_requests(
         &mut self,
-        id: SluiceSessionId,
+        id: DiscussSessionId,
         window: &mut Window,
         cx: &mut Context<ChatPage>,
     ) -> Entity<RequestsView> {
@@ -176,7 +176,7 @@ impl SessionSurface {
 
     fn content_expansion(
         &mut self,
-        session: SluiceSessionId,
+        session: DiscussSessionId,
         expansion: TranscriptExpansion,
         cx: &mut Context<ChatPage>,
     ) {
@@ -260,25 +260,25 @@ pub(crate) struct ChatPage {
     observed_provider_names: HashSet<String>,
     sessions: SessionListLoad,
     session_menu_open: bool,
-    session_id: Option<SluiceSessionId>,
-    requested_session: Option<SluiceSessionId>,
+    session_id: Option<DiscussSessionId>,
+    requested_session: Option<DiscussSessionId>,
     requested_session_missing: bool,
-    embedded_session: Option<SluiceSessionId>,
+    embedded_session: Option<DiscussSessionId>,
     embedded_read_only: bool,
     composer_window: Option<AsyncWindowContext>,
-    histories: HashMap<SluiceSessionId, HistoryLoad>,
-    transcripts: HashMap<SluiceSessionId, TranscriptProjection>,
-    transcript_controls: HashMap<SluiceSessionId, TranscriptControls>,
-    reconnect_errors: HashMap<SluiceSessionId, Arc<BridgeError>>,
-    created_sessions: HashSet<SluiceSessionId>,
-    composers: HashMap<SluiceSessionId, ComposerEntry>,
+    histories: HashMap<DiscussSessionId, HistoryLoad>,
+    transcripts: HashMap<DiscussSessionId, TranscriptProjection>,
+    transcript_controls: HashMap<DiscussSessionId, TranscriptControls>,
+    reconnect_errors: HashMap<DiscussSessionId, Arc<BridgeError>>,
+    created_sessions: HashSet<DiscussSessionId>,
+    composers: HashMap<DiscussSessionId, ComposerEntry>,
     selecting_provider: bool,
-    session_before_new_session: Option<SluiceSessionId>,
+    session_before_new_session: Option<DiscussSessionId>,
     launch_error: Option<Arc<BridgeError>>,
     provider_save_failed: bool,
     launching: bool,
     rename_input: Option<Entity<InputState>>,
-    rename_input_session: Option<SluiceSessionId>,
+    rename_input_session: Option<DiscussSessionId>,
     rename_subscription: Option<Subscription>,
     rename_draft: String,
     rename_open: bool,
@@ -288,7 +288,7 @@ pub(crate) struct ChatPage {
     histories_generation: u64,
     sessions_generation: u64,
     options_generation: u64,
-    options_session_id: Option<SluiceSessionId>,
+    options_session_id: Option<DiscussSessionId>,
     options: ConfigOptionsLoad,
     surface: SessionSurface,
     _bridge_watch: Task<()>,
@@ -334,7 +334,7 @@ impl ChatPage {
 
     fn ensure_composer(
         &mut self,
-        id: SluiceSessionId,
+        id: DiscussSessionId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<Composer> {
@@ -367,7 +367,7 @@ impl ChatPage {
         view
     }
 
-    fn advertised_commands(&self, id: SluiceSessionId) -> Vec<AdvertisedCommand> {
+    fn advertised_commands(&self, id: DiscussSessionId) -> Vec<AdvertisedCommand> {
         self.transcripts
             .get(&id)
             .and_then(|transcript| {
@@ -422,7 +422,12 @@ impl ChatPage {
         cx.notify();
     }
 
-    fn rename_input(&mut self, id: SluiceSessionId, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+    fn rename_input(
+        &mut self,
+        id: DiscussSessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
         let title = self
             .session_info(id)
             .map(session_title)
@@ -452,13 +457,13 @@ impl ChatPage {
         input
     }
 
-    fn session_info(&self, id: SluiceSessionId) -> Option<&DiscussSessionInfo> {
+    fn session_info(&self, id: DiscussSessionId) -> Option<&DiscussSessionInfo> {
         let SessionListLoad::Ready(sessions) = &self.sessions else {
             return None;
         };
         sessions
             .iter()
-            .find(|session| session.sluice_session_id == id)
+            .find(|session| session.discuss_session_id == id)
     }
 
     fn transcript_action(&mut self, action: TranscriptAction, cx: &mut Context<Self>) {
@@ -485,7 +490,7 @@ impl ChatPage {
         cx.notify();
     }
 
-    fn sync_transcript(&mut self, id: SluiceSessionId) {
+    fn sync_transcript(&mut self, id: DiscussSessionId) {
         let Ok(snapshot) = self.bridge.snapshot() else {
             return;
         };
@@ -516,7 +521,7 @@ impl ChatPage {
         cx.notify();
     }
 
-    fn open_remove_confirmation(&mut self, id: SluiceSessionId, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_remove_confirmation(&mut self, id: DiscussSessionId, window: &mut Window, cx: &mut Context<Self>) {
         let weak = cx.weak_entity();
         let (confirmed, confirmation) = oneshot::channel();
         let confirmed = Arc::new(Mutex::new(Some(confirmed)));
@@ -587,7 +592,7 @@ impl ChatPage {
             }
             SessionListLoad::Ready(sessions) => {
                 for session in sessions {
-                    let id = session.sluice_session_id;
+                    let id = session.discuss_session_id;
                     let title = session_title(session).to_owned();
                     let saved_session = session.clone();
                     let selected = self.session_id == Some(id);
@@ -606,7 +611,7 @@ impl ChatPage {
         section
     }
 
-    fn render_history(&self, id: SluiceSessionId, cx: &mut Context<Self>) -> AnyElement {
+    fn render_history(&self, id: DiscussSessionId, cx: &mut Context<Self>) -> AnyElement {
         let weak = cx.weak_entity();
         let on_action: TranscriptUiHandler = Arc::new(move |action, app| {
             let _ = weak.update(app, |page, cx| match action {
@@ -625,7 +630,7 @@ impl ChatPage {
         )
     }
 
-    fn render_options(&self, id: SluiceSessionId, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_options(&self, id: DiscussSessionId, cx: &mut Context<Self>) -> impl IntoElement {
         let mut view = div()
             .flex()
             .flex_col()
@@ -671,7 +676,7 @@ impl ChatPage {
 
     fn render_session_header(
         &mut self,
-        id: SluiceSessionId,
+        id: DiscussSessionId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -770,7 +775,7 @@ impl ChatPage {
 
     fn render_conversation_menu(
         &mut self,
-        id: SluiceSessionId,
+        id: DiscussSessionId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -826,7 +831,7 @@ impl ChatPage {
         menu.into_any_element()
     }
 
-    fn render_session(&mut self, id: SluiceSessionId, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_session(&mut self, id: DiscussSessionId, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.sync_transcript(id);
         let requests = (!self.embedded_read_only).then(|| self.surface.render_requests(id, window, cx));
         let history = self.render_history(id, cx);

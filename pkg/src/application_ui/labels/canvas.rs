@@ -21,10 +21,14 @@ pub(crate) const SCRIPT_TOO_LARGE: &str = "The canvas script exceeds the support
 pub(crate) const SCRIPT_REQUIRED: &str = "A page or supplied flyover script must not be empty.";
 pub(crate) const GLOBAL_CHECK_CONTEXT: &str = "global: declared built-in defaults";
 pub(crate) const PROJECT_CHECK_CONTEXT: &str = "project: declared slot defaults; absent slots omitted";
+pub(crate) const PROJECT_CHECK_UNAVAILABLE: &str = "Project canvas validation is not available yet.";
 pub(crate) const VERSION_CHECK_CONTEXT: &str = "canvas version";
 pub(crate) const TICKET_PROJECT_MISMATCH: &str = "The ticket does not belong to the selected project.";
 pub(crate) const NO_LAYOUT: &str = "No layout is set up yet.";
 pub(crate) const ASK_SONYA: &str = "Ask Sonya";
+pub(crate) fn request_layout(tab: &str, surface: &str) -> String {
+    format!("Please set up the {tab} layout for this {surface}.")
+}
 pub(crate) const UNKNOWN_COMMAND: &str = "This command is not registered.";
 pub(crate) const UNAVAILABLE_COMMAND: &str = "This command is unavailable here.";
 pub(crate) const SESSION_UNAVAILABLE: &str = "The live session view is unavailable.";

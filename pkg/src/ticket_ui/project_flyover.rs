@@ -1,11 +1,14 @@
+use crate::enclave::RootStatus;
+use aves::machine::MachineStatus;
 use corv::SessionLaunchConfig;
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
-use gpui_kit::component::{ActiveTheme as _, button::ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, accordion::Accordion, button::ButtonVariants as _};
 use std::path::PathBuf;
 
+use super::machine_row;
 use super::project_canvas::{ProjectCanvas, ProjectCanvasEvent};
 use super::sonya_bar::SonyaBar;
 use crate::application_ui::{
@@ -16,30 +19,79 @@ use crate::application_ui::{
     theme,
 };
 use crate::bridges::DiscussBridge;
-use crate::project::{CanvasTab, GetProjectInput, ScriptSurface, dispatch_get_project, ensure_project_sonya_session};
+use crate::project::{
+    CanvasTab, GetProjectInput, ProjectFlyoverSection, ScriptSurface, dispatch_get_project,
+    ensure_project_sonya_session,
+};
 use crate::ticket::ProjectId;
-use crate::user::{GetUserStateInput, dispatch_get_user_state};
+use crate::user::{
+    GetUserPublicIdentityInput, GetUserStateInput, UserPublicIdentity, dispatch_get_user_public_identity,
+    dispatch_get_user_state,
+};
 
 /// Stable identity reserved for the project flyover command.
 pub(crate) const OPEN_PROJECT_FLYOVER_ID: &str = "yach.open-project-flyover";
 
+/// Fixed native section order of the project flyover accordion.
+const SECTIONS: [FlyoverSection; 6] = [
+    FlyoverSection::Readiness,
+    FlyoverSection::Changes,
+    FlyoverSection::Machines,
+    FlyoverSection::Actors,
+    FlyoverSection::Network,
+    FlyoverSection::Tasks,
+];
+
+/// Local selector for the six accordion sections; only four are script-driven.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FlyoverSection {
+    Readiness,
+    Changes,
+    Machines,
+    Actors,
+    Network,
+    Tasks,
+}
+
+impl FlyoverSection {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Readiness => project_view::FLYOVER_READINESS,
+            Self::Changes => project_view::FLYOVER_CHANGES,
+            Self::Machines => project_view::FLYOVER_MACHINES,
+            Self::Actors => project_view::FLYOVER_ACTORS,
+            Self::Network => project_view::FLYOVER_NETWORK,
+            Self::Tasks => project_view::TASKS,
+        }
+    }
+}
+
 pub(crate) enum ProjectFlyoverEvent {
     DismissRequested,
     ExecuteCommand(&'static str, CommandContext),
+    OpenManage(ProjectId),
 }
 
-/// Fixed project flyover frame around the retained script-driven body.
+/// Fixed project flyover frame around the retained section bodies.
 pub(crate) struct ProjectFlyover {
     project_id: ProjectId,
     domains: DomainServices,
     title: Option<String>,
     failed: bool,
     generation: u64,
-    canvas: Entity<ProjectCanvas>,
+    open: FlyoverSection,
+    machine: Option<MachineStatus>,
+    root: Option<RootStatus>,
+    certification: machine_row::CertificationFacts,
+    public_identity: Option<UserPublicIdentity>,
+    readiness: Entity<ProjectCanvas>,
+    changes: Entity<ProjectCanvas>,
+    actors: Entity<ProjectCanvas>,
+    tasks: Entity<ProjectCanvas>,
     sonya_bar: Entity<SonyaBar>,
     config_dir: Option<PathBuf>,
     focus: FocusHandle,
-    _events: Subscription,
+    _events: Vec<Subscription>,
     _watch: Task<()>,
 }
 
@@ -55,22 +107,11 @@ impl ProjectFlyover {
         cx: &mut Context<Self>,
     ) -> Self {
         let sonya_bar = cx.new(|cx| SonyaBar::new(bridge, domains.runtime.clone(), window, cx));
-        let canvas = cx.new(|_| {
-            ProjectCanvas::new(
-                project_id.clone(),
-                domains.clone(),
-                CanvasTab::Now,
-                ScriptSurface::ProjectFlyover,
-            )
-        });
-        let events = cx.subscribe(&canvas, |view: &mut Self, _, event, cx| match event {
-            ProjectCanvasEvent::ExecuteCommand(id, context) => {
-                cx.emit(ProjectFlyoverEvent::ExecuteCommand(id, context.clone()))
-            }
-            ProjectCanvasEvent::AskSonya(text) => view
-                .sonya_bar
-                .update(cx, |bar, cx| bar.ask(text.clone(), cx)),
-        });
+        let (readiness, readiness_events) =
+            Self::section_canvas(&project_id, &domains, ProjectFlyoverSection::Readiness, cx);
+        let (changes, changes_events) = Self::section_canvas(&project_id, &domains, ProjectFlyoverSection::Changes, cx);
+        let (actors, actors_events) = Self::section_canvas(&project_id, &domains, ProjectFlyoverSection::Actors, cx);
+        let (tasks, tasks_events) = Self::section_canvas(&project_id, &domains, ProjectFlyoverSection::Tasks, cx);
         let mut updates = domains.generation();
         let watch = cx.spawn(async move |weak, cx| {
             while updates.changed().await.is_ok() {
@@ -88,15 +129,49 @@ impl ProjectFlyover {
             title: None,
             failed: false,
             generation: 0,
-            canvas,
+            open: FlyoverSection::Readiness,
+            machine: None,
+            root: None,
+            certification: machine_row::CertificationFacts::default(),
+            public_identity: None,
+            readiness,
+            changes,
+            actors,
+            tasks,
             sonya_bar,
             config_dir,
             focus: cx.focus_handle(),
-            _events: events,
+            _events: vec![readiness_events, changes_events, actors_events, tasks_events],
             _watch: watch,
         };
         view.refresh(cx);
         view
+    }
+
+    /// Creates one script-driven section canvas and retains its event subscription.
+    fn section_canvas(
+        project_id: &ProjectId,
+        domains: &DomainServices,
+        section: ProjectFlyoverSection,
+        cx: &mut Context<Self>,
+    ) -> (Entity<ProjectCanvas>, Subscription) {
+        let canvas = cx.new(|_| {
+            ProjectCanvas::new(
+                project_id.clone(),
+                domains.clone(),
+                CanvasTab::Now,
+                ScriptSurface::ProjectFlyover { section },
+            )
+        });
+        let subscription = cx.subscribe(&canvas, |view: &mut Self, _, event, cx| match event {
+            ProjectCanvasEvent::ExecuteCommand(id, context) => {
+                cx.emit(ProjectFlyoverEvent::ExecuteCommand(id, context.clone()))
+            }
+            ProjectCanvasEvent::AskSonya(text) => view
+                .sonya_bar
+                .update(cx, |bar, cx| bar.ask(text.clone(), cx)),
+        });
+        (canvas, subscription)
     }
 
     pub(crate) fn project_id(&self) -> &ProjectId {
@@ -108,13 +183,16 @@ impl ProjectFlyover {
     }
 
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.canvas.update(cx, |canvas, cx| canvas.refresh(cx));
+        for canvas in [&self.readiness, &self.changes, &self.actors, &self.tasks] {
+            canvas.update(cx, |canvas, cx| canvas.refresh(cx));
+        }
         self.sonya_bar.update(cx, |bar, cx| bar.bind(None, cx));
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         let requests = self.domains.requests.clone();
         let project_id = self.project_id.0.clone();
         let config_dir = self.config_dir.clone();
+        let domains = self.domains.clone();
         let task = self.domains.runtime.spawn(async move {
             let project = dispatch_get_project(
                 &requests,
@@ -123,6 +201,13 @@ impl ProjectFlyover {
                 },
             )
             .await;
+            // A failed read clears the previous facts; absence is shown as unavailable, never as offline.
+            let (machine, root) = machine_row::read_machine_facts(&domains).await;
+            let certification = machine_row::read_certification(&domains).await;
+            let public_identity = dispatch_get_user_public_identity(&requests, GetUserPublicIdentityInput {})
+                .await
+                .ok()
+                .map(|output| output.identity);
             let session = if let Some(config_dir) = config_dir {
                 if let Some(provider) = dispatch_get_user_state(&requests, GetUserStateInput {})
                     .await
@@ -144,7 +229,7 @@ impl ProjectFlyover {
             } else {
                 None
             };
-            (project, session)
+            (project, session, machine, root, certification, public_identity)
         });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
@@ -153,17 +238,91 @@ impl ProjectFlyover {
                     return;
                 }
                 match result {
-                    Ok((Ok(output), session)) => {
-                        view.title = Some(output.project.name);
-                        view.failed = false;
-                        view.sonya_bar.update(cx, |bar, cx| bar.bind(session, cx));
+                    Ok((project, session, machine, root, certification, public_identity)) => {
+                        view.machine = machine;
+                        view.root = root;
+                        view.certification = certification;
+                        view.public_identity = public_identity;
+                        match project {
+                            Ok(output) => {
+                                view.title = Some(output.project.name);
+                                view.failed = false;
+                                view.sonya_bar.update(cx, |bar, cx| bar.bind(session, cx));
+                            }
+                            Err(_) => view.failed = true,
+                        }
                     }
-                    _ => view.failed = true,
+                    Err(_) => {
+                        view.machine = None;
+                        view.root = None;
+                        view.certification = machine_row::CertificationFacts::default();
+                        view.public_identity = None;
+                        view.failed = true;
+                    }
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Native body for a section; script-driven sections use their retained canvas.
+    fn body(&self, section: FlyoverSection, cx: &mut Context<Self>) -> AnyElement {
+        match section {
+            FlyoverSection::Readiness => self.readiness.clone().into_any_element(),
+            FlyoverSection::Changes => self.changes.clone().into_any_element(),
+            FlyoverSection::Actors => self.actors.clone().into_any_element(),
+            FlyoverSection::Tasks => self.tasks.clone().into_any_element(),
+            FlyoverSection::Machines => self.machines_body(cx),
+            FlyoverSection::Network => self.network_body(),
+        }
+    }
+
+    /// Local machine identity and admitted peers from the last successful status read.
+    fn machines_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let project_id = self.project_id.clone();
+        let identity = match &self.public_identity {
+            Some(identity) => div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(identity.display_name.as_deref().map_or_else(
+                    || project_view::PUBLIC_NAME_UNAVAILABLE.to_owned(),
+                    project_view::public_name,
+                ))
+                .child(identity.user_id.as_ref().map_or_else(
+                    || project_view::PUBLIC_ID_UNAVAILABLE.to_owned(),
+                    |id| project_view::public_id(&project_view::key_hex(&id.0)),
+                )),
+            None => div().child(project_view::PUBLIC_IDENTITY_UNAVAILABLE),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(machine_row::machine_rows(
+                self.machine.as_ref(),
+                self.root.as_ref(),
+                &self.certification,
+                None,
+                None,
+                cx,
+            ))
+            .child(identity)
+            .child(
+                Button::new("flyover-pair-machine")
+                    .label(project_view::PAIR_ANOTHER_MACHINE)
+                    .ghost()
+                    .on_click(
+                        cx.listener(move |_, _, _, cx| cx.emit(ProjectFlyoverEvent::OpenManage(project_id.clone()))),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// This machine's key and admitted peers; trust is never presented as liveness.
+    fn network_body(&self) -> AnyElement {
+        machine_row::network_rows(self.machine.as_ref(), self.root.as_ref(), &self.certification).into_any_element()
     }
 }
 
@@ -179,6 +338,29 @@ impl Render for ProjectFlyover {
                 .clone()
                 .unwrap_or_else(|| project_view::LOADING.to_owned())
         };
+        let open = self.open;
+        let weak = cx.weak_entity();
+        let mut accordion = Accordion::new("project-flyover-accordion".to_owned())
+            .multiple(false)
+            .on_toggle_click(move |indices, _, cx| {
+                if let Some(section) = indices
+                    .first()
+                    .and_then(|&index| SECTIONS.get(index).copied())
+                {
+                    let _ = weak.update(cx, |view, cx| {
+                        view.open = section;
+                        cx.notify();
+                    });
+                }
+            });
+        for section in SECTIONS {
+            let body = self.body(section, cx);
+            accordion = accordion.item(|item| {
+                item.title(section.title().to_owned())
+                    .open(section == open)
+                    .child(body)
+            });
+        }
         div()
             .absolute()
             .size_full()
@@ -223,7 +405,7 @@ impl Render for ProjectFlyover {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
-                            .child(self.canvas.clone()),
+                            .child(accordion),
                     )
                     .child(self.sonya_bar.clone()),
             )

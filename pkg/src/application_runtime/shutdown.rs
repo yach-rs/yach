@@ -119,6 +119,10 @@ fn signal_trap() -> io::Result<impl Future<Output = &'static str>> {
 mod tests {
     use std::future::pending;
     use std::io::{Error, ErrorKind};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
     use std::time::Duration;
 
     #[cfg(unix)]
@@ -156,6 +160,35 @@ mod tests {
         .unwrap();
 
         assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn shutdown_drops_the_pending_operation_before_returning() {
+        struct DropProbe(Arc<AtomicBool>);
+        impl Drop for DropProbe {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let (sender, requested) = watch::channel(false);
+        let (started_tx, started_rx) = oneshot::channel();
+        let trap = tokio::spawn(async move {
+            started_rx.await.unwrap();
+            sender.send_replace(true);
+        });
+        let shutdown = Shutdown { requested, trap };
+        let dropped = Arc::new(AtomicBool::new(false));
+        let probe = DropProbe(Arc::clone(&dropped));
+        shutdown
+            .run_until_requested(async move {
+                let _probe = probe;
+                started_tx.send(()).unwrap();
+                pending().await
+            })
+            .await
+            .unwrap();
+        assert!(dropped.load(Ordering::SeqCst));
     }
 
     #[tokio::test]

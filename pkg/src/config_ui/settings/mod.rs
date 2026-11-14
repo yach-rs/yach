@@ -1,10 +1,13 @@
 mod accounts;
 mod appearance;
+mod authority;
 mod desktop;
 mod discuss;
 mod discuss_provider;
 mod flow;
+mod identity;
 mod knowledge;
+mod machines;
 mod overlay;
 mod types;
 

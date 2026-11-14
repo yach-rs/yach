@@ -37,7 +37,7 @@ pub(crate) async fn checked_out_branch(root: PathBuf) -> Result<Option<String>, 
 }
 
 /// Reject linked Git directories and alternate object stores rather than following external paths.
-fn supported_root(root: &Path) -> bool {
+pub(crate) fn supported_root(root: &Path) -> bool {
     let git = root.join(".git");
     let Ok(metadata) = std::fs::symlink_metadata(&git) else {
         return false;

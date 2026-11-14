@@ -1,3 +1,5 @@
+use crate::enclave::RootStatus;
+use aves::machine::MachineStatus;
 use std::{collections::HashMap, rc::Rc, sync::Arc};
 
 use gpui::{
@@ -16,24 +18,54 @@ use crate::application_ui::{
 };
 use crate::chat_ui::ChatPage;
 use crate::project::{
-    AddProjectCacheInput, GetProjectInput, ListProjectCachesInput, ListProjectTasksInput, Project, ProjectTaskView,
-    RemoveProjectCacheInput, dispatch_get_project, dispatch_list_project_caches, dispatch_list_project_tasks,
+    AddProjectCacheInput, ListProjectCachesInput, Project, ProjectTaskView, RemoveProjectCacheInput,
     ensure_project_sonya_session,
 };
-use crate::ticket::{
-    GetTicketDetailInput, ListTicketViewsInput, ProjectId, TicketId, TicketReadView, dispatch_get_ticket_detail,
-    dispatch_list_ticket_views,
-};
+use crate::ticket::{ProjectId, TicketDetail, TicketId, TicketReadView};
 use crate::user::{GetUserStateInput, MarkViewVisitedInput, UserState, ViewKey, dispatch_get_user_state};
 use corv::SessionLaunchConfig;
 
 use super::flows_tab::{FlowsFilter, task_row};
+use super::machine_row::{self, RepoFacts};
+use super::page::Tab as TicketTab;
 use super::project_canvas::{ProjectCanvas, ProjectCanvasEvent};
 use super::sonya_bar::SonyaBar;
 use super::strip::OpenTicket;
 use super::{ContinueIn, WorkLocation, row_strip};
+use crate::application_runtime::Workspace;
+use crate::canvas_ui::{CanvasHost, CanvasView};
 use crate::project::caches::{CacheMapping, CacheMode};
+use crate::project::canvas::{CanvasSelection, CanvasSelectionKind, CanvasSession, CanvasSurface};
 use crate::project::{CanvasTab, ScriptSurface};
+use crate::project::{
+    ExecutionDisposition, ListExecutionRecordsInput, OpenExecutionRecordInput, ProjectExecutionRecord, RecordColumns,
+    dispatch_list_execution_records, dispatch_open_execution_record,
+};
+
+struct ArchivedCanvasHost;
+
+impl CanvasHost for ArchivedCanvasHost {
+    fn live_session(&self, _: &CanvasSession, _: &mut Window, _: &mut gpui::App) -> Option<AnyElement> {
+        None
+    }
+}
+
+enum RecordsView {
+    Loading,
+    Failed,
+    List(Vec<ProjectExecutionRecord>),
+    Opening(Vec<ProjectExecutionRecord>),
+    Open(Vec<ProjectExecutionRecord>, RecordColumns, Option<Box<ArchivedRecord>>),
+    OpenFailed(Vec<ProjectExecutionRecord>, String),
+}
+
+struct ArchivedRecord {
+    detail: TicketDetail,
+    selected: CanvasSelection,
+    tab: TicketTab,
+    canvas: Entity<CanvasView>,
+    capture_unavailable: bool,
+}
 
 const LOCK_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>"#;
 
@@ -69,9 +101,10 @@ impl ProjectTab {
     }
 }
 
-struct ProjectRow {
-    view: TicketReadView,
-    location: Option<WorkLocation>,
+pub(super) struct ProjectRow {
+    pub(super) view: TicketReadView,
+    pub(super) location: Option<WorkLocation>,
+    pub(super) detail: Option<TicketDetail>,
 }
 
 struct TicketDrag {
@@ -86,19 +119,27 @@ impl Render for TicketDrag {
 }
 
 pub(crate) struct ProjectView {
-    project_id: ProjectId,
-    domains: DomainServices,
-    window: AsyncWindowContext,
-    project: Option<Project>,
-    rows: Option<Vec<ProjectRow>>,
-    tasks: Option<Vec<ProjectTaskView>>,
-    tasks_failed: bool,
+    pub(super) project_id: ProjectId,
+    pub(super) domains: DomainServices,
+    pub(super) window: AsyncWindowContext,
+    pub(super) project: Option<Project>,
+    pub(super) rows: Option<Vec<ProjectRow>>,
+    pub(super) tasks: Option<Vec<ProjectTaskView>>,
+    pub(super) tasks_failed: bool,
+    records: Option<RecordsView>,
+    records_generation: u64,
+    records_unavailable_peers: Vec<aves::auth::MachineIssuerId>,
+    records_truncated: bool,
+    pub(super) machine: Option<MachineStatus>,
+    pub(super) root: Option<RootStatus>,
+    pub(super) certification: machine_row::CertificationFacts,
+    pub(super) repo: Option<RepoFacts>,
     filter: FlowsFilter,
-    order: Vec<TicketId>,
-    controls: HashMap<TicketId, Entity<ContinueIn>>,
-    focus: HashMap<TicketId, FocusHandle>,
-    generation: u64,
-    failed: bool,
+    pub(super) order: Vec<TicketId>,
+    pub(super) controls: HashMap<TicketId, Entity<ContinueIn>>,
+    pub(super) focus: HashMap<TicketId, FocusHandle>,
+    pub(super) generation: u64,
+    pub(super) failed: bool,
     user: Option<UserState>,
     user_failed: bool,
     user_generation: u64,
@@ -111,7 +152,7 @@ pub(crate) struct ProjectView {
     manage_generation: u64,
     manage_provider: Option<String>,
     sonya_bar: Option<Entity<SonyaBar>>,
-    canvases: [Entity<ProjectCanvas>; 4],
+    pub(super) canvases: [Entity<ProjectCanvas>; 3],
     _canvas_events: Vec<Subscription>,
     cache_editor: Option<Entity<CacheEditor>>,
     cache_events: Option<Subscription>,
@@ -140,7 +181,7 @@ impl ProjectView {
                 }
             }
         });
-        let canvases = [CanvasTab::Now, CanvasTab::River, CanvasTab::Context, CanvasTab::Terrain].map(|tab| {
+        let canvases = [CanvasTab::Now, CanvasTab::River, CanvasTab::Context].map(|tab| {
             cx.new(|_| ProjectCanvas::new(project_id.clone(), domains.clone(), tab, ScriptSurface::ProjectPage))
         });
         let canvas_events = canvases
@@ -169,6 +210,14 @@ impl ProjectView {
             rows: None,
             tasks: None,
             tasks_failed: false,
+            records: None,
+            records_generation: 0,
+            records_unavailable_peers: Vec::new(),
+            records_truncated: false,
+            machine: None,
+            root: None,
+            certification: machine_row::CertificationFacts::default(),
+            repo: None,
             filter: FlowsFilter::All,
             order: Vec::new(),
             controls: HashMap::new(),
@@ -321,7 +370,9 @@ impl ProjectView {
             if let Err(error) = write {
                 return Err((error.to_string(), false));
             }
-            dispatch_list_project_caches(&domains.requests, ListProjectCachesInput { project_id })
+            domains
+                .project
+                .list_project_caches(ListProjectCachesInput { project_id })
                 .await
                 .map(|output| (output.mappings, changed))
                 .map_err(|_| {
@@ -359,6 +410,8 @@ impl ProjectView {
     }
 
     pub(crate) fn open_tab(&mut self, tab: ProjectTab, cx: &mut Context<Self>) {
+        self.records = None;
+        self.records_generation = self.records_generation.wrapping_add(1);
         if self.user.is_none() && tab.view().is_some() {
             self.pending_tab = Some(tab);
             self.refresh_user(cx);
@@ -367,113 +420,150 @@ impl ProjectView {
         }
     }
 
-    fn refresh(&mut self, cx: &mut Context<Self>) {
-        for canvas in &self.canvases {
-            canvas.update(cx, |canvas, cx| canvas.refresh(cx));
-        }
-        self.refresh_user(cx);
-        self.generation = self.generation.wrapping_add(1);
-        let generation = self.generation;
+    /// Open execution records without changing or starting a ticket.
+    pub(crate) fn open_records(&mut self, cx: &mut Context<Self>) {
+        self.records_generation = self.records_generation.wrapping_add(1);
+        let generation = self.records_generation;
+        self.records = Some(RecordsView::Loading);
         let requests = self.domains.requests.clone();
         let project_id = self.project_id.0.clone();
         let task = self.domains.runtime.spawn(async move {
-            let tasks = dispatch_list_project_tasks(
-                &requests,
-                ListProjectTasksInput {
-                    project_id: project_id.clone(),
-                },
-            )
-            .await
-            .map(|output| output.tasks);
-            let project = dispatch_get_project(
-                &requests,
-                GetProjectInput {
-                    project_id: project_id.clone(),
-                },
-            )
-            .await
-            .map_err(|_| ())?
-            .project;
-            let tickets = dispatch_list_ticket_views(
-                &requests,
-                ListTicketViewsInput {
-                    project_id: Some(project_id.clone()),
-                },
-            )
-            .await
-            .map_err(|_| ())?
-            .tickets;
-            let mut rows = Vec::with_capacity(tickets.len());
-            for view in tickets {
-                let detail = dispatch_get_ticket_detail(
-                    &requests,
-                    GetTicketDetailInput {
-                        ticket_id: view.ticket.id.clone(),
-                    },
-                )
-                .await
-                .ok()
-                .map(|result| result.detail);
-                let location = detail
-                    .as_ref()
-                    .and_then(|detail| WorkLocation::from_detail(project_id.clone(), detail));
-                rows.push(ProjectRow { view, location });
-            }
-            Ok::<_, ()>((project, rows, tasks))
+            dispatch_list_execution_records(&requests, ListExecutionRecordsInput { project_id }).await
         });
-        let mut window = self.window.clone();
-        cx.spawn(async move |weak, _| {
+        cx.spawn(async move |weak, cx| {
             let result = task.await;
-            let Some(entity) = weak.upgrade() else { return };
-            let _ = window.update_window_entity(&entity, |view, window, cx| {
-                if view.generation != generation {
+            let _ = weak.update(cx, |view, cx| {
+                if view.records_generation != generation {
                     return;
                 }
-                match result {
-                    Ok(Ok((project, rows, tasks))) => {
-                        match tasks {
-                            Ok(tasks) => {
-                                view.tasks = Some(tasks);
-                                view.tasks_failed = false;
-                            }
-                            Err(_) => view.tasks_failed = true,
-                        }
-                        view.order
-                            .retain(|id| rows.iter().any(|row| row.view.ticket.id == *id));
-                        for row in &rows {
-                            let id = row.view.ticket.id.clone();
-                            if !view.order.contains(&id) {
-                                view.order.push(id.clone());
-                            }
-                            view.focus
-                                .entry(id.clone())
-                                .or_insert_with(|| cx.focus_handle());
-                            if let Some(location) = &row.location {
-                                let domains = view.domains.clone();
-                                let control = view
-                                    .controls
-                                    .entry(id)
-                                    .or_insert_with(|| cx.new(|cx| ContinueIn::new(domains, window, cx)));
-                                control.update(cx, |control, _| control.set_location(Some(location.clone())));
-                            } else if let Some(control) = view.controls.get(&id) {
-                                control.update(cx, |control, _| control.set_location(None));
-                            }
-                        }
-                        view.controls.retain(|id, _| view.order.contains(id));
-                        view.focus.retain(|id, _| view.order.contains(id));
-                        view.project = Some(project);
-                        view.rows = Some(rows);
-                        view.failed = false;
+                view.records = Some(match result {
+                    Ok(Ok(output)) => {
+                        view.records_unavailable_peers = output.unavailable_peers;
+                        view.records_truncated = output.truncated;
+                        RecordsView::List(output.records)
                     }
-                    _ => view.failed = true,
-                }
+                    _ => RecordsView::Failed,
+                });
                 cx.notify();
             });
         })
         .detach();
+        cx.notify();
     }
 
-    fn refresh_user(&mut self, cx: &mut Context<Self>) {
+    fn open_record(&mut self, record: ProjectExecutionRecord, cx: &mut Context<Self>) {
+        let Some(RecordsView::List(records)) = self.records.take() else {
+            return;
+        };
+        self.records_generation = self.records_generation.wrapping_add(1);
+        let generation = self.records_generation;
+        self.records = Some(RecordsView::Opening(records.clone()));
+        let requests = self.domains.requests.clone();
+        let project_id = self.project_id.0.clone();
+        let task = self.domains.runtime.spawn(async move {
+            dispatch_open_execution_record(
+                &requests,
+                OpenExecutionRecordInput {
+                    project_id,
+                    flow_id: record.flow_id,
+                    execution_id: record.execution_id,
+                },
+            )
+            .await
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |view, cx| {
+                if view.records_generation != generation {
+                    return;
+                }
+                view.records = Some(match result {
+                    Ok(Ok(output)) => {
+                        let archived = output.detail.and_then(|detail| {
+                            let stage = output
+                                .columns
+                                .columns
+                                .get("stage_number")?
+                                .first()?
+                                .as_ref()?
+                                .parse::<usize>()
+                                .ok()?;
+                            let selected = CanvasSelection {
+                                stage_number: stage,
+                                kind: CanvasSelectionKind::Flow,
+                            };
+                            let script = super::canvas_host::script(
+                                &detail,
+                                Some(&selected),
+                                TicketTab::Flows,
+                                CanvasSurface::Page,
+                            );
+                            let capture_unavailable = script.is_err();
+                            let builtins = detail.canvas_builtins(CanvasSurface::Page, 0.0, Some(selected.clone()));
+                            let canvas = cx.new(|_| {
+                                CanvasView::new(
+                                    script.ok().flatten(),
+                                    builtins,
+                                    Workspace::Ticket,
+                                    CommandContext::None,
+                                    Rc::new(ArchivedCanvasHost),
+                                )
+                                .read_only()
+                            });
+                            Some(Box::new(ArchivedRecord {
+                                detail,
+                                selected,
+                                tab: TicketTab::Flows,
+                                canvas,
+                                capture_unavailable,
+                            }))
+                        });
+                        RecordsView::Open(records, output.columns, archived)
+                    }
+                    Ok(Err(error)) => RecordsView::OpenFailed(records, error.to_string()),
+                    Err(_) => RecordsView::OpenFailed(records, labels::RECORDS_OPEN_FAILED.to_owned()),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn select_archived(&mut self, selected: CanvasSelection, cx: &mut Context<Self>) {
+        if let Some(RecordsView::Open(_, _, Some(archived))) = &mut self.records {
+            archived.selected = selected;
+            Self::sync_archived(archived, cx);
+        }
+    }
+
+    fn select_archived_tab(&mut self, tab: TicketTab, cx: &mut Context<Self>) {
+        if let Some(RecordsView::Open(_, _, Some(archived))) = &mut self.records {
+            archived.tab = tab;
+            Self::sync_archived(archived, cx);
+        }
+    }
+
+    fn sync_archived(archived: &mut ArchivedRecord, cx: &mut Context<Self>) {
+        let selected = Some(archived.selected.clone());
+        let script = super::canvas_host::script(&archived.detail, selected.as_ref(), archived.tab, CanvasSurface::Page);
+        archived.capture_unavailable = script.is_err();
+        let builtins = archived
+            .detail
+            .canvas_builtins(CanvasSurface::Page, 0.0, selected);
+        archived.canvas.update(cx, |canvas, cx| {
+            canvas.update(
+                script.ok().flatten(),
+                builtins,
+                Workspace::Ticket,
+                CommandContext::None,
+                cx,
+            )
+        });
+        cx.notify();
+    }
+
+    pub(super) fn refresh_user(&mut self, cx: &mut Context<Self>) {
         self.user_generation = self.user_generation.wrapping_add(1);
         let generation = self.user_generation;
         let requests = self.domains.requests.clone();
@@ -539,6 +629,8 @@ impl ProjectView {
                 .detach();
             }
         }
+        self.records = None;
+        self.records_generation = self.records_generation.wrapping_add(1);
         self.tab = tab;
         cx.notify();
     }
@@ -814,15 +906,223 @@ impl ProjectView {
         body
     }
 
+    fn records_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut body = div()
+            .id("project-records-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(theme::ticket_heading(labels::RECORDS_TITLE));
+        let Some(state) = &self.records else {
+            return body.into_any_element();
+        };
+        match state {
+            RecordsView::Loading => body = body.child(labels::RECORDS_LOADING),
+            RecordsView::Failed => body = body.child(labels::RECORDS_FAILED),
+            RecordsView::List(records) => {
+                if records.is_empty() && self.records_unavailable_peers.is_empty() && !self.records_truncated {
+                    body = body.child(labels::RECORDS_EMPTY);
+                }
+                for peer in &self.records_unavailable_peers {
+                    body = body.child(
+                        div()
+                            .child(labels::RECORDS_UNAVAILABLE_PEER)
+                            .child(peer.to_string()),
+                    );
+                }
+                if self.records_truncated {
+                    body = body.child(labels::RECORDS_TRUNCATED);
+                }
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()
+                    .and_then(|value| i64::try_from(value.as_secs()).ok());
+                for (index, record) in records.iter().enumerate() {
+                    let expired = record
+                        .retention_deadline
+                        .zip(now)
+                        .is_some_and(|(deadline, now)| now >= deadline);
+                    let status = if expired {
+                        labels::RECORDS_EXPIRED
+                    } else if !record.complete {
+                        labels::RECORDS_INCOMPLETE
+                    } else {
+                        match record.disposition {
+                            Some(ExecutionDisposition::Accepted) => labels::RECORDS_ACCEPTED,
+                            Some(ExecutionDisposition::Discarded) => labels::RECORDS_DISCARDED,
+                            None => labels::RECORDS_UNDECIDED,
+                        }
+                    };
+                    let association = record
+                        .ticket_id
+                        .as_deref()
+                        .map(|id| labels::record_ticket(id, record.stage_number));
+                    let machine = record
+                        .executor
+                        .as_ref()
+                        .map(|executor| executor.to_string());
+                    let record = record.clone();
+                    body = body.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                Button::new(("open-execution-record", index))
+                                    .label(record.execution_id.to_string())
+                                    .ghost()
+                                    .disabled(expired || !record.complete)
+                                    .on_click(cx.listener(move |view, _, _, cx| view.open_record(record.clone(), cx))),
+                            )
+                            .child(status)
+                            .children(association)
+                            .when_some(machine, |row, machine| {
+                                row.child(labels::RECORDS_REMOTE_MACHINE).child(machine)
+                            }),
+                    );
+                }
+            }
+            RecordsView::Opening(_) => body = body.child(labels::RECORDS_OPENING),
+            RecordsView::Open(_, columns, canvas) => {
+                body = body.child(labels::RECORDS_READ_ONLY);
+                if let Some(archived) = canvas {
+                    body = body
+                        .child(theme::page_heading(archived.detail.view.ticket.title.clone()))
+                        .child(archived.canvas.clone());
+                } else {
+                    body = body.child(if columns.schema_version.as_deref() == Some("5") {
+                        labels::RECORDS_RAW_OLDER
+                    } else {
+                        labels::RECORDS_RAW_INCOMPLETE
+                    });
+                    for (name, values) in &columns.columns {
+                        let mut row = div().flex().flex_col().gap_1().child(name.clone());
+                        if let Some(error) = columns.column_errors.get(name) {
+                            row = row.child(error.clone());
+                        } else {
+                            for value in values {
+                                row = row.child(
+                                    value
+                                        .clone()
+                                        .unwrap_or_else(|| labels::RECORDS_NULL.to_owned()),
+                                );
+                            }
+                        }
+                        body = body.child(row);
+                    }
+                }
+            }
+            RecordsView::OpenFailed(_, error) => body = body.child(labels::RECORDS_OPEN_FAILED).child(error.clone()),
+        }
+        let in_record = matches!(
+            state,
+            RecordsView::Opening(_) | RecordsView::Open(_, _, _) | RecordsView::OpenFailed(_, _)
+        );
+        body = body.child(
+            Button::new("records-back")
+                .label(if in_record {
+                    labels::RECORDS_LIST
+                } else {
+                    labels::RECORDS_BACK
+                })
+                .ghost()
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.records_generation = view.records_generation.wrapping_add(1);
+                    view.records = match view.records.take() {
+                        Some(
+                            RecordsView::Opening(records)
+                            | RecordsView::Open(records, _, _)
+                            | RecordsView::OpenFailed(records, _),
+                        ) => Some(RecordsView::List(records)),
+                        _ => None,
+                    };
+                    cx.notify();
+                })),
+        );
+        body.into_any_element()
+    }
+
+    fn archived_frame(&self, archived: &ArchivedRecord, cx: &mut Context<Self>) -> AnyElement {
+        use crate::application_ui::labels::tickets_ui as ticket_labels;
+        let ticket = &archived.detail.view.ticket;
+        let mut tabs = div().flex().gap_3();
+        for (id, text, tab) in [
+            ("archived-flows", ticket_labels::FLOWS, TicketTab::Flows),
+            ("archived-river", ticket_labels::RIVER, TicketTab::River),
+            ("archived-context", ticket_labels::CONTEXT, TicketTab::Context),
+            ("archived-terrain", ticket_labels::TERRAIN, TicketTab::Terrain),
+        ] {
+            tabs = tabs.child(
+                Button::new(id)
+                    .label(text)
+                    .ghost()
+                    .on_click(cx.listener(move |view, _, _, cx| view.select_archived_tab(tab, cx))),
+            );
+        }
+        let content = if archived.tab == TicketTab::Terrain {
+            div()
+                .child(labels::RECORDS_TERRAIN_UNAVAILABLE)
+                .into_any_element()
+        } else if archived.capture_unavailable {
+            div()
+                .child(labels::RECORDS_STAGE_UNAVAILABLE)
+                .into_any_element()
+        } else {
+            div().child(archived.canvas.clone()).into_any_element()
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .p(px(48.0))
+            .child(
+                Button::new("archived-back-to-records")
+                    .label(labels::RECORDS_LIST)
+                    .ghost()
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.records = match view.records.take() {
+                            Some(RecordsView::Open(records, _, _)) => Some(RecordsView::List(records)),
+                            other => other,
+                        };
+                        cx.notify();
+                    })),
+            )
+            .child(theme::page_heading(ticket.title.clone()))
+            .child(labels::RECORDS_READ_ONLY)
+            .child(labels::record_ticket_project(
+                &archived.detail.view.project_name,
+                &ticket.project_id.0,
+            ))
+            .child(tabs)
+            .child(super::strip::archived(&archived.detail, &archived.selected, cx))
+            .child(
+                div()
+                    .id("archived-canvas-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(content),
+            )
+            .into_any_element()
+    }
+
     fn selected_body(&self, body: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        if self.records.is_some() {
+            return self.records_body(cx);
+        }
         match self.tab {
             ProjectTab::Flows => body,
-            ProjectTab::Now | ProjectTab::River | ProjectTab::Context | ProjectTab::Terrain => {
+            // Terrain is native, not a canvas: it never reads or renders a canvas body.
+            ProjectTab::Terrain => self.terrain_body(cx),
+            ProjectTab::Now | ProjectTab::River | ProjectTab::Context => {
                 let index = match self.tab {
                     ProjectTab::Now => 0,
                     ProjectTab::River => 1,
-                    ProjectTab::Context => 2,
-                    _ => 3,
+                    _ => 2,
                 };
                 let mut panel = div()
                     .id("project-canvas-scroll")
@@ -870,6 +1170,18 @@ impl ProjectView {
 
 impl Render for ProjectView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(RecordsView::Open(_, _, Some(archived))) = &self.records {
+            return self.archived_frame(archived, cx);
+        }
+        if matches!(self.records.as_ref(), Some(RecordsView::Open(_, _, None))) {
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .p(px(48.0))
+                .child(self.records_body(cx))
+                .into_any_element();
+        }
         let toolbar = self.toolbar(cx);
         let tabs = self.tabs(cx);
         let body = self.flows_body(cx).into_any_element();
@@ -889,6 +1201,7 @@ impl Render for ProjectView {
             .child(tabs)
             .child(selected)
             .children(self.sonya_bar.clone())
+            .into_any_element()
     }
 }
 

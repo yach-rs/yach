@@ -12,3 +12,9 @@ pub(crate) fn unavailable_test_service() -> Arc<dyn TicketSudoService> {
     drop(receiver);
     service
 }
+
+/// A live generated service channel for isolated consumer tests.
+pub(crate) fn test_service_channel() -> (Arc<dyn TicketSudoService>, tokio::sync::mpsc::Receiver<TicketRequest>) {
+    let (service, receiver) = TicketSudoServiceImpl::channel(8);
+    (service, receiver)
+}

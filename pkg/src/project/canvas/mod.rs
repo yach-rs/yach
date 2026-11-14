@@ -16,8 +16,8 @@ pub(crate) use builtins::{
     CanvasStageStatus, CanvasSurface, CanvasTicket,
 };
 pub use builtins::{
-    ProjectCanvasActors, ProjectCanvasAgent, ProjectCanvasAvailability, ProjectCanvasReadiness, ProjectCanvasTicketRef,
-    ProjectCanvasUser,
+    ProjectCanvasActors, ProjectCanvasAgent, ProjectCanvasAvailability, ProjectCanvasDelivery, ProjectCanvasPeer,
+    ProjectCanvasReadiness, ProjectCanvasStagePlacement, ProjectCanvasTicketRef, ProjectCanvasUser,
 };
 pub use builtins::{
     ProjectCanvasContext, ProjectCanvasDocument, ProjectCanvasKnowledge, ProjectCanvasOwnershipArea,
@@ -26,4 +26,4 @@ pub use builtins::{
 pub use builtins::{ProjectCanvasKnowledgeErrorKind, ProjectCanvasKnowledgeStatus};
 pub(crate) use check::{CanvasCheckContext, check_script_set};
 pub(crate) use engine::{CanvasEngine, evaluate_script};
-pub(crate) use version::{CanvasScript, CanvasScriptSet, upgrade_script_set};
+pub(crate) use version::{CURRENT_CANVAS_VERSION, CanvasScript, CanvasScriptSet, upgrade_script_set};

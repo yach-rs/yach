@@ -9,28 +9,39 @@ use tokio::task::JoinError;
 use crate::application_ui::labels::workspace as labels;
 
 mod agent_repository;
+mod caches;
 pub(crate) mod codeowners;
 mod commit_back;
 mod git_reads;
 mod hook;
 mod intent;
 mod jj;
+mod landing;
+mod publish;
+mod recipient;
+pub(super) use publish::PublishedRecord;
 mod record;
+mod retention;
 mod roots;
 pub(super) use agent_repository::ensure_sonya_repository;
 #[cfg(test)]
 pub(crate) use commit_back::WorkspaceService;
 pub(crate) use commit_back::commit_back;
 pub use git_reads::{ProjectDirtyCount, ProjectGitHistory, ProjectHistoryEvidence, ProjectRefComparison};
-pub(crate) use git_reads::{checked_out_branch, compare_ref, read_dirty_count, read_history};
-pub(crate) use hook::YachWorkspaceHook;
+pub(crate) use git_reads::{checked_out_branch, compare_ref, read_dirty_count, read_history, supported_root};
 pub(crate) use hook::git_head;
+pub(crate) use hook::{ExecutionLandingRequest, YachWorkspaceHook, run_landing_worker_with_results};
 pub(crate) use intent::WorkspaceAgentIdentity;
-pub(crate) use intent::{HandedOverProjectRoot, WorkspaceCancelMode, WorkspaceIntent, WorkspaceIntentSource};
+pub(crate) use intent::{
+    HandedOverProjectRoot, WorkspaceCancelMode, WorkspaceIntent, WorkspaceIntentSource, WorkspaceOwner,
+    WorkspaceOwnerKind, WorkspaceSource,
+};
 use jj::{archive_landing, checkpoint as checkpoint_jj, discard_workspace, takeoff as takeoff_jj};
+pub(crate) use recipient::issue_record_recipient;
 pub use record::RecordColumns;
 pub(crate) use record::read_columns;
 pub(crate) use record::{AgentIdentity, JobRecord, JobRecordStore, NodeCorrelation, WorkIdentity};
+pub(crate) use retention::sweep_expired_records;
 pub(crate) use roots::{RootAssemblyRecord, RootStore};
 
 pub(crate) const ROOT_RECORD_SAVE_SQL: &str = include_str!("queries/root_record_save.sql");
@@ -39,13 +50,15 @@ pub(crate) const ROOT_RECORDS_DELETE_EXECUTION_SQL: &str = include_str!("queries
 pub(crate) const LOAD_EXECUTION_ROOT_SQL: &str = include_str!("queries/load_execution_root.sql");
 pub(crate) const GET_JOB_LANDING_SQL: &str = include_str!("queries/job_landing_get.sql");
 pub(crate) const INSERT_JOB_LANDING_SQL: &str = include_str!("queries/job_landing_insert.sql");
-pub(crate) const DELETE_JOB_RECORD_SQL: &str = include_str!("queries/job_record_delete.sql");
 pub(crate) const SET_WORKSPACE_INTENT_CANCEL_MODE_SQL: &str =
     include_str!("queries/set_workspace_intent_cancel_mode.sql");
 const SAVE_CHECKPOINT_SQL: &str = include_str!("queries/save_workspace_checkpoint.sql");
 const LOAD_CHECKPOINT_SQL: &str = include_str!("queries/load_workspace_checkpoint.sql");
 const DELETE_CHECKPOINT_SQL: &str = include_str!("queries/delete_workspace_checkpoint.sql");
+const INSERT_FINISHED_EVIDENCE_SQL: &str = include_str!("queries/insert_finished_evidence.sql");
+const LOAD_FINISHED_EVIDENCE_SQL: &str = include_str!("queries/load_finished_evidence.sql");
 pub(crate) const COMMIT_BACK_JOB_GET_SQL: &str = include_str!("queries/commit_back_job_get.sql");
+pub(crate) const JOB_DESCRIPTOR_GET_SQL: &str = include_str!("queries/job_record_descriptor_get.sql");
 
 /// A typed failure from a project workspace operation.
 #[derive(Debug, Error)]
@@ -56,6 +69,9 @@ pub enum WorkspaceError {
     /// A flow has no recorded workspace intent.
     #[error("{}", labels::INTENT_NOT_FOUND)]
     IntentNotFound,
+    /// This machine is not the recorded owner of the project task.
+    #[error("{}", labels::TASK_NOT_OWNED)]
+    TaskNotOwned,
     /// A workspace filesystem operation failed.
     #[error("{}", labels::WORKSPACE_IO_FAILED)]
     WorkspaceIo {
@@ -109,6 +125,21 @@ pub enum WorkspaceError {
     /// A record path cannot be represented by the text index schema.
     #[error("{}", labels::JOB_RECORD_PATH_INVALID)]
     JobRecordPathInvalid,
+    /// A frozen publication descriptor is unreadable or structurally invalid.
+    #[error("{}", labels::JOB_RECORD_DESCRIPTOR_INVALID)]
+    JobRecordDescriptorInvalid,
+    /// A frozen publication descriptor names another execution or format version.
+    #[error("{}", labels::JOB_RECORD_DESCRIPTOR_MISMATCH)]
+    JobRecordDescriptorMismatch,
+    /// A discarded record's retention deadline has passed.
+    #[error("{}", labels::RECORD_EXPIRED)]
+    RecordExpired,
+    /// The Machine domain could not return the immutable ciphertext.
+    #[error("{}", labels::RECORD_UNAVAILABLE)]
+    RecordUnavailable(#[source] Box<dyn StdError + Send + Sync>),
+    /// The Machine domain could not decrypt the record for this machine.
+    #[error("{}", labels::RECORD_DECRYPT_FAILED)]
+    RecordDecrypt(#[source] Box<dyn StdError + Send + Sync>),
     /// Commit-back was asked to process no executions.
     #[error("{}", labels::COMMIT_BACK_EMPTY)]
     CommitBackEmpty,
@@ -161,6 +192,48 @@ pub enum WorkspaceError {
     /// The execution completed without a landed work identity.
     #[error("{}", labels::COMMIT_BACK_NO_WORK)]
     CommitBackNoWork,
+    /// A replayed finished callback found no first terminal evidence to validate against.
+    #[error("{}", labels::FINISHED_EVIDENCE_MISSING)]
+    FinishedEvidenceMissing,
+    /// A replayed finished callback differs from the first recorded terminal evidence.
+    #[error("{}", labels::FINISHED_EVIDENCE_MISMATCH)]
+    FinishedEvidenceMismatch,
+    /// A stored execution owner is incomplete or names an unknown kind.
+    #[error("{}", labels::EXECUTION_OWNER_INVALID)]
+    ExecutionOwnerInvalid,
+    /// Project has not accepted this execution's landing decision.
+    #[error("{}", labels::LANDING_HANDOFF_UNAVAILABLE)]
+    LandingHandoffUnavailable,
+    /// Release was requested before the execution's landing was durably recorded; nothing was removed.
+    #[error("{}", labels::LANDING_INCOMPLETE)]
+    LandingIncomplete,
+    /// The controller has not confirmed receipt of the delegated result.
+    #[error("{}", labels::RESULT_NOT_ACKNOWLEDGED)]
+    ResultNotAcknowledged,
+    /// A different landing decision was requested after the first decision was fixed.
+    #[error("{}", labels::LANDING_DECISION_FROZEN)]
+    LandingDecisionFrozen,
+    /// Landing was decided before its preparation row existed.
+    #[error("{}", labels::LANDING_NOT_BEGUN)]
+    LandingNotBegun,
+    /// The discard clock could not be read; no decision was recorded.
+    #[error("{}", labels::RETENTION_CLOCK_INVALID)]
+    RetentionClock,
+    /// The frozen discard deadline does not fit the stored time range; no decision was recorded.
+    #[error("{}", labels::RETENTION_DEADLINE_OVERFLOW)]
+    RetentionDeadlineOverflow,
+    /// The discarded-record retention setting could not be loaded; no decision was recorded.
+    #[error("{}", labels::RETENTION_SETTINGS_UNAVAILABLE)]
+    RetentionSettings(#[source] Box<dyn StdError + Send + Sync>),
+    /// A prepared record sidecar is unreadable, corrupt, or has an unsupported schema.
+    #[error("{}", labels::PUBLISH_PREPARED_INVALID)]
+    PublishPreparedInvalid,
+    /// A prepared record sidecar belongs to different plaintext, recipients, or execution.
+    #[error("{}", labels::PUBLISH_PREPARED_MISMATCH)]
+    PublishPreparedMismatch,
+    /// The Machine domain could not encrypt or import the record.
+    #[error("{}", labels::PUBLISH_MACHINE_FAILED)]
+    PublishMachine(#[source] Box<dyn StdError + Send + Sync>),
 }
 
 impl WorkspaceError {
@@ -168,6 +241,7 @@ impl WorkspaceError {
         match self {
             Self::Database(_) => "database",
             Self::IntentNotFound => "intent_not_found",
+            Self::TaskNotOwned => "task_not_owned",
             Self::WorkspaceIo { .. } => "workspace_io",
             Self::ScopeEscapesProject { .. } => "scope_escapes_project",
             Self::ProjectInvalidDirectory { .. } => "project_invalid_directory",
@@ -183,6 +257,11 @@ impl WorkspaceError {
             Self::JobRecordNonterminal => "job_record_nonterminal",
             Self::JobRecordWorker(_) => "job_record_worker",
             Self::JobRecordPathInvalid => "job_record_path_invalid",
+            Self::JobRecordDescriptorInvalid => "job_record_descriptor_invalid",
+            Self::JobRecordDescriptorMismatch => "job_record_descriptor_mismatch",
+            Self::RecordExpired => "record_expired",
+            Self::RecordUnavailable(_) => "record_unavailable",
+            Self::RecordDecrypt(_) => "record_decrypt",
             Self::CommitBackEmpty => "commit_back_empty",
             Self::CommitBackDuplicate => "commit_back_duplicate",
             Self::CommitBackReleased { .. } => "commit_back_released",
@@ -199,6 +278,20 @@ impl WorkspaceError {
             Self::HandedOverPathInvalid => "handed_over_path_invalid",
             Self::AgentIdentityIncomplete => "agent_identity_incomplete",
             Self::CommitBackNoWork => "commit_back_no_work",
+            Self::FinishedEvidenceMissing => "finished_evidence_missing",
+            Self::FinishedEvidenceMismatch => "finished_evidence_mismatch",
+            Self::ExecutionOwnerInvalid => "execution_owner_invalid",
+            Self::LandingHandoffUnavailable => "landing_handoff_unavailable",
+            Self::LandingIncomplete => "landing_incomplete",
+            Self::ResultNotAcknowledged => "result_not_acknowledged",
+            Self::LandingDecisionFrozen => "landing_decision_frozen",
+            Self::LandingNotBegun => "landing_not_begun",
+            Self::PublishPreparedInvalid => "publish_prepared_invalid",
+            Self::PublishPreparedMismatch => "publish_prepared_mismatch",
+            Self::PublishMachine(_) => "publish_machine",
+            Self::RetentionClock => "retention_clock",
+            Self::RetentionDeadlineOverflow => "retention_deadline_overflow",
+            Self::RetentionSettings(_) => "retention_settings",
         }
     }
 }

@@ -17,12 +17,14 @@ use super::{
 };
 
 pub(crate) const APPROVE_ID: &str = "yach.ticket.approve";
+pub(crate) const MOVE_TO_ID: &str = "yach.ticket.move-to";
 pub(crate) const DECLINE_ID: &str = "yach.ticket.decline";
 pub(crate) const OVERRIDE_ID: &str = "yach.ticket.override";
 
 /// Prepared from an authoritative detail read, never from a rendering-time query.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct GateControls {
+    pub(crate) stage_number: u32,
     pub(crate) approve_enabled: bool,
     pub(crate) approve_reason: Option<&'static str>,
     pub(crate) approval_behavior: Option<ApprovalBehavior>,
@@ -57,6 +59,7 @@ pub(crate) fn gate_controls(detail: &TicketDetail) -> GateControls {
         && ready
         && stage.is_some_and(|entry| entry.status == EntryStatus::Running && entry.execution_id.is_some());
     GateControls {
+        stage_number: ticket.current_stage,
         approve_enabled,
         approve_reason: (!approve_enabled).then_some(if active && behavior.is_some() {
             labels::WORK_NOT_FINISHED
@@ -225,6 +228,60 @@ macro_rules! gate_command {
             }
         }
     };
+}
+
+/// Chooses the paired machine for the current unstarted stage; the Ticket owner refuses started stages.
+#[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
+#[action(namespace = yach, no_json)]
+struct MoveTicketStage;
+
+#[distributed_slice(COMMANDS)]
+static MOVE_TICKET_STAGE: &dyn Command = &MoveTicketStage;
+
+impl Command for MoveTicketStage {
+    fn id(&self) -> &'static str {
+        MOVE_TO_ID
+    }
+    fn label(&self) -> &'static str {
+        labels::MOVE_TO
+    }
+    fn scope(&self) -> CommandScope {
+        CommandScope::Ticket
+    }
+    fn default_shortcut(&self) -> Option<&'static str> {
+        None
+    }
+    fn menu(&self) -> Option<MenuPlacement> {
+        Some(MenuPlacement {
+            section: MenuSection::Tools,
+            subsection: Some(MenuSubsection::Commands),
+            order: 30,
+        })
+    }
+    fn execute(
+        &self,
+        shell: &mut YachUserInterface,
+        context: CommandContext,
+        window: &mut Window,
+        cx: &mut Context<YachUserInterface>,
+    ) {
+        if let CommandContext::Ticket {
+            ticket_id,
+            gate_controls,
+            ..
+        } = context
+        {
+            if let Some(controls) = gate_controls {
+                crate::ticket_ui::placement_chooser::begin(shell, ticket_id, controls.stage_number, window, cx);
+            } else {
+                shell.gate_command_message = Some(labels::LOAD_FAILED);
+                cx.notify();
+            }
+        }
+    }
+    fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
+        install_handler::<Self>(root, cx)
+    }
 }
 
 gate_command!(ApproveTicketStage, APPROVE_TICKET_STAGE, APPROVE_ID, APPROVE, Approve);

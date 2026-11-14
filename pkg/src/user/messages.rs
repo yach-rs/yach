@@ -1,10 +1,11 @@
 use aves::bus::BusRpcContext;
+use aves::coordination::UserId;
 use corv::DiscussSessionId;
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
 use super::domain::UserDomain;
-use super::types::{BillNumber, UserError, UserState, ViewKey};
+use super::types::{BillNumber, UserError, UserPublicIdentity, UserState, ViewKey};
 use crate::ticket::ProjectId;
 
 /// Request routed to the profile-owning actor.
@@ -19,6 +20,8 @@ pub struct UserRequest {
 pub enum UserRequestPayload {
     #[operation(name = "getUserState", kind = "query", response = UserStateReadOutput, response_variant = "UserStateRead")]
     GetUserState,
+    #[operation(name = "getUserPublicIdentity", kind = "query", response = UserPublicIdentityReadOutput, response_variant = "UserPublicIdentityRead")]
+    GetUserPublicIdentity,
     #[operation(name = "setIdentity", kind = "mutation", response = UserStateChangedOutput, response_variant = "UserStateChanged")]
     SetIdentity {
         display_name: String,
@@ -56,6 +59,12 @@ pub enum UserRequestPayload {
     #[privileged(reason = "Visited views are application-owned bookkeeping")]
     #[serde(skip)]
     MarkViewVisited { view: ViewKey },
+    #[privileged(reason = "Pairing adopts an already verified shared identity")]
+    #[serde(skip)]
+    AdoptVerifiedIdentity {
+        user_id: UserId,
+        sonya_project_id: Option<ProjectId>,
+    },
 }
 
 #[expect(
@@ -63,7 +72,7 @@ pub enum UserRequestPayload {
     reason = "Aves-generated protocol diagnostics use format!"
 )]
 mod responses {
-    use super::UserState;
+    use super::{UserPublicIdentity, UserState};
     use serde::{Deserialize, Serialize};
 
     /// Responses from the User actor.
@@ -71,14 +80,17 @@ mod responses {
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub enum UserResponse {
         UserStateRead { state: UserState },
+        UserPublicIdentityRead { identity: UserPublicIdentity },
         UserStateChanged { state: UserState },
         CelebrationShown,
         ViewVisited,
+        IdentityAdopted,
     }
 }
 
 pub use responses::{
-    CelebrationShownOutput, UserResponse, UserStateChangedOutput, UserStateReadOutput, ViewVisitedOutput,
+    CelebrationShownOutput, IdentityAdoptedOutput, UserPublicIdentityReadOutput, UserResponse, UserStateChangedOutput,
+    UserStateReadOutput, ViewVisitedOutput,
 };
 
 /// An unlock committed to durable user state.

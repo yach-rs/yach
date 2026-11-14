@@ -1,19 +1,66 @@
 use std::collections::HashSet;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::path::Path;
+use std::sync::Arc;
 
-use aves::flow::FlowId;
+use arrow::array::{ArrayRef, StringArray};
+use arrow::datatypes::{Field, Metadata, Schema};
+use arrow::record_batch::RecordBatch;
+use aves::flow::{FlowExecutionId, FlowId};
 use aves::utils::database::connect_database;
+use corv::DiscussSessionId;
+use parquet::arrow::ArrowWriter;
 use uuid::Uuid;
 
 use crate::project::ProjectTicketCommit;
 use crate::utils::database::open_local_db;
 
-use super::actor::write_shape;
-use super::types::{ChildSource, EntryStatus, SequenceDefinition, Ticket, TicketEntry, TicketError, TicketState};
+use super::actor::shape_error;
+use super::types::{
+    ChildSource, EntryStatus, InteractiveSessionState, ProjectId, SequenceDefinition, SequenceState, Ticket,
+    TicketEntry, TicketError, TicketId, TicketState,
+};
 
 const SHAPE_PATH: &str = include_str!("queries/shape_path.sql");
 const REPLACE_TICKET: &str = include_str!("queries/replace_shape_ticket.sql");
+const GET_TICKET: &str = include_str!("queries/get_ticket.sql");
+const LIST_STAGES: &str = include_str!("queries/list_stages.sql");
+
+pub(super) fn write_shape(path: &Path, ticket: &Ticket) -> Result<(), TicketError> {
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(shape_error)?;
+    let result = write_shape_file(file, ticket).and_then(|()| {
+        OpenOptions::new()
+            .read(true)
+            .open(path)
+            .and_then(|file| file.sync_all())
+            .map_err(shape_error)
+    });
+    if result.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    result
+}
+
+fn write_shape_file(file: std::fs::File, ticket: &Ticket) -> Result<(), TicketError> {
+    let shape = serde_json::to_string(ticket)?;
+    let schema = Arc::new(Schema::new_with_metadata(
+        vec![Field::new("shape", arrow::datatypes::DataType::Utf8, false)],
+        Metadata::from([
+            ("yach.ticket_shape.schema_version".to_owned(), "1".to_owned()),
+            ("yach.record.kind".to_owned(), "ticket_shape".to_owned()),
+        ]),
+    ));
+    let column: ArrayRef = Arc::new(StringArray::from(vec![shape]));
+    let batch = RecordBatch::try_new(schema.clone(), vec![column]).map_err(shape_error)?;
+    let mut writer = ArrowWriter::try_new(file, schema, None).map_err(shape_error)?;
+    writer.write(&batch).map_err(shape_error)?;
+    writer.close().map_err(shape_error)?;
+    Ok(())
+}
 const DELETE_STAGE: &str = include_str!("queries/delete_unstarted_shape_stage.sql");
 const CREATE_STAGE: &str = include_str!("queries/create_stage.sql");
 const NEXT_REVISION: &str = include_str!("queries/shape_revision.sql");
@@ -33,6 +80,10 @@ pub(super) async fn replace(
     reopen_source: Option<ProjectTicketCommit>,
     absent: &HashSet<FlowId>,
 ) -> Result<(), TicketError> {
+    // A cancelling ticket is frozen until its settlement completes; shape mutations must not edit it.
+    if matches!(original.state, TicketState::Cancelling { .. }) {
+        return Err(TicketError::StageFrozen);
+    }
     let closed = matches!(original.state, TicketState::Closed { .. });
     let database = open_local_db(config_dir).await?;
     let mut connection = connect_database(&database).await?;
@@ -46,44 +97,14 @@ pub(super) async fn replace(
         .get::<Option<i64>>(0)?
         .unwrap_or(1);
     drop(rows);
-    let next = original
-        .entries
-        .last()
-        .map_or(1, |entry| entry.stage_number.saturating_add(1));
-    if from_stage == 0 || from_stage > next {
-        return Err(TicketError::StageNumberInvalid);
-    }
-    if !closed && i64::from(from_stage) < active_start {
-        return Err(TicketError::StageFrozen);
-    }
-    if !closed && from_stage <= original.current_stage && definitions.is_empty() {
-        return Err(TicketError::StageRequired);
-    }
-    if closed {
-        if reopen_source.is_none() {
-            return Err(TicketError::LandingRequired);
-        }
-        if from_stage != next
-            || !matches!(definitions.first(), Some(SequenceDefinition::Stage { stage }) if matches!(stage.child, ChildSource::Interactive { .. }))
-        {
-            return Err(TicketError::ReopenInteractiveRequired);
-        }
-    } else {
-        for entry in &original.entries {
-            if i64::from(entry.stage_number) < active_start {
-                continue;
-            }
-            let replaceable = entry.execution_id.is_none()
-                && match (entry.status, entry.child_flow_id) {
-                    (EntryStatus::Upcoming | EntryStatus::LaunchFailed, None) => true,
-                    (EntryStatus::LaunchFailed, Some(flow_id)) => absent.contains(&flow_id),
-                    _ => false,
-                };
-            if (entry.stage_number >= from_stage && !replaceable) || (entry.stage_number < from_stage && replaceable) {
-                return Err(TicketError::StageFrozen);
-            }
-        }
-    }
+    validate_replacement(
+        &original,
+        from_stage,
+        &definitions,
+        reopen_source.as_ref(),
+        absent,
+        active_start,
+    )?;
     let retained = if closed {
         original.entries.len()
     } else {
@@ -300,4 +321,131 @@ pub(super) async fn replace(
         let _ = fs::remove_file(&path);
     }
     result
+}
+
+/// Check the existing suffix and reopen prerequisites before building a replacement.
+fn validate_replacement(
+    original: &Ticket,
+    from_stage: u32,
+    definitions: &[SequenceDefinition],
+    reopen_source: Option<&ProjectTicketCommit>,
+    absent: &HashSet<FlowId>,
+    active_start: i64,
+) -> Result<(), TicketError> {
+    let closed = matches!(original.state, TicketState::Closed { .. });
+    let next = original
+        .entries
+        .last()
+        .map_or(1, |entry| entry.stage_number.saturating_add(1));
+    if from_stage == 0 || from_stage > next {
+        return Err(TicketError::StageNumberInvalid);
+    }
+    if !closed && i64::from(from_stage) < active_start {
+        return Err(TicketError::StageFrozen);
+    }
+    if !closed && from_stage <= original.current_stage && definitions.is_empty() {
+        return Err(TicketError::StageRequired);
+    }
+    if closed {
+        if reopen_source.is_none() {
+            return Err(TicketError::LandingRequired);
+        }
+        if from_stage != next
+            || !matches!(definitions.first(), Some(SequenceDefinition::Stage { stage }) if matches!(stage.child, ChildSource::Interactive { .. }))
+        {
+            return Err(TicketError::ReopenInteractiveRequired);
+        }
+    } else {
+        for entry in &original.entries {
+            if i64::from(entry.stage_number) < active_start {
+                continue;
+            }
+            let replaceable = entry.execution_id.is_none()
+                && match (entry.status, entry.child_flow_id) {
+                    (EntryStatus::Upcoming | EntryStatus::LaunchFailed, None) => true,
+                    (EntryStatus::LaunchFailed, Some(flow_id)) => absent.contains(&flow_id),
+                    _ => false,
+                };
+            if (entry.stage_number >= from_stage && !replaceable) || (entry.stage_number < from_stage && replaceable) {
+                return Err(TicketError::StageFrozen);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Reads a ticket and its stages from durable storage, applying live provider readiness.
+pub(super) async fn read_ticket(
+    config_dir: &Path,
+    id: &TicketId,
+    ready_sessions: &HashSet<DiscussSessionId>,
+) -> Result<Ticket, TicketError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let mut rows = connection.query(GET_TICKET, (id.0.as_str(),)).await?;
+    let row = rows.next().await?.ok_or(TicketError::NotFound)?;
+    let project_id = ProjectId(row.get(1)?);
+    let title = row.get(2)?;
+    let state = serde_json::from_str(&row.get::<String>(3)?)?;
+    let current_stage = u32::try_from(row.get::<i64>(4)?).map_err(|_| TicketError::StageNumberInvalid)?;
+    let mut rows = connection.query(LIST_STAGES, (id.0.as_str(),)).await?;
+    let mut entries = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let stage_number = u32::try_from(row.get::<i64>(0)?).map_err(|_| TicketError::StageNumberInvalid)?;
+        let child_flow_id = row
+            .get::<Option<String>>(3)?
+            .map(|value| Uuid::parse_str(&value).map(FlowId))
+            .transpose()
+            .map_err(shape_error)?;
+        let execution_id = row
+            .get::<Option<String>>(4)?
+            .map(|value| Uuid::parse_str(&value).map(FlowExecutionId))
+            .transpose()
+            .map_err(shape_error)?;
+        let session_id = row
+            .get::<Option<String>>(5)?
+            .map(|value| serde_json::from_value(serde_json::Value::String(value)))
+            .transpose()?;
+        let launch_failure = row
+            .get::<Option<String>>(6)?
+            .map(|value| serde_json::from_str(&value))
+            .transpose()?;
+        let sequence_state = row
+            .get::<Option<String>>(7)?
+            .map(|landing| -> Result<_, TicketError> {
+                Ok(SequenceState {
+                    landing: serde_json::from_str(&landing)?,
+                    gate: serde_json::from_str(&row.get::<String>(8)?)?,
+                    handoff_pending: row.get::<Option<String>>(9)?.as_deref() == Some("pending"),
+                })
+            })
+            .transpose()?;
+        let session_state = session_id.as_ref().map(|id| {
+            if ready_sessions.contains(id) {
+                InteractiveSessionState::Ready
+            } else {
+                InteractiveSessionState::UnknownInterrupted
+            }
+        });
+        entries.push(TicketEntry {
+            stage_number,
+            definition: serde_json::from_str(&row.get::<String>(1)?)?,
+            status: serde_json::from_str(&row.get::<String>(2)?)?,
+            child_flow_id,
+            execution_id,
+            session_id,
+            session_state,
+            launch_failure,
+            sequence_state,
+            reopen_reason: row.get(10)?,
+        });
+    }
+    Ok(Ticket {
+        id: id.clone(),
+        project_id,
+        title,
+        state,
+        current_stage,
+        entries,
+    })
 }

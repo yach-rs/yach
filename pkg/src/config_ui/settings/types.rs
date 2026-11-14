@@ -1,3 +1,4 @@
+use crate::application_ui::labels::identity as identity_labels;
 use crate::application_ui::labels::settings as labels;
 
 pub(crate) type AreaView = gpui::AnyView;
@@ -10,10 +11,11 @@ pub(super) enum Area {
     Knowledge,
     Discuss,
     Accounts,
+    Identity,
 }
 
-// Mounted composition is Flow, Desktop, Knowledge, Discuss, Accounts, Appearance.
-// ORDER, per-area arrays, and mounting grow together only in the integration subtask.
+// Mounted composition is Flow, Desktop, Knowledge, Discuss, Accounts, Appearance, Identity.
+// ORDER, per-area arrays, and mounting grow together; existing indices are never reshuffled.
 
 impl Area {
     /// Stable array position for per-area view state.
@@ -25,6 +27,7 @@ impl Area {
             Self::Knowledge => 3,
             Self::Discuss => 4,
             Self::Accounts => 5,
+            Self::Identity => 6,
         }
     }
 
@@ -37,6 +40,7 @@ impl Area {
             Self::Knowledge => "settings-area-knowledge",
             Self::Discuss => "settings-area-discuss",
             Self::Accounts => "settings-area-accounts",
+            Self::Identity => "settings-area-identity",
         }
     }
 
@@ -49,6 +53,7 @@ impl Area {
             Self::Knowledge => "settings-jump-knowledge",
             Self::Discuss => "settings-jump-discuss",
             Self::Accounts => "settings-jump-accounts",
+            Self::Identity => "settings-jump-identity",
         }
     }
 
@@ -60,6 +65,7 @@ impl Area {
             Self::Knowledge => labels::KNOWLEDGE,
             Self::Discuss => labels::DISCUSS,
             Self::Accounts => labels::ACCOUNTS,
+            Self::Identity => identity_labels::AREA_TITLE,
         }
     }
 }

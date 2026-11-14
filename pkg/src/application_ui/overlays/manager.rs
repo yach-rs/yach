@@ -33,6 +33,7 @@ pub(crate) enum HostEvent {
     Dismissed,
     OpenTicket(Ticket),
     OpenProjectFlyover(ProjectId),
+    OpenProjectManage(ProjectId),
     OpenSession(corv::DiscussSessionId),
     CelebrationPresented(BillNumber),
     CelebrationOpen(BillNumber),
@@ -72,6 +73,7 @@ pub(crate) struct OverlayManager {
     transition_generation: Option<u64>,
     transition_task: Option<Task<()>>,
     focus_generation: Option<(Overlay, u64)>,
+    settings_clear_generation: Option<u64>,
     pending_command: Option<(&'static str, CommandContext)>,
     settings_presented: bool,
     dismissal_pending: bool,
@@ -122,6 +124,7 @@ impl OverlayManager {
             transition_generation: None,
             transition_task: None,
             focus_generation: None,
+            settings_clear_generation: None,
             pending_command: None,
             settings_presented: false,
             dismissal_pending: false,
@@ -587,6 +590,10 @@ impl OverlayManager {
                                 host.pending_command = Some((*id, context.clone()));
                                 host.request_dismiss();
                             }
+                            ProjectFlyoverEvent::OpenManage(id) => {
+                                host.pending_ticket_event = Some(HostEvent::OpenProjectManage(id.clone()));
+                                host.request_dismiss();
+                            }
                         }
                         cx.notify();
                     }));
@@ -603,6 +610,16 @@ impl OverlayManager {
 
 impl Render for OverlayManager {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.coordinator.current() == Some(Overlay::ApplicationSettings)
+            && self.coordinator.phase() == Some(TransitionPhase::Exiting)
+            && self.settings_clear_generation != Some(self.coordinator.generation())
+        {
+            let generation = self.coordinator.generation();
+            self.settings_clear_generation = Some(generation);
+            cx.on_next_frame(window, move |host, window, cx| {
+                host.settings.clear_identity_inputs(window, cx);
+            });
+        }
         if let Some(project) = self.pending_project.take() {
             self.open_project_flyover(project, window, cx);
         }

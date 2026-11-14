@@ -1,5 +1,6 @@
 //! Owns the process's Tokio executor and single Yach instance.
 
+pub(crate) mod adoption;
 mod cli;
 mod config;
 mod credentials;
@@ -11,7 +12,8 @@ mod tray;
 pub(super) use config::set_notifications;
 pub(super) use instance::DesktopAction;
 
-pub(crate) use cli::run_cmd;
+pub(crate) use adoption::recover_pending_adoption;
+pub(crate) use cli::{run_cmd, unlock_daemon};
 pub(crate) use config::{
     AppearanceSettings, AssistantColorization, AssistantLineBreaks, AssistantReadingSettings, AssistantTextAlignment,
     AssistantTypography, BindingOverride, ConfigWatches, ContinueSettings, ContinueTarget, KeybindingOverridesSettings,
@@ -19,6 +21,7 @@ pub(crate) use config::{
     register as register_config, save_assistant_reading_settings, save_continue_settings, save_keybinding_changes,
     save_last_chat_provider, setup_config,
 };
+pub(crate) use config::{RECORD_RETENTION_SECTION, RecordRetentionSettings, load_record_retention};
 pub(crate) use credentials::{
     CredentialDraft, CredentialOwner, CredentialSupplyFailureKind, CredentialSupplyState, MessagingCredentialsError,
 };

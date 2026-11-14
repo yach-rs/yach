@@ -1,0 +1,516 @@
+//! Durable landing preparation for one execution, keyed by execution id in `job_records`.
+//! Each phase stores its immutable result before the next starts. Parquet completion alone never
+//! means Landed: `read_landing` reports Landed only when the ceremony phase is `done`.
+
+use std::error::Error as StdError;
+use std::path::Path;
+
+use aves::flow::{FlowExecutionId, FlowId};
+use aves::utils::database::connect_database;
+use jj_lib::backend::{ChangeId, CommitId};
+use jj_lib::object_id::ObjectId as _;
+use serde::{Deserialize, Serialize};
+
+use super::WorkspaceError;
+use super::jj::JjLanding;
+use super::publish::PublishedRecord;
+use super::record::{JobRecord, LandingCapture};
+use crate::project::LandingOutcome;
+use crate::project::types::created_at;
+use crate::utils::database::open_local_db;
+
+pub(super) const LANDING_BEGIN_SQL: &str = include_str!("queries/landing_begin.sql");
+pub(super) const LANDING_ROW_GET_SQL: &str = include_str!("queries/landing_row_get.sql");
+pub(super) const LANDING_DECIDE_SQL: &str = include_str!("queries/landing_decide.sql");
+pub(super) const LANDING_IDENTITY_SET_SQL: &str = include_str!("queries/landing_identity_set.sql");
+pub(super) const LANDING_ARCHIVE_SET_SQL: &str = include_str!("queries/landing_archive_set.sql");
+pub(super) const LANDING_STATE_GET_SQL: &str = include_str!("queries/job_landing_state_get.sql");
+const LANDING_FREEZE_GET_SQL: &str = include_str!("queries/landing_freeze_get.sql");
+const LANDING_CAPTURE_SET_SQL: &str = include_str!("queries/landing_capture_set.sql");
+const LANDING_RECORD_SET_SQL: &str = include_str!("queries/landing_record_set.sql");
+const LANDING_DESCRIPTOR_SET_SQL: &str = include_str!("queries/landing_descriptor_set.sql");
+const LANDING_LOCAL_DONE_SQL: &str = include_str!("queries/landing_local_done.sql");
+const LANDING_DONE_SQL: &str = include_str!("queries/landing_done.sql");
+
+/// Inputs and publication identity frozen independently from the ceremony phase.
+pub(super) struct FrozenRecord {
+    pub(super) capture: Option<LandingCapture>,
+    pub(super) record: Option<JobRecord>,
+    pub(super) descriptor: Option<PublishedRecord>,
+}
+
+pub(super) async fn frozen_record(
+    config_dir: &Path,
+    flow_id: FlowId,
+    execution_id: FlowExecutionId,
+) -> Result<FrozenRecord, WorkspaceError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let mut rows = connection
+        .query(LANDING_FREEZE_GET_SQL, (execution_id.to_string(),))
+        .await
+        .map_err(landing_error)?;
+    let row = rows
+        .next()
+        .await
+        .map_err(landing_error)?
+        .ok_or(WorkspaceError::LandingNotBegun)?;
+    if row.get::<String>(0).map_err(landing_error)? != flow_id.to_string() {
+        return Err(WorkspaceError::JobRecordExecutionMismatch);
+    }
+    let capture: Option<String> = row.get(1).map_err(landing_error)?;
+    let record: Option<String> = row.get(2).map_err(landing_error)?;
+    let descriptor: Option<String> = row.get(3).map_err(landing_error)?;
+    Ok(FrozenRecord {
+        capture: capture
+            .map(|json| serde_json::from_str(&json))
+            .transpose()
+            .map_err(landing_error)?,
+        record: record
+            .map(|json| serde_json::from_str(&json))
+            .transpose()
+            .map_err(landing_error)?,
+        descriptor: descriptor
+            .map(|json| serde_json::from_str(&json))
+            .transpose()
+            .map_err(landing_error)?,
+    })
+}
+
+async fn freeze<T: Serialize>(
+    config_dir: &Path,
+    execution_id: FlowExecutionId,
+    sql: &str,
+    value: &T,
+) -> Result<(), WorkspaceError> {
+    let json = serde_json::to_string(value).map_err(landing_error)?;
+    let database = open_local_db(config_dir).await?;
+    connect_database(&database)
+        .await?
+        .execute(sql, (execution_id.to_string(), json))
+        .await
+        .map_err(landing_error)?;
+    Ok(())
+}
+
+pub(super) async fn freeze_capture(
+    config_dir: &Path,
+    execution_id: FlowExecutionId,
+    capture: &LandingCapture,
+) -> Result<(), WorkspaceError> {
+    freeze(config_dir, execution_id, LANDING_CAPTURE_SET_SQL, capture).await
+}
+
+pub(super) async fn freeze_record(
+    config_dir: &Path,
+    execution_id: FlowExecutionId,
+    record: &JobRecord,
+) -> Result<(), WorkspaceError> {
+    freeze(config_dir, execution_id, LANDING_RECORD_SET_SQL, record).await
+}
+
+pub(super) async fn freeze_descriptor(
+    config_dir: &Path,
+    execution_id: FlowExecutionId,
+    descriptor: &PublishedRecord,
+) -> Result<(), WorkspaceError> {
+    freeze(config_dir, execution_id, LANDING_DESCRIPTOR_SET_SQL, descriptor).await
+}
+
+/// Landing phase row for one execution, read after each boundary.
+pub(super) struct LandingRow {
+    pub(super) flow_id: String,
+    pub(super) decision: Option<LandingOutcome>,
+    pub(super) identity: Option<String>,
+    pub(super) discard_retention_deadline: Option<i64>,
+    pub(super) phase: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredIdentity {
+    change_id: String,
+    commit_id: String,
+}
+
+/// Creates the awaiting-decision row once; repeated calls keep the existing row.
+pub(super) async fn begin(
+    config_dir: &Path,
+    flow_id: FlowId,
+    execution_id: FlowExecutionId,
+) -> Result<(), WorkspaceError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    connection
+        .execute(LANDING_BEGIN_SQL, (execution_id.to_string(), flow_id.to_string()))
+        .await
+        .map_err(landing_error)?;
+    let row = read_row(config_dir, execution_id)
+        .await?
+        .ok_or(WorkspaceError::LandingNotBegun)?;
+    if row.flow_id != flow_id.to_string() {
+        return Err(WorkspaceError::JobRecordExecutionMismatch);
+    }
+    Ok(())
+}
+
+/// Discard time and deadline, frozen once in the first decision write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct FrozenDiscard {
+    pub(super) discarded_at: i64,
+    pub(super) deadline: i64,
+}
+
+impl FrozenDiscard {
+    /// Reads the clock once and freezes the retention window from it.
+    pub(super) fn at_clock(retention_days: u32) -> Result<Self, WorkspaceError> {
+        let discarded_at = created_at().map_err(|_| WorkspaceError::RetentionClock)?;
+        Ok(Self {
+            discarded_at,
+            deadline: frozen_deadline(discarded_at, retention_days)?,
+        })
+    }
+}
+
+const SECONDS_PER_DAY: i64 = 86_400;
+
+/// Adds the retention window to the discard time with checked arithmetic.
+pub(super) fn frozen_deadline(discarded_at: i64, retention_days: u32) -> Result<i64, WorkspaceError> {
+    i64::from(retention_days)
+        .checked_mul(SECONDS_PER_DAY)
+        .and_then(|window| discarded_at.checked_add(window))
+        .ok_or(WorkspaceError::RetentionDeadlineOverflow)
+}
+
+/// Fixes the decision on first answer. A later, different answer is refused, never overwritten.
+/// The discard freeze is written only by the first decision; the CAS ignores it on retries.
+pub(super) async fn decide(
+    config_dir: &Path,
+    execution_id: FlowExecutionId,
+    decision: LandingOutcome,
+    discard: Option<FrozenDiscard>,
+) -> Result<LandingRow, WorkspaceError> {
+    let discard = if decision == LandingOutcome::Discarded {
+        discard
+    } else {
+        None
+    };
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let (discarded_at, deadline) = discard.map_or((None, None), |frozen| {
+        (Some(frozen.discarded_at), Some(frozen.deadline))
+    });
+    connection
+        .execute(
+            LANDING_DECIDE_SQL,
+            (
+                execution_id.to_string(),
+                decision_to_db(decision),
+                discarded_at,
+                deadline,
+            ),
+        )
+        .await
+        .map_err(landing_error)?;
+    let row = read_row(config_dir, execution_id)
+        .await?
+        .ok_or(WorkspaceError::LandingNotBegun)?;
+    if row.decision != Some(decision) {
+        return Err(WorkspaceError::LandingDecisionFrozen);
+    }
+    Ok(row)
+}
+
+/// Stores the snapshot identity once; an existing identity is kept so retries reuse it.
+pub(super) async fn set_identity(
+    config_dir: &Path,
+    execution_id: FlowExecutionId,
+    identity: &JjLanding,
+) -> Result<(), WorkspaceError> {
+    let json = encode_identity(identity)?;
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    connection
+        .execute(LANDING_IDENTITY_SET_SQL, (execution_id.to_string(), json))
+        .await
+        .map_err(landing_error)?;
+    Ok(())
+}
+
+/// Records the completed archive and advances the phase to archived; a no-op once recorded.
+pub(super) async fn record_archive(
+    config_dir: &Path,
+    execution_id: FlowExecutionId,
+    identity: &JjLanding,
+) -> Result<(), WorkspaceError> {
+    let json = encode_identity(identity)?;
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    connection
+        .execute(LANDING_ARCHIVE_SET_SQL, (execution_id.to_string(), json))
+        .await
+        .map_err(landing_error)?;
+    Ok(())
+}
+
+pub(super) async fn read_row(
+    config_dir: &Path,
+    execution_id: FlowExecutionId,
+) -> Result<Option<LandingRow>, WorkspaceError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let mut rows = connection
+        .query(LANDING_ROW_GET_SQL, (execution_id.to_string(),))
+        .await
+        .map_err(landing_error)?;
+    let Some(row) = rows.next().await.map_err(landing_error)? else {
+        return Ok(None);
+    };
+    let flow_id: String = row.get(0).map_err(landing_error)?;
+    let decision: Option<String> = row.get(1).map_err(landing_error)?;
+    let identity: Option<String> = row.get(2).map_err(landing_error)?;
+    let decision = decision.as_deref().map(decision_from_db).transpose()?;
+    let discard_retention_deadline: Option<i64> = row.get(4).map_err(landing_error)?;
+    let phase = row.get(5).map_err(landing_error)?;
+    Ok(Some(LandingRow {
+        flow_id,
+        decision,
+        identity,
+        discard_retention_deadline,
+        phase,
+    }))
+}
+
+pub(super) fn encode_identity(identity: &JjLanding) -> Result<String, WorkspaceError> {
+    serde_json::to_string(&StoredIdentity {
+        change_id: identity.change_id.hex(),
+        commit_id: identity.commit_id.hex(),
+    })
+    .map_err(landing_error)
+}
+
+pub(super) fn decode_identity(json: &str) -> Result<JjLanding, WorkspaceError> {
+    let stored: StoredIdentity = serde_json::from_str(json).map_err(landing_error)?;
+    Ok(JjLanding {
+        change_id: ChangeId::try_from_hex(&stored.change_id).ok_or(WorkspaceError::RootGitCommitKeyInvalid)?,
+        commit_id: CommitId::try_from_hex(&stored.commit_id).ok_or(WorkspaceError::RootGitCommitKeyInvalid)?,
+    })
+}
+
+fn decision_to_db(decision: LandingOutcome) -> &'static str {
+    match decision {
+        LandingOutcome::Accepted => "accepted",
+        LandingOutcome::Discarded => "discarded",
+    }
+}
+
+/// Advances only after the caller has completed the corresponding native effects.
+pub(super) async fn advance(
+    config_dir: &Path,
+    execution_id: FlowExecutionId,
+    decision: LandingOutcome,
+    done: bool,
+) -> Result<(), WorkspaceError> {
+    let db = open_local_db(config_dir).await?;
+    let sql = if done { LANDING_DONE_SQL } else { LANDING_LOCAL_DONE_SQL };
+    connect_database(&db)
+        .await?
+        .execute(sql, (execution_id.to_string(), decision_to_db(decision)))
+        .await
+        .map_err(landing_error)?;
+    let row = read_row(config_dir, execution_id)
+        .await?
+        .ok_or(WorkspaceError::LandingNotBegun)?;
+    let expected = if done { "done" } else { "local_ref_done" };
+    if row.decision != Some(decision) || row.phase != expected {
+        return Err(WorkspaceError::LandingIncomplete);
+    }
+    Ok(())
+}
+
+fn decision_from_db(value: &str) -> Result<LandingOutcome, WorkspaceError> {
+    match value {
+        "accepted" => Ok(LandingOutcome::Accepted),
+        "discarded" => Ok(LandingOutcome::Discarded),
+        _ => Err(landing_error(std::io::Error::from(std::io::ErrorKind::InvalidData))),
+    }
+}
+
+fn landing_error(error: impl StdError + Send + Sync + 'static) -> WorkspaceError {
+    WorkspaceError::RootRecord(Box::new(error))
+}
+
+#[cfg(test)]
+mod tests {
+    use aves::flow::{FlowExecutionId, FlowId};
+    use tempfile::TempDir;
+    use uuid::Uuid;
+
+    use super::{FrozenDiscard, begin, decide, freeze_capture, frozen_deadline};
+    use crate::project::LandingOutcome;
+    use crate::project::ProjectLandingState;
+    use crate::project::workspace::record::LandingCapture;
+    use crate::project::workspace::{JobRecordStore, WorkspaceError};
+    use crate::utils::database::open_local_db;
+    use crate::utils::migrations::apply_all_migrations;
+    use aves::utils::database::connect_database;
+
+    #[tokio::test]
+    async fn association_is_frozen_with_the_first_capture() {
+        let temp = TempDir::new().unwrap();
+        apply_all_migrations(temp.path()).await.unwrap();
+        let execution = FlowExecutionId(Uuid::new_v4());
+        begin(temp.path(), FlowId(Uuid::new_v4()), execution)
+            .await
+            .unwrap();
+        let capture = LandingCapture::Captured {
+            stage_ref: None,
+            project_id: Some("project-a".into()),
+            ticket_id: Some("ticket-a".into()),
+            stage_number: Some(2),
+            schema_version_id: Some(8),
+            ticket_shape: Some(Box::new(serde_json::json!({}))),
+            scripts: None,
+            schemas: Box::new(serde_json::json!({})),
+            values: Box::new(serde_json::json!({})),
+        };
+        freeze_capture(temp.path(), execution, &capture)
+            .await
+            .unwrap();
+        let database = open_local_db(temp.path()).await.unwrap();
+        let connection = connect_database(&database).await.unwrap();
+        let mut rows = connection.query("SELECT captured_project_id, captured_ticket_id, captured_stage_number FROM job_records WHERE execution_id = ?1", (execution.to_string(),)).await.unwrap();
+        let row = rows.next().await.unwrap().unwrap();
+        assert_eq!(row.get::<String>(0).unwrap(), "project-a");
+        assert_eq!(row.get::<String>(1).unwrap(), "ticket-a");
+        assert_eq!(row.get::<i64>(2).unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn decision_is_frozen_after_first_answer() {
+        let temp = TempDir::new().unwrap();
+        apply_all_migrations(temp.path()).await.unwrap();
+        let execution = FlowExecutionId(Uuid::new_v4());
+        let flow = FlowId(Uuid::new_v4());
+        begin(temp.path(), flow, execution).await.unwrap();
+        let first = decide(temp.path(), execution, LandingOutcome::Accepted, None)
+            .await
+            .unwrap();
+        assert_eq!(first.decision, Some(LandingOutcome::Accepted));
+        let contrary = decide(temp.path(), execution, LandingOutcome::Discarded, None).await;
+        assert!(matches!(contrary, Err(WorkspaceError::LandingDecisionFrozen)));
+        let repeat = decide(temp.path(), execution, LandingOutcome::Accepted, None)
+            .await
+            .unwrap();
+        assert_eq!(repeat.decision, Some(LandingOutcome::Accepted));
+    }
+
+    #[tokio::test]
+    async fn decision_without_begin_is_refused() {
+        let temp = TempDir::new().unwrap();
+        apply_all_migrations(temp.path()).await.unwrap();
+        let execution = FlowExecutionId(Uuid::new_v4());
+        let refused = decide(temp.path(), execution, LandingOutcome::Accepted, None).await;
+        assert!(matches!(refused, Err(WorkspaceError::LandingNotBegun)));
+    }
+
+    #[tokio::test]
+    async fn begin_rejects_execution_reused_for_another_flow() {
+        let temp = TempDir::new().unwrap();
+        apply_all_migrations(temp.path()).await.unwrap();
+        let execution = FlowExecutionId(Uuid::new_v4());
+        let flow = FlowId(Uuid::new_v4());
+        begin(temp.path(), flow, execution).await.unwrap();
+        begin(temp.path(), flow, execution).await.unwrap();
+        assert!(matches!(
+            begin(temp.path(), FlowId(Uuid::new_v4()), execution).await,
+            Err(WorkspaceError::JobRecordExecutionMismatch)
+        ));
+    }
+
+    #[tokio::test]
+    async fn begun_landing_is_not_reported_landed() {
+        let temp = TempDir::new().unwrap();
+        apply_all_migrations(temp.path()).await.unwrap();
+        let execution = FlowExecutionId(Uuid::new_v4());
+        let flow = FlowId(Uuid::new_v4());
+        begin(temp.path(), flow, execution).await.unwrap();
+        let state = JobRecordStore::new(temp.path())
+            .read_landing(flow, execution)
+            .await
+            .unwrap();
+        assert!(matches!(state, ProjectLandingState::NotLanded { .. }));
+    }
+
+    #[tokio::test]
+    async fn discarded_decision_records_no_archive() {
+        let temp = TempDir::new().unwrap();
+        apply_all_migrations(temp.path()).await.unwrap();
+        let execution = FlowExecutionId(Uuid::new_v4());
+        let flow = FlowId(Uuid::new_v4());
+        begin(temp.path(), flow, execution).await.unwrap();
+        let row = decide(temp.path(), execution, LandingOutcome::Discarded, None)
+            .await
+            .unwrap();
+        assert_eq!(row.decision, Some(LandingOutcome::Discarded));
+        assert!(row.identity.is_none());
+        assert_eq!(row.phase, "decided");
+    }
+
+    #[tokio::test]
+    async fn retry_keeps_first_frozen_deadline() {
+        let temp = TempDir::new().unwrap();
+        apply_all_migrations(temp.path()).await.unwrap();
+        let execution = FlowExecutionId(Uuid::new_v4());
+        let flow = FlowId(Uuid::new_v4());
+        begin(temp.path(), flow, execution).await.unwrap();
+        let first = FrozenDiscard {
+            discarded_at: 1_000,
+            deadline: frozen_deadline(1_000, 7).unwrap(),
+        };
+        // A changed setting and clock must not move the frozen deadline on retry.
+        let later = FrozenDiscard {
+            discarded_at: 500_000,
+            deadline: frozen_deadline(500_000, 30).unwrap(),
+        };
+        let row = decide(temp.path(), execution, LandingOutcome::Discarded, Some(first))
+            .await
+            .unwrap();
+        assert_eq!(row.discard_retention_deadline, Some(first.deadline));
+        let retry = decide(temp.path(), execution, LandingOutcome::Discarded, Some(later))
+            .await
+            .unwrap();
+        assert_eq!(retry.discard_retention_deadline, Some(first.deadline));
+    }
+
+    #[tokio::test]
+    async fn accepted_decision_freezes_no_deadline() {
+        let temp = TempDir::new().unwrap();
+        apply_all_migrations(temp.path()).await.unwrap();
+        let execution = FlowExecutionId(Uuid::new_v4());
+        let flow = FlowId(Uuid::new_v4());
+        begin(temp.path(), flow, execution).await.unwrap();
+        let frozen = FrozenDiscard {
+            discarded_at: 1_000,
+            deadline: frozen_deadline(1_000, 7).unwrap(),
+        };
+        let row = decide(temp.path(), execution, LandingOutcome::Accepted, Some(frozen))
+            .await
+            .unwrap();
+        assert_eq!(row.decision, Some(LandingOutcome::Accepted));
+        assert_eq!(row.discard_retention_deadline, None);
+    }
+
+    #[test]
+    fn frozen_deadline_adds_the_window_once() {
+        assert_eq!(frozen_deadline(1_000, 7).unwrap(), 1_000 + 7 * 86_400);
+        assert_ne!(frozen_deadline(1_000, 7).unwrap(), frozen_deadline(1_000, 30).unwrap());
+    }
+
+    #[test]
+    fn frozen_deadline_overflow_is_typed() {
+        assert!(matches!(
+            frozen_deadline(i64::MAX, 1),
+            Err(WorkspaceError::RetentionDeadlineOverflow)
+        ));
+    }
+}

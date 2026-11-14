@@ -9,7 +9,8 @@ use aves::utils::buffers::DEFAULT_BUFFER_SIZE;
 
 use crate::application_runtime::{
     Commands, ConfigWatches, CredentialOwner, CredentialSupplyState, DesktopAction, LaunchKind, LoggingConfig,
-    Shutdown, YachInstance, register_config, run_cmd, setup_config, setup_tracing, with_shutdown,
+    Shutdown, YachInstance, recover_pending_adoption, register_config, run_cmd, setup_config, setup_tracing,
+    unlock_daemon, with_shutdown,
 };
 use crate::application_ui::UserInterfaceInputs;
 use crate::application_ui::labels::diagnostics;
@@ -140,7 +141,7 @@ impl YachApplication {
 pub fn run_yach(config: Option<PathBuf>, command: Option<Commands>, verbose: bool) -> Result<(), YachError> {
     let kind = match &command {
         None => LaunchKind::Window,
-        Some(Commands::Daemon) => LaunchKind::Daemon,
+        Some(Commands::Daemon { .. }) => LaunchKind::Daemon,
         Some(Commands::Machines { .. }) => LaunchKind::Command,
         Some(Commands::Version) => unreachable!("{}", diagnostics::VERSION_BEFORE_RUNTIME),
         #[cfg(feature = "qa")]
@@ -148,15 +149,23 @@ pub fn run_yach(config: Option<PathBuf>, command: Option<Commands>, verbose: boo
     };
 
     run_application(config, kind, verbose, |runtime, actions, requests| match command {
-        None | Some(Commands::Daemon) => run_yach_window(WindowRunOptions {
-            app: Arc::clone(&runtime.app),
-            ui_inputs: runtime.ui_inputs(),
-            shutdown: runtime.shutdown_signal(),
-            actions,
-            requests,
-            enabled: runtime.notifications.clone(),
-            headless: kind == LaunchKind::Daemon,
-        }),
+        command @ (None | Some(Commands::Daemon { .. })) => {
+            if matches!(command, Some(Commands::Daemon { unlock: true })) {
+                runtime.run_until_shutdown(unlock_daemon(&runtime.app))?;
+                if *runtime.shutdown_signal().borrow() {
+                    return Ok(());
+                }
+            }
+            run_yach_window(WindowRunOptions {
+                app: Arc::clone(&runtime.app),
+                ui_inputs: runtime.ui_inputs(),
+                shutdown: runtime.shutdown_signal(),
+                actions,
+                requests,
+                enabled: runtime.notifications.clone(),
+                headless: kind == LaunchKind::Daemon,
+            })
+        }
         Some(Commands::Machines { command }) => runtime.run_until_shutdown(run_cmd(command, Arc::clone(&runtime.app))),
         Some(Commands::Version) => unreachable!("{}", diagnostics::VERSION_BEFORE_RUNTIME),
         #[cfg(feature = "qa")]
@@ -188,6 +197,11 @@ pub(crate) fn run_application(
         return Ok(());
     };
 
+    if let Err(error) = executor.block_on(recover_pending_adoption(&data_dir)) {
+        let _ = executor.block_on(instance.close());
+        executor.shutdown_background();
+        return Err(error);
+    }
     let runtime = YachApplication::new(data_dir, executor, instance, shutdown)?;
     with_shutdown(runtime, |runtime| operation(runtime, actions, requests))
 }

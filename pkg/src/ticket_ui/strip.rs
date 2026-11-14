@@ -11,8 +11,71 @@ use crate::project::canvas::{CanvasSelection, CanvasSelectionKind};
 use crate::ticket::{EntryStatus, FinishedStage, SequenceDefinition, TicketDetail, TicketReadView};
 
 use super::page::TicketPage;
+use super::project_view::ProjectView;
 
 pub(super) type OpenTicket = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Navigate the captured shape without interpreting missing gate evidence as upcoming work.
+pub(super) fn archived(detail: &TicketDetail, selected: &CanvasSelection, cx: &mut Context<ProjectView>) -> AnyElement {
+    let mut strip = div()
+        .id("archived-stage-strip")
+        .w_full()
+        .min_w_0()
+        .overflow_x_scroll()
+        .flex()
+        .gap_3();
+    for entry in &detail.view.ticket.entries {
+        let number = entry.stage_number as usize;
+        let mut unit = div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(entry.stage_number.to_string())
+            .child(
+                Button::new(("archived-flow", number))
+                    .label(labels::FLOW)
+                    .ghost()
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.select_archived(
+                            CanvasSelection {
+                                stage_number: number,
+                                kind: CanvasSelectionKind::Flow,
+                            },
+                            cx,
+                        )
+                    })),
+            );
+        if selected.stage_number == number && selected.kind == CanvasSelectionKind::Flow {
+            unit = unit.child(labels::SELECTED);
+        }
+        if matches!(entry.definition, SequenceDefinition::Stage { .. }) {
+            unit = unit
+                .child(
+                    Button::new(("archived-gate", number))
+                        .label(labels::GATE_POINT)
+                        .ghost()
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.select_archived(
+                                CanvasSelection {
+                                    stage_number: number,
+                                    kind: CanvasSelectionKind::Gate,
+                                },
+                                cx,
+                            )
+                        })),
+                )
+                .child(crate::application_ui::labels::project_view::RECORDS_GATE_UNAVAILABLE);
+            if selected.stage_number == number && selected.kind == CanvasSelectionKind::Gate {
+                unit = unit.child(labels::SELECTED);
+            }
+        } else {
+            unit = unit.child(labels::PUBLICATION);
+        }
+        strip = strip.child(unit);
+    }
+    strip.into_any_element()
+}
 
 /// Render a read-only stage strip whose controls open the owning ticket.
 pub(crate) fn row_strip(view: &TicketReadView, on_open: OpenTicket) -> AnyElement {
@@ -36,8 +99,11 @@ pub(crate) fn row_strip(view: &TicketReadView, on_open: OpenTicket) -> AnyElemen
             EntryStatus::Finished {
                 outcome: FinishedStage::Declined,
             } => labels::DECLINED,
+            EntryStatus::Finished {
+                outcome: FinishedStage::Failed,
+            } => labels::FAILED,
             EntryStatus::LaunchFailed => labels::FAILED,
-            EntryStatus::NeverStartedDeclined => labels::NEVER_STARTED,
+            EntryStatus::NeverStartedDeclined | EntryStatus::NeverStartedCancelled => labels::NEVER_STARTED,
         };
         let open = Rc::clone(&on_open);
         let id = (
@@ -62,7 +128,7 @@ pub(crate) fn row_strip(view: &TicketReadView, on_open: OpenTicket) -> AnyElemen
                 .and_then(|decision| match decision.kind {
                     DecisionKind::Override => Some(match decision.signer {
                         DecisionSigner::User => labels::OVERRIDE_USER,
-                        DecisionSigner::Unsigned => labels::OVERRIDE_UNSIGNED,
+                        DecisionSigner::Agent => labels::OVERRIDE_AGENT,
                     }),
                     DecisionKind::Decline => Some(labels::DECLINED),
                     DecisionKind::Approval => None,
@@ -158,8 +224,11 @@ pub(super) fn render(
             EntryStatus::Finished {
                 outcome: FinishedStage::Declined,
             } => labels::DECLINED,
+            EntryStatus::Finished {
+                outcome: FinishedStage::Failed,
+            } => labels::FAILED,
             EntryStatus::LaunchFailed => labels::FAILED,
-            EntryStatus::NeverStartedDeclined => labels::NEVER_STARTED,
+            EntryStatus::NeverStartedDeclined | EntryStatus::NeverStartedCancelled => labels::NEVER_STARTED,
         };
         let selected_flow = selected
             .is_some_and(|selection| selection.stage_number == number && selection.kind == CanvasSelectionKind::Flow);
@@ -202,7 +271,7 @@ pub(super) fn render(
             let recorded_status = decision.and_then(|decision| match decision.kind {
                 DecisionKind::Override => Some(match decision.signer {
                     DecisionSigner::User => labels::OVERRIDE_USER,
-                    DecisionSigner::Unsigned => labels::OVERRIDE_UNSIGNED,
+                    DecisionSigner::Agent => labels::OVERRIDE_AGENT,
                 }),
                 DecisionKind::Decline => Some(labels::DECLINED),
                 DecisionKind::Approval => None,

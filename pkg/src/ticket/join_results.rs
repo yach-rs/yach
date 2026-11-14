@@ -115,17 +115,11 @@ mod tests {
         let session_path = directory.path().join("session");
         std::fs::create_dir(&session_path).unwrap();
         let service = service(directory.path().to_path_buf());
-        assert!(
-            service
-                .join_outcome(session_id.clone())
-                .await
-                .unwrap()
-                .is_none()
-        );
+        assert!(service.join_outcome(session_id).await.unwrap().is_none());
         for (joined, expected) in [(false, false), (true, true)] {
             let outcome = JoinOutcome {
                 anchor: SessionJoinAnchor {
-                    session_id: session_id.clone(),
+                    session_id,
                     acp_session_id: "acp-session".to_owned(),
                     session_directory: session_path.clone(),
                 },
@@ -134,11 +128,7 @@ mod tests {
                 target: JoinTarget::Harness,
             };
             service.record_join_outcome(&outcome).await.unwrap();
-            let observed = service
-                .join_outcome(session_id.clone())
-                .await
-                .unwrap()
-                .unwrap();
+            let observed = service.join_outcome(session_id).await.unwrap().unwrap();
             assert_eq!(observed.is_continuable(), expected);
         }
     }
@@ -152,7 +142,7 @@ mod tests {
         std::fs::create_dir(&session_path).unwrap();
         let outcome = JoinOutcome {
             anchor: SessionJoinAnchor {
-                session_id: session_id.clone(),
+                session_id,
                 acp_session_id: "acp-reopened".to_owned(),
                 session_directory: session_path,
             },

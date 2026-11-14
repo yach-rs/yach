@@ -1,6 +1,7 @@
 //! Compiled-in command contracts and decentralized registration.
 
 pub(crate) mod just_do_it;
+mod project;
 pub(crate) mod ticket;
 
 use crate::application_ui::labels::project_view as project_labels;
@@ -411,7 +412,7 @@ mod test {
             .iter()
             .map(|command| command.id())
             .collect::<Vec<_>>();
-        assert_eq!(ids.len(), 16);
+        assert_eq!(ids.len(), 20);
         for id in [
             "yach.start-new-session",
             "yach.just-do-it",
@@ -423,9 +424,13 @@ mod test {
             "yach.back-to-project",
             "yach.show-everything",
             "yach.project.edit-caches",
+            "yach.project.open-execution-records",
+            "yach.project.move-here",
+            "yach.project.hand-off-task",
             "yach.ticket.approve",
             "yach.ticket.decline",
             "yach.ticket.override",
+            "yach.ticket.move-to",
         ] {
             assert_eq!(ids.iter().filter(|candidate| **candidate == id).count(), 1, "{id}");
         }

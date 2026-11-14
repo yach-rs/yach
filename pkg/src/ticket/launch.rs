@@ -1,12 +1,13 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use aves::auth::MachineIssuerId;
 use aves::bus::BusRpcContext;
 use aves::flow::{
     CreateFlowInput, FlowError, FlowExecutionDetail, FlowExecutionId, FlowExecutionStatus, FlowId,
-    GetExecutionDetailInput, GetFlowInput, ListActiveExecutionsInput, ListTerminalExecutionsInput, StartInput,
-    dispatch_create_flow, dispatch_get_execution_detail, dispatch_get_flow, dispatch_list_active_executions,
-    dispatch_list_terminal_executions, dispatch_start,
+    GetExecutionDetailInput, GetFlowInput, GraphNode, ListActiveExecutionsInput, ListTerminalExecutionsInput,
+    StartInput, dispatch_create_flow, dispatch_get_execution_detail, dispatch_get_flow,
+    dispatch_list_active_executions, dispatch_list_terminal_executions, dispatch_start,
 };
 use aves::utils::database::connect_database;
 use tokio::sync::mpsc;
@@ -14,11 +15,12 @@ use uuid::Uuid;
 
 use super::storage_error::TicketStorageError;
 use crate::project::workspace::{
-    HandedOverProjectRoot, WorkspaceAgentIdentity, WorkspaceCancelMode, WorkspaceIntentSource,
+    HandedOverProjectRoot, WorkspaceAgentIdentity, WorkspaceCancelMode, WorkspaceIntentSource, WorkspaceOwner,
+    WorkspaceOwnerKind,
 };
 use crate::project::{
-    GetProjectInput, ProjectLandingState, ProjectSudoService, ProjectWorkspaceIntent, ReadStageLandingInput,
-    SaveWorkspaceIntentInput, dispatch_get_project,
+    GetProjectInput, LaunchDelegatedStageInput, ProjectError, ProjectLandingState, ProjectSudoService,
+    ProjectWorkspaceIntent, ReadStageLandingInput, SaveWorkspaceIntentInput, dispatch_get_project,
 };
 use crate::utils::database::open_local_db;
 
@@ -26,12 +28,16 @@ use super::capabilities::{CapabilityStore, CapabilitySubject};
 use super::compose::compose_child;
 use super::domain::TicketSudoService;
 use super::messages::{AttachProjectCapabilitiesInput, TicketBroadcast};
+use super::placement::{committed_base, read_placement};
 use super::types::{
     ChildSource, EntryStatus, FinishedStage, LaunchFailure, ProjectId, SequenceDefinition, StageIdentity, Ticket,
     TicketError, TicketState,
 };
 
 const CLAIM_STAGE_LAUNCH: &str = include_str!("queries/claim_stage_launch.sql");
+const CLAIM_REMOTE_STAGE_LAUNCH: &str = include_str!("queries/claim_remote_stage_launch.sql");
+const GET_STAGE_DELEGATION: &str = include_str!("queries/get_stage_delegation.sql");
+const SET_STAGE_DELEGATION: &str = include_str!("queries/set_stage_delegation.sql");
 const GET_REOPEN_SOURCE: &str = include_str!("queries/get_reopen_source.sql");
 const INSERT_STAGE_LAUNCH: &str = include_str!("queries/insert_stage_launch.sql");
 const ADOPT_STAGE_EXECUTION: &str = include_str!("queries/adopt_stage_execution.sql");
@@ -42,6 +48,18 @@ const RESET_MISSING_LAUNCH: &str = include_str!("queries/reset_missing_launch.sq
 const ARCHIVE_MISSING_SESSION: &str = include_str!("queries/archive_missing_session.sql");
 const ARCHIVE_MISSING_RUN: &str = include_str!("queries/archive_missing_run.sql");
 const DELETE_MISSING_SESSION: &str = include_str!("queries/delete_missing_session.sql");
+
+/// Resolve the frozen remote identity, refusing malformed or incomplete placement.
+pub(super) async fn stage_delegation(
+    config_dir: &Path,
+    ticket: &Ticket,
+    stage: u32,
+) -> Result<Option<(Uuid, MachineIssuerId)>, TicketError> {
+    let id = super::reconcile::stage_delegation(config_dir, ticket, stage).await?;
+    let Some(id) = id else { return Ok(None) };
+    let (executor, _) = read_placement(config_dir, &ticket.id, stage).await?;
+    Ok(Some((id, executor.ok_or(TicketError::LaunchAmbiguous)?)))
+}
 
 /// The authoritative outcome of looking up a single-run child flow.
 pub(super) enum LaunchRecovery {
@@ -204,6 +222,15 @@ async fn prepare_child(
                 agent_identity,
                 team,
                 cancel_mode: WorkspaceCancelMode::Discard,
+                owner: Some(WorkspaceOwner {
+                    kind: if matches!(definition, SequenceDefinition::Publication { .. }) {
+                        WorkspaceOwnerKind::Publication
+                    } else {
+                        WorkspaceOwnerKind::TicketStage
+                    },
+                    reference: flow_id.to_string(),
+                }),
+                controller: None,
             },
         })
         .await
@@ -432,6 +459,147 @@ pub(super) async fn launch_current(
     if entry.status != EntryStatus::Upcoming {
         return Err(TicketError::StageNumberInvalid);
     }
+    let (placement, base_commit) = read_placement(config_dir, &ticket.id, entry.stage_number).await?;
+    if let Some(executor) = placement {
+        let flow_id = entry
+            .child_flow_id
+            .unwrap_or_else(|| FlowId(Uuid::new_v4()));
+        let database = open_local_db(config_dir).await?;
+        let mut connection = connect_database(&database).await?;
+        let base_commit = if entry.child_flow_id.is_none() {
+            let base_commit = committed_base(context, &ticket.project_id).await?;
+            let transaction = connection.transaction().await?;
+            let definition = serde_json::to_string(&entry.definition)?;
+            if transaction
+                .execute(
+                    CLAIM_REMOTE_STAGE_LAUNCH,
+                    (
+                        ticket.id.0.as_str(),
+                        i64::from(entry.stage_number),
+                        flow_id.to_string(),
+                        definition,
+                        executor.to_string(),
+                        base_commit.as_str(),
+                    ),
+                )
+                .await?
+                != 1
+            {
+                return Err(TicketError::StageNumberInvalid);
+            }
+            transaction
+                .execute(
+                    INSERT_STAGE_LAUNCH,
+                    (ticket.id.0.as_str(), i64::from(entry.stage_number), flow_id.to_string()),
+                )
+                .await?;
+            transaction.commit().await?;
+            base_commit
+        } else {
+            base_commit.ok_or(TicketError::KnownBaseUnavailable)?
+        };
+        let (child, permissions) = match &entry.definition {
+            SequenceDefinition::Stage { stage } => (&stage.child, stage.permission_set_ids.clone()),
+            SequenceDefinition::Publication { child } => (child, Vec::new()),
+        };
+        let flow = match dispatch_get_flow(context, GetFlowInput { flow_id }).await {
+            Ok(output) => output.flow,
+            Err(FlowError::DefinitionNotFound) => {
+                tickets
+                    .attach_project_capabilities(AttachProjectCapabilitiesInput {
+                        project_id: ticket.project_id.0.clone(),
+                        flow_id,
+                        permission_set_ids: permissions,
+                    })
+                    .await?;
+                let store = CapabilityStore {
+                    config_dir: config_dir.to_owned(),
+                    bus_requests: context.clone(),
+                };
+                let flow = compose_child(context, child, flow_id, &stage, &store, &ticket.project_id.0).await?;
+                dispatch_create_flow(context, CreateFlowInput { flow: flow.clone() })
+                    .await
+                    .map_err(TicketStorageError::from)?;
+                flow
+            }
+            Err(error) => return Err(TicketStorageError::from(error).into()),
+        };
+        let mut rows = connection
+            .query(
+                GET_STAGE_DELEGATION,
+                (ticket.id.0.as_str(), i64::from(entry.stage_number)),
+            )
+            .await?;
+        let row = rows.next().await?.ok_or(TicketError::StageNumberInvalid)?;
+        let existing: Option<String> = row.get(0)?;
+        drop(rows);
+        let delegation_id = match existing {
+            Some(id) => Uuid::parse_str(&id).map_err(|_| TicketError::LaunchAmbiguous)?,
+            None => {
+                let id = Uuid::new_v4();
+                if connection
+                    .execute(
+                        SET_STAGE_DELEGATION,
+                        (
+                            ticket.id.0.as_str(),
+                            i64::from(entry.stage_number),
+                            id.to_string(),
+                            flow_id.to_string(),
+                        ),
+                    )
+                    .await?
+                    != 1
+                {
+                    return Err(TicketError::LaunchAmbiguous);
+                }
+                id
+            }
+        };
+        let prior = crate::project::delegation::read(config_dir, delegation_id)
+            .await
+            .map_err(|_| TicketError::LaunchAmbiguous)?;
+        let (interactive_launch, interactive_subject) = if let Some(record) = prior {
+            (record.manifest.interactive_launch, record.manifest.interactive_subject)
+        } else if let Some(config) = delegated_interactive_config(&flow)? {
+            let store = CapabilityStore {
+                config_dir: config_dir.to_owned(),
+                bus_requests: context.clone(),
+            };
+            (
+                super::session_tooling::compose(
+                    &store,
+                    &ticket.project_id.0,
+                    flow_id,
+                    config.subject.as_ref(),
+                    &config.tooling,
+                )
+                .await?,
+                config.subject.clone(),
+            )
+        } else {
+            (None, None)
+        };
+        let record = project_service
+            .launch_delegated_stage(LaunchDelegatedStageInput {
+                project_id: ticket.project_id.0.clone(),
+                ticket_id: ticket.id.0.clone(),
+                stage: entry.stage_number,
+                executor,
+                flow_id,
+                definition: flow,
+                base_commit,
+                delegation_id,
+                interactive_launch,
+                interactive_subject,
+            })
+            .await
+            .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
+            .record;
+        let execution_id = record
+            .execution_id
+            .ok_or_else(|| TicketError::ProjectValidation(Box::new(ProjectError::RemoteUnavailable)))?;
+        return Ok((stage, flow_id, execution_id));
+    }
     if let Some(flow_id) = entry.child_flow_id {
         match recover_child(context, flow_id).await? {
             LaunchRecovery::Active(detail) | LaunchRecovery::Terminal(detail) => {
@@ -471,8 +639,12 @@ pub(super) async fn launch_current(
         .await
         .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
         .project;
-        let root = HandedOverProjectRoot::new(Path::new(&project.root_path))
-            .map_err(|error| TicketError::ProjectValidation(Box::new(error.into())))?;
+        let root = HandedOverProjectRoot::new(
+            project
+                .local_root()
+                .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?,
+        )
+        .map_err(|error| TicketError::ProjectValidation(Box::new(error.into())))?;
         WorkspaceIntentSource::Project { root }
     } else {
         let previous = ticket
@@ -519,4 +691,29 @@ pub(super) async fn launch_current(
     .await?;
     let execution_id = start_child(context, flow_id).await?;
     Ok((stage, flow_id, execution_id))
+}
+
+/// A manifest has one interactive configuration; reject graphs that need more than one.
+fn delegated_interactive_config(
+    flow: &aves::flow::FlowDefinition,
+) -> Result<Option<super::types::InteractiveConfig>, TicketError> {
+    let mut pending = vec![&flow.graph.root];
+    let mut found = None;
+    while let Some(graph) = pending.pop() {
+        match graph {
+            GraphNode::AlwaysSucceed { child } => pending.push(child),
+            GraphNode::Sequence { children }
+            | GraphNode::Selector { children }
+            | GraphNode::Fallback { children }
+            | GraphNode::Parallel { children, .. } => pending.extend(children),
+            GraphNode::Leaf { node } if node.node_kind.as_str() == "YachInteractiveSession" => {
+                if found.is_some() {
+                    return Err(TicketError::LaunchAmbiguous);
+                }
+                found = Some(serde_json::from_value(node.configuration.clone())?);
+            }
+            GraphNode::Leaf { .. } => {}
+        }
+    }
+    Ok(found)
 }

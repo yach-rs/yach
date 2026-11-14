@@ -4,15 +4,23 @@ pub(crate) const CHANNEL_RECEIVE_FAILED: &str = "Could not receive the ticket re
 pub(crate) const CHANNEL_SEND_FAILED: &str = "Could not send the ticket request.";
 pub(crate) const CLOCK_UNAVAILABLE: &str = "The system clock is unavailable";
 pub(crate) const CONFIG_REQUIRED: &str = "Ticket requires a configuration directory.";
+pub(crate) const REMOTE_EXECUTION_UNAVAILABLE: &str =
+    "This stage is assigned to another machine, and running it there isn't available yet.";
+pub(crate) const REFRESH_BASE: &str = "Refresh base";
+pub(crate) const REFRESH_BASE_FAILED: &str =
+    "The base could not be refreshed. Check the remote placement and try again.";
+pub(crate) const REFRESH_BASE_SAVED: &str = "Base refreshed.";
+pub(crate) const PLACEMENT_MACHINE_UNKNOWN: &str = "That machine isn't paired with this one.";
+pub(crate) const PLACEMENT_MACHINE_UNAVAILABLE: &str = "The paired machines couldn't be checked. Try again.";
+pub(crate) const KNOWN_BASE_UNAVAILABLE: &str =
+    "The project's committed base couldn't be read, so this stage can't be placed on another machine.";
 pub(crate) const DATABASE_FAILED: &str = "Could not open ticket storage.";
 pub(crate) const DISPATCH_FAILED: &str = "Could not dispatch the ticket request.";
 pub(crate) const FACT_APPROVAL: &str = "The completed work is waiting for your approval.";
 pub(crate) const FACT_CLOSED: &str = "The ticket is closed.";
-pub(crate) const FACT_COMMIT_FAILED: &str = "The landed work could not be committed back.";
 pub(crate) const FACT_FAILURE: &str = "The ticket needs attention because work or landing failed.";
-pub(crate) const FACT_REF_MISMATCH: &str = "The ticket ref does not match the landed work.";
-pub(crate) const FACT_REF_OCCUPIED: &str = "The ticket ref already belongs to other work.";
 pub(crate) const FACT_SETTLING: &str = "The declined work is settling.";
+pub(crate) const FACT_CANCELLING: &str = "Cancellation is pending while running work settles.";
 pub(crate) const FACT_WAITING: &str = "The ticket is waiting for work.";
 pub(crate) const FACT_WORKING: &str = "The flow is working.";
 pub(crate) const FLOW_NOT_FOUND: &str = "The Flow was not found";
@@ -32,6 +40,9 @@ pub(crate) const INVALID_FLOW_PERMISSION_GRANT: &str =
     "The stored Flow permission grant contains an invalid Flow identity";
 pub(crate) const INVALID_SESSION_DRIVER: &str = "The session tracker contains an invalid driver";
 pub(crate) const LANDING_REQUIRED: &str = "The previous stage has no available landed work.";
+pub(crate) const LANDING_HANDOFF_PENDING: &str = "Project has not confirmed the landing yet; it will be retried.";
+pub(crate) const LANDING_DISPOSITION_CONFLICT: &str =
+    "A different landing decision is already settled for this execution.";
 pub(crate) const LAUNCH_AMBIGUOUS: &str = "The stage has multiple executions and cannot be recovered safely.";
 pub(crate) const LAUNCH_BUSY: &str = "The ticket stage is already launching.";
 pub(crate) const LAUNCH_START_FAILED: &str = "The stage could not be started.";
@@ -91,3 +102,4 @@ pub fn reopen_dependency(source: &str, dependency: &str) -> String {
 pub fn unexpected_response(expected: &str, actual: &str) -> String {
     format!("Expected ticket response {expected}, received {actual}.")
 }
+pub(crate) const ARCHIVED_RECORD: &str = "Archived execution · read only";

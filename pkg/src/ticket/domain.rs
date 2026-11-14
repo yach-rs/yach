@@ -9,24 +9,23 @@ use crate::utils::events::YachBroadcast;
 
 use super::handle;
 use super::messages::{
-    ApproveStageInput, AttachProjectCapabilitiesInput, CancelInteractiveSessionInput, CaptureLandingInput,
-    CaptureTicketValuesInput, GetInteractiveSessionRootInput, GetJoinOutcomeInput, HandOverSessionInput,
-    InteractiveFailureRecordedOutput, InteractiveSessionCancelledOutput, InteractiveSessionRootFoundOutput,
-    InteractiveSessionStartedOutput, InteractiveSessionTickedOutput, IsJustDoItStageInput, JoinOutcomeFoundOutput,
-    JoinOutcomeRecordedOutput, JustDoItStageCheckedOutput, LandingCapturedOutput, ListPendingOpeningEffectsInput,
-    ListProjectTicketIdsInput, PendingOpeningEffectsListedOutput, ProjectCapabilitiesAttachedOutput,
-    ProjectTicketIdsListedOutput, ReconcileSequencesInput, RecordInteractiveFailureInput, RecordJoinOutcomeInput,
-    RecoverMissingStageInput, SequencesReconciledOutput, SessionHandedOverOutput, SessionTakenBackOutput,
-    StageApprovedOutput, StageLaunchedOutput, StartInteractiveSessionInput, TakeBackSessionInput,
-    TickInteractiveSessionInput, TicketBroadcast, TicketPrivilegedApproveStage,
-    TicketPrivilegedAttachProjectCapabilities, TicketPrivilegedCancelInteractiveSession,
+    ApproveStageInput, AttachProjectCapabilitiesInput, CancelInteractiveSessionInput, CancelTicketInput,
+    CaptureLandingInput, CaptureTicketValuesInput, GetInteractiveSessionRootInput, GetJoinOutcomeInput,
+    HandOverSessionInput, InteractiveFailureRecordedOutput, InteractiveSessionCancelledOutput,
+    InteractiveSessionRootFoundOutput, InteractiveSessionStartedOutput, InteractiveSessionTickedOutput,
+    IsJustDoItStageInput, JoinOutcomeFoundOutput, JoinOutcomeRecordedOutput, JustDoItStageCheckedOutput,
+    LandingCapturedOutput, ListProjectTicketIdsInput, ProjectCapabilitiesAttachedOutput, ProjectTicketIdsListedOutput,
+    ReconcileSequencesInput, RecordInteractiveFailureInput, RecordJoinOutcomeInput, RecoverMissingStageInput,
+    SequencesReconciledOutput, SessionHandedOverOutput, SessionTakenBackOutput, StageApprovedOutput,
+    StageLaunchedOutput, StartInteractiveSessionInput, TakeBackSessionInput, TickInteractiveSessionInput,
+    TicketBroadcast, TicketCancellationRequestedOutput, TicketPrivilegedApproveStage,
+    TicketPrivilegedAttachProjectCapabilities, TicketPrivilegedCancelInteractiveSession, TicketPrivilegedCancelTicket,
     TicketPrivilegedCaptureLanding, TicketPrivilegedCaptureTicketValues, TicketPrivilegedGetInteractiveSessionRoot,
     TicketPrivilegedGetJoinOutcome, TicketPrivilegedHandOverSession, TicketPrivilegedIsJustDoItStage,
-    TicketPrivilegedListPendingOpeningEffects, TicketPrivilegedListProjectTicketIds,
-    TicketPrivilegedReconcileSequences, TicketPrivilegedRecordInteractiveFailure, TicketPrivilegedRecordJoinOutcome,
-    TicketPrivilegedRecoverMissingStage, TicketPrivilegedStartInteractiveSession, TicketPrivilegedTakeBackSession,
-    TicketPrivilegedTickInteractiveSession, TicketRequest, TicketRequestPayload, TicketSudoServicePrivilegeMapping,
-    TicketValuesCapturedOutput,
+    TicketPrivilegedListProjectTicketIds, TicketPrivilegedReconcileSequences, TicketPrivilegedRecordInteractiveFailure,
+    TicketPrivilegedRecordJoinOutcome, TicketPrivilegedRecoverMissingStage, TicketPrivilegedStartInteractiveSession,
+    TicketPrivilegedTakeBackSession, TicketPrivilegedTickInteractiveSession, TicketRequest, TicketRequestPayload,
+    TicketSudoServicePrivilegeMapping, TicketValuesCapturedOutput,
 };
 use super::types::TicketError;
 use crate::gate::GateSudoService;
@@ -60,8 +59,8 @@ aves::domain! {
         CaptureLanding => LandingCaptured,
         RecoverMissingStage => StageLaunched,
         ApproveStage => StageApproved,
+        CancelTicket => TicketCancellationRequested,
         ReconcileSequences => SequencesReconciled,
-        ListPendingOpeningEffects => PendingOpeningEffectsListed,
     }
 
     outbound TicketBroadcast => TicketBroadcast {

@@ -8,7 +8,7 @@ use gpui_kit::component::{ActiveTheme as _, IconName, Selectable as _, button::B
 
 use crate::application_ui::{
     components::Button,
-    labels::{dashboard as labels, tickets_ui as ticket_labels},
+    labels::{dashboard as labels, project_view as project_labels, tickets_ui as ticket_labels},
 };
 use crate::project::ProjectTaskOutcome;
 use crate::ticket::{ProjectId, TicketId, TicketReadView};
@@ -18,6 +18,7 @@ use super::dashboard::ProjectLoadResult;
 pub(super) enum NavigatorEvent {
     OpenTicket(TicketId),
     OpenProject(ProjectId),
+    MoveHere(ProjectId),
     Start,
 }
 
@@ -128,6 +129,22 @@ impl Render for ProjectNavigator {
                             cx.notify();
                         })),
                     );
+                    let has_root = project
+                        .local_binding
+                        .as_ref()
+                        .is_some_and(|binding| binding.root.is_some());
+                    if !has_root {
+                        let id = ProjectId(project.id.clone());
+                        let button_id =
+                            ElementId::NamedChild(Arc::new(project.id.clone().into()), "navigator-move-here".into());
+                        let button = Button::new(button_id)
+                            .label(project_labels::MOVE_HERE)
+                            .ghost()
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(NavigatorEvent::MoveHere(id.clone()));
+                            }));
+                        panel = panel.child(button);
+                    }
                     for ticket in self
                         .tickets
                         .iter()

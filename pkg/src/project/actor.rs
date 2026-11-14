@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use aves::auth::messages::RevokePeerInput;
+use aves::auth::{AuthSudoService, MachineIssuerId};
 use aves::bus::BusRpcContext;
+use aves::coordination::{MachineUnbound, SignedBody};
 use aves::flow::{FlowExecutionId, FlowId};
 use aves::runtime::ServiceReader;
 use aves::utils::database::connect_database;
@@ -10,58 +13,71 @@ use jj_lib::settings::UserSettings;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
+use uuid::Uuid;
 
 use crate::application_ui::labels::{project as project_labels, ticket as ticket_labels};
-use crate::gate::{DecisionKind, GateSudoService, ListDecisionsInput};
-use crate::ticket::{
-    CaptureTicketValuesInput, GetTicketInput, ListProjectTicketIdsInput, ListTicketViewsInput, Ticket,
-    TicketSudoService, dispatch_get_ticket, dispatch_list_ticket_views,
+use crate::enclave::{
+    AcceptRotationInput, EnclaveManagementService, ImportMachineCertificatesInput, ReadMachineBindingInput,
 };
-use crate::user::{GetUserStateInput, dispatch_get_user_state};
+use crate::gate::{DecisionKind, GateSudoService, ListDecisionsInput};
+use crate::ticket::{CaptureTicketValuesInput, GetTicketInput, Ticket, TicketSudoService, dispatch_get_ticket};
+use crate::user::{GetUserPublicIdentityInput, dispatch_get_user_public_identity};
 use crate::utils::database::open_local_db;
 
-use super::canvas::{
-    ProjectCanvasActors, ProjectCanvasAgent, ProjectCanvasAvailability, ProjectCanvasReadiness, ProjectCanvasTicketRef,
-    ProjectCanvasUser,
-};
-use super::canvas::{
-    ProjectCanvasContext, ProjectCanvasKnowledge, ProjectCanvasOwnershipArea, ProjectCanvasOwnershipStatus,
-};
-use super::knowledge_summary::read_knowledge_summary;
-use super::messages::{
-    GetProjectCanvasContextInput, ListProjectSlotValuesInput, ListProjectTasksInput,
-    dispatch_get_project_canvas_context, dispatch_list_project_slot_values, dispatch_list_project_tasks,
-};
-use super::messages::{ProjectBroadcast, ProjectRequest, ProjectRequestPayload, ProjectResponse};
+use super::canvas::ProjectCanvasContext;
+use super::delegation::client::DelegationPeer;
+use super::messages::{GetProjectCanvasContextInput, dispatch_get_project_canvas_context};
+use super::messages::{LandingOutcome, ProjectBroadcast, ProjectRequest, ProjectRequestPayload, ProjectResponse};
 use super::types::{
-    HandedOverProjectRoot, Project, ProjectCommitBack, ProjectError, ProjectLandingState, ProjectMachineKind,
-    ProjectPermissionSet, ProjectRecordDependency, ProjectSlotDefinition, ProjectTicketCommit, ProjectWorkspaceIntent,
-    created_at, project_id, validate_slot_value,
+    HandedOverProjectRoot, Project, ProjectCommitBack, ProjectError, ProjectLandingState, ProjectLocalBinding,
+    ProjectMachineKind, ProjectRecordDependency, ProjectSlotDefinition, ProjectTicketCommit, ProjectWorkspaceIntent,
+    created_at, project_id,
 };
-use super::workspace::codeowners::{Owner, OwnershipRead, read_areas};
 use super::workspace::{
-    COMMIT_BACK_JOB_GET_SQL, HandedOverProjectRoot as WorkspaceHandedOverProjectRoot, JobRecordStore,
-    ProjectGitHistory, ProjectHistoryEvidence, RootStore, SET_WORKSPACE_INTENT_CANCEL_MODE_SQL, WorkspaceCancelMode,
-    WorkspaceError, WorkspaceIntent, WorkspaceIntentSource, checked_out_branch, commit_back, compare_ref, git_head,
-    read_dirty_count, read_history,
+    COMMIT_BACK_JOB_GET_SQL, ExecutionLandingRequest, HandedOverProjectRoot as WorkspaceHandedOverProjectRoot,
+    JobRecordStore, ProjectGitHistory, ProjectHistoryEvidence, RootStore, SET_WORKSPACE_INTENT_CANCEL_MODE_SQL,
+    WorkspaceCancelMode, WorkspaceError, WorkspaceIntent, WorkspaceIntentSource, checked_out_branch, commit_back,
+    compare_ref, git_head, read_dirty_count, read_history,
 };
 use super::{CREATE_PROJECT_SQL, GET_PROJECT_SQL, LIST_PROJECTS_SQL, RENAME_PROJECT_SQL, scripts};
 
-const UPSERT_SLOT_DEFINITION_SQL: &str = include_str!("queries/upsert_slot_definition.sql");
 const LIST_SLOT_DEFINITIONS_SQL: &str = include_str!("queries/list_slot_definitions.sql");
-const UPSERT_PROJECT_SLOT_VALUE_SQL: &str = include_str!("queries/upsert_project_slot_value.sql");
-const LIST_PROJECT_SLOT_VALUES_SQL: &str = include_str!("queries/list_project_slot_values.sql");
-const UPSERT_PROJECT_PERMISSION_SET_SQL: &str = include_str!("queries/upsert_project_permission_set.sql");
-const LIST_PROJECT_PERMISSION_SETS_SQL: &str = include_str!("queries/list_project_permission_sets.sql");
-const FIND_PROJECT_PERMISSION_SET_SQL: &str = include_str!("queries/find_project_permission_set.sql");
 const GET_COMPARISON_BASE_SQL: &str = include_str!("queries/get_comparison_base.sql");
 const INSERT_COMPARISON_BASE_SQL: &str = include_str!("queries/insert_comparison_base.sql");
+const UPSERT_LOCAL_BINDING_SQL: &str = include_str!("queries/upsert_local_binding.sql");
+const GET_KNOWN_BASE_SQL: &str = include_str!("queries/get_known_base.sql");
+const LATEST_STAGE_CHECKOUT_SQL: &str = include_str!("queries/latest_stage_checkout.sql");
+const SET_KNOWN_BASE_SQL: &str = include_str!("queries/set_known_base.sql");
+const DELETE_LOCAL_BINDING_SQL: &str = include_str!("queries/delete_local_binding.sql");
+const REGISTER_KNOWN_PROJECT_SQL: &str = include_str!("queries/register_known_project.sql");
 type Capture = Result<(Option<(Ticket, BTreeMap<String, Value>)>, Option<ProjectCanvasContext>), ProjectError>;
-type AttachCompletion = (
+pub(super) type AttachCompletion = (
     oneshot::Sender<Result<ProjectResponse, ProjectError>>,
     String,
     Result<ProjectResponse, ProjectError>,
 );
+
+/// Hands one decision to the landing worker and waits for its typed result, off the Project actor.
+pub(super) async fn land_execution(
+    sender: Option<mpsc::Sender<ExecutionLandingRequest>>,
+    execution_id: FlowExecutionId,
+    decision: LandingOutcome,
+) -> Result<(), ProjectError> {
+    let sender = sender.ok_or(WorkspaceError::LandingHandoffUnavailable)?;
+    let (reply, response) = oneshot::channel();
+    sender
+        .send(ExecutionLandingRequest {
+            execution_id,
+            decision,
+            reply,
+        })
+        .await
+        .map_err(|_| WorkspaceError::LandingHandoffUnavailable)?;
+    response
+        .await
+        .map_err(|_| WorkspaceError::LandingHandoffUnavailable)??;
+    Ok(())
+}
 
 /// Single owner of Project records in the shared application database.
 pub(super) struct Actor {
@@ -69,8 +85,12 @@ pub(super) struct Actor {
     settings: UserSettings,
     requests: mpsc::Receiver<ProjectRequest>,
     broadcasts: mpsc::Sender<ProjectBroadcast>,
-    tickets: ServiceReader<dyn TicketSudoService>,
-    gate: Option<ServiceReader<dyn GateSudoService>>,
+    pub(super) tickets: ServiceReader<dyn TicketSudoService>,
+    pub(super) gate: Option<ServiceReader<dyn GateSudoService>>,
+    pub(super) enclave: Option<ServiceReader<dyn EnclaveManagementService>>,
+    auth: Option<ServiceReader<dyn AuthSudoService>>,
+    pub(super) delegation_peer: Option<DelegationPeer>,
+    pub(super) landing: Option<mpsc::Sender<ExecutionLandingRequest>>,
     pub(super) context: BusRpcContext,
 }
 
@@ -90,12 +110,96 @@ impl Actor {
             broadcasts,
             tickets,
             gate: None,
+            enclave: None,
+            auth: None,
+            delegation_peer: None,
+            landing: None,
             context,
         }
     }
 
     pub(super) fn with_gate(mut self, gate: ServiceReader<dyn GateSudoService>) -> Self {
         self.gate = Some(gate);
+        self
+    }
+
+    pub(super) fn with_enclave(mut self, enclave: ServiceReader<dyn EnclaveManagementService>) -> Self {
+        self.enclave = Some(enclave);
+        self
+    }
+
+    pub(super) fn with_auth(mut self, auth: ServiceReader<dyn AuthSudoService>) -> Self {
+        self.auth = Some(auth);
+        self
+    }
+
+    async fn apply_machine_unbinding(
+        &self,
+        unbinding: SignedBody<MachineUnbound>,
+    ) -> Result<ProjectResponse, ProjectError> {
+        let identity = dispatch_get_user_public_identity(&self.context, GetUserPublicIdentityInput {})
+            .await
+            .map_err(|error| ProjectError::UnbindingUser(Box::new(error)))?
+            .identity;
+        let user = identity.user_id.ok_or(ProjectError::MachineUserMissing)?;
+        let enclave = self
+            .enclave
+            .as_ref()
+            .and_then(ServiceReader::get)
+            .ok_or(ProjectError::MachineUnbindingFailed)?;
+        let machine = unbinding.body.machine;
+        enclave
+            .import_machine_certificates(ImportMachineCertificatesInput {
+                expected_user: user,
+                bindings: Vec::new(),
+                unbindings: vec![unbinding],
+            })
+            .await
+            .map_err(|error| ProjectError::UnbindingEnclave(Box::new(error)))?;
+        let binding = enclave
+            .read_machine_binding(ReadMachineBindingInput { machine_id: machine })
+            .await
+            .map_err(|error| ProjectError::UnbindingEnclave(Box::new(error)))?
+            .binding;
+        let issuer = binding
+            .map(|binding| {
+                if binding.body.user != user {
+                    return Err(ProjectError::MachineUnbindingFailed);
+                }
+                binding
+                    .body
+                    .machine_key
+                    .to_string()
+                    .parse::<MachineIssuerId>()
+                    .map_err(ProjectError::UnbindingIssuer)
+            })
+            .transpose()?;
+        super::delegation::mark_machine_removed(&self.config_dir, machine, issuer.as_ref())
+            .await
+            .map_err(|error| ProjectError::UnbindingJournal(Box::new(error)))?;
+        if let Some(issuer) = issuer {
+            super::delegation::revoke_machine_readers(&self.config_dir, &issuer)
+                .await
+                .map_err(|error| ProjectError::UnbindingJournal(Box::new(error)))?;
+            let auth = self
+                .auth
+                .as_ref()
+                .and_then(ServiceReader::get)
+                .ok_or(ProjectError::MachineUnbindingFailed)?;
+            auth.revoke_peer(RevokePeerInput { peer: issuer })
+                .await
+                .map_err(ProjectError::UnbindingAuth)?;
+        }
+        Ok(ProjectResponse::MachineUnbindingApplied)
+    }
+
+    pub(super) fn with_delegation_peer(mut self, peer: Option<DelegationPeer>) -> Self {
+        self.delegation_peer = peer;
+        self
+    }
+
+    pub(super) fn with_landing(mut self, landing: mpsc::Sender<ExecutionLandingRequest>) -> Self {
+        self.landing = Some(landing);
         self
     }
 
@@ -128,7 +232,7 @@ impl Actor {
         let result = commit_back(
             &self.config_dir,
             &self.settings,
-            Path::new(&project.root_path),
+            project.local_root()?,
             &[execution_id],
             Some(&requested_ref),
         )
@@ -146,10 +250,90 @@ impl Actor {
 
     async fn handle_payload(&mut self, payload: ProjectRequestPayload) -> Result<ProjectResponse, ProjectError> {
         match payload {
+            ProjectRequestPayload::StartMachineRemoval { machine } => self.start_machine_removal(machine).await,
+            ProjectRequestPayload::ListMachineRemovals => Ok(ProjectResponse::MachineRemovalsListed {
+                removals: super::removal::statuses(&self.config_dir).await?,
+            }),
+            ProjectRequestPayload::ListRotationDeliveries => Ok(ProjectResponse::RotationDeliveriesListed {
+                pending_peers: super::rotation_delivery::pending(&self.config_dir)
+                    .await?
+                    .into_iter()
+                    .map(|item| item.peer)
+                    .collect(),
+            }),
+            ProjectRequestPayload::ReadPairingBundle {
+                requester,
+                machine_key,
+                encryption_key,
+                sonya_key,
+            } => {
+                self.read_pairing_bundle(requester, machine_key, encryption_key, sonya_key)
+                    .await
+            }
+            ProjectRequestPayload::StagePairingAdoption { source_machine } => {
+                self.stage_pairing_adoption(source_machine).await
+            }
+            ProjectRequestPayload::ApplyMachineUnbinding { unbinding } => self.apply_machine_unbinding(unbinding).await,
+            ProjectRequestPayload::ApplyRotatedCertificates {
+                link,
+                anchor,
+                bindings,
+                unbindings,
+            } => {
+                let enclave = self
+                    .enclave
+                    .as_ref()
+                    .and_then(ServiceReader::get)
+                    .ok_or(ProjectError::PairingFailed)?;
+                enclave
+                    .accept_rotation(AcceptRotationInput {
+                        link,
+                        anchor,
+                        bindings,
+                        unbindings,
+                    })
+                    .await
+                    .map_err(|_| ProjectError::PairingFailed)?;
+                Ok(ProjectResponse::RotatedCertificatesApplied)
+            }
             ProjectRequestPayload::CreateProject { root_path } => self.create_project(Path::new(&root_path)).await,
+            ProjectRequestPayload::RegisterKnownProject {
+                project_id,
+                name,
+                machine_kind,
+                comparison_base,
+            } => {
+                self.register_known_project(project_id, name, machine_kind, comparison_base)
+                    .await
+            }
+            ProjectRequestPayload::BindProjectRoot { project_id, root_path } => {
+                self.bind_project_root(project_id, root_path.as_deref())
+                    .await
+            }
+            ProjectRequestPayload::UnbindProject { project_id } => self.unbind_project(project_id).await,
             ProjectRequestPayload::RenameProject { project_id, name } => self.rename_project(project_id, name).await,
             ProjectRequestPayload::ListProjects => self.list_projects().await,
             ProjectRequestPayload::GetProject { project_id } => self.get_project(project_id).await,
+            ProjectRequestPayload::FetchRepositoryPack {
+                delegation_id,
+                transfer_id,
+                requester,
+                wants,
+                haves,
+            } => {
+                self.fetch_repository_pack(delegation_id, transfer_id, requester, wants, haves)
+                    .await
+            }
+            ProjectRequestPayload::ReadDelegationForFlow { .. }
+            | ProjectRequestPayload::ReadDelegationReview { .. }
+            | ProjectRequestPayload::LaunchDelegatedStage { .. }
+            | ProjectRequestPayload::LandDelegatedStage { .. }
+            | ProjectRequestPayload::InterruptDelegatedStage { .. }
+            | ProjectRequestPayload::DelegateFlow { .. }
+            | ProjectRequestPayload::ReadDelegation { .. }
+            | ProjectRequestPayload::AcknowledgeDelegationResult { .. }
+            | ProjectRequestPayload::InterruptDelegation { .. }
+            | ProjectRequestPayload::LandDelegation { .. } => unreachable!(),
             ProjectRequestPayload::ListProjectTickets { project_id } => self.list_project_tickets(project_id).await,
             ProjectRequestPayload::ListProjectCaches { project_id } => self.list_project_caches(project_id).await,
             ProjectRequestPayload::AddProjectCache {
@@ -165,38 +349,49 @@ impl Actor {
             ProjectRequestPayload::RemoveProjectCache { project_id, id } => {
                 self.remove_project_cache(project_id, id).await
             }
-            ProjectRequestPayload::AttachProjectTask { .. } => unreachable!(),
+            ProjectRequestPayload::AttachProjectTask { .. }
+            | ProjectRequestPayload::HandOffProjectTask { .. }
+            | ProjectRequestPayload::AdoptProjectTask { .. } => unreachable!(),
             ProjectRequestPayload::ListProjectTasks { project_id } => self.list_project_tasks(project_id).await,
+            ProjectRequestPayload::ListExecutionRecords { project_id } => self.list_execution_records(project_id).await,
+            ProjectRequestPayload::ListDelegatedExecutionRecords {
+                project_id,
+                requester,
+                offset,
+            } => {
+                self.list_delegated_execution_records(project_id, requester, offset)
+                    .await
+            }
+            ProjectRequestPayload::OpenDelegatedExecutionRecord {
+                project_id,
+                flow_id,
+                execution_id,
+                requester,
+            } => {
+                self.open_delegated_execution_record(project_id, flow_id, execution_id, requester)
+                    .await
+            }
+            ProjectRequestPayload::OpenExecutionRecord {
+                project_id,
+                flow_id,
+                execution_id,
+            } => {
+                self.open_execution_record(project_id, flow_id, execution_id)
+                    .await
+            }
             ProjectRequestPayload::ReadProjectGitHistory { project_id } => {
                 let _ = project_id;
                 unreachable!()
             }
             ProjectRequestPayload::GetProjectCanvasContext { .. } => unreachable!(),
             ProjectRequestPayload::CompareProjectTicketRef { project_id, name } => {
-                let project = self
-                    .load_project(&project_id)
-                    .await?
-                    .ok_or(ProjectError::NotFound)?;
-                let (base, _) = self.comparison_base(&project).await?;
-                let comparison = compare_ref(PathBuf::from(project.root_path), base, Some(name)).await?;
-                Ok(ProjectResponse::ProjectTicketRefCompared { comparison })
+                self.compare_project_ticket_ref(project_id, name).await
             }
             ProjectRequestPayload::ReadProjectDirtyCount { project_id } => {
-                let project = self
-                    .load_project(&project_id)
-                    .await?
-                    .ok_or(ProjectError::NotFound)?;
-                let count = read_dirty_count(PathBuf::from(project.root_path)).await?;
-                Ok(ProjectResponse::ProjectDirtyCountRead { count })
+                self.read_project_dirty_count(project_id).await
             }
             ProjectRequestPayload::CompareProjectUserCopy { project_id } => {
-                let project = self
-                    .load_project(&project_id)
-                    .await?
-                    .ok_or(ProjectError::NotFound)?;
-                let (base, _) = self.comparison_base(&project).await?;
-                let comparison = compare_ref(PathBuf::from(project.root_path), base, None).await?;
-                Ok(ProjectResponse::ProjectUserCopyCompared { comparison })
+                self.compare_project_user_copy(project_id).await
             }
             ProjectRequestPayload::UpsertProjectSlotDefinition {
                 project_id,
@@ -258,6 +453,10 @@ impl Actor {
                 self.commit_back_stage(project_id, ticket_id, stage_number, flow_id, execution_id)
                     .await
             }
+            // Routed through the landing worker in handle_message; reaching here means the route was bypassed.
+            ProjectRequestPayload::LandExecution { .. } => Err(ProjectError::Workspace(Box::new(
+                crate::project::workspace::WorkspaceError::LandingHandoffUnavailable,
+            ))),
             ProjectRequestPayload::ReadStageLanding { flow_id, execution_id } => {
                 let state = JobRecordStore::new(&self.config_dir)
                     .read_landing(flow_id, execution_id)
@@ -276,48 +475,16 @@ impl Actor {
                 project_id,
                 expected_commit,
             } => {
-                let project = self
-                    .load_project(&project_id)
-                    .await?
-                    .ok_or(ProjectError::NotFound)?;
-                let root_path = project.root_path;
-                let commit = tokio::task::spawn_blocking(move || -> Result<_, ProjectError> {
-                    let (root, _) = HandedOverProjectRoot::validate(Path::new(&root_path))?;
-                    let repo = gix::open(root.path()).map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
-                    let (commit_id, reason) = match expected_commit {
-                        Some(commit_id) => (commit_id, ticket_labels::REOPEN_GIT_SOURCE),
-                        None => (
-                            git_head(root.path()).ok_or(WorkspaceError::ProjectNotGit)?,
-                            ticket_labels::REOPEN_PROJECT_HEAD,
-                        ),
-                    };
-                    let id = gix::ObjectId::from_hex(commit_id.as_bytes())
-                        .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
-                    repo.find_commit(id)
-                        .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
-                    Ok(ProjectTicketCommit {
-                        root_path,
-                        commit_id,
-                        reason: reason.to_owned(),
-                    })
-                })
-                .await
-                .map_err(WorkspaceError::JobRecordWorker)??;
-                Ok(ProjectResponse::TicketCommitResolved { commit })
+                self.resolve_ticket_commit(project_id, expected_commit)
+                    .await
             }
             ProjectRequestPayload::ReadLandingColumns { flow_id, execution_id } => {
                 let columns = JobRecordStore::new(&self.config_dir)
-                    .read_columns(flow_id, execution_id)
+                    .read_columns(&self.context, flow_id, execution_id)
                     .await?;
                 Ok(ProjectResponse::LandingColumnsRead { columns })
             }
-            ProjectRequestPayload::ReadCurrentScripts { project_id } => {
-                if self.load_project(&project_id).await?.is_none() {
-                    return Err(ProjectError::NotFound);
-                }
-                let scripts = scripts::read_resolved_scripts(&self.config_dir, &project_id).await?;
-                Ok(ProjectResponse::CurrentScriptsRead { scripts })
-            }
+            ProjectRequestPayload::ReadCurrentScripts { project_id } => self.read_current_scripts(project_id).await,
             ProjectRequestPayload::CheckRecordDependency {
                 project_id,
                 flow_id,
@@ -325,49 +492,141 @@ impl Actor {
                 expected_parent,
                 work_state,
             } => {
-                let project = self
-                    .load_project(&project_id)
-                    .await?
-                    .ok_or(ProjectError::NotFound)?;
-                let root = RootStore::new(&self.config_dir)
-                    .load_execution(flow_id, execution_id)
-                    .await;
-                let state = match root {
-                    Ok(Some(root)) if root.project_root == Path::new(&project.root_path) => {
-                        if expected_parent
-                            .as_ref()
-                            .is_some_and(|parent| parent != &root.commit_id)
-                        {
-                            ProjectRecordDependency::ChainUnavailable
-                        } else {
-                            tokio::task::spawn_blocking(move || {
-                                let valid = (|| {
-                                    let (handed, _) =
-                                        HandedOverProjectRoot::validate(Path::new(&project.root_path)).ok()?;
-                                    let repository = gix::open(handed.path()).ok()?;
-                                    for value in std::iter::once(&root.commit_id).chain(work_state.iter()) {
-                                        let id = gix::ObjectId::from_hex(value.as_bytes()).ok()?;
-                                        let commit = repository.find_commit(id).ok()?;
-                                        commit.tree().ok()?;
-                                    }
-                                    Some(())
-                                })()
-                                .is_some();
-                                if valid {
-                                    ProjectRecordDependency::Available
-                                } else {
-                                    ProjectRecordDependency::ObjectUnavailable
-                                }
-                            })
-                            .await
-                            .map_err(WorkspaceError::JobRecordWorker)?
-                        }
-                    }
-                    _ => ProjectRecordDependency::RootUnavailable,
-                };
-                Ok(ProjectResponse::RecordDependencyChecked { state })
+                self.check_record_dependency(project_id, flow_id, execution_id, expected_parent, work_state)
+                    .await
             }
         }
+    }
+
+    async fn compare_project_ticket_ref(
+        &self,
+        project_id: String,
+        name: String,
+    ) -> Result<ProjectResponse, ProjectError> {
+        let project = self
+            .load_project(&project_id)
+            .await?
+            .ok_or(ProjectError::NotFound)?;
+        let (base, _) = self.comparison_base(&project).await?;
+        let comparison = compare_ref(project.local_root()?.to_path_buf(), base, Some(name)).await?;
+        Ok(ProjectResponse::ProjectTicketRefCompared { comparison })
+    }
+
+    async fn read_project_dirty_count(&self, project_id: String) -> Result<ProjectResponse, ProjectError> {
+        let project = self
+            .load_project(&project_id)
+            .await?
+            .ok_or(ProjectError::NotFound)?;
+        let count = read_dirty_count(project.local_root()?.to_path_buf()).await?;
+        Ok(ProjectResponse::ProjectDirtyCountRead { count })
+    }
+
+    async fn compare_project_user_copy(&self, project_id: String) -> Result<ProjectResponse, ProjectError> {
+        let project = self
+            .load_project(&project_id)
+            .await?
+            .ok_or(ProjectError::NotFound)?;
+        let (base, _) = self.comparison_base(&project).await?;
+        let comparison = compare_ref(project.local_root()?.to_path_buf(), base, None).await?;
+        Ok(ProjectResponse::ProjectUserCopyCompared { comparison })
+    }
+
+    async fn read_current_scripts(&self, project_id: String) -> Result<ProjectResponse, ProjectError> {
+        if self.load_project(&project_id).await?.is_none() {
+            return Err(ProjectError::NotFound);
+        }
+        let scripts = scripts::read_resolved_scripts(&self.config_dir, &project_id).await?;
+        Ok(ProjectResponse::CurrentScriptsRead { scripts })
+    }
+
+    async fn resolve_ticket_commit(
+        &self,
+        project_id: String,
+        expected_commit: Option<String>,
+    ) -> Result<ProjectResponse, ProjectError> {
+        let project = self
+            .load_project(&project_id)
+            .await?
+            .ok_or(ProjectError::NotFound)?;
+        let root_path = project
+            .local_root()?
+            .to_str()
+            .ok_or(ProjectError::InvalidRootEncoding)?
+            .to_owned();
+        let commit = tokio::task::spawn_blocking(move || -> Result<_, ProjectError> {
+            let (root, _) = HandedOverProjectRoot::validate(Path::new(&root_path))?;
+            let repo = gix::open(root.path()).map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
+            let (commit_id, reason) = match expected_commit {
+                Some(commit_id) => (commit_id, ticket_labels::REOPEN_GIT_SOURCE),
+                None => (
+                    git_head(root.path()).ok_or(WorkspaceError::ProjectNotGit)?,
+                    ticket_labels::REOPEN_PROJECT_HEAD,
+                ),
+            };
+            let id =
+                gix::ObjectId::from_hex(commit_id.as_bytes()).map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
+            repo.find_commit(id)
+                .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
+            Ok(ProjectTicketCommit {
+                root_path,
+                commit_id,
+                reason: reason.to_owned(),
+            })
+        })
+        .await
+        .map_err(WorkspaceError::JobRecordWorker)??;
+        Ok(ProjectResponse::TicketCommitResolved { commit })
+    }
+
+    async fn check_record_dependency(
+        &self,
+        project_id: String,
+        flow_id: FlowId,
+        execution_id: FlowExecutionId,
+        expected_parent: Option<String>,
+        work_state: Option<String>,
+    ) -> Result<ProjectResponse, ProjectError> {
+        let project = self
+            .load_project(&project_id)
+            .await?
+            .ok_or(ProjectError::NotFound)?;
+        let project_root = project.local_root()?.to_path_buf();
+        let root = RootStore::new(&self.config_dir)
+            .load_execution(flow_id, execution_id)
+            .await;
+        let state = match root {
+            Ok(Some(root)) if root.project_root == project_root => {
+                if expected_parent
+                    .as_ref()
+                    .is_some_and(|parent| parent != &root.commit_id)
+                {
+                    ProjectRecordDependency::ChainUnavailable
+                } else {
+                    tokio::task::spawn_blocking(move || {
+                        let valid = (|| {
+                            let (handed, _) = HandedOverProjectRoot::validate(&project_root).ok()?;
+                            let repository = gix::open(handed.path()).ok()?;
+                            for value in std::iter::once(&root.commit_id).chain(work_state.iter()) {
+                                let id = gix::ObjectId::from_hex(value.as_bytes()).ok()?;
+                                let commit = repository.find_commit(id).ok()?;
+                                commit.tree().ok()?;
+                            }
+                            Some(())
+                        })()
+                        .is_some();
+                        if valid {
+                            ProjectRecordDependency::Available
+                        } else {
+                            ProjectRecordDependency::ObjectUnavailable
+                        }
+                    })
+                    .await
+                    .map_err(WorkspaceError::JobRecordWorker)?
+                }
+            }
+            _ => ProjectRecordDependency::RootUnavailable,
+        };
+        Ok(ProjectResponse::RecordDependencyChecked { state })
     }
 
     async fn read_work_location(
@@ -385,7 +644,7 @@ impl Actor {
             .await?
         {
             Some(root) => {
-                if root.project_root != Path::new(&project.root_path) {
+                if root.project_root != project.local_root()? {
                     return Err(WorkspaceError::CommitBackProjectMismatch.into());
                 }
                 Some(
@@ -397,9 +656,9 @@ impl Actor {
             }
             None => None,
         };
-        let root = project.root_path;
+        let root = project.local_root()?.to_path_buf();
         let remote_url = tokio::task::spawn_blocking(move || -> Result<Option<String>, ProjectError> {
-            let (root, _) = HandedOverProjectRoot::validate(Path::new(&root))?;
+            let (root, _) = HandedOverProjectRoot::validate(&root)?;
             let repo = gix::open(root.path()).map_err(|source| ProjectError::NotGitRepository {
                 reason: project_labels::PROJECT_NOT_GIT_REPOSITORY.to_owned(),
                 source: Box::new(source),
@@ -432,24 +691,31 @@ impl Actor {
         let project = Project {
             id: project_id(),
             name,
-            root_path,
+            local_binding: Some(ProjectLocalBinding {
+                root: Some(PathBuf::from(&root_path)),
+            }),
             created_at: created_at()?,
             machine_kind: ProjectMachineKind::UserRepository,
         };
-        let branch = checked_out_branch(PathBuf::from(&project.root_path)).await?;
+        let branch = checked_out_branch(project.local_root()?.to_path_buf()).await?;
+        let root_for_head = project.local_root()?.to_path_buf();
+        let head = tokio::task::spawn_blocking(move || git_head(&root_for_head))
+            .await
+            .map_err(WorkspaceError::JobRecordWorker)?;
         let database = open_local_db(&self.config_dir).await?;
         let mut connection = connect_database(&database).await?;
         let transaction = connection.transaction().await?;
         transaction
             .execute(
                 CREATE_PROJECT_SQL,
-                (
-                    project.id.as_str(),
-                    project.name.as_str(),
-                    project.root_path.as_str(),
-                    project.created_at,
-                ),
+                (project.id.as_str(), project.name.as_str(), project.created_at),
             )
+            .await?;
+        transaction
+            .execute(UPSERT_LOCAL_BINDING_SQL, (project.id.as_str(), root_path.as_str()))
+            .await?;
+        transaction
+            .execute(SET_KNOWN_BASE_SQL, (project.id.as_str(), head.as_deref()))
             .await?;
         transaction
             .execute(
@@ -467,7 +733,7 @@ impl Actor {
         Ok(ProjectResponse::ProjectCreated { project })
     }
 
-    async fn comparison_base(&self, project: &Project) -> Result<(Option<String>, String), ProjectError> {
+    pub(super) async fn comparison_base(&self, project: &Project) -> Result<(Option<String>, String), ProjectError> {
         let database = open_local_db(&self.config_dir).await?;
         let connection = connect_database(&database).await?;
         let mut rows = connection
@@ -476,7 +742,7 @@ impl Actor {
         if let Some(row) = rows.next().await? {
             return Ok((row.get(0)?, row.get(1)?));
         }
-        let branch = checked_out_branch(PathBuf::from(&project.root_path)).await?;
+        let branch = checked_out_branch(project.local_root()?.to_path_buf()).await?;
         connection
             .execute(
                 INSERT_COMPARISON_BASE_SQL,
@@ -491,7 +757,7 @@ impl Actor {
     }
 
     /// Associate only execution-specific approvals with matching Project landing records.
-    async fn join_history_evidence(
+    pub(super) async fn join_history_evidence(
         config_dir: &Path,
         gate: Option<std::sync::Arc<dyn GateSudoService>>,
         project: &Project,
@@ -537,7 +803,7 @@ impl Actor {
             let flow = FlowId(uuid::Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| ProjectError::NotFound)?);
             drop(rows);
             let Some(root) = RootStore::new(config_dir).load_execution(flow, execution).await? else { return Ok(false) };
-            if root.project_root != Path::new(&project.root_path) { return Ok(false); }
+            if project.local_root().ok() != Some(root.project_root.as_path()) { return Ok(false); }
             let state = JobRecordStore::new(config_dir).read_landing(flow, execution).await?;
             Ok(matches!(state, ProjectLandingState::Landed { landing } if landing.work.as_ref().is_some_and(|work| work.state == commit)))
         }.await;
@@ -557,6 +823,7 @@ impl Actor {
                 root: WorkspaceHandedOverProjectRoot::new(root.as_path())?,
                 commit_id,
             },
+            WorkspaceIntentSource::TransferCommit { commit_id } => WorkspaceIntentSource::TransferCommit { commit_id },
         };
         WorkspaceIntent::save(
             &self.config_dir,
@@ -568,6 +835,8 @@ impl Actor {
                 agent_identity: intent.agent_identity,
                 team: intent.team,
                 cancel_mode: intent.cancel_mode,
+                owner: intent.owner,
+                controller: intent.controller,
             },
         )
         .await?;
@@ -622,6 +891,179 @@ impl Actor {
         Ok(ProjectResponse::ProjectRenamed { project })
     }
 
+    async fn register_known_project(
+        &self,
+        project_id: String,
+        name: String,
+        machine_kind: ProjectMachineKind,
+        comparison_base: Option<String>,
+    ) -> Result<ProjectResponse, ProjectError> {
+        if project_id.trim().is_empty() || name.trim().is_empty() {
+            return Err(ProjectError::NameRequired);
+        }
+        let database = open_local_db(&self.config_dir).await?;
+        let mut connection = connect_database(&database).await?;
+        let transaction = connection.transaction().await?;
+        let kind = match machine_kind {
+            ProjectMachineKind::UserRepository => "user_repository",
+            ProjectMachineKind::YachAgent => "yach_agent",
+        };
+        transaction
+            .execute(
+                REGISTER_KNOWN_PROJECT_SQL,
+                (project_id.as_str(), name.trim(), created_at()?, kind),
+            )
+            .await?;
+        transaction
+            .execute(
+                INSERT_COMPARISON_BASE_SQL,
+                (project_id.as_str(), comparison_base.as_deref(), "at_creation"),
+            )
+            .await?;
+        transaction.commit().await?;
+        let project = self
+            .load_project(&project_id)
+            .await?
+            .ok_or(ProjectError::NotFound)?;
+        let _ = self
+            .broadcasts
+            .send(ProjectBroadcast::ProjectCreated { project_id })
+            .await;
+        Ok(ProjectResponse::KnownProjectRegistered { project })
+    }
+
+    async fn bind_project_root(
+        &self,
+        project_id: String,
+        path: Option<&Path>,
+    ) -> Result<ProjectResponse, ProjectError> {
+        if self.load_project(&project_id).await?.is_none() {
+            return Err(ProjectError::NotFound);
+        }
+        let database = open_local_db(&self.config_dir).await?;
+        let mut connection = connect_database(&database).await?;
+        let mut rows = connection
+            .query(GET_KNOWN_BASE_SQL, (project_id.as_str(),))
+            .await?;
+        let base = match rows.next().await? {
+            Some(row) => row.get::<Option<String>>(0)?,
+            None => None,
+        };
+        drop(rows);
+        let mut rows = connection
+            .query(LATEST_STAGE_CHECKOUT_SQL, (project_id.as_str(),))
+            .await?;
+        let latest = match rows.next().await? {
+            Some(row) => row.get::<Option<String>>(0)?,
+            None => None,
+        };
+        drop(rows);
+        let candidate = path.map(Path::to_path_buf);
+        let store = super::transfer::store_path(&self.config_dir);
+        let (path, head) = tokio::task::spawn_blocking(move || -> Result<_, ProjectError> {
+            let Some(path) = candidate else {
+                return Ok((None, None));
+            };
+            let metadata = std::fs::symlink_metadata(&path)?;
+            if metadata.is_dir()
+                && !metadata.file_type().is_symlink()
+                && std::fs::read_dir(&path)?.next().transpose()?.is_none()
+            {
+                let stage_ref = latest.ok_or(ProjectError::NothingToCheckOut)?;
+                super::move_here::checkout_empty(&store, &path, &stage_ref, base.as_deref())?;
+            }
+            let (root, _) = HandedOverProjectRoot::validate(&path)?;
+            if !super::workspace::supported_root(root.path()) {
+                return Err(ProjectError::InvalidRoot);
+            }
+            let repo = gix::open::Options::isolated()
+                .open(root.path())
+                .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
+                .to_thread_local();
+            if repo
+                .config_snapshot()
+                .plumbing()
+                .sections_by_name("filter")
+                .is_some()
+            {
+                return Err(ProjectError::InvalidRoot);
+            }
+            let head = repo
+                .head_id()
+                .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
+                .detach();
+            if let Some(base) = base {
+                let base =
+                    gix::ObjectId::from_hex(base.as_bytes()).map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
+                let walk = repo
+                    .rev_walk([head])
+                    .all()
+                    .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
+                let mut found = false;
+                for entry in walk {
+                    if entry
+                        .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
+                        .id
+                        == base
+                    {
+                        found = true;
+                        break;
+                    }
+                }
+                if !found {
+                    return Err(ProjectError::RootDivergent);
+                }
+            }
+            let path = root
+                .path()
+                .to_str()
+                .ok_or(ProjectError::InvalidRootEncoding)?
+                .to_owned();
+            Ok((Some(path), Some(head.to_string())))
+        })
+        .await
+        .map_err(WorkspaceError::JobRecordWorker)??;
+        let transaction = connection.transaction().await?;
+        transaction
+            .execute(UPSERT_LOCAL_BINDING_SQL, (project_id.as_str(), path.as_deref()))
+            .await?;
+        if let Some(head) = head {
+            transaction
+                .execute(SET_KNOWN_BASE_SQL, (project_id.as_str(), head.as_str()))
+                .await?;
+        }
+        transaction.commit().await?;
+        let project = self
+            .load_project(&project_id)
+            .await?
+            .ok_or(ProjectError::NotFound)?;
+        let _ = self
+            .broadcasts
+            .send(ProjectBroadcast::ProjectChanged { project_id })
+            .await;
+        Ok(ProjectResponse::ProjectBindingChanged { project })
+    }
+
+    async fn unbind_project(&self, project_id: String) -> Result<ProjectResponse, ProjectError> {
+        if self.load_project(&project_id).await?.is_none() {
+            return Err(ProjectError::NotFound);
+        }
+        let database = open_local_db(&self.config_dir).await?;
+        connect_database(&database)
+            .await?
+            .execute(DELETE_LOCAL_BINDING_SQL, (project_id.as_str(),))
+            .await?;
+        let project = self
+            .load_project(&project_id)
+            .await?
+            .ok_or(ProjectError::NotFound)?;
+        let _ = self
+            .broadcasts
+            .send(ProjectBroadcast::ProjectChanged { project_id })
+            .await;
+        Ok(ProjectResponse::ProjectBindingChanged { project })
+    }
+
     async fn list_projects(&self) -> Result<ProjectResponse, ProjectError> {
         let database = open_local_db(&self.config_dir).await?;
         let connection = connect_database(&database).await?;
@@ -631,7 +1073,12 @@ impl Actor {
             projects.push(Project {
                 id: row.get(0)?,
                 name: row.get(1)?,
-                root_path: row.get(2)?,
+                local_binding: match row.get::<Option<String>>(5)? {
+                    Some(_) => Some(ProjectLocalBinding {
+                        root: row.get::<Option<String>>(2)?.map(PathBuf::from),
+                    }),
+                    None => None,
+                },
                 created_at: row.get(3)?,
                 machine_kind: ProjectMachineKind::from_db(&row.get::<String>(4)?)?,
             });
@@ -647,33 +1094,80 @@ impl Actor {
         Ok(ProjectResponse::ProjectFound { project })
     }
 
-    async fn upsert_slot_definition(
+    /// Resolves the frozen grant before loading the project's local binding or accessing its repository.
+    async fn fetch_repository_pack(
         &self,
-        project_id: String,
-        name: String,
-        schema: Value,
+        delegation_id: Uuid,
+        transfer_id: Uuid,
+        requester: MachineIssuerId,
+        wants: Vec<String>,
+        haves: Vec<String>,
     ) -> Result<ProjectResponse, ProjectError> {
-        if name.trim().is_empty() {
-            return Err(ProjectError::SlotNameRequired);
+        let grant = super::delegation::read_pack_grant(&self.config_dir, delegation_id, transfer_id, &requester)
+            .await
+            .map_err(|error| match error {
+                super::delegation::DelegationError::Project(source) => source,
+                _ => ProjectError::TaskDataInvalid,
+            })?;
+        if grant.recipient != requester
+            || wants.is_empty()
+            || wants
+                .iter()
+                .any(|want| !grant.authorized_wants.contains(want))
+        {
+            return Err(ProjectError::TaskDataInvalid);
         }
-        if self.load_project(&project_id).await?.is_none() {
-            return Err(ProjectError::NotFound);
-        }
-        jsonschema::options()
-            .offline()
-            .build(&schema)
-            .map_err(|error| ProjectError::InvalidSchema(Box::new(error)))?;
-        let database = open_local_db(&self.config_dir).await?;
-        connect_database(&database)
-            .await?
-            .execute(
-                UPSERT_SLOT_DEFINITION_SQL,
-                (project_id.as_str(), name.as_str(), schema.to_string()),
+        let record = super::delegation::read(&self.config_dir, delegation_id)
+            .await
+            .map_err(|_| ProjectError::TaskDataInvalid)?
+            .ok_or(ProjectError::NotFound)?;
+        if record
+            .result
+            .as_ref()
+            .is_some_and(|result| result.transfer_id == transfer_id)
+        {
+            if wants != grant.authorized_wants || requester != record.manifest.controller || !haves.is_empty() {
+                return Err(ProjectError::TaskDataInvalid);
+            }
+            let pack = super::transfer::publish_pack(
+                &self.config_dir,
+                &self.context,
+                super::transfer::PackSource::TransferStore,
+                super::transfer::PackIdentity {
+                    delegation_id,
+                    transfer_id,
+                    recipient: grant.recipient,
+                    wants,
+                    haves,
+                },
             )
-            .await?;
-        Ok(ProjectResponse::ProjectSlotDefinitionUpserted {
-            definition: ProjectSlotDefinition { name, schema },
-        })
+            .await
+            .map_err(|error| ProjectError::Transfer(Box::new(error)))?;
+            return Ok(ProjectResponse::RepositoryPackPublished { pack });
+        }
+        let project = self
+            .load_project(&grant.project_id)
+            .await?
+            .ok_or(ProjectError::NotFound)?;
+        let path = project.local_root()?.to_owned();
+        let root = tokio::task::spawn_blocking(move || HandedOverProjectRoot::validate(&path).map(|(root, _)| root))
+            .await
+            .map_err(|error| ProjectError::Transfer(Box::new(super::transfer::TransferError::Worker(error))))??;
+        let pack = super::transfer::publish_pack(
+            &self.config_dir,
+            &self.context,
+            super::transfer::PackSource::HandedOver(&root),
+            super::transfer::PackIdentity {
+                delegation_id,
+                transfer_id,
+                recipient: grant.recipient,
+                wants,
+                haves,
+            },
+        )
+        .await
+        .map_err(|error| ProjectError::Transfer(Box::new(error)))?;
+        Ok(ProjectResponse::RepositoryPackPublished { pack })
     }
 
     pub(super) async fn list_slot_definitions(&self, project_id: String) -> Result<ProjectResponse, ProjectError> {
@@ -693,121 +1187,6 @@ impl Actor {
             });
         }
         Ok(ProjectResponse::ProjectSlotDefinitionsListed { definitions })
-    }
-
-    async fn upsert_project_slot_value(
-        &self,
-        project_id: String,
-        name: String,
-        value: Value,
-    ) -> Result<ProjectResponse, ProjectError> {
-        let ProjectResponse::ProjectSlotDefinitionsListed { definitions } =
-            self.list_slot_definitions(project_id.clone()).await?
-        else {
-            unreachable!()
-        };
-        let definition = definitions
-            .iter()
-            .find(|definition| definition.name == name)
-            .ok_or(ProjectError::SlotNotFound)?;
-        validate_slot_value(&definition.schema, &value)?;
-        let database = open_local_db(&self.config_dir).await?;
-        connect_database(&database)
-            .await?
-            .execute(
-                UPSERT_PROJECT_SLOT_VALUE_SQL,
-                (project_id.as_str(), name.as_str(), value.to_string()),
-            )
-            .await?;
-        Ok(ProjectResponse::ProjectSlotValueUpserted { name, value })
-    }
-
-    async fn list_project_slot_values(&self, project_id: String) -> Result<ProjectResponse, ProjectError> {
-        if self.load_project(&project_id).await?.is_none() {
-            return Err(ProjectError::NotFound);
-        }
-        let database = open_local_db(&self.config_dir).await?;
-        let connection = connect_database(&database).await?;
-        let mut rows = connection
-            .query(LIST_PROJECT_SLOT_VALUES_SQL, (project_id.as_str(),))
-            .await?;
-        let mut values = BTreeMap::new();
-        while let Some(row) = rows.next().await? {
-            values.insert(row.get(0)?, serde_json::from_str(&row.get::<String>(1)?)?);
-        }
-        Ok(ProjectResponse::ProjectSlotValuesListed { values })
-    }
-
-    async fn define_permission_set(
-        &self,
-        project_id: String,
-        id: String,
-        name: String,
-    ) -> Result<ProjectResponse, ProjectError> {
-        if id.trim().is_empty() || name.trim().is_empty() {
-            return Err(ProjectError::PermissionSetRequired);
-        }
-        if self.load_project(&project_id).await?.is_none() {
-            return Err(ProjectError::NotFound);
-        }
-        let database = open_local_db(&self.config_dir).await?;
-        let connection = connect_database(&database).await?;
-        connection
-            .execute(
-                UPSERT_PROJECT_PERMISSION_SET_SQL,
-                (project_id.as_str(), id.as_str(), name.as_str(), created_at()?),
-            )
-            .await?;
-        let mut rows = connection
-            .query(FIND_PROJECT_PERMISSION_SET_SQL, (project_id.as_str(), id.as_str()))
-            .await?;
-        let row = rows
-            .next()
-            .await?
-            .ok_or(ProjectError::PermissionSetNotFound)?;
-        let permission_set = ProjectPermissionSet {
-            id: row.get(0)?,
-            name: row.get(1)?,
-            created_at: row.get(2)?,
-        };
-        Ok(ProjectResponse::ProjectPermissionSetDefined { permission_set })
-    }
-
-    async fn list_permission_sets(&self, project_id: String) -> Result<ProjectResponse, ProjectError> {
-        if self.load_project(&project_id).await?.is_none() {
-            return Err(ProjectError::NotFound);
-        }
-        let database = open_local_db(&self.config_dir).await?;
-        let connection = connect_database(&database).await?;
-        let mut rows = connection
-            .query(LIST_PROJECT_PERMISSION_SETS_SQL, (project_id.as_str(),))
-            .await?;
-        let mut permission_sets = Vec::new();
-        while let Some(row) = rows.next().await? {
-            permission_sets.push(ProjectPermissionSet {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                created_at: row.get(2)?,
-            });
-        }
-        Ok(ProjectResponse::ProjectPermissionSetsListed { permission_sets })
-    }
-
-    /// Reads ticket identities through the Ticket-owned service.
-    async fn list_project_tickets(&self, project_id: String) -> Result<ProjectResponse, ProjectError> {
-        if self.load_project(&project_id).await?.is_none() {
-            return Err(ProjectError::NotFound);
-        }
-        let service = self
-            .tickets
-            .get()
-            .ok_or(ProjectError::TicketServiceUnavailable)?;
-        let output = service
-            .list_project_ticket_ids(ListProjectTicketIdsInput { project_id })
-            .await?;
-        Ok(ProjectResponse::ProjectTicketsListed {
-            ticket_ids: output.ticket_ids,
-        })
     }
 
     fn validate_project_root(&self, path: &Path) -> Result<ProjectResponse, ProjectError> {
@@ -830,176 +1209,15 @@ impl Actor {
         Ok(Some(Project {
             id: row.get(0)?,
             name: row.get(1)?,
-            root_path: row.get(2)?,
+            local_binding: match row.get::<Option<String>>(5)? {
+                Some(_) => Some(ProjectLocalBinding {
+                    root: row.get::<Option<String>>(2)?.map(PathBuf::from),
+                }),
+                None => None,
+            },
             created_at: row.get(3)?,
             machine_kind: ProjectMachineKind::from_db(&row.get::<String>(4)?)?,
         }))
-    }
-
-    /// Assemble canvas facts in the existing off-actor read task.
-    async fn handle_project_canvas_context(
-        &self,
-        request: ProjectRequest,
-        project_id: String,
-        reads: &mut JoinSet<()>,
-    ) {
-        let prepared = match self.load_project(&project_id).await {
-            Ok(Some(project)) => self
-                .comparison_base(&project)
-                .await
-                .map(|base| (project, base)),
-            Ok(None) => Err(ProjectError::NotFound),
-            Err(error) => Err(error),
-        };
-        let context = self.context.clone();
-        let config_dir = self.config_dir.clone();
-        let gate = self.gate.as_ref().and_then(ServiceReader::get);
-        reads.spawn(async move {
-            let result = async {
-                let (project, (base, provenance)) = prepared?;
-                let id = project.id.clone();
-                let tickets = dispatch_list_ticket_views(
-                    &context,
-                    ListTicketViewsInput {
-                        project_id: Some(id.clone()),
-                    },
-                )
-                .await?
-                .tickets;
-                let tasks = dispatch_list_project_tasks(&context, ListProjectTasksInput { project_id: id.clone() })
-                    .await?
-                    .tasks;
-                let fields =
-                    dispatch_list_project_slot_values(&context, ListProjectSlotValuesInput { project_id: id.clone() })
-                        .await?
-                        .values;
-                let root = PathBuf::from(&project.root_path);
-                let mut history = read_history(root.clone(), base.clone(), provenance).await?;
-                Self::join_history_evidence(&config_dir, gate, &project, &mut history).await;
-                let user_copy = compare_ref(root.clone(), base.clone(), None).await?;
-                let dirty_count = read_dirty_count(root.clone()).await?;
-                let root_for_validation = root.clone();
-                let project_root = match tokio::task::spawn_blocking(move || {
-                    HandedOverProjectRoot::validate(&root_for_validation).is_ok()
-                })
-                .await
-                {
-                    Ok(true) => ProjectCanvasAvailability::Available,
-                    Ok(false) => ProjectCanvasAvailability::Invalid,
-                    Err(_) => ProjectCanvasAvailability::Unavailable,
-                };
-                let readiness = ProjectCanvasReadiness {
-                    project_root,
-                    comparison_base: if history.branch_ref.is_none() {
-                        ProjectCanvasAvailability::NotChosen
-                    } else if history.available {
-                        ProjectCanvasAvailability::Available
-                    } else {
-                        ProjectCanvasAvailability::Unavailable
-                    },
-                    machine: ProjectCanvasAvailability::Unavailable,
-                    network: ProjectCanvasAvailability::Unavailable,
-                    pusher: ProjectCanvasAvailability::NotChosen,
-                };
-                let user = dispatch_get_user_state(&context, GetUserStateInput {})
-                    .await
-                    .ok()
-                    .map(|output| ProjectCanvasUser {
-                        display_name: output.state.display_name,
-                        avatar_letter: output.state.avatar_letter,
-                        identity_collected: output.state.identity_collected,
-                    });
-                let library = crate::utils::agents::library();
-                let sonya = library
-                    .agents_for()
-                    .find(|agent| agent.id.as_ref() == "chief-of-staff")
-                    .map(|agent| ProjectCanvasAgent {
-                        id: agent.id.as_ref().to_owned(),
-                        name: agent.name.to_owned(),
-                    });
-                let actors = ProjectCanvasActors {
-                    user,
-                    sonya,
-                    pushers: ProjectCanvasAvailability::Unavailable,
-                };
-                let mut ticket_refs = Vec::new();
-                let mut ticket_refs_truncated = false;
-                for ticket in &tickets {
-                    for entry in &ticket.ticket.entries {
-                        let Some(crate::ticket::OpeningEffectOutcome::Done { local_ref, .. }) = entry
-                            .sequence_state
-                            .as_ref()
-                            .and_then(|state| state.effect_outcome.as_ref())
-                        else {
-                            continue;
-                        };
-                        if ticket_refs.len() == 64 {
-                            ticket_refs_truncated = true;
-                            break;
-                        }
-                        let comparison = compare_ref(root.clone(), base.clone(), Some(local_ref.clone()))
-                            .await
-                            .ok();
-                        ticket_refs.push(ProjectCanvasTicketRef {
-                            ticket_id: ticket.ticket.id.0.clone(),
-                            stage_number: entry.stage_number,
-                            ref_name: local_ref.clone(),
-                            comparison,
-                        });
-                    }
-                    if ticket_refs_truncated {
-                        break;
-                    }
-                }
-                let (ownership_status, ownership) = tokio::task::spawn_blocking(move || {
-                    let root = WorkspaceHandedOverProjectRoot::new(&root)?;
-                    let (status, areas) = match read_areas(&root) {
-                        OwnershipRead::Missing => (ProjectCanvasOwnershipStatus::Missing, Vec::new()),
-                        OwnershipRead::Failed => (ProjectCanvasOwnershipStatus::ReadFailed, Vec::new()),
-                        OwnershipRead::Present(areas) => (ProjectCanvasOwnershipStatus::Present, areas),
-                    };
-                    let areas = areas
-                        .into_iter()
-                        .map(|area| ProjectCanvasOwnershipArea {
-                            pattern: area.pattern,
-                            owners: area
-                                .owners
-                                .into_iter()
-                                .map(|owner| match owner {
-                                    Owner::User(value) | Owner::Team(value) | Owner::Email(value) => value,
-                                })
-                                .collect(),
-                            user_matches: None,
-                        })
-                        .collect();
-                    Ok::<_, WorkspaceError>((status, areas))
-                })
-                .await
-                .map_err(WorkspaceError::JobRecordWorker)??;
-                let knowledge = ProjectCanvasKnowledge::from(read_knowledge_summary(&context).await);
-                Ok(ProjectResponse::ProjectCanvasContextFound {
-                    context: ProjectCanvasContext {
-                        project_id: id,
-                        project_name: project.name,
-                        tickets,
-                        tasks,
-                        history,
-                        user_copy,
-                        dirty_count,
-                        fields,
-                        ownership,
-                        ownership_status,
-                        readiness,
-                        actors,
-                        ticket_refs,
-                        ticket_refs_truncated,
-                        knowledge,
-                    },
-                })
-            }
-            .await;
-            let _ = request.reply_to.send(result);
-        });
     }
 
     async fn handle_message(
@@ -1009,8 +1227,41 @@ impl Actor {
         reads: &mut JoinSet<()>,
         attaches: &mut JoinSet<AttachCompletion>,
     ) {
-        if matches!(request.payload, ProjectRequestPayload::AttachProjectTask { .. }) {
+        if let ProjectRequestPayload::ReadDelegationForFlow { flow_id } = &request.payload {
+            self.spawn_read_delegation_for_flow(*flow_id, request, reads);
+        } else if let ProjectRequestPayload::ReadDelegationReview { .. } = &request.payload {
+            self.spawn_read_delegation_review(request, reads);
+        } else if matches!(
+            request.payload,
+            ProjectRequestPayload::LandDelegatedStage { .. } | ProjectRequestPayload::InterruptDelegatedStage { .. }
+        ) {
+            self.spawn_delegated_stage_control(request, reads);
+        } else if let ProjectRequestPayload::LaunchDelegatedStage { .. } = &request.payload {
+            self.spawn_launch_delegated_stage(request, reads).await;
+        } else if matches!(
+            request.payload,
+            ProjectRequestPayload::DelegateFlow { .. }
+                | ProjectRequestPayload::ReadDelegation { .. }
+                | ProjectRequestPayload::AcknowledgeDelegationResult { .. }
+                | ProjectRequestPayload::InterruptDelegation { .. }
+                | ProjectRequestPayload::LandDelegation { .. }
+        ) {
+            self.spawn_delegation_control(request, reads).await;
+        } else if let ProjectRequestPayload::HandOffProjectTask { .. } = &request.payload {
+            self.spawn_hand_off_project_task(request, reads);
+        } else if let ProjectRequestPayload::AdoptProjectTask { .. } = &request.payload {
+            self.spawn_adopt_project_task(request, attaches).await;
+        } else if matches!(request.payload, ProjectRequestPayload::AttachProjectTask { .. }) {
             self.start_attach(request, attaches).await;
+        } else if let ProjectRequestPayload::LandExecution { execution_id, outcome } = &request.payload {
+            let (execution_id, decision) = (*execution_id, *outcome);
+            let sender = self.landing.clone();
+            reads.spawn(async move {
+                let result = land_execution(sender, execution_id, decision)
+                    .await
+                    .map(|()| ProjectResponse::LandingExecuted);
+                let _ = request.reply_to.send(result);
+            });
         } else if let ProjectRequestPayload::GetProjectCanvasContext { project_id } = &request.payload {
             let project_id = project_id.clone();
             self.handle_project_canvas_context(request, project_id, reads)
@@ -1030,7 +1281,7 @@ impl Actor {
             reads.spawn(async move {
                 let result = async {
                     let (project, (base, provenance)) = prepared?;
-                    let mut history = read_history(PathBuf::from(&project.root_path), base, provenance).await?;
+                    let mut history = read_history(project.local_root()?.to_path_buf(), base, provenance).await?;
                     Self::join_history_evidence(&config_dir, gate, &project, &mut history).await;
                     Ok(ProjectResponse::ProjectGitHistoryRead { history })
                 }

@@ -1,0 +1,547 @@
+//! Controller-side reconciliation of immutable remote result packs.
+
+use std::future::Future;
+use std::path::Path;
+use std::time::Duration;
+
+use aves::auth::MachineIssuerId;
+use aves::bus::BusRpcContext;
+use aves::flow::FlowExecutionId;
+use aves::machine::ContentPeer;
+use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
+use aves::utils::database::connect_database;
+use gix::ObjectId;
+use uuid::Uuid;
+
+use super::client::{DelegationClientError, DelegationPeer};
+use super::{DelegationPhase, DelegationRecord, DelegationResult, read};
+use crate::project::ProjectError;
+use crate::project::messages::{AcknowledgeDelegationResultInput, ReadDelegationInput};
+use crate::project::transfer::{FetchPackRequest, fetch_from_peer};
+use crate::utils::database::open_local_db;
+
+const PREPARE: &str = include_str!("queries/result_prepare.sql");
+const READ: &str = include_str!("queries/result_read.sql");
+const PENDING: &str = include_str!("queries/result_pending.sql");
+const DONE: &str = include_str!("queries/result_done.sql");
+const UNPREPARED: &str = include_str!("queries/result_unprepared.sql");
+const ACK_LOCAL: &str = include_str!("queries/result_acknowledge_local.sql");
+
+/// Read-only review is unavailable until a remote checkpoint operation exists.
+pub(crate) enum ReviewSnapshot {
+    Unavailable,
+}
+
+/// Verify the controller can read the remote delegation without implying a snapshot exists.
+pub(crate) async fn review_snapshot(
+    peer: &DelegationPeer,
+    executor: MachineIssuerId,
+    controller: MachineIssuerId,
+    id: Uuid,
+) -> Result<ReviewSnapshot, super::client::DelegationClientError> {
+    peer.read_delegation(
+        executor,
+        ReadDelegationInput {
+            controller,
+            delegation_id: id,
+        },
+    )
+    .await?;
+    Ok(ReviewSnapshot::Unavailable)
+}
+
+async fn reconcile_with<F, Fut>(
+    config_dir: &Path,
+    context: &BusRpcContext,
+    controller: &MachineIssuerId,
+    id: Uuid,
+    read_remote: F,
+) -> Result<(), ProjectError>
+where
+    F: Fn(MachineIssuerId, ReadDelegationInput) -> Fut,
+    Fut: Future<Output = Result<DelegationRecord, DelegationClientError>>,
+{
+    let local = read(config_dir, id)
+        .await
+        .map_err(|error| ProjectError::DelegationJournal(Box::new(error)))?
+        .ok_or(ProjectError::NotFound)?;
+    if &local.manifest.controller != controller {
+        return Err(ProjectError::PeerIdentityMismatch);
+    }
+    let remote = read_remote(
+        local.manifest.executor.clone(),
+        ReadDelegationInput {
+            controller: controller.clone(),
+            delegation_id: id,
+        },
+    )
+    .await
+    .map_err(|error| ProjectError::DelegationResult(Box::new(error)))?;
+    if remote.manifest != local.manifest
+        || remote.execution_id != local.execution_id
+        || local.execution_id.is_none()
+        || !matches!(remote.phase, DelegationPhase::Finished | DelegationPhase::Landed)
+    {
+        return Err(ProjectError::TaskDataInvalid);
+    }
+    let result = remote.result.ok_or(ProjectError::TaskDataInvalid)?;
+    prepare(
+        config_dir,
+        id,
+        &local.manifest.project_id,
+        local.execution_id.ok_or(ProjectError::TaskDataInvalid)?,
+        &result,
+    )
+    .await?;
+    retry(config_dir, context, controller, id).await
+}
+
+async fn prepare(
+    config_dir: &Path,
+    id: Uuid,
+    project: &str,
+    execution: FlowExecutionId,
+    result: &DelegationResult,
+) -> Result<(), ProjectError> {
+    if result.descriptor.delegation_id != id
+        || result.descriptor.transfer_id != result.transfer_id
+        || project.is_empty()
+        || !project
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        || project.starts_with('.')
+        || project.ends_with('.')
+        || project.ends_with(".lock")
+        || project.contains("..")
+        || ObjectId::from_hex(result.commit.as_bytes()).is_err()
+    {
+        return Err(ProjectError::TaskDataInvalid);
+    }
+    let reference = ["yach/", project, "/delegation/", &id.to_string()].concat();
+    let descriptor = serde_json::to_string(&result.descriptor)?;
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    connection
+        .execute(
+            PREPARE,
+            (
+                id.to_string(),
+                result.commit.as_str(),
+                result.transfer_id.to_string(),
+                descriptor.as_str(),
+                reference.as_str(),
+                serde_json::to_string(&execution)?,
+            ),
+        )
+        .await?;
+    let mut rows = connection.query(READ, (id.to_string(),)).await?;
+    let row = rows.next().await?.ok_or(ProjectError::NotFound)?;
+    if row.get::<Option<String>>(0)?.as_deref() != Some(result.commit.as_str())
+        || row.get::<Option<String>>(1)?.as_deref() != Some(result.transfer_id.to_string().as_str())
+        || row.get::<Option<String>>(2)?.as_deref() != Some(descriptor.as_str())
+        || row.get::<Option<String>>(3)?.as_deref() != Some(reference.as_str())
+        || !matches!(row.get::<Option<String>>(4)?.as_deref(), Some("pending" | "done"))
+    {
+        return Err(ProjectError::TaskDataInvalid);
+    }
+    Ok(())
+}
+
+async fn retry(
+    config_dir: &Path,
+    context: &BusRpcContext,
+    controller: &MachineIssuerId,
+    id: Uuid,
+) -> Result<(), ProjectError> {
+    let record = read(config_dir, id)
+        .await
+        .map_err(|_| ProjectError::TaskDataInvalid)?
+        .ok_or(ProjectError::NotFound)?;
+    if &record.manifest.controller != controller {
+        return Err(ProjectError::PeerIdentityMismatch);
+    }
+    let result = record.result.ok_or(ProjectError::TaskDataInvalid)?;
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let mut rows = connection.query(READ, (id.to_string(),)).await?;
+    let row = rows.next().await?.ok_or(ProjectError::NotFound)?;
+    let reference: String = row
+        .get::<Option<String>>(3)?
+        .ok_or(ProjectError::TaskDataInvalid)?;
+    let effect: String = row
+        .get::<Option<String>>(4)?
+        .ok_or(ProjectError::TaskDataInvalid)?;
+    if effect == "done" {
+        return Ok(());
+    }
+    if effect != "pending" {
+        return Err(ProjectError::TaskDataInvalid);
+    }
+    let expected = ["yach/", &record.manifest.project_id, "/delegation/", &id.to_string()].concat();
+    if reference != expected
+        || result.descriptor.delegation_id != id
+        || result.descriptor.transfer_id != result.transfer_id
+    {
+        return Err(ProjectError::TaskDataInvalid);
+    }
+    let commit = ObjectId::from_hex(result.commit.as_bytes()).map_err(|_| ProjectError::TaskDataInvalid)?;
+    let peer = record
+        .manifest
+        .executor
+        .to_string()
+        .parse()
+        .map_err(|_| ProjectError::PeerIdentityMismatch)?;
+    let descriptor = serde_json::to_string(&result.descriptor)?;
+    fetch_from_peer(
+        config_dir,
+        context,
+        FetchPackRequest {
+            peer: ContentPeer(peer),
+            delegation_id: id,
+            transfer_id: result.transfer_id,
+            descriptor: result.descriptor,
+            wanted: vec![commit],
+            target: commit,
+            ref_name: reference.clone(),
+        },
+    )
+    .await
+    .map_err(|_| ProjectError::TaskDataInvalid)?;
+    connection
+        .execute(
+            DONE,
+            (
+                id.to_string(),
+                result.commit,
+                result.transfer_id.to_string(),
+                descriptor,
+                reference,
+            ),
+        )
+        .await?;
+    let mut rows = connection.query(READ, (id.to_string(),)).await?;
+    let row = rows.next().await?.ok_or(ProjectError::NotFound)?;
+    if row.get::<Option<String>>(4)?.as_deref() != Some("done") {
+        return Err(ProjectError::TaskDataInvalid);
+    }
+    Ok(())
+}
+
+async fn acknowledge(
+    config_dir: &Path,
+    peer: &DelegationPeer,
+    controller: &MachineIssuerId,
+    id: Uuid,
+) -> Result<(), ProjectError> {
+    let local = read(config_dir, id)
+        .await
+        .map_err(|_| ProjectError::TaskDataInvalid)?
+        .ok_or(ProjectError::NotFound)?;
+    if &local.manifest.controller != controller {
+        return Err(ProjectError::PeerIdentityMismatch);
+    }
+    let result = local.result.as_ref().ok_or(ProjectError::TaskDataInvalid)?;
+    let remote = peer
+        .acknowledge_result(
+            local.manifest.executor.clone(),
+            AcknowledgeDelegationResultInput {
+                controller: controller.clone(),
+                delegation_id: id,
+            },
+        )
+        .await
+        .map_err(|_| ProjectError::TaskDataInvalid)?
+        .record;
+    if remote.manifest != local.manifest
+        || remote.execution_id != local.execution_id
+        || remote.result.as_ref() != Some(result)
+    {
+        return Err(ProjectError::TaskDataInvalid);
+    }
+    let database = open_local_db(config_dir).await?;
+    let descriptor = serde_json::to_string(&result.descriptor)?;
+    if connect_database(&database)
+        .await?
+        .execute(
+            ACK_LOCAL,
+            (
+                id.to_string(),
+                result.commit.as_str(),
+                result.transfer_id.to_string(),
+                descriptor,
+            ),
+        )
+        .await?
+        != 1
+    {
+        return Err(ProjectError::TaskDataInvalid);
+    }
+    Ok(())
+}
+
+/// Reconcile persisted effects after startup and retry unavailable peers without discarding work.
+pub(crate) async fn recover(config_dir: std::path::PathBuf, context: BusRpcContext, peer: Option<DelegationPeer>) {
+    loop {
+        if let Err(error) = recover_once(&config_dir, &context, peer.as_ref()).await {
+            tracing::warn!(%error, "Delegated result recovery failed");
+        }
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    }
+}
+
+async fn recover_once(
+    config_dir: &Path,
+    context: &BusRpcContext,
+    peer: Option<&DelegationPeer>,
+) -> Result<(), ProjectError> {
+    let controller = dispatch_read_machine_status(context, ReadMachineStatusInput {})
+        .await
+        .map_err(|_| ProjectError::TaskDataInvalid)?
+        .status
+        .transport_identity;
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let mut rows = connection.query(PENDING, ()).await?;
+    let mut ids = Vec::new();
+    while let Some(row) = rows.next().await? {
+        ids.push(Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| ProjectError::TaskDataInvalid)?);
+    }
+    for id in ids {
+        if let Err(error) = retry(config_dir, context, &controller, id).await {
+            tracing::warn!(%id, %error, "Delegated result remains pending");
+        } else if let Some(peer) = peer
+            && let Err(error) = acknowledge(config_dir, peer, &controller, id).await
+        {
+            tracing::warn!(%id, %error, "Delegated result acknowledgement remains pending");
+        }
+    }
+    if let Some(peer) = peer {
+        recover_unprepared(config_dir, context, &controller, |target, input| async move {
+            peer.read_delegation(target, input)
+                .await
+                .map(|output| output.record)
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+async fn recover_unprepared<F, Fut>(
+    config_dir: &Path,
+    context: &BusRpcContext,
+    controller: &MachineIssuerId,
+    read_remote: F,
+) -> Result<(), ProjectError>
+where
+    F: Fn(MachineIssuerId, ReadDelegationInput) -> Fut,
+    Fut: Future<Output = Result<DelegationRecord, DelegationClientError>>,
+{
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let mut rows = connection.query(UNPREPARED, ()).await?;
+    let mut ids = Vec::new();
+    while let Some(row) = rows.next().await? {
+        ids.push(Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| ProjectError::TaskDataInvalid)?);
+    }
+    for id in ids {
+        let record = read(config_dir, id)
+            .await
+            .map_err(|_| ProjectError::TaskDataInvalid)?
+            .ok_or(ProjectError::NotFound)?;
+        if &record.manifest.controller != controller || &record.manifest.executor == controller {
+            continue;
+        }
+        if let Err(error) = reconcile_with(config_dir, context, controller, id, &read_remote).await {
+            tracing::warn!(%id, %error, "Delegated result is not yet available");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DONE, PENDING, PREPARE, READ};
+    use crate::utils::database::open_local_db;
+    use crate::utils::migrations::apply_all_migrations;
+    use aves::utils::database::connect_database;
+
+    #[tokio::test]
+    async fn effect_is_frozen_and_recovered_until_exact_result_is_done() {
+        let dir = tempfile::tempdir().unwrap();
+        apply_all_migrations(dir.path()).await.unwrap();
+        let database = open_local_db(dir.path()).await.unwrap();
+        let connection = connect_database(&database).await.unwrap();
+        connection.execute("INSERT INTO project_delegations (id, manifest, phase, execution_id) VALUES ('d', '{}', 'running', 'execution')", ()).await.unwrap();
+        let values = ("d", "abc", "transfer", "descriptor", "yach/p/delegation/d", "execution");
+        assert_eq!(connection.execute(PREPARE, values).await.unwrap(), 1);
+        let mut phases = connection
+            .query("SELECT phase FROM project_delegations WHERE id = 'd'", ())
+            .await
+            .unwrap();
+        assert_eq!(
+            phases
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get::<String>(0)
+                .unwrap(),
+            "finished"
+        );
+        assert_eq!(
+            connection
+                .execute(
+                    PREPARE,
+                    (
+                        "d",
+                        "other",
+                        "transfer",
+                        "descriptor",
+                        "yach/p/delegation/d",
+                        "execution"
+                    )
+                )
+                .await
+                .unwrap(),
+            0
+        );
+        let mut pending = connection.query(PENDING, ()).await.unwrap();
+        assert_eq!(
+            pending
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get::<String>(0)
+                .unwrap(),
+            "d"
+        );
+        assert_eq!(
+            connection
+                .execute(DONE, ("d", "other", "transfer", "descriptor", "yach/p/delegation/d"))
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            connection
+                .execute(DONE, ("d", "abc", "transfer", "descriptor", "yach/p/delegation/d"))
+                .await
+                .unwrap(),
+            1
+        );
+        let mut row = connection.query(READ, ("d",)).await.unwrap();
+        assert_eq!(row.next().await.unwrap().unwrap().get::<String>(4).unwrap(), "done");
+        let mut pending = connection.query(PENDING, ()).await.unwrap();
+        assert_eq!(
+            pending
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get::<String>(0)
+                .unwrap(),
+            "d"
+        );
+        drop(pending);
+        assert_eq!(
+            connection
+                .execute(super::ACK_LOCAL, ("d", "abc", "transfer", "descriptor"))
+                .await
+                .unwrap(),
+            1
+        );
+        let mut pending = connection.query(PENDING, ()).await.unwrap();
+        assert!(pending.next().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn failed_remote_read_leaves_running_delegation_unmodified() {
+        use super::super::client::DelegationClientError;
+        use super::super::{DelegationManifest, DelegationPhase, advance, create, read};
+        use aves::auth::{Jwt, MachineIssuerId};
+        use aves::bus::BusRpcContext;
+        use aves::flow::{FlowDefinition, FlowExecutionId, FlowId};
+        use aves::utils::test_support::MockBus;
+        use serde_json::json;
+        use uuid::Uuid;
+
+        let dir = tempfile::tempdir().unwrap();
+        apply_all_migrations(dir.path()).await.unwrap();
+        let controller = MachineIssuerId::from(iroh::SecretKey::from_bytes(&[1; 32]).public());
+        let executor = MachineIssuerId::from(iroh::SecretKey::from_bytes(&[2; 32]).public());
+        let flow_id = FlowId(Uuid::from_u128(1));
+        let id = Uuid::from_u128(3);
+        let graph = json!({"version": 1, "root": {"type": "Leaf", "node": {
+            "node_kind": "EchoNode", "id": Uuid::from_u128(2), "label": "echo",
+            "constraints": {"runtime": {}, "capabilities": []},
+            "data_space": {"code_paths": [], "state_paths": []},
+            "configuration": {}, "inputs": [], "outputs": []
+        }}});
+        let manifest = DelegationManifest {
+            project_id: "project".into(),
+            controller: controller.clone(),
+            executor,
+            flow_id,
+            base_commit: "a".repeat(40),
+            interactive_launch: None,
+            interactive_subject: None,
+            transfer_grants: vec![],
+            definition: FlowDefinition {
+                flow_id,
+                name: "child".into(),
+                revision: 1,
+                graph: serde_json::from_value(graph).unwrap(),
+                blackboard_defaults: json!({}),
+                editor_metadata: json!({}),
+                automatic_enabled: true,
+                workspace_mappings: vec![],
+            },
+        };
+        create(dir.path(), id, &manifest).await.unwrap();
+        advance(
+            dir.path(),
+            id,
+            DelegationPhase::Prepared,
+            DelegationPhase::StartAttempted,
+            None,
+        )
+        .await
+        .unwrap();
+        advance(
+            dir.path(),
+            id,
+            DelegationPhase::StartAttempted,
+            DelegationPhase::Running,
+            Some(FlowExecutionId(Uuid::from_u128(4))),
+        )
+        .await
+        .unwrap();
+        let (sender, _bus) = MockBus::new(4);
+        let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("fixture".into()));
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        super::recover_unprepared(dir.path(), &context, &controller, |_, _| {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async { Err(DelegationClientError::RemoteUnavailable) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            read(dir.path(), id).await.unwrap().unwrap().phase,
+            DelegationPhase::Running
+        );
+        let database = open_local_db(dir.path()).await.unwrap();
+        let connection = connect_database(&database).await.unwrap();
+        let mut rows = connection.query(READ, (id.to_string(),)).await.unwrap();
+        assert_eq!(
+            rows.next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get::<Option<String>>(4)
+                .unwrap(),
+            None
+        );
+    }
+}

@@ -1,6 +1,8 @@
+use aves::machine::MachineStatus;
 use serde::{Deserialize, Serialize};
 
 use crate::application_ui::labels::ticket as labels;
+use crate::enclave::RootStatus;
 use crate::gate::{ApprovalBasis, DecisionKind, DecisionSigner};
 use crate::project::RecordColumns;
 use crate::project::{ProjectDirtyCount, ProjectGitHistory, ProjectRefComparison, ProjectTaskView};
@@ -112,6 +114,29 @@ pub struct ProjectCanvasTicketRef {
     pub comparison: Option<ProjectRefComparison>,
 }
 
+/// An admitted machine; admission does not establish current reachability.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ProjectCanvasPeer {
+    pub machine_key: String,
+    pub liveness: ProjectCanvasAvailability,
+}
+
+/// A stage's explicit machine, or the ticket's local default when absent.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ProjectCanvasStagePlacement {
+    pub ticket_id: String,
+    pub stage_number: u32,
+    pub machine_key: Option<String>,
+    pub known_base_commit: Option<String>,
+}
+
+/// Delivery evidence currently available from project readiness.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ProjectCanvasDelivery {
+    pub network: ProjectCanvasAvailability,
+    pub pusher: ProjectCanvasAvailability,
+}
+
 /// Project facts assembled outside the Project actor for one canvas evaluation.
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 pub struct ProjectCanvasContext {
@@ -127,6 +152,21 @@ pub struct ProjectCanvasContext {
     pub ownership: Vec<ProjectCanvasOwnershipArea>,
     pub ownership_status: ProjectCanvasOwnershipStatus,
     pub readiness: ProjectCanvasReadiness,
+    /// Public machine status read for this evaluation; `None` when the read failed.
+    pub machine_status: Option<MachineStatus>,
+    /// Root custody state read for this evaluation; `None` when the enclave is absent or the read failed.
+    pub root_status: Option<RootStatus>,
+    /// None means the Machine read failed, not that no peers are admitted.
+    #[serde(default)]
+    pub peers: Option<Vec<ProjectCanvasPeer>>,
+    /// None means at least one ticket's placement facts could not be read.
+    #[serde(default)]
+    pub stage_placements: Option<Vec<ProjectCanvasStagePlacement>>,
+    #[serde(default)]
+    pub delivery: Option<ProjectCanvasDelivery>,
+    /// Only the user's root public key; root custody is separately reported by root_status.
+    #[serde(default)]
+    pub known_user_key: Option<[u8; 32]>,
     pub actors: ProjectCanvasActors,
     pub ticket_refs: Vec<ProjectCanvasTicketRef>,
     pub ticket_refs_truncated: bool,
@@ -565,7 +605,7 @@ fn decision_map(decision: &CanvasDecision) -> rhai::Dynamic {
         "signer".into(),
         match decision.signer {
             DecisionSigner::User => "user",
-            DecisionSigner::Unsigned => "unsigned",
+            DecisionSigner::Agent => "agent",
         }
         .into(),
     );
@@ -656,7 +696,62 @@ fn gate_state(state: &CanvasGateState) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::CanvasBuiltins;
+    use super::{CanvasBuiltins, ProjectCanvasContext};
+
+    fn project_fixture() -> ProjectCanvasContext {
+        serde_json::from_value(serde_json::json!({
+            "project_id": "p", "project_name": "Project", "tickets": [], "tasks": [],
+            "history": {"branch_ref": null, "provenance": "", "head": null, "commits": [],
+                "truncated": false, "available": false, "landings": [], "refs_truncated": false},
+            "user_copy": "BaseUnavailable", "dirty_count": "Unavailable", "fields": {},
+            "knowledge": {"documents": [], "possibly_truncated": false},
+            "ownership": [], "ownership_status": "missing",
+            "readiness": {"project_root": "available", "comparison_base": "not_chosen",
+                "machine": "available", "network": "unavailable", "pusher": "not_chosen"},
+            "machine_status": null, "root_status": {"state": "rootless"},
+            "peers": [{"machine_key": "peer", "liveness": "unavailable"}],
+            "stage_placements": [{"ticket_id": "t", "stage_number": 1,
+                "machine_key": null, "known_base_commit": null}],
+            "delivery": {"network": "unavailable", "pusher": "not_chosen"},
+            "known_user_key": null,
+            "actors": {"user": null, "sonya": null, "pushers": "unavailable"},
+            "ticket_refs": [], "ticket_refs_truncated": false
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn project_rhai_preserves_unavailable_and_root_custody_facts() {
+        let mut project = project_fixture();
+        let map = project.to_rhai().unwrap().cast::<rhai::Map>();
+        let peers = map["peers"].clone().cast::<rhai::Array>();
+        let peer = peers[0].clone().cast::<rhai::Map>();
+        assert_eq!(peer["liveness"].clone().cast::<String>(), "unavailable");
+        let stages = map["stage_placements"].clone().cast::<rhai::Array>();
+        assert!(stages[0].clone().cast::<rhai::Map>()["machine_key"].is_unit());
+        assert_eq!(
+            map["root_status"].clone().cast::<rhai::Map>()["state"]
+                .clone()
+                .cast::<String>(),
+            "rootless"
+        );
+        assert!(map["known_user_key"].is_unit());
+
+        project.root_status = Some(crate::enclave::RootStatus::Locked { public_key: [7; 32] });
+        project.known_user_key = Some([7; 32]);
+        project.peers = None;
+        project.stage_placements = None;
+        let map = project.to_rhai().unwrap().cast::<rhai::Map>();
+        assert_eq!(
+            map["root_status"].clone().cast::<rhai::Map>()["state"]
+                .clone()
+                .cast::<String>(),
+            "locked"
+        );
+        assert_eq!(map["known_user_key"].clone().cast::<rhai::Array>().len(), 32);
+        assert!(map["peers"].is_unit());
+        assert!(map["stage_placements"].is_unit());
+    }
 
     #[test]
     fn absent_ticket_builtins_are_missing_from_rhai_map() {

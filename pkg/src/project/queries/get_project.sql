@@ -1,3 +1,3 @@
-SELECT id, name, root_path, created_at, machine_kind
-FROM projects
-WHERE id = ?1;
+SELECT p.id, p.name, b.root_path, p.created_at, p.machine_kind, b.project_id
+FROM projects p LEFT JOIN project_local_bindings b ON b.project_id = p.id
+WHERE p.id = ?1;

@@ -4,15 +4,19 @@ use aves::runtime::{ConstructionFacade, DomainCallbacks, DomainDescriptorFactory
 use aves::utils::errors::SharedInfraError;
 
 use crate::application_ui::labels::gate as labels;
+use crate::enclave::EnclaveManagementService;
 use crate::utils::events::YachBroadcast;
 
 use super::handle;
 use super::messages::{
-    ApproveInput, DeclineInput, EvaluateGateInput, GateBroadcast, GateDecisionRecordedOutput,
-    GateDecisionsListedOutput, GateEvaluatedOutput, GatePrivilegedApprove, GatePrivilegedDecline,
-    GatePrivilegedEvaluateGate, GatePrivilegedListDecisions, GatePrivilegedListUnlockCandidates,
-    GatePrivilegedOverrideGate, GateRequest, GateRequestPayload, GateSudoServicePrivilegeMapping, ListDecisionsInput,
-    ListUnlockCandidatesInput, OverrideGateInput, UnlockCandidatesListedOutput,
+    AddSonyaDenialInput, ApproveInput, DeclineInput, EvaluateGateInput, EvaluateSonyaAuthorityInput, GateBroadcast,
+    GateDecisionRecordedOutput, GateDecisionsListedOutput, GateEvaluatedOutput, GatePrivilegedAddSonyaDenial,
+    GatePrivilegedApprove, GatePrivilegedDecline, GatePrivilegedEvaluateGate, GatePrivilegedEvaluateSonyaAuthority,
+    GatePrivilegedListDecisions, GatePrivilegedListUnlockCandidates, GatePrivilegedOverrideGate,
+    GatePrivilegedReadSonyaAuthority, GatePrivilegedRemoveSonyaDenial, GatePrivilegedSetSonyaGeneralGrant, GateRequest,
+    GateRequestPayload, GateSudoServicePrivilegeMapping, ListDecisionsInput, ListUnlockCandidatesInput,
+    OverrideGateInput, ReadSonyaAuthorityInput, RemoveSonyaDenialInput, SetSonyaGeneralGrantInput,
+    SonyaAuthorityEvaluatedOutput, SonyaAuthorityReadOutput, SonyaAuthorityUpdatedOutput, UnlockCandidatesListedOutput,
 };
 use super::types::GateError;
 
@@ -35,6 +39,11 @@ aves::domain! {
         Approve => GateDecisionRecorded,
         Decline => GateDecisionRecorded,
         OverrideGate => GateDecisionRecorded,
+        ReadSonyaAuthority => SonyaAuthorityRead,
+        SetSonyaGeneralGrant => SonyaAuthorityUpdated,
+        AddSonyaDenial => SonyaAuthorityUpdated,
+        RemoveSonyaDenial => SonyaAuthorityUpdated,
+        EvaluateSonyaAuthority => SonyaAuthorityEvaluated,
     }
 
     outbound GateBroadcast => GateBroadcast {
@@ -74,7 +83,8 @@ where
                 .0
                 .clone();
             let service: ServicePublisher<dyn GateSudoService> = facade.publisher();
-            let future = handle::new(facade.bus_mut(), config_dir, service);
+            let enclave = facade.reader::<dyn EnclaveManagementService>();
+            let future = handle::new(facade.bus_mut(), config_dir, service, enclave);
             Box::pin(async move {
                 let handler = future.await;
                 tokio::spawn(async move { handler.run().await });

@@ -6,6 +6,7 @@ use aves::utils::database::DatabaseError;
 use corv::DiscussSessionId;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use uuid::Uuid;
 
 use super::capabilities::CapabilitySubject;
 use super::storage_error::TicketStorageError;
@@ -94,6 +95,8 @@ pub enum FinishedStage {
     Completed,
     OverrideSettled,
     Declined,
+    /// An ungated publication ended unsuccessfully.
+    Failed,
 }
 
 /// Persisted per-entry execution status.
@@ -108,47 +111,36 @@ pub enum EntryStatus {
         outcome: FinishedStage,
     },
     NeverStartedDeclined,
+    /// Unstarted work closed by a ticket cancellation; no execution was ever created.
+    NeverStartedCancelled,
 }
 
 /// Actual Project landing evidence, independent of gate policy.
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum StageLandingState {
-    Landed { record_location: String, has_work: bool },
-    NotLanded { reason: Option<String> },
+    Landed {
+        record_location: String,
+        has_work: bool,
+        /// Commit of the landed work; the stage's commit fact until ref creation lands with landExecution.
+        #[serde(default)]
+        work_commit: Option<String>,
+    },
+    NotLanded {
+        reason: Option<String>,
+    },
     Unavailable,
 }
 
-/// Durable gate evaluation and the pending opening effect.
+/// Durable landing and gate evaluation for the stage's latest execution.
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SequenceState {
     pub landing: StageLandingState,
     pub gate: crate::gate::GateEvaluation,
-    pub effect_pending: bool,
-    /// Durable result remains visible after the ticket advances or closes.
+    /// The landing handoff is recorded but not yet confirmed by Project; the actor retries it.
     #[serde(default)]
-    pub effect_outcome: Option<OpeningEffectOutcome>,
-}
-
-/// Result of processing one stage's create-only ref effect.
-#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum OpeningEffectOutcome {
-    Done {
-        local_ref: String,
-        commit_id: String,
-    },
-    LandingAbsent {
-        reason: Option<String>,
-    },
-    NoWork,
-    RefOccupied,
-    /// Project returned a ref that does not identify this run's landed work.
-    CommitIdentityMismatch,
-    CommitBackFailed {
-        code: String,
-    },
+    pub handoff_pending: bool,
 }
 
 /// Provider continuity is unknown after restart until Discuss reports readiness.
@@ -157,18 +149,6 @@ pub enum OpeningEffectOutcome {
 pub enum InteractiveSessionState {
     UnknownInterrupted,
     Ready,
-}
-
-/// A durable open-gate effect awaiting the commit-back owner.
-#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PendingOpeningEffect {
-    pub ticket_id: TicketId,
-    pub stage_number: u32,
-    #[schemars(with = "String")]
-    pub flow_id: FlowId,
-    #[schemars(with = "String")]
-    pub execution_id: FlowExecutionId,
 }
 
 /// Persisted, non-stringly classification of a failed launch attempt.
@@ -192,6 +172,9 @@ pub enum CloseReason {
     Completed,
     Published,
     Declined,
+    Cancelled,
+    /// The ungated publication ended unsuccessfully.
+    PublicationFailed,
 }
 
 /// Durable Ticket lifecycle state.
@@ -199,7 +182,13 @@ pub enum CloseReason {
 #[serde(rename_all = "camelCase")]
 pub enum TicketState {
     Active,
-    Closed { reason: CloseReason },
+    Closed {
+        reason: CloseReason,
+    },
+    /// A cancel request is durably recorded; the id is the stable settlement claim identity.
+    Cancelling {
+        request_id: Uuid,
+    },
 }
 
 /// User-facing approval policy for a stage.
@@ -235,6 +224,23 @@ pub struct TicketEntry {
     /// Explains when a reopened stage uses a Git ref instead of an earlier workspace record.
     #[serde(default)]
     pub reopen_reason: Option<String>,
+}
+
+impl TicketEntry {
+    /// Commit of the stage's landed work, when Project's landing evidence names one.
+    pub(crate) fn landed_commit(&self) -> Option<&str> {
+        match &self.sequence_state.as_ref()?.landing {
+            StageLandingState::Landed { work_commit, .. } => work_commit.as_deref(),
+            StageLandingState::NotLanded { .. } | StageLandingState::Unavailable => None,
+        }
+    }
+
+    /// Whether a recorded landing handoff is still waiting for Project's confirmation.
+    pub(crate) fn handoff_pending(&self) -> bool {
+        self.sequence_state
+            .as_ref()
+            .is_some_and(|state| state.handoff_pending)
+    }
 }
 
 /// Ticket-owned ordered shape and progress; a Ticket is not an Aves Flow.
@@ -357,6 +363,21 @@ pub enum TicketError {
     /// Approval requires terminal evidence for the exact child execution.
     #[error("{}", labels::WORK_NOT_FINISHED)]
     WorkNotFinished,
+    /// A different landing decision was already settled for this execution.
+    #[error("{}", labels::LANDING_DISPOSITION_CONFLICT)]
+    LandingDispositionConflict,
+    /// Explicit placement names a machine, and delegated execution is not available yet.
+    #[error("{}", labels::REMOTE_EXECUTION_UNAVAILABLE)]
+    RemoteExecutionUnavailable,
+    /// The chosen placement machine is not one this machine has paired with.
+    #[error("{}", labels::PLACEMENT_MACHINE_UNKNOWN)]
+    PlacementMachineUnknown,
+    /// The paired machines could not be checked before placing the stage.
+    #[error("{}", labels::PLACEMENT_MACHINE_UNAVAILABLE)]
+    PlacementMachineUnavailable,
+    /// The project's committed base commit could not be read for a placement.
+    #[error("{}", labels::KNOWN_BASE_UNAVAILABLE)]
+    KnownBaseUnavailable,
     /// Gate policy or decision storage rejected the request.
     #[error(transparent)]
     #[specta(skip)]
@@ -411,6 +432,11 @@ impl TicketError {
             Self::LaunchBusy => "launch_busy",
             Self::LandingRequired => "landing_required",
             Self::WorkNotFinished => "work_not_finished",
+            Self::LandingDispositionConflict => "landing_disposition_conflict",
+            Self::RemoteExecutionUnavailable => "remote_execution_unavailable",
+            Self::PlacementMachineUnknown => "placement_machine_unknown",
+            Self::PlacementMachineUnavailable => "placement_machine_unavailable",
+            Self::KnownBaseUnavailable => "known_base_unavailable",
             Self::Gate(error) => error.rpc_code(),
             Self::StartFailed(_) => "launch_start_failed",
             Self::InteractiveFailureRecordingUnavailable => "interactive_failure_recording_unavailable",

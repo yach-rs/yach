@@ -7,13 +7,15 @@ use gpui::{
 
 use crate::application_runtime::Workspace;
 use crate::application_ui::{
-    commands::CommandContext, labels::project_view as labels, shell::services::DomainServices,
+    commands::CommandContext,
+    labels::{canvas as canvas_labels, project_view as labels},
+    shell::services::DomainServices,
 };
 use crate::canvas_ui::{CanvasEvent, CanvasHost, CanvasView};
 use crate::project::canvas::{CanvasBuiltins, CanvasSession, CanvasSurface};
 use crate::project::{
-    CanvasTab, GetProjectCanvasContextInput, ResolveCanvasScriptInput, ResolvedCanvasScript, ScriptSurface,
-    dispatch_get_project_canvas_context, dispatch_resolve_canvas_script,
+    CanvasTab, GetProjectCanvasContextInput, ProjectFlyoverSection, ResolveCanvasScriptInput, ResolvedCanvasScript,
+    ScriptSurface, dispatch_get_project_canvas_context, dispatch_resolve_canvas_script,
 };
 use crate::ticket::ProjectId;
 
@@ -44,6 +46,42 @@ pub(super) struct ProjectCanvas {
 }
 
 impl EventEmitter<ProjectCanvasEvent> for ProjectCanvas {}
+
+/// Machine identity of a script slot; flyover sections are identified by section, not by tab.
+fn script_key(tab: CanvasTab, surface: ScriptSurface) -> &'static str {
+    match surface {
+        ScriptSurface::ProjectFlyover { section } => match section {
+            ProjectFlyoverSection::Readiness => "project.flyover.readiness",
+            ProjectFlyoverSection::Changes => "project.flyover.changes",
+            ProjectFlyoverSection::Actors => "project.flyover.actors",
+            ProjectFlyoverSection::Tasks => "project.flyover.tasks",
+        },
+        _ => match tab {
+            CanvasTab::Now => "project.now",
+            CanvasTab::Flows => "project.flows",
+            CanvasTab::River => "project.river",
+            CanvasTab::Context => "project.context",
+        },
+    }
+}
+
+fn tab_label(tab: CanvasTab) -> &'static str {
+    match tab {
+        CanvasTab::Now => labels::NOW,
+        CanvasTab::Flows => labels::FLOWS,
+        CanvasTab::River => labels::RIVER,
+        CanvasTab::Context => labels::CONTEXT,
+    }
+}
+
+fn section_label(section: ProjectFlyoverSection) -> &'static str {
+    match section {
+        ProjectFlyoverSection::Readiness => labels::FLYOVER_READINESS,
+        ProjectFlyoverSection::Changes => labels::FLYOVER_CHANGES,
+        ProjectFlyoverSection::Actors => labels::FLYOVER_ACTORS,
+        ProjectFlyoverSection::Tasks => labels::TASKS,
+    }
+}
 
 impl ProjectCanvas {
     pub(super) fn new(project_id: ProjectId, domains: DomainServices, tab: CanvasTab, surface: ScriptSurface) -> Self {
@@ -101,20 +139,12 @@ impl ProjectCanvas {
                     Ok(Ok((project, script))) => {
                         let script = match script {
                             ResolvedCanvasScript::NoScript => None,
-                            ResolvedCanvasScript::Script { source, .. } => Some((
-                                match tab {
-                                    CanvasTab::Now => "project.now",
-                                    CanvasTab::Flows => "project.flows",
-                                    CanvasTab::River => "project.river",
-                                    CanvasTab::Context => "project.context",
-                                    CanvasTab::Terrain => "project.terrain",
-                                }
-                                .to_owned(),
-                                source,
-                            )),
+                            ResolvedCanvasScript::Script { source, .. } => {
+                                Some((script_key(tab, surface).to_owned(), source))
+                            }
                         };
                         let visual_surface = match surface {
-                            ScriptSurface::ProjectFlyover | ScriptSurface::Flyover => CanvasSurface::Flyover,
+                            ScriptSurface::ProjectFlyover { .. } | ScriptSurface::Flyover => CanvasSurface::Flyover,
                             _ => CanvasSurface::Page,
                         };
                         let builtins = CanvasBuiltins::for_project(project, visual_surface, width);
@@ -138,20 +168,17 @@ impl ProjectCanvas {
                                     cx.emit(ProjectCanvasEvent::ExecuteCommand(id, context.clone()))
                                 }
                                 CanvasEvent::AskSonya => {
-                                    let tab = match view.tab {
-                                        CanvasTab::Now => "Now",
-                                        CanvasTab::Flows => "Flows",
-                                        CanvasTab::River => "River",
-                                        CanvasTab::Context => "Context",
-                                        CanvasTab::Terrain => "Terrain",
+                                    // Flyover sections name their own section, never the placeholder tab.
+                                    let (subject, surface_label) = match view.surface {
+                                        ScriptSurface::ProjectFlyover { section } => {
+                                            (section_label(section), canvas_labels::PROJECT_FLYOVER_SURFACE)
+                                        }
+                                        _ => (tab_label(view.tab), canvas_labels::PROJECT_PAGE_SURFACE),
                                     };
-                                    let surface = match view.surface {
-                                        ScriptSurface::ProjectFlyover | ScriptSurface::Flyover => "project flyover",
-                                        _ => "project page",
-                                    };
-                                    cx.emit(ProjectCanvasEvent::AskSonya(
-                                        crate::application_ui::labels::canvas::request_layout(tab, surface),
-                                    ));
+                                    cx.emit(ProjectCanvasEvent::AskSonya(canvas_labels::request_layout(
+                                        subject,
+                                        surface_label,
+                                    )));
                                 }
                             }));
                             view.canvas = Some(canvas);

@@ -1,6 +1,6 @@
 [site]
 title = "Yach · Docs"
-description = "Yach's Docs."
+description = "The loop orchestrator for those who craft code."
 base_url = "http://localhost:3000"
 language = "en"
 
@@ -12,6 +12,7 @@ public_dir = "docs/product/overview"
 data_dir = "docs/site/data"
 output_dir = ".seite-dist"
 fingerprint = true
+mermaid = true
 
 [images]
 widths = []

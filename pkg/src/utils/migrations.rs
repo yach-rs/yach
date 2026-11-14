@@ -4,7 +4,7 @@ use aves::utils::database::{DatabaseError, Migration, MigrationRunner};
 
 use super::database::open_local_db;
 
-const MIGRATIONS: [Migration; 34] = [
+const MIGRATIONS: [Migration; 56] = [
     Migration {
         version: 1,
         name: "tasks",
@@ -175,6 +175,116 @@ const MIGRATIONS: [Migration; 34] = [
         name: "workspace_intent_team",
         sql: include_str!("../../migrations/0036_workspace_intent_team.sql"),
     },
+    Migration {
+        version: 41,
+        name: "execution_ownership",
+        sql: include_str!("../../migrations/0041_execution_ownership.sql"),
+    },
+    Migration {
+        version: 42,
+        name: "ticket_landing_disposition",
+        sql: include_str!("../../migrations/0042_ticket_landing_disposition.sql"),
+    },
+    Migration {
+        version: 43,
+        name: "execution_landing",
+        sql: include_str!("../../migrations/0043_execution_landing.sql"),
+    },
+    Migration {
+        version: 44,
+        name: "stage_placement",
+        sql: include_str!("../../migrations/0044_stage_placement.sql"),
+    },
+    Migration {
+        version: 46,
+        name: "gate_decisions_v2",
+        sql: include_str!("../../migrations/0046_gate_decisions_v2.sql"),
+    },
+    Migration {
+        version: 47,
+        name: "landing_record_freeze",
+        sql: include_str!("../../migrations/0047_landing_record_freeze.sql"),
+    },
+    Migration {
+        version: 48,
+        name: "project_local_bindings",
+        sql: include_str!("../../migrations/0048_project_local_bindings.sql"),
+    },
+    Migration {
+        version: 49,
+        name: "landing_record_association",
+        sql: include_str!("../../migrations/0049_landing_record_association.sql"),
+    },
+    Migration {
+        version: 50,
+        name: "project_schema_history",
+        sql: include_str!("../../migrations/0050_project_schema_history.sql"),
+    },
+    Migration {
+        version: 51,
+        name: "delegations",
+        sql: include_str!("../../migrations/0051_delegations.sql"),
+    },
+    Migration {
+        version: 53,
+        name: "record_recipients",
+        sql: include_str!("../../migrations/0053_record_recipients.sql"),
+    },
+    Migration {
+        version: 55,
+        name: "sonya_authority_requests",
+        sql: include_str!("../../migrations/0055_sonya_authority_requests.sql"),
+    },
+    Migration {
+        version: 56,
+        name: "record_coverage",
+        sql: include_str!("../../migrations/0056_record_coverage.sql"),
+    },
+    Migration {
+        version: 57,
+        name: "delegation_results",
+        sql: include_str!("../../migrations/0057_delegation_results.sql"),
+    },
+    Migration {
+        version: 58,
+        name: "ticket_stage_delegation",
+        sql: include_str!("../../migrations/0058_ticket_stage_delegation.sql"),
+    },
+    Migration {
+        version: 59,
+        name: "project_known_base",
+        sql: include_str!("../../migrations/0059_project_known_base.sql"),
+    },
+    Migration {
+        version: 60,
+        name: "removed_machines",
+        sql: include_str!("../../migrations/0060_removed_machines.sql"),
+    },
+    Migration {
+        version: 61,
+        name: "machine_removal_outbox",
+        sql: include_str!("../../migrations/0061_machine_removal_outbox.sql"),
+    },
+    Migration {
+        version: 62,
+        name: "task_placement",
+        sql: include_str!("../../migrations/0062_task_placement.sql"),
+    },
+    Migration {
+        version: 63,
+        name: "rotation_outbox",
+        sql: include_str!("../../migrations/0063_rotation_outbox.sql"),
+    },
+    Migration {
+        version: 64,
+        name: "delegated_sessions",
+        sql: include_str!("../../migrations/0064_delegated_sessions.sql"),
+    },
+    Migration {
+        version: 65,
+        name: "gate_decision_signers",
+        sql: include_str!("../../migrations/0065_gate_decision_signers.sql"),
+    },
 ];
 
 pub(crate) async fn apply_all_migrations(config_dir: &Path) -> Result<(), DatabaseError> {
@@ -260,6 +370,28 @@ mod tests {
             (34, "ticket_creation_key"),
             (35, "project_sonya_sessions"),
             (36, "workspace_intent_team"),
+            (41, "execution_ownership"),
+            (42, "ticket_landing_disposition"),
+            (43, "execution_landing"),
+            (44, "stage_placement"),
+            (46, "gate_decisions_v2"),
+            (47, "landing_record_freeze"),
+            (48, "project_local_bindings"),
+            (49, "landing_record_association"),
+            (50, "project_schema_history"),
+            (51, "delegations"),
+            (53, "record_recipients"),
+            (55, "sonya_authority_requests"),
+            (56, "record_coverage"),
+            (57, "delegation_results"),
+            (58, "ticket_stage_delegation"),
+            (59, "project_known_base"),
+            (60, "removed_machines"),
+            (61, "machine_removal_outbox"),
+            (62, "task_placement"),
+            (63, "rotation_outbox"),
+            (64, "delegated_sessions"),
+            (65, "gate_decision_signers"),
         ];
         for (expected_version, expected_name) in expected {
             let version = versions.next().await.unwrap().unwrap();

@@ -3,10 +3,11 @@ use std::path::PathBuf;
 use tokio::sync::mpsc;
 
 use aves::bus::EventBus;
-use aves::runtime::ServicePublisher;
+use aves::runtime::{ServicePublisher, ServiceReader};
 use aves::utils::buffers::DEFAULT_BUFFER_SIZE;
 
 use crate::application_ui::labels::gate as labels;
+use crate::enclave::EnclaveManagementService;
 
 use super::actor::{Actor, run_actor};
 use super::domain::{GateDomain, GateGeneratedHandler, GateSudoService, GateSudoServiceImpl};
@@ -17,6 +18,7 @@ pub(super) async fn new<Root>(
     bus: &mut EventBus<Root>,
     config_dir: PathBuf,
     service_publisher: ServicePublisher<dyn GateSudoService>,
+    enclave: ServiceReader<dyn EnclaveManagementService>,
 ) -> GateGeneratedHandler<Root, GateBroadcast>
 where
     Root: Clone + Send + 'static,
@@ -27,7 +29,12 @@ where
     let (actor_broadcast_tx, actor_broadcast_rx) = mpsc::channel(DEFAULT_BUFFER_SIZE);
     let (service, service_rx) = GateSudoServiceImpl::channel(DEFAULT_BUFFER_SIZE);
 
-    tokio::spawn(run_actor(Actor::new(config_dir, actor_tasks_rx, actor_broadcast_tx)));
+    tokio::spawn(run_actor(Actor::with_enclave(
+        config_dir,
+        actor_tasks_rx,
+        actor_broadcast_tx,
+        enclave,
+    )));
     assert!(
         service_publisher.publish(service).is_ok(),
         "{}",

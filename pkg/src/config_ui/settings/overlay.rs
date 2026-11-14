@@ -26,13 +26,14 @@ use super::types::{Area, AreaView};
 type CloseHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 type BoxedCloseHandler = Box<dyn Fn(&mut Window, &mut App)>;
 
-pub(super) const ORDER: [Area; 6] = [
+pub(super) const ORDER: [Area; 7] = [
     super::flow::AREA,
     super::desktop::AREA,
     super::knowledge::AREA,
     Area::Discuss,
     super::accounts::AREA,
     super::appearance::AREA,
+    super::identity::AREA,
 ];
 
 /// The full-window Settings sheet; area views own their respective data and controls.
@@ -40,10 +41,11 @@ pub(crate) struct ApplicationSettings {
     close: CloseHandler,
     focus_handle: FocusHandle,
     scroll_handle: ScrollHandle,
-    anchors: [ScrollAnchor; 6],
-    expanded: [bool; 6],
-    areas: [AnyView; 6],
+    anchors: [ScrollAnchor; 7],
+    expanded: [bool; 7],
+    areas: [AnyView; 7],
     accounts: Option<Entity<super::accounts::AccountsArea>>,
+    identity: Option<Entity<super::identity::IdentityArea>>,
 }
 
 impl ApplicationSettings {
@@ -51,7 +53,7 @@ impl ApplicationSettings {
     pub(crate) fn new(
         cx: &mut Context<Self>,
         close: impl Fn(&mut Window, &mut App) + 'static,
-        areas: [AreaView; 6],
+        areas: [AreaView; 7],
     ) -> Self {
         let focus_handle = cx.focus_handle();
         let scroll_handle = ScrollHandle::default();
@@ -61,20 +63,35 @@ impl ApplicationSettings {
             focus_handle,
             anchors: std::array::from_fn(|_| ScrollAnchor::for_handle(scroll_handle.clone())),
             scroll_handle,
-            expanded: [false; 6],
+            expanded: [false; 7],
             areas,
             accounts: None,
+            identity: None,
         }
     }
 
     /// Focuses the sheet after the overlay coordinator opens or resumes it.
-    pub(crate) fn focus(&self, window: &mut Window, cx: &mut App) {
+    pub(crate) fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(identity) = &self.identity {
+            identity.update(cx, |identity, cx| identity.reset(window, cx));
+        }
         window.focus(&self.focus_handle, cx);
     }
 
-    fn toggle_section(&mut self, area: Area, cx: &mut Context<Self>) {
+    pub(crate) fn clear_identity_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(identity) = &self.identity {
+            identity.update(cx, |identity, cx| identity.clear_inputs(window, cx));
+        }
+    }
+
+    fn toggle_section(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
         let index = area.index();
         self.expanded[index] = !self.expanded[index];
+        if area == Area::Identity
+            && let Some(identity) = &self.identity
+        {
+            identity.update(cx, |identity, cx| identity.reset(window, cx));
+        }
         cx.notify();
     }
 
@@ -86,6 +103,11 @@ impl ApplicationSettings {
         cx: &mut Context<Self>,
     ) {
         self.expanded[area.index()] = true;
+        if area == Area::Identity
+            && let Some(identity) = &self.identity
+        {
+            identity.update(cx, |identity, cx| identity.reset(window, cx));
+        }
         if let (Some(target), Some(accounts)) = (target, self.accounts.as_ref()) {
             accounts.update(cx, |accounts, cx| accounts.expand_target(target, window, cx));
         } else {
@@ -108,7 +130,7 @@ impl ApplicationSettings {
             .rounded(px(2.0))
             .w_full()
             .min_h(px(32.0))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_section(area, cx)));
+            .on_click(cx.listener(move |this, _, window, cx| this.toggle_section(area, window, cx)));
 
         let mut section = div()
             .id(area.id())
@@ -152,15 +174,7 @@ pub(crate) struct SettingsInputs {
 
 impl Render for ApplicationSettings {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let sections = [
-            self.section(ORDER[0], cx),
-            self.section(ORDER[1], cx),
-            self.section(ORDER[2], cx),
-            self.section(ORDER[3], cx),
-            self.section(ORDER[4], cx),
-            self.section(ORDER[5], cx),
-        ]
-        .map(|section| section.into_any_element());
+        let sections = ORDER.map(|area| self.section(area, cx));
         let bird: &'static [u8] = if cx.theme().is_dark() {
             include_bytes!("../../../logos/yach_mark_dark.svg")
         } else {
@@ -293,7 +307,7 @@ pub(crate) fn build_application_settings(cx: &mut App, inputs: SettingsInputs) -
             Ok(())
         }) as SaveFuture
     };
-    let (views, accounts, close) = build(
+    let (views, accounts, identity, close) = build(
         cx,
         inputs,
         initial_notifications,
@@ -306,6 +320,7 @@ pub(crate) fn build_application_settings(cx: &mut App, inputs: SettingsInputs) -
         settings.scroll_handle = scroll_handle.clone();
         settings.anchors = std::array::from_fn(|_| ScrollAnchor::for_handle(scroll_handle.clone()));
         settings.accounts = Some(accounts);
+        settings.identity = Some(identity);
     });
     settings
 }
@@ -317,7 +332,12 @@ fn build(
     notification_writer: impl Fn(bool) -> SaveFuture + Send + Sync + 'static,
     context: BusRpcContext,
     scroll_handle: ScrollHandle,
-) -> ([AreaView; 6], Entity<super::accounts::AccountsArea>, BoxedCloseHandler) {
+) -> (
+    [AreaView; 7],
+    Entity<super::accounts::AccountsArea>,
+    Entity<super::identity::IdentityArea>,
+    BoxedCloseHandler,
+) {
     let accounts = super::accounts::view(
         cx,
         &inputs.runtime,
@@ -329,6 +349,19 @@ fn build(
             ScrollAnchor::for_handle(scroll_handle.clone()),
             ScrollAnchor::for_handle(scroll_handle.clone()),
         ],
+    );
+    let identity = super::identity::view(
+        cx,
+        &inputs.runtime,
+        context.clone(),
+        super::identity::IdentityServices {
+            service: inputs.application.enclave_management_service(),
+            gate: inputs.application.gate_sudo_service(),
+            auth: inputs.application.auth_sudo_service(),
+            bus: inputs.application.bus_sudo_service(),
+            project: inputs.application.project_sudo_service(),
+        },
+        inputs.broadcasts.resubscribe(),
     );
     let views = [
         super::desktop::view(
@@ -349,6 +382,7 @@ fn build(
         ),
         super::discuss::view(cx, &inputs.runtime, context.clone()),
         accounts.clone().into(),
+        identity.clone().into(),
     ];
-    (views, accounts, inputs.close)
+    (views, accounts, identity, inputs.close)
 }

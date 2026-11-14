@@ -1,16 +1,21 @@
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use aves::bus::BusRpcContext;
+use aves::coordination::UserId;
+use aves::machine::MachineStatus;
+use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 use aves::runtime::ServiceReader;
 use aves::utils::database::connect_database;
 use tokio::sync::mpsc;
 
 use super::messages::{UserBroadcast, UserRequest, UserRequestPayload, UserResponse};
-use super::types::{Bill, BillNumber, UserError, UserState, ViewKey};
+use super::types::{Bill, BillNumber, UserError, UserPublicIdentity, UserState, ViewKey};
 use super::{READ_SQL, WRITE_SQL};
 use crate::application_ui::labels::user as labels;
+use crate::enclave::{EnclaveManagementService, ReadRootStateInput, RootStatus};
 use crate::gate::{DecisionKind, GateSudoService, ListUnlockCandidatesInput};
-use crate::ticket::{IsJustDoItStageInput, TicketId, TicketSudoService};
+use crate::ticket::{IsJustDoItStageInput, ProjectId, TicketId, TicketSudoService};
 use crate::utils::database::open_local_db;
 
 /// Serializes writes to the profile and emits committed unlocks.
@@ -20,6 +25,9 @@ pub(super) struct Actor {
     broadcasts: mpsc::Sender<UserBroadcast>,
     gate: Option<ServiceReader<dyn GateSudoService>>,
     ticket: Option<ServiceReader<dyn TicketSudoService>>,
+    enclave: Option<ServiceReader<dyn EnclaveManagementService>>,
+    context: BusRpcContext,
+    local_sonya: Option<ProjectId>,
 }
 
 impl Actor {
@@ -34,7 +42,60 @@ impl Actor {
             broadcasts,
             gate: None,
             ticket: None,
+            enclave: None,
+            context: BusRpcContext::unavailable(),
+            local_sonya: None,
         }
+    }
+
+    pub(super) fn with_identity(
+        mut self,
+        enclave: ServiceReader<dyn EnclaveManagementService>,
+        context: BusRpcContext,
+        sonya: Option<ProjectId>,
+    ) -> Self {
+        self.enclave = Some(enclave);
+        self.context = context;
+        self.local_sonya = sonya;
+        self
+    }
+
+    async fn public_identity(&self) -> Result<UserPublicIdentity, UserError> {
+        let enclave = self
+            .enclave
+            .as_ref()
+            .and_then(ServiceReader::get)
+            .ok_or(UserError::ChannelReceive)?;
+        let status = enclave
+            .read_root_state(ReadRootStateInput {})
+            .await
+            .map_err(|error| UserError::Enclave(Box::new(error)))?
+            .status;
+        let machine = dispatch_read_machine_status(&self.context, ReadMachineStatusInput {})
+            .await
+            .map_err(|error| UserError::Machine(Box::new(error)))?
+            .status;
+        let database = open_local_db(&self.config_dir).await?;
+        let mut connection = connect_database(&database).await?;
+        let transaction = connection.transaction().await?;
+        let mut rows = transaction.query(READ_SQL, ()).await?;
+        let mut state: UserState = match rows.next().await? {
+            Some(row) => serde_json::from_str(&row.get::<String>(0)?)?,
+            None => UserState::default(),
+        };
+        drop(rows);
+        if initialize_public_id(&mut state, status, || {
+            let mut bytes = [0u8; 32];
+            getrandom::fill(&mut bytes).map_err(|_| UserError::EntropyUnavailable)?;
+            Ok(UserId(bytes))
+        })? {
+            state.sonya_project_id = self.local_sonya.clone();
+            transaction
+                .execute(WRITE_SQL, (serde_json::to_string(&state)?,))
+                .await?;
+        }
+        transaction.commit().await?;
+        Ok(public_identity(state, local_root_public_key(status), machine))
     }
 
     pub(super) fn with_readers(
@@ -88,6 +149,11 @@ impl Actor {
     }
 
     async fn handle_message(&mut self, payload: UserRequestPayload) -> Result<UserResponse, UserError> {
+        if matches!(payload, UserRequestPayload::GetUserPublicIdentity) {
+            return Ok(UserResponse::UserPublicIdentityRead {
+                identity: self.public_identity().await?,
+            });
+        }
         let qualifies = if matches!(payload, UserRequestPayload::GetUserState) {
             self.qualifying_decision().await?
         } else {
@@ -126,8 +192,10 @@ impl Actor {
         }
         let celebration = matches!(payload, UserRequestPayload::MarkCelebrationShown { .. });
         let visited = matches!(payload, UserRequestPayload::MarkViewVisited { .. });
+        let adopted = matches!(payload, UserRequestPayload::AdoptVerifiedIdentity { .. });
         match payload {
             UserRequestPayload::GetUserState => unreachable!(),
+            UserRequestPayload::GetUserPublicIdentity => unreachable!(),
             UserRequestPayload::SetIdentity {
                 display_name,
                 avatar_letter,
@@ -230,6 +298,28 @@ impl Actor {
                 }
                 state.visited_views.insert(view);
             }
+            UserRequestPayload::AdoptVerifiedIdentity {
+                user_id,
+                sonya_project_id,
+            } => {
+                if state.public_id.is_some_and(|existing| existing != user_id)
+                    || sonya_project_id
+                        .as_ref()
+                        .is_some_and(|id| id.0.trim().is_empty())
+                    || sonya_project_id.as_ref().is_some_and(|incoming| {
+                        state
+                            .sonya_project_id
+                            .as_ref()
+                            .is_some_and(|existing| existing != incoming)
+                    })
+                {
+                    return Err(UserError::InvalidInput);
+                }
+                state.public_id = Some(user_id);
+                if sonya_project_id.is_some() {
+                    state.sonya_project_id = sonya_project_id;
+                }
+            }
         }
         if state != before {
             transaction
@@ -257,13 +347,52 @@ impl Actor {
                 .send(UserBroadcast::UnlockChanged { views, bills })
                 .await;
         }
-        if celebration {
+        if adopted {
+            Ok(UserResponse::IdentityAdopted)
+        } else if celebration {
             Ok(UserResponse::CelebrationShown)
         } else if visited {
             Ok(UserResponse::ViewVisited)
         } else {
             Ok(UserResponse::UserStateChanged { state })
         }
+    }
+}
+
+fn initialize_public_id(
+    state: &mut UserState,
+    status: RootStatus,
+    generate: impl FnOnce() -> Result<UserId, UserError>,
+) -> Result<bool, UserError> {
+    if state.public_id.is_some() || local_root_public_key(status).is_none() {
+        return Ok(false);
+    }
+    state.public_id = Some(generate()?);
+    Ok(true)
+}
+
+fn public_identity(
+    state: UserState,
+    local_root_public_key: Option<[u8; 32]>,
+    machine: MachineStatus,
+) -> UserPublicIdentity {
+    UserPublicIdentity {
+        user_id: state.public_id,
+        sonya_project_id: state.sonya_project_id,
+        display_name: state.display_name,
+        avatar_letter: state.avatar_letter,
+        earned_bills: state.bills.into_iter().map(|bill| bill.number).collect(),
+        local_root_public_key,
+        machine,
+    }
+}
+
+fn local_root_public_key(status: RootStatus) -> Option<[u8; 32]> {
+    match status {
+        RootStatus::Rootless => None,
+        RootStatus::Plaintext { public_key }
+        | RootStatus::Locked { public_key }
+        | RootStatus::Unlocked { public_key } => Some(public_key),
     }
 }
 

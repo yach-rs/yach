@@ -112,7 +112,7 @@ async fn ensure_session(
         .query(GET_PROJECT_SQL, (project_id,))
         .await
         .map_err(ProjectError::from)?;
-    let root: String = projects
+    let root: Option<String> = projects
         .next()
         .await
         .map_err(ProjectError::from)?
@@ -175,6 +175,7 @@ async fn ensure_session(
         }
     }
     let launch_config = compose_project_chat_tooling(config_dir, context, project_id, None, &launch).await?;
+    let session_root = session_root(config_dir, project_id, root.as_deref()).await?;
     dispatch_install_team_and_start_session(
         context,
         InstallTeamAndStartSessionInput {
@@ -187,12 +188,45 @@ async fn ensure_session(
             session_name: None,
             // Team assets need the configured launch path even without permissions.
             launch_config: Some(sonya_launch_config(launch_config)),
-            session_cwd: Some(PathBuf::from(root)),
+            session_cwd: Some(session_root),
             application_mcp_enabled: Some(true),
         },
     )
     .await?;
     Ok(id)
+}
+
+/// Selects the handed-over root or creates a confined, project-specific session directory.
+async fn session_root(config_dir: &Path, project_id: &str, root: Option<&str>) -> Result<PathBuf, YachError> {
+    if let Some(root) = root {
+        return Ok(PathBuf::from(root));
+    }
+    let mut path = tokio::fs::canonicalize(config_dir).await?;
+    let mut components = vec![String::from("project-sessions")];
+    // Hex encoding avoids interpreting a shared project identity as a filesystem path.
+    for chunk in project_id.as_bytes().chunks(80) {
+        let mut encoded = String::with_capacity(chunk.len() * 2);
+        for byte in chunk {
+            use std::fmt::Write as _;
+            write!(&mut encoded, "{byte:02x}").map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidData))?;
+        }
+        components.push(encoded);
+    }
+    // A terminal component distinguishes an ID from another ID with the same prefix.
+    components.push(String::from("session"));
+    for component in components {
+        path.push(component);
+        match tokio::fs::create_dir(&path).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+        let metadata = tokio::fs::symlink_metadata(&path).await?;
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into());
+        }
+    }
+    Ok(path)
 }
 
 fn has_provider_session(id: Option<&str>) -> bool {
@@ -207,7 +241,41 @@ fn sonya_launch_config(config: Option<SessionLaunchConfig>) -> SessionLaunchConf
 mod tests {
     use corv::SessionLaunchConfig;
 
-    use super::{has_provider_session, sonya_launch_config};
+    use super::{has_provider_session, session_root, sonya_launch_config};
+
+    #[tokio::test]
+    async fn rootless_project_uses_its_confined_session_directory() {
+        let config = tempfile::tempdir().unwrap();
+        let root = session_root(config.path(), "../project", None)
+            .await
+            .unwrap();
+        assert_eq!(
+            root,
+            config
+                .path()
+                .canonicalize()
+                .unwrap()
+                .join("project-sessions/2e2e2f70726f6a656374/session")
+        );
+        assert!(root.is_dir());
+        assert_eq!(
+            session_root(config.path(), "../project", None)
+                .await
+                .unwrap(),
+            root
+        );
+        assert_ne!(session_root(config.path(), "another", None).await.unwrap(), root);
+    }
+
+    #[tokio::test]
+    async fn bound_project_keeps_its_handed_over_root() {
+        let config = tempfile::tempdir().unwrap();
+        let root = session_root(config.path(), "project", Some("/handed-over/project"))
+            .await
+            .unwrap();
+        assert_eq!(root, std::path::PathBuf::from("/handed-over/project"));
+        assert!(!config.path().join("project-sessions").exists());
+    }
 
     #[test]
     fn failed_anchor_requires_retry_but_provider_session_is_retained() {

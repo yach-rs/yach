@@ -388,16 +388,15 @@ mod test {
 
     #[test]
     fn immediate_surfaces_open_and_dismiss_without_transition() {
-        for overlay in [Overlay::TopbarMenu] {
-            let mut coordinator = OverlayCoordinator::default();
-            coordinator.open_initial(overlay, None);
-            assert_eq!(coordinator.phase(), None);
-            coordinator.dismiss();
-            assert_eq!(coordinator.current(), None);
-            assert_eq!(coordinator.phase(), None);
-            assert!(coordinator.proximity_reveals_allowed());
-            assert!(coordinator.focus_restore_pending);
-        }
+        let overlay = Overlay::TopbarMenu;
+        let mut coordinator = OverlayCoordinator::default();
+        coordinator.open_initial(overlay, None);
+        assert_eq!(coordinator.phase(), None);
+        coordinator.dismiss();
+        assert_eq!(coordinator.current(), None);
+        assert_eq!(coordinator.phase(), None);
+        assert!(coordinator.proximity_reveals_allowed());
+        assert!(coordinator.focus_restore_pending);
     }
 
     #[test]

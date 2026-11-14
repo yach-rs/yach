@@ -40,12 +40,21 @@ pub enum GateEvaluation {
     WaitingForApproval,
 }
 
-/// User decision signer; unsigned values are retained for the initial release.
+/// Origin of a locally recorded gate decision, not a cryptographic signature.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum DecisionSigner {
     User,
-    Unsigned,
+    Agent,
+}
+
+/// Decision requested by an agent.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentDecision {
+    Approve,
+    Decline,
+    Override,
 }
 
 /// Persisted decision kind, kept distinct for future signing and history.
@@ -79,6 +88,59 @@ pub struct GateDecision {
     pub recorded_at: i64,
 }
 
+/// Durable Sonya authority: one general grant plus revocations on existing identifiers.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SonyaAuthority {
+    pub general_grant: bool,
+    pub denials: Vec<SonyaDenial>,
+}
+
+/// One stored revocation; any applicable revocation denies the action.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SonyaDenial {
+    pub scope: SonyaDenialScope,
+    pub recorded_at: i64,
+}
+
+/// Revocation scope keyed by existing project, ticket, or flow (ticket and stage) identifiers.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum SonyaDenialScope {
+    Project { project_id: String },
+    Ticket { ticket_id: String },
+    Flow { ticket_id: String, stage_number: u32 },
+}
+
+/// Exact local authority mutation authorized by the user root.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum SonyaAuthorityAction {
+    SetGeneralGrant { granted: bool },
+    AddDenial { scope: SonyaDenialScope },
+    RemoveDenial { scope: SonyaDenialScope },
+}
+
+/// One replay-protected user authorization for a local authority mutation.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SonyaAuthorityChange {
+    pub request_id: Uuid,
+    pub action: SonyaAuthorityAction,
+}
+
+pub(crate) const SONYA_AUTHORITY_PURPOSE: &str = "yach/gate/sonya-authority/v1";
+
+/// Identifiers a Sonya action is checked against.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SonyaActionScope {
+    pub project_id: String,
+    pub ticket_id: String,
+    pub stage_number: u32,
+}
+
 /// Typed Gate storage, dispatch, and decision validation failures.
 #[derive(Debug, Error, specta::Type)]
 pub enum GateError {
@@ -88,6 +150,10 @@ pub enum GateError {
     #[error("{}", labels::GATE_QUERY_FAILED)]
     #[specta(skip)]
     Query(#[from] turso::Error),
+    /// JSON data could not be encoded or decoded.
+    #[error("{}", labels::GATE_JSON_FAILED)]
+    #[specta(skip)]
+    Decode(#[from] serde_json::Error),
     #[error("{}", labels::GATE_DISPATCH_CONTEXT_INVALID)]
     #[specta(skip)]
     DispatchContext(#[from] DispatchContextError),
@@ -110,6 +176,14 @@ pub enum GateError {
     StoredDecisionInvalid,
     #[error("{}", labels::GATE_STORED_SIGNER_INVALID)]
     StoredSignerInvalid,
+    #[error("{}", labels::GATE_SONYA_SCOPE_INVALID)]
+    SonyaScopeInvalid,
+    #[error("{}", labels::GATE_STORED_AUTHORITY_INVALID)]
+    StoredAuthorityInvalid,
+    #[error("{}", labels::GATE_SONYA_AUTHORIZATION_UNAVAILABLE)]
+    SonyaAuthorizationUnavailable,
+    #[error("{}", labels::GATE_AGENT_NOT_AUTHORIZED)]
+    AgentNotAuthorized,
     #[error("{}", labels::gate_unexpected_response(.expected, .actual))]
     UnexpectedResponse { expected: String, actual: String },
 }
@@ -125,6 +199,7 @@ impl GateError {
     pub(crate) fn rpc_code(&self) -> &'static str {
         match self {
             Self::Database(_) | Self::Query(_) => "database",
+            Self::Decode(_) => "gate_decode",
             Self::DispatchContext(_) | Self::Auth(_) | Self::ChannelSend | Self::ChannelReceive => "infrastructure",
             Self::BasisMismatch => "gate_decision_basis_mismatch",
             Self::BasisExecutionMismatch => "gate_decision_execution_mismatch",
@@ -132,6 +207,10 @@ impl GateError {
             Self::Clock => "clock_unavailable",
             Self::StoredDecisionInvalid => "gate_stored_decision_invalid",
             Self::StoredSignerInvalid => "gate_stored_signer_invalid",
+            Self::SonyaScopeInvalid => "gate_sonya_scope_invalid",
+            Self::StoredAuthorityInvalid => "gate_stored_authority_invalid",
+            Self::SonyaAuthorizationUnavailable => "gate_sonya_authorization_unavailable",
+            Self::AgentNotAuthorized => "gate_agent_not_authorized",
             Self::UnexpectedResponse { .. } => "unexpected_response",
         }
     }
@@ -176,4 +255,53 @@ pub(super) fn decode_stage(stage_number: i64) -> Result<u32, GateError> {
         .ok()
         .filter(|stage| *stage > 0)
         .ok_or(GateError::InvalidStageNumber)
+}
+
+impl SonyaAuthority {
+    /// A general grant is required; any applicable revocation denies.
+    pub(super) fn permits(&self, scope: &SonyaActionScope) -> bool {
+        self.general_grant
+            && !self
+                .denials
+                .iter()
+                .any(|denial| denial.scope.applies_to(scope))
+    }
+}
+
+impl SonyaDenialScope {
+    fn applies_to(&self, scope: &SonyaActionScope) -> bool {
+        match self {
+            Self::Project { project_id } => *project_id == scope.project_id,
+            Self::Ticket { ticket_id } => *ticket_id == scope.ticket_id,
+            Self::Flow {
+                ticket_id,
+                stage_number,
+            } => *ticket_id == scope.ticket_id && *stage_number == scope.stage_number,
+        }
+    }
+
+    /// Canonical storage key: scope kind, project id, ticket id, and stage (0 when unused).
+    pub(super) fn storage_key(&self) -> Result<(&'static str, String, String, i64), GateError> {
+        match self {
+            Self::Project { project_id } => Ok(("project", required_id(project_id)?, String::new(), 0)),
+            Self::Ticket { ticket_id } => Ok(("ticket", String::new(), required_id(ticket_id)?, 0)),
+            Self::Flow {
+                ticket_id,
+                stage_number,
+            } => Ok((
+                "flow",
+                String::new(),
+                required_id(ticket_id)?,
+                encode_stage(*stage_number)?,
+            )),
+        }
+    }
+}
+
+fn required_id(value: &str) -> Result<String, GateError> {
+    if value.trim().is_empty() {
+        Err(GateError::SonyaScopeInvalid)
+    } else {
+        Ok(value.to_owned())
+    }
 }

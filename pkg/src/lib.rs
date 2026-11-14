@@ -9,6 +9,7 @@ mod canvas_ui;
 mod chat_ui;
 mod config_ui;
 mod dashboard_ui;
+mod enclave;
 mod frontend;
 mod gate;
 mod project;
@@ -21,7 +22,10 @@ mod utils;
 pub use application::run_yach;
 pub use application_runtime::{Cli, Commands, run_version};
 pub use gate::GateError;
-pub use project::ProjectError;
+pub use project::{
+    DelegationClientError, DelegationError, FetchError, ProjectError, ReceiverPreparationError, TransferError,
+    WorkspaceError,
+};
 pub use ticket::TicketError;
 pub use utils::error::YachError;
 

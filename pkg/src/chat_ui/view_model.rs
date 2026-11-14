@@ -1617,7 +1617,7 @@ mod tests {
             created_at: 0,
         };
         let mut projection = TranscriptProjection::default();
-        projection.refresh_persisted(session, &[record.clone()]);
+        projection.refresh_persisted(session, std::slice::from_ref(&record));
         projection.consume_snapshot(session, 5, 0, 0, &[]);
         projection.acknowledge_outgoing(AcknowledgedUserTurn {
             session,
@@ -1755,7 +1755,7 @@ mod tests {
             created_at: 0,
         };
         let mut projection = TranscriptProjection::default();
-        projection.refresh_persisted(session, &[record.clone()]);
+        projection.refresh_persisted(session, std::slice::from_ref(&record));
         let replacement = DiscussChatTurnRecord {
             content_json: r#"{"text":"new"}"#.to_owned(),
             ..record

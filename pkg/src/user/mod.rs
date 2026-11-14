@@ -4,21 +4,83 @@ mod handle;
 mod messages;
 mod types;
 
+use std::path::Path;
+
+use aves::coordination::UserId;
+use aves::utils::database::connect_database;
+
+use crate::enclave::certificates::PairingProfile;
+use crate::utils::database::open_local_db;
+
 #[cfg(test)]
 pub(super) use messages::{UserRequest, UserRequestPayload, UserResponse};
 
+pub(crate) use domain::LocalSonyaProjectId;
 pub use domain::{UserDomain, UserSudoService};
 pub use messages::dispatch_get_user_state;
 pub use messages::{FinishFirstTouchInput, RecordExistingProfileInput, RecordProviderConnectedInput};
+pub(crate) use messages::{GetUserPublicIdentityInput, dispatch_get_user_public_identity};
 pub use messages::{GetUserStateInput, MarkCelebrationShownInput, MarkViewVisitedInput};
 pub use messages::{RecordWelcomeSessionInput, dispatch_record_welcome_session};
 pub use messages::{SelectFirstTouchProviderInput, dispatch_select_first_touch_provider};
 pub use messages::{UserBroadcast, user_operation_descriptors_with_root_error};
 pub use messages::{dispatch_finish_first_touch, dispatch_record_existing_profile, dispatch_record_provider_connected};
-pub use types::{Bill, BillNumber, UserError, UserState, ViewKey};
+pub use types::{Bill, BillNumber, UserError, UserPublicIdentity, UserState, ViewKey};
 
 const READ_SQL: &str = include_str!("queries/read.sql");
 const WRITE_SQL: &str = include_str!("queries/write.sql");
+const ADOPTION_RESET_SQL: &str = include_str!("queries/adoption_reset.sql");
+
+/// Resets the approved history and replaces the user record in one transaction.
+pub(crate) async fn reset_for_adoption(config_dir: &Path, user_id: UserId) -> Result<(), UserError> {
+    let database = open_local_db(config_dir).await?;
+    let mut connection = connect_database(&database).await?;
+    let transaction = connection.transaction().await?;
+    transaction.execute_batch(ADOPTION_RESET_SQL).await?;
+    let state = UserState {
+        public_id: Some(user_id),
+        ..UserState::default()
+    };
+    transaction
+        .execute(WRITE_SQL, (serde_json::to_string(&state)?,))
+        .await?;
+    transaction.commit().await?;
+    Ok(())
+}
+
+/// Replaces the local user record with the verified adopted identity.
+pub(crate) async fn write_adopted_user(
+    config_dir: &Path,
+    user_id: UserId,
+    profile: &PairingProfile,
+) -> Result<(), UserError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let mut state = UserState {
+        public_id: Some(user_id),
+        sonya_project_id: profile.sonya_project_id.clone(),
+        display_name: profile.display_name.clone(),
+        avatar_letter: profile.avatar_letter.clone(),
+        identity_collected: profile.display_name.is_some() && profile.avatar_letter.is_some(),
+        ..UserState::default()
+    };
+    for bill in &profile.bills {
+        state.unlocked_views.insert(bill.number.view());
+        if bill.number != BillNumber::Bill01 {
+            state.unlocked_views.insert(ViewKey::Now);
+        }
+        state.bills.push(Bill {
+            number: bill.number,
+            reason: bill.reason.clone(),
+            earned_at: bill.earned_at,
+            celebration_shown: true,
+        });
+    }
+    connection
+        .execute(WRITE_SQL, (serde_json::to_string(&state)?,))
+        .await?;
+    Ok(())
+}
 
 #[cfg(test)]
 pub(super) fn unavailable_test_service() -> std::sync::Arc<dyn UserSudoService> {
@@ -27,4 +89,94 @@ pub(super) fn unavailable_test_service() -> std::sync::Arc<dyn UserSudoService> 
     let (service, receiver) = UserSudoServiceImpl::channel(1);
     drop(receiver);
     service
+}
+
+#[cfg(test)]
+mod adoption_tests {
+    use aves::coordination::UserId;
+    use aves::utils::database::connect_database;
+
+    use super::reset_for_adoption;
+    use crate::utils::database::open_local_db;
+    use crate::utils::migrations::apply_all_migrations;
+
+    #[tokio::test]
+    async fn reset_repeats_and_preserves_project_and_configuration() {
+        let directory = tempfile::tempdir().unwrap();
+        apply_all_migrations(directory.path()).await.unwrap();
+        let database = open_local_db(directory.path()).await.unwrap();
+        let connection = connect_database(&database).await.unwrap();
+        connection
+            .execute(
+                "INSERT INTO projects (id, name, created_at) VALUES ('p', 'project', 0)",
+                (),
+            )
+            .await
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO project_local_bindings (project_id, root_path, agent_root) VALUES ('p', '/external', 0)",
+                (),
+            )
+            .await
+            .unwrap();
+        let config = b"[chat_provider]\nlast_used = \"preserve\"\n";
+        std::fs::write(directory.path().join("config.toml"), config).unwrap();
+        connection
+            .execute(
+                "INSERT INTO project_delegations (id, manifest, phase) VALUES ('d', '{}', 'pending')",
+                (),
+            )
+            .await
+            .unwrap();
+        drop(connection);
+
+        reset_for_adoption(directory.path(), UserId([7; 32]))
+            .await
+            .unwrap();
+        reset_for_adoption(directory.path(), UserId([7; 32]))
+            .await
+            .unwrap();
+
+        let connection = connect_database(&database).await.unwrap();
+        let mut projects = connection
+            .query("SELECT name FROM projects WHERE id = 'p'", ())
+            .await
+            .unwrap();
+        assert_eq!(
+            projects
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get::<String>(0)
+                .unwrap(),
+            "project"
+        );
+        drop(projects);
+        let mut bindings = connection
+            .query(
+                "SELECT root_path FROM project_local_bindings WHERE project_id = 'p'",
+                (),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            bindings
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get::<String>(0)
+                .unwrap(),
+            "/external"
+        );
+        drop(bindings);
+        assert_eq!(std::fs::read(directory.path().join("config.toml")).unwrap(), config);
+        let mut delegations = connection
+            .query("SELECT id FROM project_delegations", ())
+            .await
+            .unwrap();
+        assert!(delegations.next().await.unwrap().is_none());
+    }
 }

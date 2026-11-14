@@ -762,6 +762,16 @@ pub(super) fn valid_sequence(sequence: &str) -> bool {
     parse_sequence(sequence).is_some()
 }
 
+fn parse_sequence(sequence: &str) -> Option<Vec<Keystroke>> {
+    let mut strokes = sequence.split_whitespace();
+    let first = Keystroke::parse_with_os(strokes.next()?, host_os()).ok()?;
+    let mut parsed = vec![first];
+    for stroke in strokes {
+        parsed.push(Keystroke::parse_with_os(stroke, host_os()).ok()?);
+    }
+    Some(parsed)
+}
+
 #[cfg(test)]
 mod test {
     use crate::{
@@ -885,14 +895,4 @@ mod test {
             [Workspace::Dashboard, Workspace::Chat]
         );
     }
-}
-
-fn parse_sequence(sequence: &str) -> Option<Vec<Keystroke>> {
-    let mut strokes = sequence.split_whitespace();
-    let first = Keystroke::parse_with_os(strokes.next()?, host_os()).ok()?;
-    let mut parsed = vec![first];
-    for stroke in strokes {
-        parsed.push(Keystroke::parse_with_os(stroke, host_os()).ok()?);
-    }
-    Some(parsed)
 }

@@ -588,6 +588,11 @@ impl Render for DiscussArea {
     }
 }
 
+/// Builds the retained Discuss settings view.
+pub(super) fn view(cx: &mut App, runtime: &Handle, context: BusRpcContext) -> AreaView {
+    cx.new(|cx| DiscussArea::new(runtime, context, cx)).into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -617,9 +622,4 @@ mod tests {
         assert_eq!(patch.section, SECTION);
         assert_eq!(patch.value, json!({"subagent_retention_limit": 12}));
     }
-}
-
-/// Builds the retained Discuss settings view.
-pub(super) fn view(cx: &mut App, runtime: &Handle, context: BusRpcContext) -> AreaView {
-    cx.new(|cx| DiscussArea::new(runtime, context, cx)).into()
 }

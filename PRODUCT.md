@@ -18,7 +18,7 @@ Developers directing agent-assisted work, guided by five personas.
 
 ## Product Purpose
 
-Organize coding work and coordinate existing agents and tools in a way that fits how each person works.
+Yach helps those who craft code guide their team to build the right thing… correctly.
 
 ## Product Principles
 

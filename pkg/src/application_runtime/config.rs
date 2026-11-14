@@ -24,6 +24,7 @@ const KEYBINDING_OVERRIDES_SECTION: &str = "keybinding_overrides";
 const SHELL_STATE_SECTION: &str = "shell_state";
 const CONTINUE_IN_SECTION: &str = "continue_in";
 const CHAT_PROVIDER_SECTION: &str = "chat_provider";
+pub(crate) const RECORD_RETENTION_SECTION: &str = "record_retention";
 static CHAT_PROVIDER_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -99,6 +100,32 @@ pub(crate) async fn save_continue_settings(
     )
     .await?;
     Ok(())
+}
+
+/// Discarded-record retention preference; each discard freezes its deadline from this value.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct RecordRetentionSettings {
+    pub(crate) discarded_record_retention_days: u32,
+}
+
+impl Default for RecordRetentionSettings {
+    fn default() -> Self {
+        Self {
+            discarded_record_retention_days: 7,
+        }
+    }
+}
+
+pub(crate) async fn load_record_retention(context: &BusRpcContext) -> Result<RecordRetentionSettings, ConfigError> {
+    let result = dispatch_get_config_section(
+        context,
+        GetConfigSectionInput {
+            section: RECORD_RETENTION_SECTION.to_owned(),
+        },
+    )
+    .await?;
+    Ok(serde_json::from_value(result.value)?)
 }
 
 pub(crate) fn setup_config(config_dir: Option<PathBuf>) -> Result<PathBuf, YachError> {
@@ -338,6 +365,10 @@ pub(crate) async fn register(app: &YachBackend, enabled: watch::Sender<bool>) ->
         .register_section(RegisterSectionInput { registration })
         .await?;
     let registration = SectionRegistration::new::<ContinueSettings>(CONTINUE_IN_SECTION)?;
+    service
+        .register_section(RegisterSectionInput { registration })
+        .await?;
+    let registration = SectionRegistration::new::<RecordRetentionSettings>(RECORD_RETENTION_SECTION)?;
     service
         .register_section(RegisterSectionInput { registration })
         .await?;

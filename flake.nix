@@ -60,6 +60,8 @@
           fontconfig.dev
           freetype
           freetype.dev
+          udev
+          udev.dev
           wayland
           wayland.dev
           libx11

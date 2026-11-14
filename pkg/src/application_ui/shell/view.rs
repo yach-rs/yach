@@ -14,6 +14,10 @@ use super::super::overlays::{
     workspace_selector::WorkspaceChoice,
 };
 use super::super::theme::init as theme_init;
+use super::passphrase_screen::{
+    PassphraseEvent, PassphraseGate, PassphraseMode, PassphraseScreen, create_root_with, read_launch_gate,
+    read_onboarding_gate, unlock_fido_with, unlock_root_with,
+};
 use super::provider_screen::{ProviderChoice, ProviderScreen, ProviderSelected, confirm_provider_choice};
 use super::services::{
     EmbeddedChatInputs, LiveSettingsSurfaceFactory, UserInterfaceInputs, UserInterfaceRuntime, UserInterfaceSurfaces,
@@ -21,6 +25,7 @@ use super::services::{
 use super::workspace::Workspace;
 use crate::application_runtime::{AssistantReadingSettings, ShellStateSettings, Workspace as BindingWorkspace};
 use crate::application_ui::labels::diagnostics as labels;
+use crate::application_ui::labels::first_touch as first_touch_labels;
 use crate::bridges::{BusUpdate, DiscussBridge};
 use crate::chat_ui::{ChatPage, ChatPageEvent};
 use crate::dashboard_ui::{DashboardEvent, DeliveryDashboard};
@@ -37,6 +42,10 @@ pub(crate) struct YachUserInterface {
     pub(super) first_touch: FirstTouchScreen,
     pub(super) provider_screen: Option<AnyView>,
     pub(super) welcome_screen: Option<AnyView>,
+    pub(super) passphrase_screen: Option<AnyView>,
+    passphrase_entity: Option<Entity<PassphraseScreen>>,
+    passphrase_events: Option<Subscription>,
+    passphrase_mode: Option<PassphraseMode>,
     provider_entity: Option<Entity<ProviderScreen>>,
     provider_events: Option<Subscription>,
     pub(super) command_context: CommandContext,
@@ -56,7 +65,6 @@ pub(crate) struct YachUserInterface {
     welcome_recording: bool,
     first_touch_read_generation: u64,
     pub(super) first_touch_error: Option<String>,
-    welcome_retry_provider: Option<String>,
     first_touch_checking: bool,
     first_touch_dirty: bool,
     pending_first_touch_project: Option<ProjectId>,
@@ -98,6 +106,7 @@ pub(crate) enum FirstTouchScreen {
     Checking,
     Failed,
     Provider,
+    Passphrase,
     Welcome,
     Finished,
 }
@@ -238,12 +247,14 @@ impl YachUserInterface {
             | HostEvent::ExecuteCommand(_, _)
             | HostEvent::OpenTicket(_)
             | HostEvent::OpenProjectFlyover(_)
+            | HostEvent::OpenProjectManage(_)
             | HostEvent::OpenSession(_) => {
                 this.pending_host_events.push(match event {
                     HostEvent::Dismissed => HostEvent::Dismissed,
                     HostEvent::ExecuteCommand(command, context) => HostEvent::ExecuteCommand(command, context.clone()),
                     HostEvent::OpenTicket(ticket) => HostEvent::OpenTicket(ticket.clone()),
                     HostEvent::OpenProjectFlyover(id) => HostEvent::OpenProjectFlyover(id.clone()),
+                    HostEvent::OpenProjectManage(id) => HostEvent::OpenProjectManage(id.clone()),
                     HostEvent::OpenSession(id) => HostEvent::OpenSession(*id),
                     HostEvent::SettingsPresented => unreachable!(),
                     _ => unreachable!(),
@@ -303,6 +314,10 @@ impl YachUserInterface {
             first_touch: FirstTouchScreen::Checking,
             provider_screen: None,
             welcome_screen: None,
+            passphrase_screen: None,
+            passphrase_entity: None,
+            passphrase_events: None,
+            passphrase_mode: None,
             welcome_session: None,
             welcome_bound: None,
             welcome_provider: None,
@@ -311,7 +326,6 @@ impl YachUserInterface {
             welcome_recording: false,
             first_touch_read_generation: 0,
             first_touch_error: None,
-            welcome_retry_provider: None,
             first_touch_checking: false,
             first_touch_dirty: false,
             pending_first_touch_project: None,
@@ -557,6 +571,19 @@ impl YachUserInterface {
         }
     }
 
+    pub(crate) fn open_project_records(&mut self, project_id: ProjectId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.first_touch != FirstTouchScreen::Finished {
+            return;
+        }
+        self.dismiss_overlay(cx);
+        self.open_project(project_id.clone(), window, cx);
+        if let Some(view) = &self.project_view
+            && view.read(cx).project_id() == &project_id
+        {
+            view.update(cx, |view, cx| view.open_records(cx));
+        }
+    }
+
     pub(crate) fn open_project(&mut self, project_id: ProjectId, window: &mut Window, cx: &mut Context<Self>) {
         let reuse = self
             .project_view
@@ -702,19 +729,33 @@ impl YachUserInterface {
                 match result {
                     Ok(Ok(output)) if output.state.first_touch.finished => {
                         shell.welcome_generation = shell.welcome_generation.wrapping_add(1);
-                        shell.first_touch = FirstTouchScreen::Finished;
+                        shell.gate_launch(cx);
+                        return;
                     }
-                    Ok(Ok(output)) => match output.state.first_touch.selected_provider {
-                        Some(provider) => shell.start_welcome(provider, cx),
-                        None => {
-                            shell.welcome_generation = shell.welcome_generation.wrapping_add(1);
-                            shell.welcome_provider = None;
-                            shell.welcome_session = None;
-                            shell.welcome_starting = false;
-                            shell.install_provider_screen(None, cx);
-                            shell.first_touch = FirstTouchScreen::Provider;
+                    Ok(Ok(output)) => {
+                        let state = output.state;
+                        let established = state.first_touch.existing_profile_observed
+                            || state.first_touch.provider_connected
+                            || state.first_touch.welcome_session_id.is_some()
+                            || state.first_touch.project_id.is_some()
+                            || state.identity_collected
+                            || state.display_name.is_some()
+                            || state.avatar_letter.is_some()
+                            || !state.bills.is_empty()
+                            || !state.unlocked_views.is_empty()
+                            || !state.visited_views.is_empty();
+                        match state.first_touch.selected_provider {
+                            Some(provider) => shell.gate_onboarding(provider, established, cx),
+                            None => {
+                                shell.welcome_generation = shell.welcome_generation.wrapping_add(1);
+                                shell.welcome_provider = None;
+                                shell.welcome_session = None;
+                                shell.welcome_starting = false;
+                                shell.install_provider_screen(None, cx);
+                                shell.first_touch = FirstTouchScreen::Provider;
+                            }
                         }
-                    },
+                    }
                     _ => shell.first_touch = FirstTouchScreen::Failed,
                 }
                 if shell.first_touch == FirstTouchScreen::Welcome {
@@ -733,6 +774,136 @@ impl YachUserInterface {
         cx.notify();
     }
 
+    /// Asks the onboarding password question before the welcome session can start.
+    fn gate_onboarding(&mut self, provider: String, established: bool, cx: &mut Context<Self>) {
+        if self.welcome_provider.as_deref() == Some(provider.as_str())
+            && (self.welcome_starting || self.welcome_session.is_some())
+        {
+            return;
+        }
+        let Some(domains) = self.runtime_services.domains.clone() else {
+            self.first_touch = FirstTouchScreen::Failed;
+            cx.notify();
+            return;
+        };
+        let generation = self.first_touch_read_generation;
+        let runtime = domains.runtime.clone();
+        let task = runtime.spawn(async move { read_onboarding_gate(&domains, established).await });
+        cx.spawn(async move |shell, cx| {
+            let gate = task.await.unwrap_or(PassphraseGate::Unavailable);
+            let _ = shell.update(cx, |shell, cx| {
+                if shell.first_touch_read_generation == generation {
+                    shell.apply_onboarding_gate(gate, provider, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Finished users are asked for a password only when a locked root must be unlocked at launch.
+    fn gate_launch(&mut self, cx: &mut Context<Self>) {
+        let Some(domains) = self.runtime_services.domains.clone() else {
+            self.first_touch = FirstTouchScreen::Failed;
+            cx.notify();
+            return;
+        };
+        let generation = self.first_touch_read_generation;
+        let runtime = domains.runtime.clone();
+        let task = runtime.spawn(async move { read_launch_gate(&domains).await });
+        cx.spawn(async move |shell, cx| {
+            let gate = task.await.unwrap_or(PassphraseGate::Unavailable);
+            let _ = shell.update(cx, |shell, cx| {
+                if shell.first_touch_read_generation != generation {
+                    return;
+                }
+                match gate {
+                    PassphraseGate::Ask(mode) => shell.show_passphrase(mode, cx),
+                    PassphraseGate::Proceed => shell.finish_launch(cx),
+                    PassphraseGate::Unavailable => {
+                        shell.first_touch_error = Some(first_touch_labels::PASSPHRASE_STATUS_UNAVAILABLE.to_owned());
+                        shell.first_touch = FirstTouchScreen::Failed;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn apply_onboarding_gate(&mut self, gate: PassphraseGate, provider: String, cx: &mut Context<Self>) {
+        match gate {
+            PassphraseGate::Proceed => {
+                self.clear_passphrase();
+                self.start_welcome(provider, cx);
+            }
+            PassphraseGate::Ask(mode) => self.show_passphrase(mode, cx),
+            PassphraseGate::Unavailable => {
+                self.first_touch_error = Some(first_touch_labels::PASSPHRASE_STATUS_UNAVAILABLE.to_owned());
+                self.first_touch = FirstTouchScreen::Failed;
+            }
+        }
+        cx.notify();
+    }
+
+    /// Shows the password screen once; a re-read that asks the same question keeps typed input.
+    fn show_passphrase(&mut self, mode: PassphraseMode, cx: &mut Context<Self>) {
+        if self.first_touch == FirstTouchScreen::Passphrase && self.passphrase_entity.is_some() {
+            return;
+        }
+        self.passphrase_mode = Some(mode);
+        self.first_touch = FirstTouchScreen::Passphrase;
+        cx.notify();
+    }
+
+    fn clear_passphrase(&mut self) {
+        self.passphrase_mode = None;
+        self.passphrase_screen = None;
+        self.passphrase_entity = None;
+        self.passphrase_events = None;
+    }
+
+    fn finish_launch(&mut self, cx: &mut Context<Self>) {
+        self.clear_passphrase();
+        self.first_touch = FirstTouchScreen::Finished;
+        if self.workspace == Workspace::Welcome {
+            self.workspace = Workspace::Dashboard;
+        }
+        self.refresh_bills(cx);
+    }
+
+    /// Runs the root operation on the Tokio runtime; success re-reads authoritative state before continuing.
+    fn handle_passphrase(&mut self, event: PassphraseEvent, cx: &mut Context<Self>) {
+        let Some(domains) = self.runtime_services.domains.clone() else {
+            return;
+        };
+        let runtime = domains.runtime.clone();
+        let task = runtime.spawn(async move {
+            match event {
+                PassphraseEvent::Create(passphrase) => create_root_with(&domains, passphrase).await,
+                PassphraseEvent::Unlock(passphrase) => unlock_root_with(&domains, passphrase).await,
+                PassphraseEvent::UnlockFido(id, pin) => unlock_fido_with(&domains, id, pin).await,
+            }
+        });
+        cx.spawn(async move |shell, cx| {
+            let result = task.await;
+            let _ = shell.update(cx, |shell, cx| match result {
+                Ok(Ok(())) => {
+                    shell.clear_passphrase();
+                    shell.refresh_first_touch(cx);
+                }
+                Ok(Err(error)) => shell.fail_passphrase(error.to_string(), cx),
+                Err(_) => shell.fail_passphrase(first_touch_labels::PASSPHRASE_FAILED.to_owned(), cx),
+            });
+        })
+        .detach();
+    }
+
+    fn fail_passphrase(&mut self, message: String, cx: &mut Context<Self>) {
+        if let Some(screen) = self.passphrase_entity.clone() {
+            screen.update(cx, |screen, cx| screen.fail(message, cx));
+        }
+    }
+
     fn start_welcome(&mut self, provider: String, cx: &mut Context<Self>) {
         if self.welcome_provider.as_deref() == Some(provider.as_str())
             && (self.welcome_starting || self.welcome_session.is_some())
@@ -745,7 +916,6 @@ impl YachUserInterface {
             return;
         };
         self.welcome_generation = self.welcome_generation.wrapping_add(1);
-        self.welcome_retry_provider = Some(provider.clone());
         self.first_touch_error = None;
         let generation = self.welcome_generation;
         self.welcome_provider = Some(provider.clone());
@@ -877,12 +1047,8 @@ impl YachUserInterface {
         self.welcome_session = None;
         self.welcome_bound = None;
         self.welcome_screen = None;
-        if let Some(provider) = self.welcome_retry_provider.clone() {
-            self.start_welcome(provider, cx);
-        } else {
-            self.first_touch = FirstTouchScreen::Checking;
-            self.refresh_first_touch(cx);
-        }
+        self.first_touch = FirstTouchScreen::Checking;
+        self.refresh_first_touch(cx);
         cx.notify();
     }
 
@@ -899,7 +1065,6 @@ impl YachUserInterface {
         self.welcome_session = None;
         self.welcome_bound = None;
         self.welcome_screen = None;
-        self.welcome_retry_provider = None;
         self.first_touch_error = None;
         self.install_provider_screen(None, cx);
         self.first_touch = FirstTouchScreen::Provider;
@@ -1049,13 +1214,13 @@ impl YachUserInterface {
                     }
                     screen.finish_choice(confirmed.is_some(), failures, cx);
                 });
-                if let Some(provider) = confirmed {
+                if confirmed.is_some() {
                     let _ = shell.update(cx, |shell, cx| {
                         if shell.first_touch_read_generation != selection_generation {
                             return;
                         }
-                        shell.first_touch_read_generation = shell.first_touch_read_generation.wrapping_add(1);
-                        shell.start_welcome(provider, cx);
+                        shell.first_touch = FirstTouchScreen::Checking;
+                        shell.refresh_first_touch(cx);
                         cx.notify();
                     });
                 }
@@ -1096,6 +1261,15 @@ impl Render for YachUserInterface {
             self.welcome_screen = Some(welcome.into());
             self.welcome_bound = Some(id);
         }
+        if let Some(mode) = self.passphrase_mode.take() {
+            let screen = cx.new(|cx| PassphraseScreen::new(mode, window, cx));
+            let events = cx.subscribe(&screen, |shell, _, event: &PassphraseEvent, cx| {
+                shell.handle_passphrase(event.clone(), cx)
+            });
+            self.passphrase_screen = Some(screen.clone().into());
+            self.passphrase_entity = Some(screen);
+            self.passphrase_events = Some(events);
+        }
         if let Some(project_id) = self.pending_first_touch_project.take() {
             self.open_project(project_id, window, cx);
             if let Some(project) = &self.project_view {
@@ -1130,6 +1304,12 @@ impl Render for YachUserInterface {
                 HostEvent::SettingsPresented => {}
                 HostEvent::OpenTicket(ticket) => self.open_ticket(&ticket, window, cx),
                 HostEvent::OpenProjectFlyover(id) => self.open_project_flyover(id, window, cx),
+                HostEvent::OpenProjectManage(id) => {
+                    self.open_project(id, window, cx);
+                    if let Some(project) = &self.project_view {
+                        project.update(cx, |project, cx| project.open_tab(ProjectTab::Manage, cx));
+                    }
+                }
                 HostEvent::OpenSession(id) => {
                     if let Some(chat) = self.chat.clone() {
                         chat.update(cx, |chat, cx| chat.open_existing_session(id, cx));
@@ -1163,6 +1343,12 @@ impl Render for YachUserInterface {
         for event in dashboard_events {
             match event {
                 DashboardEvent::OpenProject(project) => self.open_project(project, window, cx),
+                DashboardEvent::MoveHere(project) => {
+                    self.pending_command_context = Some(CommandContext::Project(project));
+                    if !dispatch_registered_command("yach.project.move-here", window, cx) {
+                        self.pending_command_context = None;
+                    }
+                }
                 DashboardEvent::OpenTicket(ticket) => {
                     self.overlays
                         .update(cx, |host, cx| host.open_ticket_flyover(ticket, window, cx));
@@ -1370,7 +1556,11 @@ mod test {
         cx.update_window_entity(shell, |shell, _, cx| shell.refresh_first_touch(cx));
         loop {
             changed.await;
-            if cx.update_window_entity(shell, |shell, _, _| shell.first_touch == FirstTouchScreen::Finished) {
+            let state = cx.update_window_entity(shell, |shell, _, _| {
+                assert!(shell.first_touch != FirstTouchScreen::Failed, "profile launch failed");
+                shell.first_touch == FirstTouchScreen::Finished
+            });
+            if state {
                 break;
             }
             changed = shell.next_notification(std::time::Duration::ZERO, &observer_context);
@@ -1482,7 +1672,7 @@ mod test {
             theme_init(cx, appearance);
             keyboard_init(cx, keybindings);
         });
-        let (shell, mut cx) = app.add_window_view(|_, cx| {
+        let (shell, cx) = app.add_window_view(|_, cx| {
             YachUserInterface::with_services(
                 ShellStateSettings {
                     first_launch_complete: true,
@@ -1494,7 +1684,7 @@ mod test {
                 cx,
             )
         });
-        load_completed_profile(&shell, &mut cx).await;
+        load_completed_profile(&shell, cx).await;
         let window_size = cx.update(|window, _| window.bounds().size);
         cx.update(|window, app| window.draw(app).clear(app));
         assert_eq!(cx.debug_bounds("settings-sheet"), None);
@@ -1512,7 +1702,7 @@ mod test {
         assert!(cx.debug_bounds("settings-sheet").is_some());
         cx.executor().advance_clock(OVERLAY_TRANSITION_DURATION);
         cx.run_until_parked();
-        assert_settings_bounds(&mut cx, &shell, window_size);
+        assert_settings_bounds(cx, &shell, window_size);
 
         let window = cx.windows()[0];
         cx.dispatch_keystroke(window, gpui::Keystroke::parse("escape").expect("valid dismissal key"));
@@ -1535,7 +1725,7 @@ mod test {
         cx.executor().advance_clock(OVERLAY_TRANSITION_DURATION);
         cx.run_until_parked();
         cx.update(|window, app| window.draw(app).clear(app));
-        assert_settings_bounds(&mut cx, &shell, window_size);
+        assert_settings_bounds(cx, &shell, window_size);
 
         let window = cx.windows()[0];
         cx.dispatch_keystroke(
@@ -1557,7 +1747,7 @@ mod test {
         cx.executor().advance_clock(OVERLAY_TRANSITION_DURATION);
         cx.run_until_parked();
         cx.update(|window, app| window.draw(app).clear(app));
-        assert_settings_bounds(&mut cx, &shell, window_size);
+        assert_settings_bounds(cx, &shell, window_size);
 
         let window = cx.windows()[0];
         cx.dispatch_keystroke(window, gpui::Keystroke::parse("escape").expect("valid dismissal key"));
@@ -1662,7 +1852,7 @@ mod test {
                             projects: vec![crate::project::Project {
                                 id: "project-test".to_owned(),
                                 name: "Test project".to_owned(),
-                                root_path: "/test/project".to_owned(),
+                                local_binding: None,
                                 created_at: 0,
                                 machine_kind: crate::project::ProjectMachineKind::UserRepository,
                             }],
@@ -1897,11 +2087,11 @@ mod test {
         cx.simulate_click(point, Modifiers::none());
     }
 
-    fn create_test_shell<'a>(
-        app: &'a mut TestAppContext,
+    fn create_test_shell(
+        app: &mut TestAppContext,
         first_launch_complete: bool,
         domains: super::super::services::DomainServices,
-    ) -> (Entity<YachUserInterface>, &'a mut gpui::VisualTestContext) {
+    ) -> (Entity<YachUserInterface>, &mut gpui::VisualTestContext) {
         app.update(|cx| {
             let (_, appearance) = tokio::sync::watch::channel(AppearanceSettings::default());
             let (_, keybindings) = tokio::sync::watch::channel(KeybindingOverridesSettings::default());

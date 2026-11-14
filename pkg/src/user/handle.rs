@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use aves::bus::EventBus;
+use aves::bus::{BusRpcContext, EventBus};
 use aves::runtime::{ServicePublisher, ServiceReader};
 use aves::utils::buffers::DEFAULT_BUFFER_SIZE;
 use tokio::sync::mpsc;
@@ -9,17 +9,26 @@ use super::actor::{Actor, run_actor};
 use super::domain::{UserDomain, UserGeneratedHandler, UserSudoService, UserSudoServiceImpl};
 use super::messages::{UserBroadcast, UserRequest};
 use crate::application_ui::labels::user as labels;
+use crate::enclave::EnclaveManagementService;
 use crate::gate::{GateBroadcast, GateSudoService};
-use crate::ticket::TicketSudoService;
+use crate::ticket::{ProjectId, TicketSudoService};
 use crate::utils::events::YachBroadcast;
+
+pub(super) struct ServiceReaders {
+    pub(super) gate: ServiceReader<dyn GateSudoService>,
+    pub(super) ticket: ServiceReader<dyn TicketSudoService>,
+    pub(super) enclave: ServiceReader<dyn EnclaveManagementService>,
+}
 
 pub(super) async fn new(
     bus: &mut EventBus<YachBroadcast>,
     config_dir: PathBuf,
     publisher: ServicePublisher<dyn UserSudoService>,
-    gate: ServiceReader<dyn GateSudoService>,
-    ticket: ServiceReader<dyn TicketSudoService>,
+    readers: ServiceReaders,
+    context: BusRpcContext,
+    sonya: Option<ProjectId>,
 ) -> UserGeneratedHandler<YachBroadcast, UserBroadcast> {
+    let ServiceReaders { gate, ticket, enclave } = readers;
     let mut events = bus.subscribe();
     let channels = bus.register::<UserDomain, UserRequest, UserBroadcast>();
     let (requests, receiver) = mpsc::channel(DEFAULT_BUFFER_SIZE);
@@ -40,7 +49,9 @@ pub(super) async fn new(
         }
     });
     tokio::spawn(run_actor(
-        Actor::new(config_dir, receiver, broadcasts).with_readers(gate, ticket),
+        Actor::new(config_dir, receiver, broadcasts)
+            .with_readers(gate, ticket)
+            .with_identity(enclave, context, sonya),
         reconcile_rx,
     ));
     assert!(publisher.publish(service).is_ok(), "{}", labels::SERVICE_FAILED);

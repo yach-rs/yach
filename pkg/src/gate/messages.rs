@@ -2,8 +2,14 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
 use aves::bus::BusRpcContext;
+use aves::coordination::SignedBody;
+use aves::flow::FlowExecutionId;
 
-use super::types::{ApprovalBasis, GateDecision, GateError, GateEvaluation, GateRule, StageOutcomeEvidence};
+use super::domain::GateDomain;
+use super::types::{
+    AgentDecision, ApprovalBasis, GateDecision, GateError, GateEvaluation, GateRule, SonyaActionScope,
+    SonyaAuthorityChange, SonyaDenialScope, StageOutcomeEvidence,
+};
 
 /// Gate actor request routed over the application bus.
 pub struct GateRequest {
@@ -20,6 +26,13 @@ pub struct GateRequest {
 )]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum GateRequestPayload {
+    #[operation(name = "agentDecide", kind = "mutation", response = GateDecisionRecordedOutput, response_variant = "GateDecisionRecorded")]
+    AgentDecide {
+        ticket_id: String,
+        stage_number: u32,
+        execution_id: FlowExecutionId,
+        decision: AgentDecision,
+    },
     #[privileged(reason = "Gate evaluation is internal ticket policy")]
     #[serde(skip)]
     EvaluateGate {
@@ -45,6 +58,30 @@ pub enum GateRequestPayload {
     #[privileged(reason = "User override decisions are internal gate authority")]
     #[serde(skip)]
     OverrideGate { ticket_id: String, stage_number: u32 },
+    #[privileged(reason = "Sonya authority is durable user-only gate policy")]
+    #[serde(skip)]
+    ReadSonyaAuthority,
+    #[privileged(reason = "Sonya general authority is durable user-only gate policy")]
+    #[serde(skip)]
+    SetSonyaGeneralGrant {
+        granted: bool,
+        authorization: SignedBody<SonyaAuthorityChange>,
+    },
+    #[privileged(reason = "Sonya revocations are durable user-only gate policy")]
+    #[serde(skip)]
+    AddSonyaDenial {
+        scope: SonyaDenialScope,
+        authorization: SignedBody<SonyaAuthorityChange>,
+    },
+    #[privileged(reason = "Sonya revocations are durable user-only gate policy")]
+    #[serde(skip)]
+    RemoveSonyaDenial {
+        scope: SonyaDenialScope,
+        authorization: SignedBody<SonyaAuthorityChange>,
+    },
+    #[privileged(reason = "Sonya authority evaluation is internal gate policy")]
+    #[serde(skip)]
+    EvaluateSonyaAuthority { scope: SonyaActionScope },
 }
 
 #[expect(
@@ -52,7 +89,7 @@ pub enum GateRequestPayload {
     reason = "Aves-generated protocol diagnostics use format!"
 )]
 mod responses {
-    use super::super::types::DecisionKind;
+    use super::super::types::{DecisionKind, SonyaAuthority};
     use super::{GateDecision, GateEvaluation};
     use serde::{Deserialize, Serialize};
 
@@ -72,12 +109,21 @@ mod responses {
         UnlockCandidatesListed {
             candidates: Vec<(i64, String, u32, DecisionKind)>,
         },
+        SonyaAuthorityRead {
+            authority: SonyaAuthority,
+        },
+        SonyaAuthorityUpdated {
+            authority: SonyaAuthority,
+        },
+        SonyaAuthorityEvaluated {
+            permitted: bool,
+        },
     }
 }
 
 pub use responses::{
     GateDecisionRecordedOutput, GateDecisionsListedOutput, GateEvaluatedOutput, GateResponse,
-    UnlockCandidatesListedOutput,
+    SonyaAuthorityEvaluatedOutput, SonyaAuthorityReadOutput, SonyaAuthorityUpdatedOutput, UnlockCandidatesListedOutput,
 };
 
 /// Outbound-only Gate domain events.

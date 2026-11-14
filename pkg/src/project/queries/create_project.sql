@@ -1,2 +1,2 @@
-INSERT INTO projects (id, name, root_path, created_at)
-VALUES (?1, ?2, ?3, ?4);
+INSERT INTO projects (id, name, created_at)
+VALUES (?1, ?2, ?3);

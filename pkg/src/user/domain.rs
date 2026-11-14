@@ -4,20 +4,24 @@ use aves::runtime::{ConstructionFacade, DomainCallbacks, DomainDescriptorFactory
 use aves::utils::errors::SharedInfraError;
 
 use crate::application_ui::labels::user as labels;
+use crate::enclave::EnclaveManagementService;
 use crate::gate::GateSudoService;
-use crate::ticket::TicketSudoService;
+use crate::ticket::{ProjectId, TicketSudoService};
 use crate::utils::events::YachBroadcast;
 
 use super::handle;
 use super::messages::{
-    CelebrationShownOutput, MarkCelebrationShownInput, MarkViewVisitedInput, UserBroadcast,
-    UserPrivilegedMarkCelebrationShown, UserPrivilegedMarkViewVisited, UserRequest, UserRequestPayload,
-    UserSudoServicePrivilegeMapping, ViewVisitedOutput,
+    AdoptVerifiedIdentityInput, CelebrationShownOutput, IdentityAdoptedOutput, MarkCelebrationShownInput,
+    MarkViewVisitedInput, UserBroadcast, UserPrivilegedAdoptVerifiedIdentity, UserPrivilegedMarkCelebrationShown,
+    UserPrivilegedMarkViewVisited, UserRequest, UserRequestPayload, UserSudoServicePrivilegeMapping, ViewVisitedOutput,
 };
 use super::types::UserError;
 
 /// User-wide identity and onboarding domain.
 pub struct UserDomain;
+
+/// The already-created local Sonya project used for a new rooted identity.
+pub(crate) struct LocalSonyaProjectId(pub ProjectId);
 
 aves::domain! {
     marker UserDomain;
@@ -29,6 +33,7 @@ aves::domain! {
     pub service UserSudoService {
         MarkCelebrationShown => CelebrationShown,
         MarkViewVisited => ViewVisited,
+        AdoptVerifiedIdentity => IdentityAdopted,
     }
     outbound UserBroadcast => UserBroadcast {
         StateChanged => StateChanged,
@@ -62,7 +67,17 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for UserDomain {
             let service: ServicePublisher<dyn UserSudoService> = facade.publisher();
             let gate = facade.reader::<dyn GateSudoService>();
             let ticket = facade.reader::<dyn TicketSudoService>();
-            let future = handle::new(facade.bus_mut(), config_dir, service, gate, ticket);
+            let enclave = facade.reader::<dyn EnclaveManagementService>();
+            let context = facade.root_context().clone();
+            let sonya = facade.input::<LocalSonyaProjectId>().map(|id| id.0.clone());
+            let future = handle::new(
+                facade.bus_mut(),
+                config_dir,
+                service,
+                handle::ServiceReaders { gate, ticket, enclave },
+                context,
+                sonya,
+            );
             Box::pin(async move {
                 let handler = future.await;
                 tokio::spawn(async move { handler.run().await });

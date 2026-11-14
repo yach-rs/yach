@@ -90,6 +90,7 @@ fn move_ticket_by(order: &mut [TicketId], id: &TicketId, offset: isize) -> bool 
 pub(crate) enum DashboardEvent {
     OpenTicket(TicketId),
     OpenProject(ProjectId),
+    MoveHere(ProjectId),
     StartNewSessionRequested,
     OpenCommandPalette,
 }
@@ -121,6 +122,7 @@ impl DeliveryDashboard {
         let navigator_events = cx.subscribe(&navigator, |this, _, event, cx| match event {
             NavigatorEvent::OpenTicket(id) => this.open(id.clone(), cx),
             NavigatorEvent::OpenProject(id) => cx.emit(DashboardEvent::OpenProject(id.clone())),
+            NavigatorEvent::MoveHere(id) => cx.emit(DashboardEvent::MoveHere(id.clone())),
             NavigatorEvent::Start => cx.emit(DashboardEvent::StartNewSessionRequested),
         });
         let watch = domains.as_ref().map(|domains| {
@@ -390,7 +392,7 @@ impl Render for DeliveryDashboard {
                     .iter()
                     .filter(|row| allowed(row))
                     .map(|row| &row.view)
-                    .filter(|view| matches!(view.ticket.state, TicketState::Active))
+                    .filter(|view| matches!(view.ticket.state, TicketState::Active | TicketState::Cancelling { .. }))
                     .flat_map(|view| &view.ticket.entries)
                     .filter(|entry| matches!(entry.definition, SequenceDefinition::Stage { .. }))
                     .fold((0usize, 0usize), |(completed, total), entry| {

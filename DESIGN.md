@@ -1,6 +1,6 @@
 ---
 name: Yach
-description: A composable coding-work product coordinating existing harnesses and tools around the user's workflow.
+description: The loop orchestrator for those who craft code.
 typography:
   heading:
     fontFamily: Lora

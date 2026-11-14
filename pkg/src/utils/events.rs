@@ -1,12 +1,15 @@
 use serde::{Deserialize, Serialize};
 
 use aves::config::ConfigBroadcast;
+use aves::coordination::CoordinationBroadcast;
 use aves::flow::FlowBroadcast;
+use aves::machine::MachineBroadcast;
 use aves::tasks::TasksBroadcast;
 use corv::DiscussBroadcast;
 use kea::KnowledgeBroadcast;
 use tyto::MessagingBroadcast;
 
+use crate::enclave::EnclaveBroadcast;
 use crate::gate::GateBroadcast;
 use crate::project::ProjectBroadcast;
 use crate::ticket::TicketBroadcast;
@@ -21,6 +24,10 @@ pub enum YachBroadcast {
     Discuss(DiscussBroadcast),
     /// Flow lifecycle events.
     Flow(FlowBroadcast),
+    /// Machine and peer lifecycle events.
+    Machine(MachineBroadcast),
+    /// Coordination server lifecycle events.
+    Coordination(CoordinationBroadcast),
     /// Knowledge changes.
     Knowledge(KnowledgeBroadcast),
     /// Messaging events.
@@ -33,6 +40,8 @@ pub enum YachBroadcast {
     Ticket(TicketBroadcast),
     /// Per-user unlock changes.
     User(UserBroadcast),
+    /// Local enclave root custody state changes.
+    Enclave(EnclaveBroadcast),
     /// Script execution events from Aves Tasks.
     Scripts(TasksBroadcast),
 }
@@ -63,6 +72,18 @@ impl From<DiscussBroadcast> for YachBroadcast {
 impl From<FlowBroadcast> for YachBroadcast {
     fn from(event: FlowBroadcast) -> Self {
         Self::Flow(event)
+    }
+}
+
+impl From<MachineBroadcast> for YachBroadcast {
+    fn from(event: MachineBroadcast) -> Self {
+        Self::Machine(event)
+    }
+}
+
+impl From<CoordinationBroadcast> for YachBroadcast {
+    fn from(event: CoordinationBroadcast) -> Self {
+        Self::Coordination(event)
     }
 }
 
@@ -105,5 +126,11 @@ impl From<TasksBroadcast> for YachBroadcast {
 impl From<UserBroadcast> for YachBroadcast {
     fn from(event: UserBroadcast) -> Self {
         Self::User(event)
+    }
+}
+
+impl From<EnclaveBroadcast> for YachBroadcast {
+    fn from(event: EnclaveBroadcast) -> Self {
+        Self::Enclave(event)
     }
 }

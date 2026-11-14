@@ -805,10 +805,12 @@ mod tests {
         let pixels = [0];
         {
             let mut encoder = GifEncoder::new(&mut bytes, u16::MAX, u16::MAX, &palette).unwrap();
-            let mut frame: GifFrame<'_> = GifFrame::default();
-            frame.width = 1;
-            frame.height = 1;
-            frame.buffer = Cow::Borrowed(&pixels);
+            let frame = GifFrame {
+                width: 1,
+                height: 1,
+                buffer: Cow::Borrowed(&pixels),
+                ..GifFrame::default()
+            };
             encoder.write_frame(&frame).unwrap();
         }
         assert!(matches!(
@@ -823,7 +825,7 @@ mod tests {
             let mut chunk = kind.to_vec();
             chunk.extend_from_slice(&(data.len() as u32).to_le_bytes());
             chunk.extend_from_slice(data);
-            if data.len() % 2 != 0 {
+            if !data.len().is_multiple_of(2) {
                 chunk.push(0);
             }
             chunk

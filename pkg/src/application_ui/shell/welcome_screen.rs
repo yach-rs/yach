@@ -8,8 +8,8 @@ use crate::bridges::DiscussBridge;
 use crate::chat_ui::ChatPage;
 
 use crate::project::{
-    CanvasTab, GetProjectInput, ResolveCanvasScriptInput, ResolvedCanvasScript, ScriptSurface, dispatch_get_project,
-    dispatch_resolve_canvas_script, ensure_project_sonya_session,
+    CanvasTab, GetProjectInput, ProjectFlyoverSection, ResolveCanvasScriptInput, ResolvedCanvasScript, ScriptSurface,
+    dispatch_get_project, dispatch_resolve_canvas_script, ensure_project_sonya_session,
 };
 use crate::ticket::{IsJustDoItStageInput, ListTicketsInput, ProjectId, dispatch_list_tickets};
 use crate::user::{
@@ -61,18 +61,12 @@ pub(super) async fn complete_first_touch(
     for (surface, tabs) in [
         (
             ScriptSurface::Page,
-            &[
-                CanvasTab::Flows,
-                CanvasTab::River,
-                CanvasTab::Context,
-                CanvasTab::Terrain,
-            ][..],
+            &[CanvasTab::Flows, CanvasTab::River, CanvasTab::Context][..],
         ),
         (
             ScriptSurface::ProjectPage,
-            &[CanvasTab::Now, CanvasTab::River, CanvasTab::Context, CanvasTab::Terrain][..],
+            &[CanvasTab::Now, CanvasTab::River, CanvasTab::Context][..],
         ),
-        (ScriptSurface::ProjectFlyover, &[CanvasTab::Now][..]),
     ] {
         for &tab in tabs {
             let output = dispatch_resolve_canvas_script(
@@ -88,6 +82,26 @@ pub(super) async fn complete_first_touch(
             if !matches!(output.result, ResolvedCanvasScript::Script { ref source, .. } if !source.trim().is_empty()) {
                 return Ok(None);
             }
+        }
+    }
+    for section in [
+        ProjectFlyoverSection::Readiness,
+        ProjectFlyoverSection::Changes,
+        ProjectFlyoverSection::Actors,
+        ProjectFlyoverSection::Tasks,
+    ] {
+        let output = dispatch_resolve_canvas_script(
+            &domains.requests,
+            ResolveCanvasScriptInput {
+                project_id: None,
+                tab: CanvasTab::Now,
+                surface: ScriptSurface::ProjectFlyover { section },
+                width: 800.0,
+            },
+        )
+        .await?;
+        if !matches!(output.result, ResolvedCanvasScript::Script { ref source, .. } if !source.trim().is_empty()) {
+            return Ok(None);
         }
     }
     let tickets = dispatch_list_tickets(

@@ -26,6 +26,206 @@ use crate::project::handle::notify_scheduled_projects;
 use crate::project::{ProjectDomain, ProjectRequest, ProjectRequestPayload};
 use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
 
+fn adoption_definition(flow_id: FlowId) -> FlowDefinition {
+    FlowDefinition {
+        flow_id,
+        name: "task".into(),
+        revision: 1,
+        graph: serde_json::from_value(json!({"version": 1, "root": {"type": "Leaf", "node": {
+            "node_kind": "EchoNode", "id": Uuid::from_u128(4), "label": "echo",
+            "constraints": {"runtime": {}, "capabilities": []},
+            "data_space": {"code_paths": [], "state_paths": []},
+            "configuration": {}, "inputs": [], "outputs": []
+        }}}))
+        .unwrap(),
+        blackboard_defaults: json!({}),
+        editor_metadata: json!({}),
+        automatic_enabled: false,
+        workspace_mappings: Vec::new(),
+    }
+}
+
+#[test]
+fn task_adoption_rejects_a_different_authenticated_controller() {
+    use crate::project::domain::authorize_project_request;
+    use aves::auth::{AuthProjection, MachineIssuerId};
+    let controller = MachineIssuerId::from(iroh::SecretKey::from_bytes(&[1; 32]).public());
+    let issuer = MachineIssuerId::from(iroh::SecretKey::from_bytes(&[2; 32]).public());
+    let task_id = FlowId(Uuid::from_u128(1));
+    let request = ProjectRequestPayload::AdoptProjectTask {
+        controller,
+        project_id: "project-1".into(),
+        task_id,
+        definition: adoption_definition(task_id),
+        schedule: "* * * * *".into(),
+        next_fire_at: None,
+        last_fired_at: None,
+        fence_generation: 1,
+    };
+    assert!(matches!(
+        authorize_project_request(&request, &AuthProjection::new(issuer, "fixture".into(), Vec::new())),
+        Err(crate::project::ProjectError::PeerIdentityMismatch)
+    ));
+}
+
+#[tokio::test]
+async fn task_adoption_rejects_stale_and_replays_completed_generation() {
+    use crate::project::ProjectError;
+    use crate::project::messages::ProjectResponse;
+    use crate::project::workspace::HandedOverProjectRoot;
+    let temp = TempDir::new().unwrap();
+    apply_all_migrations(temp.path()).await.unwrap();
+    let db = open_local_db(temp.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    connection
+        .execute(
+            "INSERT INTO projects (id, name, created_at) VALUES ('project-1', 'Project', 1)",
+            (),
+        )
+        .await
+        .unwrap();
+    let task_id = FlowId(Uuid::from_u128(1));
+    connection.execute("INSERT INTO project_tasks (flow_id, project_id, name, schedule, trigger_id, fence_generation, adopt_state) VALUES (?1, 'project-1', 'task', '* * * * *', ?2, 3, 'done')",
+        (task_id.to_string(), Uuid::new_v4().to_string())).await.unwrap();
+    let (sender, _bus) = MockBus::new(4);
+    let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned()));
+    let root = HandedOverProjectRoot::new(temp.path()).unwrap();
+    let stale = super::super::tasks::adopt_project_task(
+        temp.path(),
+        &context,
+        "project-1",
+        super::super::tasks::Adoption {
+            task_id,
+            definition: adoption_definition(task_id),
+            schedule: "* * * * *".into(),
+            next_fire_at: None,
+            last_fired_at: None,
+            fence_generation: 2,
+            root: root.clone(),
+        },
+    )
+    .await;
+    assert!(matches!(stale, Err(ProjectError::StaleTaskGeneration)));
+    let replay = super::super::tasks::adopt_project_task(
+        temp.path(),
+        &context,
+        "project-1",
+        super::super::tasks::Adoption {
+            task_id,
+            definition: adoption_definition(task_id),
+            schedule: "* * * * *".into(),
+            next_fire_at: None,
+            last_fired_at: None,
+            fence_generation: 3,
+            root,
+        },
+    )
+    .await;
+    assert!(matches!(replay, Ok(ProjectResponse::TaskAdopted)));
+}
+
+#[cfg(unix)]
+#[test]
+fn handed_over_root_rejects_a_symlink_to_a_repository() {
+    let directory = TempDir::new().unwrap();
+    let repository = directory.path().join("repository");
+    std::fs::create_dir(&repository).unwrap();
+    gix::init(&repository).unwrap();
+    let link = directory.path().join("link");
+    std::os::unix::fs::symlink(&repository, &link).unwrap();
+    assert!(matches!(
+        crate::project::types::HandedOverProjectRoot::validate(&link),
+        Err(crate::project::ProjectError::InvalidRoot)
+    ));
+}
+
+#[test]
+fn delegated_control_rejects_a_different_authenticated_controller() {
+    use crate::project::domain::authorize_project_request;
+    use crate::project::messages::LandingOutcome;
+    use aves::auth::{AuthProjection, MachineIssuerId};
+    let controller = MachineIssuerId::from(iroh::SecretKey::from_bytes(&[1; 32]).public());
+    let issuer = MachineIssuerId::from(iroh::SecretKey::from_bytes(&[2; 32]).public());
+    let projection = AuthProjection::new(issuer, "fixture".into(), Vec::new());
+    let id = Uuid::from_u128(1);
+    for request in [
+        ProjectRequestPayload::ReadDelegation {
+            controller: controller.clone(),
+            delegation_id: id,
+        },
+        ProjectRequestPayload::InterruptDelegation {
+            controller: controller.clone(),
+            delegation_id: id,
+        },
+        ProjectRequestPayload::LandDelegation {
+            controller: controller.clone(),
+            delegation_id: id,
+            decision: LandingOutcome::Accepted,
+        },
+    ] {
+        assert!(matches!(
+            authorize_project_request(&request, &projection),
+            Err(crate::project::ProjectError::PeerIdentityMismatch)
+        ));
+    }
+}
+
+#[test]
+fn pairing_bundle_rejects_requester_and_machine_key_mismatches() {
+    use crate::project::domain::authorize_project_request;
+    use aves::auth::{AuthProjection, MachineIssuerId};
+    use aves::coordination::PublicKey;
+    let issuer_key = iroh::SecretKey::from_bytes(&[1; 32]).public();
+    let other_key = iroh::SecretKey::from_bytes(&[2; 32]).public();
+    let issuer = MachineIssuerId::from(issuer_key);
+    let other = MachineIssuerId::from(other_key);
+    let projection = AuthProjection::new(issuer.clone(), "fixture".into(), Vec::new());
+    let key = PublicKey(*issuer_key.as_bytes());
+    let other_public = PublicKey(*other_key.as_bytes());
+    let mismatch = ProjectRequestPayload::ReadPairingBundle {
+        requester: other,
+        machine_key: key,
+        encryption_key: key,
+        sonya_key: key,
+    };
+    assert!(matches!(
+        authorize_project_request(&mismatch, &projection),
+        Err(crate::project::ProjectError::PeerIdentityMismatch)
+    ));
+    let mismatch = ProjectRequestPayload::ReadPairingBundle {
+        requester: issuer,
+        machine_key: other_public,
+        encryption_key: other_public,
+        sonya_key: key,
+    };
+    assert!(matches!(
+        authorize_project_request(&mismatch, &projection),
+        Err(crate::project::ProjectError::PeerIdentityMismatch)
+    ));
+}
+
+#[test]
+fn shared_project_serialization_omits_machine_local_binding() {
+    let project = crate::project::Project {
+        id: "project-1".into(),
+        name: "Project".into(),
+        local_binding: Some(crate::project::types::ProjectLocalBinding {
+            root: Some("/private/root".into()),
+        }),
+        created_at: 1,
+        machine_kind: crate::project::ProjectMachineKind::UserRepository,
+    };
+    let value = serde_json::to_value(&project).unwrap();
+    assert!(value.get("localBinding").is_none());
+    assert!(!value.to_string().contains("/private/root"));
+    let decoded: crate::project::Project = serde_json::from_value(value).unwrap();
+    assert!(decoded.local_binding.is_none());
+    assert!(matches!(
+        decoded.local_root(),
+        Err(crate::project::ProjectError::LocalRootMissing)
+    ));
+}
+
 #[tokio::test]
 async fn scheduled_projects_are_notified_once_per_project_with_tasks() {
     let temp = TempDir::new().unwrap();
@@ -34,8 +234,15 @@ async fn scheduled_projects_are_notified_once_per_project_with_tasks() {
     let connection = connect_database(&database).await.unwrap();
     connection
         .execute(
-            "INSERT INTO projects (id, name, root_path, created_at) VALUES (?1, ?2, ?3, ?4)",
-            ("project-1", "Project", "/tmp/yach-project-1", 1_i64),
+            "INSERT INTO projects (id, name, created_at) VALUES (?1, ?2, ?3)",
+            ("project-1", "Project", 1_i64),
+        )
+        .await
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO project_local_bindings (project_id, root_path) VALUES (?1, ?2)",
+            ("project-1", "/tmp/yach-project-1"),
         )
         .await
         .unwrap();
@@ -70,6 +277,447 @@ fn fixture_settings() -> UserSettings {
     UserSettings::from_config(config).unwrap()
 }
 
+#[tokio::test]
+async fn binding_checks_recorded_commit_ancestry_and_preserves_the_candidate() {
+    use crate::project::ProjectError;
+    let temp = TempDir::new().unwrap();
+    apply_all_migrations(temp.path()).await.unwrap();
+    let root = temp.path().join("candidate");
+    std::fs::create_dir(&root).unwrap();
+    let repo = gix::init(&root).unwrap();
+    let tree = gix::ObjectId::empty_tree(repo.object_hash());
+    let signature = gix::actor::SignatureRef {
+        name: "Fixture".into(),
+        email: "fixture@example.invalid".into(),
+        time: "0 +0000",
+    };
+    let base = repo
+        .commit_as(
+            signature,
+            signature,
+            "HEAD",
+            "base",
+            tree,
+            std::iter::empty::<gix::ObjectId>(),
+        )
+        .unwrap()
+        .detach();
+    let unrelated = repo
+        .commit_as(
+            signature,
+            signature,
+            "refs/heads/unrelated",
+            "unrelated",
+            tree,
+            std::iter::empty::<gix::ObjectId>(),
+        )
+        .unwrap()
+        .detach();
+    let head = repo
+        .commit_as(signature, signature, "HEAD", "child", tree, std::iter::once(base))
+        .unwrap()
+        .detach();
+    let before_head = std::fs::read(root.join(".git/HEAD")).unwrap();
+    let db = open_local_db(temp.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    for id in ["ancestor", "divergent", "null"] {
+        connection
+            .execute("INSERT INTO projects (id, name, created_at) VALUES (?1, ?1, 1)", (id,))
+            .await
+            .unwrap();
+    }
+    for (id, commit) in [("ancestor", base), ("divergent", unrelated)] {
+        connection
+            .execute(
+                "INSERT INTO project_local_bindings (project_id, known_base_commit) VALUES (?1, ?2)",
+                (id, commit.to_string()),
+            )
+            .await
+            .unwrap();
+    }
+    let (sender, _bus) = MockBus::new(4);
+    let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned()));
+    let (_request_sender, requests) = mpsc::channel(4);
+    let (broadcasts, _events) = mpsc::channel(4);
+    let actor = Actor::new(
+        temp.path().to_path_buf(),
+        fixture_settings(),
+        requests,
+        broadcasts,
+        ServiceReader::from_published_test_service(crate::ticket::unavailable_test_service()),
+        context,
+    );
+    assert!(
+        actor
+            .bind_project_root("ancestor".into(), Some(&root))
+            .await
+            .is_ok()
+    );
+    assert!(matches!(
+        actor
+            .bind_project_root("divergent".into(), Some(&root))
+            .await,
+        Err(ProjectError::RootDivergent)
+    ));
+    assert!(
+        actor
+            .bind_project_root("null".into(), Some(&root))
+            .await
+            .is_ok()
+    );
+    assert_eq!(std::fs::read(root.join(".git/HEAD")).unwrap(), before_head);
+    assert_eq!(gix::open(&root).unwrap().head_id().unwrap().detach(), head);
+    assert!(!root.join(".git/index").exists());
+}
+
+#[tokio::test]
+async fn empty_folder_checkout_uses_latest_landed_stage() {
+    use gix::object::tree::EntryKind;
+    let temp = TempDir::new().unwrap();
+    apply_all_migrations(temp.path()).await.unwrap();
+    let store = crate::project::transfer::store_path(temp.path());
+    std::fs::create_dir_all(&store).unwrap();
+    let repo = gix::init_bare(&store).unwrap();
+    let blob = repo.write_blob(b"landed work\n").unwrap().detach();
+    let mut tree = repo
+        .edit_tree(gix::ObjectId::empty_tree(repo.object_hash()))
+        .unwrap();
+    tree.upsert("result.txt", EntryKind::Blob, blob).unwrap();
+    let tree = tree.write().unwrap().detach();
+    let signature = gix::actor::SignatureRef {
+        name: "Fixture".into(),
+        email: "fixture@example.invalid".into(),
+        time: "0 +0000",
+    };
+    let commit = repo
+        .commit_as(
+            signature,
+            signature,
+            "refs/heads/yach/ticket-1/1",
+            "landed",
+            tree,
+            std::iter::empty::<gix::ObjectId>(),
+        )
+        .unwrap()
+        .detach();
+    drop(repo);
+    let db = open_local_db(temp.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    connection
+        .execute(
+            "INSERT INTO projects (id, name, created_at) VALUES ('project-1', 'Project', 1)",
+            (),
+        )
+        .await
+        .unwrap();
+    let record =
+        json!({"capture": {"Captured": {"stage_ref": "yach/ticket-1/1"}}, "work": {"state": commit.to_string()}})
+            .to_string();
+    connection.execute("INSERT INTO job_records (execution_id, flow_id, record_location, landing_marker, landed_at, landing_decision, landing_phase, captured_project_id, captured_stage_number, landing_record_json) VALUES ('execution', 'flow', '', 1, 1, 'accepted', 'done', 'project-1', 1, ?1)", (record,)).await.unwrap();
+    let destination = temp.path().join("destination");
+    std::fs::create_dir(&destination).unwrap();
+    let (sender, _bus) = MockBus::new(4);
+    let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned()));
+    let (_request_sender, requests) = mpsc::channel(4);
+    let (broadcasts, _events) = mpsc::channel(4);
+    let actor = Actor::new(
+        temp.path().to_path_buf(),
+        fixture_settings(),
+        requests,
+        broadcasts,
+        ServiceReader::from_published_test_service(crate::ticket::unavailable_test_service()),
+        context,
+    );
+    actor
+        .bind_project_root("project-1".into(), Some(&destination))
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(destination.join("result.txt")).unwrap(), b"landed work\n");
+    assert_eq!(gix::open(&destination).unwrap().head_id().unwrap().detach(), commit);
+    assert_eq!(
+        actor
+            .load_project("project-1")
+            .await
+            .unwrap()
+            .unwrap()
+            .local_root()
+            .unwrap(),
+        destination.canonicalize().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn empty_folder_without_landed_stage_is_not_modified() {
+    use crate::project::ProjectError;
+    let temp = TempDir::new().unwrap();
+    apply_all_migrations(temp.path()).await.unwrap();
+    let db = open_local_db(temp.path()).await.unwrap();
+    connect_database(&db)
+        .await
+        .unwrap()
+        .execute(
+            "INSERT INTO projects (id, name, created_at) VALUES ('project-1', 'Project', 1)",
+            (),
+        )
+        .await
+        .unwrap();
+    let destination = temp.path().join("destination");
+    std::fs::create_dir(&destination).unwrap();
+    let (sender, _bus) = MockBus::new(4);
+    let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned()));
+    let (_request_sender, requests) = mpsc::channel(4);
+    let (broadcasts, _events) = mpsc::channel(4);
+    let actor = Actor::new(
+        temp.path().to_path_buf(),
+        fixture_settings(),
+        requests,
+        broadcasts,
+        ServiceReader::from_published_test_service(crate::ticket::unavailable_test_service()),
+        context,
+    );
+    assert!(matches!(
+        actor
+            .bind_project_root("project-1".into(), Some(&destination))
+            .await,
+        Err(ProjectError::NothingToCheckOut)
+    ));
+    assert!(std::fs::read_dir(&destination).unwrap().next().is_none());
+}
+
+#[tokio::test]
+async fn pack_request_checks_grant_and_wants_before_project_binding() {
+    use crate::project::ProjectError;
+    use crate::project::delegation::{DelegationManifest, TransferGrant, create};
+    use aves::auth::MachineIssuerId;
+
+    let temp = TempDir::new().unwrap();
+    apply_all_migrations(temp.path()).await.unwrap();
+    let recipient = MachineIssuerId::from(iroh::SecretKey::from_bytes(&[3; 32]).public());
+    let other = MachineIssuerId::from(iroh::SecretKey::from_bytes(&[4; 32]).public());
+    let flow_id = FlowId(Uuid::from_u128(1));
+    let delegation_id = Uuid::from_u128(2);
+    let transfer_id = Uuid::from_u128(3);
+    let definition = FlowDefinition {
+        flow_id,
+        name: "child".into(),
+        revision: 1,
+        graph: serde_json::from_value(json!({"version": 1, "root": {"type": "Leaf", "node": {
+            "node_kind": "EchoNode", "id": Uuid::from_u128(4), "label": "echo",
+            "constraints": {"runtime": {}, "capabilities": []},
+            "data_space": {"code_paths": [], "state_paths": []},
+            "configuration": {}, "inputs": [], "outputs": []
+        }}}))
+        .unwrap(),
+        blackboard_defaults: json!({}),
+        editor_metadata: json!({}),
+        automatic_enabled: true,
+        workspace_mappings: Vec::new(),
+    };
+    let manifest = DelegationManifest {
+        project_id: "missing-project".into(),
+        controller: other.clone(),
+        executor: recipient.clone(),
+        flow_id,
+        base_commit: "a".repeat(40),
+        definition,
+        interactive_launch: None,
+        interactive_subject: None,
+        transfer_grants: vec![TransferGrant {
+            transfer_id,
+            requester: recipient.clone(),
+            authorized_wants: vec!["b".repeat(40)],
+        }],
+    };
+    create(temp.path(), delegation_id, &manifest).await.unwrap();
+    let (sender, _bus) = MockBus::new(4);
+    let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned()));
+    let (_request_sender, requests) = mpsc::channel(4);
+    let (broadcasts, _events) = mpsc::channel(4);
+    let actor = Actor::new(
+        temp.path().to_path_buf(),
+        fixture_settings(),
+        requests,
+        broadcasts,
+        ServiceReader::from_published_test_service(crate::ticket::unavailable_test_service()),
+        context,
+    );
+
+    assert!(matches!(
+        actor
+            .fetch_repository_pack(delegation_id, transfer_id, other, vec!["b".repeat(40)], vec![])
+            .await,
+        Err(ProjectError::TaskDataInvalid)
+    ));
+    assert!(matches!(
+        actor
+            .fetch_repository_pack(
+                delegation_id,
+                transfer_id,
+                recipient.clone(),
+                vec!["c".repeat(40)],
+                vec![]
+            )
+            .await,
+        Err(ProjectError::TaskDataInvalid)
+    ));
+    assert!(matches!(
+        actor
+            .fetch_repository_pack(delegation_id, transfer_id, recipient, vec!["b".repeat(40)], vec![])
+            .await,
+        Err(ProjectError::NotFound)
+    ));
+}
+
+#[tokio::test]
+async fn execution_listing_keeps_discarded_incomplete_and_expired_rows_scoped_to_project() {
+    let temp = TempDir::new().unwrap();
+    apply_all_migrations(temp.path()).await.unwrap();
+    let database = open_local_db(temp.path()).await.unwrap();
+    let connection = connect_database(&database).await.unwrap();
+    for (id, root) in [("project-1", "/fixture/project-1"), ("project-2", "/fixture/project-2")] {
+        connection
+            .execute("INSERT INTO projects (id, name, created_at) VALUES (?1, ?1, 1)", (id,))
+            .await
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO project_local_bindings (project_id, root_path) VALUES (?1, ?2)",
+                (id, root),
+            )
+            .await
+            .unwrap();
+    }
+    let flow = Uuid::new_v4().to_string();
+    let other_flow = Uuid::new_v4().to_string();
+    for (id, project) in [(&flow, "project-1"), (&other_flow, "project-2")] {
+        connection
+            .execute(
+                "INSERT INTO workspace_intents (flow_id, project_root, project_id) VALUES (?1, '/fixture', ?2)",
+                (id.as_str(), project),
+            )
+            .await
+            .unwrap();
+    }
+    let discarded = Uuid::new_v4().to_string();
+    let incomplete = Uuid::new_v4().to_string();
+    let other = Uuid::new_v4().to_string();
+    connection.execute(
+        "INSERT INTO job_records (execution_id, flow_id, record_location, landing_marker, landing_decision, discard_retention_deadline, captured_project_id, captured_ticket_id, captured_stage_number) VALUES (?1, ?2, '', 1, 'discarded', 1, 'project-1', 'ticket-1', 1)",
+        (discarded.as_str(), flow.as_str()),
+    ).await.unwrap();
+    connection
+        .execute(
+            "INSERT INTO job_records (execution_id, flow_id, record_location, landing_marker) VALUES (?1, ?2, '', 0)",
+            (incomplete.as_str(), flow.as_str()),
+        )
+        .await
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO job_records (execution_id, flow_id, record_location, landing_marker) VALUES (?1, ?2, '', 1)",
+            (other.as_str(), other_flow.as_str()),
+        )
+        .await
+        .unwrap();
+    connection
+        .execute("DELETE FROM project_local_bindings WHERE project_id = 'project-1'", ())
+        .await
+        .unwrap();
+    let (sender, mut bus) = MockBus::new(4);
+    let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned()));
+    let (_request_sender, requests) = mpsc::channel(4);
+    let (broadcasts, _broadcast_events) = mpsc::channel(4);
+    let actor = Actor::new(
+        temp.path().to_path_buf(),
+        fixture_settings(),
+        requests,
+        broadcasts,
+        ServiceReader::from_published_test_service(crate::ticket::unavailable_test_service()),
+        context,
+    );
+    let (listed, ()) = tokio::join!(
+        actor.list_execution_records("project-1".into()),
+        respond_record_machine_status(&mut bus)
+    );
+    let super::ProjectResponse::ExecutionRecordsListed { records, .. } = listed.unwrap() else {
+        panic!("wrong response");
+    };
+    assert_eq!(records.len(), 2);
+    let discarded = records
+        .iter()
+        .find(|record| record.execution_id.to_string() == discarded)
+        .unwrap();
+    assert!(discarded.complete);
+    assert!(matches!(
+        discarded.disposition,
+        Some(crate::project::ExecutionDisposition::Discarded)
+    ));
+    assert_eq!(discarded.retention_deadline, Some(1));
+    assert!(
+        records
+            .iter()
+            .any(|record| record.execution_id.to_string() == incomplete && !record.complete)
+    );
+    let flow_id = discarded.flow_id;
+    let execution_id = discarded.execution_id;
+    assert!(matches!(
+        actor.open_execution_record("project-1".into(), flow_id, execution_id).await,
+        Err(crate::project::ProjectError::Workspace(error))
+            if matches!(*error, crate::project::workspace::WorkspaceError::RecordExpired)
+    ));
+    assert!(matches!(
+        actor.open_execution_record("project-2".into(), flow_id, execution_id).await,
+        Err(crate::project::ProjectError::Workspace(error))
+            if matches!(*error, crate::project::workspace::WorkspaceError::RecordUnavailable(_))
+    ));
+    connection
+        .execute("DELETE FROM workspace_intents WHERE flow_id = ?1", (flow.as_str(),))
+        .await
+        .unwrap();
+    let (listed, ()) = tokio::join!(
+        actor.list_execution_records("project-1".into()),
+        respond_record_machine_status(&mut bus)
+    );
+    let super::ProjectResponse::ExecutionRecordsListed { records, .. } = listed.unwrap() else {
+        panic!("wrong response");
+    };
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].execution_id, execution_id);
+    assert!(matches!(
+        actor.list_execution_records("missing".into()).await,
+        Err(crate::project::ProjectError::NotFound)
+    ));
+}
+
+async fn respond_record_machine_status(bus: &mut MockBus) {
+    use aves::auth::MachineIssuerId;
+    use aves::machine::messages::{MachineRequest, MachineRequestPayload, MachineResponse};
+    use aves::machine::{MachineDomain, MachineInventory, MachineRecord, MachineStatus, OnlineState, PeerAvailability};
+    let machine = MachineIssuerId::from(iroh::SecretKey::from_bytes(&[7; 32]).public());
+    let request = bus
+        .expect_request::<MachineDomain, MachineRequest>(std::time::Duration::from_secs(5))
+        .await;
+    assert!(matches!(request.payload, MachineRequestPayload::ReadMachineStatus {}));
+    request
+        .reply_to
+        .send(Ok(MachineResponse::MachineStatus {
+            status: MachineStatus {
+                inventory: MachineInventory {
+                    local: MachineRecord {
+                        machine_key: machine.to_string(),
+                        name: "fixture".into(),
+                    },
+                },
+                transport_identity: machine,
+                peers: PeerAvailability {
+                    admitted_remote_machines: Vec::new(),
+                    online: OnlineState::Unavailable,
+                },
+            },
+        }))
+        .unwrap();
+}
+
 /// Regression: AttachProjectTask must return from handle_message while its composed
 /// permission self-read is pending on the Project loop, and the loop must still serve it.
 #[tokio::test]
@@ -83,8 +731,15 @@ async fn attach_returns_while_self_read_is_pending_and_loop_keeps_serving() {
         let connection = connect_database(&database).await.unwrap();
         connection
             .execute(
-                "INSERT INTO projects (id, name, root_path, created_at) VALUES (?1, ?2, ?3, ?4)",
-                ("project-1", "Project", project_root.to_str().unwrap(), 1_i64),
+                "INSERT INTO projects (id, name, created_at) VALUES (?1, ?2, ?3)",
+                ("project-1", "Project", 1_i64),
+            )
+            .await
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO project_local_bindings (project_id, root_path) VALUES (?1, ?2)",
+                ("project-1", project_root.to_str().unwrap()),
             )
             .await
             .unwrap();

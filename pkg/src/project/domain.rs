@@ -1,3 +1,4 @@
+use aves::auth::{AuthProjection, MachineIssuerId};
 use aves::bus::EventBus;
 use aves::runtime::{ConstructionFacade, DomainCallbacks, DomainDescriptorFactory, DomainFuture};
 use aves::utils::errors::SharedInfraError;
@@ -6,18 +7,32 @@ use crate::utils::events::YachBroadcast;
 
 use super::handle;
 use super::messages::{
-    AddProjectCacheInput, CheckRecordDependencyInput, CommitBackStageInput, CurrentScriptsReadOutput,
-    LandingColumnsReadOutput, ProjectBroadcast, ProjectCacheAddedOutput, ProjectCacheRemovedOutput,
-    ProjectPrivilegedAddProjectCache, ProjectPrivilegedCheckRecordDependency, ProjectPrivilegedCommitBackStage,
-    ProjectPrivilegedReadCurrentScripts, ProjectPrivilegedReadLandingColumns, ProjectPrivilegedReadStageLanding,
-    ProjectPrivilegedReadWorkLocation, ProjectPrivilegedRemoveProjectCache, ProjectPrivilegedResolveTicketCommit,
-    ProjectPrivilegedSaveWorkspaceIntent, ProjectPrivilegedSetWorkspaceCancelMode,
-    ProjectPrivilegedValidateProjectRoot, ProjectRequest, ProjectRequestPayload, ProjectRootValidatedOutput,
-    ProjectSudoServicePrivilegeMapping, ReadCurrentScriptsInput, ReadLandingColumnsInput, ReadStageLandingInput,
-    ReadWorkLocationInput, RecordDependencyCheckedOutput, RemoveProjectCacheInput, ResolveTicketCommitInput,
-    SaveWorkspaceIntentInput, SetWorkspaceCancelModeInput, StageCommittedBackOutput, StageLandingReadOutput,
-    TicketCommitResolvedOutput, ValidateProjectRootInput, WorkLocationReadOutput, WorkspaceCancelModeSetOutput,
-    WorkspaceIntentSavedOutput,
+    AddProjectCacheInput, BindProjectRootInput, CheckRecordDependencyInput, CommitBackStageInput,
+    CurrentScriptsReadOutput, DelegationForFlowReadOutput, DelegationReviewReadOutput, DelegationUpdatedOutput,
+    HandOffProjectTaskInput, LandExecutionInput, LandingColumnsReadOutput, LandingExecutedOutput,
+    LaunchDelegatedStageInput, ListMachineRemovalsInput, ListProjectCachesInput, ListRotationDeliveriesInput,
+    MachineRemovalStartedOutput, MachineRemovalsListedOutput, PairingAdoptionStagedOutput, ProjectBindingChangedOutput,
+    ProjectBroadcast, ProjectCacheAddedOutput, ProjectCacheRemovedOutput, ProjectCachesListedOutput,
+    ProjectPrivilegedAddProjectCache, ProjectPrivilegedBindProjectRoot, ProjectPrivilegedCheckRecordDependency,
+    ProjectPrivilegedCommitBackStage, ProjectPrivilegedHandOffProjectTask, ProjectPrivilegedLandExecution,
+    ProjectPrivilegedLaunchDelegatedStage, ProjectPrivilegedListMachineRemovals, ProjectPrivilegedListProjectCaches,
+    ProjectPrivilegedListRotationDeliveries, ProjectPrivilegedReadCurrentScripts,
+    ProjectPrivilegedReadDelegationForFlow, ProjectPrivilegedReadDelegationReview, ProjectPrivilegedReadLandingColumns,
+    ProjectPrivilegedReadStageLanding, ProjectPrivilegedReadWorkLocation, ProjectPrivilegedRemoveProjectCache,
+    ProjectPrivilegedResolveTicketCommit, ProjectPrivilegedSaveWorkspaceIntent,
+    ProjectPrivilegedSetWorkspaceCancelMode, ProjectPrivilegedStagePairingAdoption,
+    ProjectPrivilegedStartMachineRemoval, ProjectPrivilegedUnbindProject, ProjectPrivilegedValidateProjectRoot,
+    ProjectRequest, ProjectRequestPayload, ProjectRootValidatedOutput, ProjectSudoServicePrivilegeMapping,
+    ProjectTaskHandedOffOutput, ReadCurrentScriptsInput, ReadDelegationForFlowInput, ReadDelegationReviewInput,
+    ReadLandingColumnsInput, ReadStageLandingInput, ReadWorkLocationInput, RecordDependencyCheckedOutput,
+    RemoveProjectCacheInput, ResolveTicketCommitInput, RotationDeliveriesListedOutput, SaveWorkspaceIntentInput,
+    SetWorkspaceCancelModeInput, StageCommittedBackOutput, StageLandingReadOutput, StagePairingAdoptionInput,
+    StartMachineRemovalInput, TicketCommitResolvedOutput, UnbindProjectInput, ValidateProjectRootInput,
+    WorkLocationReadOutput, WorkspaceCancelModeSetOutput, WorkspaceIntentSavedOutput,
+};
+use super::messages::{
+    InterruptDelegatedStageInput, LandDelegatedStageInput, ProjectPrivilegedInterruptDelegatedStage,
+    ProjectPrivilegedLandDelegatedStage,
 };
 use super::types::ProjectError;
 
@@ -33,7 +48,22 @@ aves::domain! {
     transport_error_path = SharedInfraError
     target = "project";
 
+    authorization_hook = authorize_project_request;
+
     pub service ProjectSudoService {
+        StartMachineRemoval => MachineRemovalStarted,
+        ListMachineRemovals => MachineRemovalsListed,
+        ListRotationDeliveries => RotationDeliveriesListed,
+        HandOffProjectTask => ProjectTaskHandedOff,
+        LaunchDelegatedStage => DelegationUpdated,
+        LandDelegatedStage => DelegationUpdated,
+        InterruptDelegatedStage => DelegationUpdated,
+        ReadDelegationReview => DelegationReviewRead,
+        ReadDelegationForFlow => DelegationForFlowRead,
+        StagePairingAdoption => PairingAdoptionStaged,
+        ListProjectCaches => ProjectCachesListed,
+        BindProjectRoot => ProjectBindingChanged,
+        UnbindProject => ProjectBindingChanged,
         AddProjectCache => ProjectCacheAdded,
         RemoveProjectCache => ProjectCacheRemoved,
         ValidateProjectRoot => ProjectRootValidated,
@@ -41,6 +71,7 @@ aves::domain! {
         SetWorkspaceCancelMode => WorkspaceCancelModeSet,
         CommitBackStage => StageCommittedBack,
         ReadStageLanding => StageLandingRead,
+        LandExecution => LandingExecuted,
         ReadWorkLocation => WorkLocationRead,
         ResolveTicketCommit => TicketCommitResolved,
         ReadLandingColumns => LandingColumnsRead,
@@ -49,11 +80,52 @@ aves::domain! {
     }
 
     outbound ProjectBroadcast => ProjectBroadcast {
+        MachineRemovalCompleted { machine } => MachineRemovalCompleted { machine },
         ProjectCreated { project_id } => ProjectCreated { project_id },
         ProjectRenamed { project_id, name } => ProjectRenamed { project_id, name },
         ProjectChanged { project_id } => ProjectChanged { project_id },
         GlobalCanvasChanged => GlobalCanvasChanged,
     }
+}
+
+/// Bind pack requests to the authenticated peer before forwarding them to the actor.
+pub(super) fn authorize_project_request(
+    payload: &ProjectRequestPayload,
+    projection: &AuthProjection,
+) -> Result<(), ProjectError> {
+    if let ProjectRequestPayload::ReadPairingBundle {
+        requester,
+        machine_key,
+        encryption_key,
+        ..
+    } = payload
+    {
+        let issuer = machine_key
+            .to_string()
+            .parse::<MachineIssuerId>()
+            .map_err(|_| ProjectError::PeerIdentityMismatch)?;
+        if requester != &projection.issuer || issuer != projection.issuer || encryption_key != machine_key {
+            return Err(ProjectError::PeerIdentityMismatch);
+        }
+    }
+    if let ProjectRequestPayload::FetchRepositoryPack { requester, .. }
+    | ProjectRequestPayload::ListDelegatedExecutionRecords { requester, .. }
+    | ProjectRequestPayload::OpenDelegatedExecutionRecord { requester, .. } = payload
+        && requester != &projection.issuer
+    {
+        return Err(ProjectError::PeerIdentityMismatch);
+    }
+    if let ProjectRequestPayload::AdoptProjectTask { controller, .. }
+    | ProjectRequestPayload::DelegateFlow { controller, .. }
+    | ProjectRequestPayload::ReadDelegation { controller, .. }
+    | ProjectRequestPayload::AcknowledgeDelegationResult { controller, .. }
+    | ProjectRequestPayload::InterruptDelegation { controller, .. }
+    | ProjectRequestPayload::LandDelegation { controller, .. } = payload
+        && controller != &projection.issuer
+    {
+        return Err(ProjectError::PeerIdentityMismatch);
+    }
+    Ok(())
 }
 
 impl From<SharedInfraError> for ProjectError {

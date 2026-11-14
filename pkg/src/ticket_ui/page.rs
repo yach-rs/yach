@@ -1,3 +1,5 @@
+use crate::enclave::RootStatus;
+use aves::machine::MachineStatus;
 use corv::SessionLaunchConfig;
 use gpui::{
     Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
@@ -18,7 +20,7 @@ use crate::ticket::{GetTicketDetailInput, TicketDetail, TicketId, dispatch_get_t
 use crate::user::{GetUserStateInput, dispatch_get_user_state};
 
 use super::sonya_bar::SonyaBar;
-use super::{ContinueIn, WorkLocation, canvas_host, frame, strip};
+use super::{ContinueIn, WorkLocation, canvas_host, frame, machine_row, strip};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Tab {
@@ -40,6 +42,9 @@ pub(crate) struct TicketPage {
     ticket_id: TicketId,
     domains: DomainServices,
     detail: Option<TicketDetail>,
+    machine: Option<MachineStatus>,
+    root: Option<RootStatus>,
+    certification: machine_row::CertificationFacts,
     selected: Option<CanvasSelection>,
     tab: Tab,
     generation: u64,
@@ -133,6 +138,9 @@ impl TicketPage {
             ticket_id,
             domains,
             detail: None,
+            machine: None,
+            root: None,
+            certification: machine_row::CertificationFacts::default(),
             selected: None,
             tab: Tab::Flows,
             generation: 0,
@@ -171,10 +179,13 @@ impl TicketPage {
         let generation = self.generation;
         let requests = self.domains.requests.clone();
         let ticket_id = self.ticket_id.clone();
-        let task = self
-            .domains
-            .runtime
-            .spawn(async move { dispatch_get_ticket_detail(&requests, GetTicketDetailInput { ticket_id }).await });
+        let domains = self.domains.clone();
+        let task = self.domains.runtime.spawn(async move {
+            let detail = dispatch_get_ticket_detail(&requests, GetTicketDetailInput { ticket_id }).await;
+            let (machine, root) = machine_row::read_machine_facts(&domains).await;
+            let certification = machine_row::read_certification(&domains).await;
+            (detail, machine, root, certification)
+        });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |page, cx| {
@@ -182,7 +193,10 @@ impl TicketPage {
                     return;
                 }
                 match result {
-                    Ok(Ok(output)) => {
+                    Ok((Ok(output), machine, root, certification)) => {
+                        page.machine = machine;
+                        page.root = root;
+                        page.certification = certification;
                         let detail = output.detail;
                         let current = detail.view.ticket.current_stage as usize;
                         if page.detail.is_none()
@@ -249,7 +263,13 @@ impl TicketPage {
                         page.sync_canvas(cx);
                         page.bind_sonya(project_id, cx);
                     }
-                    _ => page.failed = true,
+                    _ => {
+                        page.machine = None;
+                        page.root = None;
+                        page.certification = machine_row::CertificationFacts::default();
+                        page.detail = None;
+                        page.failed = true;
+                    }
                 }
                 cx.notify();
             });
@@ -457,7 +477,33 @@ impl Render for TicketPage {
         )
         .w_full()
         .h_0();
-        let canvas = if self.capture_unavailable {
+        // Terrain is native: shared machine rows from this page's own machine read, never placeholder machines.
+        let canvas = if self.tab == Tab::Terrain {
+            let can_move = detail.view.ticket.entries.iter().any(|entry| {
+                entry.stage_number == detail.view.ticket.current_stage
+                    && entry.status == crate::ticket::EntryStatus::Upcoming
+                    && matches!(entry.definition, crate::ticket::SequenceDefinition::Stage { .. })
+            });
+            let move_context = context.clone();
+            machine_row::ticket_terrain(
+                self.machine.as_ref(),
+                self.root.as_ref(),
+                &self.certification,
+                detail,
+                cx,
+            )
+            .child(
+                Button::new("ticket-terrain-move")
+                    .label(crate::application_ui::labels::tickets_commands::MOVE_TO)
+                    .disabled(!can_move)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(TicketPageEvent::ExecuteCommand(
+                            crate::application_ui::commands::ticket::MOVE_TO_ID,
+                            move_context.clone(),
+                        ));
+                    })),
+            )
+        } else if self.capture_unavailable {
             div().child(labels::CAPTURE_UNAVAILABLE)
         } else if self.width <= 0.0 {
             div().child(labels::MEASURING)

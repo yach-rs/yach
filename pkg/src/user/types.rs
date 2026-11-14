@@ -2,6 +2,8 @@ use std::collections::BTreeSet;
 
 use aves::auth::AvesAuthError;
 use aves::bus::DispatchContextError;
+use aves::coordination::UserId;
+use aves::machine::{MachineError, MachineStatus};
 use aves::runtime::GeneratedCallError;
 use aves::utils::database::DatabaseError;
 use corv::DiscussSessionId;
@@ -9,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::application_ui::labels::user as labels;
+use crate::enclave::EnclaveError;
 use crate::gate::GateError;
 use crate::ticket::{ProjectId, TicketError};
 
@@ -75,6 +78,12 @@ pub struct FirstTouch {
 /// The single profile's durable state; missing identity is never fabricated.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 pub struct UserState {
+    /// Durable shared identity; absent until rooted locally or adopted by pairing.
+    #[serde(default)]
+    pub public_id: Option<UserId>,
+    /// Shared Sonya project identity, when established by its owner or pairing.
+    #[serde(default)]
+    pub sonya_project_id: Option<ProjectId>,
     pub display_name: Option<String>,
     pub avatar_letter: Option<String>,
     pub identity_collected: bool,
@@ -83,6 +92,25 @@ pub struct UserState {
     pub visited_views: BTreeSet<ViewKey>,
     pub bills: Vec<Bill>,
     pub first_touch: FirstTouch,
+}
+
+/// Live public facts from their respective owners; no local onboarding state is included.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct UserPublicIdentity {
+    /// Stable shared identifier; unknown on an unadopted rootless machine.
+    pub user_id: Option<UserId>,
+    /// Shared Sonya project identity, if established.
+    pub sonya_project_id: Option<ProjectId>,
+    /// The user's chosen public name, when collected.
+    pub display_name: Option<String>,
+    /// The user's chosen public avatar, when collected.
+    pub avatar_letter: Option<String>,
+    /// Earned achievements, excluding local celebration bookkeeping and reasons.
+    pub earned_bills: Vec<BillNumber>,
+    /// Public key of the locally held root, if one exists. Rootless does not imply an unpaired machine.
+    pub local_root_public_key: Option<[u8; 32]>,
+    /// Machine-owned inventory and admission facts, read without copying their authority.
+    pub machine: MachineStatus,
 }
 
 /// Typed failures from user storage and bus operations.
@@ -122,6 +150,17 @@ pub enum UserError {
     #[error("{}", labels::INFRASTRUCTURE)]
     #[specta(skip)]
     Ticket(#[source] Box<TicketError>),
+    /// The enclave could not read local public root metadata.
+    #[error("{}", labels::INFRASTRUCTURE)]
+    #[specta(skip)]
+    Enclave(#[source] Box<EnclaveError>),
+    /// Machine inventory could not be read.
+    #[error("{}", labels::INFRASTRUCTURE)]
+    #[specta(skip)]
+    Machine(#[source] Box<MachineError>),
+    /// Operating-system entropy was unavailable for a new public identifier.
+    #[error("{}", labels::INFRASTRUCTURE)]
+    EntropyUnavailable,
     /// The request carried a value the user domain does not accept.
     #[error("{}", labels::INVALID_INPUT)]
     InvalidInput,

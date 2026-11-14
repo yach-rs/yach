@@ -37,6 +37,7 @@ pub(super) struct RenderState<'a> {
     pub(super) workspace: &'a Workspace,
     pub(super) context: &'a CommandContext,
     pub(super) host: &'a dyn CanvasHost,
+    pub(super) read_only: bool,
     pub(super) accordion_state: &'a Rc<RefCell<HashMap<String, usize>>>,
 }
 
@@ -136,9 +137,15 @@ pub(super) fn render_block(
             }
             bar.into_any_element()
         }
-        CanvasBlock::CommandButton { label, command } => {
-            command_button(label, command, path, *state.workspace, state.context, cx)
-        }
+        CanvasBlock::CommandButton { label, command } => command_button(
+            label,
+            command,
+            path,
+            *state.workspace,
+            state.context,
+            state.read_only,
+            cx,
+        ),
         CanvasBlock::Avatar { name, identity } => div()
             .flex()
             .items_center()
@@ -283,6 +290,7 @@ fn command_button(
     path: String,
     workspace: Workspace,
     context: &CommandContext,
+    read_only: bool,
     cx: &mut Context<CanvasView>,
 ) -> AnyElement {
     let command = registered_command(&call.identity);
@@ -302,7 +310,7 @@ fn command_button(
         (Some(requested), Some(registered)) => requested == registered,
         _ => false,
     };
-    let available = matches_scope && command.is_some_and(|command| command.available(workspace, context));
+    let available = !read_only && matches_scope && command.is_some_and(|command| command.available(workspace, context));
     let reason = if command.is_none() {
         labels::UNKNOWN_COMMAND
     } else {

@@ -860,16 +860,20 @@ mod tests {
     #[test]
     fn credential_error_debug_never_includes_source_details() {
         let error = MessagingCredentialsError::Storage(KeyringError::NoEntry);
-        assert_eq!(format!("{error:?}"), "Storage");
-        assert!(!format!("{error:?}").contains("synthetic"));
+        let mut debug = String::new();
+        std::fmt::write(&mut debug, format_args!("{error:?}")).unwrap();
+        assert_eq!(debug, "Storage");
+        assert!(!debug.contains("synthetic"));
     }
 
     #[test]
     fn credential_error_display_and_debug_redact_typed_source_details() {
         let error = MessagingCredentialsError::Canonicalize(std::io::Error::other("synthetic-path-detail"));
+        let mut debug = String::new();
+        std::fmt::write(&mut debug, format_args!("{error:?}")).unwrap();
         assert_eq!(error.to_string(), labels::STORAGE_UNAVAILABLE);
-        assert_eq!(format!("{error:?}"), "Canonicalize");
+        assert_eq!(debug, "Canonicalize");
         assert!(!error.to_string().contains("synthetic-path-detail"));
-        assert!(!format!("{error:?}").contains("synthetic-path-detail"));
+        assert!(!debug.contains("synthetic-path-detail"));
     }
 }

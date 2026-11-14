@@ -43,6 +43,12 @@ impl YachUserInterface {
                         el.child(first_touch::PROVIDER_PENDING)
                     })
                     .into_any_element(),
+                FirstTouchScreen::Passphrase => div()
+                    .when_some(self.passphrase_screen.clone(), |el, view| el.child(view))
+                    .when(self.passphrase_screen.is_none(), |el| {
+                        el.child(first_touch::PASSPHRASE_PENDING)
+                    })
+                    .into_any_element(),
                 FirstTouchScreen::Welcome => div()
                     .when_some(self.welcome_screen.clone(), |el, view| el.child(view))
                     .when(self.welcome_screen.is_none(), |el| {

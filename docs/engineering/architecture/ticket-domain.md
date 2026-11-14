@@ -2,7 +2,7 @@
 title: Ticket Domain
 description: Bus domain owning the durable ordered ticket sequence, its per-run child Flow identity, stage launch, and the settle/opening-effect path that chains landed work into Project refs.
 type: architecture
-updated: 2026-11-11
+updated: 2026-11-14
 references:
   - pkg/src/ticket/domain.rs
   - pkg/src/ticket/handle.rs
@@ -15,14 +15,13 @@ references:
   - pkg/src/ticket/decisions.rs
   - pkg/src/ticket/settle.rs
   - pkg/src/ticket/session.rs
-  - pkg/src/ticket/opening_effect.rs
-  - pkg/src/ticket/opening_effects.rs
   - pkg/src/ticket/values.rs
   - pkg/src/ticket/capture.rs
   - pkg/src/ticket/compose.rs
   - pkg/src/ticket/shape.rs
   - pkg/src/ticket/record_levels.rs
   - pkg/src/ticket/read_model.rs
+  - pkg/src/ticket/placement.rs
 ---
 
 Ticket is the Yach bus domain that owns a **durable ordered sequence of stages**. Each stage is a fixed (child Flow, gate) pair with no upper stage limit; the last entry may be an ungated publication. The ticket itself is **not** an Aves Flow and carries no wrapper node kinds. Aves Flow's runtime executes every stage as a regular child Flow.
@@ -31,9 +30,9 @@ Ticket is the Yach bus domain that owns a **durable ordered sequence of stages**
 
 `TicketDomain` targets `"ticket"`; requests are `TicketRequestPayload` → `TicketResponse`, errors `TicketError`. Outbound broadcasts: `TicketCreated`, `TicketChanged`, `SessionChanged`, `FlowCapabilitiesChanged`, `GlobalCapabilitiesChanged`.
 
-**Public** (any client): `CreateTicket`, `SetUpcomingStages`, `GetTicket`, `GetTicketRecord`, `ListTickets`, `ListTicketViews`, `GetTicketDetail`, `UpsertTicketValue`, `LaunchCurrentStage`, `GetSessionDriver`, plus permission-set and capability queries (`ListPermissionSets`, `AddPermissionSet`, `SetFlowPermissionGrant`, `GrantPermissionSetToFlow`, `WithholdPermissionSetFromFlow`, `ListFlowPermissionGrants`, `ResolveProjectCapabilities`).
+**Public**: `CreateTicket`, `CreateJustDoIt`, `SetUpcomingStages`, `SetStagePlacement`, `RefreshStageBase`, `GetTicket`, `GetTicketRecord`, `ListTickets`, `ListTicketViews`, `GetTicketDetail`, `UpsertTicketValue`, `LaunchCurrentStage`, `GetSessionDriver`, plus permission-set and capability operations.
 
-**Privileged** (`#[serde(skip)]`, `#[privileged(reason = "...")]`): `CreateJustDoIt` (user-only), `CaptureTicketValues`, `CaptureLanding`, `RecoverMissingStage`, `ApproveStage` (user-only), `ReconcileSequences` (startup), `ListPendingOpeningEffects`, `HandOverSession` / `TakeBackSession` (user-only), `RecordJoinOutcome` / `GetJoinOutcome`, `ListProjectTicketIds`, `StartInteractiveSession` / `TickInteractiveSession` / `CancelInteractiveSession` / `RecordInteractiveFailure` / `GetInteractiveSessionRoot` (Flow-driven), `AttachProjectCapabilities`.
+**Privileged** (`#[serde(skip)]`, `#[privileged(reason = "...")]`): `CancelTicket` (user-only), `CaptureTicketValues`, `CaptureLanding`, `RecoverMissingStage`, `ApproveStage` (user-only), `ReconcileSequences` (startup), `IsJustDoItStage`, `HandOverSession` / `TakeBackSession` (user-only), `RecordJoinOutcome` / `GetJoinOutcome`, `ListProjectTicketIds`, `StartInteractiveSession` / `TickInteractiveSession` / `CancelInteractiveSession` / `RecordInteractiveFailure` / `GetInteractiveSessionRoot` (Flow-driven), `AttachProjectCapabilities`.
 
 `CreateTicket` **does not auto-start the first stage**; agents must dispatch `LaunchCurrentStage` explicitly.
 
@@ -41,9 +40,11 @@ Ticket is the Yach bus domain that owns a **durable ordered sequence of stages**
 
 `SequenceDefinition` is `Stage { stage: StageDefinition }` or `Publication { child: ChildSource }`. Publications have no gate and must be the final entry. Each `StageDefinition` is `(ChildSource, GateRule, permission_set_ids)`. `ChildSource` is `Referenced { flow_id }` | `Agent { config }` | `Interactive { config }`.
 
-`Ticket` is a plain struct with `id`, `project_id`, `title`, `state`, `current_stage` cursor, and ordered `Vec<TicketEntry>`. Each entry carries `stage_number`, `definition`, `status: EntryStatus` (Upcoming | Running | LaunchFailed | Finished { outcome } | NeverStartedDeclined), optional `child_flow_id` and `execution_id`, optional `session_id` and `session_state`, optional `launch_failure`, optional `sequence_state`, optional `reopen_reason`.
+`Ticket` is a plain struct with `id`, `project_id`, `title`, `state` (Active | Cancelling { request_id } | Closed), `current_stage` cursor, and ordered `Vec<TicketEntry>`. Each entry carries `stage_number`, `definition`, `status: EntryStatus` (Upcoming | Running | LaunchFailed | Finished { outcome } | NeverStartedDeclined | NeverStartedCancelled), optional `child_flow_id` and `execution_id`, optional `session_id` and `session_state`, optional `launch_failure`, optional `sequence_state`, optional `reopen_reason`.
 
 The stage list is replaceable only via `SetUpcomingStages` while stages are unstarted — running and finished stages are frozen. There is no live Flow-graph rebase or successor orchestration.
+
+An upcoming stage of an active ticket can be placed on an admitted paired machine; absent placement means local execution. Remote placement records the project's committed base. Placement is frozen once launch is claimed, and changing it is refused during an in-flight launch.
 
 ## Single-flight launch
 
@@ -83,33 +84,28 @@ When Flow rejects start and reconciliation confirms no execution, the entry pers
 
 Three actual branches, no blind replay:
 
-- **Active execution + Override/Decline decision:** `settle::begin` sets the workspace cancel mode to `Archive`, transitions the settle row from `pending` → `dispatched`, then spawns `dispatch_abort` outside the actor. This is the only abort path; Interactive children skip it.
+- **Active execution + Override/Decline decision or cancellation:** `settle::begin` archives local workspace before abort, or interrupts a delegated execution, after transitioning the settle claim from `pending` → `dispatched`.
 - **Terminal execution:** no abort, no restart. `completion::record_snapshot` persists the terminal evidence; the sequence evaluator processes the gate and landing.
 - **Absent execution with a settle claim:** `settle::recover(missing = true)` transitions the settle row to `missing` and persists `LaunchFailure::SettleExecutionMissing`. The stage is **blocked** — no restart, no re-abort. Without a settle claim, behaviour depends on entry status (see below).
 
 Absent without a settle claim is not a blanket "leave at current status":
 
-- **Upcoming + Absent** (`reconcile.rs:192-217`): may decline at startup via `settle::decline_unstarted`, then re-reads the ticket and dispatches `LaunchCurrentStage` if still Active.
-- **Running + Absent** (`reconcile.rs:218-241`): requires `settle::claim_missing_decision` first; if no claim is made, falls through to privileged `recover_missing_stage` — the guarded running-missing recovery: `launch::recover_missing` (`launch.rs:287-378`) rechecks Flow under the actor lease + CAS before reset, and can adopt a discovered active or terminal execution instead of relaunching.
-- **LaunchFailed + Absent with no execution_id** (`reconcile.rs:242-244`): returns `Ok(())` — retains the diagnostic, does not retry.
-- **Other Absent** (`reconcile.rs:245`): returns `TicketError::LaunchAmbiguous`.
+- **Upcoming + Absent** (`reconcile.rs:283-311`): may decline at startup via `settle::decline_unstarted`, then re-reads the ticket and dispatches `LaunchCurrentStage` if still Active.
+- **Running + Absent** (`reconcile.rs:312-338`): requires `settle::claim_missing_decision` first; if no claim is made, falls through to privileged `recover_missing_stage` — the guarded running-missing recovery: `launch::recover_missing` (`launch.rs:333-423`) rechecks Flow under the actor lease + CAS before reset, and can adopt a discovered active or terminal execution instead of relaunching.
+- **LaunchFailed + Absent with no execution_id** (`reconcile.rs:339-345`): retains the diagnostic without retry; a non-cancelling ticket returns immediately, while a cancelling ticket proceeds to decision evaluation.
+- **Other Absent** (`reconcile.rs:346`): returns `TicketError::LaunchAmbiguous`.
+
+Cancelling guards prevent startup decline, missing-decision claims and missing-stage recovery; the split LaunchFailed arm allows cancellation to continue (`reconcile.rs:284,314,328,340-345`).
+
+`CancelTicket` durably moves Active to Cancelling with a stable request ID; repeat requests retain it, and an in-flight launch returns `LaunchBusy`. Cancellation never advances the gate. A running child requires terminal evidence and a landed disposition before close: an existing disposition is preserved, otherwise the work is discarded. A recorded but unstarted child must be verified absent or adopted first. Closing marks remaining unstarted entries cancelled.
 
 ## Terminal is not landed
 
 The completion listener observes **Flow execution** terminals. Landing is a **Project**-owned concept (`ProjectLandingState`); Ticket mirrors it as `StageLandingState` in its read model, distinct from the Project type. A stage can be terminal with no landing (e.g. aborted before archive), landed with no work, or landed with work. Opening effects wait for both terminal evidence and a usable landing.
 
-## Opening effect chain
+## Landing handoff chain
 
-`opening_effect::process` runs per `PendingOpeningEffect` during reconcile: it reads the stage landing, and only when `Landed { has_work: true }` calls `commit_back_stage`. Outcomes persist in `ticket_stage_sequence_state.effect_outcome`:
-
-- `Done { local_ref, commit_id }` — commit-back succeeded and the returned commit matches the landing's work state.
-- `LandingAbsent { reason }` — Project reports not-landed.
-- `NoWork` — landing present but no work commit.
-- `RefOccupied` — Project returned `CommitBackRefOccupied`.
-- `CommitIdentityMismatch` — commit-back returned a different commit id than the landing's work.
-- `CommitBackFailed { code }` — any other Project error.
-
-`opening_effects::pending` returns all outstanding effects, including those behind an advanced cursor. The effect stays pending until an outcome is written.
+The opening-effect commit-back chain is retired; there is no separate ref effect. A stage's settlement records a disposition in `ticket_landing_dispositions` (`accepted` or `discarded`, with `landing_effect` `pending` or `landed`) and hands it to Project's `landExecution`. Ticket advances or closes only after the handoff is durably `landed`. A failed or unavailable handoff stays `pending`: the actor retries it through `SequenceEvent::LandingRetry` after `LANDING_RETRY_DELAY`, and restart reconciliation re-sends terminal events for finished children. Ref creation belongs to `landExecution` (task 37).
 
 ## Publication and reopen
 
@@ -129,7 +125,7 @@ A `Publication` is an ungated final stage. Closing a ticket with a publication u
 
 ## Persistence summary
 
-Durable state lives in the shared Yach database and per-ticket Parquet shape files under `<config_dir>/ticket_shapes/<id>.parquet`. Key tables: `tickets`, `ticket_stages` (definitions + adopted `execution_id` + `launch_failure`), `ticket_stage_launches` (lease for `prepare_child`, `flow_id` + `execution_id`), `ticket_stage_sequence_state` (landing + gate + opening-effect outcome; rows with `effect_state = 'pending'` surface as pending opening effects), `flow_completions` (terminal evidence), `ticket_stage_settle` (state: `pending` / `dispatched` / `missing` / `completed`), `ticket_values` (slot values keyed by project schema), `flow_permission_grants`, `ticket_interactive_sessions` (session identity + execution root + failure), `ticket_reopen_sources`, `ticket_shape_history` (frozen revisions), `session_tracker` (driver preference), `session_join_outcomes`, `session_handoff_attempts`, `ticket_interrupted_runs`, `ticket_decision_delivery`. `read_model.rs` joins these into `TicketReadView`, `TicketDetail`, and `TicketCanvasScripts`. `record_levels.rs` exposes `TicketRecordView` with raw vs processed display for diagnostics. `shape.rs` owns the Parquet writer and the unstarted-suffix replacement rules; see [Ticket canvases](../concepts/ticket-canvases.md) for the canvas script contract.
+Durable state lives in the shared Yach database and per-ticket Parquet shape files under `<config_dir>/ticket_shapes/<id>.parquet`. Key tables: `tickets`, `ticket_stages` (definitions + adopted `execution_id` + `launch_failure`), `ticket_stage_launches` (lease for `prepare_child`, `flow_id` + `execution_id`), `ticket_stage_sequence_state` (flow and execution identity, landing and gate state), `ticket_landing_dispositions` (decision and pending or landed handoff), `flow_completions` (terminal evidence), `ticket_stage_settle` (state: `pending` / `dispatched` / `missing` / `completed`), `ticket_values` (slot values keyed by project schema), `flow_permission_grants`, `ticket_interactive_sessions` (session identity + execution root + failure), `ticket_reopen_sources`, `ticket_shape_history` (frozen revisions), `session_tracker` (driver preference), `session_join_outcomes`, `session_handoff_attempts`, `ticket_interrupted_runs`, `ticket_decision_delivery`. `read_model.rs` joins these into `TicketReadView`, `TicketDetail`, and `TicketCanvasScripts`. `record_levels.rs` exposes `TicketRecordView` with raw vs processed display for diagnostics. `shape.rs` owns the Parquet writer and the unstarted-suffix replacement rules; see [Ticket canvases](../concepts/ticket-canvases.md) for the canvas script contract.
 
 ## Failure boundary
 

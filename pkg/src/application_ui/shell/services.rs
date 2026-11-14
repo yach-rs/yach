@@ -17,6 +17,7 @@ use crate::backend::YachBackend;
 use crate::bridges::{DiscussBridge, watch_bus};
 use crate::chat_ui::ChatPage;
 use crate::config_ui::{self, ApplicationSettings, KeyboardShortcuts};
+use crate::enclave::EnclaveManagementService;
 use crate::gate::GateSudoService;
 use crate::project::ProjectSudoService;
 use crate::ticket::TicketSudoService;
@@ -67,6 +68,8 @@ pub(crate) struct DomainServices {
     pub(crate) ticket: Arc<dyn TicketSudoService>,
     pub(crate) gate: Arc<dyn GateSudoService>,
     pub(crate) user: Arc<dyn UserSudoService>,
+    /// Root custody service; absent when custody is unavailable.
+    pub(crate) enclave: Option<Arc<dyn EnclaveManagementService>>,
     pub(crate) runtime: Handle,
     subscribe: Arc<dyn Fn() -> broadcast::Receiver<YachBroadcast> + Send + Sync>,
     generation: watch::Sender<u64>,
@@ -98,6 +101,7 @@ impl DomainServices {
             ticket: crate::ticket::unavailable_test_service(),
             gate: crate::gate::unavailable_test_service(),
             user: crate::user::unavailable_test_service(),
+            enclave: Some(crate::enclave::rootless_test_service(&runtime)),
             runtime,
             subscribe: Arc::new(move || broadcasts.subscribe()),
             generation,
@@ -152,6 +156,7 @@ impl UserInterfaceInputs {
             ticket: application.ticket_sudo_service(),
             gate: application.gate_sudo_service(),
             user: application.user_sudo_service(),
+            enclave: Some(application.enclave_management_service()),
             runtime: runtime.clone(),
             subscribe: {
                 let application = Arc::clone(&application);

@@ -41,6 +41,15 @@ impl HandedOverProjectRoot {
     }
 
     pub(crate) fn new(path: &Path) -> Result<Self, WorkspaceError> {
+        let supplied = std::fs::symlink_metadata(path).map_err(|source| WorkspaceError::WorkspaceIo {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        if supplied.file_type().is_symlink() || !supplied.is_dir() {
+            return Err(WorkspaceError::ProjectInvalidDirectory {
+                path: path.to_path_buf(),
+            });
+        }
         let canonical = std::fs::canonicalize(path).map_err(|source| WorkspaceError::WorkspaceIo {
             path: path.to_path_buf(),
             source,
@@ -59,6 +68,13 @@ impl HandedOverProjectRoot {
         }
         Ok(Self(canonical))
     }
+}
+
+/// The Git object store used by an execution workspace.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type)]
+pub(crate) enum WorkspaceSource {
+    HandedOver(PathBuf),
+    TransferStore,
 }
 
 /// Workspace source persisted for one Flow identity.
@@ -81,6 +97,10 @@ pub(crate) enum WorkspaceIntentSource {
         root: HandedOverProjectRoot,
         commit_id: String,
     },
+    /// A pinned commit previously imported into the Yach-owned transfer store.
+    TransferCommit {
+        commit_id: String,
+    },
 }
 
 /// Durable workspace intent selected for a Flow.
@@ -94,6 +114,52 @@ pub(crate) struct WorkspaceIntent {
     /// Team whose agent and skill assets takeoff writes into the execution root; `agent` is the leader id.
     pub(crate) team: Option<WorkspaceAgentIdentity>,
     pub(crate) cancel_mode: WorkspaceCancelMode,
+    /// Ticket stage, publication, or project task that owns this execution. Absence never means ungated.
+    pub(crate) owner: Option<WorkspaceOwner>,
+    /// Peer that controls this execution's landing when it is delegated.
+    pub(crate) controller: Option<String>,
+}
+
+/// Ownership of one execution, decided when its intent is recorded.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WorkspaceOwner {
+    pub(crate) kind: WorkspaceOwnerKind,
+    /// Identifier of the owning stage flow, publication, or task flow.
+    pub(crate) reference: String,
+}
+
+/// Kind of execution owner. Only publications and project tasks dispatch from the finished hook.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum WorkspaceOwnerKind {
+    TicketStage,
+    Publication,
+    ProjectTask,
+}
+
+impl WorkspaceOwnerKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::TicketStage => "ticketStage",
+            Self::Publication => "publication",
+            Self::ProjectTask => "projectTask",
+        }
+    }
+
+    fn from_db(value: &str) -> Result<Self, WorkspaceError> {
+        match value {
+            "ticketStage" => Ok(Self::TicketStage),
+            "publication" => Ok(Self::Publication),
+            "projectTask" => Ok(Self::ProjectTask),
+            _ => Err(WorkspaceError::ExecutionOwnerInvalid),
+        }
+    }
+
+    /// Whether the finished hook hands this owner's terminal decision to Project.
+    pub(crate) fn lands_from_hook(self) -> bool {
+        matches!(self, Self::Publication | Self::ProjectTask)
+    }
 }
 
 impl WorkspaceIntent {
@@ -133,7 +199,7 @@ impl WorkspaceIntent {
                         .map_err(|error| WorkspaceError::RootRecord(Box::new(error)))?,
                 ),
             ),
-            WorkspaceIntentSource::GitCommit { .. } => (
+            WorkspaceIntentSource::GitCommit { .. } | WorkspaceIntentSource::TransferCommit { .. } => (
                 None,
                 Some(
                     serde_json::to_string(&intent.source)
@@ -155,6 +221,10 @@ impl WorkspaceIntent {
             .team
             .map(|identity| (Some(identity.provider), Some(identity.agent)))
             .unwrap_or((None, None));
+        let (owner_kind, owner_ref) = intent
+            .owner
+            .map(|owner| (Some(owner.kind.as_str().to_owned()), Some(owner.reference)))
+            .unwrap_or((None, None));
         let database = open_local_db(config_dir).await?;
         let connection = connect_database(&database).await?;
         connection
@@ -171,6 +241,9 @@ impl WorkspaceIntent {
                     intent.project_id.map(|id| id.0),
                     team_provider,
                     team_leader,
+                    owner_kind,
+                    owner_ref,
+                    intent.controller,
                 ),
             )
             .await
@@ -198,6 +271,9 @@ impl WorkspaceIntent {
         let project_id: Option<String> = row.get(6).map_err(record_error)?;
         let team_provider: Option<String> = row.get(7).map_err(record_error)?;
         let team_leader: Option<String> = row.get(8).map_err(record_error)?;
+        let owner_kind: Option<String> = row.get(9).map_err(record_error)?;
+        let owner_ref: Option<String> = row.get(10).map_err(record_error)?;
+        let controller: Option<String> = row.get(11).map_err(record_error)?;
         let source = match (project_root, recorded_root_ref) {
             (Some(path), None) => WorkspaceIntentSource::Project {
                 root: HandedOverProjectRoot::new(Path::new(&path))?,
@@ -225,6 +301,14 @@ impl WorkspaceIntent {
             (None, None) => None,
             _ => return Err(WorkspaceError::AgentIdentityIncomplete),
         };
+        let owner = match (owner_kind, owner_ref) {
+            (Some(kind), Some(reference)) => Some(WorkspaceOwner {
+                kind: WorkspaceOwnerKind::from_db(&kind)?,
+                reference,
+            }),
+            (None, None) => None,
+            _ => return Err(WorkspaceError::ExecutionOwnerInvalid),
+        };
         Ok(Some(Self {
             flow_id,
             project_id: project_id.map(ProjectId),
@@ -233,6 +317,8 @@ impl WorkspaceIntent {
             agent_identity,
             team,
             cancel_mode: WorkspaceCancelMode::from_db(&cancel_mode)?,
+            owner,
+            controller,
         }))
     }
 }
@@ -265,7 +351,7 @@ mod tests {
     use tempfile::tempdir;
     use uuid::Uuid;
 
-    use super::{WorkspaceCancelMode, WorkspaceIntent, WorkspaceIntentSource};
+    use super::{WorkspaceCancelMode, WorkspaceIntent, WorkspaceIntentSource, WorkspaceOwner, WorkspaceOwnerKind};
     use crate::ticket::ProjectId;
     use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
 
@@ -284,6 +370,8 @@ mod tests {
             agent_identity: None,
             team: None,
             cancel_mode: WorkspaceCancelMode::Discard,
+            owner: None,
+            controller: None,
         };
         WorkspaceIntent::save(directory.path(), intent.clone())
             .await
@@ -316,6 +404,67 @@ mod tests {
             WorkspaceIntentSource::RecordedRoot {
                 reference: "root-legacy".into()
             }
+        );
+    }
+
+    #[tokio::test]
+    async fn owner_and_controller_round_trip() {
+        let directory = tempdir().unwrap();
+        apply_all_migrations(directory.path()).await.unwrap();
+        let flow_id = FlowId(Uuid::new_v4());
+        let intent = WorkspaceIntent {
+            flow_id,
+            project_id: Some(ProjectId("project-1".into())),
+            source: WorkspaceIntentSource::RecordedRoot {
+                reference: "root-owned".into(),
+            },
+            scope: None,
+            agent_identity: None,
+            team: None,
+            cancel_mode: WorkspaceCancelMode::Discard,
+            owner: Some(WorkspaceOwner {
+                kind: WorkspaceOwnerKind::Publication,
+                reference: "publish-1".into(),
+            }),
+            controller: Some("peer-1".into()),
+        };
+        WorkspaceIntent::save(directory.path(), intent.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            WorkspaceIntent::load(directory.path(), flow_id)
+                .await
+                .unwrap(),
+            Some(intent)
+        );
+    }
+
+    #[tokio::test]
+    async fn transfer_store_intent_round_trips_without_a_local_root() {
+        let directory = tempdir().unwrap();
+        apply_all_migrations(directory.path()).await.unwrap();
+        let flow_id = FlowId(Uuid::new_v4());
+        let intent = WorkspaceIntent {
+            flow_id,
+            project_id: Some(ProjectId("remote-project".into())),
+            source: WorkspaceIntentSource::TransferCommit {
+                commit_id: "0123456789012345678901234567890123456789".into(),
+            },
+            scope: None,
+            agent_identity: None,
+            team: None,
+            cancel_mode: WorkspaceCancelMode::Discard,
+            owner: None,
+            controller: None,
+        };
+        WorkspaceIntent::save(directory.path(), intent.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            WorkspaceIntent::load(directory.path(), flow_id)
+                .await
+                .unwrap(),
+            Some(intent)
         );
     }
 }

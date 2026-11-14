@@ -1,3 +1,4 @@
+use aves::auth::MachineIssuerId;
 use aves::bus::BusRpcContext;
 use aves::flow::{FlowExecutionId, FlowId};
 use corv::{DiscussError, DiscussSessionId};
@@ -14,9 +15,7 @@ use super::join_results::JoinOutcome;
 use super::read_model::{TicketDetail, TicketReadView};
 use super::record_levels::TicketRecordView;
 use super::session::SessionDriver;
-use super::types::{
-    InteractiveConfig, PendingOpeningEffect, SequenceDefinition, StageIdentity, Ticket, TicketError, TicketId,
-};
+use super::types::{InteractiveConfig, SequenceDefinition, StageIdentity, Ticket, TicketError, TicketId};
 
 /// A ticket request delivered to the owning actor.
 pub struct TicketRequest {
@@ -48,6 +47,14 @@ pub enum TicketRequestPayload {
         from_stage: u32,
         entries: Vec<SequenceDefinition>,
     },
+    #[operation(name = "setStagePlacement", kind = "mutation", response = StagePlacementSetOutput, response_variant = "StagePlacementSet")]
+    SetStagePlacement {
+        ticket_id: TicketId,
+        stage_number: u32,
+        machine: Option<MachineIssuerId>,
+    },
+    #[operation(name = "refreshStageBase", kind = "mutation", response = StageBaseRefreshedOutput, response_variant = "StageBaseRefreshed")]
+    RefreshStageBase { ticket_id: TicketId, stage_number: u32 },
     #[operation(name = "getTicket", kind = "query", response = TicketFoundOutput, response_variant = "TicketFound")]
     GetTicket { ticket_id: TicketId },
     #[operation(name = "getTicketRecord", kind = "query", response = TicketRecordFoundOutput, response_variant = "TicketRecordFound")]
@@ -90,12 +97,12 @@ pub enum TicketRequestPayload {
         stage_number: u32,
         execution_id: FlowExecutionId,
     },
+    #[privileged(reason = "Only the user may cancel a ticket's remaining work")]
+    #[serde(skip)]
+    CancelTicket { ticket_id: TicketId },
     #[privileged(reason = "Startup reconciles durable ticket execution state")]
     #[serde(skip)]
     ReconcileSequences,
-    #[privileged(reason = "Ticket's opening effect owner reads durable pending work")]
-    #[serde(skip)]
-    ListPendingOpeningEffects,
     #[operation(name = "getSessionDriver", kind = "query", response = SessionDriverFoundOutput, response_variant = "SessionDriverFound")]
     GetSessionDriver { session_id: DiscussSessionId },
     #[operation(name = "listPermissionSets", kind = "query", response = PermissionSetsListedOutput, response_variant = "PermissionSetsListed")]
@@ -204,9 +211,8 @@ pub enum TicketRequestPayload {
 )]
 mod responses {
     use super::{
-        BTreeMap, DiscussSessionId, FlowExecutionId, FlowId, FlowPermissionGrant, JoinOutcome, PathBuf,
-        PendingOpeningEffect, PermissionSet, SessionDriver, Ticket, TicketDetail, TicketLandingCapture, TicketReadView,
-        TicketRecordView, Value,
+        BTreeMap, DiscussSessionId, FlowExecutionId, FlowId, FlowPermissionGrant, JoinOutcome, PathBuf, PermissionSet,
+        SessionDriver, Ticket, TicketDetail, TicketLandingCapture, TicketReadView, TicketRecordView, Value,
     };
     use serde::{Deserialize, Serialize};
 
@@ -239,6 +245,8 @@ mod responses {
             detail: TicketDetail,
         },
         TicketValueUpserted,
+        StagePlacementSet,
+        StageBaseRefreshed,
         TicketValuesCaptured {
             values: BTreeMap<String, Value>,
         },
@@ -250,10 +258,10 @@ mod responses {
             execution_id: FlowExecutionId,
         },
         StageApproved,
-        SequencesReconciled,
-        PendingOpeningEffectsListed {
-            effects: Vec<PendingOpeningEffect>,
+        TicketCancellationRequested {
+            ticket: Ticket,
         },
+        SequencesReconciled,
         ProjectTicketIdsListed {
             ticket_ids: Vec<String>,
         },
@@ -322,13 +330,13 @@ pub use responses::{
     FlowPermissionWithheldOutput, GlobalCapabilityReferencesSetOutput, InteractiveFailureRecordedOutput,
     InteractiveSessionCancelledOutput, InteractiveSessionRootFoundOutput, InteractiveSessionStartedOutput,
     InteractiveSessionTickedOutput, JoinOutcomeFoundOutput, JoinOutcomeRecordedOutput, JustDoItCreatedOutput,
-    JustDoItStageCheckedOutput, LandingCapturedOutput, PendingOpeningEffectsListedOutput, PermissionRulesSetOutput,
-    PermissionSetAddedOutput, PermissionSetsListedOutput, ProjectCapabilitiesAttachedOutput,
-    ProjectCapabilitiesResolvedOutput, ProjectTicketIdsListedOutput, SequencesReconciledOutput,
-    SessionDriverFoundOutput, SessionHandedOverOutput, SessionTakenBackOutput, StageApprovedOutput,
-    StageLaunchedOutput, TicketCreatedOutput, TicketDetailFoundOutput, TicketFoundOutput, TicketRecordFoundOutput,
-    TicketResponse, TicketValueUpsertedOutput, TicketValuesCapturedOutput, TicketViewsListedOutput,
-    TicketsListedOutput, UpcomingStagesSetOutput,
+    JustDoItStageCheckedOutput, LandingCapturedOutput, PermissionRulesSetOutput, PermissionSetAddedOutput,
+    PermissionSetsListedOutput, ProjectCapabilitiesAttachedOutput, ProjectCapabilitiesResolvedOutput,
+    ProjectTicketIdsListedOutput, SequencesReconciledOutput, SessionDriverFoundOutput, SessionHandedOverOutput,
+    SessionTakenBackOutput, StageApprovedOutput, StageBaseRefreshedOutput, StageLaunchedOutput,
+    StagePlacementSetOutput, TicketCancellationRequestedOutput, TicketCreatedOutput, TicketDetailFoundOutput,
+    TicketFoundOutput, TicketRecordFoundOutput, TicketResponse, TicketValueUpsertedOutput, TicketValuesCapturedOutput,
+    TicketViewsListedOutput, TicketsListedOutput, UpcomingStagesSetOutput,
 };
 
 /// Changes to ticket records.

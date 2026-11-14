@@ -1,5 +1,75 @@
 use super::TicketRequestPayload;
 use crate::ticket::TicketId;
+use crate::ticket::settle::record_cancel_request;
+use crate::ticket::types::{CloseReason, TicketState};
+use crate::utils::database::open_local_db;
+use crate::utils::migrations::apply_all_migrations;
+use aves::utils::database::connect_database;
+use std::path::Path;
+use tempfile::tempdir;
+use uuid::Uuid;
+
+const SEED_ACTIVE_TICKET: &str = "INSERT INTO tickets (id, project_id, title, state, current_stage, shape_path) VALUES ('ticket-1', 'project-1', 'ticket', '\"active\"', 1, '')";
+
+async fn stored_ticket_state(directory: &Path) -> String {
+    let database = open_local_db(directory).await.unwrap();
+    let connection = connect_database(&database).await.unwrap();
+    let mut rows = connection
+        .query("SELECT state FROM tickets WHERE id = 'ticket-1'", ())
+        .await
+        .unwrap();
+    rows.next().await.unwrap().unwrap().get(0).unwrap()
+}
+
+/// The stored cancel claim is a compare-and-set: a repeat keeps the first id, and a closed ticket never changes.
+#[tokio::test]
+async fn repeat_cancel_keeps_the_first_request_id_and_closed_tickets_do_not_change() {
+    let directory = tempdir().unwrap();
+    apply_all_migrations(directory.path()).await.unwrap();
+    let database = open_local_db(directory.path()).await.unwrap();
+    let connection = connect_database(&database).await.unwrap();
+    connection.execute(SEED_ACTIVE_TICKET, ()).await.unwrap();
+    let ticket = TicketId("ticket-1".to_owned());
+
+    let first = Uuid::new_v4();
+    assert_eq!(
+        record_cancel_request(directory.path(), &ticket, first)
+            .await
+            .unwrap(),
+        1
+    );
+    let stored = stored_ticket_state(directory.path()).await;
+    assert_eq!(
+        stored,
+        serde_json::to_string(&TicketState::Cancelling { request_id: first }).unwrap()
+    );
+    assert_eq!(
+        record_cancel_request(directory.path(), &ticket, Uuid::new_v4())
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(stored_ticket_state(directory.path()).await, stored);
+
+    let closed = serde_json::to_string(&TicketState::Closed {
+        reason: CloseReason::Completed,
+    })
+    .unwrap();
+    connection
+        .execute(
+            "UPDATE tickets SET state = ?1 WHERE id = 'ticket-1'",
+            (closed.as_str(),),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        record_cancel_request(directory.path(), &ticket, Uuid::new_v4())
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(stored_ticket_state(directory.path()).await, closed);
+}
 
 #[test]
 fn just_do_it_creation_round_trips_on_the_public_bus() {

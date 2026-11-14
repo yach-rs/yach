@@ -4,16 +4,17 @@ Owns the jj-backed execution workspace, the durable root and checkpoint records,
 
 ## Ownership
 
-This concern is implemented inside the Project bus domain, not as a separate Workspace domain or in-process backend service. Project's actor owns its configuration directory and jj settings for the later Ticket gate caller. Preserve the direct `FlowAppWorkspaceHook` integration and the binding jj/Git invariants below. Ticket will coordinate stages through Project operations.
+This concern is implemented inside the Project bus domain, not as a separate Workspace domain or in-process backend service. Preserve the direct `FlowAppWorkspaceHook` integration and the binding jj/Git invariants below. Ticket coordinates stage landing through Project operations.
 
-Four concerns live in this folder:
+Workspace concerns include:
 
-- **Hook lifecycle** — the `FlowAppWorkspaceHook` implementation and the per-step `_inner` routines that dispatch jj-lib work. The `spawn_blocking` boundary is here.
-- **jj operations** — takeoff, checkpoint, archive-landing, discard, and the recovery path. These are the only call sites for jj-lib and gix in Yach.
+- **Hook lifecycle** — the `FlowAppWorkspaceHook` implementation records terminal evidence and hands off landing; the serialized landing worker runs the ceremony after the decision.
+- **jj operations** — takeoff, checkpoint, archive-landing, discard, and the recovery path.
 - **Root, checkpoint, and job records** — durable state in `workspace_roots`, `workspace_checkpoints`, and the atomic Parquet writer plus its `job_records` index row. The root record and the work-identity triple live here.
-- **Commit-back** — ordered staging and create-only ref publication into the project's `.git`. The Project actor retains the marked commit-back seam for the later Ticket gate caller.
+- **Commit-back** — ordered staging and create-only ref publication into the project's `.git` during accepted landing.
+- **Caches** — workspace cache helpers live in `caches.rs`.
 
-Production SQL lives in `queries/*.sql` and is bound to module-level constants with `include_str!`. The workspace `WorkspaceIntent` type is defined here; Readiness currently writes the intent row, pending its later move into Ticket.
+Production SQL lives in `queries/*.sql` and is bound to module-level constants with `include_str!`. The workspace `WorkspaceIntent` type is defined here.
 
 ## Binding rules
 
@@ -32,18 +33,18 @@ Production SQL lives in `queries/*.sql` and is bound to module-level constants w
 - **jj-lib 0.45.1 API names.** The pinned version uses `tree.tree_ids_and_labels()` for tree comparison and requires `tx.repo_mut().rebase_descendants().await` before `tx.commit(...)` — skipping the rebase leaves descendant rewrites unsettled in the op log.
 - **gix committer identity.** Ref creation via `repo.reference(...)` requires a committer name and email. `publish_staged_ref` sets `gix::config::tree::Committer::NAME` and `Committer::EMAIL` from `UserSettings` through `config_snapshot_mut().set_value(...)` before the reference call. gix's config snapshot is in-memory only, so `.git/config` is never written.
 - **PreviousValue::MustNotExist.** The ref is create-only; passing anything else would permit overwriting an existing branch.
-- **Atomic Parquet write.** `JobRecordStore::land` writes to a `.tmp` file with `create_new(true)`, calls `sync_all`, renames onto the final path, then inserts the durable row with `landing_marker = 1`. If the row insert fails after the file is on disk, no row exists and the next `land` call reuses that file and re-inserts the row. A `landing_marker = 0` row can only come from outside `land`, and `land` then refuses with `JobRecordIncompleteMarker`.
+- **Atomic Parquet write.** `JobRecordStore::land` writes to a `.tmp` file with `create_new(true)`, calls `sync_all`, renames onto the final path, then inserts or updates the row with `landing_marker = 1`. A retry reuses an existing file and completes the marker; the marker alone does not mean the ceremony is done.
 - **Unchanged checkpoint.** If `tree.tree_ids_and_labels() == parent.tree().tree_ids_and_labels()`, no commit is written and the parent identity is returned. The `workspace_checkpoints` row is still overwritten with the parent identity.
-- **Abort has no archive.** `landing_inner` calls `jj::discard_workspace` (removes `.jj`), writes no archive, and lands the Parquet record with `work: None`. Commit-back later rejects it with `CommitBackNoWork`.
-- **Release is idempotent and ungated.** `release_inner` deletes the Parquet file, the index row, the checkpoints row, the root rows, and the archive directory; NotFound counts as success. There is no marker and no crash guard. Calling release twice is safe.
+- **Discard follows the decision.** The worker records `work: None` and removes the execution workspace and checkpoint for a Discarded decision. An aborted ticket-stage flow can instead be Accepted when its gate opens.
+- **Release is gated and idempotent.** Release refuses an incomplete landing, validates the frozen result, and requires controller acknowledgement for delegated work. It removes local artifacts safely on retry; the completed landing row remains.
 - **Sparse patterns include .gitignore ancestors.** With a non-empty scope, `takeoff_async` adds the root `.gitignore` and every scope ancestor's `.gitignore` to the sparse set so the snapshot honors the project's own ignore rules.
 - **Scope narrowing.** `RootStore::ensure_narrower(recorded, requested)` rejects a request wider than the recorded scope, including an empty request against a non-empty recorded scope. When the recorded scope is empty (a `FreshCheckout` root), any requested scope is accepted — the check only constrains a `RecordedRoot`.
 - **Symlinks are tracked.** `SnapshotOptions::start_tracking_matcher` is `EverythingMatcher` so symlinks become entries in the checkpoint tree.
-- **Commit-back reachability.** The commit-back entry points carry the PRD 1002 dead-code marker; only tests exercise them.
 
 ## Related
 
 - [Workspace lifecycle](../../../../docs/engineering/architecture/workspace-lifecycle.md)
+- [Landing ceremony](../../../../docs/engineering/architecture/landing-ceremony.md)
 - [Workspace commit-back](../../../../docs/engineering/architecture/workspace-commit-back.md)
 - [jj shared Git store](../../../../docs/engineering/concepts/jj-shared-git-store.md)
 - [App-owned checkpoints](../../../../docs/engineering/concepts/app-owned-checkpoints.md)

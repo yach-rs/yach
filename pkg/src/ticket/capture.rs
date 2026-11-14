@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use aves::flow::{FlowExecutionId, FlowId};
@@ -6,7 +6,7 @@ use aves::utils::database::connect_database;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::types::{TicketError, TicketId};
+use super::types::{Ticket, TicketError, TicketId};
 use crate::utils::database::open_local_db;
 
 const TICKET_PROJECT: &str = include_str!("queries/ticket_project.sql");
@@ -18,6 +18,8 @@ const LANDING_ASSOCIATION: &str = include_str!("queries/landing_capture_by_flow.
 pub struct TicketLandingCapture {
     pub ticket_id: TicketId,
     pub project_id: String,
+    pub stage_number: u32,
+    pub ticket: Ticket,
     pub values: BTreeMap<String, Value>,
 }
 
@@ -34,13 +36,33 @@ pub(super) async fn landing_capture(
     let Some(row) = rows.next().await? else { return Ok(None) };
     let ticket_id = TicketId(row.get(0)?);
     let project_id = row.get(1)?;
+    let stage_number = u32::try_from(row.get::<i64>(2)?).map_err(|_| TicketError::LaunchAmbiguous)?;
     if rows.next().await?.is_some() {
         return Err(TicketError::LaunchAmbiguous);
     }
     let values = capture(config_dir, &ticket_id).await?;
+    let mut ticket = super::shape::read_ticket(config_dir, &ticket_id, &HashSet::new()).await?;
+    if ticket.project_id.0 != project_id
+        || !ticket.entries.iter().any(|entry| {
+            entry.stage_number == stage_number
+                && entry.child_flow_id == Some(flow_id)
+                && entry.execution_id.is_none_or(|id| id == execution_id)
+        })
+    {
+        return Err(TicketError::LaunchAmbiguous);
+    }
+    if let Some(entry) = ticket
+        .entries
+        .iter_mut()
+        .find(|entry| entry.stage_number == stage_number)
+    {
+        entry.execution_id = Some(execution_id);
+    }
     Ok(Some(TicketLandingCapture {
         ticket_id,
         project_id,
+        stage_number,
+        ticket,
         values,
     }))
 }

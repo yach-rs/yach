@@ -2,13 +2,16 @@ use std::path::{Path, PathBuf};
 
 use aves::bus::BusRpcContext;
 use aves::flow::{
-    CreateFlowInput, CreateFlowTriggerInput, CronTriggerConfig, FlowDefinition, FlowExecutionId, FlowId,
-    FlowTriggerRecord, ListActiveExecutionsInput, ListFlowTriggersInput, SetEnabledInput, UpdateFlowTriggerInput,
-    dispatch_create_flow, dispatch_create_flow_trigger, dispatch_list_active_executions, dispatch_list_flow_triggers,
-    dispatch_set_enabled, dispatch_update_flow_trigger,
+    CreateFlowInput, CreateFlowTriggerInput, CronTriggerConfig, DeleteFlowTriggerInput, FlowDefinition, FlowError,
+    FlowExecutionId, FlowId, FlowTimestamp, FlowTriggerRecord, GetFlowInput, ListActiveExecutionsInput,
+    ListFlowTriggersInput, SetEnabledInput, UpdateFlowInput, UpdateFlowTriggerInput, dispatch_create_flow,
+    dispatch_create_flow_trigger, dispatch_delete_flow_trigger, dispatch_get_flow, dispatch_list_active_executions,
+    dispatch_list_flow_triggers, dispatch_set_enabled, dispatch_update_flow, dispatch_update_flow_trigger,
 };
+use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 use aves::utils::database::connect_database;
 use serde_json::json;
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use super::actor::Actor;
@@ -16,13 +19,183 @@ use super::messages::ProjectResponse;
 use super::types::{ProjectError, ProjectTaskOutcome, ProjectTaskResult, ProjectTaskView};
 use super::workspace::{
     HandedOverProjectRoot, JobRecordStore, WorkspaceCancelMode, WorkspaceError, WorkspaceIntent, WorkspaceIntentSource,
+    WorkspaceOwner, WorkspaceOwnerKind,
 };
 use crate::ticket::{CapabilityStore, ProjectId, configure_graph_agents};
 use crate::utils::database::open_local_db;
 
 const INSERT_PROJECT_TASK_SQL: &str = include_str!("queries/insert_project_task.sql");
+const BACKFILL_TASK_OWNERS_SQL: &str = include_str!("queries/backfill_task_owners.sql");
 const LIST_PROJECT_TASKS_SQL: &str = include_str!("queries/list_project_tasks.sql");
 const LATEST_TASK_JOB_SQL: &str = include_str!("queries/latest_task_job.sql");
+const ADOPT_LOAD: &str = include_str!("queries/adopt_task_load.sql");
+const ADOPT_BEGIN: &str = include_str!("queries/adopt_task_begin.sql");
+const ADOPT_FINISH: &str = include_str!("queries/adopt_task_finish.sql");
+static ADOPT_LOCK: Mutex<()> = Mutex::const_new(());
+
+pub(super) struct Adoption {
+    pub(super) task_id: FlowId,
+    pub(super) definition: FlowDefinition,
+    pub(super) schedule: String,
+    pub(super) next_fire_at: Option<FlowTimestamp>,
+    pub(super) last_fired_at: Option<FlowTimestamp>,
+    pub(super) fence_generation: u64,
+    pub(super) root: HandedOverProjectRoot,
+}
+
+/// Restores a fenced task on this machine; retries resume an incomplete adoption.
+pub(super) async fn adopt_project_task(
+    config_dir: &Path,
+    context: &BusRpcContext,
+    project_id: &str,
+    adoption: Adoption,
+) -> Result<ProjectResponse, ProjectError> {
+    let Adoption {
+        task_id,
+        mut definition,
+        schedule,
+        next_fire_at,
+        last_fired_at,
+        fence_generation,
+        root,
+    } = adoption;
+    let _guard = ADOPT_LOCK.lock().await;
+    let generation = i64::try_from(fence_generation).map_err(|_| ProjectError::TaskDataInvalid)?;
+    if definition.flow_id != task_id {
+        return Err(ProjectError::TaskDataInvalid);
+    }
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let task = task_id.to_string();
+    let mut rows = connection.query(ADOPT_LOAD, (task.as_str(),)).await?;
+    if let Some(row) = rows.next().await? {
+        if row.get::<String>(0)? != project_id {
+            return Err(ProjectError::TaskDataInvalid);
+        }
+        let current: i64 = row.get(1)?;
+        if generation < current {
+            return Err(ProjectError::StaleTaskGeneration);
+        }
+        if generation == current && row.get::<Option<String>>(2)?.as_deref() == Some("done") {
+            return Ok(ProjectResponse::TaskAdopted);
+        }
+    }
+    drop(rows);
+    let cron: CronTriggerConfig =
+        serde_json::from_value(json!({ "cron": schedule })).map_err(ProjectError::InvalidTaskCron)?;
+    let trigger_id = Uuid::new_v4();
+    if connection
+        .execute(
+            ADOPT_BEGIN,
+            (
+                task.as_str(),
+                project_id,
+                definition.name.as_str(),
+                schedule.as_str(),
+                trigger_id.to_string(),
+                generation,
+            ),
+        )
+        .await?
+        != 1
+    {
+        return Err(ProjectError::StaleTaskGeneration);
+    }
+    let flow = match dispatch_get_flow(context, GetFlowInput { flow_id: task_id }).await {
+        Ok(existing) => {
+            definition.revision = existing
+                .flow
+                .revision
+                .checked_add(1)
+                .ok_or(ProjectError::TaskDataInvalid)?;
+            dispatch_update_flow(context, UpdateFlowInput { flow: definition })
+                .await
+                .map(|output| output.flow)
+        }
+        Err(FlowError::DefinitionNotFound) => {
+            definition.revision = 1;
+            dispatch_create_flow(context, CreateFlowInput { flow: definition })
+                .await
+                .map(|output| output.flow)
+        }
+        Err(error) => return Err(ProjectError::Flow(Box::new(error))),
+    }
+    .map_err(|error| ProjectError::Flow(Box::new(error)))?;
+    let triggers = dispatch_list_flow_triggers(context, ListFlowTriggersInput { flow_id: task_id })
+        .await
+        .map_err(|error| ProjectError::Flow(Box::new(error)))?
+        .triggers;
+    for trigger in triggers {
+        dispatch_delete_flow_trigger(
+            context,
+            DeleteFlowTriggerInput {
+                trigger_id: trigger.trigger_id,
+            },
+        )
+        .await
+        .map_err(|error| ProjectError::Flow(Box::new(error)))?;
+    }
+    let trigger = FlowTriggerRecord {
+        trigger_id,
+        flow_id: task_id,
+        revision: flow.revision,
+        adapter_kind: "cron".to_owned(),
+        adapter_config: cron.into(),
+        state: json!({}),
+        enabled: false,
+        next_fire_at,
+        last_fired_at,
+    };
+    let mut trigger = dispatch_create_flow_trigger(context, CreateFlowTriggerInput { trigger })
+        .await
+        .map_err(|error| ProjectError::Flow(Box::new(error)))?
+        .trigger;
+    WorkspaceIntent::save(
+        config_dir,
+        WorkspaceIntent {
+            flow_id: task_id,
+            project_id: Some(ProjectId(project_id.to_owned())),
+            source: WorkspaceIntentSource::Project { root },
+            scope: None,
+            agent_identity: None,
+            team: None,
+            cancel_mode: WorkspaceCancelMode::Discard,
+            owner: Some(WorkspaceOwner {
+                kind: WorkspaceOwnerKind::ProjectTask,
+                reference: task,
+            }),
+            controller: None,
+        },
+    )
+    .await?;
+    dispatch_set_enabled(
+        context,
+        SetEnabledInput {
+            flow_id: task_id,
+            enabled: true,
+        },
+    )
+    .await
+    .map_err(|error| ProjectError::Flow(Box::new(error)))?;
+    trigger.enabled = true;
+    dispatch_update_flow_trigger(context, UpdateFlowTriggerInput { trigger })
+        .await
+        .map_err(|error| ProjectError::Flow(Box::new(error)))?;
+    let owner = dispatch_read_machine_status(context, ReadMachineStatusInput {})
+        .await
+        .map_err(|_| ProjectError::RemoteUnavailable)?
+        .status
+        .transport_identity
+        .to_string();
+    if connection
+        .execute(ADOPT_FINISH, (task_id.to_string(), project_id, owner, generation))
+        .await?
+        != 1
+    {
+        return Err(ProjectError::StaleTaskGeneration);
+    }
+    Ok(ProjectResponse::TaskAdopted)
+}
 
 /// Validated attach inputs; composition and Flow creation run off the Project loop.
 pub(super) struct PlannedProjectTask {
@@ -79,9 +252,20 @@ impl PlannedProjectTask {
                 agent_identity: None,
                 team: None,
                 cancel_mode: WorkspaceCancelMode::Discard,
+                owner: Some(WorkspaceOwner {
+                    kind: WorkspaceOwnerKind::ProjectTask,
+                    reference: flow_id.to_string(),
+                }),
+                controller: None,
             },
         )
         .await?;
+        let owner = dispatch_read_machine_status(&self.context, ReadMachineStatusInput {})
+            .await
+            .map_err(|_| ProjectError::RemoteUnavailable)?
+            .status
+            .transport_identity
+            .to_string();
         let database = open_local_db(&self.config_dir).await?;
         connect_database(&database)
             .await?
@@ -93,6 +277,7 @@ impl PlannedProjectTask {
                     self.name.as_str(),
                     self.schedule.as_str(),
                     trigger_id.to_string(),
+                    owner.as_str(),
                 ),
             )
             .await?;
@@ -119,6 +304,15 @@ impl Actor {
             .executions;
         let database = open_local_db(&self.config_dir).await?;
         let connection = connect_database(&database).await?;
+        let owner = dispatch_read_machine_status(&self.context, ReadMachineStatusInput {})
+            .await
+            .map_err(|_| ProjectError::RemoteUnavailable)?
+            .status
+            .transport_identity
+            .to_string();
+        connection
+            .execute(BACKFILL_TASK_OWNERS_SQL, (owner.as_str(), project_id.as_str()))
+            .await?;
         let mut rows = connection
             .query(LIST_PROJECT_TASKS_SQL, (project_id.as_str(),))
             .await?;
@@ -162,7 +356,7 @@ impl Actor {
             FlowExecutionId(Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| ProjectError::TaskDataInvalid)?);
         let landed_at = row.get(1)?;
         let record = JobRecordStore::new(&self.config_dir)
-            .read_columns(flow_id, execution_id)
+            .read_columns(&self.context, flow_id, execution_id)
             .await?
             .ok_or(WorkspaceError::CommitBackRecordInvalid)?;
         let column = |name: &str| {
@@ -210,7 +404,7 @@ impl Actor {
             .load_project(&project_id)
             .await?
             .ok_or(ProjectError::NotFound)?;
-        let root = HandedOverProjectRoot::new(Path::new(&project.root_path))?;
+        let root = HandedOverProjectRoot::new(project.local_root()?)?;
         Ok(PlannedProjectTask {
             config_dir: self.config_dir.clone(),
             context: self.context.clone(),

@@ -22,3 +22,21 @@ pub(crate) const PROVIDER_SELECTED: &str = "Selected provider:";
 pub(crate) fn provider_failed(name: &str, reason: &str) -> String {
     format!("{name} couldn't start: {reason}")
 }
+pub(crate) const PASSPHRASE_TITLE: &str = "Protect your identity with a password";
+pub(crate) const PASSPHRASE_EXPLAIN: &str = "A password encrypts this machine's copy of your identity, and you enter it to unlock Yach. Pairing another machine needs one.";
+pub(crate) const PASSPHRASE_FIELD: &str = "Password";
+pub(crate) const PASSPHRASE_CONFIRM_FIELD: &str = "Confirm password";
+pub(crate) const PASSPHRASE_SET: &str = "Set password";
+pub(crate) const PASSPHRASE_SKIP: &str = "Skip for now";
+pub(crate) const PASSPHRASE_SKIP_GUIDANCE: &str = "Without a password, this machine keeps an unencrypted identity and can't pair with other machines. Set a password in Settings to enable pairing.";
+pub(crate) const PASSPHRASE_EMPTY: &str = "Enter a password.";
+pub(crate) const PASSPHRASE_MISMATCH: &str = "The passwords don't match.";
+pub(crate) const PASSPHRASE_WORKING: &str = "Checking your password…";
+pub(crate) const PASSPHRASE_UNLOCK_TITLE: &str = "Unlock Yach";
+pub(crate) const PASSPHRASE_UNLOCK_EXPLAIN: &str =
+    "Unlock with a password or select your security key. Touch the key when prompted.";
+pub(crate) const UNLOCK_SECRET_FIELD: &str = "Password or security key PIN (optional for a key)";
+pub(crate) const PASSPHRASE_UNLOCK: &str = "Unlock";
+pub(crate) const PASSPHRASE_FAILED: &str = "Couldn't complete the password step. Try again.";
+pub(crate) const PASSPHRASE_STATUS_UNAVAILABLE: &str = "Couldn't read this machine's identity state. Try again.";
+pub(crate) const PASSPHRASE_PENDING: &str = "Password setup is not available yet.";

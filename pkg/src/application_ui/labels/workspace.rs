@@ -1,4 +1,5 @@
 pub(crate) const INTENT_NOT_FOUND: &str = "The workspace intent was not found";
+pub(crate) const TASK_NOT_OWNED: &str = "This project task is not owned by this machine";
 pub(crate) const WORKSPACE_IO_FAILED: &str = "A workspace filesystem operation failed";
 pub(crate) const SCOPE_ESCAPES_PROJECT: &str = "The workspace scope must stay within the project";
 pub(crate) const PROJECT_INVALID_DIRECTORY: &str = "The handed-over project root is not a directory";
@@ -38,3 +39,26 @@ pub(crate) const COMMIT_BACK_REF_INVALID: &str =
     "The commit-back bookmark must use the yach/ namespace and a valid local name";
 pub(crate) const COMMIT_BACK_NO_WORK: &str = "This execution has no landed work to commit back";
 pub(crate) const COMMIT_BACK_REF_OCCUPIED: &str = "The stage ref already points to different work";
+pub(crate) const FINISHED_EVIDENCE_MISSING: &str = "A replayed execution has no recorded finished evidence";
+pub(crate) const EXECUTION_OWNER_INVALID: &str = "The workspace execution owner record is incomplete or unknown";
+pub(crate) const LANDING_HANDOFF_UNAVAILABLE: &str = "Project has not accepted the execution landing decision";
+pub(crate) const LANDING_INCOMPLETE: &str =
+    "The execution landing is not recorded, so its workspace cannot be released";
+pub(crate) const FINISHED_EVIDENCE_MISMATCH: &str = "A replayed finished callback does not match its recorded evidence";
+pub(crate) const LANDING_DECISION_FROZEN: &str = "The landing decision is already fixed and differs from this request";
+pub(crate) const LANDING_NOT_BEGUN: &str = "The execution has no landing record yet";
+pub(crate) const RETENTION_CLOCK_INVALID: &str = "The system clock is unavailable for discarded-record retention";
+pub(crate) const RETENTION_DEADLINE_OVERFLOW: &str = "The discarded-record retention deadline is out of range";
+pub(crate) const RETENTION_SETTINGS_UNAVAILABLE: &str = "The discarded-record retention setting could not be read";
+pub(crate) const PUBLISH_PREPARED_INVALID: &str = "The prepared record publication data is unreadable or corrupt";
+pub(crate) const PUBLISH_PREPARED_MISMATCH: &str = "The prepared record publication data does not match this execution";
+pub(crate) const PUBLISH_MACHINE_FAILED: &str = "The Machine domain could not encrypt or import the record";
+pub(crate) const JOB_RECORD_DESCRIPTOR_INVALID: &str = "The record publication descriptor is unreadable or corrupt";
+pub(crate) const JOB_RECORD_DESCRIPTOR_MISMATCH: &str =
+    "The record publication descriptor does not match this execution or format version";
+pub(crate) const RECORD_EXPIRED: &str = "The discarded record's retention period has ended";
+pub(crate) const RECORD_UNAVAILABLE: &str = "The encrypted record could not be fetched from the Machine domain";
+pub(crate) const RECORD_DECRYPT_FAILED: &str = "The encrypted record could not be decrypted on this machine";
+pub(crate) const RECORD_RECIPIENT_DENIED: &str = "The record recipient is not authorized on this machine";
+pub(crate) const RECORD_RECIPIENT_FAILED: &str = "The record recipient could not be issued";
+pub(crate) const RESULT_NOT_ACKNOWLEDGED: &str = "The delegated result has not yet been received by its controller.";

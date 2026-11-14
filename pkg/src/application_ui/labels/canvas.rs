@@ -26,6 +26,8 @@ pub(crate) const VERSION_CHECK_CONTEXT: &str = "canvas version";
 pub(crate) const TICKET_PROJECT_MISMATCH: &str = "The ticket does not belong to the selected project.";
 pub(crate) const NO_LAYOUT: &str = "No layout is set up yet.";
 pub(crate) const ASK_SONYA: &str = "Ask Sonya";
+pub(crate) const PROJECT_FLYOVER_SURFACE: &str = "project flyover";
+pub(crate) const PROJECT_PAGE_SURFACE: &str = "project page";
 pub(crate) fn request_layout(tab: &str, surface: &str) -> String {
     format!("Please set up the {tab} layout for this {surface}.")
 }

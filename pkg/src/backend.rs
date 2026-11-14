@@ -7,12 +7,15 @@ use tokio::sync::{broadcast, mpsc};
 use aves::auth::AuthSudoService;
 use aves::bus::{
     BusControlError, BusRpcContext, BusSudoService, DomainPublication, EventBus, McpRouteMetadata,
-    RequestOperationDescriptor, TransportBindings,
+    RemoteOperationInstaller, RequestOperationDescriptor, TransportBindings,
 };
 use aves::config::{
     ConfigDirectory, ConfigDomain, ConfigRegistrationSudoService, config_operation_descriptors_with_root_error,
 };
+use aves::coordination::CoordinationDomain;
 use aves::flow::{FlowBootOptions, FlowDomain, NodeRegistrationSupply, flow_operation_descriptors_with_root_error};
+use aves::machine::MachineDomain;
+use aves::machine::messages::machine_operation_descriptors_with_root_error;
 use aves::runtime::{ConstructionInputs, DomainDescriptor, Runtime, RuntimeOptions};
 use aves::tasks::{TasksDomain as ScriptsDomain, generated_guest_rpc_factory};
 use corv::{
@@ -28,14 +31,16 @@ use tyto::{
 };
 
 use crate::application_ui::labels::gate as gate_labels;
+use crate::application_ui::labels::identity as identity_labels;
 use crate::application_ui::labels::{credentials as credentials_labels, diagnostics as labels, errors as error_labels};
+use crate::enclave::{EnclaveDomain, EnclaveManagementService, LoadRootInput};
 use crate::gate::{GateDomain, GateSudoService, gate_operation_descriptors_with_root_error};
 use crate::project::workspace::YachWorkspaceHook;
 use crate::project::{
     ProjectDomain, ProjectSudoService, ensure_sonya_project, project_operation_descriptors_with_root_error,
 };
-use crate::ticket::{TicketDomain, TicketSudoService, ticket_operation_descriptors_with_root_error};
-use crate::user::{UserDomain, UserSudoService, user_operation_descriptors_with_root_error};
+use crate::ticket::{ProjectId, TicketDomain, TicketSudoService, ticket_operation_descriptors_with_root_error};
+use crate::user::{LocalSonyaProjectId, UserDomain, UserSudoService, user_operation_descriptors_with_root_error};
 use crate::utils::agents as content_registry;
 use crate::utils::database::maintain_database;
 use crate::utils::error::{YachError, client_error_details};
@@ -82,10 +87,31 @@ pub(crate) fn knowledge_list_operation() -> Option<&'static RequestOperationDesc
         .iter()
         .find(|operation| operation.operation == "listKnowledge")
 }
+static MACHINE_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
+    LazyLock::new(machine_operation_descriptors_with_root_error::<YachError>);
 static MESSAGING_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
     LazyLock::new(messaging_operation_descriptors_with_root_error::<YachError>);
 static PROJECT_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
     LazyLock::new(project_operation_descriptors_with_root_error::<YachError>);
+static REMOTE_PROJECT_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
+    LazyLock::new(|| {
+        project_operation_descriptors_with_root_error::<YachError>()
+            .into_iter()
+            .filter(|operation| {
+                !matches!(
+                    operation.operation,
+                    "createProject"
+                        | "bindProjectRoot"
+                        | "unbindProject"
+                        | "listProjectCaches"
+                        | "addProjectCache"
+                        | "removeProjectCache"
+                        | "listExecutionRecords"
+                        | "openExecutionRecord"
+                )
+            })
+            .collect()
+    });
 static GATE_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
     LazyLock::new(gate_operation_descriptors_with_root_error::<YachError>);
 static TICKET_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
@@ -96,6 +122,8 @@ fn domains() -> Vec<DomainDescriptor<EventBus<YachBroadcast>>> {
     vec![
         // aves core domains
         DomainDescriptor::for_domain::<ConfigDomain>("config"),
+        DomainDescriptor::for_domain::<MachineDomain>("machine"),
+        DomainDescriptor::for_domain::<CoordinationDomain>("coordination"),
         DomainDescriptor::for_domain::<ScriptsDomain>("scripts"),
         // aves supplemental domains
         DomainDescriptor::for_domain::<DiscussDomain>("discuss"),
@@ -106,6 +134,7 @@ fn domains() -> Vec<DomainDescriptor<EventBus<YachBroadcast>>> {
         DomainDescriptor::for_domain::<TicketDomain>("ticket"),
         DomainDescriptor::for_domain::<GateDomain>("gate"),
         DomainDescriptor::for_domain::<UserDomain>("user"),
+        DomainDescriptor::for_domain::<EnclaveDomain>("enclave"),
         // aves flow domain (must be last)
         DomainDescriptor::for_domain::<FlowDomain>("flow"),
     ]
@@ -117,6 +146,7 @@ fn agent_publications() -> Vec<DomainPublication<BusRpcContext, YachError>> {
         ("yach discuss", "discuss", DISCUSS_OPERATIONS.as_slice()),
         ("yach flow", "flow", FLOW_OPERATIONS.as_slice()),
         ("yach knowledge", "knowledge", KNOWLEDGE_OPERATIONS.as_slice()),
+        ("yach machine", "machine", MACHINE_OPERATIONS.as_slice()),
         ("yach messaging", "messaging", MESSAGING_OPERATIONS.as_slice()),
         ("yach project", "project", PROJECT_OPERATIONS.as_slice()),
         ("yach ticket", "ticket", TICKET_OPERATIONS.as_slice()),
@@ -131,6 +161,19 @@ fn agent_publications() -> Vec<DomainPublication<BusRpcContext, YachError>> {
         operations,
     })
     .collect()
+}
+
+fn remote_operations() -> Vec<&'static [RequestOperationDescriptor<BusRpcContext, YachError>]> {
+    agent_publications()
+        .into_iter()
+        .map(|domain| {
+            if domain.route_slug == "project" {
+                REMOTE_PROJECT_OPERATIONS.as_slice()
+            } else {
+                domain.operations
+            }
+        })
+        .collect()
 }
 
 /// Composes Yach's backend domains and runtime.
@@ -148,7 +191,7 @@ impl YachBackend {
         } = options;
         maintain_database(&config_path).await;
         apply_all_migrations(&config_path).await?;
-        ensure_sonya_project(&config_path).await?;
+        let sonya_project = ensure_sonya_project(&config_path).await?;
         let mut jj_user_config = ConfigLayer::empty(ConfigSource::User);
         jj_user_config
             .set_value("user.name", "Yach")
@@ -174,6 +217,7 @@ impl YachBackend {
 
         let construction_inputs = ConstructionInputs::new()
             .with(ConfigDirectory(config_path.clone()))
+            .with(LocalSonyaProjectId(ProjectId(sonya_project.id)))
             .with(jj_settings.clone())
             .with(workspace_hook)
             .with(YachStartOptions {
@@ -216,7 +260,7 @@ impl YachBackend {
                         .collect(),
                 ),
                 data_root: config_path.clone(),
-                remote_operation_installer: None,
+                remote_operation_installer: Some(RemoteOperationInstaller::for_operations(remote_operations())),
             },
             domains(),
         )
@@ -230,6 +274,9 @@ impl YachBackend {
     /// Seals configuration registration and starts the installed domains.
     pub async fn start(&mut self) -> Result<(), YachError> {
         self.runtime.start().await?;
+        self.enclave_management_service()
+            .load_root(LoadRootInput {})
+            .await?;
         self.ticket_sudo_service()
             .reconcile_sequences(crate::ticket::ReconcileSequencesInput {})
             .await?;
@@ -322,6 +369,14 @@ impl YachBackend {
             .expect(labels::DISCUSS_SERVICE_REQUIRED)
     }
 
+    /// Returns the runtime-owned enclave root-custody management service.
+    pub(crate) fn enclave_management_service(&self) -> Arc<dyn EnclaveManagementService> {
+        self.runtime
+            .service_reader::<dyn EnclaveManagementService>()
+            .get()
+            .expect(identity_labels::ENCLAVE_SERVICE_REQUIRED)
+    }
+
     /// Stops the runtime and its owned ingress.
     pub async fn shutdown(&self) -> Result<(), YachError> {
         self.runtime.shutdown().await?;
@@ -338,4 +393,44 @@ async fn disabled_listener(protocol: &'static str) -> Result<(), BusControlError
             error_labels::FRONTEND_RPC_UNAVAILABLE,
         )),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{agent_publications, remote_operations};
+
+    #[test]
+    fn local_creation_is_available_but_directory_authority_is_not_remote() {
+        let publications = agent_publications();
+        let project = publications
+            .iter()
+            .find(|domain| domain.route_slug == "project")
+            .unwrap();
+        let create = project
+            .operations
+            .iter()
+            .find(|operation| operation.operation == "createProject")
+            .unwrap();
+        assert!(create.mcp_eligible);
+
+        let remote = remote_operations();
+        let remote_names: Vec<_> = remote
+            .iter()
+            .flat_map(|operations| operations.iter())
+            .map(|operation| operation.qualified_operation)
+            .collect();
+        for name in [
+            "project.createProject",
+            "project.bindProjectRoot",
+            "project.unbindProject",
+            "project.listProjectCaches",
+            "project.addProjectCache",
+            "project.removeProjectCache",
+            "project.listExecutionRecords",
+            "project.openExecutionRecord",
+        ] {
+            assert!(!remote_names.contains(&name), "{name} must not be remotely published");
+        }
+        assert!(remote_names.contains(&"project.listProjects"));
+    }
 }

@@ -32,6 +32,11 @@ pub(super) enum SequenceEvent {
         ticket_id: String,
         stage_number: u32,
     },
+    /// Retries a landing handoff left pending for the current stage's finished execution.
+    LandingRetry {
+        ticket_id: String,
+        stage_number: u32,
+    },
     SessionReady(DiscussSessionId),
     SessionsUnknown,
     Reconcile,

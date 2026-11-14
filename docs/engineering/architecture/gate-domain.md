@@ -1,30 +1,34 @@
 ---
 title: Gate Domain
-description: Policy-only Yach bus domain that records user gate decisions and evaluates whether a stage's gate is open.
+description: Policy-only Yach bus domain that records gate decisions and evaluates whether a stage's gate is open.
 type: architecture
-updated: 2026-11-11
+updated: 2026-11-14
 references:
   - pkg/src/gate/domain.rs
   - pkg/src/gate/handle.rs
   - pkg/src/gate/messages.rs
   - pkg/src/gate/types.rs
   - pkg/src/gate/actor.rs
-  - pkg/src/gate/queries/0011_gate_decisions.sql
+  - pkg/migrations/0011_gate_decisions.sql
   - pkg/src/gate/queries/insert_decision.sql
   - pkg/src/gate/queries/list_decisions.sql
   - pkg/src/gate/queries/evaluate_decisions.sql
+  - pkg/src/gate/queries/insert_agent_decision.sql
+  - pkg/src/gate/queries/unlock_candidates.sql
+  - pkg/migrations/0065_gate_decision_signers.sql
 ---
 
 # Gate Domain
 
-Gate is a policy-only Yach bus domain. It records user decisions (approve / decline / override) and answers one question: *is this stage's gate open?* It holds no node kinds, performs no workspace work, and owns no Flow lifecycle. Ticket stages are `(flow, gate)` pairs; Gate only evaluates the `gate` half.
+Gate is a policy-only Yach bus domain. It records user and authorized agent decisions (approve / decline / override) and answers one question: *is this stage's gate open?* It holds no node kinds, performs no workspace work, and owns no Flow lifecycle. Ticket stages are `(flow, gate)` pairs; Gate only evaluates the `gate` half.
 
 ## Bus surface
 
-Every operation on Gate is **privileged** — exposed through the generated sudo service, never through a public RPC request. `GateRequestPayload` variants carry `#[serde(skip)]` and `#[privileged(reason = "...")]`.
+`AgentDecide` is public; the other operations below and Sonya authority management are privileged and exposed through the generated sudo service.
 
 | Operation | Purpose | Inputs |
 |---|---|---|
+| `AgentDecide` | Record an authorized agent decision for the current execution. | `ticket_id`, `stage_number`, `execution_id`, `decision` |
 | `EvaluateGate` | Internal policy check driven by Ticket. | `rule: GateRule`, `evidence: StageOutcomeEvidence` |
 | `ListDecisions` | Read decision history for one stage. | `ticket_id`, `stage_number` |
 | `Approve` | Record approval bound to terminal execution evidence. | `ticket_id`, `stage_number`, `basis: ApprovalBasis` |
@@ -32,6 +36,8 @@ Every operation on Gate is **privileged** — exposed through the generated sudo
 | `OverrideGate` | Force-open a gate regardless of rule or completion state. | `ticket_id`, `stage_number` |
 
 The name `OverrideGate` (not `Override`) exists because `override` is a Rust reserved word and the generated sudo-service method must remain valid Rust.
+
+Agent decisions require a general Sonya grant and no applicable project, ticket, or flow denial; denial wins. The insert rechecks authority atomically in SQL. The target must be the active ticket's current running execution; normal approval requires terminal evidence. An agent approval of a Just do it stage records an override. Agent decisions never unlock Bill 01: unlock candidates include only user-signed approvals or overrides. Authority changes require user-root authorization.
 
 ## Rules and evaluation
 
@@ -51,7 +57,7 @@ enum GateRule { FlowCompletes, FlowCompletesWithApproval }
 6. `FlowCompletesWithApproval` + a stored approval whose basis fully matches the current evidence → `Open`.
 7. `FlowCompletesWithApproval` (no approval, work completed) → `WaitingForApproval`.
 
-A basis "fully matches" when all three fields — `ticket_id`, `stage_number`, `execution_id` — equal the current evidence; a basis is "mismatched" when any stored approval has at least one differing field. One stale approval plus one matching approval does **not** trigger mismatch: `matching_approval` is true, so the `stale_approval && !matching_approval` guard fails. `Decline` decisions are persisted and listed but **do not affect evaluation**. Closing or reopening a stage is Ticket's concern; Gate only records the user's expressed decision.
+A basis "fully matches" when all three fields — `ticket_id`, `stage_number`, `execution_id` — equal the current evidence; a basis is "mismatched" when any stored approval has at least one differing field. One stale approval plus one matching approval does **not** trigger mismatch: `matching_approval` is true, so the `stale_approval && !matching_approval` guard fails. `Decline` decisions are persisted and listed but **do not affect evaluation**. Closing or reopening a stage is Ticket's concern.
 
 ## Durable decision history
 
@@ -68,7 +74,7 @@ CHECK (
 
 `kind` text values are `'approval'`, `'decline'`, `'override'` — the only values the DDL `CHECK` permits. `DecisionKind::as_str` produces exactly those three; `DecisionKind::parse` rejects anything else with `GateError::StoredDecisionInvalid`.
 
-Each `GateDecision` carries `id`, `ticket_id`, `stage_number`, `kind`, `signer`, optional `basis`, and `recorded_at` (UTC seconds). The current release writes `DecisionSigner::Unsigned` for every decision, including approvals. `DecisionSigner::User` exists as a forward slot in the enum but no code path produces it today; there is no cryptographic commitment behind either variant. No user identity or authentication scheme is invented here.
+Each `GateDecision` carries `id`, `ticket_id`, `stage_number`, `kind`, `signer`, optional `basis`, and `recorded_at` (UTC seconds). `DecisionSigner` is `User` or `Agent`, an origin label rather than a cryptographic signature. Migration 0065 maps legacy `unsigned` rows to `agent`.
 
 On read, `DecisionKind::parse` returns `GateError::StoredDecisionInvalid` for unknown `kind` text and `DecisionSigner::parse` returns `GateError::StoredSignerInvalid` for unknown `signer` text. Malformed basis rows (mixed null/non-null triple) surface as `BasisMismatch`; non-UUID `execution_id` text surfaces as `StoredDecisionInvalid`.
 
@@ -97,11 +103,11 @@ Production SQL lives in `pkg/src/gate/queries/*.sql` and is bound to module-leve
 - `INSERT_DECISION_SQL` — single-row insert, 9 positional parameters.
 - `LIST_DECISIONS_SQL` — returns every decision for `(ticket_id, stage_number)` ordered by `recorded_at, rowid`.
 - `EVALUATE_DECISIONS_SQL` — returns only `(kind, basis_*)` columns, same order, for the policy loop.
-- `GATE_DECISIONS_SQL` — the migration DDL, registered in the shared migration queue.
+- Migration DDL is registered in the shared migration queue, not in the Gate query directory.
 
 ## Protocol usage
 
-Callers interact with Gate through the generated sudo service (`GateSudoService`), never through a public RPC procedure. Schematic, not a runnable transcript:
+User and internal callers interact through the generated sudo service (`GateSudoService`); authorized agents use public `AgentDecide`. Schematic, not a runnable transcript:
 
 ```
 # Stage has terminal evidence execution_id=E1; rule is FlowCompletesWithApproval.
@@ -109,7 +115,7 @@ gate.EvaluateGate(rule=FlowCompletesWithApproval, evidence={..., stage_number=2,
 # → GateEvaluation::WaitingForApproval
 
 gate.Approve(ticket_id, stage_number=2, basis={..., stage_number=2, execution_id=E1})
-# → GateDecisionRecorded { decision: GateDecision { kind: Approval, signer: Unsigned, basis: Some(...) } }
+# → GateDecisionRecorded { decision: GateDecision { kind: Approval, signer: User, basis: Some(...) } }
 
 gate.EvaluateGate(rule=FlowCompletesWithApproval, evidence={..., stage_number=2, execution_id=E1, flow_completed=true})
 # → GateEvaluation::Open

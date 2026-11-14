@@ -15,6 +15,11 @@ pub(crate) const FLOW_CONFIG_LOADING: &str = "Loading Flow settings…";
 pub(crate) const FLOW_CONFIG_LOAD_FAILED: &str = "Flow settings could not be loaded.";
 pub(crate) const FLOW_RETENTION_INVALID: &str = "Enter a whole number from 0 to 4,294,967,295.";
 pub(crate) const FLOW_RETENTION_APPLY_PENDING: &str = "Waiting for Flow to confirm the applied value…";
+pub(crate) const DISCARDED_RECORD_RETENTION: &str = "Discarded-record retention";
+pub(crate) const DISCARDED_RECORD_RETENTION_UNIT: &str = "days";
+pub(crate) const RECORD_RETENTION_LOADING: &str = "Loading discarded-record retention…";
+pub(crate) const RECORD_RETENTION_LOAD_FAILED: &str = "Discarded-record retention could not be loaded.";
+pub(crate) const RECORD_RETENTION_INVALID: &str = "Enter a whole number from 0 to 4,294,967,295.";
 pub(crate) const COLOR_THEME: &str = "Color theme";
 pub(crate) const TYPOGRAPHY: &str = "Typography";
 pub(crate) const THEME_KIT_DARK: &str = "Kit Dark";
@@ -55,6 +60,10 @@ pub(crate) fn flow_owner_update_failed(error: &str) -> String {
 
 pub(crate) fn flow_retention_save_failed(error: &str) -> String {
     format!("Completed-run retention could not be saved: {error}")
+}
+
+pub(crate) fn record_retention_save_failed(error: &str) -> String {
+    format!("Discarded-record retention could not be saved: {error}")
 }
 
 pub(crate) fn unavailable_fonts(families: &[&str]) -> String {

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use agent_client_protocol::schema::v1::{EnvVariable, McpServer, McpServerStdio};
+use agent_client_protocol::v1::schema::{EnvVariable, McpServer, McpServerStdio};
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, EventEmitter, IntoElement, Render, Window, div, px};
 use gpui_kit::component::{
@@ -473,95 +473,6 @@ fn can_submit(saving: bool, pending_confirmation: bool) -> bool {
     !saving && !pending_confirmation
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn provider_fixture() -> Value {
-        json!({
-            "type": "acp",
-            "serverId": "server-1",
-            "name": "Original server",
-            "default_session_config": {
-                "model": "careful",
-                "options": {"reasoning": "high", "temperature": 0.2}
-            },
-            "workspace_copy_sources": ["notes"],
-            "application_mcp_enabled": true
-        })
-    }
-
-    #[test]
-    fn one_field_edit_preserves_provider_metadata_and_nested_configuration() {
-        let mut draft = provider_fixture();
-        draft["name"] = json!("Edited name");
-
-        let (_, assembled) = assemble_provider(
-            "provider-id",
-            &draft,
-            r#"{"model":"careful","options":{"reasoning":"high","temperature":0.2}}"#,
-            r#"["notes"]"#,
-            std::iter::empty(),
-        )
-        .expect("valid production provider fixture");
-
-        assert_eq!(assembled["name"], "Edited name");
-        assert_eq!(assembled["serverId"], "server-1");
-        assert_eq!(
-            assembled["default_session_config"],
-            json!({
-                "model": "careful",
-                "options": {"reasoning": "high", "temperature": 0.2}
-            })
-        );
-        assert_eq!(assembled["workspace_copy_sources"], json!(["notes"]));
-        assert_eq!(assembled["application_mcp_enabled"], true);
-    }
-
-    #[test]
-    fn application_mcp_choice_is_applied_without_changing_other_provider_fields() {
-        let draft = provider_fixture();
-        let (_, assembled) = assemble_provider(
-            "provider-id",
-            &draft,
-            r#"{"model":"careful","options":{"reasoning":"high","temperature":0.2}}"#,
-            r#"["notes"]"#,
-            [("application_mcp_enabled", "false".to_owned())],
-        )
-        .expect("valid provider with tools disabled");
-
-        let (_, mut expected) = assemble_provider(
-            "provider-id",
-            &draft,
-            r#"{"model":"careful","options":{"reasoning":"high","temperature":0.2}}"#,
-            r#"["notes"]"#,
-            std::iter::empty(),
-        )
-        .expect("valid original provider");
-        expected["application_mcp_enabled"] = json!(false);
-        assert_eq!(assembled, expected);
-    }
-
-    #[test]
-    fn invalid_provider_draft_cannot_be_assembled() {
-        let mut draft = provider_fixture();
-        draft["type"] = json!("not-a-provider-transport");
-
-        assert!(matches!(
-            assemble_provider("provider-id", &draft, "{}", "null", std::iter::empty()),
-            Err(AssemblyError::Definition)
-        ));
-    }
-
-    #[test]
-    fn pending_failed_confirmation_blocks_blind_resubmission() {
-        assert!(!can_submit(false, true));
-        assert!(can_submit(false, false));
-        assert!(!can_submit(true, false));
-    }
-}
-
 impl Render for ProviderEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let identifier = self
@@ -742,4 +653,93 @@ pub(crate) fn view(
     context: BusRpcContext,
 ) -> Entity<ProviderEditor> {
     cx.new(|_| ProviderEditor::new(name, value, runtime, context))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn provider_fixture() -> Value {
+        json!({
+            "type": "acp",
+            "serverId": "server-1",
+            "name": "Original server",
+            "default_session_config": {
+                "model": "careful",
+                "options": {"reasoning": "high", "temperature": 0.2}
+            },
+            "workspace_copy_sources": ["notes"],
+            "application_mcp_enabled": true
+        })
+    }
+
+    #[test]
+    fn one_field_edit_preserves_provider_metadata_and_nested_configuration() {
+        let mut draft = provider_fixture();
+        draft["name"] = json!("Edited name");
+
+        let (_, assembled) = assemble_provider(
+            "provider-id",
+            &draft,
+            r#"{"model":"careful","options":{"reasoning":"high","temperature":0.2}}"#,
+            r#"["notes"]"#,
+            std::iter::empty(),
+        )
+        .expect("valid production provider fixture");
+
+        assert_eq!(assembled["name"], "Edited name");
+        assert_eq!(assembled["serverId"], "server-1");
+        assert_eq!(
+            assembled["default_session_config"],
+            json!({
+                "model": "careful",
+                "options": {"reasoning": "high", "temperature": 0.2}
+            })
+        );
+        assert_eq!(assembled["workspace_copy_sources"], json!(["notes"]));
+        assert_eq!(assembled["application_mcp_enabled"], true);
+    }
+
+    #[test]
+    fn application_mcp_choice_is_applied_without_changing_other_provider_fields() {
+        let draft = provider_fixture();
+        let (_, assembled) = assemble_provider(
+            "provider-id",
+            &draft,
+            r#"{"model":"careful","options":{"reasoning":"high","temperature":0.2}}"#,
+            r#"["notes"]"#,
+            [("application_mcp_enabled", "false".to_owned())],
+        )
+        .expect("valid provider with tools disabled");
+
+        let (_, mut expected) = assemble_provider(
+            "provider-id",
+            &draft,
+            r#"{"model":"careful","options":{"reasoning":"high","temperature":0.2}}"#,
+            r#"["notes"]"#,
+            std::iter::empty(),
+        )
+        .expect("valid original provider");
+        expected["application_mcp_enabled"] = json!(false);
+        assert_eq!(assembled, expected);
+    }
+
+    #[test]
+    fn invalid_provider_draft_cannot_be_assembled() {
+        let mut draft = provider_fixture();
+        draft["type"] = json!("not-a-provider-transport");
+
+        assert!(matches!(
+            assemble_provider("provider-id", &draft, "{}", "null", std::iter::empty()),
+            Err(AssemblyError::Definition)
+        ));
+    }
+
+    #[test]
+    fn pending_failed_confirmation_blocks_blind_resubmission() {
+        assert!(!can_submit(false, true));
+        assert!(can_submit(false, false));
+        assert!(!can_submit(true, false));
+    }
 }

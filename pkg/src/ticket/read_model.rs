@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use aves::auth::MachineIssuerId;
 use aves::bus::BusRpcContext;
 use aves::flow::{FlowExecutionStatus, GetFlowInput, dispatch_get_flow};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::application_ui::labels::ticket as labels;
 use crate::gate::{
@@ -15,17 +17,16 @@ use crate::project::canvas::{
     CanvasLanding, CanvasSelection, CanvasSession, CanvasStage, CanvasStageStatus, CanvasSurface, CanvasTicket,
 };
 use crate::project::{
-    GetProjectInput, ListProjectSlotDefinitionsInput, ProjectCanvasScripts, ProjectLandingState, ProjectSudoService,
-    ReadCurrentScriptsInput, ReadLandingColumnsInput, ReadStageLandingInput, RecordColumns, dispatch_get_project,
-    dispatch_list_project_slot_definitions,
+    CapturedCanvasScripts, GetProjectInput, ListProjectSlotDefinitionsInput, ProjectCanvasScripts, ProjectLandingState,
+    ProjectSudoService, ReadCurrentScriptsInput, ReadDelegationReviewInput, ReadLandingColumnsInput,
+    ReadStageLandingInput, RecordColumns, dispatch_get_project, dispatch_list_project_slot_definitions,
 };
 
 use super::capabilities::CapabilityStore;
 use super::record_levels::{self, RecordDisplayLevel, TicketRecordView};
 use super::session::{SessionDriver, SessionStore};
 use super::types::{
-    ApprovalBehavior, ChildSource, EntryStatus, OpeningEffectOutcome, SequenceDefinition, StageLandingState, Ticket,
-    TicketEntry, TicketError,
+    ApprovalBehavior, ChildSource, EntryStatus, SequenceDefinition, StageLandingState, Ticket, TicketEntry, TicketError,
 };
 
 /// The kind of current fact; waiting for work is never a user decision.
@@ -73,6 +74,19 @@ pub struct TicketReadView {
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 pub struct TicketStageDetail {
     pub stage_number: u32,
+    #[serde(default)]
+    pub delegation_id: Option<Uuid>,
+    #[serde(default)]
+    pub delegation_phase: Option<crate::project::delegation::DelegationPhase>,
+    #[serde(default)]
+    pub review_available: Option<bool>,
+    /// Explicit target, or the ticket's local default when absent.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub placement_machine: Option<MachineIssuerId>,
+    /// Committed base declared when this placement was selected, if any.
+    #[serde(default)]
+    pub known_base_commit: Option<String>,
     pub approval_behavior: Option<ApprovalBehavior>,
     pub flow_name: Option<String>,
     pub actor: Option<String>,
@@ -95,6 +109,8 @@ pub struct TicketCommitDetail {
 /// A ticket detail response; view context is deliberately not persisted here.
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 pub struct TicketDetail {
+    #[serde(default)]
+    pub archived: bool,
     pub view: TicketReadView,
     pub stages: Option<Vec<TicketStageDetail>>,
     pub commits: Vec<TicketCommitDetail>,
@@ -113,16 +129,19 @@ pub struct TicketField {
 /// The exact canvas inputs captured in a version-5 landing, including no script.
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 pub struct TicketCapturedCanvas {
+    /// Frozen Project schema revision, unavailable in older records.
+    #[serde(default)]
+    pub schema_version_id: Option<u64>,
     pub schemas: BTreeMap<String, serde_json::Value>,
     pub fields: Vec<TicketField>,
-    pub scripts: Option<ProjectCanvasScripts>,
+    pub scripts: Option<CapturedCanvasScripts>,
 }
 
 /// Distinguishes a known lack of scripts from an unavailable historical capture.
 pub(crate) enum TicketCanvasScripts<'a> {
     Current(Option<&'a ProjectCanvasScripts>),
-    Captured(Option<&'a ProjectCanvasScripts>),
-    RawCapture(Box<Option<ProjectCanvasScripts>>),
+    Captured(Option<&'a CapturedCanvasScripts>),
+    RawCapture(Box<Option<CapturedCanvasScripts>>),
     Unavailable,
 }
 
@@ -171,7 +190,9 @@ impl TicketDetail {
                             EntryStatus::Running => CanvasStageStatus::Running,
                             EntryStatus::Finished { .. } => CanvasStageStatus::Finished,
                             EntryStatus::LaunchFailed => CanvasStageStatus::Failed,
-                            EntryStatus::NeverStartedDeclined => CanvasStageStatus::Waiting,
+                            EntryStatus::NeverStartedDeclined | EntryStatus::NeverStartedCancelled => {
+                                CanvasStageStatus::Waiting
+                            }
                         };
                         let canvas_gate = gate.map(|gate| {
                             let state = match gate.history.last().map(|decision| decision.kind) {
@@ -297,6 +318,17 @@ impl TicketDetail {
 
     /// Select current or captured scripts without confusing missing capture with no script.
     pub(crate) fn canvas_scripts(&self, selected: Option<&CanvasSelection>) -> TicketCanvasScripts<'_> {
+        if self.archived {
+            return match self.historical_stage(selected) {
+                Some(Some(stage)) => stage
+                    .captured
+                    .as_ref()
+                    .map_or(TicketCanvasScripts::Unavailable, |capture| {
+                        TicketCanvasScripts::Captured(capture.scripts.as_ref())
+                    }),
+                _ => TicketCanvasScripts::Unavailable,
+            };
+        }
         if matches!(self.view.record.level, RecordDisplayLevel::GitOnly) {
             return TicketCanvasScripts::Current(self.current_scripts.as_ref());
         }
@@ -370,16 +402,20 @@ impl TicketDetail {
             .as_ref()?
             .iter()
             .find(|stage| stage.stage_number == entry.stage_number)?;
-        let historical = matches!(entry.status, EntryStatus::Finished { .. })
+        let historical = self.archived
+            || matches!(entry.status, EntryStatus::Finished { .. })
             || (entry.execution_id.is_some()
                 && (entry.stage_number != self.view.ticket.current_stage
-                    || matches!(self.view.ticket.state, super::types::TicketState::Closed { .. })));
+                    || matches!(
+                        self.view.ticket.state,
+                        super::types::TicketState::Closed { .. } | super::types::TicketState::Cancelling { .. }
+                    )));
         Some(if historical { Some(stage) } else { None })
     }
 }
 
-fn decode_recorded_scripts(record: &RecordColumns) -> Option<Option<ProjectCanvasScripts>> {
-    if record.schema_version.as_deref() != Some("5")
+fn decode_recorded_scripts(record: &RecordColumns) -> Option<Option<CapturedCanvasScripts>> {
+    if !matches!(record.schema_version.as_deref(), Some("5" | "6"))
         || record.column_errors.contains_key("capture_status")
         || record.column_errors.contains_key("canvas_scripts")
     {
@@ -391,11 +427,7 @@ fn decode_recorded_scripts(record: &RecordColumns) -> Option<Option<ProjectCanva
     }
     match column("canvas_scripts")? {
         None => Some(None),
-        Some(value) => {
-            let mut scripts: ProjectCanvasScripts = serde_json::from_str(value).ok()?;
-            scripts.upgrade().ok()?;
-            Some(Some(scripts))
-        }
+        Some(value) => Some(Some(CapturedCanvasScripts::from_recorded(value)?)),
     }
 }
 
@@ -406,9 +438,9 @@ fn canvas_controller(driver: SessionDriver) -> CanvasController {
     }
 }
 
-/// Decode only complete version-5 captures; version 4 and malformed captures stay absent.
+/// Decode complete version-5 or version-6 captures without consulting current schemas.
 fn decode_capture(record: &RecordColumns) -> Option<TicketCapturedCanvas> {
-    if record.schema_version.as_deref() != Some("5") || !record.column_errors.is_empty() {
+    if !matches!(record.schema_version.as_deref(), Some("5" | "6")) || !record.column_errors.is_empty() {
         return None;
     }
     let column = |name: &str| record.columns.get(name).and_then(|values| values.first());
@@ -418,12 +450,12 @@ fn decode_capture(record: &RecordColumns) -> Option<TicketCapturedCanvas> {
     let schemas: BTreeMap<String, serde_json::Value> = serde_json::from_str(column("slot_schemas")?.as_ref()?).ok()?;
     let values: BTreeMap<String, serde_json::Value> = serde_json::from_str(column("ticket_values")?.as_ref()?).ok()?;
     let scripts = match column("canvas_scripts")? {
-        Some(value) => {
-            let mut scripts: ProjectCanvasScripts = serde_json::from_str(value).ok()?;
-            scripts.upgrade().ok()?;
-            Some(scripts)
-        }
+        Some(value) => Some(CapturedCanvasScripts::from_recorded(value)?),
         None => None,
+    };
+    let schema_version_id = match column("project_schema_version") {
+        Some(Some(value)) => Some(value.parse().ok()?),
+        Some(None) | None => None,
     };
     let fields = values
         .into_iter()
@@ -436,31 +468,103 @@ fn decode_capture(record: &RecordColumns) -> Option<TicketCapturedCanvas> {
         })
         .collect::<Option<Vec<_>>>()?;
     Some(TicketCapturedCanvas {
+        schema_version_id,
         schemas,
         fields,
         scripts,
     })
 }
 
-fn blocked_reason(entry: &TicketEntry, landing: Option<&StageLandingState>) -> Option<String> {
-    if let Some(failure) = entry
-        .sequence_state
-        .as_ref()
-        .and_then(|state| state.effect_outcome.as_ref())
-        .filter(|outcome| !matches!(outcome, OpeningEffectOutcome::Done { .. }))
+/// Reconstructs only a verified version-6 snapshot, without consulting live Ticket state.
+pub(crate) fn archived_detail(
+    record: RecordColumns,
+    project_id: &str,
+    project_name: String,
+    flow_id: aves::flow::FlowId,
+    execution_id: aves::flow::FlowExecutionId,
+) -> Option<TicketDetail> {
+    if record.schema_version.as_deref() != Some("6") {
+        return None;
+    }
+    let column = |name: &str| match record.columns.get(name)?.as_slice() {
+        [Some(value)] if !record.column_errors.contains_key(name) => Some(value.as_str()),
+        _ => None,
+    };
+    if column("schema_version")? != "6"
+        || column("flow_id")? != flow_id.to_string()
+        || column("execution_id")? != execution_id.to_string()
     {
-        return match failure {
-            OpeningEffectOutcome::Done { .. } => unreachable!(),
-            OpeningEffectOutcome::LandingAbsent { reason } => Some(
-                reason
-                    .clone()
-                    .unwrap_or_else(|| labels::LANDING_REQUIRED.to_owned()),
-            ),
-            OpeningEffectOutcome::NoWork => Some(labels::LANDING_REQUIRED.to_owned()),
-            OpeningEffectOutcome::RefOccupied => Some(labels::FACT_REF_OCCUPIED.to_owned()),
-            OpeningEffectOutcome::CommitIdentityMismatch => Some(labels::FACT_REF_MISMATCH.to_owned()),
-            OpeningEffectOutcome::CommitBackFailed { .. } => Some(labels::FACT_COMMIT_FAILED.to_owned()),
-        };
+        return None;
+    }
+    if column("project_id")? != project_id {
+        return None;
+    }
+    let ticket: Ticket = serde_json::from_str(column("ticket_shape")?).ok()?;
+    let stage_number: u32 = column("stage_number")?.parse().ok()?;
+    if ticket.project_id.0 != project_id || ticket.id.0 != column("ticket_id")? {
+        return None;
+    }
+    let entry = ticket
+        .entries
+        .iter()
+        .find(|entry| entry.stage_number == stage_number)?;
+    if entry.child_flow_id != Some(flow_id) || entry.execution_id != Some(execution_id) {
+        return None;
+    }
+    let capture = decode_capture(&record)?;
+    let shape = serde_json::to_value(&ticket).ok()?;
+    let stages = ticket
+        .entries
+        .iter()
+        .map(|entry| TicketStageDetail {
+            stage_number: entry.stage_number,
+            delegation_id: None,
+            delegation_phase: None,
+            review_available: None,
+            placement_machine: None,
+            known_base_commit: None,
+            approval_behavior: None,
+            flow_name: None,
+            actor: None,
+            session_id: None,
+            session_state: None,
+            controller: None,
+            capabilities: None,
+            landing: None,
+            blocked_reason: None,
+            captured: (entry.stage_number == stage_number).then(|| capture.clone()),
+        })
+        .collect::<Vec<_>>();
+    let gates = vec![None; ticket.entries.len()];
+    Some(TicketDetail {
+        archived: true,
+        view: TicketReadView {
+            ticket,
+            project_name,
+            gates,
+            current_fact: CurrentFact {
+                kind: CurrentFactKind::Closed,
+                text: labels::ARCHIVED_RECORD.to_owned(),
+            },
+            record: TicketRecordView {
+                level: RecordDisplayLevel::Full,
+                reason: None,
+                shape: Some(shape),
+                files: vec![record],
+                commits: Vec::new(),
+                scripts: None,
+            },
+        },
+        stages: Some(stages),
+        commits: Vec::new(),
+        current_fields: None,
+        current_scripts: None,
+    })
+}
+
+fn blocked_reason(entry: &TicketEntry, landing: Option<&StageLandingState>) -> Option<String> {
+    if entry.handoff_pending() {
+        return Some(labels::LANDING_HANDOFF_PENDING.to_owned());
     }
     match landing {
         Some(StageLandingState::NotLanded { reason }) => Some(
@@ -493,7 +597,7 @@ pub(super) async fn detail(
     for id in &view.record.commits {
         let mut has_record = None;
         for entry in &view.ticket.entries {
-            let effect_matches = matches!(entry.sequence_state.as_ref().and_then(|state| state.effect_outcome.as_ref()), Some(OpeningEffectOutcome::Done { commit_id, .. }) if id == commit_id);
+            let effect_matches = entry.landed_commit() == Some(id.as_str());
             if let (Some(flow_id), Some(execution_id)) = (entry.child_flow_id, entry.execution_id)
                 && let Ok(output) = project
                     .read_landing_columns(ReadLandingColumnsInput { flow_id, execution_id })
@@ -518,6 +622,7 @@ pub(super) async fn detail(
     }
     if !matches!(view.record.level, RecordDisplayLevel::Full) {
         return Ok(TicketDetail {
+            archived: false,
             view,
             stages: None,
             commits,
@@ -599,6 +704,7 @@ pub(super) async fn detail(
                     ProjectLandingState::Landed { landing } => StageLandingState::Landed {
                         record_location: landing.record_location,
                         has_work: landing.work.is_some(),
+                        work_commit: landing.work.map(|work| work.state),
                     },
                     ProjectLandingState::NotLanded { reason } => StageLandingState::NotLanded { reason },
                     ProjectLandingState::Unavailable => StageLandingState::Unavailable,
@@ -633,8 +739,33 @@ pub(super) async fn detail(
         } else {
             None
         };
+        let (placement_machine, known_base_commit) =
+            super::placement::read_placement(config_dir, &view.ticket.id, entry.stage_number).await?;
+        let delegation_id = super::reconcile::stage_delegation(config_dir, &view.ticket, entry.stage_number).await?;
+        let delegation_phase = match delegation_id {
+            Some(id) => crate::project::delegation::read(config_dir, id)
+                .await
+                .map_err(|_| TicketError::LaunchAmbiguous)?
+                .map(|record| record.phase),
+            None => None,
+        };
+        let review_available = match delegation_id {
+            Some(id) => Some(
+                project
+                    .read_delegation_review(ReadDelegationReviewInput { delegation_id: id })
+                    .await
+                    .map(|output| output.available)
+                    .unwrap_or(false),
+            ),
+            None => None,
+        };
         stages.push(TicketStageDetail {
             stage_number: entry.stage_number,
+            delegation_id,
+            delegation_phase,
+            review_available,
+            placement_machine,
+            known_base_commit,
             approval_behavior,
             flow_name,
             actor,
@@ -648,6 +779,7 @@ pub(super) async fn detail(
         });
     }
     Ok(TicketDetail {
+        archived: false,
         view,
         stages: Some(stages),
         commits,
@@ -754,6 +886,8 @@ fn fact(ticket: &Ticket, gates: &[Option<GateReadView>]) -> CurrentFact {
         (CurrentFactKind::Failure, labels::FACT_FAILURE)
     } else if matches!(ticket.state, super::types::TicketState::Closed { .. }) {
         (CurrentFactKind::Closed, labels::FACT_CLOSED)
+    } else if matches!(ticket.state, super::types::TicketState::Cancelling { .. }) {
+        (CurrentFactKind::Waiting, labels::FACT_CANCELLING)
     } else if let Some(index) = current {
         let entry = &ticket.entries[index];
         let gate = gates.get(index).and_then(Option::as_ref);
@@ -783,27 +917,105 @@ fn has_failure(entry: &TicketEntry) -> bool {
     if entry.launch_failure.is_some() || entry.status == EntryStatus::LaunchFailed {
         return true;
     }
-    entry.sequence_state.as_ref().is_some_and(|state| {
-        matches!(state.landing, StageLandingState::NotLanded { .. })
-            || matches!(
-                state.effect_outcome.as_ref(),
-                Some(
-                    OpeningEffectOutcome::LandingAbsent { .. }
-                        | OpeningEffectOutcome::NoWork
-                        | OpeningEffectOutcome::RefOccupied
-                        | OpeningEffectOutcome::CommitIdentityMismatch
-                        | OpeningEffectOutcome::CommitBackFailed { .. }
-                )
-            )
-    })
+    entry.handoff_pending()
+        || entry
+            .sequence_state
+            .as_ref()
+            .is_some_and(|state| matches!(state.landing, StageLandingState::NotLanded { .. }))
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::decode_recorded_scripts;
-    use crate::project::RecordColumns;
+    use aves::flow::{FlowExecutionId, FlowId};
+    use uuid::Uuid;
+
+    use super::{archived_detail, blocked_reason, decode_recorded_scripts, has_failure};
+    use crate::application_ui::labels::ticket as labels;
+    use crate::gate::GateEvaluation;
+    use crate::project::{CapturedCanvasScripts, RecordColumns};
+    use crate::ticket::types::{
+        ChildSource, EntryStatus, SequenceDefinition, SequenceState, StageLandingState, TicketEntry,
+    };
+
+    fn stage_entry(landing: StageLandingState, handoff_pending: bool) -> TicketEntry {
+        TicketEntry {
+            stage_number: 1,
+            definition: SequenceDefinition::Publication {
+                child: ChildSource::Referenced {
+                    flow_id: FlowId(Uuid::nil()),
+                },
+            },
+            status: EntryStatus::Finished {
+                outcome: crate::ticket::types::FinishedStage::Completed,
+            },
+            child_flow_id: None,
+            execution_id: None,
+            session_id: None,
+            session_state: None,
+            launch_failure: None,
+            sequence_state: Some(SequenceState {
+                landing,
+                gate: GateEvaluation::Open,
+                handoff_pending,
+            }),
+            reopen_reason: None,
+        }
+    }
+
+    #[test]
+    fn unconfirmed_landing_handoff_is_visible_as_pending_and_failing() {
+        let entry = stage_entry(StageLandingState::Unavailable, true);
+        assert_eq!(
+            blocked_reason(&entry, Some(&StageLandingState::Unavailable)).as_deref(),
+            Some(labels::LANDING_HANDOFF_PENDING)
+        );
+        assert!(has_failure(&entry));
+    }
+
+    #[test]
+    fn delegation_detail_fields_round_trip_and_default_for_older_records() {
+        let old = serde_json::json!({"stage_number":1,"approval_behavior":null,"flow_name":null,"actor":null,"session_id":null,"session_state":null,"controller":null,"capabilities":null,"landing":null,"blocked_reason":null,"captured":null});
+        let mut stage: super::TicketStageDetail = serde_json::from_value(old).unwrap();
+        assert!(stage.delegation_id.is_none());
+        assert!(stage.delegation_phase.is_none());
+        assert!(stage.review_available.is_none());
+        let id = Uuid::new_v4();
+        stage.delegation_id = Some(id);
+        stage.delegation_phase = Some(crate::project::delegation::DelegationPhase::Running);
+        stage.review_available = Some(false);
+        let restored: super::TicketStageDetail = serde_json::from_value(serde_json::to_value(stage).unwrap()).unwrap();
+        assert_eq!(restored.delegation_id, Some(id));
+        assert_eq!(
+            restored.delegation_phase,
+            Some(crate::project::delegation::DelegationPhase::Running)
+        );
+        assert_eq!(restored.review_available, Some(false));
+    }
+
+    #[test]
+    fn confirmed_landing_shows_its_commit_and_no_blocker() {
+        let landed = StageLandingState::Landed {
+            record_location: "record".to_owned(),
+            has_work: true,
+            work_commit: Some("commit-1".to_owned()),
+        };
+        let entry = stage_entry(landed.clone(), false);
+        assert_eq!(entry.landed_commit(), Some("commit-1"));
+        assert!(!entry.handoff_pending());
+        assert_eq!(blocked_reason(&entry, Some(&landed)), None);
+        assert!(!has_failure(&entry));
+    }
+
+    #[test]
+    fn not_landed_stage_keeps_its_landing_reason() {
+        let not_landed = StageLandingState::NotLanded { reason: None };
+        let entry = stage_entry(not_landed.clone(), false);
+        assert_eq!(entry.landed_commit(), None);
+        assert!(has_failure(&entry));
+        assert!(blocked_reason(&entry, Some(&not_landed)).is_some());
+    }
 
     #[test]
     fn raw_record_preserves_known_no_script_and_rejects_unreadable_capture() {
@@ -821,5 +1033,108 @@ mod tests {
             .column_errors
             .insert("canvas_scripts".into(), "unreadable".into());
         assert!(decode_recorded_scripts(&record).is_none());
+    }
+
+    fn capture_record(scripts: &str) -> RecordColumns {
+        RecordColumns {
+            schema_version: Some("5".into()),
+            columns: BTreeMap::from([
+                ("capture_status".into(), vec![Some("captured".into())]),
+                ("canvas_scripts".into(), vec![Some(scripts.into())]),
+            ]),
+            column_types: BTreeMap::new(),
+            column_errors: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn archive_hydrates_only_matching_version_six_snapshot_and_keeps_null_script() {
+        let flow = FlowId(Uuid::new_v4());
+        let execution = FlowExecutionId(Uuid::new_v4());
+        let ticket = serde_json::json!({
+            "id": "ticket-1", "projectId": "project-1", "title": "Frozen title",
+            "state": "active", "currentStage": 1, "entries": [{
+                "stageNumber": 1,
+                "definition": {"stage": {"stage": {"child": {"referenced": {"flow_id": flow}}, "gate": "flowCompletes", "permissionSetIds": []}}},
+                "status": "running", "childFlowId": flow, "executionId": execution, "sessionId": null
+            }]
+        });
+        let mut columns = BTreeMap::new();
+        for (name, value) in [
+            ("schema_version", "6".to_owned()),
+            ("flow_id", flow.to_string()),
+            ("execution_id", execution.to_string()),
+            ("project_id", "project-1".to_owned()),
+            ("ticket_id", "ticket-1".to_owned()),
+            ("stage_number", "1".to_owned()),
+            ("ticket_shape", ticket.to_string()),
+            ("capture_status", "captured".to_owned()),
+            ("slot_schemas", "{}".to_owned()),
+            ("ticket_values", "{}".to_owned()),
+        ] {
+            columns.insert(name.to_owned(), vec![Some(value)]);
+        }
+        columns.insert("canvas_scripts".into(), vec![None]);
+        let mut record = RecordColumns {
+            schema_version: Some("6".into()),
+            columns,
+            column_types: BTreeMap::new(),
+            column_errors: BTreeMap::new(),
+        };
+        let detail = archived_detail(record.clone(), "project-1", "Project".into(), flow, execution).unwrap();
+        assert!(detail.archived);
+        assert_eq!(detail.view.ticket.title, "Frozen title");
+        assert!(matches!(
+            detail.canvas_scripts(None),
+            super::TicketCanvasScripts::Captured(None)
+        ));
+        let missing = crate::project::canvas::CanvasSelection {
+            stage_number: 2,
+            kind: crate::project::canvas::CanvasSelectionKind::Flow,
+        };
+        assert!(matches!(
+            detail.canvas_scripts(Some(&missing)),
+            super::TicketCanvasScripts::Unavailable
+        ));
+        assert!(archived_detail(record.clone(), "other", "Other".into(), flow, execution).is_none());
+        record.schema_version = Some("5".into());
+        assert!(archived_detail(record, "project-1", "Project".into(), flow, execution).is_none());
+    }
+
+    #[test]
+    fn recorded_captures_decode_under_their_own_version() {
+        let tab = serde_json::json!({"page": "canvas([])", "flyover": null});
+        let v2 = serde_json::json!({
+            "version": 2, "flows": tab, "river": tab, "context": tab, "terrain": tab,
+            "projectFlyover": "canvas([])"
+        })
+        .to_string();
+        let Some(Some(CapturedCanvasScripts::V2(archived))) = decode_recorded_scripts(&capture_record(&v2)) else {
+            panic!("archived v2 capture must decode as v2");
+        };
+        assert_eq!(archived.version, 2);
+        assert_eq!(archived.terrain.page, "canvas([])");
+        assert_eq!(archived.project_flyover.as_deref(), Some("canvas([])"));
+
+        let v3 = serde_json::json!({
+            "version": 3, "flows": tab, "river": tab, "context": tab
+        })
+        .to_string();
+        assert!(matches!(
+            decode_recorded_scripts(&capture_record(&v3)),
+            Some(Some(CapturedCanvasScripts::V3(scripts))) if scripts.version == 3
+        ));
+    }
+
+    #[test]
+    fn unsupported_recorded_versions_stay_unreadable() {
+        let tab = serde_json::json!({"page": "canvas([])", "flyover": null});
+        for version in [0, 1, 4] {
+            let text = serde_json::json!({
+                "version": version, "flows": tab, "river": tab, "context": tab
+            })
+            .to_string();
+            assert!(decode_recorded_scripts(&capture_record(&text)).is_none());
+        }
     }
 }

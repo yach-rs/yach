@@ -1,17 +1,13 @@
-use std::collections::{HashMap, HashSet};
-use std::fs::{self, OpenOptions};
+use std::collections::HashSet;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use arrow::array::{ArrayRef, StringArray};
-use arrow::datatypes::{Field, Metadata, Schema};
-use arrow::record_batch::RecordBatch;
 use aves::bus::BusRpcContext;
 use aves::flow::{FlowExecutionId, FlowId};
 use aves::runtime::ServiceReader;
 use aves::utils::database::connect_database;
 use corv::{DiscussSessionId, DiscussStreamingService};
-use parquet::arrow::ArrowWriter;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{JoinError, JoinSet};
 use uuid::Uuid;
@@ -27,7 +23,7 @@ use crate::utils::database::open_local_db;
 use super::capabilities::{CapabilityScope, CapabilityStore};
 use super::completion::SequenceEvent;
 use super::domain::TicketSudoService;
-use super::engine::{Services as EngineServices, StageRun};
+use super::engine::{LANDING_RETRY_DELAY, SequenceResult, SequenceWork, StageRun, SudoEffects};
 use super::handle::ServiceReaders;
 use super::launch::{LaunchRecovery, MissingChild};
 use super::messages::{
@@ -37,13 +33,11 @@ use super::messages::{
 use super::reconcile::Services as ReconcileServices;
 use super::session::SessionStore;
 use super::types::{
-    ChildSource, EntryStatus, InteractiveConfig, InteractiveSessionState, OpeningEffectOutcome, PendingOpeningEffect,
-    ProjectId, SequenceDefinition, SequenceState, StageDefinition, StageIdentity, Ticket, TicketEntry, TicketError,
-    TicketId, TicketShapeError, TicketState,
+    ChildSource, EntryStatus, InteractiveConfig, ProjectId, SequenceDefinition, StageDefinition, StageIdentity, Ticket,
+    TicketEntry, TicketError, TicketId, TicketShapeError, TicketState,
 };
 use super::{
-    approve, capture, engine, launch, messages, opening_effect, opening_effects, read_model, reconcile, record_levels,
-    settle, shape, values,
+    approve, capture, engine, launch, messages, placement, read_model, reconcile, record_levels, settle, shape, values,
 };
 
 type Reply = oneshot::Sender<Result<TicketResponse, TicketError>>;
@@ -51,7 +45,6 @@ type LaunchResult = Result<(StageIdentity, FlowId, FlowExecutionId), TicketError
 type LaunchCompletion = (TicketId, Option<StageIdentity>, Reply, LaunchResult);
 type ShapeCompletion = (TicketId, Reply, Result<(), TicketError>);
 type ValidationCompletion = (TicketRequest, Result<(), ProjectError>);
-type SequenceResult = (TicketId, Result<bool, TicketError>);
 type SequenceCompletion = Option<Result<SequenceResult, JoinError>>;
 
 struct ExecutionWork {
@@ -106,38 +99,8 @@ const TICKET_BY_CREATION_KEY: &str = include_str!("queries/ticket_by_creation_ke
 const INSERT_SHAPE_HISTORY: &str = include_str!("queries/insert_shape_history.sql");
 const CREATE_STAGE: &str = include_str!("queries/create_stage.sql");
 const MARK_JUST_DO_IT: &str = include_str!("queries/mark_reopened_interactive.sql");
-const GET_TICKET: &str = include_str!("queries/get_ticket.sql");
 const LIST_TICKETS: &str = include_str!("queries/list_tickets.sql");
-const LIST_STAGES: &str = include_str!("queries/list_stages.sql");
 const STAGE_BY_CHILD: &str = include_str!("queries/stage_by_child.sql");
-
-struct SequenceWork {
-    operations: JoinSet<SequenceResult>,
-    evaluating: HashSet<TicketId>,
-    pending: HashMap<TicketId, SequenceEvent>,
-    startup_reconcile: bool,
-}
-
-impl SequenceWork {
-    fn new() -> Self {
-        Self {
-            operations: JoinSet::new(),
-            evaluating: HashSet::new(),
-            pending: HashMap::new(),
-            startup_reconcile: true,
-        }
-    }
-
-    fn defer(&mut self, ticket_id: TicketId, event: SequenceEvent) {
-        let retain_reconcile = self
-            .pending
-            .get(&ticket_id)
-            .is_some_and(|previous| matches!(previous, SequenceEvent::Terminal { reconcile: true, .. }));
-        if !retain_reconcile || matches!(event, SequenceEvent::Terminal { reconcile: true, .. }) {
-            self.pending.insert(ticket_id, event);
-        }
-    }
-}
 
 pub(super) struct Actor {
     pub(super) config_dir: PathBuf,
@@ -146,7 +109,7 @@ pub(super) struct Actor {
     pub(super) broadcasts: mpsc::Sender<TicketBroadcast>,
     pub(super) gate: ServiceReader<dyn GateSudoService>,
     pub(super) discuss: ServiceReader<dyn DiscussStreamingService>,
-    project: ServiceReader<dyn ProjectSudoService>,
+    pub(super) project: ServiceReader<dyn ProjectSudoService>,
     service: Arc<dyn TicketSudoService>,
     pub(super) interactive_failure_recording_failed: bool,
     sequence_sender: mpsc::Sender<SequenceEvent>,
@@ -193,6 +156,10 @@ impl Actor {
                     }
                     return;
                 }
+                TicketRequestPayload::CancelTicket { .. } => {
+                    self.answer_cancel(request, &work.launching).await;
+                    return;
+                }
                 TicketRequestPayload::LaunchCurrentStage { .. } | TicketRequestPayload::RecoverMissingStage { .. } => {
                     self.start_launch(request, &mut work.launches, &mut work.launching)
                         .await;
@@ -211,6 +178,10 @@ impl Actor {
                 }
                 TicketRequestPayload::UpsertTicketValue { .. } => {
                     self.start_value_write(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::SetStagePlacement { .. } | TicketRequestPayload::RefreshStageBase { .. } => {
+                    self.start_placement(request, &mut work.operations, &work.launching);
                     return;
                 }
                 TicketRequestPayload::CreateTicket { .. } | TicketRequestPayload::CreateJustDoIt { .. } => {
@@ -248,25 +219,8 @@ impl Actor {
                     provider,
                     creation_key,
                 } => {
-                    let stage = StageDefinition {
-                        child: ChildSource::Interactive {
-                            config: InteractiveConfig {
-                                provider,
-                                subject: None,
-                                tooling: Default::default(),
-                            },
-                        },
-                        gate: GateRule::FlowCompletesWithApproval,
-                        permission_set_ids: Vec::new(),
-                    };
                     let ticket = self
-                        .create_ticket_inner(
-                            project_id,
-                            title,
-                            vec![SequenceDefinition::Stage { stage }],
-                            true,
-                            creation_key,
-                        )
+                        .create_just_do_it(project_id, title, provider, creation_key)
                         .await?;
                     Ok(TicketResponse::JustDoItCreated { ticket })
                 }
@@ -277,6 +231,9 @@ impl Actor {
                 TicketRequestPayload::ListTicketViews { .. } => unreachable!(),
                 TicketRequestPayload::GetTicketDetail { .. } => unreachable!(),
                 TicketRequestPayload::SetUpcomingStages { .. } => unreachable!(),
+                TicketRequestPayload::SetStagePlacement { .. } | TicketRequestPayload::RefreshStageBase { .. } => {
+                    unreachable!()
+                }
                 TicketRequestPayload::CaptureTicketValues { ticket_id } => Ok(TicketResponse::TicketValuesCaptured {
                     values: capture::capture(&self.config_dir, &ticket_id).await?,
                 }),
@@ -286,9 +243,7 @@ impl Actor {
                 TicketRequestPayload::LaunchCurrentStage { .. } => unreachable!(),
                 TicketRequestPayload::RecoverMissingStage { .. } => unreachable!(),
                 TicketRequestPayload::ReconcileSequences => unreachable!(),
-                TicketRequestPayload::ListPendingOpeningEffects => Ok(TicketResponse::PendingOpeningEffectsListed {
-                    effects: opening_effects::pending(&self.config_dir).await?,
-                }),
+                TicketRequestPayload::CancelTicket { .. } => unreachable!(),
                 TicketRequestPayload::IsJustDoItStage {
                     ticket_id,
                     stage_number,
@@ -450,6 +405,35 @@ impl Actor {
             .await
     }
 
+    /// Create the single interactive stage and approval gate for a just-do-it ticket.
+    async fn create_just_do_it(
+        &self,
+        project_id: String,
+        title: String,
+        provider: String,
+        creation_key: Option<String>,
+    ) -> Result<Ticket, TicketError> {
+        let stage = StageDefinition {
+            child: ChildSource::Interactive {
+                config: InteractiveConfig {
+                    provider,
+                    subject: None,
+                    tooling: Default::default(),
+                },
+            },
+            gate: GateRule::FlowCompletesWithApproval,
+            permission_set_ids: Vec::new(),
+        };
+        self.create_ticket_inner(
+            project_id,
+            title,
+            vec![SequenceDefinition::Stage { stage }],
+            true,
+            creation_key,
+        )
+        .await
+    }
+
     async fn create_ticket_inner(
         &self,
         project_id: String,
@@ -501,7 +485,7 @@ impl Actor {
         let write_ticket = ticket.clone();
         let written = tokio::task::spawn_blocking(move || {
             fs::create_dir_all(&directory).map_err(shape_error)?;
-            write_shape(&write_path, &write_ticket)
+            shape::write_shape(&write_path, &write_ticket)
         })
         .await
         .map_err(shape_error)?;
@@ -595,78 +579,25 @@ impl Actor {
     }
 
     pub(super) async fn get_ticket(&self, id: &TicketId) -> Result<Ticket, TicketError> {
-        let database = open_local_db(&self.config_dir).await?;
-        let connection = connect_database(&database).await?;
-        let mut rows = connection.query(GET_TICKET, (id.0.as_str(),)).await?;
-        let row = rows.next().await?.ok_or(TicketError::NotFound)?;
-        let project_id = ProjectId(row.get(1)?);
-        let title = row.get(2)?;
-        let state = serde_json::from_str(&row.get::<String>(3)?)?;
-        let current_stage = u32::try_from(row.get::<i64>(4)?).map_err(|_| TicketError::StageNumberInvalid)?;
-        let mut rows = connection.query(LIST_STAGES, (id.0.as_str(),)).await?;
-        let mut entries = Vec::new();
-        while let Some(row) = rows.next().await? {
-            let stage_number = u32::try_from(row.get::<i64>(0)?).map_err(|_| TicketError::StageNumberInvalid)?;
-            let child_flow_id = row
-                .get::<Option<String>>(3)?
-                .map(|value| Uuid::parse_str(&value).map(FlowId))
-                .transpose()
-                .map_err(shape_error)?;
-            let execution_id = row
-                .get::<Option<String>>(4)?
-                .map(|value| Uuid::parse_str(&value).map(FlowExecutionId))
-                .transpose()
-                .map_err(shape_error)?;
-            let session_id = row
-                .get::<Option<String>>(5)?
-                .map(|value| serde_json::from_value(serde_json::Value::String(value)))
-                .transpose()?;
-            let launch_failure = row
-                .get::<Option<String>>(6)?
-                .map(|value| serde_json::from_str(&value))
-                .transpose()?;
-            let sequence_state = row
-                .get::<Option<String>>(7)?
-                .map(|landing| -> Result<_, TicketError> {
-                    Ok(SequenceState {
-                        landing: serde_json::from_str(&landing)?,
-                        gate: serde_json::from_str(&row.get::<String>(8)?)?,
-                        effect_pending: row.get::<String>(9)? == "pending",
-                        effect_outcome: row
-                            .get::<Option<String>>(10)?
-                            .map(|value| serde_json::from_str(&value))
-                            .transpose()?,
-                    })
-                })
-                .transpose()?;
-            let session_state = session_id.map(|id| {
-                if self.ready_sessions.contains(&id) {
-                    InteractiveSessionState::Ready
-                } else {
-                    InteractiveSessionState::UnknownInterrupted
-                }
-            });
-            entries.push(TicketEntry {
-                stage_number,
-                definition: serde_json::from_str(&row.get::<String>(1)?)?,
-                status: serde_json::from_str(&row.get::<String>(2)?)?,
-                child_flow_id,
-                execution_id,
-                session_id,
-                session_state,
-                launch_failure,
-                sequence_state,
-                reopen_reason: row.get(11)?,
-            });
-        }
-        Ok(Ticket {
-            id: id.clone(),
-            project_id,
-            title,
-            state,
-            current_stage,
-            entries,
-        })
+        shape::read_ticket(&self.config_dir, id, &self.ready_sessions).await
+    }
+
+    /// Answers a cancel request; launch-busy is decided before any durable cancel write.
+    async fn answer_cancel(&self, request: TicketRequest, launching: &HashSet<TicketId>) {
+        let result = match &request.payload {
+            TicketRequestPayload::CancelTicket { ticket_id } => settle::request_cancel(
+                &self.config_dir,
+                ticket_id,
+                launching.contains(ticket_id),
+                &self.ready_sessions,
+                &self.sequence_sender,
+                &self.broadcasts,
+            )
+            .await
+            .map(|ticket| TicketResponse::TicketCancellationRequested { ticket }),
+            _ => unreachable!(),
+        };
+        let _ = request.reply_to.send(result);
     }
 
     async fn tickets_for_project(&self, project_id: Option<&str>) -> Result<Vec<Ticket>, TicketError> {
@@ -686,13 +617,12 @@ impl Actor {
         let broadcasts = self.broadcasts.clone();
         let service = self.service.clone();
         let gate = self.gate.get();
-        let project = self.project.get();
         operations.spawn(async move {
-            let result = match (tickets, gate, project) {
-                (Ok(tickets), Some(gate), Some(project)) => reconcile::reconcile(
+            let result = match (tickets, gate) {
+                (Ok(tickets), Some(gate)) => reconcile::reconcile(
                     &config_dir,
                     &context,
-                    ReconcileServices { service, gate, project },
+                    ReconcileServices { service, gate },
                     &sender,
                     &broadcasts,
                     tickets,
@@ -700,9 +630,8 @@ impl Actor {
                 )
                 .await
                 .map(|()| TicketResponse::SequencesReconciled),
-                (Err(error), _, _) => Err(error),
-                (_, None, _) => Err(TicketError::NotFound),
-                (_, _, None) => Err(TicketError::ProjectNotFound),
+                (Err(error), _) => Err(error),
+                (_, None) => Err(TicketError::NotFound),
             };
             let succeeded = result.is_ok();
             let _ = request.reply_to.send(result);
@@ -785,6 +714,60 @@ impl Actor {
             let result = values::upsert(config_dir, context, ticket_id.clone(), name, value)
                 .await
                 .map(|()| TicketResponse::TicketValueUpserted);
+            if result.is_ok() {
+                let _ = broadcasts
+                    .send(TicketBroadcast::TicketChanged { ticket_id })
+                    .await;
+            }
+            let _ = request.reply_to.send(result);
+            OperationCompletion::Complete
+        });
+    }
+
+    fn start_placement(
+        &self,
+        request: TicketRequest,
+        operations: &mut JoinSet<OperationCompletion>,
+        launching: &HashSet<TicketId>,
+    ) {
+        let config_dir = self.config_dir.clone();
+        let context = self.bus_context.clone();
+        let broadcasts = self.broadcasts.clone();
+        let launch_busy = match &request.payload {
+            TicketRequestPayload::SetStagePlacement { ticket_id, .. }
+            | TicketRequestPayload::RefreshStageBase { ticket_id, .. } => launching.contains(ticket_id),
+            _ => false,
+        };
+        operations.spawn(async move {
+            let (ticket_id, result) = match request.payload {
+                TicketRequestPayload::SetStagePlacement {
+                    ticket_id,
+                    stage_number,
+                    machine,
+                } => {
+                    let input = placement::PlacementInput {
+                        ticket_id: ticket_id.clone(),
+                        stage_number,
+                        machine,
+                        expected_machine: None,
+                    };
+                    let result = placement::set(&config_dir, &context, launch_busy, input)
+                        .await
+                        .map(|()| TicketResponse::StagePlacementSet);
+                    (ticket_id, result)
+                }
+                TicketRequestPayload::RefreshStageBase {
+                    ticket_id,
+                    stage_number,
+                } => {
+                    let result =
+                        placement::refresh(&config_dir, &context, launch_busy, ticket_id.clone(), stage_number)
+                            .await
+                            .map(|()| TicketResponse::StageBaseRefreshed);
+                    (ticket_id, result)
+                }
+                _ => unreachable!(),
+            };
             if result.is_ok() {
                 let _ = broadcasts
                     .send(TicketBroadcast::TicketChanged { ticket_id })
@@ -1026,7 +1009,7 @@ impl Actor {
                                     Some(columns) if columns.schema_version.as_deref() == Some("4") => {
                                         Some(labels::REOPEN_SCHEMA_MISSING)
                                     }
-                                    Some(columns) if columns.schema_version.as_deref() == Some("5") => {
+                                    Some(columns) if matches!(columns.schema_version.as_deref(), Some("5" | "6")) => {
                                         if columns
                                             .columns
                                             .get("slot_schemas")
@@ -1046,12 +1029,8 @@ impl Actor {
                             };
                             break;
                         }
-                        if let Some(OpeningEffectOutcome::Done { commit_id: id, .. }) = entry
-                            .sequence_state
-                            .as_ref()
-                            .and_then(|state| state.effect_outcome.as_ref())
-                        {
-                            commit_id = Some(id.clone());
+                        if let Some(id) = entry.landed_commit() {
+                            commit_id = Some(id.to_owned());
                             reason = Some(labels::REOPEN_RECORD_MISSING);
                             break;
                         }
@@ -1178,6 +1157,9 @@ impl Actor {
                         });
                     }
                     adopted.map(|()| TicketResponse::StageLaunched { flow_id, execution_id })
+                }
+                Err(error) if matches!(&error, TicketError::ProjectValidation(source) if matches!(source.as_ref(), crate::project::ProjectError::RemoteUnavailable)) => {
+                    Err(error)
                 }
                 Err(error) => match stage {
                     Some(stage) => match launch::record_failure(&self.config_dir, &stage, &error).await {
@@ -1307,7 +1289,9 @@ impl Actor {
             .find(|entry| entry.stage_number == ticket.current_stage);
         let identities = match &event {
             SequenceEvent::Terminal { snapshot, .. } => Some((snapshot.flow_id, snapshot.execution_id)),
-            SequenceEvent::Decision { .. } => entry.and_then(|entry| Some((entry.child_flow_id?, entry.execution_id?))),
+            SequenceEvent::Decision { .. } | SequenceEvent::LandingRetry { .. } => {
+                entry.and_then(|entry| Some((entry.child_flow_id?, entry.execution_id?)))
+            }
             _ => None,
         };
         match (identities, self.gate.get(), self.project.get()) {
@@ -1315,14 +1299,14 @@ impl Actor {
                 let config_dir = self.config_dir.clone();
                 let context = self.bus_context.clone();
                 let stage_number = ticket.current_stage;
-                let project_id = ticket.project_id.0.clone();
                 let broadcasts = self.broadcasts.clone();
+                let sender = self.sequence_sender.clone();
                 let recheck_landing = matches!(event, SequenceEvent::Terminal { reconcile: true, .. });
                 work.operations.spawn(async move {
                     let result = engine::process(
                         &config_dir,
                         &context,
-                        EngineServices {
+                        &SudoEffects {
                             gate: gate.as_ref(),
                             project: project.as_ref(),
                         },
@@ -1336,38 +1320,33 @@ impl Actor {
                         &broadcasts,
                     )
                     .await;
-                    if result.is_ok() {
-                        let effect = PendingOpeningEffect {
-                            ticket_id: ticket_id.clone(),
-                            stage_number,
-                            flow_id,
-                            execution_id,
-                        };
-                        match opening_effects::pending(&config_dir).await {
-                            Ok(effects)
-                                if effects.iter().any(|pending| {
-                                    pending.ticket_id == ticket_id
-                                        && pending.stage_number == stage_number
-                                        && pending.flow_id == flow_id
-                                        && pending.execution_id == execution_id
-                                }) =>
-                            {
-                                match opening_effect::process(&config_dir, project.as_ref(), &project_id, &effect).await
-                                {
-                                    Ok(true) => {
-                                        let _ = broadcasts
-                                            .send(TicketBroadcast::TicketChanged {
-                                                ticket_id: ticket_id.clone(),
-                                            })
-                                            .await;
-                                    }
-                                    Ok(false) => {}
-                                    Err(error) => tracing::error!(%error, "Ticket opening effect deferred"),
-                                }
-                            }
-                            Ok(_) => {}
-                            Err(error) => tracing::error!(%error, "Ticket opening effects could not be read"),
+                    // A pending landing or a failed pass is retried from the mailbox, never left stranded.
+                    let retry = match &result {
+                        Ok(_) => matches!(
+                            super::settle::landing_effect(&config_dir, execution_id)
+                                .await
+                                .ok()
+                                .flatten()
+                                .as_deref(),
+                            Some("pending")
+                        ),
+                        Err(error) => {
+                            tracing::warn!(%error, "Ticket settle pass failed; retrying");
+                            true
                         }
+                    };
+                    if retry {
+                        let sender = sender.clone();
+                        let ticket_id = ticket_id.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(LANDING_RETRY_DELAY).await;
+                            let _ = sender
+                                .send(SequenceEvent::LandingRetry {
+                                    ticket_id: ticket_id.0,
+                                    stage_number,
+                                })
+                                .await;
+                        });
                     }
                     if matches!(result, Ok(true))
                         && let Err(error) = messages::dispatch_launch_current_stage(
@@ -1381,6 +1360,33 @@ impl Actor {
                         tracing::error!(%error, "Next ticket stage launch failed");
                     }
                     (ticket_id, result)
+                });
+            }
+            // A cancelling ticket's unstarted stage is settled by the cancel path, never declined or launched.
+            (None, _, _) if matches!(ticket.state, TicketState::Cancelling { .. }) => {
+                let config_dir = self.config_dir.clone();
+                let context = self.bus_context.clone();
+                let broadcasts = self.broadcasts.clone();
+                let sender = self.sequence_sender.clone();
+                let stage_number = ticket.current_stage;
+                work.operations.spawn(async move {
+                    let result = settle::cancel_unstarted(&config_dir, &context, &ticket, &sender, &broadcasts).await;
+                    // A failed cancellation settle is retried from the mailbox, like a failed run pass; it is never stranded.
+                    if let Err(error) = &result {
+                        tracing::warn!(%error, "Ticket cancellation settle failed; retrying");
+                        let retry_sender = sender.clone();
+                        let retry_ticket_id = ticket_id.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(LANDING_RETRY_DELAY).await;
+                            let _ = retry_sender
+                                .send(SequenceEvent::LandingRetry {
+                                    ticket_id: retry_ticket_id.0,
+                                    stage_number,
+                                })
+                                .await;
+                        });
+                    }
+                    (ticket_id, result.map(|_| false))
                 });
             }
             (None, Some(gate), _) => {
@@ -1430,6 +1436,10 @@ impl Actor {
             SequenceEvent::Decision {
                 ticket_id,
                 stage_number,
+            }
+            | SequenceEvent::LandingRetry {
+                ticket_id,
+                stage_number,
             } => {
                 let ticket = self.get_ticket(&TicketId(ticket_id.clone())).await?;
                 Ok((ticket.current_stage == *stage_number).then_some(ticket))
@@ -1462,42 +1472,6 @@ impl Actor {
             }
         }
     }
-}
-
-pub(super) fn write_shape(path: &Path, ticket: &Ticket) -> Result<(), TicketError> {
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(shape_error)?;
-    let result = write_shape_file(file, ticket).and_then(|()| {
-        OpenOptions::new()
-            .read(true)
-            .open(path)
-            .and_then(|file| file.sync_all())
-            .map_err(shape_error)
-    });
-    if result.is_err() {
-        let _ = fs::remove_file(path);
-    }
-    result
-}
-
-fn write_shape_file(file: std::fs::File, ticket: &Ticket) -> Result<(), TicketError> {
-    let shape = serde_json::to_string(ticket)?;
-    let schema = Arc::new(Schema::new_with_metadata(
-        vec![Field::new("shape", arrow::datatypes::DataType::Utf8, false)],
-        Metadata::from([
-            ("yach.ticket_shape.schema_version".to_owned(), "1".to_owned()),
-            ("yach.record.kind".to_owned(), "ticket_shape".to_owned()),
-        ]),
-    ));
-    let column: ArrayRef = Arc::new(StringArray::from(vec![shape]));
-    let batch = RecordBatch::try_new(schema.clone(), vec![column]).map_err(shape_error)?;
-    let mut writer = ArrowWriter::try_new(file, schema, None).map_err(shape_error)?;
-    writer.write(&batch).map_err(shape_error)?;
-    writer.close().map_err(shape_error)?;
-    Ok(())
 }
 
 pub(super) fn shape_error(error: impl Into<TicketShapeError>) -> TicketError {

@@ -1,2 +1,3 @@
-SELECT id, name, root_path, created_at, machine_kind
-FROM projects WHERE root_path = ?1 AND machine_kind = 'yach_agent';
+SELECT p.id, p.name, b.root_path, p.created_at, p.machine_kind
+FROM projects p JOIN project_local_bindings b ON b.project_id = p.id
+WHERE b.root_path = ?1 AND p.machine_kind = 'yach_agent';

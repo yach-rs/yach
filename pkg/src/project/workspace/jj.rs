@@ -18,8 +18,9 @@ use jj_lib::workspace::Workspace;
 use jj_lib::workspace::{DefaultWorkspaceLoaderFactory, WorkingCopyFactories, WorkspaceLoaderFactory};
 use tokio::runtime::Handle;
 
-use super::WorkspaceError;
+use super::{WorkspaceError, WorkspaceSource};
 use crate::application_ui::labels::workspace as labels;
+use crate::project::transfer::store_path;
 
 /// Completes an already-written landing archive after a later stage failed.
 pub(super) async fn recover_landing(
@@ -339,6 +340,22 @@ pub(crate) fn takeoff(
     runtime.block_on(takeoff_async(settings, project_root, execution_root, parent_id, scope))
 }
 
+/// Attaches to either the authorized working repository or the owned transfer store.
+pub(super) fn takeoff_from_source(
+    settings: &UserSettings,
+    source: &WorkspaceSource,
+    config_dir: &Path,
+    execution_root: &Path,
+    parent_id: CommitId,
+    scope: &[PathBuf],
+) -> Result<(), WorkspaceError> {
+    let root = match source {
+        WorkspaceSource::HandedOver(root) => root.clone(),
+        WorkspaceSource::TransferStore => store_path(config_dir),
+    };
+    takeoff(settings, &root, execution_root, parent_id, scope)
+}
+
 async fn takeoff_async(
     settings: &UserSettings,
     project_root: &Path,
@@ -452,7 +469,8 @@ mod tests {
     use jj_lib::settings::UserSettings;
     use tempfile::TempDir;
 
-    use super::{checkpoint, takeoff};
+    use super::{checkpoint, takeoff, takeoff_from_source};
+    use crate::project::workspace::WorkspaceSource;
 
     fn assert_landed_tree(project_root: &Path, commit_hex: &str, expected_parent: &str) {
         let repo = gix::open(project_root).unwrap();
@@ -559,6 +577,56 @@ mod tests {
         collect_files(path, path, &mut files);
         files.sort_by(|left, right| left.0.cmp(&right.0));
         files
+    }
+
+    #[tokio::test]
+    async fn transfer_store_takeoff_uses_the_owned_bare_repository() {
+        let temp = TempDir::new().unwrap();
+        let store = temp.path().join("transfer/git");
+        let execution = temp.path().join("execution");
+        fs::create_dir_all(&store).unwrap();
+        fs::create_dir_all(&execution).unwrap();
+        let repo = gix::init_bare(&store).unwrap();
+        let blob = repo.write_blob(b"transferred\n").unwrap().detach();
+        let mut tree = repo
+            .edit_tree(gix::ObjectId::empty_tree(repo.object_hash()))
+            .unwrap();
+        tree.upsert("source.txt", EntryKind::Blob, blob).unwrap();
+        let tree = tree.write().unwrap().detach();
+        let signature = gix::actor::SignatureRef {
+            name: "Fixture".into(),
+            email: "fixture@example.invalid".into(),
+            time: "0 +0000",
+        };
+        let commit = repo
+            .commit_as(
+                signature,
+                signature,
+                "refs/heads/input",
+                "input",
+                tree,
+                std::iter::empty::<gix::ObjectId>(),
+            )
+            .unwrap()
+            .detach();
+        let parent = CommitId::try_from_hex(commit.to_string()).unwrap();
+        let config = temp.path().to_path_buf();
+        let destination = execution.clone();
+        tokio::task::spawn_blocking(move || {
+            takeoff_from_source(
+                &settings(),
+                &WorkspaceSource::TransferStore,
+                &config,
+                &destination,
+                parent,
+                &[],
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(fs::read(execution.join("source.txt")).unwrap(), b"transferred\n");
+        assert!(!execution.join(".git").exists());
     }
 
     #[tokio::test]

@@ -1,12 +1,17 @@
+use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 
 use aves::bus::BusRpcContext;
-use aves::flow::FlowError;
+use aves::flow::{FlowError, FlowId};
+use aves::utils::database::connect_database;
 use tokio::sync::mpsc;
+use uuid::Uuid;
 
 use crate::gate::{GateError, GateSudoService};
-use crate::project::{ProjectError, ProjectSudoService};
+use crate::project::ProjectError;
+use crate::project::delegation::{DelegationPhase, read as read_delegation};
+use crate::utils::database::open_local_db;
 
 use super::completion::{SequenceEvent, record_snapshot};
 use super::domain::TicketSudoService;
@@ -19,11 +24,33 @@ use super::messages::{
 use super::storage_error::TicketStorageError;
 use super::types::{EntryStatus, StageIdentity, Ticket, TicketError, TicketState};
 
+const GET_STAGE_DELEGATION: &str = include_str!("queries/get_stage_delegation.sql");
+
+pub(super) async fn stage_delegation(
+    config_dir: &Path,
+    ticket: &Ticket,
+    stage: u32,
+) -> Result<Option<Uuid>, TicketError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let mut rows = connection
+        .query(GET_STAGE_DELEGATION, (ticket.id.0.as_str(), i64::from(stage)))
+        .await?;
+    let row = rows.next().await?.ok_or(TicketError::StageNumberInvalid)?;
+    row.get::<Option<String>>(0)?
+        .map(|id| Uuid::parse_str(&id).map_err(|_| TicketError::LaunchAmbiguous))
+        .transpose()
+}
+
 /// Services used to reconcile child execution and gate state.
 pub(super) struct Services {
     pub(super) service: Arc<dyn TicketSudoService>,
     pub(super) gate: Arc<dyn GateSudoService>,
-    pub(super) project: Arc<dyn ProjectSudoService>,
+}
+
+struct EventSenders<'a> {
+    sequence: &'a mpsc::Sender<SequenceEvent>,
+    broadcasts: &'a mpsc::Sender<TicketBroadcast>,
 }
 
 /// Recover each claimed child by its unique flow before any possible redispatch.
@@ -36,40 +63,46 @@ pub(super) async fn reconcile(
     tickets: Vec<Ticket>,
     startup: bool,
 ) -> Result<(), TicketError> {
-    let Services { service, gate, project } = services;
-    for effect in super::opening_effects::pending(config_dir).await? {
-        let result: Result<(), TicketError> = async {
-            let ticket = tickets
-                .iter()
-                .find(|ticket| ticket.id == effect.ticket_id)
-                .ok_or(TicketError::NotFound)?;
-            if super::opening_effect::process(config_dir, project.as_ref(), &ticket.project_id.0, &effect).await? {
-                let _ = broadcasts
-                    .send(TicketBroadcast::TicketChanged {
-                        ticket_id: ticket.id.clone(),
-                    })
-                    .await;
-            }
-            Ok(())
-        }
-        .await;
-        if let Err(error) = result {
-            if global_failure(&error) {
-                return Err(error);
-            }
-            tracing::warn!(ticket_id = %effect.ticket_id.0, ?error, "ticket opening effect reconciliation failed");
-            let _ = broadcasts
-                .send(TicketBroadcast::TicketChanged {
-                    ticket_id: effect.ticket_id.clone(),
-                })
-                .await;
-        }
-    }
+    reconcile_with_recovery(
+        config_dir,
+        context,
+        services,
+        EventSenders {
+            sequence: sender,
+            broadcasts,
+        },
+        tickets,
+        startup,
+        |flow_id| recover_child(context, flow_id),
+    )
+    .await
+}
+
+async fn reconcile_with_recovery<F, Fut>(
+    config_dir: &Path,
+    context: &BusRpcContext,
+    services: Services,
+    senders: EventSenders<'_>,
+    tickets: Vec<Ticket>,
+    startup: bool,
+    recover: F,
+) -> Result<(), TicketError>
+where
+    F: Fn(FlowId) -> Fut,
+    Fut: Future<Output = Result<LaunchRecovery, TicketError>>,
+{
+    let Services { service, gate } = services;
+    let EventSenders {
+        sequence: sender,
+        broadcasts,
+    } = senders;
     for ticket in tickets {
         let result: Result<(), TicketError> = async {
-            if ticket.state != TicketState::Active {
+            if matches!(ticket.state, TicketState::Closed { .. }) {
                 return Ok(());
             }
+            // Cancelling tickets are recovered but never dispatch a new child or gate decision.
+            let cancelling = matches!(ticket.state, TicketState::Cancelling { .. });
             let Some(entry) = ticket
                 .entries
                 .iter()
@@ -77,7 +110,65 @@ pub(super) async fn reconcile(
             else {
                 return Ok(());
             };
+            if let Some(id) = stage_delegation(config_dir, &ticket, entry.stage_number).await? {
+                let Some(record) = read_delegation(config_dir, id)
+                    .await
+                    .map_err(|_| TicketError::LaunchAmbiguous)?
+                else {
+                    if !cancelling {
+                        dispatch_launch_current_stage(
+                            context,
+                            LaunchCurrentStageInput {
+                                ticket_id: ticket.id.clone(),
+                            },
+                        )
+                        .await?;
+                    }
+                    return Ok(());
+                };
+                if record.manifest.project_id != ticket.project_id.0
+                    || entry.child_flow_id != Some(record.manifest.flow_id)
+                    || entry
+                        .execution_id
+                        .is_some_and(|execution| Some(execution) != record.execution_id)
+                {
+                    return Err(TicketError::LaunchAmbiguous);
+                }
+                match record.phase {
+                    DelegationPhase::Prepared | DelegationPhase::StartAttempted if !cancelling => {
+                        dispatch_launch_current_stage(
+                            context,
+                            LaunchCurrentStageInput {
+                                ticket_id: ticket.id.clone(),
+                            },
+                        )
+                        .await?;
+                    }
+                    DelegationPhase::Running | DelegationPhase::Finished | DelegationPhase::Landed
+                        if entry.execution_id.is_none() =>
+                    {
+                        let execution = record.execution_id.ok_or(TicketError::LaunchAmbiguous)?;
+                        let stage = StageIdentity {
+                            ticket_id: ticket.id.clone(),
+                            stage_number: entry.stage_number,
+                        };
+                        adopt_child(config_dir, &stage, record.manifest.flow_id, execution).await?;
+                    }
+                    _ => {}
+                }
+                return Ok(());
+            }
             let Some(flow_id) = entry.child_flow_id else {
+                if cancelling {
+                    // Wake the sequence worker for this stage; it has no child to settle, so it is a no-launch pass.
+                    let _ = sender
+                        .send(SequenceEvent::Decision {
+                            ticket_id: ticket.id.0.clone(),
+                            stage_number: entry.stage_number,
+                        })
+                        .await;
+                    return Ok(());
+                }
                 if super::settle::decline_unstarted(config_dir, gate.as_ref(), &ticket, false).await? {
                     let _ = broadcasts
                         .send(TicketBroadcast::TicketChanged {
@@ -115,7 +206,7 @@ pub(super) async fn reconcile(
             } else {
                 None
             };
-            match recover_child(context, flow_id).await? {
+            match recover(flow_id).await? {
                 LaunchRecovery::Active(detail) => {
                     if let Some((decision_id, state)) = &settle_claim {
                         let execution_id = entry.execution_id.ok_or(TicketError::LaunchAmbiguous)?;
@@ -190,7 +281,10 @@ pub(super) async fn reconcile(
                     return Ok(());
                 }
                 LaunchRecovery::Absent if entry.status == EntryStatus::Upcoming => {
-                    if startup && super::settle::decline_unstarted(config_dir, gate.as_ref(), &ticket, true).await? {
+                    if !cancelling
+                        && startup
+                        && super::settle::decline_unstarted(config_dir, gate.as_ref(), &ticket, true).await?
+                    {
                         let _ = broadcasts
                             .send(TicketBroadcast::TicketChanged {
                                 ticket_id: ticket.id.clone(),
@@ -217,31 +311,38 @@ pub(super) async fn reconcile(
                 }
                 LaunchRecovery::Absent if entry.status == EntryStatus::Running => {
                     let execution_id = entry.execution_id.ok_or(TicketError::LaunchAmbiguous)?;
-                    if super::settle::claim_missing_decision(
-                        config_dir,
-                        gate.as_ref(),
-                        &ticket,
-                        entry,
-                        flow_id,
-                        execution_id,
-                        broadcasts,
-                    )
-                    .await?
+                    if !cancelling
+                        && super::settle::claim_missing_decision(
+                            config_dir,
+                            gate.as_ref(),
+                            &ticket,
+                            entry,
+                            flow_id,
+                            execution_id,
+                            broadcasts,
+                        )
+                        .await?
                     {
                         return Ok(());
                     }
-                    service
-                        .recover_missing_stage(RecoverMissingStageInput {
-                            ticket_id: ticket.id.clone(),
-                            stage_number: entry.stage_number,
-                            flow_id,
-                            execution_id,
-                        })
-                        .await?;
+                    if !cancelling {
+                        service
+                            .recover_missing_stage(RecoverMissingStageInput {
+                                ticket_id: ticket.id.clone(),
+                                stage_number: entry.stage_number,
+                                flow_id,
+                                execution_id,
+                            })
+                            .await?;
+                    }
                 }
-                LaunchRecovery::Absent if entry.status == EntryStatus::LaunchFailed && entry.execution_id.is_none() => {
+                LaunchRecovery::Absent
+                    if !cancelling && entry.status == EntryStatus::LaunchFailed && entry.execution_id.is_none() =>
+                {
                     return Ok(());
                 }
+                LaunchRecovery::Absent
+                    if cancelling && entry.status == EntryStatus::LaunchFailed && entry.execution_id.is_none() => {}
                 LaunchRecovery::Absent => return Err(TicketError::LaunchAmbiguous),
             }
             let _ = sender
@@ -329,5 +430,189 @@ fn global_failure(error: &TicketError) -> bool {
                 | ProjectError::TicketServiceUnavailable
         ),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::time::Duration;
+
+    use aves::auth::Jwt;
+    use aves::bus::BusRpcContext;
+    use aves::flow::{FlowExecutionId, FlowId};
+    use aves::utils::database::connect_database;
+    use aves::utils::test_support::MockBus;
+    use tempfile::tempdir;
+    use tokio::sync::mpsc;
+    use uuid::Uuid;
+
+    use super::super::completion::SequenceEvent;
+    use super::super::messages::TicketBroadcast;
+    use super::super::types::{
+        ChildSource, CloseReason, EntryStatus, ProjectId, SequenceDefinition, Ticket, TicketEntry, TicketId,
+        TicketState,
+    };
+    use super::{EventSenders, LaunchRecovery, Services, reconcile, reconcile_with_recovery};
+    use crate::utils::database::open_local_db;
+    use crate::utils::migrations::apply_all_migrations;
+
+    /// Services whose receivers are dropped: any Ticket or Gate call made on these paths would fail.
+    fn services() -> Services {
+        Services {
+            service: super::super::unavailable_test_service(),
+            gate: crate::gate::unavailable_test_service(),
+        }
+    }
+
+    /// A single-stage ticket whose current stage has no child flow yet.
+    fn unstarted_ticket(state: TicketState) -> Ticket {
+        let flow_id = FlowId(Uuid::new_v4());
+        let entry = TicketEntry {
+            stage_number: 1,
+            definition: SequenceDefinition::Publication {
+                child: ChildSource::Referenced { flow_id },
+            },
+            status: EntryStatus::Upcoming,
+            child_flow_id: None,
+            execution_id: None,
+            session_id: None,
+            session_state: None,
+            launch_failure: None,
+            sequence_state: None,
+            reopen_reason: None,
+        };
+        Ticket {
+            id: TicketId("ticket-1".to_owned()),
+            project_id: ProjectId("project-1".to_owned()),
+            title: "ticket".to_owned(),
+            state,
+            current_stage: 1,
+            entries: vec![entry],
+        }
+    }
+
+    async fn seed_stage(directory: &Path, ticket: &Ticket) {
+        apply_all_migrations(directory).await.unwrap();
+        let database = open_local_db(directory).await.unwrap();
+        let connection = connect_database(&database).await.unwrap();
+        let entry = &ticket.entries[0];
+        connection.execute(
+            "INSERT INTO tickets (id, project_id, title, state, current_stage, shape_path) VALUES (?1, ?2, ?3, ?4, 1, '')",
+            (ticket.id.0.as_str(), ticket.project_id.0.as_str(), ticket.title.as_str(), serde_json::to_string(&ticket.state).unwrap()),
+        ).await.unwrap();
+        connection.execute(
+            "INSERT INTO ticket_stages (ticket_id, stage_number, definition, status, child_flow_id, execution_id) VALUES (?1, 1, ?2, ?3, ?4, ?5)",
+            (ticket.id.0.as_str(), serde_json::to_string(&entry.definition).unwrap(), serde_json::to_string(&entry.status).unwrap(), entry.child_flow_id.map(|id| id.to_string()), entry.execution_id.map(|id| id.to_string())),
+        ).await.unwrap();
+    }
+
+    /// A cancelling ticket with no child must wake the sequence worker and never decline or launch.
+    #[tokio::test]
+    async fn cancelling_unstarted_stage_wakes_sequence_without_launch_or_decline() {
+        let directory = tempdir().unwrap();
+        let (sender, mut bus) = MockBus::new(4);
+        let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned()));
+        let (sequence, mut events) = mpsc::channel(4);
+        let (broadcasts, mut broadcast_events) = mpsc::channel::<TicketBroadcast>(4);
+        let ticket = unstarted_ticket(TicketState::Cancelling {
+            request_id: Uuid::new_v4(),
+        });
+        seed_stage(directory.path(), &ticket).await;
+
+        reconcile(
+            directory.path(),
+            &context,
+            services(),
+            &sequence,
+            &broadcasts,
+            vec![ticket],
+            true,
+        )
+        .await
+        .unwrap();
+
+        assert!(matches!(
+            events.recv().await,
+            Some(SequenceEvent::Decision { stage_number: 1, .. })
+        ));
+        assert!(
+            broadcast_events.try_recv().is_err(),
+            "no decline broadcast for a cancelling ticket"
+        );
+        bus.assert_no_request(Duration::from_millis(50)).await;
+    }
+
+    /// A closed ticket is terminal for recovery: no event, no broadcast, no bus traffic.
+    #[tokio::test]
+    async fn closed_unstarted_stage_is_left_untouched_by_recovery() {
+        let directory = tempdir().unwrap();
+        let (sender, mut bus) = MockBus::new(4);
+        let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned()));
+        let (sequence, mut events) = mpsc::channel(4);
+        let (broadcasts, mut broadcast_events) = mpsc::channel::<TicketBroadcast>(4);
+        let ticket = unstarted_ticket(TicketState::Closed {
+            reason: CloseReason::Cancelled,
+        });
+
+        reconcile(
+            directory.path(),
+            &context,
+            services(),
+            &sequence,
+            &broadcasts,
+            vec![ticket],
+            true,
+        )
+        .await
+        .unwrap();
+
+        assert!(events.try_recv().is_err());
+        assert!(broadcast_events.try_recv().is_err());
+        bus.assert_no_request(Duration::from_millis(50)).await;
+    }
+
+    /// A cancelling running stage whose Flow execution is absent wakes the worker without recovery dispatch or claims.
+    #[tokio::test]
+    async fn cancelling_running_stage_without_flow_record_wakes_worker_without_recovery_dispatch() {
+        let directory = tempdir().unwrap();
+        let flow_id = FlowId(Uuid::new_v4());
+        let execution_id = FlowExecutionId(Uuid::new_v4());
+        let mut ticket = unstarted_ticket(TicketState::Cancelling {
+            request_id: Uuid::new_v4(),
+        });
+        ticket.entries[0].status = EntryStatus::Running;
+        ticket.entries[0].child_flow_id = Some(flow_id);
+        ticket.entries[0].execution_id = Some(execution_id);
+        seed_stage(directory.path(), &ticket).await;
+        let (sender, mut bus) = MockBus::new(4);
+        let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned()));
+        let (sequence, mut events) = mpsc::channel(4);
+        let (broadcasts, _broadcast_events) = mpsc::channel::<TicketBroadcast>(4);
+        let recovered = std::sync::Mutex::new(Vec::new());
+        reconcile_with_recovery(
+            directory.path(),
+            &context,
+            services(),
+            EventSenders {
+                sequence: &sequence,
+                broadcasts: &broadcasts,
+            },
+            vec![ticket],
+            true,
+            |requested| {
+                recovered.lock().unwrap().push(requested);
+                async { Ok(LaunchRecovery::Absent) }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(*recovered.lock().unwrap(), vec![flow_id]);
+
+        assert!(matches!(
+            events.recv().await,
+            Some(SequenceEvent::Decision { stage_number: 1, .. })
+        ));
+        bus.assert_no_request(Duration::from_millis(50)).await;
     }
 }

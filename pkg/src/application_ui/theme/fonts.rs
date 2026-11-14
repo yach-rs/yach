@@ -434,12 +434,14 @@ mod assistant_content_style_tests {
 
     #[test]
     fn assistant_style_uses_each_pairing_role_and_independent_scales() {
-        let mut settings = AssistantReadingSettings::default();
-        settings.typography = AssistantTypography::Technical;
-        settings.text_scale = 1.2;
-        settings.table_scale = 0.9;
-        settings.header_scale = 1.1;
-        settings.line_height = 1.7;
+        let settings = AssistantReadingSettings {
+            typography: AssistantTypography::Technical,
+            text_scale: 1.2,
+            table_scale: 0.9,
+            header_scale: 1.1,
+            line_height: 1.7,
+            ..AssistantReadingSettings::default()
+        };
         let pairing = assistant_pairing(&settings).expect("typed choices match the catalog");
         let theme = Theme::default();
         let style = assistant_text_view_style(&settings, pairing, &theme);
@@ -492,8 +494,10 @@ mod assistant_content_style_tests {
 
     #[test]
     fn mono_content_uses_semantic_foreground_for_text_and_links() {
-        let mut settings = AssistantReadingSettings::default();
-        settings.colorization = AssistantColorization::Mono;
+        let settings = AssistantReadingSettings {
+            colorization: AssistantColorization::Mono,
+            ..AssistantReadingSettings::default()
+        };
         let pairing = &PAIRINGS[1];
         let theme = Theme::default();
         let style = assistant_text_view_style(&settings, pairing, &theme);
@@ -507,8 +511,10 @@ mod assistant_content_style_tests {
 
     #[test]
     fn monochrome_style_uses_one_semantic_foreground() {
-        let mut settings = AssistantReadingSettings::default();
-        settings.colorization = AssistantColorization::Mono;
+        let settings = AssistantReadingSettings {
+            colorization: AssistantColorization::Mono,
+            ..AssistantReadingSettings::default()
+        };
         let pairing = assistant_pairing(&settings).expect("typed choices match the catalog");
         let theme = Theme::default();
         let style = assistant_text_view_style(&settings, pairing, &theme);
@@ -555,10 +561,6 @@ mod test {
     use super::{BUNDLED_FONT_DATA, available_families};
 
     #[gpui::test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "The diagnostic test exercises the appearance owner's font registration path"
-    )]
     async fn test_app_context_reports_mock_registration_behavior() {
         let individual_app = TestAppContext::single();
         individual_app.update(|cx| {

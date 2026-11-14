@@ -1,0 +1,63 @@
+---
+title: Landing Ceremony
+type: architecture
+updated: 2026-11-14
+references:
+  - pkg/src/project/workspace/hook.rs
+  - pkg/src/project/workspace/landing.rs
+  - pkg/src/project/workspace/record.rs
+  - pkg/src/project/workspace/publish.rs
+  - pkg/src/project/workspace/recipient.rs
+  - pkg/src/project/workspace/retention.rs
+  - pkg/src/project/workspace/caches.rs
+  - pkg/src/project/workspace/queries/retention_clear.sql
+  - pkg/src/project/records.rs
+  - pkg/src/project/remote_records.rs
+  - pkg/src/ticket/engine.rs
+  - pkg/src/ticket/settle.rs
+  - pkg/src/ticket_ui/project_view.rs
+  - pkg/src/application_runtime/config.rs
+  - pkg/src/config_ui/settings/flow.rs
+  - pkg/migrations/0042_ticket_landing_disposition.sql
+  - pkg/migrations/0043_execution_landing.sql
+  - pkg/migrations/0047_landing_record_freeze.sql
+  - pkg/migrations/0049_landing_record_association.sql
+  - pkg/migrations/0050_project_schema_history.sql
+  - pkg/migrations/0053_record_recipients.sql
+---
+
+Landing turns a terminal Flow execution into a durable Project result. Terminal evidence alone is not landing, and a completed Parquet write is not a completed ceremony.
+
+## Decision and ownership
+
+The Aves `landing(FlowAppLandingContext)` hook records first terminal status and correlations, checks repeated evidence for consistency, and begins the landing row; it does not itself archive or write a record. It also hands off ungated decisions and delegated terminal results. With no workspace intent it does nothing.
+
+For a ticket stage, Ticket evaluates the gate and freezes its disposition before asking Project to land. An open gate means Accepted even when the Flow was Aborted; decline means Discarded. Cancellation preserves an already settled disposition or discards after terminal evidence. A ticket publication and a project task are ungated: Succeeded means Accepted, other terminal outcomes Discarded. Ticket waits for its landing handoff to succeed before advancing. Project serializes landing requests in an off-actor worker; failed handoffs remain retryable.
+
+## Durable ordering
+
+`job_records`, keyed by execution, holds the phase, first-wins decision, frozen identity and inputs, publication descriptor, and result. A conflicting decision is refused. The current local path runs in this order:
+
+1. Freeze capture: ticket association, ticket shape, resolved scripts, schema revision and schemas, and values. A missing capture has an explicit reason; a ticket stage cannot proceed without it.
+2. For Accepted, snapshot and freeze the jj work identity, archive the workspace and applied copy-mode caches. Freeze the job record and atomically write Parquet version 6, including the captured facts. Discarded records have `work: None`.
+3. Machine encrypts the record for the producer's own identity. A verified create-only prepared sidecar preserves ciphertext and envelopes across retries; ciphertext is imported under stable tag `yach-record-<execution-id>`, and its descriptor is frozen. Authorized delegated controllers can receive additional wraps without changing the ciphertext.
+4. Accepted local ticket-stage work creates the `yach/<ticket>/<stage>` ref create-only, then copies archived caches back to their authorized sources. An occupied ref is not overwritten. Other accepted owners use the applicable commit-back path; transfer-store sessions skip local ref and copyback. Discard instead removes the execution workspace and checkpoint.
+5. Freeze `ProjectLanding`, mark the ceremony `done`, then broadcast `ProjectChanged` when a project is associated. Only `done` reads as Landed. The project worktree, index, HEAD and Git config are not modified by ref creation.
+
+There is no chain submission on this path; the migration's `chain_submitted` phase name is not evidence of one.
+
+## Retention and release
+
+The first Discarded decision freezes its discard time and deadline using the Flow settings editor's independent discarded-record retention setting, default seven days. Later settings changes and retries do not extend it. The worker runs expiry maintenance at startup and hourly: eligible completed discards are unpinned and local payloads and descriptor fields cleared. `landing_result_json` remains as a tombstone containing `record_ref`. Unpin makes content eligible for Machine garbage collection; it is not physical deletion.
+
+Artifact release refuses an incomplete ceremony and validates the frozen result rather than reading a deleted Parquet file. It removes local preparation files and workspace artifacts idempotently; a delegated result must first be acknowledged by its controller. The completed landing row survives release.
+
+## Reading records
+
+Project can list and open local and authorized remote encrypted records; Machine fetches and decrypts published ciphertext, with identity, format and expiry checks. A complete version 6 capture can render an archived ticket frame read-only. Version 5 remains Raw in the project record UI; incomplete captures also fall back to Raw.
+
+## Related
+
+- [Workspace lifecycle](workspace-lifecycle.md)
+- [Job records](../concepts/job-records.md)
+- [Ticket domain](ticket-domain.md)

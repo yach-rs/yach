@@ -26,55 +26,6 @@ pub enum SessionDriver {
     Harness,
 }
 
-#[cfg(test)]
-mod tests {
-    use corv::DiscussSessionId;
-    use tempfile::tempdir;
-
-    use crate::utils::migrations::apply_all_migrations;
-
-    use super::{SessionDriver, SessionStore};
-
-    fn service(config_dir: std::path::PathBuf) -> SessionStore {
-        SessionStore { config_dir }
-    }
-
-    #[tokio::test]
-    async fn driver_defaults_hands_over_and_takes_back() {
-        let directory = tempdir().unwrap();
-        apply_all_migrations(directory.path()).await.unwrap();
-        let service = service(directory.path().to_path_buf());
-        let session_id = DiscussSessionId::new();
-        assert_eq!(
-            service.session_driver(session_id.clone()).await.unwrap(),
-            SessionDriver::Yach
-        );
-        service.mark_handed_over(session_id.clone()).await.unwrap();
-        assert_eq!(
-            service.session_driver(session_id.clone()).await.unwrap(),
-            SessionDriver::Harness
-        );
-        service.mark_taken_back(session_id.clone()).await.unwrap();
-        assert_eq!(service.session_driver(session_id).await.unwrap(), SessionDriver::Yach);
-    }
-
-    #[tokio::test]
-    async fn driver_state_survives_reopening_database() {
-        let directory = tempdir().unwrap();
-        apply_all_migrations(directory.path()).await.unwrap();
-        let session_id = DiscussSessionId::new();
-        service(directory.path().to_path_buf())
-            .mark_handed_over(session_id.clone())
-            .await
-            .unwrap();
-        let reopened = service(directory.path().to_path_buf());
-        assert_eq!(
-            reopened.session_driver(session_id).await.unwrap(),
-            SessionDriver::Harness
-        );
-    }
-}
-
 impl SessionDriver {
     const fn as_database_value(self) -> &'static str {
         match self {
@@ -146,5 +97,51 @@ impl SessionStore {
         }
         transaction.commit().await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use corv::DiscussSessionId;
+    use tempfile::tempdir;
+
+    use crate::utils::migrations::apply_all_migrations;
+
+    use super::{SessionDriver, SessionStore};
+
+    fn service(config_dir: std::path::PathBuf) -> SessionStore {
+        SessionStore { config_dir }
+    }
+
+    #[tokio::test]
+    async fn driver_defaults_hands_over_and_takes_back() {
+        let directory = tempdir().unwrap();
+        apply_all_migrations(directory.path()).await.unwrap();
+        let service = service(directory.path().to_path_buf());
+        let session_id = DiscussSessionId::new();
+        assert_eq!(service.session_driver(session_id).await.unwrap(), SessionDriver::Yach);
+        service.mark_handed_over(session_id).await.unwrap();
+        assert_eq!(
+            service.session_driver(session_id).await.unwrap(),
+            SessionDriver::Harness
+        );
+        service.mark_taken_back(session_id).await.unwrap();
+        assert_eq!(service.session_driver(session_id).await.unwrap(), SessionDriver::Yach);
+    }
+
+    #[tokio::test]
+    async fn driver_state_survives_reopening_database() {
+        let directory = tempdir().unwrap();
+        apply_all_migrations(directory.path()).await.unwrap();
+        let session_id = DiscussSessionId::new();
+        service(directory.path().to_path_buf())
+            .mark_handed_over(session_id)
+            .await
+            .unwrap();
+        let reopened = service(directory.path().to_path_buf());
+        assert_eq!(
+            reopened.session_driver(session_id).await.unwrap(),
+            SessionDriver::Harness
+        );
     }
 }

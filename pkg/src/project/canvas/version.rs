@@ -3,7 +3,10 @@ use serde::{Deserialize, Serialize};
 use super::blocks::{CanvasError, CanvasErrorKind, CanvasErrorReason};
 
 /// Current Rhai-to-canvas contract version.
-pub(crate) const CURRENT_CANVAS_VERSION: i64 = 2;
+pub(crate) const CURRENT_CANVAS_VERSION: i64 = 3;
+
+/// Archived capture contract; kept as its own identity and never rewritten to the current version.
+const ARCHIVED_CANVAS_VERSION: i64 = 2;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,25 +22,19 @@ pub(crate) struct CanvasScriptSet {
     pub scripts: Vec<CanvasScript>,
 }
 
-/// Upgrades supported older script-set declarations without rewriting script text.
-pub(crate) fn upgrade_script_set(mut set: CanvasScriptSet) -> Result<CanvasScriptSet, CanvasError> {
+/// Validates supported contract versions. Accepted sets are returned unchanged; no version is rewritten.
+pub(crate) fn upgrade_script_set(set: CanvasScriptSet) -> Result<CanvasScriptSet, CanvasError> {
     match set.version {
-        0 | 1 => set.version = CURRENT_CANVAS_VERSION,
-        CURRENT_CANVAS_VERSION => {}
-        future if future > CURRENT_CANVAS_VERSION => {
-            return Err(version_error(
-                CanvasErrorKind::UnknownFutureVersion,
-                CanvasErrorReason::FutureVersion,
-            ));
-        }
-        _ => {
-            return Err(version_error(
-                CanvasErrorKind::InvalidVersion,
-                CanvasErrorReason::InvalidVersion,
-            ));
-        }
+        ARCHIVED_CANVAS_VERSION | CURRENT_CANVAS_VERSION => Ok(set),
+        future if future > CURRENT_CANVAS_VERSION => Err(version_error(
+            CanvasErrorKind::UnknownFutureVersion,
+            CanvasErrorReason::FutureVersion,
+        )),
+        _ => Err(version_error(
+            CanvasErrorKind::InvalidVersion,
+            CanvasErrorReason::InvalidVersion,
+        )),
     }
-    Ok(set)
 }
 
 fn version_error(kind: CanvasErrorKind, reason: CanvasErrorReason) -> CanvasError {
@@ -55,8 +52,8 @@ mod tests {
     use super::{CURRENT_CANVAS_VERSION, CanvasScript, CanvasScriptSet, upgrade_script_set};
 
     #[test]
-    fn upgrades_old_versions_without_rewriting_sources() {
-        for version in [0, 1, 2] {
+    fn accepts_archived_and_current_versions_without_rewriting_sources() {
+        for version in [2, CURRENT_CANVAS_VERSION] {
             let set = CanvasScriptSet {
                 version,
                 scripts: vec![CanvasScript {
@@ -64,23 +61,18 @@ mod tests {
                     source: "canvas([])".into(),
                 }],
             };
-            let upgraded = upgrade_script_set(set).unwrap();
-            assert_eq!(upgraded.version, CURRENT_CANVAS_VERSION);
-            assert_eq!(upgraded.scripts[0].source, "canvas([])");
+            let accepted = upgrade_script_set(set).unwrap();
+            assert_eq!(accepted.version, version);
+            assert_eq!(accepted.scripts[0].source, "canvas([])");
         }
-        assert!(
-            upgrade_script_set(CanvasScriptSet {
-                version: 3,
-                scripts: vec![]
-            })
-            .is_err()
-        );
-        assert!(
-            upgrade_script_set(CanvasScriptSet {
-                version: -1,
-                scripts: vec![]
-            })
-            .is_err()
-        );
+        for version in [0, 1, 4, -1] {
+            assert!(
+                upgrade_script_set(CanvasScriptSet {
+                    version,
+                    scripts: vec![]
+                })
+                .is_err()
+            );
+        }
     }
 }

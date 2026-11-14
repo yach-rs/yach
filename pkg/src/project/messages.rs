@@ -1,17 +1,24 @@
+use aves::auth::MachineIssuerId;
 use aves::bus::BusRpcContext;
-use aves::flow::{FlowDefinition, FlowExecutionId, FlowId};
+use aves::coordination::{MachineBound, MachineId, MachineUnbound, PublicKey, SignedBody};
+use aves::flow::{FlowDefinition, FlowExecutionId, FlowId, FlowTimestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::path::PathBuf;
 use tokio::sync::oneshot;
+use uuid::Uuid;
 
 use super::caches::{CacheMapping, CacheMode};
 use super::canvas::ProjectCanvasContext;
+use super::delegation::DelegationManifest;
 use super::domain::ProjectDomain;
 use super::scripts::{CanvasTab, ProjectCanvasScripts, ResolvedCanvasScript, ScriptSurface};
+use super::transfer::PublishedRepositoryPack;
 use super::types::{
-    Project, ProjectCommitBack, ProjectError, ProjectLandingState, ProjectPermissionSet, ProjectRecordDependency,
-    ProjectSlotDefinition, ProjectTaskView, ProjectTicketCommit, ProjectWorkspaceIntent,
+    Project, ProjectCommitBack, ProjectError, ProjectLandingState, ProjectMachineKind, ProjectPermissionSet,
+    ProjectRecordDependency, ProjectSlotDefinition, ProjectTaskView, ProjectTicketCommit, ProjectWorkspaceIntent,
 };
+use crate::enclave::certificates::{Anchor, RotationLink};
 use crate::project::workspace::{
     ProjectDirtyCount, ProjectGitHistory, ProjectRefComparison, RecordColumns, WorkspaceCancelMode,
 };
@@ -23,6 +30,14 @@ pub struct ProjectRequest {
     pub reply_to: oneshot::Sender<Result<ProjectResponse, ProjectError>>,
 }
 
+/// Terminal landing decision Ticket hands to Project for one execution.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum LandingOutcome {
+    Accepted,
+    Discarded,
+}
+
 /// Public project operations and an internal validation operation.
 #[aves::bus_requests(
     marker = ProjectDomain,
@@ -32,13 +47,52 @@ pub struct ProjectRequest {
 )]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ProjectRequestPayload {
-    #[operation(
-        name = "createProject",
-        kind = "mutation",
-        response = ProjectCreatedOutput,
-        response_variant = "ProjectCreated"
-    )]
+    #[operation(name = "readPairingBundle", kind = "mutation", response = PairingBundleReadOutput, response_variant = "PairingBundleRead")]
+    ReadPairingBundle {
+        requester: MachineIssuerId,
+        machine_key: PublicKey,
+        encryption_key: PublicKey,
+        sonya_key: PublicKey,
+    },
+    #[privileged(reason = "Only a confirmed local pairing action may stage identity adoption")]
+    #[serde(skip)]
+    StagePairingAdoption { source_machine: MachineIssuerId },
+    #[privileged(reason = "Only an explicit user action may remove a machine")]
+    #[serde(skip)]
+    StartMachineRemoval { machine: MachineIssuerId },
+    #[privileged(reason = "Only local settings may inspect machine removal progress")]
+    #[serde(skip)]
+    ListMachineRemovals,
+    #[privileged(reason = "Only local settings may inspect rotation delivery progress")]
+    #[serde(skip)]
+    ListRotationDeliveries,
+    #[operation(name = "applyMachineUnbinding", kind = "mutation", response = MachineUnbindingAppliedOutput, response_variant = "MachineUnbindingApplied")]
+    ApplyMachineUnbinding { unbinding: SignedBody<MachineUnbound> },
+    #[operation(name = "applyRotatedCertificates", kind = "mutation", response = RotatedCertificatesAppliedOutput, response_variant = "RotatedCertificatesApplied")]
+    ApplyRotatedCertificates {
+        link: SignedBody<RotationLink>,
+        anchor: Anchor,
+        bindings: Vec<SignedBody<MachineBound>>,
+        unbindings: Vec<SignedBody<MachineUnbound>>,
+    },
+    #[operation(name = "createProject", kind = "mutation", response = ProjectCreatedOutput, response_variant = "ProjectCreated")]
     CreateProject { root_path: String },
+    #[operation(name = "registerKnownProject", kind = "mutation", response = KnownProjectRegisteredOutput, response_variant = "KnownProjectRegistered")]
+    RegisterKnownProject {
+        project_id: String,
+        name: String,
+        machine_kind: ProjectMachineKind,
+        comparison_base: Option<String>,
+    },
+    #[privileged(reason = "Only the user may authorize a project root on this machine")]
+    #[serde(skip)]
+    BindProjectRoot {
+        project_id: String,
+        root_path: Option<PathBuf>,
+    },
+    #[privileged(reason = "Only the user may remove a machine-local project binding")]
+    #[serde(skip)]
+    UnbindProject { project_id: String },
     #[operation(
         name = "renameProject",
         kind = "mutation",
@@ -60,6 +114,77 @@ pub enum ProjectRequestPayload {
         response_variant = "ProjectFound"
     )]
     GetProject { project_id: String },
+    /// Publishes a pack only for the requester and roots in the frozen delegation grant.
+    #[operation(name = "fetchRepositoryPack", kind = "mutation", response = RepositoryPackPublishedOutput, response_variant = "RepositoryPackPublished")]
+    FetchRepositoryPack {
+        delegation_id: Uuid,
+        transfer_id: Uuid,
+        requester: MachineIssuerId,
+        wants: Vec<String>,
+        haves: Vec<String>,
+    },
+    #[operation(name = "delegateFlow", kind = "mutation", response = DelegationUpdatedOutput, response_variant = "DelegationUpdated")]
+    DelegateFlow {
+        controller: MachineIssuerId,
+        delegation_id: Uuid,
+        manifest: DelegationManifest,
+        transfer_id: Uuid,
+        descriptor: PublishedRepositoryPack,
+    },
+    #[privileged(reason = "Ticket dispatches its explicitly placed stage")]
+    #[serde(skip)]
+    LaunchDelegatedStage {
+        project_id: String,
+        ticket_id: String,
+        stage: u32,
+        executor: MachineIssuerId,
+        flow_id: FlowId,
+        definition: FlowDefinition,
+        base_commit: String,
+        delegation_id: Uuid,
+        interactive_launch: Option<corv::SessionLaunchConfig>,
+        interactive_subject: Option<crate::ticket::CapabilitySubject>,
+    },
+    #[privileged(reason = "Ticket hands a landing decision to the delegated executor")]
+    #[serde(skip)]
+    LandDelegatedStage {
+        delegation_id: Uuid,
+        executor: MachineIssuerId,
+        decision: LandingOutcome,
+    },
+    #[privileged(reason = "Ticket interrupts its delegated stage")]
+    #[serde(skip)]
+    InterruptDelegatedStage {
+        delegation_id: Uuid,
+        executor: MachineIssuerId,
+    },
+    #[privileged(reason = "Ticket reads the availability of a delegated review")]
+    #[serde(skip)]
+    ReadDelegationReview { delegation_id: Uuid },
+    #[privileged(reason = "Ticket resolves delegated execution facts on the receiver")]
+    #[serde(skip)]
+    ReadDelegationForFlow { flow_id: FlowId },
+    #[operation(name = "readDelegation", kind = "query", response = DelegationUpdatedOutput, response_variant = "DelegationUpdated")]
+    ReadDelegation {
+        controller: MachineIssuerId,
+        delegation_id: Uuid,
+    },
+    #[operation(name = "acknowledgeDelegationResult", kind = "mutation", response = DelegationUpdatedOutput, response_variant = "DelegationUpdated")]
+    AcknowledgeDelegationResult {
+        controller: MachineIssuerId,
+        delegation_id: Uuid,
+    },
+    #[operation(name = "interruptDelegation", kind = "mutation", response = DelegationUpdatedOutput, response_variant = "DelegationUpdated")]
+    InterruptDelegation {
+        controller: MachineIssuerId,
+        delegation_id: Uuid,
+    },
+    #[operation(name = "landDelegation", kind = "mutation", response = DelegationUpdatedOutput, response_variant = "DelegationUpdated")]
+    LandDelegation {
+        controller: MachineIssuerId,
+        delegation_id: Uuid,
+        decision: LandingOutcome,
+    },
     #[operation(
         name = "listProjectTickets",
         kind = "query",
@@ -67,7 +192,8 @@ pub enum ProjectRequestPayload {
         response_variant = "ProjectTicketsListed"
     )]
     ListProjectTickets { project_id: String },
-    #[operation(name = "listProjectCaches", kind = "query", response = ProjectCachesListedOutput, response_variant = "ProjectCachesListed")]
+    #[privileged(reason = "Cache mappings contain machine-local paths")]
+    #[serde(skip)]
     ListProjectCaches { project_id: String },
     #[privileged(reason = "Only the user may authorize a cache source")]
     #[serde(skip)]
@@ -88,8 +214,47 @@ pub enum ProjectRequestPayload {
         schedule: String,
         definition: FlowDefinition,
     },
+    #[operation(name = "adoptProjectTask", kind = "mutation", response = TaskAdoptedOutput, response_variant = "TaskAdopted")]
+    AdoptProjectTask {
+        controller: MachineIssuerId,
+        project_id: String,
+        task_id: FlowId,
+        definition: FlowDefinition,
+        schedule: String,
+        next_fire_at: Option<FlowTimestamp>,
+        last_fired_at: Option<FlowTimestamp>,
+        fence_generation: u64,
+    },
     #[operation(name = "listProjectTasks", kind = "query", response = ProjectTasksListedOutput, response_variant = "ProjectTasksListed")]
     ListProjectTasks { project_id: String },
+    #[privileged(reason = "Only the user may move a scheduled task to another machine")]
+    #[serde(skip)]
+    HandOffProjectTask {
+        project_id: String,
+        task_id: FlowId,
+        target: MachineIssuerId,
+    },
+    #[operation(name = "listExecutionRecords", kind = "query", response = ExecutionRecordsListedOutput, response_variant = "ExecutionRecordsListed")]
+    ListExecutionRecords { project_id: String },
+    #[operation(name = "openExecutionRecord", kind = "query", response = ExecutionRecordOpenedOutput, response_variant = "ExecutionRecordOpened")]
+    OpenExecutionRecord {
+        project_id: String,
+        flow_id: FlowId,
+        execution_id: FlowExecutionId,
+    },
+    #[operation(name = "listDelegatedExecutionRecords", kind = "query", response = DelegatedExecutionRecordsListedOutput, response_variant = "DelegatedExecutionRecordsListed")]
+    ListDelegatedExecutionRecords {
+        project_id: String,
+        requester: MachineIssuerId,
+        offset: u32,
+    },
+    #[operation(name = "openDelegatedExecutionRecord", kind = "mutation", response = DelegatedExecutionRecordOpenedOutput, response_variant = "DelegatedExecutionRecordOpened")]
+    OpenDelegatedExecutionRecord {
+        project_id: String,
+        flow_id: FlowId,
+        execution_id: FlowExecutionId,
+        requester: MachineIssuerId,
+    },
     #[operation(name = "readProjectGitHistory", kind = "query", response = ProjectGitHistoryReadOutput, response_variant = "ProjectGitHistoryRead")]
     ReadProjectGitHistory { project_id: String },
     #[operation(name = "getProjectCanvasContext", kind = "query", response = ProjectCanvasContextFoundOutput, response_variant = "ProjectCanvasContextFound")]
@@ -169,6 +334,12 @@ pub enum ProjectRequestPayload {
         flow_id: FlowId,
         execution_id: FlowExecutionId,
     },
+    #[privileged(reason = "Ticket hands the gate's landing decision to Project")]
+    #[serde(skip)]
+    LandExecution {
+        execution_id: FlowExecutionId,
+        outcome: LandingOutcome,
+    },
     #[privileged(reason = "Ticket reads durable stage landing evidence")]
     #[serde(skip)]
     ReadStageLanding {
@@ -213,12 +384,21 @@ pub enum ProjectRequestPayload {
     reason = "Aves-generated protocol diagnostics use format!"
 )]
 mod responses {
+    use super::super::delegation::DelegationRecord;
+    use super::super::records::DelegatedExecutionRecord;
+    use super::super::records::ProjectExecutionRecord;
+    use super::super::removal::RemovalStatus;
     use super::{
-        CacheMapping, Project, ProjectCanvasContext, ProjectCanvasScripts, ProjectCommitBack, ProjectDirtyCount,
-        ProjectGitHistory, ProjectLandingState, ProjectPermissionSet, ProjectRecordDependency, ProjectRefComparison,
-        ProjectSlotDefinition, ProjectTaskView, ProjectTicketCommit, RecordColumns, ResolvedCanvasScript,
+        CacheMapping, MachineIssuerId, Project, ProjectCanvasContext, ProjectCanvasScripts, ProjectCommitBack,
+        ProjectDirtyCount, ProjectGitHistory, ProjectLandingState, ProjectPermissionSet, ProjectRecordDependency,
+        ProjectRefComparison, ProjectSlotDefinition, ProjectTaskView, ProjectTicketCommit, RecordColumns,
+        ResolvedCanvasScript,
     };
+    use crate::enclave::certificates::PairingBundle;
+    use crate::project::transfer::PublishedRepositoryPack;
+    use crate::ticket::TicketDetail;
     use aves::flow::FlowId;
+    use aves::machine::ContentEnvelope;
     use serde::{Deserialize, Serialize};
     use serde_json::Value;
     use std::collections::BTreeMap;
@@ -228,10 +408,29 @@ mod responses {
     #[aves::bus_responses]
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub enum ProjectResponse {
+        MachineRemovalStarted,
+        MachineRemovalsListed {
+            removals: Vec<RemovalStatus>,
+        },
+        RotationDeliveriesListed {
+            pending_peers: Vec<String>,
+        },
+        PairingBundleRead {
+            bundle: PairingBundle,
+        },
+        PairingAdoptionStaged,
+        MachineUnbindingApplied,
+        RotatedCertificatesApplied,
         ProjectCreated {
             project: Project,
         },
+        KnownProjectRegistered {
+            project: Project,
+        },
         ProjectRenamed {
+            project: Project,
+        },
+        ProjectBindingChanged {
             project: Project,
         },
         ProjectsListed {
@@ -239,6 +438,19 @@ mod responses {
         },
         ProjectFound {
             project: Project,
+        },
+        RepositoryPackPublished {
+            pack: PublishedRepositoryPack,
+        },
+        DelegationUpdated {
+            record: DelegationRecord,
+        },
+        DelegationReviewRead {
+            available: bool,
+        },
+        DelegationForFlowRead {
+            record: Option<DelegationRecord>,
+            delegation_id: Option<Uuid>,
         },
         ProjectTicketsListed {
             ticket_ids: Vec<String>,
@@ -250,12 +462,31 @@ mod responses {
             mappings: Vec<CacheMapping>,
         },
         ProjectCacheRemoved,
+        TaskAdopted,
         ProjectTaskAttached {
             flow_id: FlowId,
             trigger_id: Uuid,
         },
+        ProjectTaskHandedOff,
         ProjectTasksListed {
             tasks: Vec<ProjectTaskView>,
+        },
+        ExecutionRecordsListed {
+            records: Vec<ProjectExecutionRecord>,
+            unavailable_peers: Vec<MachineIssuerId>,
+            truncated: bool,
+        },
+        ExecutionRecordOpened {
+            columns: RecordColumns,
+            detail: Option<TicketDetail>,
+        },
+        DelegatedExecutionRecordsListed {
+            records: Vec<DelegatedExecutionRecord>,
+            next_offset: Option<u32>,
+        },
+        DelegatedExecutionRecordOpened {
+            record: DelegatedExecutionRecord,
+            additional_envelopes: Vec<ContentEnvelope>,
         },
         ProjectGitHistoryRead {
             history: ProjectGitHistory,
@@ -309,6 +540,7 @@ mod responses {
         StageLandingRead {
             state: ProjectLandingState,
         },
+        LandingExecuted,
         WorkLocationRead {
             workspace_path: Option<String>,
             remote_url: Option<String>,
@@ -329,21 +561,31 @@ mod responses {
 }
 
 pub use responses::{
-    CanvasScriptResolvedOutput, CurrentScriptsReadOutput, GlobalCanvasScriptsUploadedOutput, LandingColumnsReadOutput,
-    ProjectCacheAddedOutput, ProjectCacheRemovedOutput, ProjectCachesListedOutput, ProjectCanvasContextFoundOutput,
+    CanvasScriptResolvedOutput, CurrentScriptsReadOutput, DelegatedExecutionRecordOpenedOutput,
+    DelegatedExecutionRecordsListedOutput, DelegationForFlowReadOutput, DelegationReviewReadOutput,
+    DelegationUpdatedOutput, ExecutionRecordOpenedOutput, ExecutionRecordsListedOutput,
+    GlobalCanvasScriptsUploadedOutput, KnownProjectRegisteredOutput, LandingColumnsReadOutput, LandingExecutedOutput,
+    MachineRemovalStartedOutput, MachineRemovalsListedOutput, MachineUnbindingAppliedOutput,
+    PairingAdoptionStagedOutput, PairingBundleReadOutput, ProjectBindingChangedOutput, ProjectCacheAddedOutput,
+    ProjectCacheRemovedOutput, ProjectCachesListedOutput, ProjectCanvasContextFoundOutput,
     ProjectCanvasScriptsUploadedOutput, ProjectCreatedOutput, ProjectDirtyCountReadOutput, ProjectFoundOutput,
     ProjectGitHistoryReadOutput, ProjectPermissionSetDefinedOutput, ProjectPermissionSetsListedOutput,
     ProjectRenamedOutput, ProjectResponse, ProjectRootValidatedOutput, ProjectSlotDefinitionUpsertedOutput,
     ProjectSlotDefinitionsListedOutput, ProjectSlotValueUpsertedOutput, ProjectSlotValuesListedOutput,
-    ProjectTaskAttachedOutput, ProjectTasksListedOutput, ProjectTicketRefComparedOutput, ProjectTicketsListedOutput,
-    ProjectUserCopyComparedOutput, ProjectsListedOutput, RecordDependencyCheckedOutput, StageCommittedBackOutput,
-    StageLandingReadOutput, TicketCanvasScriptsUploadedOutput, TicketCommitResolvedOutput, WorkLocationReadOutput,
-    WorkspaceCancelModeSetOutput, WorkspaceIntentSavedOutput,
+    ProjectTaskAttachedOutput, ProjectTaskHandedOffOutput, ProjectTasksListedOutput, ProjectTicketRefComparedOutput,
+    ProjectTicketsListedOutput, ProjectUserCopyComparedOutput, ProjectsListedOutput, RecordDependencyCheckedOutput,
+    RepositoryPackPublishedOutput, RotatedCertificatesAppliedOutput, RotationDeliveriesListedOutput,
+    StageCommittedBackOutput, StageLandingReadOutput, TaskAdoptedOutput, TicketCanvasScriptsUploadedOutput,
+    TicketCommitResolvedOutput, WorkLocationReadOutput, WorkspaceCancelModeSetOutput, WorkspaceIntentSavedOutput,
 };
 
 /// Project state changes for application-local observers.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ProjectBroadcast {
+    /// A machine removal completed delivery to every remaining peer.
+    MachineRemovalCompleted {
+        machine: MachineId,
+    },
     ProjectCreated {
         project_id: String,
     },

@@ -12,7 +12,7 @@ use crate::project::{
 };
 use crate::utils::database::open_local_db;
 
-use super::types::{EntryStatus, OpeningEffectOutcome, Ticket, TicketError};
+use super::types::{EntryStatus, Ticket, TicketError};
 
 const SHAPE_PATH: &str = include_str!("queries/shape_path.sql");
 
@@ -47,7 +47,7 @@ pub(super) async fn dependency_reason(
             },
             Err(_) => return Ok(Some(labels::RECORD_LANDING_UNREADABLE)),
         };
-        let known = matches!(columns.schema_version.as_deref(), Some("4" | "5"));
+        let known = matches!(columns.schema_version.as_deref(), Some("4" | "5" | "6"));
         let work = if known {
             columns
                 .columns
@@ -164,19 +164,17 @@ pub(super) async fn read(
     let mut scripts = None;
     let mut capture_missing = false;
     for entry in &ticket.entries {
-        if let Some(OpeningEffectOutcome::Done { commit_id, .. }) = entry
-            .sequence_state
-            .as_ref()
-            .and_then(|state| state.effect_outcome.as_ref())
+        if let Some(commit_id) = entry.landed_commit()
             && project
                 .resolve_ticket_commit(ResolveTicketCommitInput {
                     project_id: ticket.project_id.0.clone(),
-                    expected_commit: Some(commit_id.clone()),
+                    expected_commit: Some(commit_id.to_owned()),
                 })
                 .await
                 .is_ok()
+            && !commits.iter().any(|known: &String| known == commit_id)
         {
-            commits.push(commit_id.clone());
+            commits.push(commit_id.to_owned());
         }
         let (Some(flow_id), Some(execution_id)) = (entry.child_flow_id, entry.execution_id) else {
             continue;
@@ -198,17 +196,10 @@ pub(super) async fn read(
                     if !record.column_errors.is_empty() {
                         unknown = true;
                     }
-                    if !matches!(version, Some("4" | "5")) {
+                    if !matches!(version, Some("4" | "5" | "6")) {
                         unknown = true;
                     }
-                    if matches!(version, Some("4" | "5"))
-                        && !matches!(
-                            entry
-                                .sequence_state
-                                .as_ref()
-                                .and_then(|state| state.effect_outcome.as_ref()),
-                            Some(OpeningEffectOutcome::Done { .. })
-                        )
+                    if matches!(version, Some("4" | "5" | "6"))
                         && let Some(commit_id) = record
                             .columns
                             .get("work_state_id")
@@ -221,10 +212,11 @@ pub(super) async fn read(
                             })
                             .await
                             .is_ok()
+                        && !commits.iter().any(|known: &String| known == commit_id)
                     {
                         commits.push(commit_id.clone());
                     }
-                    if version == Some("5") {
+                    if matches!(version, Some("5" | "6")) {
                         scripts = record
                             .columns
                             .get("canvas_scripts")

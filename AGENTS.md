@@ -1,6 +1,6 @@
 # Yach – Agent index
 
-Yach — Yet Another Coding Harness — adapts the native Aves boilerplate to coordinate existing coding harnesses and tools around user-composed workflows. Lexomis is a reference method, not a required workflow. See [README.md](README.md), [Product](PRODUCT.md) and [Design](DESIGN.md).
+Yach is the loop orchestrator for those who craft code: it helps them guide their team, people and agents, to build the right thing… correctly. It orchestrates the user's existing harnesses, loops and tools rather than being a harness itself; organizing the work into projects and tickets is part of that, not the point. The code adapts the native Aves boilerplate. Lexomis is a reference method, not a required workflow. See [README.md](README.md), [Product](PRODUCT.md) and [Design](DESIGN.md).
 
 ## Product and adaptation boundary
 

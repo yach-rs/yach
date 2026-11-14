@@ -36,6 +36,7 @@ pub(crate) struct CanvasView {
     workspace: Workspace,
     context: CommandContext,
     host: Rc<dyn CanvasHost>,
+    read_only: bool,
     accordion_state: Rc<RefCell<HashMap<String, usize>>>,
 }
 
@@ -55,8 +56,14 @@ impl CanvasView {
             workspace,
             context,
             host,
+            read_only: false,
             accordion_state: Rc::new(RefCell::new(HashMap::new())),
         }
+    }
+
+    pub(crate) fn read_only(mut self) -> Self {
+        self.read_only = true;
+        self
     }
 
     /// Replace the resolved script and facts when the host receives an update.
@@ -87,12 +94,12 @@ impl Render for CanvasView {
                 .items_center()
                 .gap_2()
                 .child(labels::NO_LAYOUT)
-                .child(
+                .children((!self.read_only).then(|| {
                     Button::new("canvas-ask-sonya")
                         .label(labels::ASK_SONYA)
                         .ghost()
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(CanvasEvent::AskSonya))),
-                );
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(CanvasEvent::AskSonya)))
+                }));
         };
         // Catch the entire compilation, evaluation and tree validation boundary.
         let result = catch_unwind(AssertUnwindSafe(|| {
@@ -114,6 +121,7 @@ impl Render for CanvasView {
                     workspace: &self.workspace,
                     context: &self.context,
                     host: self.host.as_ref(),
+                    read_only: self.read_only,
                     accordion_state: &self.accordion_state,
                 };
                 for (index, block) in tree.into_iter().enumerate() {

@@ -1,9 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use aves::auth::AvesAuthError;
+use aves::auth::{AvesAuthError, MachineIssuerId};
 use aves::bus::DispatchContextError;
 use aves::flow::{FlowError, FlowExecutionId, FlowId, FlowTimestamp};
+use aves::machine::MachineError;
 use aves::runtime::GeneratedCallError;
 use aves::utils::database::DatabaseError;
 use serde::{Deserialize, Serialize};
@@ -12,9 +13,14 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use super::canvas::CanvasErrorReason;
+use super::delegation::{DelegationError, client::DelegationClientError, launch::ReceiverPreparationError};
 use crate::application_ui::labels::project as labels;
-use crate::project::workspace::{WorkspaceAgentIdentity, WorkspaceCancelMode, WorkspaceError, WorkspaceIntentSource};
+use crate::enclave::EnclaveError;
+use crate::project::workspace::{
+    WorkspaceAgentIdentity, WorkspaceCancelMode, WorkspaceError, WorkspaceIntentSource, WorkspaceOwner,
+};
 use crate::ticket::{ProjectId, TicketError};
+use crate::user::UserError;
 
 /// Durable metadata for one user-selected Git project.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
@@ -22,9 +28,29 @@ use crate::ticket::{ProjectId, TicketError};
 pub struct Project {
     pub id: String,
     pub name: String,
-    pub root_path: String,
+    #[serde(skip)]
+    #[specta(skip)]
+    #[schemars(skip)]
+    pub local_binding: Option<ProjectLocalBinding>,
     pub created_at: i64,
     pub machine_kind: ProjectMachineKind,
+}
+
+/// Machine-local facts associated with a shared project.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectLocalBinding {
+    pub root: Option<PathBuf>,
+}
+
+impl Project {
+    /// Returns the explicitly authorized local root, if this machine has one.
+    pub(crate) fn local_root(&self) -> Result<&Path, ProjectError> {
+        self.local_binding
+            .as_ref()
+            .and_then(|binding| binding.root.as_deref())
+            .ok_or(ProjectError::LocalRootMissing)
+    }
 }
 
 /// Classification on this machine, not a statement about remote peers.
@@ -115,6 +141,8 @@ pub(crate) struct ProjectWorkspaceIntent {
     pub(crate) agent_identity: Option<WorkspaceAgentIdentity>,
     pub(crate) team: Option<WorkspaceAgentIdentity>,
     pub(crate) cancel_mode: WorkspaceCancelMode,
+    pub(crate) owner: Option<WorkspaceOwner>,
+    pub(crate) controller: Option<String>,
 }
 
 /// Durable evidence for one child execution's workspace landing.
@@ -136,6 +164,16 @@ pub struct ProjectWorkIdentity {
     pub logical: String,
     pub state: String,
     pub physical: String,
+    /// Immutable inputs for a successor after the originating workspace is released.
+    #[serde(default)]
+    pub restart: Option<ProjectRestartFacts>,
+}
+
+/// Project and scope associated with retained accepted work.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ProjectRestartFacts {
+    pub project_root: PathBuf,
+    pub scope: Vec<PathBuf>,
 }
 
 /// Current durable landing evidence, independent of Flow terminal status.
@@ -176,6 +214,65 @@ pub enum ProjectRecordDependency {
 /// Typed Project persistence and handed-over-root failures.
 #[derive(Debug, Error, specta::Type)]
 pub enum ProjectError {
+    /// Pairing identity exchange could not be completed.
+    #[error("{}", labels::PAIRING_FAILED)]
+    PairingFailed,
+    /// The selected executor could not be reached.
+    #[error("{}", labels::DELEGATION_REMOTE_UNAVAILABLE)]
+    RemoteUnavailable,
+    /// Local shared user identity has not been established.
+    #[error("{}", labels::MACHINE_USER_MISSING)]
+    MachineUserMissing,
+    /// Machine unbinding could not be verified or applied.
+    #[error("{}", labels::MACHINE_UNBINDING_FAILED)]
+    MachineUnbindingFailed,
+    /// User identity lookup failed during machine unbinding.
+    #[error("{}", labels::MACHINE_UNBINDING_FAILED)]
+    #[specta(skip)]
+    UnbindingUser(#[source] Box<UserError>),
+    /// Enclave verification failed during machine unbinding.
+    #[error("{}", labels::MACHINE_UNBINDING_FAILED)]
+    #[specta(skip)]
+    UnbindingEnclave(#[source] Box<EnclaveError>),
+    /// Machine issuer parsing failed during machine unbinding.
+    #[error("{}", labels::MACHINE_UNBINDING_FAILED)]
+    #[specta(skip)]
+    UnbindingIssuer(#[source] <MachineIssuerId as std::str::FromStr>::Err),
+    /// Delegation journal update failed during machine unbinding.
+    #[error("{}", labels::MACHINE_UNBINDING_FAILED)]
+    #[specta(skip)]
+    UnbindingJournal(#[source] Box<DelegationError>),
+    /// Peer revocation failed during machine unbinding.
+    #[error("{}", labels::MACHINE_UNBINDING_FAILED)]
+    #[specta(skip)]
+    UnbindingAuth(#[source] AvesAuthError),
+    /// Receiver preparation failed while preserving its underlying cause.
+    #[error("{}", labels::PROJECT_QUERY_FAILED)]
+    #[specta(skip)]
+    DelegationPreparation(#[source] Box<ReceiverPreparationError>),
+    /// Machine status lookup failed during delegated preparation.
+    #[error("{}", labels::PROJECT_QUERY_FAILED)]
+    #[specta(skip)]
+    DelegationMachine(#[source] Box<MachineError>),
+    /// Delegation journal lookup failed.
+    #[error("{}", labels::PROJECT_QUERY_FAILED)]
+    #[specta(skip)]
+    DelegationJournal(#[source] Box<DelegationError>),
+    /// Remote result reconciliation failed.
+    #[error("{}", labels::PROJECT_QUERY_FAILED)]
+    #[specta(skip)]
+    DelegationResult(#[source] Box<DelegationClientError>),
+    /// Remote task handoff failed.
+    #[error("{}", labels::DELEGATION_REMOTE_UNAVAILABLE)]
+    #[specta(skip)]
+    HandoffRemote(#[source] Box<DelegationClientError>),
+    /// Machine status lookup failed during task handoff.
+    #[error("{}", labels::DELEGATION_REMOTE_UNAVAILABLE)]
+    #[specta(skip)]
+    HandoffMachine(#[source] Box<MachineError>),
+    /// An existing rotation delivery has a different payload for the same identity.
+    #[error("{}", labels::ROTATION_PAYLOAD_CONFLICT)]
+    RotationPayloadConflict,
     /// Shared application database opening failed.
     #[error("{}", labels::PROJECT_DATABASE_FAILED)]
     #[specta(skip)]
@@ -192,6 +289,12 @@ pub enum ProjectError {
     #[error("{}", labels::PROJECT_AUTHENTICATION_FAILED)]
     #[specta(skip)]
     Auth(#[from] AvesAuthError),
+    /// The requested peer identity differs from the authenticated issuer.
+    #[error("{}", labels::PROJECT_AUTHENTICATION_FAILED)]
+    PeerIdentityMismatch,
+    /// A start was attempted but no unique execution can be established.
+    #[error("{}", labels::DELEGATION_START_UNKNOWN)]
+    StartOutcomeUnknown,
     /// The generated actor request could not be delivered.
     #[error("{}", labels::PROJECT_CHANNEL_SEND_FAILED)]
     ChannelSend,
@@ -205,6 +308,15 @@ pub enum ProjectError {
     #[error("{}", labels::PROJECT_ROOT_UNAVAILABLE)]
     #[specta(skip)]
     RootUnavailable(#[from] std::io::Error),
+    /// No local root has been handed over for this project.
+    #[error("{}", labels::PROJECT_ROOT_UNAVAILABLE)]
+    LocalRootMissing,
+    /// The selected repository's HEAD does not descend from the recorded base.
+    #[error("{}", labels::PROJECT_ROOT_DIVERGENT)]
+    RootDivergent,
+    /// There is no landed stage available for an initial checkout.
+    #[error("{}", labels::PROJECT_NOTHING_TO_CHECK_OUT)]
+    NothingToCheckOut,
     /// The supplied path is not a valid directory.
     #[error("{}", labels::PROJECT_ROOT_INVALID)]
     InvalidRoot,
@@ -230,9 +342,18 @@ pub enum ProjectError {
     #[error(transparent)]
     #[specta(skip)]
     Flow(#[from] Box<FlowError>),
+    /// The receiver rejected the delegated Flow definition before execution.
+    #[error("{}", labels::DELEGATION_MANIFEST_REJECTED)]
+    ManifestRejected,
     /// A stored task or its corresponding trigger is invalid or unavailable.
     #[error("{}", labels::PROJECT_QUERY_FAILED)]
     TaskDataInvalid,
+    /// The requested task placement predates the durable generation.
+    #[error("{}", labels::PROJECT_TASK_STALE_GENERATION)]
+    StaleTaskGeneration,
+    /// A task cannot move while a firing is active.
+    #[error("{}", labels::PROJECT_TASK_ACTIVE)]
+    TaskActive,
     /// A project identifier does not resolve to a stored project.
     #[error("{}", labels::PROJECT_NOT_FOUND)]
     NotFound,
@@ -276,6 +397,10 @@ pub enum ProjectError {
     #[error(transparent)]
     #[specta(skip)]
     Workspace(Box<WorkspaceError>),
+    /// Repository transfer preparation or publication failed.
+    #[error("{}", crate::application_ui::labels::transfer::FETCH_MACHINE_FAILED)]
+    #[specta(skip)]
+    Transfer(#[source] Box<super::transfer::TransferError>),
     /// Ticket domain lookup failed.
     #[error(transparent)]
     #[specta(skip)]
@@ -324,17 +449,40 @@ impl ProjectError {
     /// Stable client-facing error code for Project bus failures.
     pub(crate) fn rpc_code(&self) -> &'static str {
         match self {
+            Self::PairingFailed => "pairing_failed",
+            Self::RemoteUnavailable => "remote_unavailable",
+            Self::MachineUserMissing => "machine_user_missing",
+            Self::MachineUnbindingFailed
+            | Self::UnbindingUser(_)
+            | Self::UnbindingEnclave(_)
+            | Self::UnbindingIssuer(_)
+            | Self::UnbindingJournal(_)
+            | Self::UnbindingAuth(_) => "machine_unbinding_failed",
+            Self::DelegationPreparation(_)
+            | Self::DelegationMachine(_)
+            | Self::DelegationJournal(_)
+            | Self::DelegationResult(_) => "task_data_invalid",
+            Self::HandoffRemote(_) | Self::HandoffMachine(_) => "remote_unavailable",
+            Self::RotationPayloadConflict => "rotation_payload_conflict",
             Self::Database(_) | Self::Query(_) => "database",
             Self::DispatchContext(_) | Self::Auth(_) | Self::ChannelSend | Self::ChannelReceive => "infrastructure",
+            Self::PeerIdentityMismatch => "peer_identity_mismatch",
+            Self::StartOutcomeUnknown => "delegation_start_outcome_unknown",
             Self::UnexpectedResponse { .. } => "unexpected_response",
             Self::RootUnavailable(_) => "project_root_unavailable",
+            Self::LocalRootMissing => "project_local_root_missing",
+            Self::RootDivergent => "project_root_divergent",
+            Self::NothingToCheckOut => "nothing_to_check_out",
             Self::InvalidRoot => "invalid_project_root",
             Self::NotGitRepository { .. } => "not_git_repository",
             Self::InvalidRootEncoding => "invalid_project_root_encoding",
             Self::NameRequired => "project_name_required",
             Self::InvalidTaskCron(_) => "invalid_task_cron",
             Self::Flow(_) => "flow_operation_failed",
+            Self::ManifestRejected => "delegation_manifest_rejected",
             Self::TaskDataInvalid => "task_data_invalid",
+            Self::StaleTaskGeneration => "stale_task_generation",
+            Self::TaskActive => "task_active",
             Self::NotFound => "project_not_found",
             Self::Clock => "clock_unavailable",
             Self::InvalidSchema(_) => "invalid_slot_schema",
@@ -348,6 +496,7 @@ impl ProjectError {
             Self::InvalidCacheDestination => "invalid_cache_destination",
             Self::CacheSourceChanged => "cache_source_changed",
             Self::Workspace(error) => error.rpc_code(),
+            Self::Transfer(_) => "repository_transfer_failed",
             Self::Ticket(error) => error.rpc_code(),
             Self::TicketServiceUnavailable => "ticket_service_unavailable",
             Self::TicketProjectMismatch => "ticket_project_mismatch",
@@ -383,6 +532,10 @@ impl HandedOverProjectRoot {
 
     /// Canonicalizes only the supplied path and opens it without searching parent directories.
     pub(super) fn validate(path: &Path) -> Result<(Self, String), ProjectError> {
+        let supplied = std::fs::symlink_metadata(path)?;
+        if supplied.file_type().is_symlink() || !supplied.is_dir() {
+            return Err(ProjectError::InvalidRoot);
+        }
         let canonical = std::fs::canonicalize(path)?;
         let metadata = std::fs::symlink_metadata(&canonical)?;
         if metadata.file_type().is_symlink() || !metadata.is_dir() {

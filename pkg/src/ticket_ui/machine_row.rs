@@ -1,0 +1,470 @@
+//! Shared native machine rows for project Terrain, ticket Terrain and the project flyover.
+
+use std::collections::BTreeMap;
+
+use aves::auth::MachineIssuerId;
+use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
+use aves::machine::{MachineStatus, OnlineState};
+use gpui::{AnyElement, App, Div, ParentElement as _, Styled as _, div};
+use gpui_kit::component::ActiveTheme as _;
+
+use crate::application_ui::labels::project_view as labels;
+use crate::application_ui::shell::services::DomainServices;
+use crate::enclave::RootStatus;
+use crate::enclave::{
+    ReadCertificateAnchorInput, ReadCertifiedMachinesInput, ReadRootStateInput, ReadSonyaPublicKeyInput,
+};
+use crate::project::canvas::ProjectCanvasAvailability;
+use crate::project::delegation::DelegationPhase;
+use crate::project::{ProjectDirtyCount, ProjectRefComparison};
+use crate::ticket::TicketDetail;
+use crate::user::{GetUserStateInput, dispatch_get_user_state};
+
+/// Independently read public certification and local Sonya key facts.
+#[derive(Default)]
+pub(super) struct CertificationFacts {
+    bindings: Option<Vec<(String, [u8; 32])>>,
+    sonya: Option<[u8; 32]>,
+    user_key: Option<[u8; 32]>,
+}
+
+pub(super) async fn read_certification(domains: &DomainServices) -> CertificationFacts {
+    let Some(enclave) = &domains.enclave else {
+        return CertificationFacts::default();
+    };
+    let user = dispatch_get_user_state(&domains.requests, GetUserStateInput {})
+        .await
+        .ok()
+        .and_then(|result| result.state.public_id);
+    let bindings = match user {
+        Some(expected_user) => enclave
+            .read_certified_machines(ReadCertifiedMachinesInput { expected_user })
+            .await
+            .ok()
+            .map(|result| {
+                result
+                    .bindings
+                    .into_iter()
+                    .map(|signed| (labels::key_hex(&signed.body.machine_key.0), signed.body.sonya_key.0))
+                    .collect()
+            }),
+        None => None,
+    };
+    let sonya = enclave
+        .read_sonya_public_key(ReadSonyaPublicKeyInput {})
+        .await
+        .ok()
+        .map(|result| result.public_key.0);
+    let user_key = enclave
+        .read_certificate_anchor(ReadCertificateAnchorInput {})
+        .await
+        .ok()
+        .map(|result| result.public_key.0);
+    CertificationFacts {
+        bindings,
+        sonya,
+        user_key,
+    }
+}
+
+fn certification_line(facts: &CertificationFacts, key: &str) -> &'static str {
+    match &facts.bindings {
+        Some(bindings) if bindings.iter().any(|(machine, _)| machine == key) => labels::CERTIFIED,
+        Some(_) => labels::NOT_CERTIFIED,
+        None => labels::CERTIFICATION_UNAVAILABLE,
+    }
+}
+
+fn sonya_line(facts: &CertificationFacts, key: &str, local: bool) -> String {
+    let sonya = if local {
+        facts.sonya.as_ref()
+    } else {
+        facts.bindings.as_ref().and_then(|bindings| {
+            bindings
+                .iter()
+                .find(|(machine, _)| machine == key)
+                .map(|(_, key)| key)
+        })
+    };
+    sonya.map_or_else(
+        || labels::SONYA_KEY_UNAVAILABLE.to_owned(),
+        |key| labels::sonya_key(&labels::key_hex(key)),
+    )
+}
+
+/// Independent reads continue to work when a project has no local checkout.
+pub(super) async fn read_machine_facts(domains: &DomainServices) -> (Option<MachineStatus>, Option<RootStatus>) {
+    let machine = dispatch_read_machine_status(&domains.requests, ReadMachineStatusInput {})
+        .await
+        .ok()
+        .map(|output| output.status);
+    let root = match &domains.enclave {
+        Some(enclave) => enclave
+            .read_root_state(ReadRootStateInput {})
+            .await
+            .ok()
+            .map(|output| output.status),
+        None => None,
+    };
+    (machine, root)
+}
+
+/// Root custody line; an absent read is unavailable, never reported as rootless.
+fn root_line(root: Option<&RootStatus>) -> &'static str {
+    match root {
+        None => labels::ROOT_UNAVAILABLE,
+        Some(RootStatus::Rootless) => labels::ROOT_REMOTE,
+        Some(RootStatus::Plaintext { .. }) => labels::ROOT_PLAINTEXT,
+        Some(RootStatus::Locked { .. }) => labels::ROOT_LOCKED,
+        Some(RootStatus::Unlocked { .. }) => labels::ROOT_UNLOCKED,
+    }
+}
+
+/// Liveness is never inferred from trust; the engine reports it as unavailable.
+fn reachability(status: &MachineStatus) -> &'static str {
+    match status.peers.online {
+        OnlineState::Unavailable => labels::REACHABILITY_UNAVAILABLE,
+    }
+}
+
+/// This machine's own facts, always shown first.
+fn local_rows(status: &MachineStatus, root: Option<&RootStatus>, facts: &CertificationFacts) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(labels::HERE)
+        .child(labels::machine_fact(labels::MACHINE_NAME, &status.inventory.local.name))
+        .child(labels::machine_fact(
+            labels::MACHINE_KEY,
+            &status.inventory.local.machine_key,
+        ))
+        .child(labels::LOCAL_LIVENESS_UNAVAILABLE)
+        .child(certification_line(facts, &status.inventory.local.machine_key))
+        .child(sonya_line(facts, &status.inventory.local.machine_key, true))
+        .child(root_line(root))
+        .child(known_key_rows(root, facts))
+        .child(labels::PLACEMENT_UNAVAILABLE)
+}
+
+/// Only certified machines are attributed to the user on the Network surface.
+fn peer_rows(status: &MachineStatus, facts: &CertificationFacts) -> Div {
+    let mut body = div().flex().flex_col().gap_1().child(reachability(status));
+    let Some(bindings) = &facts.bindings else {
+        return body.child(labels::CERTIFICATION_UNAVAILABLE);
+    };
+    for (key, _) in bindings
+        .iter()
+        .filter(|(key, _)| key != &status.inventory.local.machine_key)
+    {
+        body = body
+            .child(labels::machine_fact(labels::MACHINE_KEY, key))
+            .child(labels::CERTIFIED)
+            .child(if status.peers.admitted_remote_machines.contains(key) {
+                labels::PEER_ADMITTED
+            } else {
+                labels::PEER_NOT_ADMITTED
+            })
+            .child(sonya_line(facts, key, false))
+            .child(labels::PLACEMENT_UNAVAILABLE);
+    }
+    body
+}
+
+/// Machine inventory with recorded placements, optionally scoped to selected tickets.
+pub(super) fn machine_rows(
+    status: Option<&MachineStatus>,
+    root: Option<&RootStatus>,
+    facts: &CertificationFacts,
+    details: Option<&[Option<&TicketDetail>]>,
+    move_here: Option<AnyElement>,
+    cx: &App,
+) -> Div {
+    let mut groups: BTreeMap<Option<String>, Vec<Div>> = BTreeMap::new();
+    let mut unavailable = false;
+    if let Some(details) = details {
+        for detail in details {
+            let Some(detail) = detail else {
+                unavailable = true;
+                continue;
+            };
+            let Some(stages) = &detail.stages else {
+                unavailable = true;
+                continue;
+            };
+            for stage in stages {
+                let mut row = div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(labels::placed_stage(
+                        &detail.view.ticket.title,
+                        stage.stage_number,
+                        stage.flow_name.as_deref(),
+                    ))
+                    .child(stage.placement_machine.as_ref().map_or_else(
+                        || labels::STAGE_LOCAL_DEFAULT.to_owned(),
+                        |target| labels::stage_target(&target.to_string()),
+                    ))
+                    .child(labels::GATE_CONTROLLER_UNAVAILABLE);
+                if let Some(base) = &stage.known_base_commit {
+                    row = row.child(labels::stage_base(base));
+                } else {
+                    row = row.child(labels::STAGE_BASE_UNAVAILABLE);
+                }
+                if let Some(id) = stage.delegation_id {
+                    let phase = match stage.delegation_phase {
+                        Some(DelegationPhase::Prepared) => labels::DELEGATION_PREPARED,
+                        Some(DelegationPhase::StartAttempted) => labels::DELEGATION_START_ATTEMPTED,
+                        Some(DelegationPhase::Failed) => labels::DELEGATION_FAILED,
+                        Some(DelegationPhase::Running) => labels::DELEGATION_RUNNING,
+                        Some(DelegationPhase::Finished) => labels::DELEGATION_FINISHED,
+                        Some(DelegationPhase::Landed) => labels::DELEGATION_LANDED,
+                        None => labels::DELEGATION_UNKNOWN,
+                    };
+                    row = row
+                        .child(labels::delegation_id(&id.to_string()))
+                        .child(phase)
+                        .child(if stage.review_available == Some(true) {
+                            labels::REVIEW_AVAILABLE
+                        } else {
+                            labels::REVIEW_UNAVAILABLE
+                        });
+                }
+                groups
+                    .entry(stage.placement_machine.as_ref().map(ToString::to_string))
+                    .or_default()
+                    .push(row);
+            }
+        }
+    }
+    let mut body = div().flex().flex_col().gap_3();
+    if unavailable {
+        body = body.child(labels::STAGES_UNAVAILABLE);
+    }
+    if let Some(status) = status {
+        let local_key = status.transport_identity.to_string();
+        let mut local = local_rows(status, root, facts);
+        if let Some(stages) = groups.remove(&None) {
+            local = local.children(stages);
+        }
+        if let Some(stages) = groups.remove(&Some(local_key)) {
+            local = local.children(stages);
+        }
+        body = body.child(
+            local
+                .children(move_here)
+                .border_1()
+                .border_color(cx.theme().border)
+                .p_3(),
+        );
+        body = body.child(labels::admitted_peers(status.peers.admitted_remote_machines.len()));
+        if status.peers.admitted_remote_machines.is_empty() {
+            body = body.child(labels::NO_ADMITTED_PEERS);
+        }
+        for key in &status.peers.admitted_remote_machines {
+            let mut peer = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(labels::machine_fact(labels::MACHINE_KEY, key))
+                .child(reachability(status))
+                .child(certification_line(facts, key))
+                .child(sonya_line(facts, key, false))
+                .child(labels::PLACEMENT_UNAVAILABLE);
+            let identity = key.parse::<MachineIssuerId>().ok().map(|id| id.to_string());
+            if let Some(stages) = identity.and_then(|id| groups.remove(&Some(id))) {
+                peer = peer.children(stages);
+            }
+            body = body.child(peer.border_1().border_color(cx.theme().border).p_3());
+        }
+    } else {
+        body = body
+            .child(labels::MACHINE_STATUS_UNAVAILABLE)
+            .child(root_line(root))
+            .children(move_here);
+    }
+    for (target, stages) in groups {
+        let heading = target
+            .as_deref()
+            .map_or_else(|| labels::DEFAULT_MACHINE_UNAVAILABLE.to_owned(), labels::stage_target);
+        body = body.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .border_1()
+                .border_color(cx.theme().border)
+                .p_3()
+                .child(heading)
+                .child(labels::TARGET_NOT_IN_INVENTORY)
+                .children(stages),
+        );
+    }
+    body
+}
+
+/// Network section: this machine's key and the admitted peers only.
+pub(super) fn network_rows(
+    status: Option<&MachineStatus>,
+    root: Option<&RootStatus>,
+    facts: &CertificationFacts,
+) -> Div {
+    let Some(status) = status else {
+        return div()
+            .child(labels::MACHINE_STATUS_UNAVAILABLE)
+            .child(known_key_rows(root, facts));
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(labels::machine_fact(
+            labels::MACHINE_KEY,
+            &status.inventory.local.machine_key,
+        ))
+        .child(certification_line(facts, &status.inventory.local.machine_key))
+        .child(sonya_line(facts, &status.inventory.local.machine_key, true))
+        .child(peer_rows(status, facts))
+        .child(known_key_rows(root, facts))
+}
+
+/// Repository hub facts read with the project canvas context; each absent fact stays unavailable.
+#[derive(Clone)]
+pub(super) struct RepoFacts {
+    pub(super) dirty: ProjectDirtyCount,
+    pub(super) user_copy: ProjectRefComparison,
+    pub(super) pushers: ProjectCanvasAvailability,
+    pub(super) base: Option<String>,
+    pub(super) project_root: ProjectCanvasAvailability,
+}
+
+fn dirty_line(dirty: &ProjectDirtyCount) -> String {
+    match dirty {
+        ProjectDirtyCount::Available { files } => labels::dirty_files(*files),
+        ProjectDirtyCount::Truncated { at_least } => labels::dirty_at_least(*at_least),
+        ProjectDirtyCount::Unavailable => labels::DIRTY_UNAVAILABLE.to_owned(),
+    }
+}
+
+fn comparison_line(comparison: &ProjectRefComparison) -> String {
+    match comparison {
+        ProjectRefComparison::Available { ahead, behind } => labels::comparison_counts(*ahead, *behind),
+        ProjectRefComparison::UnbornHead => labels::COMPARISON_UNBORN.to_owned(),
+        ProjectRefComparison::MissingRef => labels::COMPARISON_MISSING_REF.to_owned(),
+        ProjectRefComparison::Truncated => labels::COMPARISON_TRUNCATED.to_owned(),
+        ProjectRefComparison::BaseUnavailable => labels::COMPARISON_BASE_UNAVAILABLE.to_owned(),
+        ProjectRefComparison::BaseMissing => labels::COMPARISON_BASE_MISSING.to_owned(),
+    }
+}
+
+fn pusher_line(pushers: &ProjectCanvasAvailability) -> &'static str {
+    match pushers {
+        ProjectCanvasAvailability::Available => labels::PUSHER_AVAILABLE,
+        ProjectCanvasAvailability::Invalid => labels::PUSHER_INVALID,
+        ProjectCanvasAvailability::NotChosen => labels::PUSHER_NOT_CHOSEN,
+        ProjectCanvasAvailability::Unavailable => labels::PUSHER_UNAVAILABLE,
+    }
+}
+
+fn project_root_line(root: &ProjectCanvasAvailability) -> &'static str {
+    match root {
+        ProjectCanvasAvailability::Available => labels::PROJECT_ROOT_AVAILABLE,
+        ProjectCanvasAvailability::Invalid => labels::PROJECT_ROOT_INVALID,
+        ProjectCanvasAvailability::NotChosen => labels::PROJECT_ROOT_NOT_CHOSEN,
+        ProjectCanvasAvailability::Unavailable => labels::PROJECT_ROOT_UNAVAILABLE,
+    }
+}
+
+/// Repository hub: comparison base, uncommitted count and delivery pusher state.
+pub(super) fn repo_rows(repo: Option<&RepoFacts>) -> Div {
+    let Some(repo) = repo else {
+        return div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(labels::REPO_HUB)
+                    .child(labels::REPO_UNAVAILABLE)
+                    .child(labels::PROJECT_ROOT_UNAVAILABLE)
+                    .child(labels::COMPARISON_BASE_READ_FAILED)
+                    .child(labels::DIRTY_UNAVAILABLE),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(labels::DELIVERY_PORTS)
+                    .child(labels::PUSHER_UNAVAILABLE),
+            );
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(labels::REPO_HUB)
+                .child(project_root_line(&repo.project_root))
+                .child(repo.base.as_deref().map_or_else(
+                    || labels::COMPARISON_BASE_UNAVAILABLE.to_owned(),
+                    labels::comparison_base,
+                ))
+                .child(dirty_line(&repo.dirty))
+                .child(comparison_line(&repo.user_copy)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(labels::DELIVERY_PORTS)
+                .child(pusher_line(&repo.pushers)),
+        )
+}
+
+/// Known keys: only this user's root public key, and only when this machine holds the root.
+pub(super) fn known_key_rows(root: Option<&RootStatus>, facts: &CertificationFacts) -> Div {
+    let line = match root {
+        None => labels::KNOWN_KEYS_UNAVAILABLE.to_owned(),
+        Some(RootStatus::Rootless) => facts.user_key.as_ref().map_or_else(
+            || labels::KEY_NOT_REPORTED.to_owned(),
+            |key| labels::user_key(&labels::key_hex(key)),
+        ),
+        Some(
+            RootStatus::Plaintext { public_key }
+            | RootStatus::Locked { public_key }
+            | RootStatus::Unlocked { public_key },
+        ) => labels::user_key(&labels::key_hex(public_key)),
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(labels::KNOWN_KEYS)
+        .child(line)
+}
+
+/// Ticket Terrain uses the same current inventory and recorded placement as project Terrain.
+pub(super) fn ticket_terrain(
+    status: Option<&MachineStatus>,
+    root: Option<&RootStatus>,
+    facts: &CertificationFacts,
+    detail: &TicketDetail,
+    cx: &App,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(labels::TICKET_CURRENT_MACHINES)
+        .child(machine_rows(status, root, facts, Some(&[Some(detail)]), None, cx))
+}

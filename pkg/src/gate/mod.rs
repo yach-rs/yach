@@ -6,12 +6,14 @@ mod types;
 
 pub use domain::{GateDomain, GateSudoService};
 pub use messages::{
-    ApproveInput, DeclineInput, EvaluateGateInput, GateBroadcast, ListDecisionsInput, ListUnlockCandidatesInput,
-    OverrideGateInput, gate_operation_descriptors_with_root_error,
+    AddSonyaDenialInput, ApproveInput, DeclineInput, EvaluateGateInput, GateBroadcast, ListDecisionsInput,
+    ListUnlockCandidatesInput, OverrideGateInput, ReadSonyaAuthorityInput, RemoveSonyaDenialInput,
+    SetSonyaGeneralGrantInput, gate_operation_descriptors_with_root_error,
 };
+pub(crate) use types::SONYA_AUTHORITY_PURPOSE;
 pub use types::{
-    ApprovalBasis, DecisionKind, DecisionSigner, GateDecision, GateError, GateEvaluation, GateRule,
-    StageOutcomeEvidence,
+    ApprovalBasis, DecisionKind, DecisionSigner, GateDecision, GateError, GateEvaluation, GateRule, SonyaAuthority,
+    SonyaAuthorityAction, SonyaAuthorityChange, SonyaDenialScope, StageOutcomeEvidence,
 };
 
 const INSERT_DECISION_SQL: &str = include_str!("queries/insert_decision.sql");

@@ -1,0 +1,74 @@
+---
+title: Enclave Domain
+description: Yach root custody, unlock mechanisms, certificate trust, and recovery boundaries.
+type: architecture
+updated: 2026-11-14
+references:
+  - Cargo.toml
+  - pkg/src/enclave/domain.rs
+  - pkg/src/enclave/handle.rs
+  - pkg/src/enclave/messages.rs
+  - pkg/src/enclave/types.rs
+  - pkg/src/enclave/actor.rs
+  - pkg/src/enclave/keystore.rs
+  - pkg/src/enclave/cryptography.rs
+  - pkg/src/enclave/certificates.rs
+  - pkg/src/enclave/fido.rs
+  - pkg/src/enclave/mod.rs
+  - pkg/src/application.rs
+  - pkg/src/application_runtime/adoption.rs
+  - pkg/src/application_runtime/cli.rs
+  - pkg/src/application_ui/shell/passphrase_screen.rs
+  - pkg/src/config_ui/settings/identity.rs
+  - pkg/src/user/mod.rs
+  - pkg/src/user/queries/adoption_reset.sql
+---
+
+# Enclave Domain
+
+Enclave is Yach's user-root custody domain. Its wrapping implementation is adapted from Sluice's enclave; custody is application-owned, not an Aves Auth root. Aves Auth authenticates bus operations, while Enclave holds the separate root used for certificates and local authority.
+
+## Bus surface and state
+
+A single actor serializes custody requests. Every request is `#[privileged]` and `#[serde(skip)]`, exposed to native callers through `EnclaveManagementService`. The service covers root load, read, creation, lock and unlock; mechanism management and rotation; machine certification, certificate import and reads; and Sonya authority signing. Successful custody changes publish a root-state broadcast. `ReadRootState` returns only public status and mechanism metadata, never a seed or credential secret.
+
+| State | Meaning |
+|---|---|
+| `Rootless` | No root custody record exists. |
+| `Plaintext` | The Ed25519 seed is in the OS keyring unwrapped and loaded in the actor; it cannot be locked. |
+| `Locked` | A wrapped root exists, but its signing key is not held unlocked. |
+| `Unlocked` | The actor holds the key for a wrapped root. |
+
+Custody and certificate records use the OS keyring namespace `yach.enclave`, not a database. `LoadRoot` never mints: it reconciles recoverable transitions and loads a wrapped root locked. Only explicit creation mints a root. Missing entries are distinguished from keyring errors; mixed, missing, corrupt, mismatched, or unsupported records fail closed with typed errors rather than being treated as rootless. Persisted `WrappedUnlocked` is unsupported. `ReadRootState` also checks the durable record rather than trusting stale actor state.
+
+## Mechanisms and recovery
+
+Password and FIDO2 mechanisms independently wrap the same 32-byte root seed. Both use Argon2id with 19,456 KiB memory, two iterations and one lane, then ChaCha20-Poly1305 with a fresh 16-byte KDF salt and 12-byte nonce. A valid blob has exactly 48 ciphertext bytes, including the authentication tag. Version, parameters, ciphertext length and FIDO metadata are checked structurally before stored parameters reach the KDF. KDF work runs in `spawn_blocking`.
+
+FIDO2 uses `ctap-hid-fido2` 3.6.1 and the `hmac-secret` extension; HID sessions run in `spawn_blocking`. The keyring retains the credential ID, RP ID, 32-byte HMAC salt and credential public key, not the PIN or HMAC output. Yach explicitly invokes the SDK assertion verifier and checks credential identity, presence, verification and extension flags; assertion retrieval alone is not verification. It rejects absent output and an exact salt echo, which alone does not prove authenticity. Enrollment also checks and verifies attestation. Hardware validation remains unverified.
+
+The versioned mechanism index has `Stable`, `Migrating`, `Removing`, `Rotating` and `Retiring` phases. Pending transitions are not readable as stable root state:
+
+- Password creation records `Migrating` **before** writing its wrapped blob, then writes wrapped metadata and publishes the stable index. Plaintext creation writes seed before metadata. Creation first installs the public certificate anchor; compensation handles failed writes where possible.
+- For plaintext-to-password migration, the actor records `Migrating`, writes the blob, writes wrapped metadata, deletes the plaintext seed, then publishes the stable index. FIDO enrollment writes the blob before recording `Migrating`, ensuring credential metadata is available for resumption. A pending migration needs the corresponding mechanism operation and secret to resume; `LoadRoot` does not silently finish it.
+- An added mechanism on an already wrapped root writes its blob before appending the stable index. Removal records `Removing` before deletion. Removing the last mechanism requires an unlocked root and a successful check that no remote machine is admitted; an unavailable peer status refuses the operation. It writes the plaintext seed before retiring the last wrap.
+- `LoadRoot` reconciles removal and rotation: a last removal without a plaintext seed rolls back; with one it finishes. Other removal recovery validates surviving wraps before deletion. Invalid or unresolved transitions remain errors.
+
+## Certificates and rotation
+
+The public `Anchor` contains a root public key and `DomainId`, independently of local root custody, so a paired machine can verify certificates without possessing the root. Imports verify the expected user, signer and signature against the anchor before appending the batch. Certified-machine reads exclude any binding with an unbinding for the same `(user, machine_id)`, including later bindings; direct binding lookup can still return historical bindings.
+
+`SignMachineBinding` and `SignMachineUnbinding` produce Aves `SignedBody` records over `purpose || DomainId || serde_json(body)`. They require an `Unlocked` key that matches both the durable wrapped root and the installed anchor. Local `SignSonyaAuthority` is a separate, narrower operation: it also accepts matching plaintext custody and signs its own purpose and body.
+
+Rotation requires an explicit decision for every existing mechanism and retains at least one. The actor captures the validated old signing key before committing `Rotating`, prepares replacement wraps, stages a re-signed certificate history and old-root-signed rotation link, then commits new root metadata and promotes the public records. Pending certificate records remain available during promotion and until retirement cleanup. On `LoadRoot`, old metadata causes rollback of staged replacements; new metadata drives promotion and retirement. Rotation acceptance on another machine verifies the signed link and successor history.
+
+## Adoption and entry points
+
+After pairing confirmation, adoption stages a verified public bundle and a durable marker. Before backend construction, recovery resumes `Staged → ResetDone → Imported → UserWritten`: it clears prior root custody and certificate history, resets ticket, gate, landing, job and delegation history, imports the new anchor and certificates, and writes the adopted user profile. Settings, provider configuration, projects and the machine transport key are retained. Marker and bundle are removed after completion.
+
+First-touch and launch screens use authoritative state and fail closed on read failure; identity settings manage mechanisms through the privileged service. `daemon --unlock` is an explicit local-terminal password prompt: it tries password mechanisms, not FIDO, and refuses when none is available.
+
+## Related
+
+- [Security standards](../standards/security.md) — credential and input boundaries.
+- [User domain](user-domain.md) — local identity and profile ownership.

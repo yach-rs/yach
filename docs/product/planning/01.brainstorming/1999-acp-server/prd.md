@@ -7,7 +7,7 @@ type: architecture
 updated: 2026-11-05
 status: research · not approved for implementation
 references:
-  - docs/product/zarchives/early-iterations/orchestration.md
+  - docs/zarchives/early-iterations/orchestration.md
   - pkg/src/backend.rs
   - pkg/src/application.rs
   - pkg/src/application_runtime/instance.rs
@@ -30,7 +30,7 @@ The most important distinction is between OpenCode's native shared-service inbox
 
 ### Yach and Corv today
 
-- [`backend.rs`](../../../../../pkg/src/backend.rs) installs a disabled RPC listener, exposes an in-process bus context and typed Discuss streaming service, and injects an empty `AssetLibrary`. The application claims an instance per configuration directory before constructing the backend ([`application.rs`](../../../../../pkg/src/application.rs), [`instance.rs`](../../../../../pkg/src/application_runtime/instance.rs)). Live ticket orchestration and its chat association are not implemented ([archived orchestration draft](../../../zarchives/early-iterations/orchestration.md)).
+- [`backend.rs`](../../../../../pkg/src/backend.rs) installs a disabled RPC listener, exposes an in-process bus context and typed Discuss streaming service, and injects an empty `AssetLibrary`. The application claims an instance per configuration directory before constructing the backend ([`application.rs`](../../../../../pkg/src/application.rs), [`instance.rs`](../../../../../pkg/src/application_runtime/instance.rs)). Live ticket orchestration and its chat association are not implemented ([archived orchestration draft](../../../../zarchives/early-iterations/orchestration.md)).
 - The runtime-owned [Discuss bridge](../../../../../pkg/src/bridges/discuss/manager.rs) consumes typed events, keeps bounded retained state, and invokes typed send, cancellation and permission/elicitation controls. Its snapshot and the chat view model are presentation projections, not a verified lossless external event or replay API. Bridge rules require preserving pending decisions and reporting lag or overflow ([rules](../../../../../pkg/src/bridges/AGENTS.md)). The chat composer's local pending-text queue is not evidence of a shared durable orchestration queue.
 - Yach supplies Corv's MCP factory, but this is not a standing general-purpose adapter ingress: Corv's direct MCP services are tied to worker connections, and HTTP MCP listeners are leased for particular work. The [QA socket](../../../../../pkg/src/qa/session.rs) is feature-gated developer tooling, not a production interface. Neither establishes an external Discuss streaming/session-control API. A transport factory being installed does not mean a listener is permanently available.
 - In sibling Aves source, Corv's `crates/corv/src/session.rs` and `worker.rs` connect to ACP providers as a client; `mcp.rs` supplies worker-scoped services, while `mcp_relay.rs` manages HTTP leases. These sources are outside this repository and are not proposed for modification.
@@ -62,6 +62,7 @@ The most important distinction is between OpenCode's native shared-service inbox
 
 ## Related
 
-- [Archived orchestration draft](../../../zarchives/early-iterations/orchestration.md) — earlier prospective requirements, now carried into the ready build PRDs.
+- [Archived orchestration draft](../../../../zarchives/early-iterations/orchestration.md) — earlier prospective requirements, now carried into the ready build PRDs.
 - [Chat session lifecycle](../../../../engineering/architecture/chat-session-lifecycle.md) and [transcript projection](../../../../engineering/architecture/chat-transcript-projection.md) — existing native presentation, not an ACP agent contract.
 - [Product](../../../../../PRODUCT.md) — build on existing Aves/Corv and harnesses rather than invent a second runtime.
+- 1016 Harness configuration — permission sets, per-session launch configuration and Team materialization for harnesses other than OpenCode. A separate concern from this research: the runtime permission requests and elicitation above are not the static permission sets and launch overlays that PRD owns.

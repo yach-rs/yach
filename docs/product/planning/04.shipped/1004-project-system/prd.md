@@ -106,7 +106,7 @@ Project-value editing, sharing, moving work to another machine, full Diff/Review
 - Sharing with teammates: tabled.
 - The Terrain tab and the flyover's Machines and Network sections: 1005 Machine.
 - Moving a ticket's work to another machine: the Machines screen in 1012 Refined Workshop (brainstorming).
-- The full Diff view and Review view screens: 1011 Refined Ticket screens (brainstorming).
+- The full Diff view and Review view screens: 1014 Diff and Review views (brainstorming).
 
 ## Decided at implementation
 

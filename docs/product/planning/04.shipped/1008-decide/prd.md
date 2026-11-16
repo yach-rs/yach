@@ -11,8 +11,6 @@ references:
   - docs/external/jev/jev-api.md
 ---
 
-**Status:** Designed (user, 2026-11-12): a backend domain with no screens, so it has nothing to draw; product and design are happy with it, engineering hasn't signed off. Not implemented. It builds before 1010 Workshop, whose researchers use decision nodes.
-
 **Roadmap row:** Oh yeah (scoped — the Oh yeah row's Sonya nudges and Workshop intents need a reusable decision node; until it lands, Sonya's Aha nudges use her ordinary session judgement).
 
 **Owner:** Corv (a new reusable home, a crate beside Corv or Corv growing a second domain so that today's Corv becomes Corv Discuss beside Corv Decide).

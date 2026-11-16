@@ -98,7 +98,7 @@ The ticket full page and ticket flyover render one ticket. Yach fixes the frame 
 ### Interface (canvas)
 
 1. **Each tab's content is a canvas drawn by an agent-written Rhai script.** Each tab has a page script and an optional flyover script; without a flyover script, the page script draws the flyover too, told the surface (page or flyover) and its width (user, 2026-11-10).
-2. **Scripts place Yach building blocks only;** the theme decides how every block looks. Scripts never set colours, fonts or pixel sizes. Starter blocks: section heading; text; label/value rows; ticked list; status line (passed, failed, running, waiting, with its reason); table; proportional bar; button; avatar with name; code text; commit list; the live session view (the real chat transcript and composer for a stage's session, read-only while the harness drives); row and column containers. Commit graph and diff blocks wait for 1011 Refined Ticket screens (user, 2026-11-10; [DESIGN.md](../../../../../DESIGN.md) "Visual system").
+2. **Scripts place Yach building blocks only;** the theme decides how every block looks. Scripts never set colours, fonts or pixel sizes. Starter blocks: section heading; text; label/value rows; ticked list; status line (passed, failed, running, waiting, with its reason); table; proportional bar; button; avatar with name; code text; commit list; the live session view (the real chat transcript and composer for a stage's session, read-only while the harness drives); row and column containers. Commit graph and diff blocks wait for 1014 Diff and Review views (user, 2026-11-10; [DESIGN.md](../../../../../DESIGN.md) "Visual system").
 3. **Scripts read two kinds of data:** built-ins Yach supplies (ticket title and project; stages with flow name, status, actor, controller and capabilities; each gate's rule, state and history; the selected stage; surface and width; the ticket's commits, each marked with or without a record; the display level) and agent-established slot values as `ticket.fields` (user, 2026-11-10).
 4. **Buttons call registered commands only:** any command registered in the app, plus commands registered in the context of the project and the ticket. A script never runs its own code on click. The command registry gains project and ticket scopes, so a command receives the id it is called for; Approve, Decline and Override are ordinary registered ticket commands (user, 2026-11-10).
 5. **Script sets are checked on upload.** A set that won't run is refused, and the agent gets a clear error (line, column, reason) back over the bus. Anything that runs is saved and applied immediately, with no approval and no version history: a user who dislikes a layout tells their agent (user, 2026-11-10).
@@ -194,7 +194,7 @@ These add to the requirements above. Anything marked candidate or open is not se
 - Writing the user's default canvas scripts: 1003 Onboarding sequences.
 - Machines, Move to …, and the Terrain tab's built-in data: 1005 Machine.
 - Publish flows, external-destination pushers (GitHub, crates.io) and encrypted sharing through the Yach pusher: 1007 Publishing.
-- The full Diff view and Review view screens, and commit graph and diff canvas blocks: 1011 Refined Ticket screens (brainstorming).
+- The full Diff view and Review view screens, and commit graph and diff canvas blocks: 1014 Diff and Review views (brainstorming).
 - Sonya herself; her bar is drawn disabled.
 - A canvas host function for reading repository files at a commit.
 

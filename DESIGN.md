@@ -65,7 +65,7 @@ Interfaces use these words; engineering terms such as "BT", "behavior tree", "la
 | **Publication** | The ticket's optional last node, conventionally `publish`: it sends approved work out (pull request, push, release) with the pusher. No gate after it. |
 | **Actor** | Who acts inside a flow: an interactive harness session, an agent, a script. Sessions are actors, never peer nodes. |
 | **Item** | A unit of a ticket's plan (never "task"). |
-| **Task** | A project's scheduled upkeep: a timer (schedule plus retry) bound to one flow, never a gate. Each firing spawns a job that succeeds or fails. Drawn as one pill with a clock icon. |
+| **Task** | A project's scheduled upkeep: a schedule bound to one flow, never a gate. Each firing spawns a job that succeeds or fails. Drawn as one pill with a clock icon. |
 | **Sonya** | The chief of staff: one supervising agent across all of Yach. Quick steer always addresses her. |
 | **Work** | The user's personal lab of processes, skills, tools and defaults, linked or templated per project. |
 | **Workshop** | The user's personal Work lab: a space of its own, separate from projects and tickets, where the user's agents research and build flows, skills and processes, each with its own capabilities and access rights. Reached from the toolbar. The user and their research agents lead here; Sonya is reachable but not central (no pinned steer bar leading the space). |

@@ -6,7 +6,7 @@ use gpui::{
 use gpui_kit::component::{ActiveTheme as _, button::ButtonVariants as _};
 
 use crate::application_ui::{components::Button, labels::tickets_ui as labels};
-use crate::gate::{DecisionKind, DecisionSigner, GateEvaluation};
+use crate::gate::{DecisionKind, DecisionSigner, GateEvaluation, GatePolicySelection};
 use crate::project::canvas::{CanvasSelection, CanvasSelectionKind};
 use crate::ticket::{EntryStatus, FinishedStage, SequenceDefinition, TicketDetail, TicketReadView};
 
@@ -135,7 +135,13 @@ pub(crate) fn row_strip(view: &TicketReadView, on_open: OpenTicket) -> AnyElemen
                 })
                 .unwrap_or_else(|| match gate.and_then(|gate| gate.state) {
                     Some(GateEvaluation::WaitingForWork) => labels::WAITING,
+                    Some(GateEvaluation::WaitingForApproval)
+                        if gate.is_some_and(|gate| matches!(gate.rule, GatePolicySelection::Quorum { .. })) =>
+                    {
+                        labels::REVIEW_BLOCKED
+                    }
                     Some(GateEvaluation::WaitingForApproval) => labels::DECISION,
+                    Some(GateEvaluation::Blocked) => labels::REVIEW_BLOCKED,
                     Some(GateEvaluation::Open) => labels::PASSED,
                     None => labels::UPCOMING,
                 });
@@ -263,7 +269,13 @@ pub(super) fn render(
                 .and_then(|gate| gate.state)
                 .map(|state| match state {
                     GateEvaluation::WaitingForWork => labels::WAITING,
+                    GateEvaluation::WaitingForApproval
+                        if gate.is_some_and(|gate| matches!(gate.rule, GatePolicySelection::Quorum { .. })) =>
+                    {
+                        labels::REVIEW_BLOCKED
+                    }
                     GateEvaluation::WaitingForApproval => labels::DECISION,
+                    GateEvaluation::Blocked => labels::REVIEW_BLOCKED,
                     GateEvaluation::Open => labels::PASSED,
                 })
                 .unwrap_or(labels::UPCOMING);

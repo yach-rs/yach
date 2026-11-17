@@ -403,6 +403,17 @@ impl Composer {
         cx.notify();
     }
 
+    /// Sends application-supplied text through the ordinary queued send path.
+    pub(crate) fn send_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.read_only || self.pending_text.failed {
+            return;
+        }
+        self.pending_text.enqueue(text.to_owned());
+        self.refresh_queue(cx);
+        self.drain_queued_text(cx);
+        cx.notify();
+    }
+
     fn turn_busy(&self) -> bool {
         let Some(session) = self.bridge.snapshot().ok().and_then(|snapshot| {
             snapshot

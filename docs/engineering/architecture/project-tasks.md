@@ -2,7 +2,7 @@
 title: Project Tasks
 description: Scheduled Aves cron flows linked to a project, with standing workspace intents, the attach sequence that orders intent-before-enablement, and the read view that joins scheduler cursors and Parquet landings.
 type: architecture
-updated: 2026-11-12
+updated: 2026-11-16
 references:
   - pkg/src/project/tasks.rs
   - pkg/src/project/actor.rs
@@ -68,13 +68,7 @@ The view is built on every read; no caching or projection state is retained in t
 
 Explicit permission sets attached to a task's agent flow through `configure_graph_agents` via the shared `CapabilityStore` path (`pkg/src/ticket/capabilities.rs`). Every `AgentNode` receives a `CapabilitySubject::Agent(agent_name)` constructed from its `agent_name` field; an agent with no assigned sets simply resolves to no sets (the subject is never `None` on this path). The node's existing explicit tooling is preserved: `launch_config` stays absent only when there are no sets and no tooling, in which case the agent inherits the provider default. Yach ships no default sets; the user assigns explicitly.
 
-## Accepted unresolved — F26
-
-The generated Project handler awaits the attach reply before forwarding another request. `PlannedProjectTask::run` retains the original reply in its owned worker and calls `configure_graph_agents`, which, when there are non-empty explicit assignments, dispatches `ListProjectPermissionSets` through Project's bus handler. The handler cannot serve that self-read while it awaits the original attachment reply.
-
-The actor-loop regression test demonstrates actor availability but **manually delivers the self-read**, bypassing the handler that blocks in production. Its passing result does not refute F26.
-
-**User adjudication:** NO FIX. The deadlock is recorded as an accepted unresolved defect; it has not been corrected. Do not re-raise.
+`PlannedProjectTask::run` keeps the attach reply in its worker while `configure_graph_agents` reads explicit assignments through Project's own bus handler (`ListProjectPermissionSets`). This is safe because the generated Aves handler hands each caller's reply channel to the actor and does not wait on it, so the self-read is served while the attach is outstanding (`../aves/crates/aves/macros/src/routing.rs`, `render_forward_request`).
 
 ## What a task is not
 

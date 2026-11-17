@@ -2,7 +2,7 @@
 title: Enclave Domain
 description: Yach root custody, unlock mechanisms, certificate trust, and recovery boundaries.
 type: architecture
-updated: 2026-11-14
+updated: 2026-11-17
 references:
   - Cargo.toml
   - pkg/src/enclave/domain.rs
@@ -30,7 +30,7 @@ Enclave is Yach's user-root custody domain. Its wrapping implementation is adapt
 
 ## Bus surface and state
 
-A single actor serializes custody requests. Every request is `#[privileged]` and `#[serde(skip)]`, exposed to native callers through `EnclaveManagementService`. The service covers root load, read, creation, lock and unlock; mechanism management and rotation; machine certification, certificate import and reads; and Sonya authority signing. Successful custody changes publish a root-state broadcast. `ReadRootState` returns only public status and mechanism metadata, never a seed or credential secret.
+A single actor serializes custody requests. Every request is `#[privileged]` and `#[serde(skip)]`, exposed to native callers through `EnclaveManagementService`. The service covers root load, read, creation, lock and unlock; mechanism management and rotation; machine certification, certificate import and reads; publishing credentials; and the machine-local Sonya public key. It signs machine certifications and nothing else. Successful custody changes publish a root-state broadcast. `ReadRootState` returns only public status and mechanism metadata, never a seed or credential secret.
 
 | State | Meaning |
 |---|---|
@@ -58,7 +58,7 @@ The versioned mechanism index has `Stable`, `Migrating`, `Removing`, `Rotating` 
 
 The public `Anchor` contains a root public key and `DomainId`, independently of local root custody, so a paired machine can verify certificates without possessing the root. Imports verify the expected user, signer and signature against the anchor before appending the batch. Certified-machine reads exclude any binding with an unbinding for the same `(user, machine_id)`, including later bindings; direct binding lookup can still return historical bindings.
 
-`SignMachineBinding` and `SignMachineUnbinding` produce Aves `SignedBody` records over `purpose || DomainId || serde_json(body)`. They require an `Unlocked` key that matches both the durable wrapped root and the installed anchor. Local `SignSonyaAuthority` is a separate, narrower operation: it also accepts matching plaintext custody and signs its own purpose and body.
+`SignMachineBinding` and `SignMachineUnbinding` produce Aves `SignedBody` records over `purpose || DomainId || serde_json(body)`. They require an `Unlocked` key that matches both the durable wrapped root and the installed anchor. `ReadSonyaPublicKey` is separate and narrower: it returns the public half of the machine-local Sonya key, creating that key once if it is absent, and it signs nothing. Enclave holds no gate or review authority — a gate decision names who acted and carries no signature.
 
 Rotation requires an explicit decision for every existing mechanism and retains at least one. The actor captures the validated old signing key before committing `Rotating`, prepares replacement wraps, stages a re-signed certificate history and old-root-signed rotation link, then commits new root metadata and promotes the public records. Pending certificate records remain available during promotion and until retirement cleanup. On `LoadRoot`, old metadata causes rollback of staged replacements; new metadata drives promotion and retirement. Rotation acceptance on another machine verifies the signed link and successor history.
 

@@ -6,6 +6,10 @@ pub mod launch;
 pub(crate) mod results;
 mod store;
 
+pub(in crate::project) use store::{
+    MaterializationRecord, find_by_execution, read_terminal_evidence, set_materialization_prepared,
+    set_materialization_ready,
+};
 pub(crate) use store::{
     adopt_terminal, advance, authorize_record_reader, authorized_controllers, authorized_executors, create,
     ensure_machine_active, mark_machine_removed, read, read_by_flow, read_pack_grant, revoke_machine_readers,
@@ -13,7 +17,7 @@ pub(crate) use store::{
 };
 
 use aves::auth::MachineIssuerId;
-use aves::flow::{FlowDefinition, FlowExecutionId, FlowId};
+use aves::flow::{FlowDefinition, FlowExecutionId, FlowExecutionStatus, FlowId, LifecycleCorrelation};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -126,6 +130,34 @@ pub struct DelegationResult {
     pub commit: String,
     pub transfer_id: Uuid,
     pub descriptor: crate::project::transfer::PublishedRepositoryPack,
+    /// Older peers and migrated results may not yet have terminal evidence.
+    #[serde(default)]
+    pub terminal: Option<DelegationTerminalEvidence>,
+}
+
+/// The executor's durable first terminal observation for the delegated execution.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DelegationTerminalEvidence {
+    pub flow_id: FlowId,
+    pub execution_id: FlowExecutionId,
+    pub status: FlowExecutionStatus,
+    pub correlations: Vec<LifecycleCorrelation>,
+}
+
+impl DelegationTerminalEvidence {
+    fn matches(&self, flow: FlowId, execution: FlowExecutionId) -> bool {
+        self.flow_id == flow
+            && self.execution_id == execution
+            && matches!(
+                self.status,
+                FlowExecutionStatus::Succeeded | FlowExecutionStatus::Failed | FlowExecutionStatus::Aborted
+            )
+            && self
+                .correlations
+                .iter()
+                .all(|correlation| correlation.flow_id == flow && correlation.flow_execution_id == execution)
+    }
 }
 
 /// Parties bound to a persisted record-read authorization.

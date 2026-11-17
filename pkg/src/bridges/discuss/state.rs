@@ -211,6 +211,8 @@ impl State {
                     session.ready_broadcast = true;
                 }
             }
+            // Turn activity is not tracked by this bridge state.
+            DiscussBroadcast::SessionActivity { .. } => {}
             DiscussBroadcast::SessionWarning {
                 discuss_session_id,
                 warning,

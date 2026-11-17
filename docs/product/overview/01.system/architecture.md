@@ -40,7 +40,7 @@ What we build technically, and who owns it. Each build PRD carries its release r
 | Yach | **Ticket** (new) | One or more stages (a flow and its gate, run whole on one machine), then an optional publication; items; one session and one session directory per flow in Yach's own directories; tasks as timers that spawn jobs; each job is Created, then Landed or Cancelled |
 | Yach | **Project** (changed) | jj workspaces: each flow in its own worktree, each item in its own commit naming the item and its decisions; the user's checkout is never touched. Project and ticket tabs are agent-written canvases over Yach building blocks and registered commands |
 | Yach | **Docs** (new) | Runs Kea over the project's docs for tagging, cross-checks and semantic search, and seite to serve them; gathers docs into agent context through their frontmatter |
-| Yach | **Gate** (new) | Opens on the preceding flow's completion, an approval, or a signed override: the user's (irrevocable) or the chief of staff's (revocable); no technical work |
+| Yach | **Gate** (new) | Decides whether a stage's gate is open: a configured quorum of reviewer roles voting yes once the work finished, or the user opening it; the user may also overrule it at any time. No technical work |
 | Yach | **Workshop** (new) | Backend of the Workshop (the personal Work lab): five rooms, one researcher per room. Researchers read finished tickets and propose evidence-linked process changes (caching, dropping unused steps, fixing flaky setup, model routing) that the user approves, changes or dismisses. Some parts sit with the Config domain and Machine domain pairing; boundary open |
 | Aves | **Machine** (new) | Machine identity, user authorization, pairing ceremony, capacity, user-record envelope encryption; builds first |
 | Aves | **Coordination** (new) | Personal chain from first use (reconcile or retire on pairing) and project collectives, over iroh; registers each job's state on the chain, pointing at its content in iroh; finished sessions move to a content-addressed archive off the hot path, kept in full and searchable from the ticket that produced them; lost-machine recovery from the retained machines |
@@ -55,7 +55,7 @@ What we build technically, and who owns it. Each build PRD carries its release r
 ## Application integration
 
 - Everything runs in one process on one Tokio runtime and one typed bus; no parallel runtime and no duplicate consensus implementation.
-- Register the Ticket domain's node types (flow, gate, publication) and user-defined ticket metadata, and a separate Gate domain, in the existing runtime and bus.
+- Register the Ticket domain's stage and publication entries and user-defined ticket metadata, and a separate Gate domain, in the existing runtime and bus. A ticket carries no wrapper node kinds: each stage pairs an ordinary Aves child flow with a gate policy selection.
 - Extend typed broadcasts and runtime-owned bridges for live ticket and execution snapshots, lifecycle observations and pending decisions, with bounded retention and explicit lag handling; exact types are open.
 - Connect the project and ticket screens to live state and their Discuss sessions; add configuration for approved machines, capabilities, workspaces and gate choices as the contracts become clear.
 - Extend Aves Flow and Auth, and Corv Discuss, only after verifying their current APIs and keeping their ownership boundaries.

@@ -2,7 +2,7 @@
 title: Job Records
 description: Self-describing Parquet records and database index rows for landed executions, including work identity, commit-back, and retention.
 type: concept
-updated: 2026-11-14
+updated: 2026-11-17
 references:
   - pkg/src/project/workspace/record.rs
   - pkg/migrations/0005_job_records.sql
@@ -12,6 +12,7 @@ references:
   - pkg/src/project/workspace/landing.rs
   - pkg/src/project/workspace/publish.rs
   - pkg/src/project/workspace/retention.rs
+  - pkg/src/project/stage_review.rs
 ---
 
 An execution with a workspace intent produces a self-describing Parquet record during Project landing. The `job_records` row tracks the ceremony and frozen result; the published encrypted record can outlive the local Parquet preparation file. See [Landing ceremony](../architecture/landing-ceremony.md).
@@ -31,6 +32,10 @@ The three are written into three nullable Parquet columns: `work_logical_id`, `w
 ## Discarded runs
 
 Discarded runs are recorded with `work: None` and null work columns, regardless of terminal outcome. An Aborted run whose gate opens can instead be Accepted and retain work.
+
+## Where the record comes from
+
+The record is written by the landing ceremony from the execution's own workspace and the frozen capture. For a stage that ran on another machine, the ceremony runs on the **controller**, over the controller's copy of the imported result: the record therefore describes the corrected work under the original stage execution, not the executor's older result and not a fabricated local snapshot. A reviewer working in a borrowed root produces no record of its own — only the stage's landing does.
 
 ## Parquet schema
 

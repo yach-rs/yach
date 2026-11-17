@@ -2,7 +2,7 @@
 title: 1007 Publishing
 description: Provider-neutral publication nodes for Git HTTPS push and chain-authorized Yach sharing, with Enclave-held credentials.
 roadmap_row: aha
-depends_on: [1001, 1002, 1004, 1005, 1006]
+depends_on: []
 type: guide
 updated: 2026-11-15
 references:

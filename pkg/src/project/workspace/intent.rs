@@ -10,6 +10,7 @@ use crate::ticket::ProjectId;
 use crate::utils::database::open_local_db;
 
 const SAVE_WORKSPACE_INTENT_SQL: &str = include_str!("queries/save_workspace_intent.sql");
+const ENSURE_WORKSPACE_INTENT_SQL: &str = include_str!("queries/ensure_workspace_intent.sql");
 const LOAD_WORKSPACE_INTENT_SQL: &str = include_str!("queries/load_workspace_intent.sql");
 
 /// Landing policy for an aborted execution with a workspace intent.
@@ -103,6 +104,18 @@ pub(crate) enum WorkspaceIntentSource {
     },
 }
 
+/// The original execution whose workspace is borrowed for gate review.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReviewParent {
+    pub(crate) project_id: String,
+    #[schemars(with = "String")]
+    pub(crate) flow_id: FlowId,
+    #[schemars(with = "String")]
+    pub(crate) execution_id: FlowExecutionId,
+    pub(crate) root_id: String,
+}
+
 /// Durable workspace intent selected for a Flow.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct WorkspaceIntent {
@@ -118,6 +131,7 @@ pub(crate) struct WorkspaceIntent {
     pub(crate) owner: Option<WorkspaceOwner>,
     /// Peer that controls this execution's landing when it is delegated.
     pub(crate) controller: Option<String>,
+    pub(crate) review_parent: Option<ReviewParent>,
 }
 
 /// Ownership of one execution, decided when its intent is recorded.
@@ -136,6 +150,7 @@ pub(crate) enum WorkspaceOwnerKind {
     TicketStage,
     Publication,
     ProjectTask,
+    GateReview,
 }
 
 impl WorkspaceOwnerKind {
@@ -144,6 +159,7 @@ impl WorkspaceOwnerKind {
             Self::TicketStage => "ticketStage",
             Self::Publication => "publication",
             Self::ProjectTask => "projectTask",
+            Self::GateReview => "gateReview",
         }
     }
 
@@ -152,6 +168,7 @@ impl WorkspaceOwnerKind {
             "ticketStage" => Ok(Self::TicketStage),
             "publication" => Ok(Self::Publication),
             "projectTask" => Ok(Self::ProjectTask),
+            "gateReview" => Ok(Self::GateReview),
             _ => Err(WorkspaceError::ExecutionOwnerInvalid),
         }
     }
@@ -163,6 +180,33 @@ impl WorkspaceOwnerKind {
 }
 
 impl WorkspaceIntent {
+    fn validate_review_parent(&self) -> Result<(), WorkspaceError> {
+        let review = self
+            .owner
+            .as_ref()
+            .is_some_and(|owner| owner.kind == WorkspaceOwnerKind::GateReview);
+        match (review, &self.review_parent, &self.source) {
+            (true, Some(parent), WorkspaceIntentSource::RecordedRoot { reference })
+                if reference == &parent.root_id
+                    && self
+                        .project_id
+                        .as_ref()
+                        .is_some_and(|id| id.0 == parent.project_id)
+                    && self.flow_id != parent.flow_id =>
+            {
+                Ok(())
+            }
+            (false, None, _) => Ok(()),
+            _ => Err(WorkspaceError::ExecutionOwnerInvalid),
+        }
+    }
+
+    pub(super) fn is_gate_review(&self) -> bool {
+        self.owner
+            .as_ref()
+            .is_some_and(|owner| owner.kind == WorkspaceOwnerKind::GateReview)
+    }
+
     pub(crate) fn validate_scope(scope: Option<&[PathBuf]>) -> Result<(), WorkspaceError> {
         if let Some(scope) = scope {
             for path in scope {
@@ -180,7 +224,35 @@ impl WorkspaceIntent {
 
     /// Persists caller-selected input. Scope entries must be nonempty relative paths.
     pub(crate) async fn save(config_dir: &Path, intent: Self) -> Result<(), WorkspaceError> {
+        Self::persist(config_dir, intent, SAVE_WORKSPACE_INTENT_SQL).await
+    }
+
+    /// Creates an intent only when absent, preserving any materialized source.
+    pub(crate) async fn ensure(config_dir: &Path, intent: Self) -> Result<(), WorkspaceError> {
+        Self::persist(config_dir, intent.clone(), ENSURE_WORKSPACE_INTENT_SQL).await?;
+        let retained = Self::load(config_dir, intent.flow_id)
+            .await?
+            .ok_or(WorkspaceError::IntentNotFound)?;
+        if retained.flow_id != intent.flow_id
+            || retained.project_id != intent.project_id
+            || retained.owner != intent.owner
+            || retained.controller != intent.controller
+            || retained.review_parent != intent.review_parent
+        {
+            return Err(WorkspaceError::ExecutionOwnerInvalid);
+        }
+        Ok(())
+    }
+
+    async fn persist(config_dir: &Path, intent: Self, sql: &str) -> Result<(), WorkspaceError> {
         Self::validate_scope(intent.scope.as_deref())?;
+        intent.validate_review_parent()?;
+        let review_parent_json = intent
+            .review_parent
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(record_error)?;
         let (project_root, recorded_root_ref) = match &intent.source {
             WorkspaceIntentSource::Project { root } => (
                 Some(
@@ -229,7 +301,7 @@ impl WorkspaceIntent {
         let connection = connect_database(&database).await?;
         connection
             .execute(
-                SAVE_WORKSPACE_INTENT_SQL,
+                sql,
                 (
                     intent.flow_id.to_string(),
                     project_root,
@@ -244,6 +316,7 @@ impl WorkspaceIntent {
                     owner_kind,
                     owner_ref,
                     intent.controller,
+                    review_parent_json,
                 ),
             )
             .await
@@ -274,6 +347,11 @@ impl WorkspaceIntent {
         let owner_kind: Option<String> = row.get(9).map_err(record_error)?;
         let owner_ref: Option<String> = row.get(10).map_err(record_error)?;
         let controller: Option<String> = row.get(11).map_err(record_error)?;
+        let review_parent_json: Option<String> = row.get(12).map_err(record_error)?;
+        let review_parent = review_parent_json
+            .map(|json| serde_json::from_str(&json))
+            .transpose()
+            .map_err(record_error)?;
         let source = match (project_root, recorded_root_ref) {
             (Some(path), None) => WorkspaceIntentSource::Project {
                 root: HandedOverProjectRoot::new(Path::new(&path))?,
@@ -309,7 +387,7 @@ impl WorkspaceIntent {
             (None, None) => None,
             _ => return Err(WorkspaceError::ExecutionOwnerInvalid),
         };
-        Ok(Some(Self {
+        let intent = Self {
             flow_id,
             project_id: project_id.map(ProjectId),
             source,
@@ -319,7 +397,10 @@ impl WorkspaceIntent {
             cancel_mode: WorkspaceCancelMode::from_db(&cancel_mode)?,
             owner,
             controller,
-        }))
+            review_parent,
+        };
+        intent.validate_review_parent()?;
+        Ok(Some(intent))
     }
 }
 
@@ -372,6 +453,7 @@ mod tests {
             cancel_mode: WorkspaceCancelMode::Discard,
             owner: None,
             controller: None,
+            review_parent: None,
         };
         WorkspaceIntent::save(directory.path(), intent.clone())
             .await
@@ -427,6 +509,7 @@ mod tests {
                 reference: "publish-1".into(),
             }),
             controller: Some("peer-1".into()),
+            review_parent: None,
         };
         WorkspaceIntent::save(directory.path(), intent.clone())
             .await
@@ -456,6 +539,7 @@ mod tests {
             cancel_mode: WorkspaceCancelMode::Discard,
             owner: None,
             controller: None,
+            review_parent: None,
         };
         WorkspaceIntent::save(directory.path(), intent.clone())
             .await

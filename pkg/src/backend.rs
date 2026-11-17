@@ -13,7 +13,10 @@ use aves::config::{
     ConfigDirectory, ConfigDomain, ConfigRegistrationSudoService, config_operation_descriptors_with_root_error,
 };
 use aves::coordination::CoordinationDomain;
-use aves::flow::{FlowBootOptions, FlowDomain, NodeRegistrationSupply, flow_operation_descriptors_with_root_error};
+use aves::flow::{
+    FlowAppWorkspaceHook, FlowBootOptions, FlowDomain, FlowWorkspaceHookFactory, NodeRegistrationSupply,
+    flow_operation_descriptors_with_root_error,
+};
 use aves::machine::MachineDomain;
 use aves::machine::messages::machine_operation_descriptors_with_root_error;
 use aves::runtime::{ConstructionInputs, DomainDescriptor, Runtime, RuntimeOptions};
@@ -32,13 +35,15 @@ use tyto::{
 
 use crate::application_ui::labels::gate as gate_labels;
 use crate::application_ui::labels::identity as identity_labels;
+use crate::application_ui::labels::publishing as publishing_labels;
 use crate::application_ui::labels::{credentials as credentials_labels, diagnostics as labels, errors as error_labels};
-use crate::enclave::{EnclaveDomain, EnclaveManagementService, LoadRootInput};
+use crate::enclave::{EnclaveCredentialService, EnclaveDomain, EnclaveManagementService, LoadRootInput};
 use crate::gate::{GateDomain, GateSudoService, gate_operation_descriptors_with_root_error};
 use crate::project::workspace::YachWorkspaceHook;
 use crate::project::{
     ProjectDomain, ProjectSudoService, ensure_sonya_project, project_operation_descriptors_with_root_error,
 };
+use crate::publishing::{PublishingDomain, PublishingSudoService, publishing_operation_descriptors_with_root_error};
 use crate::ticket::{ProjectId, TicketDomain, TicketSudoService, ticket_operation_descriptors_with_root_error};
 use crate::user::{LocalSonyaProjectId, UserDomain, UserSudoService, user_operation_descriptors_with_root_error};
 use crate::utils::agents as content_registry;
@@ -114,6 +119,8 @@ static REMOTE_PROJECT_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpc
     });
 static GATE_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
     LazyLock::new(gate_operation_descriptors_with_root_error::<YachError>);
+static PUBLISHING_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
+    LazyLock::new(publishing_operation_descriptors_with_root_error::<YachError>);
 static TICKET_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
     LazyLock::new(ticket_operation_descriptors_with_root_error::<YachError>);
 static USER_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
@@ -135,6 +142,7 @@ fn domains() -> Vec<DomainDescriptor<EventBus<YachBroadcast>>> {
         DomainDescriptor::for_domain::<GateDomain>("gate"),
         DomainDescriptor::for_domain::<UserDomain>("user"),
         DomainDescriptor::for_domain::<EnclaveDomain>("enclave"),
+        DomainDescriptor::for_domain::<PublishingDomain>("publishing"),
         // aves flow domain (must be last)
         DomainDescriptor::for_domain::<FlowDomain>("flow"),
     ]
@@ -151,6 +159,7 @@ fn agent_publications() -> Vec<DomainPublication<BusRpcContext, YachError>> {
         ("yach project", "project", PROJECT_OPERATIONS.as_slice()),
         ("yach ticket", "ticket", TICKET_OPERATIONS.as_slice()),
         ("yach gate", "gate", GATE_OPERATIONS.as_slice()),
+        ("yach publishing", "publishing", PUBLISHING_OPERATIONS.as_slice()),
         ("yach user", "user", USER_OPERATIONS.as_slice()),
         ("yach scripts", "scripts", &[]),
     ]
@@ -203,11 +212,15 @@ impl YachBackend {
         jj_config.add_layer(jj_user_config);
         let jj_settings = UserSettings::from_config(jj_config).expect(labels::DEFAULT_JJ_SETTINGS_VALID);
         let workspace_hook = Arc::new(YachWorkspaceHook::new(config_path.clone(), jj_settings.clone()));
+        let flow_workspace_hook = workspace_hook.clone();
+        let workspace_hook_factory: FlowWorkspaceHookFactory = Arc::new(move |_| {
+            let hook: Arc<dyn FlowAppWorkspaceHook> = flow_workspace_hook.clone();
+            Box::pin(async move { hook })
+        });
         let node_registration_supply = NodeRegistrationSupply::default();
         let flow_options = FlowBootOptions {
             node_registration_supply: node_registration_supply.clone(),
-            app_workspace_hook: Some(workspace_hook.clone()),
-            ..FlowBootOptions::open(config_path.clone()).await?
+            ..FlowBootOptions::open(config_path.clone(), workspace_hook_factory).await?
         };
 
         let operations = agent_publications()
@@ -343,6 +356,22 @@ impl YachBackend {
             .service_reader::<dyn GateSudoService>()
             .get()
             .expect(gate_labels::GATE_SERVICE_REQUIRED)
+    }
+
+    /// Returns the user-only publishing grant service.
+    pub(crate) fn publishing_sudo_service(&self) -> Arc<dyn PublishingSudoService> {
+        self.runtime
+            .service_reader::<dyn PublishingSudoService>()
+            .get()
+            .expect(publishing_labels::SERVICE_REQUIRED)
+    }
+
+    /// Returns the user-only enclave credential management service.
+    pub(crate) fn enclave_credential_service(&self) -> Arc<dyn EnclaveCredentialService> {
+        self.runtime
+            .service_reader::<dyn EnclaveCredentialService>()
+            .get()
+            .expect(publishing_labels::CREDENTIAL_SERVICE_REQUIRED)
     }
 
     /// Returns the runtime-owned User bookkeeping service.

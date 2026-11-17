@@ -2,7 +2,7 @@
 title: 1006 Coordination Domain
 description: Designed personal chains, reconcile-or-retire machine pairing, and project collectives.
 roadmap_row: aha
-depends_on: [1002, 1005]
+depends_on: []
 type: guide
 updated: 2026-11-12
 references:

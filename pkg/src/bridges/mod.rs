@@ -67,7 +67,7 @@ impl Bridges {
 }
 
 pub(crate) enum BusUpdate {
-    Event(YachBroadcast),
+    Event(Box<YachBroadcast>),
     Lagged(u64),
     Closed,
 }
@@ -81,7 +81,7 @@ pub(crate) fn watch_bus<View: 'static>(
     cx.spawn(async move |view, cx| {
         loop {
             let event = match broadcasts.recv().await {
-                Ok(event) => BusUpdate::Event(event),
+                Ok(event) => BusUpdate::Event(Box::new(event)),
                 Err(RecvError::Lagged(count)) => BusUpdate::Lagged(count),
                 Err(RecvError::Closed) => {
                     let _ = view.update(cx, |view, cx| {

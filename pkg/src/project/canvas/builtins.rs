@@ -6,7 +6,7 @@ use crate::enclave::RootStatus;
 use crate::gate::{ApprovalBasis, DecisionKind, DecisionSigner};
 use crate::project::RecordColumns;
 use crate::project::{ProjectDirtyCount, ProjectGitHistory, ProjectRefComparison, ProjectTaskView};
-use crate::ticket::TicketReadView;
+use crate::ticket::{StageReceipts, TicketReadView};
 
 /// A declared ownership area; no user identity is inferred from its owners.
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
@@ -74,6 +74,38 @@ pub enum ProjectCanvasAvailability {
     Unavailable,
 }
 
+/// Publishing configuration facts, not proof of network authentication.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ProjectCanvasPusher {
+    pub name: String,
+    pub provider: String,
+    pub credential: ProjectCanvasCredentialState,
+    pub granted: Option<bool>,
+    pub origin_matches: Option<bool>,
+    pub unavailable: Option<ProjectCanvasPusherUnavailable>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectCanvasCredentialState {
+    NotRequired,
+    Missing,
+    Present,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectCanvasPusherUnavailable {
+    ProjectChainUnavailable,
+}
+
+/// A failed or inconsistent Publishing read is distinct from an empty inventory.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ProjectCanvasPushers {
+    pub status: ProjectCanvasAvailability,
+    pub profiles: Vec<ProjectCanvasPusher>,
+}
+
 /// Project checks on this machine; publishing is not required for local work.
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 pub struct ProjectCanvasReadiness {
@@ -82,6 +114,7 @@ pub struct ProjectCanvasReadiness {
     pub machine: ProjectCanvasAvailability,
     pub network: ProjectCanvasAvailability,
     pub pusher: ProjectCanvasAvailability,
+    pub pushers: ProjectCanvasPushers,
 }
 
 /// A controlled identity; absent user data is not fabricated.
@@ -90,6 +123,7 @@ pub struct ProjectCanvasActors {
     pub user: Option<ProjectCanvasUser>,
     pub sonya: Option<ProjectCanvasAgent>,
     pub pushers: ProjectCanvasAvailability,
+    pub pusher_profiles: ProjectCanvasPushers,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
@@ -217,6 +251,7 @@ pub(crate) enum CanvasStageStatus {
 pub(crate) enum CanvasGateState {
     WaitingForWork,
     WaitingForApproval,
+    Blocked,
     Open,
     Overridden,
     Declined,
@@ -251,6 +286,51 @@ pub(crate) struct CanvasGate {
     pub rule: String,
     pub state: Option<CanvasGateState>,
     pub history: Vec<CanvasDecision>,
+    #[serde(default)]
+    pub policy: Option<String>,
+    #[serde(default)]
+    pub rules: Vec<CanvasRule>,
+    #[serde(default)]
+    pub votes: Vec<CanvasVote>,
+    #[serde(default)]
+    pub reviews: Vec<CanvasReview>,
+    #[serde(default)]
+    pub reconciliation: Option<String>,
+    #[serde(default)]
+    pub overridden: bool,
+    #[serde(default)]
+    pub opening_basis: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct CanvasRule {
+    pub role_id: String,
+    pub required: u32,
+    pub eligible: u64,
+    pub yes: u64,
+    pub remaining_possible: u64,
+    pub unattainable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct CanvasVote {
+    pub vote_id: String,
+    pub identity_kind: String,
+    pub agent_provider: Option<String>,
+    pub agent_name: Option<String>,
+    pub decision: String,
+    pub reason: Option<String>,
+    pub discuss_session_id: Option<String>,
+    pub node_execution_id: Option<String>,
+    pub recorded_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct CanvasReview {
+    pub purpose: String,
+    pub member_key: String,
+    pub status: String,
+    pub latest_decision: Option<String>,
 }
 
 /// A durable decision, independent of its translated display label.
@@ -277,6 +357,7 @@ pub(crate) struct CanvasStage {
     pub landing: Option<CanvasLanding>,
     pub blocked_reason: Option<String>,
     pub gate: Option<CanvasGate>,
+    pub receipts: StageReceipts,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -510,6 +591,8 @@ fn stage_map(stage: &CanvasStage) -> rhai::Dynamic {
         map.insert("flow_name".into(), value.clone().into());
     }
     map.insert("status".into(), stage_status(&stage.status).into());
+    let receipts = serde_json::to_value(&stage.receipts).expect(labels::RECEIPT_FACTS_SERIALIZE);
+    map.insert("receipts".into(), json_to_dynamic(&receipts));
     if let Some(value) = &stage.actor {
         map.insert("actor".into(), value.clone().into());
     }
@@ -584,6 +667,22 @@ fn stage_map(stage: &CanvasStage) -> rhai::Dynamic {
                 .collect::<rhai::Array>()
                 .into(),
         );
+        let facts = serde_json::json!({
+            "policy": stage_gate.policy,
+            "rules": stage_gate.rules,
+            "votes": stage_gate.votes,
+            "reviews": stage_gate.reviews,
+            "reconciliation": stage_gate.reconciliation,
+            "overridden": stage_gate.overridden,
+            "opening_basis": stage_gate.opening_basis,
+        });
+        if let serde_json::Value::Object(facts) = facts {
+            gate.extend(
+                facts
+                    .iter()
+                    .map(|(key, value)| (key.into(), json_to_dynamic(value))),
+            );
+        }
         map.insert("gate".into(), gate.into());
     }
     map.into()
@@ -688,6 +787,7 @@ fn gate_state(state: &CanvasGateState) -> &'static str {
     match state {
         CanvasGateState::WaitingForWork => "waiting_for_work",
         CanvasGateState::WaitingForApproval => "waiting_for_approval",
+        CanvasGateState::Blocked => "blocked",
         CanvasGateState::Open => "open",
         CanvasGateState::Overridden => "overridden",
         CanvasGateState::Declined => "declined",
@@ -698,6 +798,42 @@ fn gate_state(state: &CanvasGateState) -> &'static str {
 mod tests {
     use super::{CanvasBuiltins, ProjectCanvasContext};
 
+    #[test]
+    fn stage_receipts_expose_availability_and_per_item_facts() {
+        for (status, operations) in [
+            ("available", serde_json::json!([])),
+            ("unavailable", serde_json::json!([])),
+            (
+                "available",
+                serde_json::json!([{
+                    "provider": "git", "destination": "origin", "status": "succeeded",
+                    "items": [{"item": "refs/heads/main", "category": "already_current", "object_id": "abc", "summary": null}]
+                }]),
+            ),
+        ] {
+            let stage: super::CanvasStage = serde_json::from_value(serde_json::json!({
+                "stageNumber": 1, "flowName": null, "status": "finished", "actor": null,
+                "controller": null, "capabilities": null, "sessionId": null, "landing": null,
+                "blockedReason": null, "gate": null, "receipts": {"status": status, "operations": operations}
+            }))
+            .unwrap();
+            let stage = super::stage_map(&stage).cast::<rhai::Map>();
+            let receipts = stage["receipts"].clone().cast::<rhai::Map>();
+            assert_eq!(receipts["status"].clone().cast::<String>(), status);
+            let operations = receipts["operations"].clone().cast::<rhai::Array>();
+            if !operations.is_empty() {
+                let operation = operations[0].clone().cast::<rhai::Map>();
+                assert_eq!(operation["destination"].clone().cast::<String>(), "origin");
+                assert_eq!(operation["status"].clone().cast::<String>(), "succeeded");
+                let items = operation["items"].clone().cast::<rhai::Array>();
+                let item = items[0].clone().cast::<rhai::Map>();
+                assert_eq!(item["category"].clone().cast::<String>(), "already_current");
+                assert_eq!(item["object_id"].clone().cast::<String>(), "abc");
+                assert!(item["summary"].is_unit());
+            }
+        }
+    }
+
     fn project_fixture() -> ProjectCanvasContext {
         serde_json::from_value(serde_json::json!({
             "project_id": "p", "project_name": "Project", "tickets": [], "tasks": [],
@@ -707,17 +843,42 @@ mod tests {
             "knowledge": {"documents": [], "possibly_truncated": false},
             "ownership": [], "ownership_status": "missing",
             "readiness": {"project_root": "available", "comparison_base": "not_chosen",
-                "machine": "available", "network": "unavailable", "pusher": "not_chosen"},
+                "machine": "available", "network": "unavailable", "pusher": "not_chosen",
+                "pushers": {"status": "unavailable", "profiles": []}},
             "machine_status": null, "root_status": {"state": "rootless"},
             "peers": [{"machine_key": "peer", "liveness": "unavailable"}],
             "stage_placements": [{"ticket_id": "t", "stage_number": 1,
                 "machine_key": null, "known_base_commit": null}],
             "delivery": {"network": "unavailable", "pusher": "not_chosen"},
             "known_user_key": null,
-            "actors": {"user": null, "sonya": null, "pushers": "unavailable"},
+            "actors": {"user": null, "sonya": null, "pushers": "unavailable",
+                "pusher_profiles": {"status": "unavailable", "profiles": []}},
             "ticket_refs": [], "ticket_refs_truncated": false
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn project_rhai_exposes_pusher_facts_and_unavailable_marker() {
+        let mut project = project_fixture();
+        project.readiness.pushers = serde_json::from_value(serde_json::json!({
+            "status": "available", "profiles": [{
+                "name": "Release", "provider": "git", "credential": "present",
+                "granted": true, "origin_matches": false, "unavailable": null
+            }]
+        }))
+        .unwrap();
+        let map = project.to_rhai().unwrap().cast::<rhai::Map>();
+        let readiness = map["readiness"].clone().cast::<rhai::Map>();
+        let pushers = readiness["pushers"].clone().cast::<rhai::Map>();
+        let profiles = pushers["profiles"].clone().cast::<rhai::Array>();
+        let profile = profiles[0].clone().cast::<rhai::Map>();
+        assert_eq!(profile["credential"].clone().cast::<String>(), "present");
+        assert!(profile["granted"].clone().cast::<bool>());
+        assert!(!profile["origin_matches"].clone().cast::<bool>());
+        let actors = map["actors"].clone().cast::<rhai::Map>();
+        let unavailable = actors["pusher_profiles"].clone().cast::<rhai::Map>();
+        assert_eq!(unavailable["status"].clone().cast::<String>(), "unavailable");
     }
 
     #[test]

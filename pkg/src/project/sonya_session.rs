@@ -20,7 +20,10 @@ use super::{GET_PROJECT_SQL, ProjectError, ensure_sonya_project};
 
 const RESERVE_SESSION: &str = include_str!("queries/reserve_sonya_session.sql");
 const GET_SESSION: &str = include_str!("queries/get_sonya_session.sql");
+const GET_PROJECT_PROVIDER: &str = include_str!("queries/get_sonya_provider.sql");
 const LEADER: &str = "chief-of-staff";
+/// Corv's validation message for providers without configured launches; a machine identity, not display text.
+const UNSUPPORTED_LAUNCH_CONFIG: &str = "Provider does not support session launch configuration";
 
 // Prevent a second caller starting the same reserved id before Discuss persists it.
 static START_LOCK: Mutex<()> = Mutex::const_new(());
@@ -148,6 +151,30 @@ async fn ensure_session(
         Err(error) => return Err(error.into()),
     }
 
+    let launch_config = sonya_launch_config(compose_sonya_tooling(config_dir, context, project_id, tooling).await?);
+    // Corv's discuss folder holds the installed Team, so a session started elsewhere needs the
+    // configured launch to reach it; a rootless project starts there directly, as Sluice does.
+    let (launch_config, session_cwd) = match root {
+        Some(root) => (Some(launch_config.unwrap_or_default()), Some(PathBuf::from(root))),
+        None => (launch_config, None),
+    };
+    let configured = launch_config.is_some();
+    match start_sonya_team(context, provider, id, launch_config, session_cwd).await {
+        Ok(()) => Ok(id),
+        Err(error) if configured && launch_config_unsupported(&error) => {
+            start_sonya_team(context, provider, id, None, None).await?;
+            Ok(id)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+async fn compose_sonya_tooling(
+    config_dir: &Path,
+    context: &BusRpcContext,
+    project_id: &str,
+    tooling: &SessionLaunchConfig,
+) -> Result<Option<SessionLaunchConfig>, YachError> {
     let store = CapabilityStore {
         config_dir: config_dir.to_owned(),
         bus_requests: context.clone(),
@@ -174,8 +201,54 @@ async fn ensure_session(
             launch = composed;
         }
     }
-    let launch_config = compose_project_chat_tooling(config_dir, context, project_id, None, &launch).await?;
-    let session_root = session_root(config_dir, project_id, root.as_deref()).await?;
+    Ok(compose_project_chat_tooling(config_dir, context, project_id, None, &launch).await?)
+}
+
+/// Start reconciliation only in the verified execution workspace.
+pub(crate) async fn start_reconciliation_session(
+    config_dir: &Path,
+    context: &BusRpcContext,
+    project_id: &str,
+    provider: &str,
+    id: DiscussSessionId,
+    session_cwd: PathBuf,
+) -> Result<(), YachError> {
+    let launch = compose_sonya_tooling(config_dir, context, project_id, &SessionLaunchConfig::default()).await?;
+    start_sonya_team(
+        context,
+        provider,
+        id,
+        Some(launch.unwrap_or_default()),
+        Some(session_cwd),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Find a provider reserved for the project's Sonya session.
+pub(crate) async fn project_sonya_provider(config_dir: &Path, project_id: &str) -> Result<Option<String>, YachError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let mut rows = connection
+        .query(GET_PROJECT_PROVIDER, (project_id,))
+        .await
+        .map_err(ProjectError::from)?;
+    rows.next()
+        .await
+        .map_err(ProjectError::from)?
+        .map(|row| row.get(0).map_err(ProjectError::from))
+        .transpose()
+        .map_err(Into::into)
+}
+
+/// Installs Sonya's Team for the provider and starts her session on it.
+async fn start_sonya_team(
+    context: &BusRpcContext,
+    provider: &str,
+    id: DiscussSessionId,
+    launch_config: Option<SessionLaunchConfig>,
+    session_cwd: Option<PathBuf>,
+) -> Result<(), DiscussError> {
     dispatch_install_team_and_start_session(
         context,
         InstallTeamAndStartSessionInput {
@@ -186,97 +259,40 @@ async fn ensure_session(
                 leader_id: LEADER.to_owned(),
             },
             session_name: None,
-            // Team assets need the configured launch path even without permissions.
-            launch_config: Some(sonya_launch_config(launch_config)),
-            session_cwd: Some(session_root),
+            launch_config,
+            session_cwd,
             application_mcp_enabled: Some(true),
         },
     )
-    .await?;
-    Ok(id)
-}
-
-/// Selects the handed-over root or creates a confined, project-specific session directory.
-async fn session_root(config_dir: &Path, project_id: &str, root: Option<&str>) -> Result<PathBuf, YachError> {
-    if let Some(root) = root {
-        return Ok(PathBuf::from(root));
-    }
-    let mut path = tokio::fs::canonicalize(config_dir).await?;
-    let mut components = vec![String::from("project-sessions")];
-    // Hex encoding avoids interpreting a shared project identity as a filesystem path.
-    for chunk in project_id.as_bytes().chunks(80) {
-        let mut encoded = String::with_capacity(chunk.len() * 2);
-        for byte in chunk {
-            use std::fmt::Write as _;
-            write!(&mut encoded, "{byte:02x}").map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidData))?;
-        }
-        components.push(encoded);
-    }
-    // A terminal component distinguishes an ID from another ID with the same prefix.
-    components.push(String::from("session"));
-    for component in components {
-        path.push(component);
-        match tokio::fs::create_dir(&path).await {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error.into()),
-        }
-        let metadata = tokio::fs::symlink_metadata(&path).await?;
-        if !metadata.is_dir() || metadata.file_type().is_symlink() {
-            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into());
-        }
-    }
-    Ok(path)
+    .await
+    .map(|_| ())
 }
 
 fn has_provider_session(id: Option<&str>) -> bool {
     id.is_some_and(|id| !id.is_empty())
 }
 
-fn sonya_launch_config(config: Option<SessionLaunchConfig>) -> SessionLaunchConfig {
-    config.unwrap_or_default()
+/// Corv's only signal that a provider plugin cannot take a session launch configuration.
+fn launch_config_unsupported(error: &DiscussError) -> bool {
+    matches!(error, DiscussError::Validation { message } if message == UNSUPPORTED_LAUNCH_CONFIG)
+}
+
+/// Requests a configured launch only when there is something to configure; an empty
+/// configuration would force a private provider process that only some providers support.
+fn sonya_launch_config(config: Option<SessionLaunchConfig>) -> Option<SessionLaunchConfig> {
+    config.filter(|config| {
+        !(config.rule_sources.is_empty()
+            && config.mcp_servers.is_empty()
+            && config.plugin_references.is_empty()
+            && config.cli_tools.is_empty())
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use corv::SessionLaunchConfig;
 
-    use super::{has_provider_session, session_root, sonya_launch_config};
-
-    #[tokio::test]
-    async fn rootless_project_uses_its_confined_session_directory() {
-        let config = tempfile::tempdir().unwrap();
-        let root = session_root(config.path(), "../project", None)
-            .await
-            .unwrap();
-        assert_eq!(
-            root,
-            config
-                .path()
-                .canonicalize()
-                .unwrap()
-                .join("project-sessions/2e2e2f70726f6a656374/session")
-        );
-        assert!(root.is_dir());
-        assert_eq!(
-            session_root(config.path(), "../project", None)
-                .await
-                .unwrap(),
-            root
-        );
-        assert_ne!(session_root(config.path(), "another", None).await.unwrap(), root);
-    }
-
-    #[tokio::test]
-    async fn bound_project_keeps_its_handed_over_root() {
-        let config = tempfile::tempdir().unwrap();
-        let root = session_root(config.path(), "project", Some("/handed-over/project"))
-            .await
-            .unwrap();
-        assert_eq!(root, std::path::PathBuf::from("/handed-over/project"));
-        assert!(!config.path().join("project-sessions").exists());
-    }
-
+    use super::{has_provider_session, sonya_launch_config};
     #[test]
     fn failed_anchor_requires_retry_but_provider_session_is_retained() {
         assert!(!has_provider_session(None));
@@ -285,18 +301,15 @@ mod tests {
     }
 
     #[test]
-    fn sonya_team_launch_keeps_explicit_tooling_without_inventing_permissions() {
-        let empty = sonya_launch_config(None);
-        assert!(empty.rule_sources.is_empty());
-        assert!(empty.mcp_servers.is_empty());
-        assert!(empty.plugin_references.is_empty());
-        assert!(empty.cli_tools.is_empty());
+    fn sonya_team_launch_configures_only_explicit_tooling() {
+        assert!(sonya_launch_config(None).is_none());
+        assert!(sonya_launch_config(Some(SessionLaunchConfig::default())).is_none());
 
         let explicit = SessionLaunchConfig {
             plugin_references: vec!["example-plugin".to_owned()],
             ..Default::default()
         };
-        let result = sonya_launch_config(Some(explicit));
+        let result = sonya_launch_config(Some(explicit)).unwrap();
         assert_eq!(result.plugin_references, ["example-plugin"]);
         assert!(result.rule_sources.is_empty());
     }

@@ -1,46 +1,73 @@
-use std::path::PathBuf;
+use std::{collections::BTreeSet, path::PathBuf};
 
-use aves::coordination::SignedBody;
-use aves::flow::FlowExecutionId;
-use aves::runtime::ServiceReader;
+use aves::flow::{FlowExecutionId, FlowId};
 use aves::utils::database::connect_database;
-use ed25519_dalek::{Signature, VerifyingKey};
 use tokio::sync::mpsc;
-use turso::transaction::TransactionBehavior;
+use turso::{Connection, Row, transaction::TransactionBehavior};
 use uuid::Uuid;
 
-use crate::enclave::{EnclaveManagementService, ReadRootStateInput, RootStatus};
+use crate::application_ui::labels::gate as labels;
 use crate::utils::database::open_local_db;
 
 use super::messages::{GateBroadcast, GateRequest, GateRequestPayload, GateResponse};
-use super::types::{
-    AgentDecision, ApprovalBasis, DecisionKind, DecisionSigner, GateDecision, GateError, GateEvaluation, GateRule,
-    SONYA_AUTHORITY_PURPOSE, SonyaActionScope, SonyaAuthority, SonyaAuthorityAction, SonyaAuthorityChange, SonyaDenial,
-    SonyaDenialScope, StageOutcomeEvidence, decision_id, decode_stage, encode_stage, recorded_at,
+use super::policy::{
+    CombinationMode, GateIdentity, GatePolicySelection, PolicyEvaluation, PolicyOutcome, PolicyVote, QuorumPolicy,
+    QuorumRule, RoleMembership, RoleScope, evaluate_policy,
 };
-use super::{EVALUATE_DECISIONS_SQL, INSERT_DECISION_SQL, LIST_DECISIONS_SQL};
+use super::types::{
+    ApprovalBasis, DecisionKind, DecisionSigner, GateDecision, GateError, GateEvaluation, GateOpening, GateProgress,
+    GateRole, GateVote, OpeningBasis, OpeningEvidence, StageOutcomeEvidence, VoteDecision, decision_id, decode_stage,
+    encode_stage, recorded_at,
+};
+use super::{INSERT_DECISION_SQL, LIST_DECISIONS_SQL};
+
 const UNLOCK_CANDIDATES_SQL: &str = include_str!("queries/unlock_candidates.sql");
-const AGENT_DECISION_TARGET_SQL: &str = include_str!("queries/agent_decision_target.sql");
-const INSERT_AGENT_DECISION_SQL: &str = include_str!("queries/insert_agent_decision.sql");
-const IS_JUST_DO_IT_SQL: &str = include_str!("../ticket/queries/is_just_do_it.sql");
-const READ_SONYA_GENERAL_GRANT_SQL: &str = include_str!("queries/read_sonya_general_grant.sql");
-const WRITE_SONYA_GENERAL_GRANT_SQL: &str = include_str!("queries/write_sonya_general_grant.sql");
-const LIST_SONYA_DENIALS_SQL: &str = include_str!("queries/list_sonya_denials.sql");
-const INSERT_SONYA_DENIAL_SQL: &str = include_str!("queries/insert_sonya_denial.sql");
-const DELETE_SONYA_DENIAL_SQL: &str = include_str!("queries/delete_sonya_denial.sql");
-const READ_SONYA_REQUEST_SQL: &str = include_str!("queries/read_sonya_request.sql");
-const INSERT_SONYA_REQUEST_SQL: &str = include_str!("queries/insert_sonya_request.sql");
+const INSERT_OVERRIDE_OPENING_SQL: &str = include_str!("queries/insert_override_opening.sql");
+const INSTANCE_EXECUTION_SQL: &str = include_str!("queries/instance_execution.sql");
+const UPSERT_INSTANCE: &str = include_str!("queries/upsert_instance.sql");
+const LOAD_INSTANCE: &str = include_str!("queries/load_instance.sql");
+const LOAD_ACTIVE_INSTANCE: &str = include_str!("queries/load_active_instance.sql");
+const IS_OPEN: &str = include_str!("queries/is_open.sql");
+const USER_OPEN_DECISION: &str = include_str!("queries/user_open_decision.sql");
+const LATEST_USER_VOTE: &str = include_str!("queries/latest_user_vote.sql");
+const INSERT_OPENING: &str = include_str!("queries/insert_opening.sql");
+const LOAD_POLICY: &str = include_str!("queries/load_policy.sql");
+const LOAD_POLICY_RULES: &str = include_str!("queries/load_policy_rules.sql");
+const LOAD_ROLES: &str = include_str!("queries/load_roles.sql");
+const LOAD_VOTES: &str = include_str!("queries/load_votes.sql");
+const AGENT_TARGET: &str = include_str!("queries/agent_decision_target.sql");
+const AGENT_ROLE: &str = include_str!("queries/agent_vote_role.sql");
+const INSERT_VOTE: &str = include_str!("queries/insert_vote.sql");
+const LOAD_OPENING: &str = include_str!("queries/load_opening.sql");
+const LOAD_COUNTED_VOTE: &str = include_str!("queries/load_counted_vote.sql");
+const UPSERT_ROLE: &str = include_str!("queries/upsert_role.sql");
+const READ_ROLE: &str = include_str!("queries/read_role.sql");
+const DELETE_ROLE: &str = include_str!("queries/delete_role.sql");
+const ROLE_IN_USE: &str = include_str!("queries/role_in_use.sql");
+const INSERT_ASSIGNMENT: &str = include_str!("queries/insert_assignment.sql");
+const DELETE_ASSIGNMENT: &str = include_str!("queries/delete_assignment.sql");
+const DELETE_ROLE_ASSIGNMENTS: &str = include_str!("queries/delete_role_assignments.sql");
+const ROLE_MEMBER_LIST: &str = include_str!("queries/role_member_list.sql");
+const AFFECTED_INSTANCES: &str = include_str!("queries/affected_instances_for_role.sql");
+const UPSERT_POLICY: &str = include_str!("queries/upsert_policy.sql");
+const DELETE_POLICY_RULES: &str = include_str!("queries/delete_policy_rules.sql");
+const INSERT_POLICY_RULE: &str = include_str!("queries/insert_policy_rule.sql");
+const DELETE_POLICY: &str = include_str!("queries/delete_policy.sql");
+const POLICY_IN_USE: &str = include_str!("queries/policy_in_use.sql");
+const AFFECTED_POLICY_INSTANCES: &str = include_str!("queries/affected_instances_for_policy.sql");
+const LIST_ROLE_IDS: &str = include_str!("queries/list_role_ids.sql");
+const LIST_POLICY_IDS: &str = include_str!("queries/list_policy_ids.sql");
+const INSTANCE_VOTE_HISTORY: &str = include_str!("queries/instance_vote_history.sql");
+const ENSURE_HUMAN_ROLE: &str = include_str!("queries/ensure_human_role.sql");
 
 /// Single owner of durable Gate decision history and policy evaluation.
 pub(super) struct Actor {
     config_dir: PathBuf,
     requests: mpsc::Receiver<GateRequest>,
     broadcasts: mpsc::Sender<GateBroadcast>,
-    enclave: Option<ServiceReader<dyn EnclaveManagementService>>,
 }
 
 impl Actor {
-    #[cfg(test)]
     pub(super) fn new(
         config_dir: PathBuf,
         requests: mpsc::Receiver<GateRequest>,
@@ -50,39 +77,89 @@ impl Actor {
             config_dir,
             requests,
             broadcasts,
-            enclave: None,
-        }
-    }
-
-    pub(super) fn with_enclave(
-        config_dir: PathBuf,
-        requests: mpsc::Receiver<GateRequest>,
-        broadcasts: mpsc::Sender<GateBroadcast>,
-        enclave: ServiceReader<dyn EnclaveManagementService>,
-    ) -> Self {
-        Self {
-            config_dir,
-            requests,
-            broadcasts,
-            enclave: Some(enclave),
         }
     }
 
     async fn handle_message(&mut self, payload: GateRequestPayload) -> Result<GateResponse, GateError> {
         match payload {
-            GateRequestPayload::AgentDecide {
+            GateRequestPayload::CastAgentVote { .. } => Err(GateError::IdentityUnresolved),
+            GateRequestPayload::AttributedAgentVote {
                 ticket_id,
                 stage_number,
                 execution_id,
                 decision,
+                reason,
+                attribution,
             } => {
-                let decision = self
-                    .agent_decide(ticket_id, stage_number, execution_id, decision)
-                    .await?;
-                Ok(GateResponse::GateDecisionRecorded { decision })
+                let vote = GateVote {
+                    vote_id: decision_id(),
+                    ticket_id,
+                    stage_number,
+                    execution_id,
+                    identity: GateIdentity::Agent {
+                        provider: attribution.agent_provider,
+                        name: attribution.agent_name,
+                    },
+                    decision,
+                    reason,
+                    discuss_session_id: Some(attribution.discuss_session_id),
+                    node_execution_id: attribution.node_execution_id,
+                    request_correlation: None,
+                    recorded_at: recorded_at()?,
+                };
+                self.record_vote(vote, false).await
             }
-            GateRequestPayload::EvaluateGate { rule, evidence } => {
-                let evaluation = self.evaluate_gate(rule, evidence).await?;
+            GateRequestPayload::CastUserVote {
+                ticket_id,
+                stage_number,
+                execution_id,
+                decision,
+                reason,
+            } => {
+                let vote = GateVote {
+                    vote_id: decision_id(),
+                    ticket_id,
+                    stage_number,
+                    execution_id,
+                    identity: GateIdentity::User,
+                    decision,
+                    reason,
+                    discuss_session_id: None,
+                    node_execution_id: None,
+                    request_correlation: None,
+                    recorded_at: recorded_at()?,
+                };
+                self.record_vote(vote, false).await
+            }
+            GateRequestPayload::RecordReviewVote {
+                ticket_id,
+                stage_number,
+                execution_id,
+                decision,
+                request_correlation,
+                decided_at,
+            } => {
+                let vote = GateVote {
+                    vote_id: decision_id(),
+                    ticket_id,
+                    stage_number,
+                    execution_id,
+                    identity: GateIdentity::User,
+                    decision,
+                    reason: None,
+                    discuss_session_id: None,
+                    node_execution_id: None,
+                    request_correlation: Some(request_correlation),
+                    recorded_at: decided_at,
+                };
+                self.record_vote(vote, false).await
+            }
+            GateRequestPayload::EvaluateGate {
+                project_id,
+                selection,
+                evidence,
+            } => {
+                let evaluation = self.evaluate(project_id, selection, evidence).await?;
                 Ok(GateResponse::GateEvaluated { evaluation })
             }
             GateRequestPayload::ListDecisions {
@@ -90,7 +167,12 @@ impl Actor {
                 stage_number,
             } => {
                 let decisions = self.list_decisions(&ticket_id, stage_number).await?;
-                Ok(GateResponse::GateDecisionsListed { decisions })
+                let (opening, counted_votes) = self.list_opening(&ticket_id, stage_number).await?;
+                Ok(GateResponse::GateDecisionsListed {
+                    decisions,
+                    opening,
+                    counted_votes,
+                })
             }
             GateRequestPayload::ListUnlockCandidates { after } => {
                 let database = open_local_db(&self.config_dir).await?;
@@ -107,34 +189,6 @@ impl Actor {
                 }
                 Ok(GateResponse::UnlockCandidatesListed { candidates })
             }
-            GateRequestPayload::ReadSonyaAuthority => {
-                let authority = self.read_sonya_authority().await?;
-                Ok(GateResponse::SonyaAuthorityRead { authority })
-            }
-            GateRequestPayload::SetSonyaGeneralGrant { granted, authorization } => {
-                self.authorize_sonya_change(SonyaAuthorityAction::SetGeneralGrant { granted }, authorization)
-                    .await?;
-                let authority = self.read_sonya_authority().await?;
-                Ok(GateResponse::SonyaAuthorityUpdated { authority })
-            }
-            GateRequestPayload::AddSonyaDenial { scope, authorization } => {
-                self.authorize_sonya_change(SonyaAuthorityAction::AddDenial { scope }, authorization)
-                    .await?;
-                let authority = self.read_sonya_authority().await?;
-                Ok(GateResponse::SonyaAuthorityUpdated { authority })
-            }
-            GateRequestPayload::RemoveSonyaDenial { scope, authorization } => {
-                self.authorize_sonya_change(SonyaAuthorityAction::RemoveDenial { scope }, authorization)
-                    .await?;
-                let authority = self.read_sonya_authority().await?;
-                Ok(GateResponse::SonyaAuthorityUpdated { authority })
-            }
-            GateRequestPayload::EvaluateSonyaAuthority { scope } => {
-                let authority = self.read_sonya_authority().await?;
-                Ok(GateResponse::SonyaAuthorityEvaluated {
-                    permitted: authority.permits(&scope),
-                })
-            }
             GateRequestPayload::Approve {
                 ticket_id,
                 stage_number,
@@ -145,28 +199,27 @@ impl Actor {
                 }
                 let decision = self
                     .record_decision(
-                        ticket_id,
+                        ticket_id.clone(),
                         stage_number,
                         DecisionKind::Approval,
                         DecisionSigner::User,
-                        Some(basis),
+                        Some(basis.clone()),
                     )
                     .await?;
-                Ok(GateResponse::GateDecisionRecorded { decision })
-            }
-            GateRequestPayload::Decline {
-                ticket_id,
-                stage_number,
-            } => {
-                let decision = self
-                    .record_decision(
-                        ticket_id,
-                        stage_number,
-                        DecisionKind::Decline,
-                        DecisionSigner::User,
-                        None,
-                    )
-                    .await?;
+                let vote = GateVote {
+                    vote_id: decision_id(),
+                    ticket_id,
+                    stage_number,
+                    execution_id: basis.execution_id,
+                    identity: GateIdentity::User,
+                    decision: VoteDecision::Yes,
+                    reason: None,
+                    discuss_session_id: None,
+                    node_execution_id: None,
+                    request_correlation: None,
+                    recorded_at: recorded_at()?,
+                };
+                self.record_vote(vote, true).await?;
                 Ok(GateResponse::GateDecisionRecorded { decision })
             }
             GateRequestPayload::OverrideGate {
@@ -184,82 +237,520 @@ impl Actor {
                     .await?;
                 Ok(GateResponse::GateDecisionRecorded { decision })
             }
+            GateRequestPayload::UpsertRole { scope, role_id, name } => {
+                let role = self.upsert_role(scope, role_id, name).await?;
+                Ok(GateResponse::GateRoleUpserted { role })
+            }
+            GateRequestPayload::DeleteRole { role_id } => {
+                self.delete_role(&role_id).await?;
+                Ok(GateResponse::GateRoleDeleted { role_id })
+            }
+            GateRequestPayload::AssignRole {
+                role_id,
+                agent_provider,
+                agent_name,
+            } => {
+                self.change_assignment(&role_id, &agent_provider, &agent_name, true)
+                    .await?;
+                Ok(GateResponse::GateRoleAssigned {
+                    role_id,
+                    agent_provider,
+                    agent_name,
+                })
+            }
+            GateRequestPayload::UnassignRole {
+                role_id,
+                agent_provider,
+                agent_name,
+            } => {
+                self.change_assignment(&role_id, &agent_provider, &agent_name, false)
+                    .await?;
+                Ok(GateResponse::GateRoleUnassigned {
+                    role_id,
+                    agent_provider,
+                    agent_name,
+                })
+            }
+            GateRequestPayload::UpsertPolicy {
+                policy_id,
+                scope,
+                mode,
+                rules,
+            } => {
+                let policy = self.upsert_policy(policy_id, scope, mode, rules).await?;
+                Ok(GateResponse::GatePolicyUpserted { policy })
+            }
+            GateRequestPayload::DeletePolicy { policy_id } => {
+                self.delete_policy(&policy_id).await?;
+                Ok(GateResponse::GatePolicyDeleted { policy_id })
+            }
+            GateRequestPayload::ListRoles { scope } => Ok(GateResponse::GateRolesListed {
+                roles: self.list_roles(&scope).await?,
+            }),
+            GateRequestPayload::ListPolicies { scope } => Ok(GateResponse::GatePoliciesListed {
+                policies: self.list_policies(&scope).await?,
+            }),
+            GateRequestPayload::ValidatePolicySelection { project_id, selection } => {
+                self.validate_selection(&project_id, &selection).await?;
+                Ok(GateResponse::PolicySelectionValid {})
+            }
+            GateRequestPayload::ReadGateProgress {
+                ticket_id,
+                stage_number,
+            } => Ok(GateResponse::GateProgressRead {
+                progress: self.read_progress(&ticket_id, stage_number).await?,
+            }),
         }
     }
 
-    async fn agent_decide(
+    async fn upsert_role(&self, scope: RoleScope, role_id: String, name: String) -> Result<GateRole, GateError> {
+        check_mutable_role(&role_id)?;
+        if role_id.trim().is_empty()
+            || name.trim().is_empty()
+            || matches!(&scope, RoleScope::Project { project_id } if project_id.trim().is_empty())
+        {
+            return Err(GateError::InvalidRoleInput);
+        }
+        let database = open_local_db(&self.config_dir).await?;
+        let mut connection = connect_database(&database).await?;
+        let transaction = connection.transaction().await?;
+        if let Some(role) = read_role(&transaction, &role_id).await?
+            && role.scope != scope
+        {
+            return Err(GateError::ScopeMismatch);
+        }
+        let (kind, project) = match &scope {
+            RoleScope::Global => ("global", None),
+            RoleScope::Project { project_id } => ("project", Some(project_id.as_str())),
+        };
+        transaction
+            .execute(
+                UPSERT_ROLE,
+                (role_id.as_str(), kind, project, name.as_str(), recorded_at()?),
+            )
+            .await?;
+        let role = read_role(&transaction, &role_id)
+            .await?
+            .ok_or(GateError::UnknownRole)?;
+        transaction.commit().await?;
+        Ok(role)
+    }
+
+    async fn delete_role(&self, role_id: &str) -> Result<(), GateError> {
+        check_mutable_role(role_id)?;
+        let database = open_local_db(&self.config_dir).await?;
+        let mut connection = connect_database(&database).await?;
+        let transaction = connection.transaction().await?;
+        if read_role(&transaction, role_id).await?.is_none() {
+            return Err(GateError::UnknownRole);
+        }
+        let mut rows = transaction.query(ROLE_IN_USE, (role_id,)).await?;
+        if rows.next().await?.is_some() {
+            return Err(GateError::InUse);
+        }
+        drop(rows);
+        transaction
+            .execute(DELETE_ROLE_ASSIGNMENTS, (role_id,))
+            .await?;
+        transaction.execute(DELETE_ROLE, (role_id,)).await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    async fn change_assignment(
         &self,
-        ticket_id: String,
-        stage_number: u32,
-        execution_id: FlowExecutionId,
-        decision: AgentDecision,
-    ) -> Result<GateDecision, GateError> {
+        role_id: &str,
+        provider: &str,
+        name: &str,
+        assign: bool,
+    ) -> Result<(), GateError> {
+        check_mutable_role(role_id)?;
+        if provider.trim().is_empty() || name.trim().is_empty() {
+            return Err(GateError::InvalidRoleInput);
+        }
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        if read_role(&connection, role_id).await?.is_none() {
+            return Err(GateError::UnknownRole);
+        }
+        if assign {
+            connection
+                .execute(INSERT_ASSIGNMENT, (role_id, provider, name, recorded_at()?))
+                .await?;
+        } else {
+            connection
+                .execute(DELETE_ASSIGNMENT, (role_id, provider, name))
+                .await?;
+        }
+        self.reevaluate_affected(&connection, AFFECTED_INSTANCES, role_id)
+            .await?;
+        Ok(())
+    }
+
+    async fn upsert_policy(
+        &self,
+        policy_id: String,
+        scope: RoleScope,
+        mode: CombinationMode,
+        rules: Vec<QuorumRule>,
+    ) -> Result<QuorumPolicy, GateError> {
+        if policy_id.trim().is_empty()
+            || rules.iter().any(|rule| rule.required_approvals == 0)
+            || matches!(&scope, RoleScope::Project { project_id } if project_id.trim().is_empty())
+        {
+            return Err(GateError::InvalidPolicyInput);
+        }
+        let database = open_local_db(&self.config_dir).await?;
+        let mut connection = connect_database(&database).await?;
+        let transaction = connection.transaction().await?;
+        let mut rows = transaction
+            .query(LOAD_POLICY, (policy_id.as_str(),))
+            .await?;
+        let exists = rows.next().await?.is_some();
+        drop(rows);
+        if exists && load_policy(&transaction, &policy_id).await?.scope != scope {
+            return Err(GateError::ScopeMismatch);
+        }
+        let (kind, project) = scope_parts(&scope);
+        let now = recorded_at()?;
+        let human_id = scope.human_role_id();
+        for rule in &rules {
+            if rule.role_id == human_id {
+                transaction
+                    .execute(
+                        ENSURE_HUMAN_ROLE,
+                        (human_id.as_str(), kind, project, labels::GATE_HUMAN_ROLE_NAME, now),
+                    )
+                    .await?;
+            } else {
+                let role = read_role(&transaction, &rule.role_id)
+                    .await?
+                    .ok_or(GateError::UnknownRole)?;
+                if role.scope != scope {
+                    return Err(GateError::ScopeMismatch);
+                }
+            }
+        }
+        let mode_value = match mode {
+            CombinationMode::And => "and",
+            CombinationMode::Or => "or",
+        };
+        transaction
+            .execute(UPSERT_POLICY, (policy_id.as_str(), kind, project, mode_value, now))
+            .await?;
+        transaction
+            .execute(DELETE_POLICY_RULES, (policy_id.as_str(),))
+            .await?;
+        for (position, rule) in rules.iter().enumerate() {
+            let position = i64::try_from(position).map_err(|_| GateError::InvalidPolicyInput)?;
+            transaction
+                .execute(
+                    INSERT_POLICY_RULE,
+                    (
+                        policy_id.as_str(),
+                        position,
+                        rule.role_id.as_str(),
+                        i64::from(rule.required_approvals),
+                    ),
+                )
+                .await?;
+        }
+        let policy = load_policy(&transaction, &policy_id).await?;
+        transaction.commit().await?;
+        self.reevaluate_affected(&connection, AFFECTED_POLICY_INSTANCES, &policy_id)
+            .await?;
+        Ok(policy)
+    }
+
+    async fn delete_policy(&self, policy_id: &str) -> Result<(), GateError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let mut connection = connect_database(&database).await?;
+        let transaction = connection.transaction().await?;
+        let mut rows = transaction.query(LOAD_POLICY, (policy_id,)).await?;
+        if rows.next().await?.is_none() {
+            return Err(GateError::UnknownPolicy);
+        }
+        drop(rows);
+        let mut rows = transaction.query(POLICY_IN_USE, (policy_id,)).await?;
+        if rows.next().await?.is_some() {
+            return Err(GateError::InUse);
+        }
+        drop(rows);
+        transaction
+            .execute(DELETE_POLICY_RULES, (policy_id,))
+            .await?;
+        transaction.execute(DELETE_POLICY, (policy_id,)).await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    async fn list_roles(&self, scope: &RoleScope) -> Result<Vec<GateRole>, GateError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let mut roles = vec![GateRole {
+            id: scope.human_role_id(),
+            scope: scope.clone(),
+            name: labels::GATE_HUMAN_ROLE_NAME.to_owned(),
+            members: vec![GateIdentity::User],
+            built_in: true,
+        }];
+        let ids = scoped_ids(&connection, LIST_ROLE_IDS, scope).await?;
+        for id in ids {
+            roles.push(
+                read_role(&connection, &id)
+                    .await?
+                    .ok_or(GateError::UnknownRole)?,
+            );
+        }
+        Ok(roles)
+    }
+
+    async fn list_policies(&self, scope: &RoleScope) -> Result<Vec<QuorumPolicy>, GateError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let ids = scoped_ids(&connection, LIST_POLICY_IDS, scope).await?;
+        let mut policies = Vec::new();
+        for id in ids {
+            policies.push(load_policy(&connection, &id).await?);
+        }
+        Ok(policies)
+    }
+
+    async fn validate_selection(&self, project_id: &str, selection: &GatePolicySelection) -> Result<(), GateError> {
+        if let GatePolicySelection::Quorum { policy_id } = selection {
+            let database = open_local_db(&self.config_dir).await?;
+            let connection = connect_database(&database).await?;
+            let policy = load_policy(&connection, policy_id).await?;
+            if matches!(&policy.scope, RoleScope::Project { project_id: owner } if owner != project_id) {
+                return Err(GateError::ScopeMismatch);
+            }
+        }
+        Ok(())
+    }
+
+    async fn read_progress(&self, ticket_id: &str, stage_number: u32) -> Result<Option<GateProgress>, GateError> {
         let stage = encode_stage(stage_number)?;
         let database = open_local_db(&self.config_dir).await?;
         let connection = connect_database(&database).await?;
-        let mut rows = connection
-            .query(AGENT_DECISION_TARGET_SQL, (ticket_id.as_str(), stage))
-            .await?;
-        let row = rows.next().await?.ok_or(GateError::BasisMismatch)?;
-        let project_id: String = row.get(0)?;
-        let scope = SonyaActionScope {
-            project_id,
-            ticket_id: ticket_id.clone(),
-            stage_number,
+        let mut rows = connection.query(LOAD_INSTANCE, (ticket_id, stage)).await?;
+        let Some(row) = rows.next().await? else {
+            return Ok(None);
         };
-        if !self.read_sonya_authority().await?.permits(&scope) {
-            return Err(GateError::AgentNotAuthorized);
-        }
-        let stored_execution: Option<String> = row.get(1)?;
-        let flow_id: Option<String> = row.get(2)?;
-        let status: String = row.get(3)?;
-        let ticket_state: String = row.get(4)?;
-        let current_stage: i64 = row.get(5)?;
-        let completed_flow: Option<String> = row.get(6)?;
-        let completed_status: Option<String> = row.get(7)?;
-        if stored_execution.as_deref() != Some(execution_id.to_string().as_str())
-            || status != "\"running\""
-            || ticket_state != "\"active\""
-            || current_stage != stage
-        {
-            return Err(GateError::BasisExecutionMismatch);
+        let project_id: String = row.get(0)?;
+        let selection: GatePolicySelection = serde_json::from_str(&row.get::<String>(1)?)?;
+        let execution: String = row.get(3)?;
+        let execution_id = FlowExecutionId(Uuid::parse_str(&execution).map_err(|_| GateError::StoredDecisionInvalid)?);
+        let completed = row.get::<i64>(4)? != 0;
+        drop(rows);
+        let mut rows = connection
+            .query(INSTANCE_VOTE_HISTORY, (ticket_id, stage, execution.as_str()))
+            .await?;
+        let mut votes = Vec::new();
+        while let Some(row) = rows.next().await? {
+            votes.push(read_vote(&row)?);
         }
         drop(rows);
-        let just_do_it = if decision == AgentDecision::Approve {
-            let mut rows = connection
-                .query(IS_JUST_DO_IT_SQL, (ticket_id.as_str(), stage))
-                .await?;
-            rows.next()
-                .await?
-                .ok_or(GateError::BasisMismatch)?
-                .get::<i64>(0)?
-                != 0
+        let (opening, _) = self.list_opening(ticket_id, stage_number).await?;
+        let (evaluation, rules) = if let Some(opening) = &opening {
+            let rules = match &opening.evidence {
+                OpeningEvidence::Quorum { policy } => policy.rules.clone(),
+                _ => Vec::new(),
+            };
+            (GateEvaluation::Open, rules)
+        } else if let GatePolicySelection::Quorum { policy_id } = &selection {
+            let policy = load_policy(&connection, policy_id).await?;
+            if matches!(&policy.scope, RoleScope::Project { project_id: owner } if owner != &project_id) {
+                return Err(GateError::ScopeMismatch);
+            }
+            let result = load_policy_evaluation(&connection, &policy, ticket_id, stage, &execution).await?;
+            let evaluation = if !completed {
+                GateEvaluation::WaitingForWork
+            } else {
+                policy_outcome(result.outcome)
+            };
+            (evaluation, result.evidence.rules)
         } else {
-            false
+            (
+                if completed {
+                    GateEvaluation::WaitingForApproval
+                } else {
+                    GateEvaluation::WaitingForWork
+                },
+                Vec::new(),
+            )
         };
-        let (kind, basis) = match decision {
-            AgentDecision::Approve if just_do_it => (DecisionKind::Override, None),
-            AgentDecision::Approve => {
-                if flow_id.is_none()
-                    || flow_id != completed_flow
-                    || !matches!(completed_status.as_deref(), Some("Succeeded" | "Failed" | "Aborted"))
-                {
+        Ok(Some(GateProgress {
+            selection,
+            execution_id,
+            evaluation,
+            rules,
+            votes,
+            opening,
+        }))
+    }
+
+    async fn reevaluate_affected(&self, connection: &Connection, query: &str, id: &str) -> Result<(), GateError> {
+        let mut rows = connection.query(query, (id,)).await?;
+        let mut instances = Vec::new();
+        while let Some(row) = rows.next().await? {
+            instances.push((row.get::<String>(0)?, decode_stage(row.get(1)?)?));
+        }
+        drop(rows);
+        for (ticket_id, stage) in instances {
+            if let Some((execution_id, evaluation)) = self.reevaluate_instance(&ticket_id, stage).await? {
+                let _ = self
+                    .broadcasts
+                    .send(GateBroadcast::EvaluationChanged {
+                        ticket_id,
+                        stage_number: stage,
+                        execution_id,
+                        evaluation,
+                    })
+                    .await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn record_vote(&self, vote: GateVote, approval: bool) -> Result<GateResponse, GateError> {
+        let stage = encode_stage(vote.stage_number)?;
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let execution = vote.execution_id.to_string();
+        if let GateIdentity::Agent { provider, name } = &vote.identity {
+            let mut rows = connection
+                .query(AGENT_TARGET, (vote.ticket_id.as_str(), stage))
+                .await?;
+            let row = rows.next().await?.ok_or(GateError::AgentNotAuthorized)?;
+            let stored: Option<String> = row.get(1)?;
+            let flow: Option<String> = row.get(2)?;
+            let status: String = row.get(3)?;
+            let state: String = row.get(4)?;
+            let current: i64 = row.get(5)?;
+            let completed_flow: Option<String> = row.get(6)?;
+            let completed_status: Option<String> = row.get(7)?;
+            if stored.as_deref() != Some(execution.as_str())
+                || status != "\"running\""
+                || state != "\"active\""
+                || current != stage
+                || flow.is_none()
+                || flow != completed_flow
+                || !matches!(completed_status.as_deref(), Some("Succeeded" | "Failed" | "Aborted"))
+            {
+                return Err(GateError::AgentNotAuthorized);
+            }
+            drop(rows);
+            let mut rows = connection
+                .query(LOAD_INSTANCE, (vote.ticket_id.as_str(), stage))
+                .await?;
+            let row = rows.next().await?.ok_or(GateError::AgentNotAuthorized)?;
+            let selection: GatePolicySelection = serde_json::from_str(&row.get::<String>(1)?)?;
+            if row.get::<String>(3)? != execution {
+                return Err(GateError::AgentNotAuthorized);
+            }
+            let GatePolicySelection::Quorum { policy_id } = selection else {
+                return Err(GateError::AgentNotAuthorized);
+            };
+            drop(rows);
+            let mut rows = connection
+                .query(AGENT_ROLE, (policy_id.as_str(), provider.as_str(), name.as_str()))
+                .await?;
+            if rows.next().await?.is_none() {
+                return Err(GateError::AgentNotAuthorized);
+            }
+        } else {
+            let mut rows = connection
+                .query(INSTANCE_EXECUTION_SQL, (vote.ticket_id.as_str(), stage))
+                .await?;
+            match rows.next().await? {
+                Some(row) if row.get::<String>(0)? != execution => {
+                    if approval {
+                        return Ok(GateResponse::GateVoteRecorded { vote });
+                    }
                     return Err(GateError::BasisExecutionMismatch);
                 }
-                (
-                    DecisionKind::Approval,
-                    Some(ApprovalBasis {
-                        ticket_id: ticket_id.clone(),
-                        stage_number,
-                        execution_id,
-                    }),
-                )
+                None if !approval => return Err(GateError::BasisExecutionMismatch),
+                _ => (),
             }
-            AgentDecision::Decline => (DecisionKind::Decline, None),
-            AgentDecision::Override => (DecisionKind::Override, None),
+        }
+        if !approval {
+            let mut rows = connection
+                .query(IS_OPEN, (vote.ticket_id.as_str(), stage))
+                .await?;
+            if rows.next().await?.is_some() {
+                return Err(GateError::GateAlreadyOpen);
+            }
+        }
+        let vote = insert_vote(&connection, vote).await?;
+        let _ = self
+            .broadcasts
+            .send(GateBroadcast::VoteRecorded {
+                ticket_id: vote.ticket_id.clone(),
+                stage_number: vote.stage_number,
+                vote: vote.clone(),
+            })
+            .await;
+        self.reevaluate_instance(&vote.ticket_id, vote.stage_number)
+            .await?;
+        Ok(GateResponse::GateVoteRecorded { vote })
+    }
+
+    async fn list_opening(
+        &self,
+        ticket_id: &str,
+        stage_number: u32,
+    ) -> Result<(Option<GateOpening>, Vec<GateVote>), GateError> {
+        let stage = encode_stage(stage_number)?;
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let mut rows = connection.query(LOAD_OPENING, (ticket_id, stage)).await?;
+        let Some(row) = rows.next().await? else {
+            return Ok((None, Vec::new()));
         };
-        self.record_decision(ticket_id, stage_number, kind, DecisionSigner::Agent, basis)
-            .await
+        let basis = match row.get::<String>(0)?.as_str() {
+            "quorum" => OpeningBasis::Quorum,
+            "override" => OpeningBasis::Override,
+            "user_open" => OpeningBasis::UserOpen,
+            "historical" => OpeningBasis::Historical,
+            _ => return Err(GateError::StoredDecisionInvalid),
+        };
+        let execution_id = if matches!(basis, OpeningBasis::Quorum | OpeningBasis::UserOpen) {
+            row.get::<Option<String>>(3)?
+                .map(|value| {
+                    Uuid::parse_str(&value)
+                        .map(FlowExecutionId)
+                        .map_err(|_| GateError::StoredDecisionInvalid)
+                })
+                .transpose()?
+        } else {
+            None
+        };
+        let evidence: OpeningEvidence = serde_json::from_str(&row.get::<String>(2)?)?;
+        let opening = GateOpening {
+            ticket_id: ticket_id.to_owned(),
+            stage_number,
+            basis,
+            opened_at: row.get(1)?,
+            execution_id,
+            evidence,
+        };
+        drop(rows);
+        let mut votes = Vec::new();
+        if let OpeningEvidence::Quorum { policy } = &opening.evidence {
+            let ids: BTreeSet<_> = policy
+                .rules
+                .iter()
+                .flat_map(|rule| rule.counted_vote_ids.iter())
+                .collect();
+            for id in ids {
+                let mut rows = connection
+                    .query(LOAD_COUNTED_VOTE, (id.as_str(), ticket_id, stage))
+                    .await?;
+                let row = rows.next().await?.ok_or(GateError::StoredDecisionInvalid)?;
+                votes.push(read_vote(&row)?);
+            }
+        }
+        Ok((Some(opening), votes))
     }
 
     async fn record_decision(
@@ -282,15 +773,11 @@ impl Actor {
             None => (None, None, None),
         };
         let database = open_local_db(&self.config_dir).await?;
-        let sql = if signer == DecisionSigner::Agent {
-            INSERT_AGENT_DECISION_SQL
-        } else {
-            INSERT_DECISION_SQL
-        };
-        let changed = connect_database(&database)
-            .await?
+        let mut connection = connect_database(&database).await?;
+        let transaction = connection.transaction().await?;
+        transaction
             .execute(
-                sql,
+                INSERT_DECISION_SQL,
                 (
                     id.as_str(),
                     ticket_id.as_str(),
@@ -304,10 +791,6 @@ impl Actor {
                 ),
             )
             .await?;
-        if signer == DecisionSigner::Agent && changed == 0 {
-            return Err(GateError::AgentNotAuthorized);
-        }
-
         let decision = GateDecision {
             id,
             ticket_id: ticket_id.clone(),
@@ -317,15 +800,142 @@ impl Actor {
             basis,
             recorded_at,
         };
+        if kind == DecisionKind::Override {
+            let evidence = serde_json::to_string(&OpeningEvidence::Override {
+                decision_id: decision.id.clone(),
+            })?;
+            transaction
+                .execute(
+                    INSERT_OVERRIDE_OPENING_SQL,
+                    (ticket_id.as_str(), stage, recorded_at, evidence),
+                )
+                .await?;
+        }
+        transaction.commit().await?;
         let _ = self
             .broadcasts
             .send(GateBroadcast::DecisionRecorded {
-                ticket_id,
+                ticket_id: ticket_id.clone(),
                 stage_number,
                 decision: decision.clone(),
             })
             .await;
         Ok(decision)
+    }
+
+    async fn evaluate(
+        &self,
+        project_id: String,
+        selection: GatePolicySelection,
+        evidence: StageOutcomeEvidence,
+    ) -> Result<GateEvaluation, GateError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        Self::evaluate_on(&connection, project_id, selection, evidence).await
+    }
+
+    async fn evaluate_on(
+        connection: &Connection,
+        project_id: String,
+        selection: GatePolicySelection,
+        evidence: StageOutcomeEvidence,
+    ) -> Result<GateEvaluation, GateError> {
+        let stage = encode_stage(evidence.stage_number)?;
+        let selection_json = serde_json::to_string(&selection)?;
+        let execution = evidence.execution_id.to_string();
+        connection
+            .execute(
+                UPSERT_INSTANCE,
+                (
+                    evidence.ticket_id.as_str(),
+                    stage,
+                    project_id.as_str(),
+                    selection_json,
+                    evidence.flow_id.to_string(),
+                    execution.as_str(),
+                    i64::from(evidence.flow_completed),
+                    recorded_at()?,
+                ),
+            )
+            .await?;
+        let mut rows = connection
+            .query(IS_OPEN, (evidence.ticket_id.as_str(), stage))
+            .await?;
+        let evaluation = if rows.next().await?.is_some() {
+            GateEvaluation::Open
+        } else if !evidence.flow_completed {
+            GateEvaluation::WaitingForWork
+        } else {
+            match selection {
+                GatePolicySelection::UserOpen => user_open(connection, &evidence, stage, &execution).await?,
+                GatePolicySelection::Quorum { policy_id } => {
+                    let policy = load_policy(connection, &policy_id).await?;
+                    if let RoleScope::Project {
+                        project_id: scope_project,
+                    } = &policy.scope
+                        && scope_project != &project_id
+                    {
+                        return Err(GateError::ScopeMismatch);
+                    }
+                    let result =
+                        load_policy_evaluation(connection, &policy, &evidence.ticket_id, stage, &execution).await?;
+                    match result.outcome {
+                        PolicyOutcome::Passed => {
+                            persist_opening(
+                                connection,
+                                &evidence.ticket_id,
+                                stage,
+                                "quorum",
+                                OpeningEvidence::Quorum {
+                                    policy: result.evidence,
+                                },
+                            )
+                            .await?;
+                            GateEvaluation::Open
+                        }
+                        PolicyOutcome::Impossible => GateEvaluation::Blocked,
+                        PolicyOutcome::Waiting => GateEvaluation::WaitingForApproval,
+                        PolicyOutcome::UserOpenOnly => user_open(connection, &evidence, stage, &execution).await?,
+                    }
+                }
+            }
+        };
+        Ok(evaluation)
+    }
+
+    pub(super) async fn reevaluate_instance(
+        &self,
+        ticket_id: &str,
+        stage_number: u32,
+    ) -> Result<Option<(FlowExecutionId, GateEvaluation)>, GateError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let mut connection = connect_database(&database).await?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        let mut rows = transaction
+            .query(LOAD_ACTIVE_INSTANCE, (ticket_id, encode_stage(stage_number)?))
+            .await?;
+        let Some(row) = rows.next().await? else {
+            return Ok(None);
+        };
+        let project_id = row.get(0)?;
+        let selection = serde_json::from_str(&row.get::<String>(1)?)?;
+        let flow_id = FlowId(Uuid::parse_str(&row.get::<String>(2)?).map_err(|_| GateError::StoredDecisionInvalid)?);
+        let execution_id =
+            FlowExecutionId(Uuid::parse_str(&row.get::<String>(3)?).map_err(|_| GateError::StoredDecisionInvalid)?);
+        let flow_completed = row.get::<i64>(4)? != 0;
+        drop(rows);
+        let evidence = StageOutcomeEvidence {
+            ticket_id: ticket_id.to_owned(),
+            stage_number,
+            flow_id,
+            execution_id,
+            flow_completed,
+        };
+        let evaluation = Self::evaluate_on(&transaction, project_id, selection, evidence).await?;
+        transaction.commit().await?;
+        Ok(Some((execution_id, evaluation)))
     }
 
     async fn list_decisions(&self, ticket_id: &str, stage_number: u32) -> Result<Vec<GateDecision>, GateError> {
@@ -349,174 +959,300 @@ impl Actor {
         }
         Ok(decisions)
     }
+}
 
-    async fn read_sonya_authority(&self) -> Result<SonyaAuthority, GateError> {
-        let database = open_local_db(&self.config_dir).await?;
-        let connection = connect_database(&database).await?;
-        let mut grant_rows = connection.query(READ_SONYA_GENERAL_GRANT_SQL, ()).await?;
-        // An absent grant row is denial, never a default grant.
-        let general_grant = match grant_rows.next().await? {
-            Some(row) => row.get::<i64>(0)? != 0,
-            None => false,
-        };
-        let mut rows = connection.query(LIST_SONYA_DENIALS_SQL, ()).await?;
-        let mut denials = Vec::new();
-        while let Some(row) = rows.next().await? {
-            denials.push(read_denial(
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get(3)?,
-                row.get(4)?,
-            )?);
+fn scope_parts(scope: &RoleScope) -> (&str, Option<&str>) {
+    match scope {
+        RoleScope::Global => ("global", None),
+        RoleScope::Project { project_id } => ("project", Some(project_id.as_str())),
+    }
+}
+
+async fn scoped_ids(connection: &Connection, query: &str, scope: &RoleScope) -> Result<Vec<String>, GateError> {
+    let (kind, project) = scope_parts(scope);
+    let mut rows = connection.query(query, (kind, project)).await?;
+    let mut ids = Vec::new();
+    while let Some(row) = rows.next().await? {
+        ids.push(row.get(0)?);
+    }
+    Ok(ids)
+}
+
+async fn load_policy_evaluation(
+    connection: &Connection,
+    policy: &QuorumPolicy,
+    ticket_id: &str,
+    stage: i64,
+    execution: &str,
+) -> Result<PolicyEvaluation, GateError> {
+    let roles = load_roles(connection, &policy.scope).await?;
+    let votes = load_votes(connection, ticket_id, stage, execution).await?;
+    Ok(evaluate_policy(policy, &roles, &votes))
+}
+
+fn policy_outcome(outcome: PolicyOutcome) -> GateEvaluation {
+    match outcome {
+        PolicyOutcome::Passed => GateEvaluation::Open,
+        PolicyOutcome::Impossible => GateEvaluation::Blocked,
+        PolicyOutcome::Waiting | PolicyOutcome::UserOpenOnly => GateEvaluation::WaitingForApproval,
+    }
+}
+
+fn check_mutable_role(role_id: &str) -> Result<(), GateError> {
+    if role_id.starts_with("human:") {
+        return Err(GateError::BuiltInRole);
+    }
+    Ok(())
+}
+
+async fn read_role(connection: &Connection, role_id: &str) -> Result<Option<GateRole>, GateError> {
+    let mut rows = connection.query(READ_ROLE, (role_id,)).await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(None);
+    };
+    let scope = match (row.get::<String>(0)?.as_str(), row.get::<Option<String>>(1)?) {
+        ("global", None) => RoleScope::Global,
+        ("project", Some(project_id)) => RoleScope::Project { project_id },
+        _ => return Err(GateError::StoredDecisionInvalid),
+    };
+    let name = row.get(2)?;
+    drop(rows);
+    let mut rows = connection.query(ROLE_MEMBER_LIST, (role_id,)).await?;
+    let mut members = Vec::new();
+    while let Some(row) = rows.next().await? {
+        members.push(GateIdentity::Agent {
+            provider: row.get(0)?,
+            name: row.get(1)?,
+        });
+    }
+    Ok(Some(GateRole {
+        id: role_id.to_owned(),
+        scope,
+        name,
+        members,
+        built_in: role_id.starts_with("human:"),
+    }))
+}
+
+async fn insert_vote(connection: &Connection, vote: GateVote) -> Result<GateVote, GateError> {
+    let (kind, provider, name) = match &vote.identity {
+        GateIdentity::User => ("user", None, None),
+        GateIdentity::Agent { provider, name } => ("agent", Some(provider.as_str()), Some(name.as_str())),
+    };
+    let decision = match vote.decision {
+        VoteDecision::Yes => "yes",
+        VoteDecision::No => "no",
+    };
+    connection
+        .execute(
+            INSERT_VOTE,
+            (
+                vote.vote_id.as_str(),
+                vote.ticket_id.as_str(),
+                encode_stage(vote.stage_number)?,
+                vote.execution_id.to_string(),
+                kind,
+                provider,
+                name,
+                decision,
+                vote.reason.as_deref(),
+                vote.discuss_session_id.as_deref(),
+                vote.node_execution_id.as_deref(),
+                vote.request_correlation.as_deref(),
+                vote.recorded_at,
+            ),
+        )
+        .await?;
+    Ok(vote)
+}
+
+fn read_vote(row: &Row) -> Result<GateVote, GateError> {
+    let identity = match (
+        row.get::<String>(4)?.as_str(),
+        row.get::<Option<String>>(5)?,
+        row.get::<Option<String>>(6)?,
+    ) {
+        ("user", None, None) => GateIdentity::User,
+        ("agent", Some(provider), Some(name)) => GateIdentity::Agent { provider, name },
+        _ => return Err(GateError::StoredDecisionInvalid),
+    };
+    let decision = match row.get::<String>(7)?.as_str() {
+        "yes" => VoteDecision::Yes,
+        "no" => VoteDecision::No,
+        _ => return Err(GateError::StoredDecisionInvalid),
+    };
+    Ok(GateVote {
+        vote_id: row.get(0)?,
+        ticket_id: row.get(1)?,
+        stage_number: decode_stage(row.get(2)?)?,
+        execution_id: FlowExecutionId(
+            Uuid::parse_str(&row.get::<String>(3)?).map_err(|_| GateError::StoredDecisionInvalid)?,
+        ),
+        identity,
+        decision,
+        reason: row.get(8)?,
+        discuss_session_id: row.get(9)?,
+        node_execution_id: row.get(10)?,
+        request_correlation: row.get(11)?,
+        recorded_at: row.get(12)?,
+    })
+}
+
+async fn persist_opening(
+    connection: &Connection,
+    ticket_id: &str,
+    stage: i64,
+    basis: &str,
+    evidence: OpeningEvidence,
+) -> Result<(), GateError> {
+    connection
+        .execute(
+            INSERT_OPENING,
+            (
+                ticket_id,
+                stage,
+                basis,
+                recorded_at()?,
+                serde_json::to_string(&evidence)?,
+            ),
+        )
+        .await?;
+    Ok(())
+}
+
+async fn user_open(
+    connection: &Connection,
+    evidence: &StageOutcomeEvidence,
+    stage: i64,
+    execution: &str,
+) -> Result<GateEvaluation, GateError> {
+    let mut rows = connection
+        .query(USER_OPEN_DECISION, (evidence.ticket_id.as_str(), stage, execution))
+        .await?;
+    let decision_id = if let Some(row) = rows.next().await? {
+        Some(row.get::<String>(0)?)
+    } else {
+        let mut votes = connection
+            .query(LATEST_USER_VOTE, (evidence.ticket_id.as_str(), stage, execution))
+            .await?;
+        if let Some(row) = votes.next().await? {
+            if row.get::<String>(1)? == "yes" {
+                Some(row.get::<String>(0)?)
+            } else {
+                None
+            }
+        } else {
+            None
         }
-        Ok(SonyaAuthority { general_grant, denials })
+    };
+    if let Some(decision_id) = decision_id {
+        persist_opening(
+            connection,
+            &evidence.ticket_id,
+            stage,
+            "user_open",
+            OpeningEvidence::UserOpen { decision_id },
+        )
+        .await?;
+        Ok(GateEvaluation::Open)
+    } else {
+        Ok(GateEvaluation::WaitingForApproval)
     }
+}
 
-    #[cfg(test)]
-    async fn set_sonya_general_grant(&self, granted: bool) -> Result<(), GateError> {
-        let updated_at = recorded_at()?;
-        let database = open_local_db(&self.config_dir).await?;
-        connect_database(&database)
-            .await?
-            .execute(WRITE_SONYA_GENERAL_GRANT_SQL, (i64::from(granted), updated_at))
-            .await?;
-        Ok(())
+async fn load_policy(connection: &Connection, policy_id: &str) -> Result<QuorumPolicy, GateError> {
+    let mut rows = connection.query(LOAD_POLICY, (policy_id,)).await?;
+    let row = rows.next().await?.ok_or(GateError::UnknownPolicy)?;
+    let scope = match (row.get::<String>(0)?.as_str(), row.get::<Option<String>>(1)?) {
+        ("global", None) => RoleScope::Global,
+        ("project", Some(project_id)) => RoleScope::Project { project_id },
+        _ => return Err(GateError::StoredDecisionInvalid),
+    };
+    let mode = match row.get::<String>(2)?.as_str() {
+        "and" => CombinationMode::And,
+        "or" => CombinationMode::Or,
+        _ => return Err(GateError::StoredDecisionInvalid),
+    };
+    let revision = u64::try_from(row.get::<i64>(3)?).map_err(|_| GateError::StoredDecisionInvalid)?;
+    let mut rows = connection.query(LOAD_POLICY_RULES, (policy_id,)).await?;
+    let mut rules = Vec::new();
+    while let Some(row) = rows.next().await? {
+        rules.push(QuorumRule {
+            role_id: row.get(0)?,
+            required_approvals: u32::try_from(row.get::<i64>(1)?).map_err(|_| GateError::StoredDecisionInvalid)?,
+        });
     }
+    Ok(QuorumPolicy {
+        id: policy_id.to_owned(),
+        scope,
+        mode,
+        revision,
+        rules,
+    })
+}
 
-    #[cfg(test)]
-    async fn add_sonya_denial(&self, scope: SonyaDenialScope) -> Result<(), GateError> {
-        let (kind, project_id, ticket_id, stage) = scope.storage_key()?;
-        let recorded_at = recorded_at()?;
-        let database = open_local_db(&self.config_dir).await?;
-        connect_database(&database)
-            .await?
-            .execute(
-                INSERT_SONYA_DENIAL_SQL,
-                (kind, project_id, ticket_id, stage, recorded_at),
-            )
-            .await?;
-        Ok(())
-    }
-
-    #[cfg(test)]
-    async fn remove_sonya_denial(&self, scope: SonyaDenialScope) -> Result<(), GateError> {
-        let (kind, project_id, ticket_id, stage) = scope.storage_key()?;
-        let database = open_local_db(&self.config_dir).await?;
-        connect_database(&database)
-            .await?
-            .execute(DELETE_SONYA_DENIAL_SQL, (kind, project_id, ticket_id, stage))
-            .await?;
-        Ok(())
-    }
-
-    async fn authorize_sonya_change(
-        &self,
-        action: SonyaAuthorityAction,
-        authorization: SignedBody<SonyaAuthorityChange>,
-    ) -> Result<(), GateError> {
-        let service = self
-            .enclave
-            .as_ref()
-            .and_then(ServiceReader::get)
-            .ok_or(GateError::SonyaAuthorizationUnavailable)?;
-        let root = service
-            .read_root_state(ReadRootStateInput {})
-            .await
-            .map_err(|_| GateError::SonyaAuthorizationUnavailable)?
-            .status;
-        let public_key = match root {
-            RootStatus::Plaintext { public_key } | RootStatus::Unlocked { public_key } => public_key,
-            RootStatus::Rootless | RootStatus::Locked { .. } => return Err(GateError::SonyaAuthorizationUnavailable),
-        };
-        verify_sonya_authorization(&action, &authorization, public_key)?;
-        self.persist_sonya_change(&authorization.body).await
-    }
-
-    async fn persist_sonya_change(&self, change: &SonyaAuthorityChange) -> Result<(), GateError> {
-        let payload = serde_json::to_string(change).map_err(|_| GateError::SonyaAuthorizationUnavailable)?;
-        let request_id = change.request_id.to_string();
-        let database = open_local_db(&self.config_dir).await?;
-        let mut connection = connect_database(&database).await?;
-        let tx = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
-        let mut rows = tx
-            .query(READ_SONYA_REQUEST_SQL, (request_id.as_str(),))
-            .await?;
-        if let Some(row) = rows.next().await? {
-            let existing: String = row.get(0)?;
-            drop(rows);
-            if existing != payload {
-                return Err(GateError::SonyaAuthorizationUnavailable);
-            }
-            tx.commit().await?;
-            return Ok(());
+async fn load_roles(connection: &Connection, scope: &RoleScope) -> Result<Vec<RoleMembership>, GateError> {
+    let (kind, project) = match scope {
+        RoleScope::Global => ("global", None),
+        RoleScope::Project { project_id } => ("project", Some(project_id.as_str())),
+    };
+    let mut rows = connection.query(LOAD_ROLES, (kind, project)).await?;
+    let mut roles: Vec<RoleMembership> = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let role_id: String = row.get(0)?;
+        if roles.last().is_none_or(|role| role.role_id != role_id) {
+            roles.push(RoleMembership {
+                role_id,
+                scope: scope.clone(),
+                members: BTreeSet::new(),
+            });
         }
-        drop(rows);
-        let now = recorded_at()?;
-        match &change.action {
-            SonyaAuthorityAction::SetGeneralGrant { granted } => {
-                tx.execute(WRITE_SONYA_GENERAL_GRANT_SQL, (i64::from(*granted), now))
-                    .await?;
-            }
-            SonyaAuthorityAction::AddDenial { scope } => {
-                let (kind, project, ticket, stage) = scope.storage_key()?;
-                tx.execute(INSERT_SONYA_DENIAL_SQL, (kind, project, ticket, stage, now))
-                    .await?;
-            }
-            SonyaAuthorityAction::RemoveDenial { scope } => {
-                let (kind, project, ticket, stage) = scope.storage_key()?;
-                tx.execute(DELETE_SONYA_DENIAL_SQL, (kind, project, ticket, stage))
-                    .await?;
-            }
-        }
-        tx.execute(INSERT_SONYA_REQUEST_SQL, (request_id.as_str(), payload.as_str()))
-            .await?;
-        tx.commit().await?;
-        Ok(())
-    }
-
-    async fn evaluate_gate(&self, rule: GateRule, evidence: StageOutcomeEvidence) -> Result<GateEvaluation, GateError> {
-        let stage = encode_stage(evidence.stage_number)?;
-        let database = open_local_db(&self.config_dir).await?;
-        let connection = connect_database(&database).await?;
-        let mut rows = connection
-            .query(EVALUATE_DECISIONS_SQL, (evidence.ticket_id.as_str(), stage))
-            .await?;
-        let mut override_recorded = false;
-        let mut matching_approval = false;
-        let mut stale_approval = false;
-        while let Some(row) = rows.next().await? {
-            match DecisionKind::parse(&row.get::<String>(0)?)? {
-                DecisionKind::Override => override_recorded = true,
-                DecisionKind::Approval => {
-                    let basis = read_basis(row.get(1)?, row.get(2)?, row.get(3)?)?;
-                    let matches_evidence = basis.is_some_and(|basis| {
-                        basis.ticket_id == evidence.ticket_id
-                            && basis.stage_number == evidence.stage_number
-                            && basis.execution_id == evidence.execution_id
-                    });
-                    matching_approval |= matches_evidence;
-                    stale_approval |= !matches_evidence;
+        match (row.get::<Option<String>>(1)?, row.get::<Option<String>>(2)?) {
+            (Some(provider), Some(name)) => {
+                if let Some(role) = roles.last_mut() {
+                    role.members.insert(GateIdentity::Agent { provider, name });
                 }
-                DecisionKind::Decline => {}
             }
-        }
-        if override_recorded {
-            return Ok(GateEvaluation::Open);
-        }
-        match rule {
-            GateRule::FlowCompletes if evidence.flow_completed => Ok(GateEvaluation::Open),
-            GateRule::FlowCompletes => Ok(GateEvaluation::WaitingForWork),
-            GateRule::FlowCompletesWithApproval if stale_approval && !matching_approval => {
-                Err(GateError::BasisExecutionMismatch)
-            }
-            GateRule::FlowCompletesWithApproval if !evidence.flow_completed => Ok(GateEvaluation::WaitingForWork),
-            GateRule::FlowCompletesWithApproval if matching_approval => Ok(GateEvaluation::Open),
-            GateRule::FlowCompletesWithApproval => Ok(GateEvaluation::WaitingForApproval),
+            (None, None) => (),
+            _ => return Err(GateError::StoredDecisionInvalid),
         }
     }
+    Ok(roles)
+}
+
+async fn load_votes(
+    connection: &Connection,
+    ticket_id: &str,
+    stage: i64,
+    execution: &str,
+) -> Result<Vec<PolicyVote>, GateError> {
+    let mut rows = connection
+        .query(LOAD_VOTES, (ticket_id, stage, execution))
+        .await?;
+    let mut votes = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let identity = match (
+            row.get::<String>(2)?.as_str(),
+            row.get::<Option<String>>(3)?,
+            row.get::<Option<String>>(4)?,
+        ) {
+            ("user", None, None) => GateIdentity::User,
+            ("agent", Some(provider), Some(name)) => GateIdentity::Agent { provider, name },
+            _ => return Err(GateError::StoredDecisionInvalid),
+        };
+        let yes = match row.get::<String>(5)?.as_str() {
+            "yes" => true,
+            "no" => false,
+            _ => return Err(GateError::StoredDecisionInvalid),
+        };
+        votes.push(PolicyVote {
+            id: row.get(0)?,
+            seq: row.get(1)?,
+            identity,
+            yes,
+        });
+    }
+    Ok(votes)
 }
 
 impl DecisionKind {
@@ -527,7 +1263,6 @@ impl DecisionKind {
             Self::Override => "override",
         }
     }
-
     fn parse(value: &str) -> Result<Self, GateError> {
         match value {
             "approval" => Ok(Self::Approval),
@@ -545,7 +1280,6 @@ impl DecisionSigner {
             Self::Agent => "agent",
         }
     }
-
     fn parse(value: &str) -> Result<Self, GateError> {
         match value {
             "user" => Ok(Self::User),
@@ -571,40 +1305,6 @@ fn read_basis(
         (None, None, None) => Ok(None),
         _ => Err(GateError::BasisMismatch),
     }
-}
-
-fn verify_sonya_authorization(
-    action: &SonyaAuthorityAction,
-    authorization: &SignedBody<SonyaAuthorityChange>,
-    public_key: [u8; 32],
-) -> Result<(), GateError> {
-    if authorization.body.action != *action || authorization.signer.0 != public_key {
-        return Err(GateError::SonyaAuthorizationUnavailable);
-    }
-    let key = VerifyingKey::from_bytes(&public_key).map_err(|_| GateError::SonyaAuthorizationUnavailable)?;
-    let mut preimage = Vec::from(SONYA_AUTHORITY_PURPOSE.as_bytes());
-    serde_json::to_writer(&mut preimage, &authorization.body).map_err(|_| GateError::SonyaAuthorizationUnavailable)?;
-    key.verify_strict(&preimage, &Signature::from_bytes(&authorization.sig))
-        .map_err(|_| GateError::SonyaAuthorizationUnavailable)
-}
-
-fn read_denial(
-    scope: String,
-    project_id: String,
-    ticket_id: String,
-    stage_number: i64,
-    recorded_at: i64,
-) -> Result<SonyaDenial, GateError> {
-    let scope = match scope.as_str() {
-        "project" => SonyaDenialScope::Project { project_id },
-        "ticket" => SonyaDenialScope::Ticket { ticket_id },
-        "flow" => SonyaDenialScope::Flow {
-            ticket_id,
-            stage_number: decode_stage(stage_number)?,
-        },
-        _ => return Err(GateError::StoredAuthorityInvalid),
-    };
-    Ok(SonyaDenial { scope, recorded_at })
 }
 
 /// Drives Gate requests while its generated bus handler remains open.

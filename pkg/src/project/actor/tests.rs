@@ -26,6 +26,133 @@ use crate::project::handle::notify_scheduled_projects;
 use crate::project::{ProjectDomain, ProjectRequest, ProjectRequestPayload};
 use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
 
+#[test]
+fn publication_context_request_is_privileged() {
+    let request = ProjectRequestPayload::ReadPublicationContext {
+        flow_id: FlowId(Uuid::nil()),
+        execution_id: aves::flow::FlowExecutionId(Uuid::nil()),
+        execution_root: "/execution".into(),
+        project_id: crate::ticket::ProjectId("project-1".into()),
+    };
+    assert!(serde_json::to_string(&request).is_err());
+}
+
+#[tokio::test]
+async fn publication_context_checks_owner_project_binding_and_mount() {
+    use crate::project::ProjectError;
+    use crate::project::workspace::{
+        HandedOverProjectRoot, RootStore, WorkspaceCancelMode, WorkspaceIntent, WorkspaceIntentSource, WorkspaceOwner,
+        WorkspaceOwnerKind,
+    };
+    use crate::ticket::ProjectId;
+    use aves::flow::FlowExecutionId;
+
+    let temp = TempDir::new().unwrap();
+    apply_all_migrations(temp.path()).await.unwrap();
+    let root = temp.path().join("repository");
+    let mount = temp.path().join("execution");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&mount).unwrap();
+    gix::init(&root).unwrap();
+    let root = std::fs::canonicalize(root).unwrap();
+    let mount = std::fs::canonicalize(mount).unwrap();
+    let db = open_local_db(temp.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    connection
+        .execute(
+            "INSERT INTO projects (id, name, created_at) VALUES ('project-1', 'Project', 1)",
+            (),
+        )
+        .await
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO project_local_bindings (project_id, root_path) VALUES ('project-1', ?1)",
+            (root.to_str().unwrap(),),
+        )
+        .await
+        .unwrap();
+    let flow_id = FlowId(Uuid::new_v4());
+    let execution_id = FlowExecutionId(Uuid::new_v4());
+    let mut intent = WorkspaceIntent {
+        flow_id,
+        project_id: Some(ProjectId("project-1".into())),
+        source: WorkspaceIntentSource::Project {
+            root: HandedOverProjectRoot::new(&root).unwrap(),
+        },
+        scope: None,
+        agent_identity: None,
+        team: None,
+        cancel_mode: WorkspaceCancelMode::Discard,
+        owner: Some(WorkspaceOwner {
+            kind: WorkspaceOwnerKind::Publication,
+            reference: flow_id.to_string(),
+        }),
+        controller: None,
+        review_parent: None,
+    };
+    WorkspaceIntent::save(temp.path(), intent.clone())
+        .await
+        .unwrap();
+    let record = RootStore::record(flow_id, execution_id, &root, &mount, None, "commit".into(), false).unwrap();
+    RootStore::new(temp.path()).save(&record).await.unwrap();
+    let (sender, _bus) = MockBus::new(4);
+    let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned()));
+    let (_request_sender, requests) = mpsc::channel(4);
+    let (broadcasts, _events) = mpsc::channel(4);
+    let actor = Actor::new(
+        temp.path().to_path_buf(),
+        fixture_settings(),
+        requests,
+        broadcasts,
+        ServiceReader::from_published_test_service(crate::ticket::unavailable_test_service()),
+        context,
+    );
+    let project = ProjectId("project-1".into());
+    let result = actor
+        .read_publication_context(flow_id, execution_id, mount.clone(), project.clone())
+        .await
+        .unwrap();
+    assert_eq!(result.repository_path, root);
+    assert_eq!(result.project_id, project);
+    assert!(matches!(
+        actor
+            .read_publication_context(flow_id, execution_id, root.clone(), project.clone())
+            .await,
+        Err(ProjectError::PublicationMountMismatch)
+    ));
+    assert!(matches!(
+        actor
+            .read_publication_context(flow_id, execution_id, mount.clone(), ProjectId("other".into()))
+            .await,
+        Err(ProjectError::PublicationProjectMismatch)
+    ));
+    intent.owner.as_mut().unwrap().kind = WorkspaceOwnerKind::TicketStage;
+    WorkspaceIntent::save(temp.path(), intent).await.unwrap();
+    assert!(matches!(
+        actor
+            .read_publication_context(flow_id, execution_id, mount.clone(), project.clone())
+            .await,
+        Err(ProjectError::PublicationOwnerMismatch)
+    ));
+    connection
+        .execute("DELETE FROM project_local_bindings WHERE project_id = 'project-1'", ())
+        .await
+        .unwrap();
+    let mut intent = WorkspaceIntent::load(temp.path(), flow_id)
+        .await
+        .unwrap()
+        .unwrap();
+    intent.owner.as_mut().unwrap().kind = WorkspaceOwnerKind::Publication;
+    WorkspaceIntent::save(temp.path(), intent).await.unwrap();
+    assert!(matches!(
+        actor
+            .read_publication_context(flow_id, execution_id, mount, project)
+            .await,
+        Err(ProjectError::PublicationBindingMissing)
+    ));
+}
+
 fn adoption_definition(flow_id: FlowId) -> FlowDefinition {
     FlowDefinition {
         flow_id,

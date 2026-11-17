@@ -5,6 +5,7 @@ mod serve;
 mod store;
 
 pub use fetch::FetchError;
+pub(super) use fetch::import_commit;
 pub(crate) use fetch::{FetchPackRequest, TransferOutcome, fetch_from_peer};
 pub(super) use serve::{PackIdentity, PackSource, publish_pack};
 pub(crate) use store::store_path;

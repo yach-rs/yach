@@ -101,7 +101,6 @@ pub(super) struct IdentityArea {
     delivery_generation: u64,
     inputs: Option<Inputs>,
     machines: Entity<MachinesView>,
-    authority: Entity<super::authority::AuthorityView>,
 }
 
 impl IdentityArea {
@@ -135,8 +134,7 @@ impl IdentityArea {
                 cx,
             )
         });
-        let authority =
-            cx.new(|cx| super::authority::AuthorityView::new(runtime, context.clone(), Arc::clone(&service), gate, cx));
+        drop(gate);
         Self {
             runtime: runtime.clone(),
             service,
@@ -151,7 +149,6 @@ impl IdentityArea {
             delivery_generation: 0,
             inputs: None,
             machines,
-            authority,
         }
     }
 
@@ -164,8 +161,6 @@ impl IdentityArea {
         self.refresh_deliveries(cx);
         self.machines
             .update(cx, |machines, cx| machines.refresh_invite(cx));
-        self.authority
-            .update(cx, |authority, cx| authority.refresh(cx));
         let service = Arc::clone(&self.service);
         self.run(async move { read_snapshot(&*service).await }, cx);
     }
@@ -400,8 +395,6 @@ impl IdentityArea {
                     Ok(result) => this.finish(result),
                     Err(_) => this.loaded = Load::Failed(labels::OPERATION_INTERRUPTED.to_owned()),
                 }
-                this.authority
-                    .update(cx, |authority, cx| authority.refresh(cx));
                 this.machines
                     .update(cx, |machines, cx| machines.refresh_invite(cx));
                 cx.notify();
@@ -945,7 +938,6 @@ impl Render for IdentityArea {
             .child(self.public_identity(cx))
             .child(content)
             .child(deliveries)
-            .child(self.authority.clone())
             .child(self.machines.clone())
     }
 }

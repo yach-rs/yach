@@ -2,7 +2,7 @@
 title: Flow Delegation
 description: Placement, authorization, execution, and result recovery for delegated flows and scheduled task handoff.
 type: architecture
-updated: 2026-11-14
+updated: 2026-11-17
 references:
   - pkg/src/project/domain.rs
   - pkg/src/project/messages.rs
@@ -14,9 +14,14 @@ references:
   - pkg/src/project/delegation/results.rs
   - pkg/src/project/delegation/queries/create.sql
   - pkg/src/project/delegation/queries/result_prepare.sql
+  - pkg/src/project/delegation/queries/materialization_prepared.sql
+  - pkg/src/project/delegation/queries/materialization_ready.sql
   - pkg/src/project/delegation_ops.rs
+  - pkg/src/project/stage_review.rs
   - pkg/src/project/task_handoff.rs
   - pkg/src/project/workspace/hook.rs
+  - pkg/src/project/workspace/intent.rs
+  - pkg/src/project/workspace/queries/ensure_workspace_intent.sql
   - pkg/src/project/workspace/queries/record_recipient_insert.sql
   - pkg/src/ticket/placement.rs
   - pkg/src/ticket/launch.rs
@@ -31,6 +36,7 @@ references:
   - pkg/migrations/0058_ticket_stage_delegation.sql
   - pkg/migrations/0062_task_placement.sql
   - pkg/migrations/0064_delegated_sessions.sql
+  - pkg/migrations/0067_gate_quorum.sql
 ---
 
 Delegation places an individual child Flow on an executor; it does not move the ticket sequencer. Ticket and gate decisions remain on the controller. The executor runs the Flow and never evaluates the ticket's gate. Scheduled task ownership handoff is a separate operation.
@@ -40,6 +46,8 @@ Delegation places an individual child Flow on an executor; it does not move the 
 An unstarted stage has `placement_machine = NULL` for the controller's local default. Choosing the local machine normalizes to NULL; a non-null placement must be an admitted remote machine and cannot fall back to local execution. The ticket-scoped **Move to…** command opens the placement chooser. Placement changes are rejected while launch is in flight or after the stage is claimed.
 
 Remote placement records the project's committed HEAD as its known base. Refresh updates that base without changing the selected machine. At launch, Ticket reads HEAD again and atomically claims the stage with its Flow ID, placement and parent; retries use that frozen parent, not a later HEAD. Ticket composes the child definition and, for an interactive child, its launch configuration on the controller.
+
+**Before** the remote dispatch, Ticket ensures the controller already holds the stage's original workspace intent, through Project's existing `SaveWorkspaceIntent` with `if_absent: true`. The atomic insert never replaces an existing intent, and the retained row is refused when its project, owner, controller, or review parent differ. A stage whose intent is missing is repaired by the same helper during reconciliation.
 
 Ticket calls the privileged Project operation `LaunchDelegatedStage`. Project persists the immutable manifest and grant, publishes a pack containing the frozen parent, then calls remote `DelegateFlow` through `DelegationPeer`, using Aves's existing authenticated remote public-operation transport. The Project authorization hook binds the payload's controller or requester to `AuthProjection.issuer` before actor dispatch; the actor does not receive the peer identity as a separate credential.
 
@@ -53,9 +61,17 @@ For interactive delegation, the receiver uses the manifest's controller-composed
 
 ## Results and settlement
 
-The executor freezes the terminal checkpoint commit and transfer ID, pins the result and publishes its pack from `TransferStore`. Only then does its journal advance `Running → Finished`. The controller's recovery loop polls every 30 seconds, verifies the remote manifest and execution, records the same result and fetches it into its transfer store under `yach/<project>/delegation/<id>`. Fetch and acknowledgment are durable retryable effects; executor artifact release waits for controller acknowledgment.
+The executor freezes the terminal checkpoint commit and transfer ID, pins the result and publishes its pack from `TransferStore`. Only then does its journal advance `Running → Finished`. The controller's recovery loop polls every 30 seconds, verifies the remote manifest and execution, records the same result **with its actual frozen terminal evidence**, and fetches it into its transfer store under `yach/<project>/delegation/<id>`. Fetch and acknowledgment are durable retryable effects; executor artifact release waits for controller acknowledgment.
 
 This transfer ref is not itself the ticket's `yach/<ticket>/<stage>` project ref. Workspace landing captures that stage-ref identity when ticket capture is available; do not assume the result fetch directly creates it. Ticket evaluates the gate on the controller, freezes the landing disposition, and sends land or interrupt to the executor through privileged Project operations. Failed handoffs remain pending for ticket-side retry; an abort receipt is not terminal evidence, and advancement waits for successful landing handoff.
+
+## Reviewing a returned execution
+
+`prepare_stage_review_workspace` is the controller-side path for a stage that ran elsewhere. It resolves the delegation by execution id, requires the fetched result effect to be `done`, and validates the frozen terminal evidence: flow id, execution id, and every lifecycle correlation must match the requested stage run. Objects are imported **without publishing a ref** — into the bound project when the project has a local root, otherwise into the transfer store — and the intent source follows that bound project (`GitCommit`) or stays unbound (`TransferCommit`). The delegation's existing columns carry the local materialization phase (`absent` → `prepared` → `ready`) and the ready root id; the result effect stays `pending`/`done` and is not repurposed.
+
+A `ready` root is reused exactly as it is. The controller never resets a materialized workspace, so reviewer edits made in the borrowed root survive.
+
+Ticket's reconcile then records the returned execution's terminal status as the stage's scalar completion evidence, wakes the sequence worker, and lets the ordinary engine path evaluate the gate, dispatch reviewers, and quiesce the writers. An accepted landing captures the **corrected work under the original stage execution**, on the controller. The controller never fabricates a local Flow snapshot or a success, and never lands the executor's old result as if it were the stage's work. The executor's own cleanup authority stays separate from the controller's landing.
 
 ## Scheduled tasks and removed machines
 

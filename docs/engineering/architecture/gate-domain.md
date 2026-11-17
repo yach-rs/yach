@@ -1,139 +1,135 @@
 ---
 title: Gate Domain
-description: Policy-only Yach bus domain that records gate decisions and evaluates whether a stage's gate is open.
+description: Policy-only Yach bus domain that evaluates a ticket stage's gate against a quorum policy and records the first durable opening.
 type: architecture
-updated: 2026-11-14
+updated: 2026-11-17
 references:
+  - pkg/src/gate/policy.rs
+  - pkg/src/gate/messages.rs
   - pkg/src/gate/domain.rs
   - pkg/src/gate/handle.rs
-  - pkg/src/gate/messages.rs
-  - pkg/src/gate/types.rs
+  - pkg/src/gate/identity.rs
   - pkg/src/gate/actor.rs
-  - pkg/migrations/0011_gate_decisions.sql
-  - pkg/src/gate/queries/insert_decision.sql
-  - pkg/src/gate/queries/list_decisions.sql
-  - pkg/src/gate/queries/evaluate_decisions.sql
-  - pkg/src/gate/queries/insert_agent_decision.sql
+  - pkg/src/gate/types.rs
+  - pkg/src/gate/mod.rs
+  - pkg/src/gate/queries/load_roles.sql
+  - pkg/src/gate/queries/load_votes.sql
+  - pkg/src/gate/queries/load_policy.sql
+  - pkg/src/gate/queries/load_policy_rules.sql
+  - pkg/src/gate/queries/upsert_policy.sql
+  - pkg/src/gate/queries/is_open.sql
+  - pkg/src/gate/queries/insert_opening.sql
+  - pkg/src/gate/queries/insert_override_opening.sql
+  - pkg/src/gate/queries/user_open_decision.sql
+  - pkg/src/gate/queries/latest_user_vote.sql
+  - pkg/src/gate/queries/agent_decision_target.sql
+  - pkg/src/gate/queries/agent_vote_role.sql
+  - pkg/src/gate/queries/load_active_instance.sql
+  - pkg/src/gate/queries/affected_instances_for_policy.sql
+  - pkg/src/gate/queries/affected_instances_for_role.sql
+  - pkg/src/gate/queries/ensure_human_role.sql
   - pkg/src/gate/queries/unlock_candidates.sql
-  - pkg/migrations/0065_gate_decision_signers.sql
+  - pkg/migrations/0067_gate_quorum.sql
+  - pkg/src/backend.rs
+  - pkg/src/ticket/review.rs
+  - pkg/src/ticket/archived.rs
+  - pkg/src/ticket/engine.rs
+  - pkg/src/ticket/decisions.rs
+  - pkg/src/user/actor.rs
+  - ../aves/crates/corv/src/discuss/identity.rs
+  - ../aves/crates/corv/src/discuss/queries/read_identity_binding.sql
 ---
 
 # Gate Domain
 
-Gate is a policy-only Yach bus domain. It records user and authorized agent decisions (approve / decline / override) and answers one question: *is this stage's gate open?* It holds no node kinds, performs no workspace work, and owns no Flow lifecycle. Ticket stages are `(flow, gate)` pairs; Gate only evaluates the `gate` half.
+Gate is a policy-only Yach bus domain. It answers one question — *may this ticket stage's gate open?* — by evaluating the stage's policy selection against live role membership and the execution's vote ledger, and it persists the **first** durable opening of that stage. Gate runs no flow, prepares no workspace and checks nothing of its own.
+
+## Ownership and boundaries
+
+- Gate owns roles and their membership, quorum policies and revisions, votes, the legacy decision ledger, per-stage evaluation instances and gate openings.
+- Ticket owns stage sequencing, the child Flow dispatch, and the review dispatch that asks agents to vote. Project owns workspaces and commit-back.
+- Calls travel one way: Ticket, Project, the User domain and the shell read Gate through its sudo service; Gate calls none of them back.
 
 ## Bus surface
 
-`AgentDecide` is public; the other operations below and Sonya authority management are privileged and exposed through the generated sudo service.
+Public operations are the MCP server `yach gate` (`pkg/src/backend.rs`). Everything else is privileged and reachable only through the generated `GateSudoService` (`pkg/src/gate/domain.rs`).
 
-| Operation | Purpose | Inputs |
-|---|---|---|
-| `AgentDecide` | Record an authorized agent decision for the current execution. | `ticket_id`, `stage_number`, `execution_id`, `decision` |
-| `EvaluateGate` | Internal policy check driven by Ticket. | `rule: GateRule`, `evidence: StageOutcomeEvidence` |
-| `ListDecisions` | Read decision history for one stage. | `ticket_id`, `stage_number` |
-| `Approve` | Record approval bound to terminal execution evidence. | `ticket_id`, `stage_number`, `basis: ApprovalBasis` |
-| `Decline` | Record a user decline decision. | `ticket_id`, `stage_number` |
-| `OverrideGate` | Force-open a gate regardless of rule or completion state. | `ticket_id`, `stage_number` |
+| Operation | Purpose |
+|---|---|
+| `castAgentVote` | Record an agent's vote. The caller sends no identity. |
+| `listRoles` | Roles of one scope, built-in human role first. |
+| `listPolicies` | Policies of one scope. |
+| `validatePolicySelection` | Whether a selection is usable for a project. |
+| `readGateProgress` | Live or frozen progress of one stage. |
 
-The name `OverrideGate` (not `Override`) exists because `override` is a Rust reserved word and the generated sudo-service method must remain valid Rust.
+Privileged sudo operations: `EvaluateGate`, `ListDecisions`, `ListUnlockCandidates`, `Approve`, `OverrideGate`, `CastUserVote`, `RecordReviewVote`, `UpsertRole`, `DeleteRole`, `AssignRole`, `UnassignRole`, `UpsertPolicy`, `DeletePolicy`. Role and policy management is user-only authority and is **not** public MCP. `AttributedAgentVote` is internal: the adapter builds it, the actor consumes it.
 
-Agent decisions require a general Sonya grant and no applicable project, ticket, or flow denial; denial wins. The insert rechecks authority atomically in SQL. The target must be the active ticket's current running execution; normal approval requires terminal evidence. An agent approval of a Just do it stage records an override. Agent decisions never unlock Bill 01: unlock candidates include only user-signed approvals or overrides. Authority changes require user-root authorization.
+## Identity of a vote
 
-## Rules and evaluation
+`handle.rs` starts `identity.rs` beside the actor. Public `CastAgentVote` is intercepted there: the adapter reads the verified `AuthProjection` issuer and subject, asks Corv's `DiscussIdentityService` to resolve them into a session identity, and forwards an internal `AttributedAgentVote`. Every other request keeps its original `AuthProjection` and reaches the actor through the generated handler.
 
-`GateRule` is the only policy switch:
+Corv's binding is keyed by `(issuer, subject)` and is flagged ambiguous when the pair points at two sessions; ambiguous bindings are refused. A vote stores `discuss_session_id` and `node_execution_id` for attribution, but counting uses only `GateIdentity` — `User`, or `Agent { provider, name }` — an identity configured independently of any session. The guarantee is therefore *the voter is the identity Corv's binding names*: a binding carries no session incarnation, so a recreated session id resolves to the previously bound identity, and Gate verifies no signature.
 
-```rust
-enum GateRule { FlowCompletes, FlowCompletesWithApproval }
-```
+## Policy model
 
-`EvaluateGate` receives `StageOutcomeEvidence` owned by Ticket — including the `FlowExecutionId` of the current stage run. Evaluation is pure: it queries the decision history for `(ticket_id, stage_number)`, then walks a match in this order:
+- `RoleScope` is `Global` or `Project { project_id }`. A role belongs to exactly one scope and there is **no inheritance**: evaluation loads only the roles of the policy's own scope, so a project role never inherits global members and no membership is filtered per ticket.
+- The human role is built in and per scope: `human:global` and `human:project:<project_id>` (`RoleScope::human_role_id`). `listRoles` always returns it first, with the single member `User`; `UpsertRole`/`DeleteRole` refuse ids starting with `human:`.
+- `QuorumRule { role_id, required_approvals }` is a threshold over one role's live membership. `required_approvals` must be greater than zero.
+- `CombinationMode` is `And` or `Or` over a **flat** rule list — rules are not nested and never inherit one another.
+- `GatePolicySelection` is what a stage selects: `Quorum { policy_id }` or `UserOpen`.
+- `QuorumPolicy` carries a `revision` that `upsert_policy.sql` increments on every update.
 
-1. Any recorded `Override` → `Open`. Override is available **early**, before flow completion and before any approval.
-2. `FlowCompletes` + `flow_completed` → `Open`.
-3. `FlowCompletes` + `!flow_completed` → `WaitingForWork`.
-4. `FlowCompletesWithApproval` + any stored approval with a mismatched basis AND no stored approval with a fully matching basis → `BasisExecutionMismatch` error. This check runs **before** the `flow_completed` test — a mismatch fires regardless of whether work has finished.
-5. `FlowCompletesWithApproval` + `!flow_completed` → `WaitingForWork`.
-6. `FlowCompletesWithApproval` + a stored approval whose basis fully matches the current evidence → `Open`.
-7. `FlowCompletesWithApproval` (no approval, work completed) → `WaitingForApproval`.
+## Evaluation
 
-A basis "fully matches" when all three fields — `ticket_id`, `stage_number`, `execution_id` — equal the current evidence; a basis is "mismatched" when any stored approval has at least one differing field. One stale approval plus one matching approval does **not** trigger mismatch: `matching_approval` is true, so the `stale_approval && !matching_approval` guard fails. `Decline` decisions are persisted and listed but **do not affect evaluation**. Closing or reopening a stage is Ticket's concern.
+`evaluate_policy` in `pkg/src/gate/policy.rs` is pure: it reads the policy, the roles of its scope and the execution's votes, and returns an outcome plus evidence.
 
-## Durable decision history
+1. **Latest vote wins.** Votes are folded per identity; the highest `seq` (the `gate_votes` autoincrement) replaces the earlier one. One agent voting twice counts once.
+2. **Members.** A rule's eligible members are its role's members in the policy's scope, except the scope's human role, whose members are always exactly `{User}`.
+3. **Counts.** `yes` counts members whose latest vote is Yes; `undecided` counts members with no vote; a member whose latest vote is No counts as neither — a no withdraws that reviewer's possible approval.
+4. **Pass and impossibility.** A rule passes when `yes >= required_approvals`. A rule is impossible when it is invalid (missing role, role in another scope, zero threshold) or when `yes + undecided < required_approvals` — the remaining members can no longer reach the threshold.
+5. **Outcome.** An empty rule list is `UserOpenOnly`; any invalid rule is `Impossible`; otherwise `And` passes only when every rule passes and is impossible when any rule is impossible, `Or` passes when any rule passes and is impossible only when every rule is impossible; the rest is `Waiting`.
 
-Decisions live in `gate_decisions` (migration `0011_gate_decisions`). One row per decision, ordered by `recorded_at, rowid` so "latest applicable" is stable across ties. Schema enforces that only `approval` rows carry a basis:
+`Passed` → `Open`, `Impossible` → `Blocked`, `Waiting`/`UserOpenOnly` → `WaitingForApproval`.
 
-```sql
-CHECK (
-  (kind = 'approval' AND basis_ticket_id IS NOT NULL
-   AND basis_stage_number IS NOT NULL AND basis_execution_id IS NOT NULL)
-  OR (kind != 'approval' AND basis_ticket_id IS NULL
-      AND basis_stage_number IS NULL AND basis_execution_id IS NULL)
-)
-```
+## Opening
 
-`kind` text values are `'approval'`, `'decline'`, `'override'` — the only values the DDL `CHECK` permits. `DecisionKind::as_str` produces exactly those three; `DecisionKind::parse` rejects anything else with `GateError::StoredDecisionInvalid`.
+The actor upserts the stage's `gate_instances` row, then:
 
-Each `GateDecision` carries `id`, `ticket_id`, `stage_number`, `kind`, `signer`, optional `basis`, and `recorded_at` (UTC seconds). `DecisionSigner` is `User` or `Agent`, an origin label rather than a cryptographic signature. Migration 0065 maps legacy `unsigned` rows to `agent`.
+- an existing opening wins: the gate is already open and stays open;
+- the flow has not completed → `WaitingForWork` — **a gate never opens because a check passed**; Gate has no check concept, and the policy is consulted only after Ticket reports the stage's flow completed;
+- a `UserOpen` selection, or a policy with no rules, takes the user-open path: a user approval bound to the same execution, or the latest user vote of `yes`, opens the gate with basis `user_open`; otherwise `WaitingForApproval`;
+- a quorum that passes opens the gate with basis `quorum` and the frozen policy evidence; `Impossible` yields `Blocked`.
 
-On read, `DecisionKind::parse` returns `GateError::StoredDecisionInvalid` for unknown `kind` text and `DecisionSigner::parse` returns `GateError::StoredSignerInvalid` for unknown `signer` text. Malformed basis rows (mixed null/non-null triple) surface as `BasisMismatch`; non-UUID `execution_id` text surfaces as `StoredDecisionInvalid`.
+`gate_openings` is keyed by `(ticket_id, stage_number)` and inserted with `INSERT OR IGNORE`, so the **first** opening is the only one — later openings never replace it. Quorum evidence freezes the policy id, its revision, the mode and, per rule, the role, threshold, eligible count, yes count, undecided count and the ids of the counted votes. Editing a policy afterwards bumps its revision and leaves the stored evidence untouched.
 
-## Approval is evidence, not a landing precondition
+`OverrideGate` is unconditional and separate: the decision and a `gate_openings` row of basis `override` are written in one transaction, before any policy is resolved, and `is_open.sql` also treats an override decision as open on its own.
 
-Ticket composes `ApprovalBasis` from its own terminal verification of the stage's execution, then sends it to Gate. Gate stores it verbatim — it does not verify `flow_completed` at write time. At evaluation time, a stored approval participates in two checks in this order: first the mismatch check (independent of `flow_completed`), then the completion check. A single stale approval against a different execution, with no matching approval present, produces `BasisExecutionMismatch` even if the current flow has not yet completed. Gate never observes Flow completion directly; it trusts Ticket's `StageOutcomeEvidence`.
+## Authorization of agent votes
 
-## Persistence, broadcast, and replay
+An agent vote is accepted only for a running stage of an active ticket whose flow reached a terminal completion, whose execution matches the stage and the evaluation instance, whose selection is a quorum, and whose agent is assigned to a role the policy references (`agent_decision_target.sql`, `agent_vote_role.sql`). Otherwise the vote is refused with `AgentNotAuthorized`.
 
-`record_decision` runs in this order:
+## Persistence and broadcasts
 
-1. Persist the row via `INSERT_DECISION_SQL`.
-2. Call `let _ = broadcasts.send(...).await` — the `await` only waits for mpsc buffer capacity, not for any listener (including Ticket) to process the event. The `let _ =` drops send errors silently; failure does not roll back the stored row.
-3. Return `GateDecisionRecorded { decision }` to the caller.
+Tables live in `pkg/migrations/0067_gate_quorum.sql`: `gate_roles`, `gate_role_assignments`, `gate_quorum_policies`, `gate_quorum_policy_rules`, `gate_votes`, `gate_openings`, `gate_instances`. The legacy `gate_decisions` table (migration `0011`, signers in `0065`) still holds user approvals and overrides; migration 0067 backfilled votes and openings from it and rewrote the **live** `ticket_stages` selectors — `flowCompletesWithApproval` became a project quorum policy and `flowCompletes` became `userOpen`. The immutable archived Parquet shapes are untouched; `pkg/src/ticket/archived.rs` decodes them read-only, where the old selectors are history labels and the gate reads `userOpen`.
 
-The durable row is the source of truth. Consumers that need decisions reconcile by rereading via `ListDecisions`; there is no guaranteed delivery or per-listener ack. Ticket subscribes to `GateBroadcast` for timely notification, but the durable history is what both sides can always re-read.
+Production SQL lives in `pkg/src/gate/queries/*.sql`, bound to module constants with `include_str!`.
 
-`GateBroadcast::DecisionRecorded` is published on the global aves `EventBus` — there is no per-ticket filter. Ticket does its own routing on receipt.
+`GateBroadcast` carries `DecisionRecorded`, `VoteRecorded` and `EvaluationChanged` on the global bus with no per-ticket filter; Ticket routes all three into its sequence evaluator (`pkg/src/ticket/decisions.rs`). `EvaluateGate` broadcasts nothing. A recorded vote broadcasts `VoteRecorded` and re-evaluates the instance, which may persist a quorum opening. Role membership changes and policy edits re-evaluate the affected active, currently running, not-yet-opened instances and broadcast `EvaluationChanged` for each.
 
-The request direction is one-way: Ticket calls Gate; Gate never calls Ticket.
-
-## SQL text boundary
-
-Production SQL lives in `pkg/src/gate/queries/*.sql` and is bound to module-level constants with `include_str!`:
-
-- `INSERT_DECISION_SQL` — single-row insert, 9 positional parameters.
-- `LIST_DECISIONS_SQL` — returns every decision for `(ticket_id, stage_number)` ordered by `recorded_at, rowid`.
-- `EVALUATE_DECISIONS_SQL` — returns only `(kind, basis_*)` columns, same order, for the policy loop.
-- Migration DDL is registered in the shared migration queue, not in the Gate query directory.
-
-## Protocol usage
-
-User and internal callers interact through the generated sudo service (`GateSudoService`); authorized agents use public `AgentDecide`. Schematic, not a runnable transcript:
-
-```
-# Stage has terminal evidence execution_id=E1; rule is FlowCompletesWithApproval.
-gate.EvaluateGate(rule=FlowCompletesWithApproval, evidence={..., stage_number=2, execution_id=E1, flow_completed=true})
-# → GateEvaluation::WaitingForApproval
-
-gate.Approve(ticket_id, stage_number=2, basis={..., stage_number=2, execution_id=E1})
-# → GateDecisionRecorded { decision: GateDecision { kind: Approval, signer: User, basis: Some(...) } }
-
-gate.EvaluateGate(rule=FlowCompletesWithApproval, evidence={..., stage_number=2, execution_id=E1, flow_completed=true})
-# → GateEvaluation::Open
-
-# A single Override row, even before completion, makes the gate Open immediately.
-```
+`ListUnlockCandidates` reads the legacy decision ledger only — User-origin approvals and overrides (`signer = 'user'`, an origin label rather than a signature), bounded to 128 rows per page. Votes in `gate_votes` are never unlock candidates, so a direct user or agent vote does not by itself qualify the user domain's first-touch check (`pkg/src/user/actor.rs`).
 
 ## What Gate is not
 
-- Not a Flow node kind and not a workspace operation.
-- Not an observer of Aves Flow completion — that signal comes from Ticket.
-- Not an authentication boundary — `DecisionSigner` has no cryptographic backing.
-- Not a state machine for stage lifecycle — stage advancement is Ticket's.
+- Not a Flow node kind, a workspace operation or a check runner.
+- Not an authority signer: `DecisionSigner` is an origin label and `GateIdentity` is a provider/name pair.
+- Not a stage lifecycle owner: Ticket advances stages.
+- No live decline: `DecisionKind::Decline` survives only in the legacy ledger; the live equivalent is a user vote of `no`.
+- No Sonya grant: an agent may vote only when it is assigned to a role the selected policy references.
 
 ## Related
 
-- [Ticket domain](ticket-domain.md) — stage sequencing, terminal verification, and the owner of `StageOutcomeEvidence` and `ApprovalBasis`.
-- [Project domain](project-domain.md) — workspace and commit-back; Ticket calls into Project, not Gate.
-- [Ticket–Flow integration](ticket-flow-integration.md) — how Ticket observes the `FlowExecutionId` that Gate uses as approval basis.
-- [Ticket–Discuss integration](ticket-discuss-integration.md) — the interactive session that produces the work a gate eventually evaluates.
-- Gate's display text lives in [`pkg/src/application_ui/labels/gate.rs`](../../../pkg/src/application_ui/labels/gate.rs); the bus request types (`GateRequestPayload`) live in [`pkg/src/gate/messages.rs`](../../../pkg/src/gate/messages.rs); shared policy types (`GateRule`, `GateEvaluation`, `GateError`, `ApprovalBasis`, `StageOutcomeEvidence`) live in [`pkg/src/gate/types.rs`](../../../pkg/src/gate/types.rs).
+- [Gate quorum policies](../guides/gate-quorum-policies.md) — configuring roles, policies, votes and openings.
+- [Ticket domain](ticket-domain.md) — stage sequencing and the owner of the flow-completion evidence Gate consumes.
+- [Project domain](project-domain.md) — workspaces and commit-back; Ticket calls into Project, not Gate.
+- [Ticket–Flow integration](ticket-flow-integration.md) — where the stage's `FlowExecutionId` comes from.
+- [Flow completion evidence](../concepts/flow-completion-evidence.md).

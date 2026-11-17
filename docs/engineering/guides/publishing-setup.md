@@ -2,7 +2,7 @@
 title: Publishing Setup
 description: End-to-end path from an Enclave-held HTTPS credential to a published ref through a ticket's final publication entry.
 type: guide
-updated: 2026-11-15
+updated: 2026-11-17
 references:
   - pkg/src/publishing/messages.rs
   - pkg/src/publishing/profiles.rs
@@ -14,6 +14,8 @@ references:
   - pkg/src/application_ui/labels/publishing.rs
   - pkg/src/ticket/messages.rs
   - pkg/src/ticket/actor.rs
+  - pkg/src/ticket/types.rs
+  - pkg/src/gate/policy.rs
   - pkg/src/project/actor.rs
   - pkg/content/agents/chief-of-staff.md
   - docs/engineering/architecture/publishing-domain.md
@@ -78,11 +80,13 @@ Put the materialized node (kind plus configuration) into an ordinary Flow graph 
 // setUpcomingStages
 { "ticket_id": "<ticket id>", "from_stage": 1,
   "entries": [ { "stage": { "stage": { "child": { "referenced": { "flow_id": "<stage flow id>" } },
-                              "gate": "flowCompletes", "permissionSetIds": [] } } },
+                              "gate": "userOpen", "permissionSetIds": [] } } },
               { "publication": { "child": { "referenced": { "flow_id": "<publish flow id>" } } } } ] }
 ```
 
-`createTicket` accepts the same `entries` shape. The publication entry has no gate, must be last, and at most one per ticket. Launch it with `launchCurrentStage`; creating a ticket does not start it. The publication flow runs only after the previous stage is settled — a declined gate publishes nothing.
+The stage's `gate` is a policy selection (`GatePolicySelection`): `"userOpen"` opens only when the user opens the gate, and `{"quorum": {"policyId": "<policy id>"}}` opens when that policy's reviewers vote yes after the work finished. A gate never opens because the flow succeeded.
+
+`createTicket` accepts the same `entries` shape. The publication entry has no gate, must be last, and at most one per ticket. Launch it with `launchCurrentStage`; creating a ticket does not start it. The publication flow runs only after the previous stage's gate opens; a stage whose gate never opens publishes nothing. A `no` vote does not close the ticket — it withdraws that reviewer's possible approval, and only a policy that can no longer be satisfied holds the stage for the chief of staff to reconcile — but nothing publishes while that gate stays closed.
 
 ## 6. What happens at run time
 
@@ -123,3 +127,4 @@ No core behaviour changes and no schema change: a profile stores the provider's 
 ## Related
 
 - [Publishing domain](../architecture/publishing-domain.md) — the domain's rules, outcomes and known limits.
+- [Gate quorum policies](gate-quorum-policies.md) — the stage's gate selection, its reviewer roles and the votes that open it.

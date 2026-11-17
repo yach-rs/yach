@@ -12,7 +12,7 @@ use super::capabilities::CapabilitySubject;
 use super::storage_error::TicketStorageError;
 use crate::application_ui::labels::ticket as labels;
 use crate::gate::GateError;
-use crate::gate::GateRule;
+use crate::gate::GatePolicySelection;
 use crate::project::ProjectError;
 
 /// Identity of a durable Ticket, distinct from Flow and fixture identities.
@@ -24,6 +24,13 @@ pub struct TicketId(pub String);
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(transparent)]
 pub struct ProjectId(pub String);
+
+/// The ticket and project authorized for a publication execution.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct PublicationContext {
+    pub ticket_id: TicketId,
+    pub project_id: ProjectId,
+}
 
 /// Configuration for the existing non-interactive agent actor.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
@@ -74,7 +81,7 @@ pub enum ChildSource {
 #[serde(rename_all = "camelCase")]
 pub struct StageDefinition {
     pub child: ChildSource,
-    pub gate: GateRule,
+    pub gate: GatePolicySelection,
     /// Project-resolved permission sets attached to this stage's child Flow.
     #[serde(default)]
     pub permission_set_ids: Vec<String>,
@@ -295,6 +302,15 @@ pub enum TicketShapeError {
 /// Failures validating or persisting a ticket and its immutable shape.
 #[derive(Debug, Error, specta::Type)]
 pub enum TicketError {
+    /// The flow is not the current final publication.
+    #[error("{}", labels::NOT_PUBLICATION)]
+    NotPublication,
+    /// The launch has adopted a different execution.
+    #[error("{}", labels::PUBLICATION_EXECUTION_MISMATCH)]
+    PublicationExecutionMismatch,
+    /// The preceding stage has not settled successfully.
+    #[error("{}", labels::PUBLICATION_PREVIOUS_UNSETTLED)]
+    PublicationPreviousUnsettled,
     #[error("{}", labels::DATABASE_FAILED)]
     #[specta(skip)]
     Database(#[from] DatabaseError),
@@ -348,6 +364,15 @@ pub enum TicketError {
     /// A stage is already claimed, started, or finished, or the shape changed concurrently.
     #[error("{}", labels::STAGE_FROZEN)]
     StageFrozen,
+    /// The gate or the latest reviewer attempt does not permit a retry.
+    #[error("{}", labels::REVIEW_RETRY_NOT_ALLOWED)]
+    ReviewRetryNotAllowed,
+    /// The messaging request is missing a required destination or duration.
+    #[error("{}", labels::MESSAGING_REQUEST_INVALID)]
+    MessagingRequestInvalid,
+    /// The selected gate execution cannot receive a messaging request.
+    #[error("{}", labels::MESSAGING_REQUEST_NOT_ALLOWED)]
+    MessagingRequestNotAllowed,
     /// A closed ticket can only reopen with an interactive first stage.
     #[error("{}", labels::REOPEN_INTERACTIVE_REQUIRED)]
     ReopenInteractiveRequired,
@@ -412,6 +437,9 @@ impl rspc::Error for TicketError {
 impl TicketError {
     pub(crate) fn rpc_code(&self) -> &'static str {
         match self {
+            Self::NotPublication => "not_publication",
+            Self::PublicationExecutionMismatch => "publication_execution_mismatch",
+            Self::PublicationPreviousUnsettled => "publication_previous_unsettled",
             Self::Database(_) | Self::Query(_) => "database",
             Self::DispatchContext(_) | Self::Auth(_) | Self::ChannelSend { .. } | Self::ChannelRecv { .. } => {
                 "infrastructure"
@@ -427,6 +455,9 @@ impl TicketError {
             Self::Shape(_) => "ticket_shape_failed",
             Self::StageNumberInvalid => "stage_number_invalid",
             Self::StageFrozen => "stage_frozen",
+            Self::ReviewRetryNotAllowed => "review_retry_not_allowed",
+            Self::MessagingRequestInvalid => "messaging_request_invalid",
+            Self::MessagingRequestNotAllowed => "messaging_request_not_allowed",
             Self::ReopenInteractiveRequired => "reopen_interactive_required",
             Self::LaunchAmbiguous => "launch_ambiguous",
             Self::LaunchBusy => "launch_busy",

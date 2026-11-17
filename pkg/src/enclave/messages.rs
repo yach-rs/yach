@@ -1,13 +1,13 @@
+use std::fmt::{self, Debug, Formatter};
+
 use aves::bus::BusRpcContext;
 use aves::coordination::{DomainId, MachineBound, MachineId, MachineUnbound, PublicKey, SignedBody, UserId};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use crate::gate::SonyaAuthorityChange;
-
 use super::certificates::{Anchor, RotationLink};
-use super::types::{EnclaveError, RotationDecision, SecretString};
+use super::types::{EnclaveError, HttpsCredential, HttpsOrigin, RotationDecision, SecretString};
 
 /// Root-custody request routed to the enclave actor.
 pub struct EnclaveRequest {
@@ -110,10 +110,51 @@ pub enum EnclaveRequestPayload {
         bindings: Vec<SignedBody<MachineBound>>,
         unbindings: Vec<SignedBody<MachineUnbound>>,
     },
-    /// Signs exactly one local Sonya policy change, never arbitrary bytes.
-    #[privileged(reason = "Only an explicit user action may authorize Sonya policy")]
+    #[privileged(reason = "Only native settings may create credentials")]
     #[serde(skip)]
-    SignSonyaAuthority { change: SonyaAuthorityChange },
+    CreateCredential {
+        display_name: String,
+        origin: HttpsOrigin,
+        credential: HttpsCredential,
+    },
+    #[privileged(reason = "Only native settings may rename credentials")]
+    #[serde(skip)]
+    RenameCredential { id: Uuid, display_name: String },
+    #[privileged(reason = "Only native settings may replace credentials")]
+    #[serde(skip)]
+    ReplaceCredential {
+        id: Uuid,
+        origin: Option<HttpsOrigin>,
+        credential: Option<HttpsCredential>,
+    },
+    #[privileged(reason = "Only native settings may delete credentials")]
+    #[serde(skip)]
+    DeleteCredential { id: Uuid },
+    #[privileged(reason = "Only native settings may list credentials")]
+    #[serde(skip)]
+    ListCredentials,
+    #[privileged(reason = "Only publishing may list publishing credentials")]
+    #[serde(skip)]
+    ListPublishingCredentials,
+    #[privileged(reason = "Only publishing may resolve an origin-bound credential")]
+    #[serde(skip)]
+    ResolvePublishingCredential { id: Uuid, requested_url: String },
+}
+
+impl Debug for CreateCredentialInput {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CreateCredentialInput")
+            .field("credential", &self.credential)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Debug for ReplaceCredentialInput {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReplaceCredentialInput")
+            .field("credential", &self.credential)
+            .finish_non_exhaustive()
+    }
 }
 
 #[expect(
@@ -121,9 +162,10 @@ pub enum EnclaveRequestPayload {
     reason = "Aves-generated protocol diagnostics use format!"
 )]
 mod responses {
-    use super::super::types::{RootMechanism, RootStatus};
+    use std::fmt::{self, Debug, Formatter};
+
+    use super::super::types::{CredentialMetadata, HttpsCredential, RootMechanism, RootStatus};
     use crate::enclave::certificates::{PairingBundle, RotationBundle};
-    use crate::gate::SonyaAuthorityChange;
     use aves::coordination::{DomainId, MachineBound, MachineUnbound, PublicKey, SignedBody};
     use serde::{Deserialize, Serialize};
 
@@ -185,18 +227,51 @@ mod responses {
             bundle: Option<RotationBundle>,
         },
         RotationAccepted,
-        SonyaAuthoritySigned {
-            authorization: SignedBody<SonyaAuthorityChange>,
+        #[serde(skip)]
+        CredentialCreated {
+            metadata: CredentialMetadata,
         },
+        #[serde(skip)]
+        CredentialRenamed {
+            metadata: CredentialMetadata,
+        },
+        #[serde(skip)]
+        CredentialReplaced {
+            metadata: CredentialMetadata,
+        },
+        #[serde(skip)]
+        CredentialDeleted,
+        #[serde(skip)]
+        CredentialsListed {
+            credentials: Vec<CredentialMetadata>,
+        },
+        #[serde(skip)]
+        PublishingCredentialsListed {
+            credentials: Vec<CredentialMetadata>,
+        },
+        #[serde(skip)]
+        PublishingCredentialResolved {
+            credential: HttpsCredential,
+        },
+    }
+
+    impl Debug for PublishingCredentialResolvedOutput {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            f.debug_struct("PublishingCredentialResolvedOutput")
+                .field("credential", &self.credential)
+                .finish()
+        }
     }
 }
 
 pub use responses::{
     CertificateAnchorAdoptedOutput, CertificateAnchorReadOutput, CertificateHistoryReadOutput,
-    CertifiedMachinesReadOutput, EnclaveResponse, MachineBindingReadOutput, MachineBindingSignedOutput,
-    MachineCertificatesImportedOutput, MachineUnbindingSignedOutput, MechanismAddedOutput, MechanismRemovedOutput,
-    RootCreatedOutput, RootLoadedOutput, RootLockedOutput, RootRotatedOutput, RootStateReadOutput, RootUnlockedOutput,
-    RotationAcceptedOutput, RotationBundleReadOutput, SonyaAuthoritySignedOutput, SonyaPublicKeyReadOutput,
+    CertifiedMachinesReadOutput, CredentialCreatedOutput, CredentialDeletedOutput, CredentialRenamedOutput,
+    CredentialReplacedOutput, CredentialsListedOutput, EnclaveResponse, MachineBindingReadOutput,
+    MachineBindingSignedOutput, MachineCertificatesImportedOutput, MachineUnbindingSignedOutput, MechanismAddedOutput,
+    MechanismRemovedOutput, PublishingCredentialResolvedOutput, PublishingCredentialsListedOutput, RootCreatedOutput,
+    RootLoadedOutput, RootLockedOutput, RootRotatedOutput, RootStateReadOutput, RootUnlockedOutput,
+    RotationAcceptedOutput, RotationBundleReadOutput, SonyaPublicKeyReadOutput,
 };
 
 /// Outbound-only root custody events.

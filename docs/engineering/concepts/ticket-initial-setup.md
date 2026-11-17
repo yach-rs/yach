@@ -1,7 +1,7 @@
 ---
 title: Ticket initial setup (1002 scaffold)
 type: concept
-updated: 2026-11-11
+updated: 2026-11-17
 references:
   - pkg/src/backend.rs
   - pkg/src/application_runtime/config.rs
@@ -9,12 +9,13 @@ references:
   - pkg/src/application_ui/shell/view.rs
   - pkg/src/application_ui/shell/presentation.rs
   - pkg/src/application_ui/shell/workspace.rs
-  - pkg/src/tickets_ui/just_do_it.rs
-  - pkg/src/tickets_ui/project_view.rs
-  - pkg/src/tickets_ui/frame.rs
+  - pkg/src/ticket_ui/just_do_it.rs
+  - pkg/src/ticket_ui/project_view.rs
+  - pkg/src/ticket_ui/frame.rs
   - pkg/src/ticket/actor.rs
   - pkg/src/ticket/approve.rs
   - pkg/src/ticket/compose.rs
+  - pkg/src/gate/policy.rs
   - pkg/src/project/actor.rs
   - pkg/src/project/types.rs
   - pkg/src/dashboard_ui/dashboard.rs
@@ -31,7 +32,7 @@ Yach's first-launch state is a real 1002 scaffold: empty dashboard (real ticket 
 ## Fresh-profile boot
 
 - **Config root** resolved by `application_runtime::setup_config`: `--config <dir>` > `YACH_CONFIG` > `<OS config dir>/yach/`. Independent — no migration from other apps.
-- **Database** (`yach.db`) created by `apply_all_migrations` (23 migrations, tracked in `__yach_migrations`). Key Ticket tables: `ticket_interactive_sessions`, `ticket_stage_launches`, `ticket_stage_sequence_state`. See [Ticket domain](../architecture/ticket-domain.md) for the persistence summary.
+- **Database** (`yach.db`) created by `apply_all_migrations` (the ordered migration queue in `pkg/src/utils/migrations.rs`, tracked in `__yach_migrations`). Key Ticket tables: `ticket_interactive_sessions`, `ticket_stage_launches`, `ticket_stage_sequence_state`. See [Ticket domain](../architecture/ticket-domain.md) for the persistence summary.
 - **Appearance default**: `kit_dark` theme, `readable` typography pairing (Lora / Nunito / Source Code Pro). The legacy `"default"` pairing id maps to Literata/Geist for saved configs.
 - **Config sections** registered on startup: `desktop`, `ticket_capabilities`, `continue_in`, `chat_provider`, `appearance`, `assistant_reading`, `keybinding_overrides`, `shell_state`. The `discuss` section is read and written on demand by Settings → Discuss, not registered at boot.
 - **Dashboard** renders from the Ticket domain's `ListTicketViews` and `GetTicketDetail` — real ticket read model via `dispatch_list_ticket_views` / `dispatch_get_ticket_detail`. A fresh profile has no tickets, so the dashboard is empty.
@@ -46,15 +47,17 @@ Settings → Discuss area (`config_ui/settings/discuss.rs`) lists providers via 
 
 ## Just do it flow
 
-The dialog (`tickets_ui/just_do_it.rs`) steps through:
+The dialog (`ticket_ui/just_do_it.rs`) steps through:
 1. **Project picker** — existing projects listed via `dispatch_list_projects`, plus `CHOOSE_FOLDER` (native `PathPromptOptions` directory picker). Folder selection creates a Project via `dispatch_create_project` against the user-picked path. `HandedOverProjectRoot::validate` canonicalizes the path, checks it's a directory, and opens it with `gix::open` to verify it's a Git repository (returns `NotGitRepository` otherwise).
 2. **Provider picker** — `dispatch_list_providers`. Empty list shows `NO_PROVIDERS`. If a preferred provider exists (from `load_last_chat_provider`), start proceeds without showing the picker.
-3. **Start** — `create_just_do_it(project_id, title, provider)` builds one interactive child flow using the selected provider, paired with `GateRule::FlowCompletesWithApproval`. The `LaunchCurrentStage` call is best-effort; `dispatch_launch_current_stage` failing sets `LAUNCH_FAILED` but does not abort.
+3. **Start** — `create_just_do_it(project_id, title, provider)` builds one interactive child flow using the selected provider, paired with the `UserOpen` gate selection (`GatePolicySelection::UserOpen`). That gate opens only when the user opens it: the flow finishing never opens it by itself. The `LaunchCurrentStage` call is best-effort; `dispatch_launch_current_stage` failing sets `LAUNCH_FAILED` but does not abort.
 4. **Provider save** — `save_last_chat_provider` persists the choice only after successful launch (`let saved = !launched || save_last_chat_provider(...).await.is_ok()` in `just_do_it.rs:270`); failure reports `PROVIDER_SAVE_FAILED` but the ticket is retained.
 
 ## Approve vs Override for Just do it
 
 The ticket created by `CreateJustDoIt` carries a durable per-stage `just_do_it = 1` marker in `ticket_stages.just_do_it`. This marker is also set on reopened interactive stages (`mark_reopened_interactive.sql`). `approve::approval_behavior` reads `IS_JUST_DO_IT` SQL (`pkg/src/ticket/approve.rs:10`) and returns `ApprovalBehavior::Override` when marked. The `ApproveStage` privileged operation then calls `gate.override_gate` instead of `gate.approve` — the user's approval is an override, not a normal completion approval. This bypasses the flow completion check.
+
+The override is the user's own unconditional opening of the gate. `GateRequestPayload::OverrideGate` records a durable `override` decision with the user as signer and no execution basis, and the gate then reads as open whatever the stage's policy selection is and whatever votes were cast.
 
 ## Minimal Project workspace
 
@@ -81,3 +84,4 @@ A fresh user launches Yach. Settings opens for provider configuration; after sav
 - [Project domain](../architecture/project-domain.md)
 - [Ticket domain](../architecture/ticket-domain.md)
 - [Gate domain](../architecture/gate-domain.md)
+- [Gate quorum policies](../guides/gate-quorum-policies.md)

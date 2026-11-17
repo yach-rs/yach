@@ -14,6 +14,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::storage_error::TicketStorageError;
+use crate::project::delegation;
 use crate::project::workspace::{
     HandedOverProjectRoot, WorkspaceAgentIdentity, WorkspaceCancelMode, WorkspaceIntentSource, WorkspaceOwner,
     WorkspaceOwnerKind,
@@ -29,9 +30,10 @@ use super::compose::compose_child;
 use super::domain::TicketSudoService;
 use super::messages::{AttachProjectCapabilitiesInput, TicketBroadcast};
 use super::placement::{committed_base, read_placement};
+use super::session_tooling::compose;
 use super::types::{
     ChildSource, EntryStatus, FinishedStage, LaunchFailure, ProjectId, SequenceDefinition, StageIdentity, Ticket,
-    TicketError, TicketState,
+    TicketEntry, TicketError, TicketState,
 };
 
 const CLAIM_STAGE_LAUNCH: &str = include_str!("queries/claim_stage_launch.sql");
@@ -66,6 +68,25 @@ pub(super) enum LaunchRecovery {
     Active(FlowExecutionDetail),
     Terminal(FlowExecutionDetail),
     Absent,
+}
+
+/// Result of reconciling a failed start reply against the unique managed flow.
+pub(super) enum StartReconciled {
+    Adopted(FlowExecutionId),
+    Absent(FlowError),
+}
+
+pub(super) async fn reconcile_start_error(
+    context: &BusRpcContext,
+    flow_id: FlowId,
+    error: FlowError,
+) -> Result<StartReconciled, TicketError> {
+    match recover_child(context, flow_id).await? {
+        LaunchRecovery::Active(detail) | LaunchRecovery::Terminal(detail) => {
+            Ok(StartReconciled::Adopted(detail.execution.execution_id))
+        }
+        LaunchRecovery::Absent => Ok(StartReconciled::Absent(error)),
+    }
 }
 
 /// Reconcile before any retry; active is listed first so a concurrent terminalization is visible.
@@ -194,6 +215,23 @@ async fn prepare_child(
         }
         Err(error) => return Err(TicketStorageError::from(error).into()),
     }
+    project
+        .save_workspace_intent(SaveWorkspaceIntentInput {
+            intent: workspace_intent(ProjectId(project_id), source, workspace_source, flow_id, definition),
+            if_absent: false,
+        })
+        .await
+        .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?;
+    Ok(flow_id)
+}
+
+fn workspace_intent(
+    project_id: ProjectId,
+    source: &ChildSource,
+    workspace_source: WorkspaceIntentSource,
+    flow_id: FlowId,
+    definition: &SequenceDefinition,
+) -> ProjectWorkspaceIntent {
     let agent_identity = match source {
         ChildSource::Agent { config } => Some(WorkspaceAgentIdentity {
             provider: config.provider.clone(),
@@ -212,30 +250,55 @@ async fn prepare_child(
         },
         _ => None,
     };
+    ProjectWorkspaceIntent {
+        flow_id,
+        project_id: Some(project_id),
+        source: workspace_source,
+        scope: None,
+        agent_identity,
+        team,
+        cancel_mode: WorkspaceCancelMode::Discard,
+        owner: Some(WorkspaceOwner {
+            kind: if matches!(definition, SequenceDefinition::Publication { .. }) {
+                WorkspaceOwnerKind::Publication
+            } else {
+                WorkspaceOwnerKind::TicketStage
+            },
+            reference: flow_id.to_string(),
+        }),
+        controller: None,
+        review_parent: None,
+    }
+}
+
+/// Ensure the controller has the original intent before remote launch or recovery.
+pub(super) async fn ensure_remote_workspace_intent(
+    project: &dyn ProjectSudoService,
+    ticket: &Ticket,
+    entry: &TicketEntry,
+    flow_id: FlowId,
+    base_commit: &str,
+) -> Result<(), TicketError> {
+    let child = match &entry.definition {
+        SequenceDefinition::Stage { stage } => &stage.child,
+        SequenceDefinition::Publication { child } => child,
+    };
     project
         .save_workspace_intent(SaveWorkspaceIntentInput {
-            intent: ProjectWorkspaceIntent {
+            intent: workspace_intent(
+                ticket.project_id.clone(),
+                child,
+                WorkspaceIntentSource::TransferCommit {
+                    commit_id: base_commit.to_owned(),
+                },
                 flow_id,
-                project_id: Some(ProjectId(project_id)),
-                source: workspace_source,
-                scope: None,
-                agent_identity,
-                team,
-                cancel_mode: WorkspaceCancelMode::Discard,
-                owner: Some(WorkspaceOwner {
-                    kind: if matches!(definition, SequenceDefinition::Publication { .. }) {
-                        WorkspaceOwnerKind::Publication
-                    } else {
-                        WorkspaceOwnerKind::TicketStage
-                    },
-                    reference: flow_id.to_string(),
-                }),
-                controller: None,
-            },
+                &entry.definition,
+            ),
+            if_absent: true,
         })
         .await
         .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?;
-    Ok(flow_id)
+    Ok(())
 }
 
 /// Reconcile the unique child before start, and again if the start reply fails.
@@ -256,9 +319,9 @@ pub(super) async fn start_child(context: &BusRpcContext, flow_id: FlowId) -> Res
     .await
     {
         Ok(started) => Ok(started.execution_id),
-        Err(error) => match recover_child(context, flow_id).await? {
-            LaunchRecovery::Active(detail) | LaunchRecovery::Terminal(detail) => Ok(detail.execution.execution_id),
-            LaunchRecovery::Absent => Err(TicketError::StartFailed(Box::new(error))),
+        Err(error) => match reconcile_start_error(context, flow_id, error).await? {
+            StartReconciled::Adopted(execution_id) => Ok(execution_id),
+            StartReconciled::Absent(error) => Err(TicketError::StartFailed(Box::new(error))),
         },
     }
 }
@@ -422,45 +485,22 @@ pub(super) async fn recover_missing(
     launch_current(config_dir, context, project, service, ticket, broadcasts).await
 }
 
-/// Prepare and start the current stage outside the Ticket actor mailbox.
-pub(super) async fn launch_current(
+/// Claim and dispatch the frozen remote stage.
+async fn launch_remote(
     config_dir: &Path,
     context: &BusRpcContext,
-    project_service: Arc<dyn ProjectSudoService>,
-    tickets: Arc<dyn TicketSudoService>,
-    ticket: Ticket,
-    broadcasts: mpsc::Sender<TicketBroadcast>,
+    project_service: &dyn ProjectSudoService,
+    tickets: &dyn TicketSudoService,
+    ticket: &Ticket,
+    entry: &TicketEntry,
+    placement: (MachineIssuerId, Option<String>),
 ) -> Result<(StageIdentity, FlowId, FlowExecutionId), TicketError> {
-    if ticket.state != TicketState::Active {
-        return Err(TicketError::StageNumberInvalid);
-    }
-    if ticket
-        .entries
-        .iter()
-        .any(|entry| entry.stage_number != ticket.current_stage && entry.status == EntryStatus::Running)
-    {
-        return Err(TicketError::LaunchBusy);
-    }
-    let entry = ticket
-        .entries
-        .iter()
-        .find(|entry| entry.stage_number == ticket.current_stage)
-        .ok_or(TicketError::StageNumberInvalid)?;
     let stage = StageIdentity {
         ticket_id: ticket.id.clone(),
         stage_number: entry.stage_number,
     };
-    if let (Some(flow_id), Some(execution_id)) = (entry.child_flow_id, entry.execution_id) {
-        if entry.status != EntryStatus::Running {
-            return Err(TicketError::StageNumberInvalid);
-        }
-        return Ok((stage, flow_id, execution_id));
-    }
-    if entry.status != EntryStatus::Upcoming {
-        return Err(TicketError::StageNumberInvalid);
-    }
-    let (placement, base_commit) = read_placement(config_dir, &ticket.id, entry.stage_number).await?;
-    if let Some(executor) = placement {
+    let (executor, base_commit) = placement;
+    {
         let flow_id = entry
             .child_flow_id
             .unwrap_or_else(|| FlowId(Uuid::new_v4()));
@@ -555,7 +595,7 @@ pub(super) async fn launch_current(
                 id
             }
         };
-        let prior = crate::project::delegation::read(config_dir, delegation_id)
+        let prior = delegation::read(config_dir, delegation_id)
             .await
             .map_err(|_| TicketError::LaunchAmbiguous)?;
         let (interactive_launch, interactive_subject) = if let Some(record) = prior {
@@ -566,7 +606,7 @@ pub(super) async fn launch_current(
                 bus_requests: context.clone(),
             };
             (
-                super::session_tooling::compose(
+                compose(
                     &store,
                     &ticket.project_id.0,
                     flow_id,
@@ -579,6 +619,7 @@ pub(super) async fn launch_current(
         } else {
             (None, None)
         };
+        ensure_remote_workspace_intent(project_service, ticket, entry, flow_id, &base_commit).await?;
         let record = project_service
             .launch_delegated_stage(LaunchDelegatedStageInput {
                 project_id: ticket.project_id.0.clone(),
@@ -598,7 +639,59 @@ pub(super) async fn launch_current(
         let execution_id = record
             .execution_id
             .ok_or_else(|| TicketError::ProjectValidation(Box::new(ProjectError::RemoteUnavailable)))?;
+        Ok((stage, flow_id, execution_id))
+    }
+}
+
+/// Prepare and start the current stage outside the Ticket actor mailbox.
+pub(super) async fn launch_current(
+    config_dir: &Path,
+    context: &BusRpcContext,
+    project_service: Arc<dyn ProjectSudoService>,
+    tickets: Arc<dyn TicketSudoService>,
+    ticket: Ticket,
+    broadcasts: mpsc::Sender<TicketBroadcast>,
+) -> Result<(StageIdentity, FlowId, FlowExecutionId), TicketError> {
+    if ticket.state != TicketState::Active {
+        return Err(TicketError::StageNumberInvalid);
+    }
+    if ticket
+        .entries
+        .iter()
+        .any(|entry| entry.stage_number != ticket.current_stage && entry.status == EntryStatus::Running)
+    {
+        return Err(TicketError::LaunchBusy);
+    }
+    let entry = ticket
+        .entries
+        .iter()
+        .find(|entry| entry.stage_number == ticket.current_stage)
+        .ok_or(TicketError::StageNumberInvalid)?;
+    let stage = StageIdentity {
+        ticket_id: ticket.id.clone(),
+        stage_number: entry.stage_number,
+    };
+    if let (Some(flow_id), Some(execution_id)) = (entry.child_flow_id, entry.execution_id) {
+        if entry.status != EntryStatus::Running {
+            return Err(TicketError::StageNumberInvalid);
+        }
         return Ok((stage, flow_id, execution_id));
+    }
+    if entry.status != EntryStatus::Upcoming {
+        return Err(TicketError::StageNumberInvalid);
+    }
+    let (placement, base_commit) = read_placement(config_dir, &ticket.id, entry.stage_number).await?;
+    if let Some(executor) = placement {
+        return launch_remote(
+            config_dir,
+            context,
+            project_service.as_ref(),
+            tickets.as_ref(),
+            &ticket,
+            entry,
+            (executor, base_commit),
+        )
+        .await;
     }
     if let Some(flow_id) = entry.child_flow_id {
         match recover_child(context, flow_id).await? {

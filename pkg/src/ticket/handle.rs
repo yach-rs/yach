@@ -37,6 +37,19 @@ pub(super) async fn new(
     let (broadcasts, broadcasts_rx) = mpsc::channel(DEFAULT_BUFFER_SIZE);
     let (service, service_rx) = TicketSudoServiceImpl::channel(DEFAULT_BUFFER_SIZE);
     let (sequence_tx, sequence_rx) = mpsc::channel(DEFAULT_BUFFER_SIZE);
+    let periodic = sequence_tx.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(super::engine::LANDING_RETRY_DELAY).await;
+            if periodic
+                .send(super::completion::SequenceEvent::Reconcile)
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
     tokio::spawn(super::completion::listen(
         config_dir.clone(),
         bus_context.clone(),

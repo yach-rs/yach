@@ -1,72 +1,75 @@
 ---
 title: Delivery Dashboard Architecture
-description: Retained dashboard, project navigator, and ticket flyover over shared fixed fixtures, with selection, reorder, and shell event routing.
+description: The delivery dashboard and on-demand project navigator over real Ticket read views and Project records, with in-memory reorder and shell event routing.
 type: architecture
-updated: 2026-11-03
+updated: 2026-11-17
 references:
-  - pkg/src/delivery_ui/mod.rs
-  - pkg/src/delivery_ui/dashboard.rs
-  - pkg/src/delivery_ui/navigator.rs
-  - pkg/src/delivery_ui/flyover.rs
-  - pkg/src/delivery_ui/fixtures.rs
+  - pkg/src/dashboard_ui/mod.rs
+  - pkg/src/dashboard_ui/dashboard.rs
+  - pkg/src/dashboard_ui/navigator.rs
   - pkg/src/application_ui/overlays/manager.rs
   - pkg/src/application_ui/overlays/coordinator.rs
   - pkg/src/application_ui/shell/view.rs
+  - pkg/src/ticket_ui/flyover.rs
+  - pkg/src/ticket_ui/continue_in.rs
+  - pkg/src/ticket_ui/strip.rs
 ---
 
-Owns the retained multi-project delivery overview, its on-demand project navigator, and the per-ticket summary flyover. All data is code-defined fixture; no live provider, scheduling, or gate automation backs this surface.
+Owns the multi-project delivery overview and its on-demand project navigator. The dashboard reads the **real** Ticket and Project read models; there is no code-defined ticket inventory behind it.
 
 ## Ownership and boundaries
 
-- `delivery_ui/dashboard.rs` owns the retained `DeliveryDashboard` entity: in-memory reorder, selection, header with progress orbit and stage legend, and per-ticket rows. It emits `DashboardEvent::{OpenTicket(TicketId), StartNewSessionRequested, OpenCommandPalette}` and handles none of these actions itself.
-- `delivery_ui/navigator.rs` owns the on-demand `ProjectNavigator`, a separate entity that reads the shared selection cell and emits `NavigatorEvent::{TicketSelected(TicketId), StartNewSessionRequested}`. It groups the shared fixture inventory into three projects without duplicating it.
-- `delivery_ui/flyover.rs` owns `TicketFlyover`, retained by the overlay manager, not by the dashboard. It renders the full-height (viewport-flush) three-section panel — documents, summary with activity and phase middle, and Quick steer anchored at the bottom — and emits `TicketFlyoverEvent::DismissRequested`.
-- `application_ui/overlays/manager.rs` holds `Option<Entity<TicketFlyover>>` with its own subscription. The dashboard never constructs or disposes the flyover; the shell bridges `DashboardEvent::OpenTicket` to the overlay manager.
-- `application_ui/shell/view.rs` retains `Entity<DeliveryDashboard>` on the workspace view. The dashboard is a permanent child, not a transient overlay.
+- `dashboard_ui/dashboard.rs` owns the retained `DeliveryDashboard` entity: in-memory reorder, selection, header with progress orbit and stage legend, and per-ticket rows. It emits `DashboardEvent::{OpenTicket, OpenProject, MoveHere, StartNewSessionRequested, OpenCommandPalette}` and handles none of these actions itself.
+- `dashboard_ui/navigator.rs` owns the on-demand `ProjectNavigator`, a separate entity that reads the shared selection cell and emits `NavigatorEvent::{OpenTicket, OpenProject, MoveHere, Start}`. It groups real projects and their tickets and tasks.
+- `ticket_ui/flyover.rs` owns `TicketFlyover`, retained by the overlay manager, not by the dashboard. It renders the ticket page in a viewport-flush panel and emits `TicketFlyoverEvent::{DismissRequested, OpenTicket, Page}`.
+- `application_ui/overlays/manager.rs` holds the flyover entity with its own subscription. The dashboard never constructs or disposes the flyover; the shell bridges `DashboardEvent::OpenTicket` to the overlay manager.
+- `application_ui/shell/view.rs` retains the dashboard entity on the workspace view. The dashboard is a permanent child, not a transient overlay.
 
 ## Data flow
 
-1. `YachUserInterface::new` creates `DeliveryDashboard` and holds it on the retained workspace.
-2. The dashboard and its navigator share `Rc<Cell<Option<TicketId>>>`. Either side can set the selection; the other reflects it on the next render.
-3. Selection emits `DashboardEvent::OpenTicket(ticket_id)`; the shell routes this to the overlay manager, which creates or reuses the flyover entity and calls `select_ticket` + `focus`.
-4. The navigator's `StartNewSessionRequested` and the dashboard's own `StartNewSessionRequested` both propagate as the same `DashboardEvent` variant — a single shared event route to the shell.
-5. The flyover's dismiss request bubbles through `TicketFlyoverEvent::DismissRequested` to the overlay manager, which runs the coordinated exit transition.
+1. The shell creates `DeliveryDashboard::with_domains` and holds it on the retained workspace.
+2. `refresh` loads two independent sets and keeps them apart:
+   - **Projects and tasks** — `ListProjects`, then `ListProjectTasks` per project. A project list that fails is an error state, not an empty list.
+   - **Tickets** — `ListTicketViews` for every ticket, then `GetTicketDetail` per ticket to resolve the stage's work location.
+3. The two sets are reconciled by project: a ticket is shown only when its project is in the loaded set and matches the current machine kind.
+4. The dashboard and its navigator share one selection cell. Either side can set the selection; the other reflects it on the next render.
+5. Selection emits `DashboardEvent::OpenTicket(ticket_id)`; the shell routes this to the overlay manager, which creates or reuses the flyover entity and focuses it.
+6. The navigator's `Start` and the dashboard's own `StartNewSessionRequested` propagate as the same `DashboardEvent` variant — a single shared event route to the shell.
+7. The flyover's dismiss request bubbles through `TicketFlyoverEvent::DismissRequested` to the overlay manager, which runs the coordinated exit transition.
 
 ## Reorder and selection
 
-- Order is an in-memory `Vec<TicketId>`; it is not persisted across launches.
+- Order is an in-memory `Vec<TicketId>`; it is not persisted across launches. A reload keeps the order of tickets that still exist and appends new ones.
 - Drag-and-drop uses `TicketDrag` with `on_drop` calling `move_ticket_before`. Keyboard reorder binds `up`/`down` on the focused grip button only; there are no separate up/down buttons. Both drag and grip-keyboard paths share the same `order` mutation and produce a single `cx.notify()`.
-- Selected ticket identity is resolved from the shared fixture inventory by `TicketId`. Static ticket data (title, phase, activity, destinations, summary) resolves from `fixtures.rs`; runtime state such as the dashboard `order`, the shared `selected_ticket` cell, the per-ticket reorder focus handles, the flyover's `ticket_id`, `reader_unavailable` flag, and the quick-steer draft live outside the fixtures.
+- Static ticket data (title, project name, stage strip, current fact) comes from the Ticket read view; the dashboard's `order`, the shared `selected_ticket` cell, the per-ticket reorder focus handles, and the per-ticket Continue-in control live outside it.
 
 ## Header and progress
 
-- The header holds the page title (`page_heading`, 26px Lora), subtitle, fixed-data note, the weighted-work orbit (a fixed `58%` value and a `ProgressCircle`), the stage legend, and the Commands button.
+- The header holds the page title (`page_heading`, 26px Lora), the weighted-work orbit, the stage legend, the Just do it action, and the Commands button.
+- The orbit is computed from the tickets in flight: completed stages against total stages across the tickets of the shown projects, counting only stages whose outcome is `Completed` or `OverrideSettled`. It is not a fixed value.
+- The stage legend names four states: completed stage, current stage, upcoming stage, and human decision.
 - The page title and each ticket's title use shared helpers from `application_ui/theme/fonts.rs`: `page_heading` at 26px and `ticket_heading` at 16px, both rendered in the active pairing's heading family.
-- The stage legend uses four entries: completed stage, current stage (a 12px outer circle with a 4px inner dot), upcoming stage, and human decision. Each row's phase track derives positions from the ticket's phase index against the fixed `PHASES` array — there is no runtime weight algorithm.
-- The Commands button emits `DashboardEvent::OpenCommandPalette`, routed by the shell to the shared command palette. Its shortcut label is read from the `EffectiveBindingProvider` via `cx.try_global::<EffectiveBindingProvider>()` against the `OPEN_COMMAND_PALETTE_ID` and the `Delivery` workspace scope; when no binding is registered, the button renders without a shortcut suffix.
+- The Commands button emits `DashboardEvent::OpenCommandPalette`, routed by the shell to the shared command palette. Its shortcut label is read from the `EffectiveBindingProvider` via `cx.try_global::<EffectiveBindingProvider>()`; when no binding is registered, the button renders without a shortcut suffix.
 
-## Flyover composition
+## Row content
 
-- Panel width is responsive: `min(clamp(0.4 * window_width, 540, 800), 0.92 * window_width)`, implemented in `flyover_panel_width`. At 1920px this yields 768px, at 3000px it caps at 800px, and at 500px it falls to 460px. The panel is flush to the top, right, and bottom of the viewport.
-- Three sections, top to bottom: `document_section` (requirements/plan/context buttons with typed `DocumentState::Draft | Approved | NotCreated`; Draft and Approved activate a reader-unavailable notice on click, NotCreated is disabled and does not), `summary_section` (title, Open Chat button disabled when no session is associated, activity block, phase middle with destinations), and `quick_steer_section` (input plus a disabled Send button; draft stays local).
-- The middle `summary_section` is an independent scroll container: `flex_1`, `min_h_0`, `overflow_y_scroll`. The document section and Quick steer are `flex_shrink_0` and pinned. The `ScrollEvent` test verifies that content actually moves inside the pinned bounds, not just that the container has scroll overflow.
-- Progress composition is phase-specific and chosen by `bar_placement`: smooth 4px summary bar in Explore (60% primary fill over a border track), no bar in Plan/Document, destination-row bar in Architect, engineer task segments in Engineer, effective review bar in Verify.
-- Open Chat and Quick steer Send are visibly disabled with explicit "unavailable" labels. They do not fake navigation or message delivery.
+Each row shows the project's name, the ticket title, the stage strip, and the ticket's current fact. A ticket whose current fact is a decision due gets an explicit inspect action. When a ticket's detail cannot be resolved but its stage claims a session, the row states that the location is unavailable rather than showing a wrong one. When the stage's work location is known, the row carries the shared Continue-in control.
 
 ## Navigator composition
 
 - `ProjectNavigator` is a separate entity from the dashboard, mounted as a child of the dashboard's root div. Its panel width is `280px`, capped at `92%` of the viewport width, and its height spans the full viewport. The panel uses `window.bounds().size` directly; it does not measure an unsized parent.
-- Selection is shared through one `Rc<Cell<Option<TicketId>>>` owned by the dashboard and passed into the navigator at construction. Either side can write; the other reflects on the next render. Do not introduce a second selection source.
+- Selection is shared through one selection cell owned by the dashboard and passed into the navigator at construction. Either side can write; the other reflects on the next render. Do not introduce a second selection source.
+- Each project lists its tickets and its tasks, with a task's schedule, last result, and next run time. A project without a local root offers **Move here** instead.
 
 ## Usage
 
-- **Open Commands**: the Commands button in the dashboard header (or its keyboard shortcut from the `EffectiveBindingProvider`) emits `DashboardEvent::OpenCommandPalette`; the shell routes it to the shared command palette. The button label is the `COMMANDS` dashboard label and the shortcut suffix is derived from the binding, or omitted when no binding exists.
+- **Open Commands**: the Commands button in the dashboard header (or its keyboard shortcut from the `EffectiveBindingProvider`) emits `DashboardEvent::OpenCommandPalette`; the shell routes it to the shared command palette.
 - **Reorder via keyboard**: click the grip on any row to focus it, then press Up/Down to swap with the adjacent ticket. The focused grip keeps focus across moves; focus does not land on the row or trigger ticket selection.
 
 ## Related
 
 - [Overlay lifecycle](overlay-lifecycle.md) — transition timing, focus return, and the coordinator that the flyover flows through.
 - [Configuration UI](configuration-ui.md) — the other overlay surface retained by the same manager.
+- [Ticket domain](ticket-domain.md) — the read views this dashboard presents.
 - [Bridge rules](../../../pkg/src/bridges/AGENTS.md) — typed delivery from backend to UI; the dashboard does not consume bridges directly.
-- [Delivery UI local rules](../../../pkg/src/delivery_ui/AGENTS.md) — module-level ownership and gotchas.
-- [Fixed delivery fixtures](../concepts/fixed-delivery-fixtures.md) — the shared inventory this dashboard presents.
+- [Dashboard UI local rules](../../../pkg/src/dashboard_ui/AGENTS.md) — module-level ownership and gotchas.

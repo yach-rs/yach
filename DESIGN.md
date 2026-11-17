@@ -61,7 +61,7 @@ Interfaces use these words; engineering terms such as "BT", "behavior tree", "la
 | **Project** | The user's connection to the outside world: repository and remote, where work ships and who publishes it, authorized machines, known keys, shared context. |
 | **Ticket** | The user's home for one piece of work. Belongs to exactly one project. |
 | **Flow** | A node that does work. Builds, checks and interactive sessions all happen in flows. Every flow is paired with the gate after it. Users name flows like GitHub Actions jobs (`plan`, `perform`); Yach suggests a name when unset. |
-| **Gate** | The second half of a flow's pair; it does no work. It opens when its flow completes (optionally plus an approval) or on a recorded override. |
+| **Gate** | The second half of a flow's pair; it does no work. It opens when the user opens it, or when the reviewers of a configured quorum vote yes once the flow finished; the user may also overrule it at any time. A "no" counts against the quorum — it withdraws that reviewer's possible approval — and only a policy that can no longer be satisfied holds the stage for the chief of staff to reconcile; it never closes the ticket by itself. |
 | **Publication** | The ticket's optional last node, conventionally `publish`: it sends approved work out (pull request, push, release) with the pusher. No gate after it. |
 | **Actor** | Who acts inside a flow: an interactive harness session, an agent, a script. Sessions are actors, never peer nodes. |
 | **Item** | A unit of a ticket's plan (never "task"). |
@@ -119,6 +119,10 @@ One chat for every ticket and flow.
 ### Settings and Keyboard Shortcuts
 
 Page design lives in [config_ui/DESIGN.md](pkg/src/config_ui/DESIGN.md). The application menu and command palette stay.
+
+### Launch splash
+
+Shown while Yach starts and during first-touch checks; never a blank or flush-left screen. A page-local toolbar with the small yak mark and "Yach"; centred, the application spinner, then the title **Getting your workspace ready** and one plain line naming the current step (e.g. "Reconnecting Sonya to `opencode`…"), with no second spinner; along the bottom, a ruled strip of the startup steps marked done, current or upcoming. Every first-touch screen keeps the 48px page padding. Mock: `.impeccable/mocks/decision/splash/c2-fill.html`.
 
 ### Identity
 
@@ -195,6 +199,7 @@ Selection uses a tonal background, not elevation.
 
 - **Phosphor regular**, monochrome: 16px in 32px controls, 20px for section identity. Visible labels for unfamiliar actions; accessible names for icon-only controls.
 - Feedback fades and settles 2px over 160ms; menus fade over 120ms with a fast ease-out. Disclosures change layout immediately. No entrance animation, bounce, sound or shadows. Reduced motion removes decorative movement and keeps immediate state changes.
+- **Application spinner — the filling yak.** Application-level waits (launch, reconnecting Sonya, first-touch checks) show the yak mark in the floating tone, filling bottom-to-top with the Active role. The fill level follows real step completion, never a timer. It is the only application-level spinner; small inline waits inside controls keep Kit's spinner.
 - Errors and recovery stay inline; confirmations don't vanish on a timer; empty states are concise text plus an action.
 
 ## Do's and Don'ts

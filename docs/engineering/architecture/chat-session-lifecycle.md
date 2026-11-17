@@ -2,15 +2,22 @@
 title: Chat Session Lifecycle
 description: Ownership and lifecycle of real chat sessions, including provider inventory, session controls, reconnect guards, and bridge state.
 type: architecture
-updated: 2026-10-31
+updated: 2026-11-17
 references:
   - pkg/src/chat_ui/page.rs
   - pkg/src/chat_ui/page/lifecycle.rs
   - pkg/src/chat_ui/composer.rs
   - pkg/src/chat_ui/mod.rs
+  - pkg/src/application_ui/labels/chat.rs
+  - pkg/src/application_ui/shell/view.rs
   - pkg/src/bridges/discuss/manager.rs
   - pkg/src/bridges/discuss/state.rs
   - pkg/src/bridges/mod.rs
+  - ../aves/crates/corv/src/discuss/types.rs
+  - ../aves/crates/corv/src/discuss/worker.rs
+  - ../aves/crates/corv/src/discuss/sessions.rs
+  - ../aves/crates/corv/src/discuss/provider.rs
+  - ../aves/crates/corv/migrations/0009_session_launch_limitations.sql
 ---
 
 The chat surface is a phase-independent real session view driven by Corv's existing ACP contracts. It serves all six Lexomis phases from a single design; a displayed phase is ticket context, not the provider's mode or the bridge's connection lifecycle. The dashboard's nine fixed tickets are fixture values that drive the presentation shell; they are not live sessions and do not require chat to use fixed messages or fake transcripts. Historic no-provider Chat entry and Back were observed; full provider-backed and post-fix native acceptance have not been verified.
@@ -37,6 +44,38 @@ The chat surface is a phase-independent real session view driven by Corv's exist
 - Options load only after the session reaches `is_ready()` (`load_options_if_ready`). An in-flight options reply whose session or generation no longer matches is discarded; setting a config option bumps the generation and refreshes atomically.
 - Rename dispatches `dispatch_rename_session` then re-lists sessions; removal dispatches `dispatch_remove_session` then calls `bridge.dismiss` only after the typed Corv service call succeeds. A service failure does not dismiss local bridge state; a local dismiss failure after service success is preserved as an action error.
 - Retried restore resets `session_id` and re-selects, clearing reconnect errors for the attempt.
+
+## Launch limitation disclosure
+
+When a harness cannot apply a requested launch setting exactly, Corv records a typed `LaunchLimitation { subject, reason }` (`../aves/crates/corv/src/discuss/types.rs:146-211`). For a durable session the worker persists the set to `discuss_sessions.launch_limitations_json` before it reports the session ready (`../aves/crates/corv/src/discuss/worker.rs:659-664`; migration `../aves/crates/corv/migrations/0009_session_launch_limitations.sql`); a transient connectivity probe is not a durable session and skips that write (`../aves/crates/corv/src/discuss/provider.rs:293-298`). List and load return the persisted facts as `DiscussSessionInfo.launch_limitations` (`../aves/crates/corv/src/discuss/sessions.rs:913-914, 1164-1165`). Corv is the only producer: in Yach the limitation types appear only in the labels catalog (`pkg/src/application_ui/labels/chat.rs:1-3`).
+
+Yach renders those facts and adds no policy of its own. `ChatPage::render_launch_limitations` (`pkg/src/chat_ui/page.rs:861-873`) returns `None` for an empty set and otherwise returns one Kit `Button` with `IconName::TriangleAlert` in the theme's warning color, the catalog accessibility label `LAUNCH_LIMITATIONS_ACCESSIBLE`, and the catalog tooltip `labels::launch_limitations(&session.launch_limitations)` (`pkg/src/application_ui/labels/chat.rs:187-195`). The tooltip names each affected subject and the reason; for a permission it also states the requested effect and the actual outcome (`pkg/src/application_ui/labels/chat.rs:197-235`).
+
+Placement:
+
+- **Standalone chat** — the icon sits beside the session title in the header (`pkg/src/chat_ui/page.rs:1263, 1279`).
+- **Embedded chat** — the icon sits in the row above the transcript (`pkg/src/chat_ui/page.rs:1185-1199`). A read-only embedded session shows the icon without the mutable session controls, and shows no row at all when the session has no limitations.
+- The embedded path returns before the standalone header is built (`pkg/src/chat_ui/page.rs:1239-1252`), so one session never shows two icons. Fullscreen expansion and the session-list loading states are unchanged.
+
+The refresh that carries the facts is gated on the explicit ready broadcast. `ChatPage::bridge_changed` (`pkg/src/chat_ui/page.rs:508-522`) reloads the session list when a non-inspector session reports `ready_broadcast` at a new `connection_generation`. `phase == Ready` alone is not enough: the bridge sets that phase on any stream event (`pkg/src/bridges/discuss/state.rs:188-194`) and sets `ready_broadcast` only for an explicit `DiscussBroadcast::SessionReady` (`pkg/src/bridges/discuss/state.rs:204-212`). The shell's welcome first-touch check requires the same flag (`pkg/src/application_ui/shell/view.rs:1051`).
+
+The disclosure is truthful about its own scope. The catalog text ends with "These describe launch settings only, not an ongoing guarantee after manual mode changes or a security boundary." The icon is not an OS sandbox, a permission gateway, or an enforcement surface, and a disclosed limitation says a setting was approximated or omitted — not that containment is guaranteed.
+
+Verification status: the path above is established by source reading and the canonical Yach gate (`make zedy`). No live provider session has exercised the icon or its tooltip, so native rendering is still unverified.
+
+### Checking the stored facts
+
+```bash
+# Point YACH_CONFIG at the configuration directory of the Yach profile you inspect;
+# Corv's session database sits in that directory. The guard rejects an unset or empty
+# configuration-directory value before opening a database.
+sqlite3 "${YACH_CONFIG:?Set YACH_CONFIG to the configuration directory of the Yach profile}/discuss.db" \
+  "select discuss_session_id, launch_limitations_json from discuss_sessions
+   where launch_limitations_json is not null;"
+
+# Open that chat session: a warning triangle beside the title means the session carries
+# facts, and its tooltip lists each subject, the outcome and the reason.
+```
 
 ## Composer queue and failure
 
@@ -68,5 +107,7 @@ The chat surface is a phase-independent real session view driven by Corv's exist
 - [Chat transcript projection](chat-transcript-projection.md)
 - [Bounded chat images](../concepts/bounded-chat-images.md)
 - [Assistant reading preferences](../concepts/assistant-reading-preferences.md)
+- [Session driver tracking](../concepts/session-driver-tracking.md)
+- [Ticket–Discuss integration](ticket-discuss-integration.md)
 - [Bridge rules](../../../pkg/src/bridges/AGENTS.md)
 - [Chat UI owner](../../../pkg/src/chat_ui/AGENTS.md)

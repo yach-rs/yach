@@ -1,16 +1,20 @@
 //! Registered user decisions on the authoritative current ticket stage.
 
+use aves::flow::FlowExecutionId;
 use gpui::{Context, Div, Window};
 use linkme::distributed_slice;
 
 use crate::application_runtime::Workspace;
 use crate::application_ui::labels::tickets_commands as labels;
 use crate::application_ui::shell::{YachUserInterface, services::DomainServices};
-use crate::gate::{DeclineInput, OverrideGateInput};
+use crate::gate::{CastUserVoteInput, OverrideGateInput, VoteDecision};
 use crate::ticket::{
-    ApprovalBehavior, ApproveStageInput, EntryStatus, GetTicketDetailInput, ProjectId, SequenceDefinition,
-    TicketDetail, TicketId, TicketState, dispatch_get_ticket_detail,
+    ApprovalBehavior, ApproveStageInput, CurrentGateTargetInput, EntryStatus, GetTicketDetailInput, ProjectId,
+    RequestMessagingApprovalInput, RetryReviewInput, SequenceDefinition, TicketDetail, TicketId, TicketState,
+    dispatch_current_gate_target, dispatch_get_ticket_detail, dispatch_request_messaging_approval,
+    dispatch_retry_review,
 };
+use crate::ticket_ui::begin_messaging_review;
 
 use super::{
     COMMANDS, Command, CommandContext, CommandScope, MenuPlacement, MenuSection, MenuSubsection, install_handler,
@@ -41,10 +45,10 @@ pub(crate) fn gate_controls(detail: &TicketDetail) -> GateControls {
     let stage = current.and_then(|index| ticket.entries.get(index));
     let active = ticket.state == TicketState::Active
         && stage.is_some_and(|entry| matches!(entry.definition, SequenceDefinition::Stage { .. }));
-    let completed = current
+    let ready_gate = current
         .and_then(|index| detail.view.gates.get(index))
         .and_then(Option::as_ref)
-        .is_some_and(|gate| gate.flow_completed);
+        .is_some_and(|gate| gate.flow_completed || gate.approvable_now);
     let behavior = detail
         .stages
         .as_ref()
@@ -54,7 +58,7 @@ pub(crate) fn gate_controls(detail: &TicketDetail) -> GateControls {
                 .find(|stage| stage.stage_number == ticket.current_stage)
         })
         .and_then(|stage| stage.approval_behavior);
-    let ready = completed || behavior == Some(ApprovalBehavior::Override);
+    let ready = ready_gate || behavior == Some(ApprovalBehavior::Override);
     let approve_enabled = active
         && ready
         && stage.is_some_and(|entry| entry.status == EntryStatus::Running && entry.execution_id.is_some());
@@ -84,7 +88,32 @@ async fn decide(
     ticket_id: TicketId,
     project_id: ProjectId,
     decision: Decision,
+    known_stage: Option<u32>,
 ) -> Result<(), &'static str> {
+    if matches!(decision, Decision::Override) {
+        let stage_number = match known_stage {
+            Some(stage) => stage,
+            None => dispatch_current_gate_target(
+                &domains.requests,
+                CurrentGateTargetInput {
+                    ticket_id: ticket_id.clone(),
+                },
+            )
+            .await
+            .map_err(|_| labels::LOAD_FAILED)?
+            .stage_number
+            .ok_or(labels::UNAVAILABLE)?,
+        };
+        domains
+            .gate
+            .override_gate(OverrideGateInput {
+                ticket_id: ticket_id.0,
+                stage_number,
+            })
+            .await
+            .map_err(|_| labels::DECISION_FAILED)?;
+        return Ok(());
+    }
     let detail = dispatch_get_ticket_detail(
         &domains.requests,
         GetTicketDetailInput {
@@ -125,23 +154,17 @@ async fn decide(
         Decision::Decline => {
             domains
                 .gate
-                .decline(DeclineInput {
+                .cast_user_vote(CastUserVoteInput {
                     ticket_id: ticket_id.0,
                     stage_number: stage.stage_number,
+                    execution_id: stage.execution_id.ok_or(labels::WORK_NOT_FINISHED)?,
+                    decision: VoteDecision::No,
+                    reason: None,
                 })
                 .await
                 .map_err(|_| labels::DECISION_FAILED)?;
         }
-        Decision::Override => {
-            domains
-                .gate
-                .override_gate(OverrideGateInput {
-                    ticket_id: ticket_id.0,
-                    stage_number: stage.stage_number,
-                })
-                .await
-                .map_err(|_| labels::DECISION_FAILED)?;
-        }
+        Decision::Override => unreachable!(),
     }
     Ok(())
 }
@@ -153,7 +176,9 @@ fn execute(
     cx: &mut Context<YachUserInterface>,
 ) {
     let CommandContext::Ticket {
-        ticket_id, project_id, ..
+        ticket_id,
+        project_id,
+        gate_controls,
     } = context
     else {
         return;
@@ -164,9 +189,13 @@ fn execute(
         return;
     };
     shell.gate_command_message = None;
-    let task = domains
-        .runtime
-        .spawn(decide(domains.clone(), ticket_id, project_id, decision));
+    let task = domains.runtime.spawn(decide(
+        domains.clone(),
+        ticket_id,
+        project_id,
+        decision,
+        gate_controls.map(|controls| controls.stage_number),
+    ));
     cx.spawn(async move |shell, cx| {
         let result = task.await.unwrap_or(Err(labels::DECISION_FAILED));
         let _ = shell.update(cx, |shell, cx| {
@@ -293,3 +322,247 @@ gate_command!(
     OVERRIDE,
     Override
 );
+
+/// An explicit reviewer and the execution whose review should be retried.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RetryReviewArguments {
+    pub(crate) stage_number: u32,
+    pub(crate) execution_id: FlowExecutionId,
+    pub(crate) member_key: String,
+}
+
+/// Explicit messaging destination and execution, supplied by the review dialog.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct MessagingReviewArguments {
+    pub(crate) stage_number: u32,
+    pub(crate) execution_id: FlowExecutionId,
+    pub(crate) connection_id: String,
+    pub(crate) provider: String,
+    pub(crate) destination: String,
+    pub(crate) duration_seconds: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
+#[action(namespace = yach, no_json)]
+pub(crate) struct RetryReviewCommand {
+    pub(crate) input: Option<RetryReviewArguments>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
+#[action(namespace = yach, no_json)]
+pub(crate) struct RequestMessagingCommand {
+    pub(crate) input: Option<MessagingReviewArguments>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
+#[action(namespace = yach, no_json)]
+struct OpenReconciliationCommand;
+
+#[distributed_slice(COMMANDS)]
+static RETRY_REVIEW: &dyn Command = &RetryReviewCommand { input: None };
+#[distributed_slice(COMMANDS)]
+static REQUEST_MESSAGING: &dyn Command = &RequestMessagingCommand { input: None };
+#[distributed_slice(COMMANDS)]
+static OPEN_RECONCILIATION: &dyn Command = &OpenReconciliationCommand;
+
+macro_rules! review_command {
+    ($name:ident, $id:literal, $label:ident, $execute:ident) => {
+        impl Command for $name {
+            fn id(&self) -> &'static str {
+                $id
+            }
+            fn label(&self) -> &'static str {
+                labels::$label
+            }
+            fn scope(&self) -> CommandScope {
+                CommandScope::Ticket
+            }
+            fn default_shortcut(&self) -> Option<&'static str> {
+                None
+            }
+            fn menu(&self) -> Option<MenuPlacement> {
+                None
+            }
+            fn execute(
+                &self,
+                shell: &mut YachUserInterface,
+                context: CommandContext,
+                window: &mut Window,
+                cx: &mut Context<YachUserInterface>,
+            ) {
+                self.$execute(shell, context, window, cx);
+            }
+            fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
+                install_handler::<Self>(root, cx)
+            }
+        }
+    };
+}
+
+review_command!(RetryReviewCommand, "ticket.review.retry", RETRY_REVIEW, run);
+review_command!(
+    RequestMessagingCommand,
+    "ticket.review.request_messaging",
+    REQUEST_MESSAGING,
+    run
+);
+review_command!(
+    OpenReconciliationCommand,
+    "ticket.review.open_reconciliation",
+    OPEN_RECONCILIATION,
+    run
+);
+
+impl RetryReviewCommand {
+    fn run(
+        &self,
+        shell: &mut YachUserInterface,
+        context: CommandContext,
+        _: &mut Window,
+        cx: &mut Context<YachUserInterface>,
+    ) {
+        if self.input.is_none() {
+            shell.focus_ticket_review(cx);
+            return;
+        }
+        let (Some(ticket_id), Some(input), Some(domains)) = (
+            context.ticket_id(),
+            self.input.as_ref(),
+            shell.domain_services().cloned(),
+        ) else {
+            shell.gate_command_message = Some(labels::REVIEW_INPUT_REQUIRED);
+            cx.notify();
+            return;
+        };
+        let request = RetryReviewInput {
+            ticket_id: ticket_id.0.clone(),
+            stage_number: input.stage_number,
+            execution_id: input.execution_id,
+            member_key: input.member_key.clone(),
+        };
+        let runtime = domains.runtime.clone();
+        let task = runtime.spawn(async move {
+            dispatch_retry_review(&domains.requests, request)
+                .await
+                .map(|_| ())
+                .map_err(|_| labels::DECISION_FAILED)
+        });
+        report_review_result(shell, task, cx);
+    }
+}
+
+impl RequestMessagingCommand {
+    fn run(
+        &self,
+        shell: &mut YachUserInterface,
+        context: CommandContext,
+        window: &mut Window,
+        cx: &mut Context<YachUserInterface>,
+    ) {
+        if self.input.is_none() {
+            begin_messaging_review(shell, context, window, cx);
+            return;
+        }
+        let (Some(ticket_id), Some(input), Some(domains)) = (
+            context.ticket_id(),
+            self.input.as_ref(),
+            shell.domain_services().cloned(),
+        ) else {
+            shell.gate_command_message = Some(labels::REVIEW_INPUT_REQUIRED);
+            cx.notify();
+            return;
+        };
+        let request = RequestMessagingApprovalInput {
+            ticket_id: ticket_id.0.clone(),
+            stage_number: input.stage_number,
+            execution_id: input.execution_id,
+            connection_id: input.connection_id.clone(),
+            provider: input.provider.clone(),
+            destination: input.destination.clone(),
+            duration_seconds: input.duration_seconds,
+        };
+        let runtime = domains.runtime.clone();
+        let task = runtime.spawn(async move {
+            dispatch_request_messaging_approval(&domains.requests, request)
+                .await
+                .map(|_| ())
+                .map_err(|_| labels::DECISION_FAILED)
+        });
+        report_review_result(shell, task, cx);
+    }
+}
+
+fn report_review_result(
+    shell: &mut YachUserInterface,
+    task: tokio::task::JoinHandle<Result<(), &'static str>>,
+    cx: &mut Context<YachUserInterface>,
+) {
+    shell.gate_command_message = None;
+    cx.spawn(async move |shell, cx| {
+        let result = task.await.unwrap_or(Err(labels::DECISION_FAILED));
+        let _ = shell.update(cx, |shell, cx| {
+            shell.gate_command_message = result.err();
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+impl OpenReconciliationCommand {
+    fn run(
+        &self,
+        shell: &mut YachUserInterface,
+        context: CommandContext,
+        _: &mut Window,
+        cx: &mut Context<YachUserInterface>,
+    ) {
+        let (Some(ticket_id), Some(domains)) = (context.ticket_id(), shell.domain_services().cloned()) else {
+            shell.gate_command_message = Some(labels::RECONCILIATION_UNAVAILABLE);
+            cx.notify();
+            return;
+        };
+        let ticket_id = ticket_id.clone();
+        let active_ticket = ticket_id.clone();
+        let runtime = domains.runtime.clone();
+        let task = runtime.spawn(async move {
+            let detail = dispatch_get_ticket_detail(&domains.requests, GetTicketDetailInput { ticket_id })
+                .await
+                .map_err(|_| labels::LOAD_FAILED)?
+                .detail;
+            let index = detail
+                .view
+                .ticket
+                .entries
+                .iter()
+                .position(|entry| entry.stage_number == detail.view.ticket.current_stage)
+                .ok_or(labels::RECONCILIATION_UNAVAILABLE)?;
+            detail
+                .view
+                .gates
+                .get(index)
+                .and_then(Option::as_ref)
+                .and_then(|gate| gate.reconciliation.as_ref())
+                .and_then(|session| session.session_id.parse::<corv::DiscussSessionId>().ok())
+                .ok_or(labels::RECONCILIATION_UNAVAILABLE)
+        });
+        cx.spawn(async move |shell, cx| {
+            let result = task
+                .await
+                .unwrap_or(Err(labels::RECONCILIATION_UNAVAILABLE));
+            let _ = shell.update(cx, |shell, cx| {
+                if shell.command_context().ticket_id() != Some(&active_ticket) {
+                    return;
+                }
+                match result {
+                    Ok(id) => {
+                        shell.gate_command_message = None;
+                        shell.open_review_session(id, cx);
+                    }
+                    Err(error) => shell.gate_command_message = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}

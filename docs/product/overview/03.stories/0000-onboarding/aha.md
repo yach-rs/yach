@@ -115,4 +115,4 @@ They start a ticket from an upstream issue. Upstream's own CONTRIBUTING and agen
 
 **Skill:** Shape (Bill 02s · rubber duck · unlocks Context). **Suits:** [maintainer](../../02.personas/maintainer.md).
 
-They bring their familiar check into a ticket as a build flow, run it and see what happened. The gate after it opens automatically when the check passes, or waits for their approval. Watching a result never requires approving it.
+They bring their familiar check into a ticket as a build flow, run it and see what happened. The gate after it opens on the reviewers they configured: a passing check alone never opens it, and the gate waits for their approval when that is the policy. Watching a result never requires approving it.

@@ -12,38 +12,34 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::{JoinError, JoinSet};
 use uuid::Uuid;
 
-use crate::application_ui::labels::ticket as labels;
-use crate::gate::{GateRule, GateSudoService};
-use crate::project::{
-    GetProjectInput, ProjectError, ProjectLandingState, ProjectSudoService, ReadLandingColumnsInput,
-    ReadStageLandingInput, ResolveTicketCommitInput, dispatch_get_project,
-};
+use crate::gate::{GatePolicySelection, GateSudoService};
+use crate::project::{GetProjectInput, ProjectError, ProjectSudoService, dispatch_get_project};
 use crate::utils::database::open_local_db;
 
-use super::capabilities::{CapabilityScope, CapabilityStore};
+use super::capabilities::CapabilityStore;
 use super::completion::SequenceEvent;
 use super::domain::TicketSudoService;
 use super::engine::{LANDING_RETRY_DELAY, SequenceResult, SequenceWork, StageRun, SudoEffects};
 use super::handle::ServiceReaders;
-use super::launch::{LaunchRecovery, MissingChild};
+use super::interactive_node::reconcile_sonya;
+use super::launch::MissingChild;
 use super::messages::{
     LaunchCurrentStageInput, ReconcileSequencesInput, TicketBroadcast, TicketRequest, TicketRequestPayload,
     TicketResponse,
 };
 use super::reconcile::Services as ReconcileServices;
+use super::review::{self, MessagingRequest, RetryRequest};
 use super::session::SessionStore;
 use super::types::{
-    ChildSource, EntryStatus, InteractiveConfig, ProjectId, SequenceDefinition, StageDefinition, StageIdentity, Ticket,
-    TicketEntry, TicketError, TicketId, TicketShapeError, TicketState,
+    ChildSource, EntryStatus, FinishedStage, InteractiveConfig, ProjectId, PublicationContext, SequenceDefinition,
+    StageDefinition, StageIdentity, Ticket, TicketEntry, TicketError, TicketId, TicketShapeError, TicketState,
 };
-use super::{
-    approve, capture, engine, launch, messages, placement, read_model, reconcile, record_levels, settle, shape, values,
-};
+use super::{approve, capture, engine, launch, messages, placement, reconcile, settle, shape, values};
 
 type Reply = oneshot::Sender<Result<TicketResponse, TicketError>>;
 type LaunchResult = Result<(StageIdentity, FlowId, FlowExecutionId), TicketError>;
 type LaunchCompletion = (TicketId, Option<StageIdentity>, Reply, LaunchResult);
-type ShapeCompletion = (TicketId, Reply, Result<(), TicketError>);
+pub(super) type ShapeCompletion = (TicketId, Reply, Result<(), TicketError>);
 type ValidationCompletion = (TicketRequest, Result<(), ProjectError>);
 type SequenceCompletion = Option<Result<SequenceResult, JoinError>>;
 
@@ -88,7 +84,7 @@ enum ActorEvent {
     Reconcile(Option<Result<bool, JoinError>>),
 }
 
-enum OperationCompletion {
+pub(super) enum OperationCompletion {
     Validation(Box<ValidationCompletion>),
     Shape(ShapeCompletion),
     Complete,
@@ -101,6 +97,9 @@ const CREATE_STAGE: &str = include_str!("queries/create_stage.sql");
 const MARK_JUST_DO_IT: &str = include_str!("queries/mark_reopened_interactive.sql");
 const LIST_TICKETS: &str = include_str!("queries/list_tickets.sql");
 const STAGE_BY_CHILD: &str = include_str!("queries/stage_by_child.sql");
+const PUBLICATION_LAUNCH_BY_FLOW: &str = include_str!("queries/publication_launch_by_flow.sql");
+const HUMAN_REVIEW_OWNER: &str = include_str!("queries/human_review_owner.sql");
+const CURRENT_GATE_TARGET: &str = include_str!("queries/current_gate_target.sql");
 
 pub(super) struct Actor {
     pub(super) config_dir: PathBuf,
@@ -115,6 +114,7 @@ pub(super) struct Actor {
     sequence_sender: mpsc::Sender<SequenceEvent>,
     sequence_events: mpsc::Receiver<SequenceEvent>,
     ready_sessions: HashSet<DiscussSessionId>,
+    messaging_requests: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Actor {
@@ -140,6 +140,7 @@ impl Actor {
             sequence_sender,
             sequence_events,
             ready_sessions: HashSet::new(),
+            messaging_requests: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -180,6 +181,15 @@ impl Actor {
                     self.start_value_write(request, &mut work.operations);
                     return;
                 }
+                TicketRequestPayload::RetryReview { .. } => {
+                    self.start_review_retry(request, &mut work.operations).await;
+                    return;
+                }
+                TicketRequestPayload::RequestMessagingApproval { .. } => {
+                    self.start_messaging_approval(request, &mut work.operations)
+                        .await;
+                    return;
+                }
                 TicketRequestPayload::SetStagePlacement { .. } | TicketRequestPayload::RefreshStageBase { .. } => {
                     self.start_placement(request, &mut work.operations, &work.launching);
                     return;
@@ -203,8 +213,13 @@ impl Actor {
                 _ => {}
             }
         }
-        let result = async {
-            match request.payload {
+        let result = self.answer_message(request.payload).await;
+        let _ = request.reply_to.send(result);
+    }
+
+    async fn answer_message(&mut self, payload: TicketRequestPayload) -> Result<TicketResponse, TicketError> {
+        async {
+            match payload {
                 TicketRequestPayload::CreateTicket {
                     project_id,
                     title,
@@ -227,6 +242,9 @@ impl Actor {
                 TicketRequestPayload::GetTicket { ticket_id } => Ok(TicketResponse::TicketFound {
                     ticket: self.get_ticket(&ticket_id).await?,
                 }),
+                TicketRequestPayload::CurrentGateTarget { ticket_id } => Ok(TicketResponse::CurrentGateTargetRead {
+                    stage_number: self.current_gate_target(&ticket_id).await?,
+                }),
                 TicketRequestPayload::GetTicketRecord { .. } => unreachable!(),
                 TicketRequestPayload::ListTicketViews { .. } => unreachable!(),
                 TicketRequestPayload::GetTicketDetail { .. } => unreachable!(),
@@ -240,6 +258,11 @@ impl Actor {
                 TicketRequestPayload::CaptureLanding { flow_id, execution_id } => Ok(TicketResponse::LandingCaptured {
                     capture: capture::landing_capture(&self.config_dir, flow_id, execution_id).await?,
                 }),
+                TicketRequestPayload::ReadPublicationContext { flow_id, execution_id } => {
+                    Ok(TicketResponse::PublicationContextRead {
+                        context: self.read_publication_context(flow_id, execution_id).await?,
+                    })
+                }
                 TicketRequestPayload::LaunchCurrentStage { .. } => unreachable!(),
                 TicketRequestPayload::RecoverMissingStage { .. } => unreachable!(),
                 TicketRequestPayload::ReconcileSequences => unreachable!(),
@@ -261,6 +284,8 @@ impl Actor {
                     Ok(TicketResponse::StageApproved)
                 }
                 TicketRequestPayload::UpsertTicketValue { .. } => unreachable!(),
+                TicketRequestPayload::RetryReview { .. } => unreachable!(),
+                TicketRequestPayload::RequestMessagingApproval { .. } => unreachable!(),
                 TicketRequestPayload::ListTickets { project_id } => Ok(TicketResponse::TicketsListed {
                     tickets: self.tickets_for_project(project_id.as_deref()).await?,
                 }),
@@ -378,8 +403,7 @@ impl Actor {
                 }
             }
         }
-        .await;
-        let _ = request.reply_to.send(result);
+        .await
     }
 
     fn sessions(&self) -> SessionStore {
@@ -388,7 +412,7 @@ impl Actor {
         }
     }
 
-    fn capabilities(&self) -> CapabilityStore {
+    pub(super) fn capabilities(&self) -> CapabilityStore {
         CapabilityStore {
             config_dir: self.config_dir.clone(),
             bus_requests: self.bus_context.clone(),
@@ -421,7 +445,7 @@ impl Actor {
                     tooling: Default::default(),
                 },
             },
-            gate: GateRule::FlowCompletesWithApproval,
+            gate: GatePolicySelection::UserOpen,
             permission_set_ids: Vec::new(),
         };
         self.create_ticket_inner(
@@ -453,6 +477,7 @@ impl Actor {
                 return Err(TicketError::PublicationPositionInvalid);
             }
         }
+        shape::validate_policies(&self.bus_context, &project_id, &definitions).await?;
         let entries = definitions
             .into_iter()
             .enumerate()
@@ -582,6 +607,88 @@ impl Actor {
         shape::read_ticket(&self.config_dir, id, &self.ready_sessions).await
     }
 
+    /// Read only the durable current ticket and stage, without resolving Gate policy.
+    async fn current_gate_target(&self, id: &TicketId) -> Result<Option<u32>, TicketError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let mut rows = connection
+            .query(CURRENT_GATE_TARGET, (id.0.as_str(),))
+            .await?;
+        let row = rows.next().await?.ok_or(TicketError::NotFound)?;
+        let state: TicketState = serde_json::from_str(&row.get::<String>(0)?)?;
+        let number = u32::try_from(row.get::<i64>(1)?).map_err(|_| TicketError::StageNumberInvalid)?;
+        let definition: Option<String> = row.get(2)?;
+        let definition = definition
+            .map(|value| serde_json::from_str::<SequenceDefinition>(&value))
+            .transpose()?;
+        Ok(
+            (state == TicketState::Active && matches!(definition, Some(SequenceDefinition::Stage { .. })))
+                .then_some(number),
+        )
+    }
+
+    /// Correlates a running child with the ticket's final publication entry.
+    async fn read_publication_context(
+        &self,
+        flow_id: FlowId,
+        execution_id: FlowExecutionId,
+    ) -> Result<PublicationContext, TicketError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let mut rows = connection
+            .query(PUBLICATION_LAUNCH_BY_FLOW, (flow_id.to_string(),))
+            .await?;
+        let row = rows.next().await?.ok_or(TicketError::NotPublication)?;
+        let ticket_id = TicketId(row.get(0)?);
+        let stage_number = u32::try_from(row.get::<i64>(1)?).map_err(|_| TicketError::StageNumberInvalid)?;
+        let adopted: Option<String> = row.get(2)?;
+        let ticket = self.get_ticket(&ticket_id).await?;
+        Self::validate_publication_context(ticket, stage_number, flow_id, execution_id, adopted.as_deref())
+    }
+
+    /// Checks the durable ticket projection against the launch correlation.
+    fn validate_publication_context(
+        ticket: Ticket,
+        stage_number: u32,
+        flow_id: FlowId,
+        execution_id: FlowExecutionId,
+        adopted: Option<&str>,
+    ) -> Result<PublicationContext, TicketError> {
+        let entry = ticket.entries.last().ok_or(TicketError::NotPublication)?;
+        if ticket.state != TicketState::Active
+            || ticket.current_stage != stage_number
+            || entry.stage_number != stage_number
+            || entry.child_flow_id != Some(flow_id)
+            || !matches!(entry.definition, SequenceDefinition::Publication { .. })
+        {
+            return Err(TicketError::NotPublication);
+        }
+        if adopted.is_some_and(|id| id != execution_id.to_string()) {
+            return Err(TicketError::PublicationExecutionMismatch);
+        }
+        let previous = ticket
+            .entries
+            .iter()
+            .rev()
+            .nth(1)
+            .ok_or(TicketError::PublicationPreviousUnsettled)?;
+        if previous.stage_number.checked_add(1) != Some(stage_number)
+            || !matches!(
+                previous.status,
+                EntryStatus::Finished {
+                    outcome: FinishedStage::Completed | FinishedStage::OverrideSettled
+                }
+            )
+            || previous.handoff_pending()
+        {
+            return Err(TicketError::PublicationPreviousUnsettled);
+        }
+        Ok(PublicationContext {
+            ticket_id: ticket.id,
+            project_id: ticket.project_id,
+        })
+    }
+
     /// Answers a cancel request; launch-busy is decided before any durable cancel write.
     async fn answer_cancel(&self, request: TicketRequest, launching: &HashSet<TicketId>) {
         let result = match &request.payload {
@@ -600,7 +707,7 @@ impl Actor {
         let _ = request.reply_to.send(result);
     }
 
-    async fn tickets_for_project(&self, project_id: Option<&str>) -> Result<Vec<Ticket>, TicketError> {
+    pub(super) async fn tickets_for_project(&self, project_id: Option<&str>) -> Result<Vec<Ticket>, TicketError> {
         let ids = self.list_ids(project_id).await?;
         let mut tickets = Vec::with_capacity(ids.len());
         for id in ids {
@@ -617,21 +724,33 @@ impl Actor {
         let broadcasts = self.broadcasts.clone();
         let service = self.service.clone();
         let gate = self.gate.get();
+        let project = self.project.get();
+        let discuss = self.discuss.get();
         operations.spawn(async move {
-            let result = match (tickets, gate) {
-                (Ok(tickets), Some(gate)) => reconcile::reconcile(
-                    &config_dir,
-                    &context,
-                    ReconcileServices { service, gate },
-                    &sender,
-                    &broadcasts,
-                    tickets,
-                    startup,
-                )
-                .await
-                .map(|()| TicketResponse::SequencesReconciled),
-                (Err(error), _) => Err(error),
-                (_, None) => Err(TicketError::NotFound),
+            let result = match (tickets, gate, project) {
+                (Ok(tickets), Some(gate), Some(project)) => {
+                    for ticket in &tickets {
+                        if let Err(error) =
+                            reconcile_sonya(&config_dir, &context, project.as_ref(), discuss.as_deref(), ticket).await
+                        {
+                            tracing::warn!(%error, "Sonya reconciliation recovery failed");
+                        }
+                    }
+                    reconcile::reconcile(
+                        &config_dir,
+                        &context,
+                        ReconcileServices { service, gate, project },
+                        &sender,
+                        &broadcasts,
+                        tickets,
+                        startup,
+                    )
+                    .await
+                    .map(|()| TicketResponse::SequencesReconciled)
+                }
+                (Err(error), _, _) => Err(error),
+                (_, None, _) => Err(TicketError::NotFound),
+                (_, _, None) => Err(TicketError::ProjectNotFound),
             };
             let succeeded = result.is_ok();
             let _ = request.reply_to.send(result);
@@ -700,6 +819,118 @@ impl Actor {
                 (_, None) => Err(TicketError::ProjectNotFound),
             };
             (ticket_id, stage, request.reply_to, result)
+        });
+    }
+
+    async fn start_review_retry(&self, request: TicketRequest, operations: &mut JoinSet<OperationCompletion>) {
+        let TicketRequestPayload::RetryReview {
+            ticket_id,
+            stage_number,
+            execution_id,
+            member_key,
+        } = request.payload
+        else {
+            unreachable!()
+        };
+        let id = TicketId(ticket_id);
+        let ticket = self.get_ticket(&id).await;
+        let project = self.project.get();
+        let gate = self.gate.get();
+        let config_dir = self.config_dir.clone();
+        let context = self.bus_context.clone();
+        let broadcasts = self.broadcasts.clone();
+        operations.spawn(async move {
+            let result = async {
+                let ticket = ticket?;
+                let project = project.ok_or(TicketError::ProjectNotFound)?;
+                let gate = gate.ok_or(TicketError::NotFound)?;
+                let attempt_number = review::retry(
+                    &config_dir,
+                    &context,
+                    gate.as_ref(),
+                    project.as_ref(),
+                    &ticket,
+                    RetryRequest {
+                        stage_number,
+                        execution_id,
+                        member_key,
+                    },
+                )
+                .await?;
+                Ok(TicketResponse::ReviewRetried { attempt_number })
+            }
+            .await;
+            if result.is_ok() {
+                let _ = broadcasts
+                    .send(TicketBroadcast::TicketChanged { ticket_id: id })
+                    .await;
+            }
+            let _ = request.reply_to.send(result);
+            OperationCompletion::Complete
+        });
+    }
+
+    async fn start_messaging_approval(&self, request: TicketRequest, operations: &mut JoinSet<OperationCompletion>) {
+        let TicketRequestPayload::RequestMessagingApproval {
+            ticket_id,
+            stage_number,
+            execution_id,
+            connection_id,
+            provider,
+            destination,
+            duration_seconds,
+        } = request.payload
+        else {
+            unreachable!()
+        };
+        let id = TicketId(ticket_id);
+        let ticket = if id.0.trim().is_empty() {
+            Err(TicketError::MessagingRequestInvalid)
+        } else {
+            self.get_ticket(&id).await
+        };
+        let project = self.project.get();
+        let gate = self.gate.get();
+        let config_dir = self.config_dir.clone();
+        let context = self.bus_context.clone();
+        let broadcasts = self.broadcasts.clone();
+        let lock = self.messaging_requests.clone();
+        operations.spawn(async move {
+            let _guard = lock.lock().await;
+            let result = async {
+                let ticket = ticket?;
+                let project = project.ok_or(TicketError::ProjectNotFound)?;
+                let gate = gate.ok_or(TicketError::NotFound)?;
+                let result = review::request_messaging(
+                    &config_dir,
+                    &context,
+                    gate.as_ref(),
+                    project.as_ref(),
+                    &ticket,
+                    MessagingRequest {
+                        stage_number,
+                        execution_id,
+                        connection_id,
+                        provider,
+                        destination,
+                        duration_seconds,
+                    },
+                )
+                .await?;
+                Ok(TicketResponse::MessagingApprovalRequested {
+                    request_id: result.request_id,
+                    attempt_number: result.attempt_number,
+                    status: result.status,
+                })
+            }
+            .await;
+            if result.is_ok() {
+                let _ = broadcasts
+                    .send(TicketBroadcast::TicketChanged { ticket_id: id })
+                    .await;
+            }
+            let _ = request.reply_to.send(result);
+            OperationCompletion::Complete
         });
     }
 
@@ -793,276 +1024,6 @@ impl Actor {
         });
     }
 
-    fn start_capability_operation(&self, request: TicketRequest, operations: &mut JoinSet<OperationCompletion>) {
-        let capabilities = self.capabilities();
-        let broadcasts = self.broadcasts.clone();
-        operations.spawn(async move {
-            let changed_global = matches!(
-                &request.payload,
-                TicketRequestPayload::SetGlobalCapabilityReferences { .. }
-            );
-            let changed_flow = match &request.payload {
-                TicketRequestPayload::SetFlowPermissionGrant { flow_id, .. }
-                | TicketRequestPayload::GrantPermissionSetToFlow { flow_id, .. }
-                | TicketRequestPayload::WithholdPermissionSetFromFlow { flow_id, .. }
-                | TicketRequestPayload::AttachProjectCapabilities { flow_id, .. } => Some(*flow_id),
-                _ => None,
-            };
-            let result = match request.payload {
-                TicketRequestPayload::SetFlowPermissionGrant {
-                    flow_id,
-                    permission_set_id,
-                    granted,
-                } => capabilities
-                    .set_flow_permission_grant(flow_id, permission_set_id, granted)
-                    .await
-                    .map(|grant| TicketResponse::FlowPermissionGrantSet { grant })
-                    .map_err(TicketError::from),
-                TicketRequestPayload::GrantPermissionSetToFlow {
-                    flow_id,
-                    permission_set_id,
-                } => capabilities
-                    .grant_permission_set_to_flow(flow_id, permission_set_id)
-                    .await
-                    .map(|grant| TicketResponse::FlowPermissionGranted { grant })
-                    .map_err(TicketError::from),
-                TicketRequestPayload::WithholdPermissionSetFromFlow {
-                    flow_id,
-                    permission_set_id,
-                } => capabilities
-                    .withhold_permission_set_from_flow(flow_id, permission_set_id)
-                    .await
-                    .map(|grant| TicketResponse::FlowPermissionWithheld { grant })
-                    .map_err(TicketError::from),
-                TicketRequestPayload::ResolveProjectCapabilities { project_id } => capabilities
-                    .resolve_project(project_id)
-                    .await
-                    .map(|permission_sets| TicketResponse::ProjectCapabilitiesResolved { permission_sets }),
-                TicketRequestPayload::SetCapabilityReferences {
-                    project_id,
-                    set_id,
-                    references,
-                } => capabilities
-                    .set_references(CapabilityScope::Project(project_id), set_id, references)
-                    .await
-                    .map(|()| TicketResponse::CapabilityReferencesSet),
-                TicketRequestPayload::SetGlobalCapabilityReferences { set_id, references } => capabilities
-                    .set_references(CapabilityScope::Global, set_id, references)
-                    .await
-                    .map(|()| TicketResponse::GlobalCapabilityReferencesSet),
-                TicketRequestPayload::SetCapabilityAssignment {
-                    project_id,
-                    subject,
-                    set_ids,
-                } => capabilities
-                    .set_assignment(project_id, subject, set_ids)
-                    .await
-                    .map(|()| TicketResponse::CapabilityAssignmentSet),
-                TicketRequestPayload::ResolveCapabilityAssignment { project_id, subject } => capabilities
-                    .resolve_assignment(project_id, subject)
-                    .await
-                    .map(|permission_sets| TicketResponse::CapabilityAssignmentResolved { permission_sets }),
-                TicketRequestPayload::AttachProjectCapabilities {
-                    project_id,
-                    flow_id,
-                    permission_set_ids,
-                } => capabilities
-                    .attach_project(project_id, flow_id, permission_set_ids)
-                    .await
-                    .map(|grants| TicketResponse::ProjectCapabilitiesAttached { grants }),
-                _ => unreachable!(),
-            };
-            if result.is_ok()
-                && let Some(flow_id) = changed_flow
-            {
-                let _ = broadcasts
-                    .send(TicketBroadcast::FlowCapabilitiesChanged { flow_id })
-                    .await;
-            }
-            if result.is_ok() && changed_global {
-                let _ = broadcasts
-                    .send(TicketBroadcast::GlobalCapabilitiesChanged)
-                    .await;
-            }
-            let _ = request.reply_to.send(result);
-            OperationCompletion::Complete
-        });
-    }
-
-    async fn start_record_read(&self, request: TicketRequest, operations: &mut JoinSet<OperationCompletion>) {
-        let project = self.project.get();
-        let gate = self.gate.get();
-        let config_dir = self.config_dir.clone();
-        let context = self.bus_context.clone();
-        match &request.payload {
-            TicketRequestPayload::GetTicketDetail { ticket_id } => {
-                let ticket = self.get_ticket(ticket_id).await;
-                operations.spawn(async move {
-                    let result = async {
-                        let ticket = ticket?;
-                        let project = project.ok_or(TicketError::ProjectNotFound)?;
-                        let gate = gate.ok_or(TicketError::NotFound)?;
-                        read_model::detail(&config_dir, &context, gate.as_ref(), project.as_ref(), ticket)
-                            .await
-                            .map(|detail| TicketResponse::TicketDetailFound { detail })
-                    }
-                    .await;
-                    let _ = request.reply_to.send(result);
-                    OperationCompletion::Complete
-                });
-            }
-            TicketRequestPayload::ListTicketViews { project_id } => {
-                let tickets = self.tickets_for_project(project_id.as_deref()).await;
-                operations.spawn(async move {
-                    let result = async {
-                        let project = project.ok_or(TicketError::ProjectNotFound)?;
-                        let gate = gate.ok_or(TicketError::NotFound)?;
-                        let mut views = Vec::new();
-                        for ticket in tickets? {
-                            views.push(
-                                read_model::read(&config_dir, &context, gate.as_ref(), project.as_ref(), ticket)
-                                    .await?,
-                            );
-                        }
-                        Ok(TicketResponse::TicketViewsListed { tickets: views })
-                    }
-                    .await;
-                    let _ = request.reply_to.send(result);
-                    OperationCompletion::Complete
-                });
-            }
-            TicketRequestPayload::GetTicketRecord { ticket_id } => {
-                let ticket = self.get_ticket(ticket_id).await;
-                operations.spawn(async move {
-                    let result = match (ticket, project) {
-                        (Ok(ticket), Some(project)) => record_levels::read(&config_dir, project.as_ref(), ticket)
-                            .await
-                            .map(|record| TicketResponse::TicketRecordFound { record }),
-                        (Err(error), _) => Err(error),
-                        (_, None) => Err(TicketError::ProjectNotFound),
-                    };
-                    let _ = request.reply_to.send(result);
-                    OperationCompletion::Complete
-                });
-            }
-            _ => unreachable!(),
-        }
-    }
-
-    async fn start_shape(
-        &self,
-        request: TicketRequest,
-        operations: &mut JoinSet<OperationCompletion>,
-        launching: &mut HashSet<TicketId>,
-    ) {
-        let TicketRequestPayload::SetUpcomingStages { ticket_id, .. } = &request.payload else {
-            unreachable!()
-        };
-        if !launching.insert(ticket_id.clone()) {
-            let _ = request.reply_to.send(Err(TicketError::LaunchBusy));
-            return;
-        }
-        let ticket = self.get_ticket(ticket_id).await;
-        let context = self.bus_context.clone();
-        let project = self.project.get();
-        let config_dir = self.config_dir.clone();
-        operations.spawn(async move {
-            let TicketRequestPayload::SetUpcomingStages {
-                ticket_id,
-                from_stage,
-                entries,
-            } = request.payload
-            else {
-                unreachable!()
-            };
-            let result = async {
-                let ticket = ticket?;
-                let mut absent = HashSet::new();
-                for entry in &ticket.entries {
-                    if entry.stage_number >= from_stage
-                        && entry.status == EntryStatus::LaunchFailed
-                        && entry.execution_id.is_none()
-                        && let Some(flow_id) = entry.child_flow_id
-                        && matches!(launch::recover_child(&context, flow_id).await?, LaunchRecovery::Absent)
-                    {
-                        absent.insert(flow_id);
-                    }
-                }
-                let source = if matches!(ticket.state, TicketState::Closed { .. }) {
-                    let project = project.ok_or(TicketError::ProjectNotFound)?;
-                    let mut commit_id = None;
-                    let mut reason = None;
-                    for entry in ticket.entries.iter().rev() {
-                        if let (Some(flow_id), Some(execution_id)) = (entry.child_flow_id, entry.execution_id)
-                            && let Ok(result) = project
-                                .read_stage_landing(ReadStageLandingInput { flow_id, execution_id })
-                                .await
-                            && let ProjectLandingState::Landed { landing } = result.state
-                            && let Some(work) = landing.work
-                        {
-                            commit_id = Some(work.state);
-                            reason = match project
-                                .read_landing_columns(ReadLandingColumnsInput { flow_id, execution_id })
-                                .await
-                            {
-                                Ok(output) => match output.columns {
-                                    Some(columns) if columns.schema_version.as_deref() == Some("4") => {
-                                        Some(labels::REOPEN_SCHEMA_MISSING)
-                                    }
-                                    Some(columns) if matches!(columns.schema_version.as_deref(), Some("5" | "6")) => {
-                                        if columns
-                                            .columns
-                                            .get("slot_schemas")
-                                            .and_then(|values| values.first())
-                                            .and_then(Option::as_ref)
-                                            .is_none()
-                                        {
-                                            Some(labels::REOPEN_SCHEMA_MISSING)
-                                        } else {
-                                            None
-                                        }
-                                    }
-                                    Some(_) => Some(labels::REOPEN_SCHEMA_UNKNOWN),
-                                    None => Some(labels::REOPEN_RECORD_MISSING),
-                                },
-                                Err(_) => Some(labels::REOPEN_RECORD_MISSING),
-                            };
-                            break;
-                        }
-                        if let Some(id) = entry.landed_commit() {
-                            commit_id = Some(id.to_owned());
-                            reason = Some(labels::REOPEN_RECORD_MISSING);
-                            break;
-                        }
-                    }
-                    let mut source = project
-                        .resolve_ticket_commit(ResolveTicketCommitInput {
-                            project_id: ticket.project_id.0.clone(),
-                            expected_commit: commit_id,
-                        })
-                        .await
-                        .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
-                        .commit;
-                    if let Some(reason) = reason {
-                        source.reason = reason.to_owned();
-                    }
-                    if let Some(dependency) =
-                        record_levels::dependency_reason(&config_dir, project.as_ref(), &ticket).await?
-                    {
-                        source.reason = labels::reopen_dependency(&source.reason, dependency);
-                    }
-                    Some(source)
-                } else {
-                    None
-                };
-                shape::replace(&config_dir, ticket, from_stage, entries, source, &absent).await?;
-                Ok(())
-            }
-            .await;
-            OperationCompletion::Shape((ticket_id, request.reply_to, result))
-        });
-    }
-
     fn complete_reconcile(&self, completed: Option<Result<bool, JoinError>>, work: &mut SequenceWork) {
         if matches!(completed, Some(Ok(true))) && work.startup_reconcile {
             work.startup_reconcile = false;
@@ -1087,44 +1048,6 @@ impl Actor {
                     .send(Err(TicketError::ProjectValidation(Box::new(error))));
             }
         }
-    }
-
-    async fn complete_shape(&self, (ticket_id, reply, result): ShapeCompletion, launching: &mut HashSet<TicketId>) {
-        launching.remove(&ticket_id);
-        if result.is_ok() {
-            let _ = self
-                .broadcasts
-                .send(TicketBroadcast::TicketChanged {
-                    ticket_id: ticket_id.clone(),
-                })
-                .await;
-        }
-        let result = match result {
-            Ok(()) => match self.get_ticket(&ticket_id).await {
-                Ok(ticket) => {
-                    if ticket.entries.iter().any(|entry| {
-                        entry.stage_number == ticket.current_stage
-                            && entry.reopen_reason.is_some()
-                            && entry.status == EntryStatus::Upcoming
-                    }) {
-                        let context = self.bus_context.clone();
-                        let ticket_id = ticket_id.clone();
-                        tokio::spawn(async move {
-                            if let Err(error) =
-                                messages::dispatch_launch_current_stage(&context, LaunchCurrentStageInput { ticket_id })
-                                    .await
-                            {
-                                tracing::error!(%error, "Reopened ticket stage launch failed");
-                            }
-                        });
-                    }
-                    Ok(TicketResponse::UpcomingStagesSet { ticket })
-                }
-                Err(error) => Err(error),
-            },
-            Err(error) => Err(error),
-        };
-        let _ = reply.send(result);
     }
 
     async fn complete_launch(
@@ -1247,6 +1170,18 @@ impl Actor {
     }
 
     async fn handle_sequence_event(&mut self, event: SequenceEvent, work: &mut SequenceWork) {
+        let event = if let SequenceEvent::Terminal { snapshot, .. } = &event {
+            match self.human_review_event(snapshot.flow_id).await {
+                Ok(Some(event)) => event,
+                Ok(None) => event,
+                Err(error) => {
+                    tracing::warn!(%error, "Could not locate messaging review owner");
+                    return;
+                }
+            }
+        } else {
+            event
+        };
         match &event {
             SequenceEvent::SessionReady(session_id) => {
                 self.session_ready(*session_id).await;
@@ -1277,6 +1212,19 @@ impl Actor {
         }
     }
 
+    async fn human_review_event(&self, flow_id: FlowId) -> Result<Option<SequenceEvent>, TicketError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let mut rows = connection
+            .query(HUMAN_REVIEW_OWNER, (flow_id.to_string(),))
+            .await?;
+        let Some(row) = rows.next().await? else { return Ok(None) };
+        Ok(Some(SequenceEvent::Decision {
+            ticket_id: row.get(0)?,
+            stage_number: u32::try_from(row.get::<i64>(1)?).map_err(|_| TicketError::StageNumberInvalid)?,
+        }))
+    }
+
     fn start_sequence(&self, ticket: Ticket, event: SequenceEvent, work: &mut SequenceWork) {
         let ticket_id = ticket.id.clone();
         if work.startup_reconcile || !work.evaluating.insert(ticket_id.clone()) {
@@ -1296,6 +1244,7 @@ impl Actor {
         };
         match (identities, self.gate.get(), self.project.get()) {
             (Some((flow_id, execution_id)), Some(gate), Some(project)) => {
+                let discuss = self.discuss.get();
                 let config_dir = self.config_dir.clone();
                 let context = self.bus_context.clone();
                 let stage_number = ticket.current_stage;
@@ -1303,12 +1252,17 @@ impl Actor {
                 let sender = self.sequence_sender.clone();
                 let recheck_landing = matches!(event, SequenceEvent::Terminal { reconcile: true, .. });
                 work.operations.spawn(async move {
+                    if let Err(error) = review::reconcile_messaging(&config_dir, &context, gate.as_ref(), &ticket).await
+                    {
+                        tracing::warn!(%error, "Messaging review reconciliation failed");
+                    }
                     let result = engine::process(
                         &config_dir,
                         &context,
                         &SudoEffects {
                             gate: gate.as_ref(),
                             project: project.as_ref(),
+                            discuss: discuss.as_deref(),
                         },
                         ticket,
                         StageRun {
@@ -1323,7 +1277,7 @@ impl Actor {
                     // A pending landing or a failed pass is retried from the mailbox, never left stranded.
                     let retry = match &result {
                         Ok(_) => matches!(
-                            super::settle::landing_effect(&config_dir, execution_id)
+                            settle::landing_effect(&config_dir, execution_id)
                                 .await
                                 .ok()
                                 .flatten()
@@ -1387,26 +1341,6 @@ impl Actor {
                         });
                     }
                     (ticket_id, result.map(|_| false))
-                });
-            }
-            (None, Some(gate), _) => {
-                let config_dir = self.config_dir.clone();
-                let broadcasts = self.broadcasts.clone();
-                work.operations.spawn(async move {
-                    let result = match settle::decline_unstarted(&config_dir, gate.as_ref(), &ticket, false).await {
-                        Ok(changed) => {
-                            if changed {
-                                let _ = broadcasts
-                                    .send(TicketBroadcast::TicketChanged {
-                                        ticket_id: ticket_id.clone(),
-                                    })
-                                    .await;
-                            }
-                            Ok(false)
-                        }
-                        Err(error) => Err(error),
-                    };
-                    (ticket_id, result)
                 });
             }
             _ => {

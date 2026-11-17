@@ -34,6 +34,12 @@ use super::messages::{
     InterruptDelegatedStageInput, LandDelegatedStageInput, ProjectPrivilegedInterruptDelegatedStage,
     ProjectPrivilegedLandDelegatedStage,
 };
+use super::messages::{
+    PrepareStageReviewWorkspaceInput, ProjectPrivilegedPrepareStageReviewWorkspace, StageReviewWorkspacePreparedOutput,
+};
+use super::messages::{
+    ProjectPrivilegedReadPublicationContext, PublicationContextReadOutput, ReadPublicationContextInput,
+};
 use super::types::ProjectError;
 
 /// Marker for Yach's project and handed-over repository domain.
@@ -51,6 +57,7 @@ aves::domain! {
     authorization_hook = authorize_project_request;
 
     pub service ProjectSudoService {
+        ReadPublicationContext => PublicationContextRead,
         StartMachineRemoval => MachineRemovalStarted,
         ListMachineRemovals => MachineRemovalsListed,
         ListRotationDeliveries => RotationDeliveriesListed,
@@ -70,6 +77,7 @@ aves::domain! {
         SaveWorkspaceIntent => WorkspaceIntentSaved,
         SetWorkspaceCancelMode => WorkspaceCancelModeSet,
         CommitBackStage => StageCommittedBack,
+        PrepareStageReviewWorkspace => StageReviewWorkspacePrepared,
         ReadStageLanding => StageLandingRead,
         LandExecution => LandingExecuted,
         ReadWorkLocation => WorkLocationRead,

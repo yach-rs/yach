@@ -183,7 +183,7 @@ pub(crate) fn render_transcript(
         transcript = match item {
             TranscriptItem::Turn(turn) => transcript.child(render_turn(turn, controls, on_action, settings)),
             TranscriptItem::Boundary(reason) => transcript.child(render_boundary(reason)),
-            TranscriptItem::Metadata(projection) => transcript.child(render_metadata(projection)),
+            TranscriptItem::Metadata(projection) => transcript.children(render_metadata(projection)),
         };
     }
     transcript.into_any_element()
@@ -716,8 +716,9 @@ fn render_boundary(reason: &BoundaryReason) -> impl IntoElement {
     row
 }
 
-fn render_metadata(projection: &DispatchProjection) -> impl IntoElement {
-    match projection {
+/// Advertised-command updates feed the composer's picker and render nothing in the transcript.
+fn render_metadata(projection: &DispatchProjection) -> Option<AnyElement> {
+    Some(match projection {
         DispatchProjection::Unknown { method } => div()
             .child(labels::UNKNOWN_DISPATCH)
             .child(method.clone())
@@ -743,13 +744,13 @@ fn render_metadata(projection: &DispatchProjection) -> impl IntoElement {
             .into_any_element(),
         DispatchProjection::Response(_) => div().child(labels::RESPONSE_RECEIVED).into_any_element(),
         DispatchProjection::ConfigOptions(_) => div().child(labels::OPTIONS_UPDATED).into_any_element(),
-        DispatchProjection::Commands(_) => div().child(labels::COMMANDS_UPDATED).into_any_element(),
+        DispatchProjection::Commands(_) => return None,
         DispatchProjection::SessionTitle(_) => div().child(labels::SESSION_UPDATED).into_any_element(),
         DispatchProjection::StopReason(reason) => div()
             .child(labels::TURN_STOPPED)
             .child(reason.clone())
             .into_any_element(),
-    }
+    })
 }
 
 fn lifecycle_label(lifecycle: &TurnLifecycle) -> &'static str {

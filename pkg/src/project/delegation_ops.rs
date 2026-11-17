@@ -5,10 +5,10 @@ use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_stat
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
-use super::actor::{Actor, AttachCompletion};
-use super::messages::{ProjectRequest, ProjectRequestPayload, ProjectResponse};
-use super::types::{HandedOverProjectRoot, ProjectError};
-use super::workspace::HandedOverProjectRoot as WorkspaceHandedOverProjectRoot;
+use super::actor::{Actor, AttachCompletion, land_execution};
+use super::messages::{LandingOutcome, ProjectRequest, ProjectRequestPayload, ProjectResponse};
+use super::types::{HandedOverProjectRoot, ProjectError, StageReviewWorkspace};
+use super::workspace::{HandedOverProjectRoot as WorkspaceHandedOverProjectRoot, RootStore, WorkspaceError};
 
 impl Actor {
     pub(super) async fn spawn_adopt_project_task(
@@ -163,6 +163,9 @@ impl Actor {
     pub(super) fn spawn_delegated_stage_control(&self, request: ProjectRequest, reads: &mut JoinSet<()>) {
         let peer = self.delegation_peer.clone();
         let config_dir = self.config_dir.clone();
+        let landing = self.landing.clone();
+        let stage_review_lock = self.stage_review_lock.clone();
+        let hook = self.workspace_hook.clone();
         reads.spawn(async move {
             let result = async {
                 let (delegation_id, executor) = match &request.payload {
@@ -177,7 +180,6 @@ impl Actor {
                     } => (*delegation_id, executor.clone()),
                     _ => unreachable!(),
                 };
-                let peer = peer.as_ref().ok_or(ProjectError::RemoteUnavailable)?;
                 let record = super::delegation::read(&config_dir, delegation_id)
                     .await
                     .map_err(|_| ProjectError::TaskDataInvalid)?
@@ -185,6 +187,69 @@ impl Actor {
                 if record.manifest.executor != executor {
                     return Err(ProjectError::PeerIdentityMismatch);
                 }
+                if matches!(
+                    &request.payload,
+                    ProjectRequestPayload::LandDelegatedStage {
+                        decision: LandingOutcome::Accepted,
+                        ..
+                    }
+                ) {
+                    let execution = record
+                        .execution_id
+                        .ok_or(ProjectError::StartOutcomeUnknown)?;
+                    let guard = stage_review_lock.lock().await;
+                    let materialized = super::delegation::find_by_execution(&config_dir, execution)
+                        .await
+                        .map_err(|error| ProjectError::DelegationJournal(Box::new(error)))?
+                        .ok_or(ProjectError::StartOutcomeUnknown)?;
+                    if materialized.id != delegation_id {
+                        return Err(ProjectError::TaskDataInvalid);
+                    }
+                    let root_id = if materialized.local_materialization_phase == "ready" {
+                        materialized
+                            .local_ready_root_id
+                            .ok_or(WorkspaceError::RootRecordNotFound)?
+                    } else {
+                        match super::stage_review::prepare_returned(
+                            &config_dir,
+                            record.manifest.project_id.clone(),
+                            record.manifest.flow_id,
+                            execution,
+                            materialized,
+                            hook.as_deref(),
+                        )
+                        .await?
+                        {
+                            StageReviewWorkspace::Ready { root_id, .. } => root_id,
+                            StageReviewWorkspace::Pending { .. } => {
+                                return Err(WorkspaceError::LandingIncomplete.into());
+                            }
+                        }
+                    };
+                    let root = RootStore::new(&config_dir).load(&root_id).await?;
+                    if root.root_id != root_id
+                        || root.flow_id != record.manifest.flow_id
+                        || root.execution_id != execution
+                    {
+                        return Err(WorkspaceError::JobRecordExecutionMismatch.into());
+                    }
+                    drop(guard);
+                    land_execution(landing, execution, LandingOutcome::Accepted).await?;
+                    let peer = peer.as_ref().ok_or(ProjectError::RemoteUnavailable)?;
+                    let output = peer
+                        .land_delegation(
+                            executor,
+                            super::messages::LandDelegationInput {
+                                controller: record.manifest.controller,
+                                delegation_id,
+                                decision: LandingOutcome::Discarded,
+                            },
+                        )
+                        .await
+                        .map_err(|_| ProjectError::RemoteUnavailable)?;
+                    return Ok(ProjectResponse::DelegationUpdated { record: output.record });
+                }
+                let peer = peer.as_ref().ok_or(ProjectError::RemoteUnavailable)?;
                 let controller = record.manifest.controller;
                 let output = match request.payload {
                     ProjectRequestPayload::LandDelegatedStage { decision, .. } => {

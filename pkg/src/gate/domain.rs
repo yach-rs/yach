@@ -4,19 +4,20 @@ use aves::runtime::{ConstructionFacade, DomainCallbacks, DomainDescriptorFactory
 use aves::utils::errors::SharedInfraError;
 
 use crate::application_ui::labels::gate as labels;
-use crate::enclave::EnclaveManagementService;
 use crate::utils::events::YachBroadcast;
 
 use super::handle;
 use super::messages::{
-    AddSonyaDenialInput, ApproveInput, DeclineInput, EvaluateGateInput, EvaluateSonyaAuthorityInput, GateBroadcast,
-    GateDecisionRecordedOutput, GateDecisionsListedOutput, GateEvaluatedOutput, GatePrivilegedAddSonyaDenial,
-    GatePrivilegedApprove, GatePrivilegedDecline, GatePrivilegedEvaluateGate, GatePrivilegedEvaluateSonyaAuthority,
-    GatePrivilegedListDecisions, GatePrivilegedListUnlockCandidates, GatePrivilegedOverrideGate,
-    GatePrivilegedReadSonyaAuthority, GatePrivilegedRemoveSonyaDenial, GatePrivilegedSetSonyaGeneralGrant, GateRequest,
-    GateRequestPayload, GateSudoServicePrivilegeMapping, ListDecisionsInput, ListUnlockCandidatesInput,
-    OverrideGateInput, ReadSonyaAuthorityInput, RemoveSonyaDenialInput, SetSonyaGeneralGrantInput,
-    SonyaAuthorityEvaluatedOutput, SonyaAuthorityReadOutput, SonyaAuthorityUpdatedOutput, UnlockCandidatesListedOutput,
+    ApproveInput, AssignRoleInput, CastUserVoteInput, DeletePolicyInput, DeleteRoleInput, EvaluateGateInput,
+    GateBroadcast, GateDecisionRecordedOutput, GateDecisionsListedOutput, GateEvaluatedOutput, GatePolicyDeletedOutput,
+    GatePolicyUpsertedOutput, GatePrivilegedApprove, GatePrivilegedAssignRole, GatePrivilegedCastUserVote,
+    GatePrivilegedDeletePolicy, GatePrivilegedDeleteRole, GatePrivilegedEvaluateGate, GatePrivilegedListDecisions,
+    GatePrivilegedListUnlockCandidates, GatePrivilegedOverrideGate, GatePrivilegedRecordReviewVote,
+    GatePrivilegedUnassignRole, GatePrivilegedUpsertPolicy, GatePrivilegedUpsertRole, GateRequest, GateRequestPayload,
+    GateRoleAssignedOutput, GateRoleDeletedOutput, GateRoleUnassignedOutput, GateRoleUpsertedOutput,
+    GateSudoServicePrivilegeMapping, GateVoteRecordedOutput, ListDecisionsInput, ListUnlockCandidatesInput,
+    OverrideGateInput, RecordReviewVoteInput, UnassignRoleInput, UnlockCandidatesListedOutput, UpsertPolicyInput,
+    UpsertRoleInput,
 };
 use super::types::GateError;
 
@@ -37,17 +38,21 @@ aves::domain! {
         ListDecisions => GateDecisionsListed,
         ListUnlockCandidates => UnlockCandidatesListed,
         Approve => GateDecisionRecorded,
-        Decline => GateDecisionRecorded,
         OverrideGate => GateDecisionRecorded,
-        ReadSonyaAuthority => SonyaAuthorityRead,
-        SetSonyaGeneralGrant => SonyaAuthorityUpdated,
-        AddSonyaDenial => SonyaAuthorityUpdated,
-        RemoveSonyaDenial => SonyaAuthorityUpdated,
-        EvaluateSonyaAuthority => SonyaAuthorityEvaluated,
+        CastUserVote => GateVoteRecorded,
+        RecordReviewVote => GateVoteRecorded,
+        UpsertRole => GateRoleUpserted,
+        DeleteRole => GateRoleDeleted,
+        AssignRole => GateRoleAssigned,
+        UnassignRole => GateRoleUnassigned,
+        UpsertPolicy => GatePolicyUpserted,
+        DeletePolicy => GatePolicyDeleted,
     }
 
     outbound GateBroadcast => GateBroadcast {
         DecisionRecorded { ticket_id, stage_number, decision } => DecisionRecorded { ticket_id, stage_number, decision },
+        VoteRecorded { ticket_id, stage_number, vote } => VoteRecorded { ticket_id, stage_number, vote },
+        EvaluationChanged { ticket_id, stage_number, execution_id, evaluation } => EvaluationChanged { ticket_id, stage_number, execution_id, evaluation },
     }
 }
 
@@ -83,8 +88,8 @@ where
                 .0
                 .clone();
             let service: ServicePublisher<dyn GateSudoService> = facade.publisher();
-            let enclave = facade.reader::<dyn EnclaveManagementService>();
-            let future = handle::new(facade.bus_mut(), config_dir, service, enclave);
+            let identity = facade.reader::<dyn corv::DiscussIdentityService>();
+            let future = handle::new(facade.bus_mut(), config_dir, service, identity);
             Box::pin(async move {
                 let handler = future.await;
                 tokio::spawn(async move { handler.run().await });

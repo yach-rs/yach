@@ -6,13 +6,14 @@ use aves::auth::MachineIssuerId;
 use aves::bus::BusRpcContext;
 use aves::flow::{AbortInput, FlowError, FlowExecutionId, FlowExecutionStatus, FlowId, dispatch_abort};
 use aves::utils::database::connect_database;
+use corv::DiscussStreamingService;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use crate::gate::{
-    DecisionKind, EvaluateGateInput, GateDecision, GateEvaluation, GateRule, GateSudoService, ListDecisionsInput,
-    StageOutcomeEvidence,
+    DecisionKind, EvaluateGateInput, GateDecision, GateEvaluation, GatePolicySelection, GateSudoService,
+    ListDecisionsInput, StageOutcomeEvidence,
 };
 use crate::project::workspace::WorkspaceCancelMode;
 use crate::project::{
@@ -22,6 +23,7 @@ use crate::project::{
 use crate::utils::database::open_local_db;
 
 use super::completion::{SequenceEvent, flow_completion};
+use super::interactive_node::ensure_reconciliation;
 use super::messages::TicketBroadcast;
 use super::types::{
     CloseReason, EntryStatus, FinishedStage, SequenceDefinition, StageLandingState, Ticket, TicketEntry, TicketError,
@@ -33,7 +35,6 @@ const FINISH_STAGE: &str = include_str!("queries/finish_stage.sql");
 const ADVANCE_TICKET: &str = include_str!("queries/advance_ticket.sql");
 const NEXT_STAGE: &str = include_str!("queries/next_stage.sql");
 const RECORD_DECISION_DELIVERY: &str = include_str!("queries/record_decision_delivery.sql");
-const DECLINE_UPCOMING: &str = include_str!("queries/decline_upcoming.sql");
 const DECLINE_TICKET: &str = include_str!("queries/decline_ticket.sql");
 const COMPLETE_SETTLE: &str = include_str!("queries/complete_settle.sql");
 const CLEAR_MISSING_SETTLE: &str = include_str!("queries/clear_missing_settle.sql");
@@ -84,10 +85,30 @@ pub(super) struct StageRun {
 /// External effects one stage settlement makes; the seam lets tests stub them.
 #[async_trait::async_trait]
 pub(super) trait StageEffects: Send + Sync {
+    async fn quiesce_writers(
+        &self,
+        config_dir: &Path,
+        context: &BusRpcContext,
+        ticket: &Ticket,
+        run: StageRun,
+    ) -> Result<super::review::WritersState, TicketError> {
+        super::review::quiesce_writers(config_dir, context, None, ticket, run).await
+    }
+    async fn reconcile_blocked(&self, _config_dir: &Path, _context: &BusRpcContext, _ticket: &Ticket, _run: StageRun) {}
+    async fn dispatch_reviews(
+        &self,
+        _config_dir: &Path,
+        _context: &BusRpcContext,
+        _ticket: &Ticket,
+        _run: StageRun,
+    ) -> Result<(), TicketError> {
+        Ok(())
+    }
     async fn list_decisions(&self, ticket_id: &str, stage_number: u32) -> Result<Vec<GateDecision>, TicketError>;
     async fn evaluate_gate(
         &self,
-        rule: GateRule,
+        project_id: String,
+        selection: GatePolicySelection,
         evidence: StageOutcomeEvidence,
     ) -> Result<GateEvaluation, TicketError>;
     async fn read_stage_landing(
@@ -118,10 +139,34 @@ pub(super) trait StageEffects: Send + Sync {
 pub(super) struct SudoEffects<'a> {
     pub(super) gate: &'a dyn GateSudoService,
     pub(super) project: &'a dyn ProjectSudoService,
+    pub(super) discuss: Option<&'a dyn DiscussStreamingService>,
 }
 
 #[async_trait::async_trait]
 impl StageEffects for SudoEffects<'_> {
+    async fn quiesce_writers(
+        &self,
+        config_dir: &Path,
+        context: &BusRpcContext,
+        ticket: &Ticket,
+        run: StageRun,
+    ) -> Result<super::review::WritersState, TicketError> {
+        super::review::quiesce_writers(config_dir, context, self.discuss, ticket, run).await
+    }
+    async fn reconcile_blocked(&self, config_dir: &Path, context: &BusRpcContext, ticket: &Ticket, run: StageRun) {
+        if let Err(error) = ensure_reconciliation(config_dir, context, self.project, self.discuss, ticket, run).await {
+            tracing::warn!(%error, "Sonya reconciliation failed");
+        }
+    }
+    async fn dispatch_reviews(
+        &self,
+        config_dir: &Path,
+        context: &BusRpcContext,
+        ticket: &Ticket,
+        run: StageRun,
+    ) -> Result<(), TicketError> {
+        super::review::dispatch_agents(config_dir, context, self.gate, self.project, ticket, run).await
+    }
     async fn list_decisions(&self, ticket_id: &str, stage_number: u32) -> Result<Vec<GateDecision>, TicketError> {
         let output = self
             .gate
@@ -135,12 +180,17 @@ impl StageEffects for SudoEffects<'_> {
 
     async fn evaluate_gate(
         &self,
-        rule: GateRule,
+        project_id: String,
+        selection: GatePolicySelection,
         evidence: StageOutcomeEvidence,
     ) -> Result<GateEvaluation, TicketError> {
         let output = self
             .gate
-            .evaluate_gate(EvaluateGateInput { rule, evidence })
+            .evaluate_gate(EvaluateGateInput {
+                project_id,
+                selection,
+                evidence,
+            })
             .await?;
         Ok(output.evaluation)
     }
@@ -282,16 +332,27 @@ pub(super) async fn process(
                 ticket_id: ticket.id.0.clone(),
                 stage_number,
                 execution_id,
+                flow_id,
                 flow_completed: true,
             };
-            let evaluation = if decision_kind == Some(DecisionKind::Decline) {
-                GateEvaluation::WaitingForWork
-            } else {
-                effects.evaluate_gate(stage.gate, evidence).await?
-            };
+            let evaluation = effects
+                .evaluate_gate(ticket.project_id.0.clone(), stage.gate.clone(), evidence)
+                .await?;
+            if evaluation == GateEvaluation::Blocked {
+                effects
+                    .reconcile_blocked(config_dir, context, &ticket, run)
+                    .await;
+            }
+            if matches!(stage.gate, GatePolicySelection::Quorum { .. })
+                && matches!(evaluation, GateEvaluation::WaitingForApproval | GateEvaluation::Blocked)
+                && let Err(error) = effects
+                    .dispatch_reviews(config_dir, context, &ticket, run)
+                    .await
+            {
+                tracing::warn!(%error, "Agent review dispatch failed");
+            }
             let outcome = match entry.status {
                 EntryStatus::Finished { outcome } => outcome,
-                _ if decision_kind == Some(DecisionKind::Decline) => FinishedStage::Declined,
                 _ if decision_kind == Some(DecisionKind::Override) => FinishedStage::OverrideSettled,
                 _ => FinishedStage::Completed,
             };
@@ -310,7 +371,6 @@ pub(super) async fn process(
     };
     // Settle the disposition durably first, then hand it to Project; an unavailable receiver leaves the effect pending.
     let disposition = match (decision_kind, publication, evaluation) {
-        (Some(DecisionKind::Decline), _, _) => Some((LandingOutcome::Discarded, "decline")),
         (_, true, _) => Some((
             if completion.status == FlowExecutionStatus::Succeeded {
                 LandingOutcome::Accepted
@@ -338,9 +398,19 @@ pub(super) async fn process(
             .as_deref()
             != Some("landed")
         {
-            match super::settle::land(config_dir, effects, &ticket, entry, execution_id, settled).await {
-                Ok(()) => super::settle::mark_landing_landed(config_dir, execution_id).await?,
-                Err(error) => tracing::warn!(%error, "Landing handoff left pending"),
+            let ready = publication
+                || settled != LandingOutcome::Accepted
+                || matches!(
+                    effects
+                        .quiesce_writers(config_dir, context, &ticket, run)
+                        .await?,
+                    super::review::WritersState::Ready
+                );
+            if ready {
+                match super::settle::land(config_dir, effects, &ticket, entry, execution_id, settled).await {
+                    Ok(()) => super::settle::mark_landing_landed(config_dir, execution_id).await?,
+                    Err(error) => tracing::warn!(%error, "Landing handoff left pending"),
+                }
             }
         }
     }
@@ -363,8 +433,7 @@ pub(super) async fn process(
         == Some("landed");
     let effect_landed = persisted_landed;
     let settle_claim = super::settle::claim(config_dir, &ticket, entry, flow_id, execution_id).await?;
-    let declined = decision_kind == Some(DecisionKind::Decline)
-        || (publication && completion.status != FlowExecutionStatus::Succeeded);
+    let declined = publication && completion.status != FlowExecutionStatus::Succeeded;
     let decline_ready = declined && effect_landed;
     let can_advance = !declined && evaluation == GateEvaluation::Open && effect_landed;
     persist_sequence(
@@ -515,17 +584,9 @@ async fn persist_sequence(
         }
     }
     if decline_ready {
-        let never_started = serde_json::to_string(&EntryStatus::NeverStartedDeclined)?;
         let closed = serde_json::to_string(&TicketState::Closed {
-            reason: if publication {
-                CloseReason::PublicationFailed
-            } else {
-                CloseReason::Declined
-            },
+            reason: CloseReason::PublicationFailed,
         })?;
-        transaction
-            .execute(DECLINE_UPCOMING, (ticket.id.0.as_str(), stage, never_started))
-            .await?;
         transaction
             .execute(DECLINE_TICKET, (ticket.id.0.as_str(), stage, closed))
             .await?;
@@ -577,7 +638,8 @@ mod tests {
 
     use super::{StageEffects, StageRun, process};
     use crate::gate::{
-        ApprovalBasis, DecisionKind, DecisionSigner, GateDecision, GateEvaluation, GateRule, StageOutcomeEvidence,
+        ApprovalBasis, DecisionKind, DecisionSigner, GateDecision, GateEvaluation, GatePolicySelection,
+        StageOutcomeEvidence,
     };
     use crate::project::{LandingOutcome, ProjectLandingState};
     use crate::ticket::types::{
@@ -624,7 +686,8 @@ mod tests {
 
         async fn evaluate_gate(
             &self,
-            _rule: GateRule,
+            _project_id: String,
+            _selection: GatePolicySelection,
             _evidence: StageOutcomeEvidence,
         ) -> Result<GateEvaluation, TicketError> {
             Ok(GateEvaluation::Open)
@@ -704,7 +767,7 @@ mod tests {
         let definition = SequenceDefinition::Stage {
             stage: StageDefinition {
                 child: ChildSource::Referenced { flow_id },
-                gate: GateRule::FlowCompletesWithApproval,
+                gate: GatePolicySelection::UserOpen,
                 permission_set_ids: Vec::new(),
             },
         };
@@ -856,7 +919,7 @@ mod tests {
             flow_id,
             execution_id,
         };
-        let failing = StubEffects::new(vec![decision(DecisionKind::Decline)], true);
+        let failing = StubEffects::new(vec![decision(DecisionKind::Override)], true);
         process(
             directory.path(),
             &BusRpcContext::unavailable(),
@@ -870,14 +933,14 @@ mod tests {
         .unwrap();
         assert_eq!(
             *failing.remote_landed.lock().unwrap(),
-            vec![(delegation_id, LandingOutcome::Discarded)]
+            vec![(delegation_id, LandingOutcome::Accepted)]
         );
         assert!(failing.landed().is_empty());
         assert_eq!(
             disposition(directory.path(), execution_id).await.as_deref(),
-            Some("discarded|decline|pending")
+            Some("accepted|override|pending")
         );
-        let recovered = StubEffects::new(vec![decision(DecisionKind::Decline)], false);
+        let recovered = StubEffects::new(vec![decision(DecisionKind::Override)], false);
         process(
             directory.path(),
             &BusRpcContext::unavailable(),
@@ -891,11 +954,11 @@ mod tests {
         .unwrap();
         assert_eq!(
             *recovered.remote_landed.lock().unwrap(),
-            vec![(delegation_id, LandingOutcome::Discarded)]
+            vec![(delegation_id, LandingOutcome::Accepted)]
         );
         assert_eq!(
             disposition(directory.path(), execution_id).await.as_deref(),
-            Some("discarded|decline|landed")
+            Some("accepted|override|landed")
         );
     }
 
@@ -945,51 +1008,6 @@ mod tests {
             stage_status(directory.path()).await.as_deref(),
             Some(finished(FinishedStage::OverrideSettled).as_str())
         );
-    }
-
-    #[tokio::test]
-    async fn decline_on_completed_flow_settles_discarded_and_closes_ticket() {
-        let directory = tempdir().unwrap();
-        apply_all_migrations(directory.path()).await.unwrap();
-        let flow_id = FlowId(Uuid::new_v4());
-        let execution_id = FlowExecutionId(Uuid::new_v4());
-        let ticket = ticket_fixture(EntryStatus::Running, flow_id, execution_id);
-        seed(directory.path(), &ticket).await;
-        complete_flow(directory.path(), flow_id, execution_id, "Succeeded").await;
-        let effects = StubEffects::new(vec![decision(DecisionKind::Decline)], false);
-        let (broadcasts, _receiver) = mpsc::channel(8);
-
-        let advanced = process(
-            directory.path(),
-            &BusRpcContext::unavailable(),
-            &effects,
-            ticket,
-            StageRun {
-                stage_number: 1,
-                flow_id,
-                execution_id,
-            },
-            false,
-            &broadcasts,
-        )
-        .await
-        .unwrap();
-
-        assert!(!advanced);
-        assert_eq!(effects.landed(), vec![LandingOutcome::Discarded]);
-        assert_eq!(
-            disposition(directory.path(), execution_id).await.as_deref(),
-            Some("discarded|decline|landed")
-        );
-        assert_eq!(
-            stage_status(directory.path()).await.as_deref(),
-            Some(finished(FinishedStage::Declined).as_str())
-        );
-        let closed = serde_json::to_string(&TicketState::Closed {
-            reason: CloseReason::Declined,
-        })
-        .unwrap();
-        assert_eq!(ticket_state(directory.path()).await.as_deref(), Some(closed.as_str()));
     }
 
     #[tokio::test]
@@ -1180,201 +1198,6 @@ mod tests {
             stage_status(directory.path()).await.as_deref(),
             Some(finished(FinishedStage::Completed).as_str())
         );
-    }
-
-    #[tokio::test]
-    async fn decline_during_running_flow_waits_for_abort_then_discards_and_closes() {
-        let directory = tempdir().unwrap();
-        apply_all_migrations(directory.path()).await.unwrap();
-        let flow_id = FlowId(Uuid::new_v4());
-        let execution_id = FlowExecutionId(Uuid::new_v4());
-        let ticket = ticket_fixture(EntryStatus::Running, flow_id, execution_id);
-        seed(directory.path(), &ticket).await;
-        let effects = StubEffects::new(vec![decision(DecisionKind::Decline)], false);
-        let (broadcasts, _receiver) = mpsc::channel(8);
-        let run = StageRun {
-            stage_number: 1,
-            flow_id,
-            execution_id,
-        };
-
-        let result = process(
-            directory.path(),
-            &BusRpcContext::unavailable(),
-            &effects,
-            ticket.clone(),
-            run,
-            false,
-            &broadcasts,
-        )
-        .await;
-        assert!(result.is_err());
-        assert_eq!(effects.archived(), 1);
-        assert!(
-            effects.landed().is_empty(),
-            "a decline does not discard before the aborted run completes"
-        );
-        assert_eq!(disposition(directory.path(), execution_id).await, None);
-
-        complete_flow(directory.path(), flow_id, execution_id, "Aborted").await;
-        let advanced = process(
-            directory.path(),
-            &BusRpcContext::unavailable(),
-            &effects,
-            ticket,
-            run,
-            false,
-            &broadcasts,
-        )
-        .await
-        .unwrap();
-        assert!(!advanced);
-        assert_eq!(effects.archived(), 1, "the cancel mode is selected once per run");
-        assert_eq!(effects.landed(), vec![LandingOutcome::Discarded]);
-        assert_eq!(
-            disposition(directory.path(), execution_id).await.as_deref(),
-            Some("discarded|decline|landed")
-        );
-        assert_eq!(
-            stage_status(directory.path()).await.as_deref(),
-            Some(finished(FinishedStage::Declined).as_str())
-        );
-        let closed = serde_json::to_string(&TicketState::Closed {
-            reason: CloseReason::Declined,
-        })
-        .unwrap();
-        assert_eq!(ticket_state(directory.path()).await.as_deref(), Some(closed.as_str()));
-    }
-
-    #[tokio::test]
-    async fn decline_landing_failure_keeps_ticket_open_until_discard_lands() {
-        let directory = tempdir().unwrap();
-        apply_all_migrations(directory.path()).await.unwrap();
-        let flow_id = FlowId(Uuid::new_v4());
-        let execution_id = FlowExecutionId(Uuid::new_v4());
-        let ticket = ticket_fixture(EntryStatus::Running, flow_id, execution_id);
-        seed(directory.path(), &ticket).await;
-        complete_flow(directory.path(), flow_id, execution_id, "Succeeded").await;
-        let (broadcasts, _receiver) = mpsc::channel(8);
-        let run = StageRun {
-            stage_number: 1,
-            flow_id,
-            execution_id,
-        };
-
-        let failing = StubEffects::new(vec![decision(DecisionKind::Decline)], true);
-        let advanced = process(
-            directory.path(),
-            &BusRpcContext::unavailable(),
-            &failing,
-            ticket.clone(),
-            run,
-            false,
-            &broadcasts,
-        )
-        .await
-        .unwrap();
-        assert!(!advanced);
-        assert_eq!(failing.landed(), vec![LandingOutcome::Discarded]);
-        assert_eq!(
-            disposition(directory.path(), execution_id).await.as_deref(),
-            Some("discarded|decline|pending")
-        );
-        let active = serde_json::to_string(&TicketState::Active).unwrap();
-        assert_eq!(ticket_state(directory.path()).await.as_deref(), Some(active.as_str()));
-        let running = serde_json::to_string(&EntryStatus::Running).unwrap();
-        assert_eq!(stage_status(directory.path()).await.as_deref(), Some(running.as_str()));
-
-        // The decline is not final until Project confirms the discard; the retry then closes the ticket.
-        let recovered = StubEffects::new(vec![decision(DecisionKind::Decline)], false);
-        let advanced = process(
-            directory.path(),
-            &BusRpcContext::unavailable(),
-            &recovered,
-            ticket,
-            run,
-            false,
-            &broadcasts,
-        )
-        .await
-        .unwrap();
-        assert!(!advanced);
-        assert_eq!(recovered.landed(), vec![LandingOutcome::Discarded]);
-        assert_eq!(
-            disposition(directory.path(), execution_id).await.as_deref(),
-            Some("discarded|decline|landed")
-        );
-        assert_eq!(
-            stage_status(directory.path()).await.as_deref(),
-            Some(finished(FinishedStage::Declined).as_str())
-        );
-        let closed = serde_json::to_string(&TicketState::Closed {
-            reason: CloseReason::Declined,
-        })
-        .unwrap();
-        assert_eq!(ticket_state(directory.path()).await.as_deref(), Some(closed.as_str()));
-    }
-
-    #[tokio::test]
-    async fn restart_with_conflicting_decline_fails_and_keeps_first_settled_landing() {
-        let directory = tempdir().unwrap();
-        apply_all_migrations(directory.path()).await.unwrap();
-        let flow_id = FlowId(Uuid::new_v4());
-        let execution_id = FlowExecutionId(Uuid::new_v4());
-        let ticket = ticket_fixture(EntryStatus::Running, flow_id, execution_id);
-        seed(directory.path(), &ticket).await;
-        complete_flow(directory.path(), flow_id, execution_id, "Succeeded").await;
-        let (broadcasts, _receiver) = mpsc::channel(8);
-        let run = StageRun {
-            stage_number: 1,
-            flow_id,
-            execution_id,
-        };
-
-        let failing = StubEffects::new(vec![decision(DecisionKind::Override)], true);
-        process(
-            directory.path(),
-            &BusRpcContext::unavailable(),
-            &failing,
-            ticket,
-            run,
-            false,
-            &broadcasts,
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            disposition(directory.path(), execution_id).await.as_deref(),
-            Some("accepted|override|pending")
-        );
-
-        // A restart reads the stored Finished stage; a conflicting decline must fail before any Project call.
-        let restarted_ticket = ticket_fixture(
-            EntryStatus::Finished {
-                outcome: FinishedStage::OverrideSettled,
-            },
-            flow_id,
-            execution_id,
-        );
-        let restarted = StubEffects::new(vec![decision(DecisionKind::Decline)], false);
-        let result = process(
-            directory.path(),
-            &BusRpcContext::unavailable(),
-            &restarted,
-            restarted_ticket,
-            run,
-            false,
-            &broadcasts,
-        )
-        .await;
-        assert!(matches!(result, Err(TicketError::LandingDispositionConflict)));
-        assert!(restarted.landed().is_empty());
-        assert_eq!(
-            disposition(directory.path(), execution_id).await.as_deref(),
-            Some("accepted|override|pending")
-        );
-        let active = serde_json::to_string(&TicketState::Active).unwrap();
-        assert_eq!(ticket_state(directory.path()).await.as_deref(), Some(active.as_str()));
     }
 
     #[tokio::test]

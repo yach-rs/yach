@@ -13,6 +13,7 @@ use aves::machine::{ContentHash, ContentPeer, ContentRoot, EncryptedContent, Mac
 use gix::ObjectId;
 use uuid::Uuid;
 
+use super::serve::{PackRequest, generate_from, open_project};
 use super::store::{
     RefPublication, ensure_supported_hash, open_or_init, publish_ref_create_only, store_path, validate_ref_name,
 };
@@ -277,10 +278,60 @@ pub(super) fn ingest_blocking(store: &Path, request: LocalPackIngest) -> Result<
         let repo = open_or_init(store)?;
         ensure_supported_hash(&repo)?
     };
-    let pack_dir = store.join("objects").join("pack");
+    ingest_objects(
+        store,
+        &store.join("objects"),
+        hash,
+        &request.pack_path,
+        &request.wanted,
+        false,
+    )?;
+
+    let mut repo = gix::open(store).map_err(git_error)?;
+    let ref_publication = publish_ref_create_only(&mut repo, &request.ref_name, request.target)?;
+    Ok(TransferOutcome {
+        target: request.target,
+        ref_publication,
+    })
+}
+
+/// Imports a frozen transfer-store commit into an existing project without publishing a ref.
+pub(in crate::project) fn import_commit(store: &Path, commit: ObjectId, project: &Path) -> Result<(), TransferError> {
+    let repo = open_project(project)?;
+    let hash = ensure_supported_hash(&repo)?;
+    let objects = repo.git_dir().join("objects");
+    let serve = store
+        .parent()
+        .ok_or(TransferError::PreparedInvalid)?
+        .join("serve");
+    let pack = generate_from(
+        store,
+        &PackRequest {
+            wants: vec![commit],
+            haves: Vec::new(),
+        },
+        &serve,
+        true,
+    )?;
+    let _scratch = Scratch(pack.path.clone());
+    let result = ingest_objects(project, &objects, hash, &pack.path, &[commit], true);
+    remove_scratch(&pack.path)?;
+    result
+}
+
+/// Writes and verifies a complete pack in an object database without publishing a ref.
+fn ingest_objects(
+    root: &Path,
+    objects: &Path,
+    hash: gix::hash::Kind,
+    pack_path: &Path,
+    wanted: &[ObjectId],
+    project: bool,
+) -> Result<(), TransferError> {
+    let pack_dir = objects.join("pack");
     std::fs::create_dir_all(&pack_dir).map_err(io_at(&pack_dir))?;
 
-    let file = File::open(&request.pack_path).map_err(io_at(&request.pack_path))?;
+    let file = File::open(pack_path).map_err(io_at(pack_path))?;
     let mut input = BufReader::new(file);
     let interrupt = AtomicBool::new(false);
     let mut progress = gix::progress::Discard;
@@ -305,9 +356,12 @@ pub(super) fn ingest_blocking(store: &Path, request: LocalPackIngest) -> Result<
     // into place, and not when the data file already existed). A pre-existing pack is never
     // deleted by this function.
     let created = outcome.keep_path.is_some();
-    let verified = gix::open(store)
-        .map_err(git_error)
-        .and_then(|repo| verify_closure(&repo, &request.wanted));
+    let verified = if project {
+        open_project(root)
+    } else {
+        gix::open(root).map_err(git_error)
+    }
+    .and_then(|repo| verify_closure(&repo, wanted));
     if let Err(error) = verified {
         if created {
             discard_created_pack(&outcome);
@@ -318,12 +372,7 @@ pub(super) fn ingest_blocking(store: &Path, request: LocalPackIngest) -> Result<
         std::fs::remove_file(keep).map_err(io_at(keep))?;
     }
 
-    let mut repo = gix::open(store).map_err(git_error)?;
-    let ref_publication = publish_ref_create_only(&mut repo, &request.ref_name, request.target)?;
-    Ok(TransferOutcome {
-        target: request.target,
-        ref_publication,
-    })
+    Ok(())
 }
 
 /// Removes the pack, index and keep files that this ingest call created, after a failed verification.
@@ -466,7 +515,7 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let repo = gix::init(project.path()).unwrap();
         let tree = repo
-            .write_object(&gix::objs::Tree::default())
+            .write_object(gix::objs::Tree::default())
             .unwrap()
             .detach();
         let commit = repo

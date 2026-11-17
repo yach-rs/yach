@@ -123,7 +123,7 @@ mod tests {
                     "state":"active", "currentStage":1, "entries":[{
                         "stageNumber":1, "definition":{"stage":{"stage":{
                             "child":{"interactive":{"config":{"provider":"test"}}},
-                            "gate":"flowCompletesWithApproval", "permissionSetIds":[]}}},
+                            "gate":"userOpen", "permissionSetIds":[]}}},
                         "status":"upcoming", "childFlowId":null, "executionId":null, "sessionId":null}]},
                 "projectName":"Test", "gates":[null],
                 "currentFact":{"kind":"waiting", "text":"Waiting"},
@@ -171,7 +171,7 @@ mod tests {
                         "stageNumber":1,
                         "definition":{"stage":{"stage":{
                             "child":{"interactive":{"config":{"provider":"test"}}},
-                            "gate":"flowCompletesWithApproval", "permissionSetIds":[]}}},
+                            "gate":"userOpen", "permissionSetIds":[]}}},
                         "status":"upcoming", "childFlowId":flow, "executionId":execution, "sessionId":null}]},
                 "projectName":"Test", "gates":[null],
                 "currentFact":{"kind":"waiting", "text":"Waiting"},

@@ -1,0 +1,1 @@
+SELECT id FROM gate_decisions WHERE ticket_id=?1 AND stage_number=?2 AND kind='approval' AND signer='user' AND basis_ticket_id=?1 AND basis_stage_number=?2 AND basis_execution_id=?3 ORDER BY recorded_at DESC, rowid DESC LIMIT 1;

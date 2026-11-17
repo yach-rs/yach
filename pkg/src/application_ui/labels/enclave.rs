@@ -1,6 +1,15 @@
 //! Root custody display text for the enclave domain.
 
 pub(crate) const ROOT_ALREADY_EXISTS: &str = "A root already exists; creation was refused.";
+pub(crate) const CREDENTIAL_LOCKED: &str = "Unlock the root to use credentials.";
+pub(crate) const CREDENTIAL_ROOTLESS: &str = "Create a root to use credentials.";
+pub(crate) const CREDENTIAL_PLAINTEXT: &str = "Add a wrapping to the root to use credentials.";
+pub(crate) const CREDENTIAL_PENDING: &str = "Complete the root transition before using credentials.";
+pub(crate) const CREDENTIAL_MISSING: &str = "The credential does not exist.";
+pub(crate) const CREDENTIAL_INVENTORY_CORRUPT: &str = "The credential inventory is corrupt.";
+pub(crate) const CREDENTIAL_PAYLOAD_CORRUPT: &str = "The credential payload is missing or corrupt.";
+pub(crate) const CREDENTIAL_ORIGIN_MISMATCH: &str = "The requested origin is not permitted for this credential.";
+pub(crate) const CREDENTIAL_ORIGIN_INVALID: &str = "The credential origin must be a valid HTTPS URL.";
 pub(crate) const ROOT_NOT_FOUND: &str = "No root exists.";
 pub(crate) const ROOT_NOT_LOCKABLE: &str = "The plaintext root cannot be locked.";
 pub(crate) const ROOT_INCONSISTENT: &str = "The root custody record is inconsistent; the operation was refused.";
@@ -28,6 +37,9 @@ pub(crate) const ROOT_COMPENSATION_FAILED: &str =
 pub(crate) const ROOT_CHANNEL_SEND: &str = "The enclave channel could not send the request.";
 pub(crate) const ROOT_CHANNEL_RECEIVE: &str = "The enclave channel did not return a response.";
 pub(crate) const ROOT_SERVICE_PUBLISH_FAILED: &str = "The enclave management service could not be published.";
+pub(crate) const CREDENTIAL_SERVICE_PUBLISH_FAILED: &str = "The enclave credential service could not be published.";
+pub(crate) const PUBLISHING_CREDENTIAL_SERVICE_PUBLISH_FAILED: &str =
+    "The publishing credential service could not be published.";
 pub(crate) const ROOT_DISPATCH_CONTEXT_INVALID: &str = "The enclave request context is invalid.";
 pub(crate) const ROOT_AUTHENTICATION_FAILED: &str = "The enclave request could not be authenticated.";
 pub(crate) const ROOT_UNEXPECTED_RESPONSE: &str = "The enclave returned an unexpected response.";

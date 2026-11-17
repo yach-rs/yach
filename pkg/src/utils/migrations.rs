@@ -4,7 +4,7 @@ use aves::utils::database::{DatabaseError, Migration, MigrationRunner};
 
 use super::database::open_local_db;
 
-const MIGRATIONS: [Migration; 56] = [
+const MIGRATIONS: [Migration; 58] = [
     Migration {
         version: 1,
         name: "tasks",
@@ -285,6 +285,16 @@ const MIGRATIONS: [Migration; 56] = [
         name: "gate_decision_signers",
         sql: include_str!("../../migrations/0065_gate_decision_signers.sql"),
     },
+    Migration {
+        version: 66,
+        name: "publishing",
+        sql: include_str!("../../migrations/0066_publishing.sql"),
+    },
+    Migration {
+        version: 67,
+        name: "gate_quorum",
+        sql: include_str!("../../migrations/0067_gate_quorum.sql"),
+    },
 ];
 
 pub(crate) async fn apply_all_migrations(config_dir: &Path) -> Result<(), DatabaseError> {
@@ -392,6 +402,8 @@ mod tests {
             (63, "rotation_outbox"),
             (64, "delegated_sessions"),
             (65, "gate_decision_signers"),
+            (66, "publishing"),
+            (67, "gate_quorum"),
         ];
         for (expected_version, expected_name) in expected {
             let version = versions.next().await.unwrap().unwrap();

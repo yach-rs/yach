@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use aves::auth::MachineIssuerId;
 use aves::bus::BusRpcContext;
-use aves::flow::FlowExecutionId;
+use aves::flow::{FlowExecutionId, FlowId};
 use aves::machine::ContentPeer;
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 use aves::utils::database::connect_database;
@@ -14,13 +14,15 @@ use gix::ObjectId;
 use uuid::Uuid;
 
 use super::client::{DelegationClientError, DelegationPeer};
-use super::{DelegationPhase, DelegationRecord, DelegationResult, read};
+use super::{DelegationPhase, DelegationRecord, DelegationResult, read, read_terminal_evidence};
 use crate::project::ProjectError;
 use crate::project::messages::{AcknowledgeDelegationResultInput, ReadDelegationInput};
 use crate::project::transfer::{FetchPackRequest, fetch_from_peer};
 use crate::utils::database::open_local_db;
 
+#[cfg(test)]
 const PREPARE: &str = include_str!("queries/result_prepare.sql");
+const PREPARE_TERMINAL: &str = include_str!("queries/result_prepare_terminal.sql");
 const READ: &str = include_str!("queries/result_read.sql");
 const PENDING: &str = include_str!("queries/result_pending.sql");
 const DONE: &str = include_str!("queries/result_done.sql");
@@ -89,6 +91,7 @@ where
         config_dir,
         id,
         &local.manifest.project_id,
+        local.manifest.flow_id,
         local.execution_id.ok_or(ProjectError::TaskDataInvalid)?,
         &result,
     )
@@ -100,10 +103,16 @@ async fn prepare(
     config_dir: &Path,
     id: Uuid,
     project: &str,
+    flow: FlowId,
     execution: FlowExecutionId,
     result: &DelegationResult,
 ) -> Result<(), ProjectError> {
+    let terminal = result
+        .terminal
+        .as_ref()
+        .ok_or(ProjectError::StartOutcomeUnknown)?;
     if result.descriptor.delegation_id != id
+        || !terminal.matches(flow, execution)
         || result.descriptor.transfer_id != result.transfer_id
         || project.is_empty()
         || !project
@@ -121,9 +130,9 @@ async fn prepare(
     let descriptor = serde_json::to_string(&result.descriptor)?;
     let database = open_local_db(config_dir).await?;
     let connection = connect_database(&database).await?;
-    connection
+    if connection
         .execute(
-            PREPARE,
+            PREPARE_TERMINAL,
             (
                 id.to_string(),
                 result.commit.as_str(),
@@ -131,9 +140,14 @@ async fn prepare(
                 descriptor.as_str(),
                 reference.as_str(),
                 serde_json::to_string(&execution)?,
+                serde_json::to_string(terminal)?,
             ),
         )
-        .await?;
+        .await?
+        != 1
+    {
+        return Err(ProjectError::TaskDataInvalid);
+    }
     let mut rows = connection.query(READ, (id.to_string(),)).await?;
     let row = rows.next().await?.ok_or(ProjectError::NotFound)?;
     if row.get::<Option<String>>(0)?.as_deref() != Some(result.commit.as_str())
@@ -141,6 +155,14 @@ async fn prepare(
         || row.get::<Option<String>>(2)?.as_deref() != Some(descriptor.as_str())
         || row.get::<Option<String>>(3)?.as_deref() != Some(reference.as_str())
         || !matches!(row.get::<Option<String>>(4)?.as_deref(), Some("pending" | "done"))
+    {
+        return Err(ProjectError::TaskDataInvalid);
+    }
+    if read_terminal_evidence(config_dir, id)
+        .await
+        .map_err(|error| ProjectError::DelegationJournal(Box::new(error)))?
+        .as_ref()
+        != Some(terminal)
     {
         return Err(ProjectError::TaskDataInvalid);
     }

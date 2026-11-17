@@ -2,7 +2,7 @@
 title: 1015 Gates
 description: Brainstorming for the four pieces a gate is still missing — policy beyond the two rules, attributing an agent's decision to the exact session, messaging approvals on demand, and how a declined gate shows.
 roadmap_row: oh-yeah
-depends_on: [1002, 1010]
+depends_on: []
 type: guide
 updated: 2026-11-15
 references:

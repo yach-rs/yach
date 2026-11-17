@@ -1,7 +1,7 @@
 ---
 title: Landing Ceremony
 type: architecture
-updated: 2026-11-14
+updated: 2026-11-17
 references:
   - pkg/src/project/workspace/hook.rs
   - pkg/src/project/workspace/landing.rs
@@ -13,8 +13,10 @@ references:
   - pkg/src/project/workspace/queries/retention_clear.sql
   - pkg/src/project/records.rs
   - pkg/src/project/remote_records.rs
+  - pkg/src/project/stage_review.rs
   - pkg/src/ticket/engine.rs
   - pkg/src/ticket/settle.rs
+  - pkg/src/ticket/review.rs
   - pkg/src/ticket_ui/project_view.rs
   - pkg/src/application_runtime/config.rs
   - pkg/src/config_ui/settings/flow.rs
@@ -30,9 +32,11 @@ Landing turns a terminal Flow execution into a durable Project result. Terminal 
 
 ## Decision and ownership
 
-The Aves `landing(FlowAppLandingContext)` hook records first terminal status and correlations, checks repeated evidence for consistency, and begins the landing row; it does not itself archive or write a record. It also hands off ungated decisions and delegated terminal results. With no workspace intent it does nothing.
+The Aves `landing(FlowAppLandingContext)` hook records first terminal status and correlations, checks repeated evidence for consistency, and begins the landing row; it does not itself archive or write a record. It also hands off ungated decisions and delegated terminal results. With no workspace intent it does nothing. A gate-review intent — a reviewer working in a borrowed root — is skipped entirely: it is not a landing of the stage's own work.
 
-For a ticket stage, Ticket evaluates the gate and freezes its disposition before asking Project to land. An open gate means Accepted even when the Flow was Aborted; decline means Discarded. Cancellation preserves an already settled disposition or discards after terminal evidence. A ticket publication and a project task are ungated: Succeeded means Accepted, other terminal outcomes Discarded. Ticket waits for its landing handoff to succeed before advancing. Project serializes landing requests in an off-actor worker; failed handoffs remain retryable.
+For a ticket stage, Ticket evaluates the gate and freezes its disposition before asking Project to land. An **open gate** means Accepted even when the Flow was Aborted; a **canceled** stage means Discarded. A "no" vote is not a disposition and never discards work — the stage stays open for reconciliation. A ticket publication and a project task are ungated: Succeeded means Accepted, other terminal outcomes Discarded. Ticket waits for its landing handoff to succeed before advancing. Project serializes landing requests in an off-actor worker; failed handoffs remain retryable.
+
+Before the ceremony disposes the workspace, Ticket **quiesces the writers** of the stage: reviewer flows are stopped, the reconciliation session is cancelled and marked closed, and their durable rows are closed. Only then does the workspace change hands.
 
 ## Durable ordering
 
@@ -43,6 +47,8 @@ For a ticket stage, Ticket evaluates the gate and freezes its disposition before
 3. Machine encrypts the record for the producer's own identity. A verified create-only prepared sidecar preserves ciphertext and envelopes across retries; ciphertext is imported under stable tag `yach-record-<execution-id>`, and its descriptor is frozen. Authorized delegated controllers can receive additional wraps without changing the ciphertext.
 4. Accepted local ticket-stage work creates the `yach/<ticket>/<stage>` ref create-only, then copies archived caches back to their authorized sources. An occupied ref is not overwritten. Other accepted owners use the applicable commit-back path; transfer-store sessions skip local ref and copyback. Discard instead removes the execution workspace and checkpoint.
 5. Freeze `ProjectLanding`, mark the ceremony `done`, then broadcast `ProjectChanged` when a project is associated. Only `done` reads as Landed. The project worktree, index, HEAD and Git config are not modified by ref creation.
+
+For a stage that ran on another machine, the ceremony runs on the **controller**: the returned execution's terminal evidence was validated and its result imported as objects before the landing began, so the archive and the record describe the controller's copy of the work under the original stage execution — never a fabricated local snapshot and never the executor's older result.
 
 There is no chain submission on this path; the migration's `chain_submitted` phase name is not evidence of one.
 

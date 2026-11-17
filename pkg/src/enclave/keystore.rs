@@ -169,6 +169,7 @@ impl RootKeyring {
 
     /// Removes indexed root custody material, leaving the index until its blobs are gone.
     pub(super) fn clear_root_for_adoption(&self) -> Result<(), EnclaveError> {
+        self.clear_credentials_for_adoption()?;
         let state = self.read_mechanism_state()?;
         for mechanism in &state.mechanisms {
             self.delete_wrapped_seed(mechanism.id)?;

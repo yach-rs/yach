@@ -2,13 +2,15 @@
 title: Repository Transfer
 description: Authorized encrypted Git pack exchange, verification, and local project binding.
 type: architecture
-updated: 2026-11-14
+updated: 2026-11-17
 references:
   - Cargo.toml
   - pkg/src/project/domain.rs
   - pkg/src/project/messages.rs
   - pkg/src/project/actor.rs
   - pkg/src/project/delegation_ops.rs
+  - pkg/src/project/delegation/results.rs
+  - pkg/src/project/stage_review.rs
   - pkg/src/project/transfer/mod.rs
   - pkg/src/project/transfer/store.rs
   - pkg/src/project/transfer/serve.rs
@@ -38,6 +40,12 @@ The plaintext scratch pack is ingested with `gix::odb::pack::Bundle::write_to_di
 Only after verification does the receiver create a `refs/heads/yach/...` ref. The target must be among the wanted commits; a pre-existing ref to the same commit is idempotent, while a different target is refused. The receiver attempts to unpin its per-transfer Machine tag after either success or failure and reports unpin failure. Scratch files are removed on normal completion and best-effort on failure; a stale scratch file is removed before retry.
 
 The store is a Yach-owned bare repository at `<config>/transfer/git`, created when absent, and transfer accepts SHA-1 object hashes only. Object database handles used for pack generation and checkout call `prevent_pack_unload()` before object enumeration.
+
+## Importing a fetched result into a project
+
+Fetching a delegation result and importing it into a project are separate steps. The fetch ends with a verified pack in the transfer store; the import then moves the frozen commit into the target project **as objects only** — `import_commit` ingests the pack into the project's object database and publishes no ref. The project's own branches are untouched by the import.
+
+This is the path a controller takes for a stage that ran elsewhere: the result commit is imported into the bound project when it has a local root, and stays in the transfer store when it does not. The imported commit becomes the parent of the stage's borrowed review root, and the stage's landing later commits back the corrected work under the ticket's own ref.
 
 ## Move here
 

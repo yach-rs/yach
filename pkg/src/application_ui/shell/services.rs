@@ -17,9 +17,10 @@ use crate::backend::YachBackend;
 use crate::bridges::{DiscussBridge, watch_bus};
 use crate::chat_ui::ChatPage;
 use crate::config_ui::{self, ApplicationSettings, KeyboardShortcuts};
-use crate::enclave::EnclaveManagementService;
+use crate::enclave::{EnclaveCredentialService, EnclaveManagementService};
 use crate::gate::GateSudoService;
 use crate::project::ProjectSudoService;
+use crate::publishing::PublishingSudoService;
 use crate::ticket::TicketSudoService;
 use crate::user::UserSudoService;
 use crate::utils::events::YachBroadcast;
@@ -70,6 +71,8 @@ pub(crate) struct DomainServices {
     pub(crate) user: Arc<dyn UserSudoService>,
     /// Root custody service; absent when custody is unavailable.
     pub(crate) enclave: Option<Arc<dyn EnclaveManagementService>>,
+    pub(crate) enclave_credentials: Option<Arc<dyn EnclaveCredentialService>>,
+    pub(crate) publishing: Option<Arc<dyn PublishingSudoService>>,
     pub(crate) runtime: Handle,
     subscribe: Arc<dyn Fn() -> broadcast::Receiver<YachBroadcast> + Send + Sync>,
     generation: watch::Sender<u64>,
@@ -102,6 +105,8 @@ impl DomainServices {
             gate: crate::gate::unavailable_test_service(),
             user: crate::user::unavailable_test_service(),
             enclave: Some(crate::enclave::rootless_test_service(&runtime)),
+            enclave_credentials: None,
+            publishing: None,
             runtime,
             subscribe: Arc::new(move || broadcasts.subscribe()),
             generation,
@@ -157,6 +162,8 @@ impl UserInterfaceInputs {
             gate: application.gate_sudo_service(),
             user: application.user_sudo_service(),
             enclave: Some(application.enclave_management_service()),
+            enclave_credentials: Some(application.enclave_credential_service()),
+            publishing: Some(application.publishing_sudo_service()),
             runtime: runtime.clone(),
             subscribe: {
                 let application = Arc::clone(&application);
@@ -238,6 +245,16 @@ impl UserInterfaceSurfaces for LiveSettingsSurfaceFactory {
                 broadcasts: self.application.subscribe_broadcasts(),
                 credential_owner: Arc::clone(&self.credential_owner),
                 credential_service: self.application.messaging_runtime_service(),
+                enclave_credentials: self
+                    .domains
+                    .enclave_credentials
+                    .clone()
+                    .unwrap_or_else(|| self.application.enclave_credential_service()),
+                publishing: self
+                    .domains
+                    .publishing
+                    .clone()
+                    .unwrap_or_else(|| self.application.publishing_sudo_service()),
                 credential_supply: self.credential_supply.clone(),
                 close,
             },

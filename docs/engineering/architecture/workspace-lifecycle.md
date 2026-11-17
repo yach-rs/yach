@@ -2,7 +2,7 @@
 title: Workspace Lifecycle
 description: jj-backed execution workspaces attached to a project's Git store, driven by workspace intents and Aves Flow lifecycle callbacks.
 type: architecture
-updated: 2026-11-14
+updated: 2026-11-17
 references:
   - pkg/src/project/workspace/hook.rs
   - pkg/src/project/workspace/jj.rs
@@ -10,7 +10,9 @@ references:
   - pkg/src/project/workspace/roots.rs
   - pkg/src/project/workspace/record.rs
   - pkg/src/project/workspace/mod.rs
+  - pkg/src/project/stage_review.rs
   - pkg/src/ticket/compose.rs
+  - pkg/src/ticket/review.rs
   - ../aves/crates/aves/src/flow/hook.rs
   - pkg/src/backend.rs
 ---
@@ -38,6 +40,8 @@ No intent row means no takeoff, no checkpoint, no restore, no landing, no releas
 
 Takeoff never copies the user's folder. It never pulls in uncommitted changes. The parent commit is the only content that enters.
 
+A **gate-review intent** is the exception: a reviewer works in the stage's own borrowed root rather than a new workspace, so takeoff returns that root instead of creating one. The intent records the review parent — project, stage flow, stage execution, and root id — and that record is what makes the borrow verifiable.
+
 ## Checkpoint
 
 `FlowAppWorkspaceHook::checkpoint` runs at the start of the Flow and at every transition. `checkpoint_inner`:
@@ -62,6 +66,8 @@ Restore is effectively a fresh takeoff against the last known commit.
 ## Landing
 
 `FlowAppWorkspaceHook::landing` records terminal evidence and begins the durable landing row. Ticket decides gated stage disposition; ungated publication and task outcomes are handed to Project from the hook. Project snapshots and archives Accepted work or discards the workspace, writes and publishes the record, and completes the ceremony. Aborted status alone does not determine the decision. See [Landing ceremony](landing-ceremony.md).
+
+A **gate-review intent** never lands: the reviewer is not landing the stage's work, so the hook returns without recording or disposing anything.
 
 ## Release
 

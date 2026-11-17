@@ -29,14 +29,14 @@ use super::caches::{archive_cache, copy_back_cache, open_authorized_cache};
 use super::caches::{
     archive_caches, cache_parent, copy_back_caches, ensure_cache_success, materialize_caches, restore_recorded_cache,
 };
-use super::jj::{JjLanding, takeoff_from_source, validate_cache_destinations};
+use super::jj::{JjLanding, load_workspace_for_landing, takeoff_from_source, validate_cache_destinations};
 use super::record::{CaptureAbsentReason, DESCRIPTOR_FORMAT_VERSION, LandingCapture, hex_id};
 use super::roots::{CacheLandingStatus, ExecutionCache};
 use super::{
-    AgentIdentity, DELETE_CHECKPOINT_SQL, INSERT_FINISHED_EVIDENCE_SQL, JobRecord, JobRecordStore, LOAD_CHECKPOINT_SQL,
-    LOAD_EXECUTION_ROOT_SQL, LOAD_FINISHED_EVIDENCE_SQL, NodeCorrelation, RootAssemblyRecord, RootStore,
-    SAVE_CHECKPOINT_SQL, WorkIdentity, WorkspaceError, WorkspaceIntent, WorkspaceIntentSource, WorkspaceOwnerKind,
-    WorkspaceSource, archive_landing, checkpoint_jj, commit_back, discard_workspace, takeoff_jj,
+    AgentIdentity, DELETE_CHECKPOINT_SQL, JobRecord, JobRecordStore, LOAD_CHECKPOINT_SQL, LOAD_EXECUTION_ROOT_SQL,
+    LOAD_FINISHED_EVIDENCE_SQL, NodeCorrelation, RootAssemblyRecord, RootStore, SAVE_CHECKPOINT_SQL, WorkIdentity,
+    WorkspaceError, WorkspaceIntent, WorkspaceIntentSource, WorkspaceOwnerKind, WorkspaceSource, archive_landing,
+    checkpoint_jj, commit_back, discard_workspace, record_first_terminal_evidence, takeoff_jj,
 };
 use crate::application_runtime::load_record_retention;
 use crate::project::caches::load_mappings;
@@ -176,7 +176,7 @@ async fn sweep_recipient_coverage(config_dir: &Path, bus: &BusRpcContext) {
 }
 
 pub(crate) struct YachWorkspaceHook {
-    config_dir: PathBuf,
+    pub(super) config_dir: PathBuf,
     settings: UserSettings,
     tickets: OnceLock<ServiceReader<dyn TicketSudoService>>,
     project_broadcasts: OnceLock<mpsc::Sender<ProjectBroadcast>>,
@@ -187,11 +187,11 @@ pub(crate) struct YachWorkspaceHook {
 
 impl YachWorkspaceHook {
     async fn select_execution_root(&self, context: &FlowAppHookContext) -> Result<PathBuf, WorkspaceError> {
-        if WorkspaceIntent::load(&self.config_dir, context.flow_id)
-            .await?
-            .is_none()
-        {
+        let Some(intent) = WorkspaceIntent::load(&self.config_dir, context.flow_id).await? else {
             return Ok(context.execution_root.clone());
+        };
+        if intent.is_gate_review() {
+            return self.review_root(&intent).await;
         }
         if let Some(root) = RootStore::new(&self.config_dir)
             .load_execution(context.flow_id, context.execution_id)
@@ -374,10 +374,16 @@ impl YachWorkspaceHook {
     }
 
     /// Without an intent the application workspace is not claimed: the Flow-supplied root is returned unchanged.
-    async fn takeoff_inner(&self, mut context: FlowAppHookContext) -> Result<PathBuf, WorkspaceError> {
+    pub(in crate::project) async fn takeoff_inner(
+        &self,
+        mut context: FlowAppHookContext,
+    ) -> Result<PathBuf, WorkspaceError> {
         let Some(intent) = WorkspaceIntent::load(&self.config_dir, context.flow_id).await? else {
             return Ok(context.execution_root);
         };
+        if intent.is_gate_review() {
+            return self.review_root(&intent).await;
+        }
         self.fence_task(context.flow_id).await?;
         if context.execution_root.as_os_str().is_empty() {
             context.execution_root = self.select_execution_root(&context).await?;
@@ -608,40 +614,39 @@ impl YachWorkspaceHook {
         let Some(intent) = WorkspaceIntent::load(&self.config_dir, execution.flow_id).await? else {
             return Ok(());
         };
+        if intent.is_gate_review() {
+            return Ok(());
+        }
         let execution_id = execution.execution_id;
-        let status_json = serde_json::to_string(&context.status).map_err(evidence_error)?;
-        let db = open_local_db(&self.config_dir).await?;
-        let connection = connect_database(&db).await?;
-        let correlations_json = serde_json::to_string(&context.correlations).map_err(evidence_error)?;
-        let inserted = connection
-            .execute(
-                INSERT_FINISHED_EVIDENCE_SQL,
-                (
-                    execution_id.to_string(),
-                    execution.flow_id.to_string(),
-                    status_json.clone(),
-                    correlations_json.clone(),
-                ),
-            )
-            .await
-            .map_err(evidence_error)?;
-        let mut rows = connection
-            .query(LOAD_FINISHED_EVIDENCE_SQL, (execution_id.to_string(),))
-            .await
-            .map_err(evidence_error)?;
-        let row = rows
-            .next()
-            .await
-            .map_err(evidence_error)?
-            .ok_or(WorkspaceError::FinishedEvidenceMissing)?;
-        let recorded: String = row.get(0).map_err(evidence_error)?;
-        let recorded_correlations: String = row.get(1).map_err(evidence_error)?;
-        let recorded_flow: String = row.get(2).map_err(evidence_error)?;
-        if recorded != status_json
-            || (recorded_correlations != correlations_json && !(inserted == 0 && context.correlations.is_empty()))
-            || recorded_flow != execution.flow_id.to_string()
-        {
-            return Err(WorkspaceError::FinishedEvidenceMismatch);
+        let evidence = record_first_terminal_evidence(
+            &self.config_dir,
+            execution.flow_id,
+            execution_id,
+            &context.status,
+            &context.correlations,
+        )
+        .await;
+        if matches!(evidence, Err(WorkspaceError::FinishedEvidenceMismatch)) && context.correlations.is_empty() {
+            let db = open_local_db(&self.config_dir).await?;
+            let connection = connect_database(&db).await?;
+            let mut rows = connection
+                .query(LOAD_FINISHED_EVIDENCE_SQL, (execution_id.to_string(),))
+                .await
+                .map_err(evidence_error)?;
+            let row = rows
+                .next()
+                .await
+                .map_err(evidence_error)?
+                .ok_or(WorkspaceError::FinishedEvidenceMissing)?;
+            let status: String = row.get(0).map_err(evidence_error)?;
+            let flow: String = row.get(2).map_err(evidence_error)?;
+            if status != serde_json::to_string(&context.status).map_err(evidence_error)?
+                || flow != execution.flow_id.to_string()
+            {
+                return Err(WorkspaceError::FinishedEvidenceMismatch);
+            }
+        } else {
+            evidence?;
         }
         super::landing::begin(&self.config_dir, execution.flow_id, execution_id).await?;
         if intent.controller.is_some() {
@@ -700,6 +705,9 @@ impl YachWorkspaceHook {
         let Some(intent) = WorkspaceIntent::load(&self.config_dir, context.flow_id).await? else {
             return Ok(());
         };
+        if intent.is_gate_review() {
+            return Ok(());
+        }
         let delegated = if intent.controller.is_some() {
             Some(ensure_result_acknowledged(&self.config_dir, context.flow_id, context.execution_id).await?)
         } else {
@@ -963,10 +971,10 @@ impl FlowAppWorkspaceHook for YachWorkspaceHook {
 
 impl YachWorkspaceHook {
     async fn checkpoint_inner(&self, context: FlowAppHookContext) -> Result<(), WorkspaceError> {
-        if WorkspaceIntent::load(&self.config_dir, context.flow_id)
-            .await?
-            .is_none()
-        {
+        let Some(intent) = WorkspaceIntent::load(&self.config_dir, context.flow_id).await? else {
+            return Ok(());
+        };
+        if intent.is_gate_review() {
             return Ok(());
         }
         let caches = RootStore::new(&self.config_dir)
@@ -1000,12 +1008,37 @@ impl YachWorkspaceHook {
     }
 
     /// Without an intent the application workspace is not claimed: the Flow-supplied root is returned unchanged.
+    /// A root whose workspace survived the restart is kept as-is, preserving uncheckpointed work;
+    /// only a missing workspace is rebuilt from the latest checkpoint.
     async fn restore_inner(&self, mut context: FlowAppHookContext) -> Result<PathBuf, WorkspaceError> {
         let Some(intent) = WorkspaceIntent::load(&self.config_dir, context.flow_id).await? else {
             return Ok(context.execution_root);
         };
+        if intent.is_gate_review() {
+            return self.review_root(&intent).await;
+        }
         context.execution_root = self.select_execution_root(&context).await?;
         self.prepare_execution_directory(&context).await?;
+        let workspace = context.execution_root.join(".jj");
+        if tokio::fs::try_exists(&workspace)
+            .await
+            .map_err(|source| WorkspaceError::WorkspaceIo {
+                path: workspace.clone(),
+                source,
+            })?
+        {
+            let settings = self.settings.clone();
+            let root = context.execution_root.clone();
+            let runtime = Handle::current();
+            tokio::task::spawn_blocking(move || {
+                runtime
+                    .block_on(load_workspace_for_landing(&settings, &root))
+                    .map(|_| ())
+            })
+            .await
+            .map_err(WorkspaceError::JobRecordWorker)??;
+            return Ok(context.execution_root);
+        }
         let root = load_execution_root(&self.config_dir, context.execution_id).await?;
         let commit = load_checkpoint(&self.config_dir, context.execution_id)
             .await?
@@ -1076,7 +1109,10 @@ impl YachWorkspaceHook {
             let capture = self
                 .capture_landing(flow_id, execution_id, ticket_stage)
                 .await;
-            if ticket_stage && matches!(capture, LandingCapture::Absent { .. }) {
+            if ticket_stage
+                && !(intent.controller.is_some() && decision == LandingOutcome::Discarded)
+                && matches!(capture, LandingCapture::Absent { .. })
+            {
                 return Err(WorkspaceError::LandingIncomplete);
             }
             super::landing::freeze_capture(&self.config_dir, execution_id, &capture).await?;
@@ -1392,7 +1428,7 @@ fn hook_error(error: WorkspaceError) -> FlowAppHookError {
     Box::new(error)
 }
 
-fn evidence_error(error: impl StdError + Send + Sync + 'static) -> WorkspaceError {
+pub(super) fn evidence_error(error: impl StdError + Send + Sync + 'static) -> WorkspaceError {
     WorkspaceError::RootRecord(Box::new(error))
 }
 
@@ -1892,6 +1928,7 @@ mod tests {
                 cancel_mode: WorkspaceCancelMode::Discard,
                 owner: None,
                 controller: None,
+                review_parent: None,
             },
         )
         .await
@@ -2199,6 +2236,7 @@ mod tests {
                 cancel_mode: WorkspaceCancelMode::Discard,
                 owner: None,
                 controller: None,
+                review_parent: None,
             },
         )
         .await
@@ -2278,6 +2316,7 @@ mod tests {
                 cancel_mode: WorkspaceCancelMode::Discard,
                 owner: None,
                 controller: None,
+                review_parent: None,
             },
         )
         .await
@@ -2696,6 +2735,7 @@ mod tests {
                 cancel_mode: WorkspaceCancelMode::Discard,
                 owner: None,
                 controller: None,
+                review_parent: None,
             },
         )
         .await
@@ -2890,6 +2930,7 @@ mod tests {
                 cancel_mode: WorkspaceCancelMode::Discard,
                 owner: None,
                 controller: None,
+                review_parent: None,
             },
         )
         .await
@@ -3043,6 +3084,7 @@ mod tests {
                 cancel_mode: WorkspaceCancelMode::Discard,
                 owner: None,
                 controller: None,
+                review_parent: None,
             },
         )
         .await
@@ -3107,6 +3149,7 @@ mod tests {
                 cancel_mode: WorkspaceCancelMode::Discard,
                 owner: None,
                 controller: None,
+                review_parent: None,
             },
         )
         .await
@@ -3142,6 +3185,7 @@ mod tests {
                 cancel_mode: WorkspaceCancelMode::Discard,
                 owner: None,
                 controller: None,
+                review_parent: None,
             },
         )
         .await
@@ -3232,6 +3276,7 @@ mod tests {
                 cancel_mode: WorkspaceCancelMode::Discard,
                 owner: None,
                 controller: None,
+                review_parent: None,
             },
         )
         .await
@@ -3333,6 +3378,7 @@ mod tests {
                 cancel_mode: WorkspaceCancelMode::Discard,
                 owner: None,
                 controller: None,
+                review_parent: None,
             },
         )
         .await
@@ -4371,6 +4417,7 @@ mod tests {
                 cancel_mode,
                 owner: Some(owner),
                 controller: None,
+                review_parent: None,
             },
         )
         .await

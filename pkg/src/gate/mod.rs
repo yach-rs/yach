@@ -1,24 +1,26 @@
 mod actor;
 mod domain;
 mod handle;
+mod identity;
 mod messages;
+mod policy;
 mod types;
 
 pub use domain::{GateDomain, GateSudoService};
 pub use messages::{
-    AddSonyaDenialInput, ApproveInput, DeclineInput, EvaluateGateInput, GateBroadcast, ListDecisionsInput,
-    ListUnlockCandidatesInput, OverrideGateInput, ReadSonyaAuthorityInput, RemoveSonyaDenialInput,
-    SetSonyaGeneralGrantInput, gate_operation_descriptors_with_root_error,
+    ApproveInput, CastUserVoteInput, EvaluateGateInput, GateBroadcast, ListDecisionsInput, ListUnlockCandidatesInput,
+    OverrideGateInput, RecordReviewVoteInput, ValidatePolicySelectionInput, dispatch_validate_policy_selection,
+    gate_operation_descriptors_with_root_error,
 };
-pub(crate) use types::SONYA_AUTHORITY_PURPOSE;
+pub(crate) use messages::{ListRolesInput, ReadGateProgressInput, dispatch_list_roles, dispatch_read_gate_progress};
+pub use policy::{GateIdentity, GatePolicySelection, RoleScope};
 pub use types::{
-    ApprovalBasis, DecisionKind, DecisionSigner, GateDecision, GateError, GateEvaluation, GateRule, SonyaAuthority,
-    SonyaAuthorityAction, SonyaAuthorityChange, SonyaDenialScope, StageOutcomeEvidence,
+    ApprovalBasis, DecisionKind, DecisionSigner, GateDecision, GateError, GateEvaluation, GateOpening, GateProgress,
+    GateVote, OpeningBasis, StageOutcomeEvidence, VoteDecision,
 };
 
 const INSERT_DECISION_SQL: &str = include_str!("queries/insert_decision.sql");
 const LIST_DECISIONS_SQL: &str = include_str!("queries/list_decisions.sql");
-const EVALUATE_DECISIONS_SQL: &str = include_str!("queries/evaluate_decisions.sql");
 
 #[cfg(test)]
 type TestArc<T> = std::sync::Arc<T>;

@@ -2,7 +2,7 @@
 title: Overlay Lifecycle
 description: Shared overlay coordination, retained surfaces, transition phases, generations, and focus return in the native shell.
 type: architecture
-updated: 2026-11-03
+updated: 2026-11-17
 references:
   - pkg/src/application_ui/overlays/coordinator.rs
   - pkg/src/application_ui/overlays/manager.rs
@@ -10,7 +10,7 @@ references:
   - pkg/src/application_ui/overlays/keyboard_shortcuts.rs
   - pkg/src/application_ui/overlays/topbar_menu.rs
   - pkg/src/application_ui/overlays/command_palette.rs
-  - pkg/src/delivery_ui/flyover.rs
+  - pkg/src/ticket_ui/flyover.rs
   - pkg/src/application_ui/shell/view.rs
 ---
 
@@ -36,7 +36,9 @@ The manager's `render` creates the menu entity if absent (`get_or_insert_with`) 
 
 ## TicketFlyover — retained entity
 
-`TicketFlyover` is a retained entity (`Option<Entity<TicketFlyover>>`) with its own event subscription (`ticket_flyover_events`), managed alongside the palette and menu. The manager creates it lazily via `get_or_insert_with(|| cx.new(|cx| TicketFlyover::new(ticket, window, cx)))` and subscribes to `TicketFlyoverEvent::DismissRequested`. The flyover displays a selected fixed delivery ticket's summary, phase progress, review state, and activity; it is not a live orchestration surface but a fixed-data snapshot.
+`TicketFlyover` is a retained entity (`Option<Entity<TicketFlyover>>`) with its own event subscription (`ticket_flyover_events`), managed alongside the palette and menu. The manager creates it lazily via `get_or_insert_with(|| cx.new(|cx| TicketFlyover::new(ticket, domains, bridge, reading, config_dir, window, cx)))` and subscribes to `TicketFlyoverEvent::DismissRequested`.
+
+The flyover is a thin viewport-flush panel around a real `TicketPage`: `TicketFlyover::new` builds that page for the selected ticket id over the live domain services, bridge, reading settings, and configuration directory. The page loads the ticket's real read model through `GetTicketDetail`, so the flyover shows live ticket state rather than a fixed-data snapshot. When the selected ticket changes, the manager drops the retained flyover and its subscription so the next open builds a page for the new ticket.
 
 ## Retained wrappers
 
@@ -76,4 +78,4 @@ When a transition starts, the manager spawns a timer task keyed on the current `
 
 Tests that verify focus callbacks scheduled via `cx.on_next_frame` must use `simulate_next_frame` to deliver the callback — `run_until_parked` alone does not tick the frame. For overlay lifecycle testing patterns and API testing conventions, see [Tests](../standards/tests.md).
 
-For the window that owns the manager, see [Native UI Lifecycle](native-ui-lifecycle.md). For the commands that toggle overlays, see [Command Registration](command-registration.md). For the Settings/Shortcuts surfaces the manager retains, see [Configuration UI](configuration-ui.md). For the delivery dashboard and fixed fixtures, see [Delivery Dashboard](delivery-dashboard.md) and [Fixed Delivery Fixtures](../concepts/fixed-delivery-fixtures.md).
+For the window that owns the manager, see [Native UI Lifecycle](native-ui-lifecycle.md). For the commands that toggle overlays, see [Command Registration](command-registration.md). For the Settings/Shortcuts surfaces the manager retains, see [Configuration UI](configuration-ui.md). For the delivery dashboard and its data provenance, see [Delivery Dashboard](delivery-dashboard.md) and [Dashboard data provenance](../concepts/fixed-delivery-fixtures.md).

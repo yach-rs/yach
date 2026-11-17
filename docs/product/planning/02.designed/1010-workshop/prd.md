@@ -2,7 +2,7 @@
 title: 1010 Workshop
 description: Brainstorming for the user's personal Work lab, with researcher-led rooms for building reusable processes, skills, tools, and configuration.
 roadmap_row: oh-yeah
-depends_on: [1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008]
+depends_on: [1004, 1005, 1006, 1007, 1008]
 type: guide
 updated: 2026-11-15
 references:
@@ -299,7 +299,7 @@ A cross-project view per machine: every project it serves and every stage approv
 
 Starting points: the [Where the work runs concept](terrain-backlogs/project-ui-places.png) and the [machine-columns concept](terrain-backlogs/project-page-machines.png): a column per machine with running now, capacity, allowed stages, keys held, Pair another machine, known keys and provider limits. Related: [archived orchestration draft](../../../../zarchives/early-iterations/orchestration.md).
 
-The screen shows one machine state line, and that fact is owned elsewhere: a machine's reachability is not yet known to Yach and is currently rendered as unavailable, never as online (1020 Machines and chains). The transfer underneath — moving or opening a ticket's work on another machine — also has an open size question there (1020 Machines and chains).
+The screen shows one machine state line, and that fact is owned elsewhere: a machine's reachability is not yet known to Yach and is currently rendered as unavailable, never as online (1018 Project sharing). The transfer underneath — moving or opening a ticket's work on another machine — also has an open size question there (1018 Project sharing).
 
 ### Machine pairing and keys
 
@@ -307,13 +307,13 @@ Authorizing a machine with the user's hardware-held root key: the pairing ceremo
 
 Sharing with teammates (what you share with someone known by their key, encrypted for their approved machines) loads alongside these screens. Tabled.
 
-"Recovery after losing a machine" here means the user's keys and the machines bound to them. It does not mean rebuilding a chain: the personal-chain Regenesis action was retired by the user during the 2026-11-12 Machine + Coordination session, and that retirement is recorded in 1020 Machines and chains so it is not reopened here.
+"Recovery after losing a machine" here means the user's keys and the machines bound to them. It does not mean rebuilding a chain: the personal-chain Regenesis action was retired by the user during the 2026-11-12 Machine + Coordination session, and that retirement is recorded in 1018 Project sharing so it is not reopened here.
 
 ### Open
 
 - Whether pairing starts from the Machines screen, from Sonya, or both.
 - How the project flyover's Machines and Network sections link into these screens.
-- What a machine's reachability says on this screen when the machine has not answered for a while, and whether that is one state or two (1020 Machines and chains).
+- What a machine's reachability says on this screen when the machine has not answered for a while, and whether that is one state or two (1018 Project sharing).
 
 ## Hardware Root Keys for Content Encryption
 

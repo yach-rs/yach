@@ -40,6 +40,7 @@ pub(crate) struct YachUserInterface {
     pub(super) overlays: Entity<OverlayManager>,
     pub(super) workspace: Workspace,
     pub(super) first_touch: FirstTouchScreen,
+    pub(super) launch_step: LaunchStep,
     pub(super) provider_screen: Option<AnyView>,
     pub(super) welcome_screen: Option<AnyView>,
     pub(super) passphrase_screen: Option<AnyView>,
@@ -59,10 +60,12 @@ pub(crate) struct YachUserInterface {
     project_chat_inputs: Option<EmbeddedChatInputs>,
     welcome_session: Option<corv::DiscussSessionId>,
     welcome_bound: Option<corv::DiscussSessionId>,
-    welcome_provider: Option<String>,
+    pub(super) welcome_provider: Option<String>,
     welcome_generation: u64,
     welcome_starting: bool,
     welcome_recording: bool,
+    /// Welcome session whose provider connection is already durably recorded.
+    welcome_connected: Option<corv::DiscussSessionId>,
     first_touch_read_generation: u64,
     pub(super) first_touch_error: Option<String>,
     first_touch_checking: bool,
@@ -109,6 +112,19 @@ pub(crate) enum FirstTouchScreen {
     Passphrase,
     Welcome,
     Finished,
+}
+
+/// Startup step shown on the launch splash, in display order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd, Ord)]
+pub(crate) enum LaunchStep {
+    Profile,
+    Keys,
+    Sonya,
+    WelcomeChat,
+}
+
+impl LaunchStep {
+    pub(super) const ALL: [Self; 4] = [Self::Profile, Self::Keys, Self::Sonya, Self::WelcomeChat];
 }
 
 /// Whether domain notifications may have been missed.
@@ -207,7 +223,8 @@ impl YachUserInterface {
                     .update(cx, |shell, cx| {
                         shell.refresh_gate_controls(cx);
                         shell.refresh_bills(cx);
-                        if shell.first_touch != FirstTouchScreen::Finished {
+                        // A failure stays on screen with its message until the user retries or changes provider.
+                        if !matches!(shell.first_touch, FirstTouchScreen::Finished | FirstTouchScreen::Failed) {
                             shell.refresh_first_touch(cx);
                         }
                     })
@@ -312,6 +329,7 @@ impl YachUserInterface {
             project_chat_inputs: None,
             workspace,
             first_touch: FirstTouchScreen::Checking,
+            launch_step: LaunchStep::Profile,
             provider_screen: None,
             welcome_screen: None,
             passphrase_screen: None,
@@ -324,6 +342,7 @@ impl YachUserInterface {
             welcome_generation: 0,
             welcome_starting: false,
             welcome_recording: false,
+            welcome_connected: None,
             first_touch_read_generation: 0,
             first_touch_error: None,
             first_touch_checking: false,
@@ -376,7 +395,7 @@ impl YachUserInterface {
             }
             BusUpdate::Event(event) => {
                 if matches!(
-                    event,
+                    *event,
                     crate::utils::events::YachBroadcast::Project(_)
                         | crate::utils::events::YachBroadcast::Ticket(_)
                         | crate::utils::events::YachBroadcast::Gate(_)
@@ -647,10 +666,7 @@ impl YachUserInterface {
                     cx.notify();
                 }
                 TicketPageEvent::OpenSession(id) => {
-                    if let Some(chat) = shell.chat.clone() {
-                        chat.update(cx, |chat, cx| chat.open_existing_session(*id, cx));
-                        shell.select_workspace(Workspace::Chat, cx);
-                    }
+                    shell.open_review_session(*id, cx);
                 }
                 TicketPageEvent::OpenProject(id) => {
                     shell
@@ -673,6 +689,19 @@ impl YachUserInterface {
 
     pub(crate) fn command_context(&self) -> CommandContext {
         self.command_context.clone()
+    }
+
+    pub(crate) fn open_review_session(&mut self, id: corv::DiscussSessionId, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chat.clone() {
+            chat.update(cx, |chat, cx| chat.open_existing_session(id, cx));
+            self.select_workspace(Workspace::Chat, cx);
+        }
+    }
+
+    pub(crate) fn focus_ticket_review(&mut self, cx: &mut Context<Self>) {
+        if let Some(page) = &self.ticket_page {
+            page.update(cx, |page, cx| page.focus_review(cx));
+        }
     }
 
     pub(in crate::application_ui) fn take_pending_command_context(&mut self) -> Option<CommandContext> {
@@ -715,6 +744,7 @@ impl YachUserInterface {
             return;
         };
         self.first_touch_read_generation = self.first_touch_read_generation.wrapping_add(1);
+        self.launch_step = LaunchStep::Profile;
         let generation = self.first_touch_read_generation;
         let runtime = domains.runtime.clone();
         let task = runtime.spawn(async move {
@@ -728,12 +758,18 @@ impl YachUserInterface {
                 }
                 match result {
                     Ok(Ok(output)) if output.state.first_touch.finished => {
+                        shell.launch_step = LaunchStep::Keys;
                         shell.welcome_generation = shell.welcome_generation.wrapping_add(1);
                         shell.gate_launch(cx);
                         return;
                     }
                     Ok(Ok(output)) => {
                         let state = output.state;
+                        shell.launch_step = LaunchStep::Keys;
+                        shell.welcome_connected = state
+                            .first_touch
+                            .welcome_session_id
+                            .filter(|_| state.first_touch.provider_connected);
                         let established = state.first_touch.existing_profile_observed
                             || state.first_touch.provider_connected
                             || state.first_touch.welcome_session_id.is_some()
@@ -925,6 +961,7 @@ impl YachUserInterface {
         self.welcome_starting = true;
         self.welcome_recording = false;
         self.first_touch = FirstTouchScreen::Checking;
+        self.launch_step = LaunchStep::Sonya;
         let task = domains.runtime.spawn(async move {
             crate::project::bootstrap_nudges(&inputs.config_dir, &domains.requests, &provider).await?;
             let id = crate::project::ensure_welcome_session(
@@ -954,6 +991,7 @@ impl YachUserInterface {
                 match result {
                     Ok(Ok((provider, id))) if shell.welcome_provider.as_deref() == Some(provider.as_str()) => {
                         shell.welcome_session = Some(id);
+                        shell.launch_step = LaunchStep::WelcomeChat;
                         shell.welcome_bridge_changed(cx);
                     }
                     Ok(Err(error)) => {
@@ -983,6 +1021,15 @@ impl YachUserInterface {
         };
         if matches!(self.first_touch, FirstTouchScreen::Finished | FirstTouchScreen::Welcome) || self.welcome_recording
         {
+            return;
+        }
+        // Corv broadcasts SessionReady only for a new session; a welcome session restored at
+        // launch never repeats it, so a connection already recorded for this session stands.
+        if self.welcome_connected == Some(id) {
+            self.first_touch = FirstTouchScreen::Welcome;
+            self.workspace = Workspace::Welcome;
+            self.check_first_touch_completion(cx);
+            cx.notify();
             return;
         }
         let Ok(snapshot) = inputs.bridge.snapshot() else {
@@ -1065,6 +1112,7 @@ impl YachUserInterface {
         self.welcome_session = None;
         self.welcome_bound = None;
         self.welcome_screen = None;
+        self.welcome_connected = None;
         self.first_touch_error = None;
         self.install_provider_screen(None, cx);
         self.first_touch = FirstTouchScreen::Provider;
@@ -1311,10 +1359,7 @@ impl Render for YachUserInterface {
                     }
                 }
                 HostEvent::OpenSession(id) => {
-                    if let Some(chat) = self.chat.clone() {
-                        chat.update(cx, |chat, cx| chat.open_existing_session(id, cx));
-                        self.select_workspace(Workspace::Chat, cx);
-                    }
+                    self.open_review_session(id, cx);
                 }
                 HostEvent::CelebrationPresented(_) => {}
                 HostEvent::WorkspaceSelected(choice) => self.select_project_collection(choice, cx),
@@ -1639,7 +1684,7 @@ mod test {
                         "stageNumber": 1,
                         "definition": {"stage": {"stage": {
                             "child": {"interactive": {"config": {"provider": "test"}}},
-                            "gate": "flowCompletesWithApproval",
+                            "gate": "userOpen",
                             "permissionSetIds": []
                         }}},
                         "status": "upcoming",

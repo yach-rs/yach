@@ -31,6 +31,7 @@ use crate::application_ui::labels::errors as labels;
 use crate::enclave::EnclaveError;
 use crate::gate::GateError;
 use crate::project::ProjectError;
+use crate::publishing::PublishingError;
 #[cfg(feature = "qa")]
 use crate::qa::QaError;
 use crate::ticket::{TicketError, TicketStorageError};
@@ -96,6 +97,9 @@ pub enum YachError {
     /// A Gate operation failed.
     #[error(transparent)]
     Gate(#[from] GateError),
+    /// A Publishing operation failed.
+    #[error(transparent)]
+    Publishing(#[from] PublishingError),
     /// A Ticket operation failed.
     #[error(transparent)]
     Ticket(#[from] TicketError),
@@ -167,6 +171,7 @@ pub(crate) fn client_error_details(error: &YachError) -> Value {
         YachError::Credentials(_) => ("yach", "credentials"),
         YachError::Project(error) => ("project", error.rpc_code()),
         YachError::Gate(error) => ("gate", error.rpc_code()),
+        YachError::Publishing(error) => ("publishing", error.rpc_code()),
         YachError::Ticket(error) => ("ticket", error.rpc_code()),
         YachError::User(error) => ("user", error.rpc_code()),
         YachError::Enclave(error) => ("enclave", error.rpc_code()),

@@ -13,7 +13,7 @@ weight: 60
 3. **Tell her a directory.** Sonya asks which directory to open; she never searches the disk. She opens there with the user's provider and orients herself in the repo, leaving uncommitted work alone.
 4. **She sets up the first win.** She makes it a Yach project with one **Just do it** ticket (one interactive session, then one gate) in the user's preferred provider.
 5. **Say hello world** from Yach, or from their familiar harness through **Continue in ▾**.
-6. **Press Approve.** One easy button signs the user's own override on the gate.
+6. **Press Approve.** One easy button records the user's own override on the gate.
 7. **Bill 01.** A once-only full-window welcome: Bill beside Sonya's signed letter, and **Flows** unlocks.
 
 **Moment:** "It's in my project, it answers me, and I can approve what it did."

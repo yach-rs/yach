@@ -3,16 +3,22 @@ use aves::runtime::ServiceReader;
 use tokio::task::JoinSet;
 
 use crate::enclave::RootStatus;
+use crate::publishing::{
+    ConfigurationFacts, CredentialFact, ListProfilesInput, ProfilesListedOutput, UnavailableReason,
+    dispatch_list_profiles,
+};
 use crate::ticket::{
-    GetTicketDetailInput, ListTicketViewsInput, dispatch_get_ticket_detail, dispatch_list_ticket_views,
+    GetTicketDetailInput, ListTicketViewsInput, ProjectId, dispatch_get_ticket_detail, dispatch_list_ticket_views,
 };
 use crate::user::{GetUserStateInput, dispatch_get_user_state};
 
 use super::actor::Actor;
 use super::canvas::{
-    ProjectCanvasActors, ProjectCanvasAgent, ProjectCanvasAvailability, ProjectCanvasContext, ProjectCanvasDelivery,
-    ProjectCanvasKnowledge, ProjectCanvasOwnershipArea, ProjectCanvasOwnershipStatus, ProjectCanvasPeer,
-    ProjectCanvasReadiness, ProjectCanvasStagePlacement, ProjectCanvasTicketRef, ProjectCanvasUser,
+    ProjectCanvasActors, ProjectCanvasAgent, ProjectCanvasAvailability, ProjectCanvasContext,
+    ProjectCanvasCredentialState, ProjectCanvasDelivery, ProjectCanvasKnowledge, ProjectCanvasOwnershipArea,
+    ProjectCanvasOwnershipStatus, ProjectCanvasPeer, ProjectCanvasPusher, ProjectCanvasPusherUnavailable,
+    ProjectCanvasPushers, ProjectCanvasReadiness, ProjectCanvasStagePlacement, ProjectCanvasTicketRef,
+    ProjectCanvasUser,
 };
 use super::knowledge_summary::read_knowledge_summary;
 use super::messages::{
@@ -85,6 +91,16 @@ impl Actor {
                     .ok()
                     .map(|output| output.status);
                 let root_status = Self::read_root_status(enclave).await;
+                let pushers = pusher_facts(
+                    dispatch_list_profiles(
+                        &context,
+                        ListProfilesInput {
+                            project_id: Some(ProjectId(id.clone())),
+                        },
+                    )
+                    .await
+                    .ok(),
+                );
                 let readiness = ProjectCanvasReadiness {
                     project_root,
                     comparison_base: if history.branch_ref.is_none() {
@@ -101,6 +117,7 @@ impl Actor {
                     },
                     network: ProjectCanvasAvailability::Unavailable,
                     pusher: ProjectCanvasAvailability::NotChosen,
+                    pushers: pushers.clone(),
                 };
                 let peers = machine_status.as_ref().map(|status| {
                     status
@@ -171,6 +188,7 @@ impl Actor {
                     user,
                     sonya,
                     pushers: ProjectCanvasAvailability::Unavailable,
+                    pusher_profiles: pushers,
                 };
                 let mut ticket_refs = Vec::new();
                 let mut ticket_refs_truncated = false;
@@ -253,5 +271,102 @@ impl Actor {
             .await;
             let _ = request.reply_to.send(result);
         });
+    }
+}
+
+fn pusher_facts(output: Option<ProfilesListedOutput>) -> ProjectCanvasPushers {
+    let unavailable = || ProjectCanvasPushers {
+        status: ProjectCanvasAvailability::Unavailable,
+        profiles: Vec::new(),
+    };
+    let Some(output) = output else { return unavailable() };
+    if output.profiles.len() != output.facts.len() {
+        return unavailable();
+    }
+    let mut profiles = Vec::with_capacity(output.profiles.len());
+    let mut facts = output.facts;
+    for profile in output.profiles {
+        let Some(index) = facts.iter().position(|fact| fact.profile_id == profile.id) else {
+            return unavailable();
+        };
+        let fact = facts.swap_remove(index);
+        if fact.provider != profile.provider {
+            return unavailable();
+        }
+        profiles.push(pusher_fact(profile.name, fact));
+    }
+    ProjectCanvasPushers {
+        status: ProjectCanvasAvailability::Available,
+        profiles,
+    }
+}
+
+fn pusher_fact(name: String, fact: ConfigurationFacts) -> ProjectCanvasPusher {
+    let (credential, granted, origin_matches) = match fact.credential {
+        CredentialFact::NotRequired => (ProjectCanvasCredentialState::NotRequired, None, None),
+        CredentialFact::Missing => (ProjectCanvasCredentialState::Missing, None, None),
+        CredentialFact::Present {
+            granted,
+            origin_matches,
+        } => (
+            ProjectCanvasCredentialState::Present,
+            Some(granted),
+            Some(origin_matches),
+        ),
+    };
+    ProjectCanvasPusher {
+        name,
+        provider: fact.provider,
+        credential,
+        granted,
+        origin_matches,
+        unavailable: fact.unavailable.map(|reason| match reason {
+            UnavailableReason::ProjectChainUnavailable => ProjectCanvasPusherUnavailable::ProjectChainUnavailable,
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pusher_facts;
+    use crate::publishing::ProfilesListedOutput;
+
+    #[test]
+    fn projects_publishing_facts_without_inference() {
+        let output: ProfilesListedOutput = serde_json::from_value(serde_json::json!({
+            "profiles": [
+                {"id": "00000000-0000-0000-0000-000000000001", "name": "Ready", "provider": "git", "settings": {}, "project_ids": []},
+                {"id": "00000000-0000-0000-0000-000000000002", "name": "Ungranted", "provider": "git", "settings": {}, "project_ids": []},
+                {"id": "00000000-0000-0000-0000-000000000003", "name": "Mismatch", "provider": "git", "settings": {}, "project_ids": []},
+                {"id": "00000000-0000-0000-0000-000000000004", "name": "Share", "provider": "yach_share", "settings": {}, "project_ids": []},
+                {"id": "00000000-0000-0000-0000-000000000005", "name": "Missing", "provider": "git", "settings": {}, "project_ids": []}
+            ],
+            "facts": [
+                {"profile_id": "00000000-0000-0000-0000-000000000003", "provider": "git", "credential": {"Present": {"granted": true, "origin_matches": false}}, "unavailable": null},
+                {"profile_id": "00000000-0000-0000-0000-000000000001", "provider": "git", "credential": {"Present": {"granted": true, "origin_matches": true}}, "unavailable": null},
+                {"profile_id": "00000000-0000-0000-0000-000000000002", "provider": "git", "credential": {"Present": {"granted": false, "origin_matches": true}}, "unavailable": null},
+                {"profile_id": "00000000-0000-0000-0000-000000000004", "provider": "yach_share", "credential": "NotRequired", "unavailable": "ProjectChainUnavailable"},
+                {"profile_id": "00000000-0000-0000-0000-000000000005", "provider": "git", "credential": "Missing", "unavailable": null}
+            ]
+        })).unwrap();
+        let actual = serde_json::to_value(pusher_facts(Some(output))).unwrap();
+        assert_eq!(
+            actual,
+            serde_json::json!({"status": "available", "profiles": [
+                {"name": "Ready", "provider": "git", "credential": "present", "granted": true, "origin_matches": true, "unavailable": null},
+                {"name": "Ungranted", "provider": "git", "credential": "present", "granted": false, "origin_matches": true, "unavailable": null},
+                {"name": "Mismatch", "provider": "git", "credential": "present", "granted": true, "origin_matches": false, "unavailable": null},
+                {"name": "Share", "provider": "yach_share", "credential": "not_required", "granted": null, "origin_matches": null, "unavailable": "project_chain_unavailable"},
+                {"name": "Missing", "provider": "git", "credential": "missing", "granted": null, "origin_matches": null, "unavailable": null}
+            ]})
+        );
+    }
+
+    #[test]
+    fn failed_publishing_read_is_unavailable() {
+        assert_eq!(
+            serde_json::to_value(pusher_facts(None)).unwrap(),
+            serde_json::json!({"status": "unavailable", "profiles": []})
+        );
     }
 }

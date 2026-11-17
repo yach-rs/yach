@@ -20,7 +20,7 @@ use crate::ticket::{GetTicketDetailInput, TicketDetail, TicketId, dispatch_get_t
 use crate::user::{GetUserStateInput, dispatch_get_user_state};
 
 use super::sonya_bar::SonyaBar;
-use super::{ContinueIn, WorkLocation, canvas_host, frame, machine_row, strip};
+use super::{ContinueIn, WorkLocation, canvas_host, frame, machine_row, review, strip};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Tab {
@@ -317,6 +317,19 @@ impl TicketPage {
         cx.notify();
     }
 
+    pub(crate) fn focus_review(&mut self, cx: &mut Context<Self>) {
+        if let Some(detail) = &self.detail {
+            self.tab = Tab::Flows;
+            self.select(
+                Some(CanvasSelection {
+                    stage_number: detail.view.ticket.current_stage as usize,
+                    kind: CanvasSelectionKind::Gate,
+                }),
+                cx,
+            );
+        }
+    }
+
     fn scroll_stages(&mut self, direction: f32, cx: &mut Context<Self>) {
         let mut offset = self.stage_scroll.offset();
         let max = self.stage_scroll.max_offset().x;
@@ -565,6 +578,34 @@ impl Render for TicketPage {
                     .disabled(!can_right)
                     .on_click(cx.listener(|page, _, _, cx| page.scroll_stages(-1.0, cx))),
             );
+        let review = self
+            .selected
+            .as_ref()
+            .filter(|selection| selection.kind == CanvasSelectionKind::Gate)
+            .and_then(|selection| {
+                detail
+                    .view
+                    .ticket
+                    .entries
+                    .iter()
+                    .position(|entry| entry.stage_number as usize == selection.stage_number)
+            })
+            .and_then(|index| {
+                detail
+                    .view
+                    .gates
+                    .get(index)
+                    .and_then(Option::as_ref)
+                    .map(|gate| (index, gate))
+            })
+            .and_then(|(index, gate)| {
+                review::render(
+                    gate,
+                    detail.view.ticket.entries[index].stage_number,
+                    context.clone(),
+                    cx,
+                )
+            });
         root.child(tabs)
             .child(self.continuation.clone())
             .child(stage_map)
@@ -577,6 +618,7 @@ impl Render for TicketPage {
                     .overflow_y_scroll()
                     .child(measured)
                     .child(canvas)
+                    .children(review)
                     .child(decisions),
             )
             .child(self.sonya_bar.clone())

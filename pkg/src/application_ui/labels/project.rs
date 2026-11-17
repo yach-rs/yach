@@ -62,3 +62,10 @@ pub const SONYA_PROJECT_NAME: &str = "Sonya";
 pub const PROJECT_ROOT_DIVERGENT: &str = "The selected repository does not descend from this project's known base.";
 pub(crate) const PAIRING_FAILED: &str =
     "Pairing identity exchange failed. Check that both machines have confirmed trust and try again.";
+pub(crate) const PUBLICATION_INTENT_MISSING: &str = "Publication workspace intent is missing";
+pub(crate) const PUBLICATION_OWNER_MISMATCH: &str = "Workspace is not owned by a publication";
+pub(crate) const PUBLICATION_PROJECT_MISMATCH: &str = "Publication project does not match";
+pub(crate) const PUBLICATION_BINDING_MISSING: &str = "Publication project has no local repository binding";
+pub(crate) const PUBLICATION_MOUNT_MISMATCH: &str = "Publication execution root does not match";
+pub(crate) const PUBLICATION_ROOT_MISMATCH: &str = "Publication repository binding has changed";
+pub(crate) const PUBLICATION_ROOT_MISSING: &str = "Publication execution root is missing";

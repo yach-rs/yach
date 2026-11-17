@@ -2,7 +2,7 @@
 title: 1013 Shell Nodes
 description: Shell nodes are like scrip nodes but run on a user's machine rather than in the wasm sandbox.
 roadmap_row: aha
-depends_on: [1008]
+depends_on: []
 type: guide
 updated: 2026-11-14
 references: []

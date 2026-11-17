@@ -5,9 +5,36 @@ use crate::gate::{ApprovalBasis, ApproveInput, GateSudoService, OverrideGateInpu
 use crate::utils::database::open_local_db;
 
 use super::completion::flow_completion;
-use super::types::{ApprovalBehavior, EntryStatus, SequenceDefinition, Ticket, TicketError, TicketId};
+use super::types::{
+    ApprovalBehavior, ChildSource, EntryStatus, SequenceDefinition, Ticket, TicketError, TicketId, TicketState,
+};
 
 const IS_JUST_DO_IT: &str = include_str!("queries/is_just_do_it.sql");
+const INTERACTIVE_APPROVABLE: &str = include_str!("queries/interactive_approvable.sql");
+
+/// Check the recorded interactive session and its current ticket execution.
+pub(crate) async fn interactive_approvable(
+    config_dir: &std::path::Path,
+    ticket: &Ticket,
+    stage_number: u32,
+    execution_id: FlowExecutionId,
+) -> Result<bool, TicketError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let mut rows = connection
+        .query(
+            INTERACTIVE_APPROVABLE,
+            (ticket.id.0.as_str(), i64::from(stage_number), execution_id.to_string()),
+        )
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(false);
+    };
+    let definition: SequenceDefinition = serde_json::from_str(&row.get::<String>(0)?)?;
+    Ok(
+        matches!(definition, SequenceDefinition::Stage { stage } if matches!(stage.child, ChildSource::Interactive { .. })),
+    )
+}
 
 /// Returns false when the stage no longer exists.
 pub(super) async fn is_just_do_it(
@@ -58,7 +85,7 @@ pub(super) async fn approve(
     stage_number: u32,
     execution_id: FlowExecutionId,
 ) -> Result<(), TicketError> {
-    if ticket.state != super::types::TicketState::Active || ticket.current_stage != stage_number {
+    if ticket.state != TicketState::Active || ticket.current_stage != stage_number {
         return Err(TicketError::StageNumberInvalid);
     }
     let entry = ticket
@@ -80,18 +107,25 @@ pub(super) async fn approve(
         .await?;
         return Ok(());
     }
-    let completion = flow_completion(config_dir, execution_id)
-        .await?
-        .ok_or(TicketError::WorkNotFinished)?;
-    if entry.child_flow_id != Some(completion.flow_id)
-        || !matches!(
-            completion.status,
-            aves::flow::FlowExecutionStatus::Succeeded
-                | aves::flow::FlowExecutionStatus::Failed
-                | aves::flow::FlowExecutionStatus::Aborted
-        )
+    if matches!(&entry.definition, SequenceDefinition::Stage { stage } if matches!(&stage.child, ChildSource::Interactive { .. }))
     {
-        return Err(TicketError::WorkNotFinished);
+        if !interactive_approvable(config_dir, ticket, stage_number, execution_id).await? {
+            return Err(TicketError::WorkNotFinished);
+        }
+    } else {
+        let completion = flow_completion(config_dir, execution_id)
+            .await?
+            .ok_or(TicketError::WorkNotFinished)?;
+        if entry.child_flow_id != Some(completion.flow_id)
+            || !matches!(
+                completion.status,
+                aves::flow::FlowExecutionStatus::Succeeded
+                    | aves::flow::FlowExecutionStatus::Failed
+                    | aves::flow::FlowExecutionStatus::Aborted
+            )
+        {
+            return Err(TicketError::WorkNotFinished);
+        }
     }
     let ticket_id = ticket.id.0.clone();
     gate.approve(ApproveInput {

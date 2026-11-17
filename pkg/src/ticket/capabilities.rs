@@ -9,12 +9,15 @@ use aves::config::{
 use aves::flow::{FlowId, ListFlowsInput, dispatch_list_flows};
 use aves::utils::database::connect_database;
 use serde::{Deserialize, Serialize};
+use tokio::task::JoinSet;
 use turso::transaction::TransactionBehavior;
 use uuid::Uuid;
 
 use crate::application_ui::labels::ticket as labels;
 use crate::utils::database::open_local_db;
 
+use super::actor::{Actor, OperationCompletion};
+use super::messages::{TicketBroadcast, TicketRequest, TicketRequestPayload, TicketResponse};
 use super::storage_error::TicketStorageError;
 use super::types::TicketError;
 use crate::project::{ListProjectPermissionSetsInput, dispatch_list_project_permission_sets};
@@ -22,6 +25,108 @@ use crate::project::{ListProjectPermissionSetsInput, dispatch_list_project_permi
 pub(crate) struct CapabilityStore {
     pub(crate) config_dir: PathBuf,
     pub(crate) bus_requests: BusRpcContext,
+}
+
+impl Actor {
+    pub(super) fn start_capability_operation(
+        &self,
+        request: TicketRequest,
+        operations: &mut JoinSet<OperationCompletion>,
+    ) {
+        let capabilities = self.capabilities();
+        let broadcasts = self.broadcasts.clone();
+        operations.spawn(async move {
+            let changed_global = matches!(
+                &request.payload,
+                TicketRequestPayload::SetGlobalCapabilityReferences { .. }
+            );
+            let changed_flow = match &request.payload {
+                TicketRequestPayload::SetFlowPermissionGrant { flow_id, .. }
+                | TicketRequestPayload::GrantPermissionSetToFlow { flow_id, .. }
+                | TicketRequestPayload::WithholdPermissionSetFromFlow { flow_id, .. }
+                | TicketRequestPayload::AttachProjectCapabilities { flow_id, .. } => Some(*flow_id),
+                _ => None,
+            };
+            let result = match request.payload {
+                TicketRequestPayload::SetFlowPermissionGrant {
+                    flow_id,
+                    permission_set_id,
+                    granted,
+                } => capabilities
+                    .set_flow_permission_grant(flow_id, permission_set_id, granted)
+                    .await
+                    .map(|grant| TicketResponse::FlowPermissionGrantSet { grant })
+                    .map_err(TicketError::from),
+                TicketRequestPayload::GrantPermissionSetToFlow {
+                    flow_id,
+                    permission_set_id,
+                } => capabilities
+                    .grant_permission_set_to_flow(flow_id, permission_set_id)
+                    .await
+                    .map(|grant| TicketResponse::FlowPermissionGranted { grant })
+                    .map_err(TicketError::from),
+                TicketRequestPayload::WithholdPermissionSetFromFlow {
+                    flow_id,
+                    permission_set_id,
+                } => capabilities
+                    .withhold_permission_set_from_flow(flow_id, permission_set_id)
+                    .await
+                    .map(|grant| TicketResponse::FlowPermissionWithheld { grant })
+                    .map_err(TicketError::from),
+                TicketRequestPayload::ResolveProjectCapabilities { project_id } => capabilities
+                    .resolve_project(project_id)
+                    .await
+                    .map(|permission_sets| TicketResponse::ProjectCapabilitiesResolved { permission_sets }),
+                TicketRequestPayload::SetCapabilityReferences {
+                    project_id,
+                    set_id,
+                    references,
+                } => capabilities
+                    .set_references(CapabilityScope::Project(project_id), set_id, references)
+                    .await
+                    .map(|()| TicketResponse::CapabilityReferencesSet),
+                TicketRequestPayload::SetGlobalCapabilityReferences { set_id, references } => capabilities
+                    .set_references(CapabilityScope::Global, set_id, references)
+                    .await
+                    .map(|()| TicketResponse::GlobalCapabilityReferencesSet),
+                TicketRequestPayload::SetCapabilityAssignment {
+                    project_id,
+                    subject,
+                    set_ids,
+                } => capabilities
+                    .set_assignment(project_id, subject, set_ids)
+                    .await
+                    .map(|()| TicketResponse::CapabilityAssignmentSet),
+                TicketRequestPayload::ResolveCapabilityAssignment { project_id, subject } => capabilities
+                    .resolve_assignment(project_id, subject)
+                    .await
+                    .map(|permission_sets| TicketResponse::CapabilityAssignmentResolved { permission_sets }),
+                TicketRequestPayload::AttachProjectCapabilities {
+                    project_id,
+                    flow_id,
+                    permission_set_ids,
+                } => capabilities
+                    .attach_project(project_id, flow_id, permission_set_ids)
+                    .await
+                    .map(|grants| TicketResponse::ProjectCapabilitiesAttached { grants }),
+                _ => unreachable!(),
+            };
+            if result.is_ok()
+                && let Some(flow_id) = changed_flow
+            {
+                let _ = broadcasts
+                    .send(TicketBroadcast::FlowCapabilitiesChanged { flow_id })
+                    .await;
+            }
+            if result.is_ok() && changed_global {
+                let _ = broadcasts
+                    .send(TicketBroadcast::GlobalCapabilitiesChanged)
+                    .await;
+            }
+            let _ = request.reply_to.send(result);
+            OperationCompletion::Complete
+        });
+    }
 }
 
 pub(crate) const CAPABILITIES_SECTION: &str = "ticket_capabilities";

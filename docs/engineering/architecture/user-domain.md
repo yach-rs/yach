@@ -2,7 +2,7 @@
 title: User Domain
 description: Per-profile bus domain owning identity, unlocks with Sonya's recorded reasons, first-touch progress, and the durable Bill 01 reader that auto-grants Flows on the first qualifying gate decision.
 type: architecture
-updated: 2026-11-12
+updated: 2026-11-17
 references:
   - pkg/src/user/domain.rs
   - pkg/src/user/handle.rs
@@ -13,7 +13,10 @@ references:
   - pkg/migrations/0024_user.sql
   - pkg/src/utils/migrations.rs
   - pkg/src/gate/actor.rs
+  - pkg/src/gate/actor/tests.rs
   - pkg/src/gate/queries/unlock_candidates.sql
+  - pkg/src/gate/types.rs
+  - pkg/migrations/0067_gate_quorum.sql
   - pkg/src/ticket/compose.rs
 ---
 
@@ -44,11 +47,15 @@ The F10 reviewer proposal to move the onboarding bookkeeping ops (`recordProvide
 
 Bill 01 / Flows is the one unlock Yach grants automatically, on the user's first qualifying gate decision. The predicate: **the earliest durable gate decision whose kind is `Approval`, or whose kind is `Override` on a just-do-it stage.** `Decline` never qualifies. On a just-do-it ticket the user's Approve takes the override path, so the gate decisions row has kind `Override` with the durable just-do-it marker; on an ordinary ticket it records `Approval`.
 
-`Actor::qualifying_decision` reads via `GateSudoService::list_unlock_candidates(ListUnlockCandidatesInput { after })`, which queries `gate_decisions WHERE kind IN ('approval', 'override')` (the SQL excludes Decline at the query level), paging through candidates with cursor advancement. For each:
+`Actor::qualifying_decision` reads via `GateSudoService::list_unlock_candidates(ListUnlockCandidatesInput { after })`, which queries `gate_decisions WHERE signer = 'user' AND kind IN ('approval', 'override')` (the SQL excludes Decline at the query level), paging through candidates with cursor advancement. For each:
 
 - `Approval` → qualifies immediately.
 - `Override` → narrow via `TicketSudoService::is_just_do_it_stage`; qualifies only when the stage is the durable just-do-it marker.
 - `Decline` is excluded by the SQL, so the reader never advances over one; the `Decline` match arm is a defensive no-op.
+
+Votes are not decisions. The Gate keeps the user's and the agents' YES/NO **votes** in `gate_votes` — the ledger a quorum policy counts — while `gate_decisions` holds the user's `approval`, `decline` and `override` decisions. This reader walks decisions, so a vote cast for a quorum policy is not by itself a qualifying approval.
+
+A `no` vote never closes a ticket. It withdraws that reviewer's possible approval, so a rule is only blocked once the remaining possible approvals can no longer reach its threshold — one `no` in a one-of-three rule still leaves two. When the policy as a whole can no longer be satisfied the gate reads as blocked, the ticket holds the stage and the chief of staff is asked to reconcile it. Ending a ticket's remaining work is the user's `CancelTicket` action, not a vote.
 
 When `GetUserState` runs, the actor first runs `qualifying_decision` (before opening the database), then loads state in a transaction; if a qualifying decision exists, it calls the shared `grant` function (a no-op when Flows is already unlocked), writes only if state changed, commits, then sends `UserBroadcast::UnlockChanged { views: [Flows], bills: [Bill01] }`. The broadcast is the shell's single source for enabling tabs and triggering the Bill 01 celebration.
 
@@ -92,7 +99,7 @@ The shell reads `GetUserState` at boot (`shell/view.rs`, around lines 694-730) a
 
 ## Accepted unresolved
 
-- **The automatic Bill 01 reader path is untested end-to-end.** The actor tests in `actor/tests.rs` cover the pure `qualifies` predicate (`approval_is_unconditional_and_only_marked_override_qualifies`), manual grants, persistence, first-touch state-machine transitions and stale-provider handling. None of them runs `qualifying_decision` against an actual `GateSudoService` reader, so the paged-cursor walk, the `is_just_do_it_stage` narrowing call, the commit-then-broadcast sequence, and the idempotent auto-grant have no direct actor-level test. The reader path is source-verified but not runtime-exercised.
+- **The automatic Bill 01 reader path is untested end-to-end.** The actor tests in `actor/tests.rs` cover the pure `qualifies` predicate (`approval_is_unconditional_and_only_marked_override_qualifies`), manual grants, persistence, first-touch state-machine transitions and stale-provider handling. None of them runs `qualifying_decision` against an actual `GateSudoService` reader, so the paged-cursor walk, the `is_just_do_it_stage` narrowing call, the commit-then-broadcast sequence, and the idempotent auto-grant have no direct actor-level test. The Gate-side SQL contract — bounded, ordered, declines excluded — is covered by the Gate actor test `unlock_candidates_are_bounded_ordered_and_exclude_declines`. The reader path is source-verified but not runtime-exercised.
 - The live end-to-end path through the shell's welcome screen, the actual Gate `DecisionRecorded` broadcast, and the celebration overlay has **not been exercised in native QA**. The provider screen was reached; later onboarding was blocked by the installed-harness discovery gap (review-01 F1 NO FIX).
 
 ## Related

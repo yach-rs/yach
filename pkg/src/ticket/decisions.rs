@@ -13,6 +13,16 @@ pub(super) async fn listen(mut broadcasts: broadcast::Receiver<YachBroadcast>, s
                 ticket_id,
                 stage_number,
                 ..
+            }))
+            | Ok(YachBroadcast::Gate(GateBroadcast::VoteRecorded {
+                ticket_id,
+                stage_number,
+                ..
+            }))
+            | Ok(YachBroadcast::Gate(GateBroadcast::EvaluationChanged {
+                ticket_id,
+                stage_number,
+                ..
             })) => {
                 if sender
                     .send(SequenceEvent::Decision {

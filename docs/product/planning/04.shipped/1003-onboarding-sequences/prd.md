@@ -2,7 +2,7 @@
 title: 1003 Onboarding sequences
 description: Designed first-touch and progressive-unlock behavior, from provider setup and Sonya's chat to Bills and once-only welcome moments.
 roadmap_row: ok
-depends_on: [1002]
+depends_on: []
 type: guide
 updated: 2026-11-12
 references:

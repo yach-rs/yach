@@ -2,23 +2,38 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use aves::auth::AvesAuthError;
 use aves::bus::DispatchContextError;
-use aves::flow::FlowExecutionId;
+use aves::flow::{FlowExecutionId, FlowId};
 use aves::runtime::GeneratedCallError;
 use aves::utils::database::DatabaseError;
+use corv::DiscussError;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
+use super::policy::{GateIdentity, GatePolicySelection, PolicyEvidence, RoleScope, RuleEvidence};
 use crate::application_ui::labels::gate as labels;
 
-/// Policy applied to one flow-and-gate stage pair.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+/// A configured role and its current members.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub enum GateRule {
-    /// The gate opens when the associated flow completes.
-    FlowCompletes,
-    /// The gate opens after flow completion and user approval.
-    FlowCompletesWithApproval,
+pub struct GateRole {
+    pub id: String,
+    pub scope: RoleScope,
+    pub name: String,
+    pub members: Vec<GateIdentity>,
+    pub built_in: bool,
+}
+
+/// A read-only view of an instance's current or frozen progress.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GateProgress {
+    pub selection: GatePolicySelection,
+    pub execution_id: FlowExecutionId,
+    pub evaluation: GateEvaluation,
+    pub rules: Vec<RuleEvidence>,
+    pub votes: Vec<GateVote>,
+    pub opening: Option<GateOpening>,
 }
 
 /// Ticket-owned evidence supplied to Gate for a single stage execution.
@@ -27,6 +42,8 @@ pub enum GateRule {
 pub struct StageOutcomeEvidence {
     pub ticket_id: String,
     pub stage_number: u32,
+    #[schemars(with = "String")]
+    pub flow_id: FlowId,
     pub execution_id: FlowExecutionId,
     pub flow_completed: bool,
 }
@@ -38,6 +55,8 @@ pub enum GateEvaluation {
     Open,
     WaitingForWork,
     WaitingForApproval,
+    /// The selected policy cannot currently be satisfied.
+    Blocked,
 }
 
 /// Origin of a locally recorded gate decision, not a cryptographic signature.
@@ -48,13 +67,12 @@ pub enum DecisionSigner {
     Agent,
 }
 
-/// Decision requested by an agent.
+/// A reviewer's vote.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub enum AgentDecision {
-    Approve,
-    Decline,
-    Override,
+pub enum VoteDecision {
+    Yes,
+    No,
 }
 
 /// Persisted decision kind, kept distinct for future signing and history.
@@ -88,57 +106,63 @@ pub struct GateDecision {
     pub recorded_at: i64,
 }
 
-/// Durable Sonya authority: one general grant plus revocations on existing identifiers.
+/// Durable attributed vote for one execution.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct SonyaAuthority {
-    pub general_grant: bool,
-    pub denials: Vec<SonyaDenial>,
-}
-
-/// One stored revocation; any applicable revocation denies the action.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SonyaDenial {
-    pub scope: SonyaDenialScope,
+pub struct GateVote {
+    pub vote_id: String,
+    pub ticket_id: String,
+    pub stage_number: u32,
+    pub execution_id: FlowExecutionId,
+    pub identity: GateIdentity,
+    pub decision: VoteDecision,
+    pub reason: Option<String>,
+    pub discuss_session_id: Option<String>,
+    pub node_execution_id: Option<String>,
+    pub request_correlation: Option<String>,
     pub recorded_at: i64,
 }
 
-/// Revocation scope keyed by existing project, ticket, or flow (ticket and stage) identifiers.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
-pub enum SonyaDenialScope {
-    Project { project_id: String },
-    Ticket { ticket_id: String },
-    Flow { ticket_id: String, stage_number: u32 },
-}
-
-/// Exact local authority mutation authorized by the user root.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
-pub enum SonyaAuthorityAction {
-    SetGeneralGrant { granted: bool },
-    AddDenial { scope: SonyaDenialScope },
-    RemoveDenial { scope: SonyaDenialScope },
-}
-
-/// One replay-protected user authorization for a local authority mutation.
+/// Attribution resolved by the Gate adapter.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct SonyaAuthorityChange {
-    pub request_id: Uuid,
-    pub action: SonyaAuthorityAction,
+pub struct VoteAttribution {
+    pub discuss_session_id: String,
+    pub agent_provider: String,
+    pub agent_name: String,
+    pub node_execution_id: Option<String>,
 }
 
-pub(crate) const SONYA_AUTHORITY_PURPOSE: &str = "yach/gate/sonya-authority/v1";
+/// Durable opening basis.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum OpeningBasis {
+    Quorum,
+    Override,
+    UserOpen,
+    Historical,
+}
 
-/// Identifiers a Sonya action is checked against.
+/// Frozen evidence for a gate opening.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum OpeningEvidence {
+    Quorum { policy: PolicyEvidence },
+    UserOpen { decision_id: String },
+    Override { decision_id: String },
+    Historical { provenance: String },
+}
+
+/// The first durable opening of a ticket stage gate.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct SonyaActionScope {
-    pub project_id: String,
+pub struct GateOpening {
     pub ticket_id: String,
     pub stage_number: u32,
+    pub basis: OpeningBasis,
+    pub opened_at: i64,
+    pub execution_id: Option<FlowExecutionId>,
+    pub evidence: OpeningEvidence,
 }
 
 /// Typed Gate storage, dispatch, and decision validation failures.
@@ -176,14 +200,42 @@ pub enum GateError {
     StoredDecisionInvalid,
     #[error("{}", labels::GATE_STORED_SIGNER_INVALID)]
     StoredSignerInvalid,
-    #[error("{}", labels::GATE_SONYA_SCOPE_INVALID)]
-    SonyaScopeInvalid,
-    #[error("{}", labels::GATE_STORED_AUTHORITY_INVALID)]
-    StoredAuthorityInvalid,
-    #[error("{}", labels::GATE_SONYA_AUTHORIZATION_UNAVAILABLE)]
-    SonyaAuthorizationUnavailable,
+    /// An opened gate no longer accepts votes.
+    #[error("{}", labels::GATE_ALREADY_OPEN)]
+    GateAlreadyOpen,
     #[error("{}", labels::GATE_AGENT_NOT_AUTHORIZED)]
     AgentNotAuthorized,
+    /// The requested role does not exist.
+    #[error("{}", labels::GATE_UNKNOWN_ROLE)]
+    UnknownRole,
+    /// Built-in human roles cannot be modified.
+    #[error("{}", labels::GATE_BUILT_IN_ROLE)]
+    BuiltInRole,
+    /// A required role or agent field is empty.
+    #[error("{}", labels::GATE_INVALID_ROLE_INPUT)]
+    InvalidRoleInput,
+    /// A policy identifier or threshold is invalid.
+    #[error("{}", labels::GATE_INVALID_POLICY_INPUT)]
+    InvalidPolicyInput,
+    /// The requested policy does not exist.
+    #[error("{}", labels::GATE_UNKNOWN_POLICY)]
+    UnknownPolicy,
+    /// The policy and role or project scopes do not match.
+    #[error("{}", labels::GATE_SCOPE_MISMATCH)]
+    ScopeMismatch,
+    /// The acting identity could not be resolved.
+    #[error("{}", labels::GATE_IDENTITY_UNRESOLVED)]
+    IdentityUnresolved,
+    /// The identity service could not resolve the reviewer.
+    #[error("{}", labels::GATE_IDENTITY_RESOLUTION_FAILED)]
+    #[specta(skip)]
+    IdentityResolution(#[from] DiscussError),
+    /// The identity service has not been published.
+    #[error("{}", labels::GATE_IDENTITY_SERVICE_UNAVAILABLE)]
+    IdentityServiceUnavailable,
+    /// The role or policy is still referenced.
+    #[error("{}", labels::GATE_IN_USE)]
+    InUse,
     #[error("{}", labels::gate_unexpected_response(.expected, .actual))]
     UnexpectedResponse { expected: String, actual: String },
 }
@@ -207,10 +259,18 @@ impl GateError {
             Self::Clock => "clock_unavailable",
             Self::StoredDecisionInvalid => "gate_stored_decision_invalid",
             Self::StoredSignerInvalid => "gate_stored_signer_invalid",
-            Self::SonyaScopeInvalid => "gate_sonya_scope_invalid",
-            Self::StoredAuthorityInvalid => "gate_stored_authority_invalid",
-            Self::SonyaAuthorizationUnavailable => "gate_sonya_authorization_unavailable",
+            Self::GateAlreadyOpen => "gate_already_open",
             Self::AgentNotAuthorized => "gate_agent_not_authorized",
+            Self::UnknownRole => "gate_unknown_role",
+            Self::BuiltInRole => "gate_built_in_role",
+            Self::InvalidRoleInput => "gate_invalid_role_input",
+            Self::InvalidPolicyInput => "gate_invalid_policy_input",
+            Self::UnknownPolicy => "gate_unknown_policy",
+            Self::ScopeMismatch => "gate_scope_mismatch",
+            Self::IdentityUnresolved => "gate_identity_unresolved",
+            Self::IdentityResolution(_) => "gate_identity_resolution_failed",
+            Self::IdentityServiceUnavailable => "gate_identity_service_unavailable",
+            Self::InUse => "gate_in_use",
             Self::UnexpectedResponse { .. } => "unexpected_response",
         }
     }
@@ -255,53 +315,4 @@ pub(super) fn decode_stage(stage_number: i64) -> Result<u32, GateError> {
         .ok()
         .filter(|stage| *stage > 0)
         .ok_or(GateError::InvalidStageNumber)
-}
-
-impl SonyaAuthority {
-    /// A general grant is required; any applicable revocation denies.
-    pub(super) fn permits(&self, scope: &SonyaActionScope) -> bool {
-        self.general_grant
-            && !self
-                .denials
-                .iter()
-                .any(|denial| denial.scope.applies_to(scope))
-    }
-}
-
-impl SonyaDenialScope {
-    fn applies_to(&self, scope: &SonyaActionScope) -> bool {
-        match self {
-            Self::Project { project_id } => *project_id == scope.project_id,
-            Self::Ticket { ticket_id } => *ticket_id == scope.ticket_id,
-            Self::Flow {
-                ticket_id,
-                stage_number,
-            } => *ticket_id == scope.ticket_id && *stage_number == scope.stage_number,
-        }
-    }
-
-    /// Canonical storage key: scope kind, project id, ticket id, and stage (0 when unused).
-    pub(super) fn storage_key(&self) -> Result<(&'static str, String, String, i64), GateError> {
-        match self {
-            Self::Project { project_id } => Ok(("project", required_id(project_id)?, String::new(), 0)),
-            Self::Ticket { ticket_id } => Ok(("ticket", String::new(), required_id(ticket_id)?, 0)),
-            Self::Flow {
-                ticket_id,
-                stage_number,
-            } => Ok((
-                "flow",
-                String::new(),
-                required_id(ticket_id)?,
-                encode_stage(*stage_number)?,
-            )),
-        }
-    }
-}
-
-fn required_id(value: &str) -> Result<String, GateError> {
-    if value.trim().is_empty() {
-        Err(GateError::SonyaScopeInvalid)
-    } else {
-        Ok(value.to_owned())
-    }
 }

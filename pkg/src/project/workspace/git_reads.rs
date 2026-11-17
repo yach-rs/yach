@@ -10,7 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::WorkspaceError;
-use crate::gate::GateDecision;
+use crate::gate::{GateDecision, GateOpening, GateVote};
 
 const HISTORY_LIMIT: usize = 64;
 const GRAPH_LIMIT: usize = 512;
@@ -258,10 +258,16 @@ pub struct ProjectHistoryLanding {
     pub evidence: ProjectHistoryEvidence,
 }
 
-/// An execution-specific approval can be matched, without asserting gate causality.
+/// Matched gate evidence for a landing, without asserting gate causality.
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, JsonSchema)]
 pub enum ProjectHistoryEvidence {
-    MatchedApproval { decision: GateDecision },
+    MatchedOpening {
+        opening: GateOpening,
+        counted_votes: Vec<GateVote>,
+    },
+    MatchedApproval {
+        decision: GateDecision,
+    },
     NoDecision,
     Unavailable,
 }

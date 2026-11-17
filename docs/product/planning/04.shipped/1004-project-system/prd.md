@@ -2,7 +2,7 @@
 title: 1004 Project system
 description: Designed project pages and flyover, with ticket and task views, shared context, change history, and a conversation with Sonya.
 roadmap_row: aha
-depends_on: [1001, 1002, 1003]
+depends_on: []
 type: guide
 updated: 2026-11-12
 references:

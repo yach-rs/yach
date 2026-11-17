@@ -2,13 +2,13 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
 use aves::bus::BusRpcContext;
-use aves::coordination::SignedBody;
 use aves::flow::FlowExecutionId;
 
 use super::domain::GateDomain;
+use super::policy::{CombinationMode, GatePolicySelection, QuorumPolicy, QuorumRule, RoleScope};
 use super::types::{
-    AgentDecision, ApprovalBasis, GateDecision, GateError, GateEvaluation, GateRule, SonyaActionScope,
-    SonyaAuthorityChange, SonyaDenialScope, StageOutcomeEvidence,
+    ApprovalBasis, GateDecision, GateError, GateEvaluation, GateOpening, GateProgress, GateRole, GateVote,
+    StageOutcomeEvidence, VoteAttribution, VoteDecision,
 };
 
 /// Gate actor request routed over the application bus.
@@ -26,17 +26,47 @@ pub struct GateRequest {
 )]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum GateRequestPayload {
-    #[operation(name = "agentDecide", kind = "mutation", response = GateDecisionRecordedOutput, response_variant = "GateDecisionRecorded")]
-    AgentDecide {
+    #[operation(name = "castAgentVote", kind = "mutation", response = GateVoteRecordedOutput, response_variant = "GateVoteRecorded")]
+    CastAgentVote {
         ticket_id: String,
         stage_number: u32,
         execution_id: FlowExecutionId,
-        decision: AgentDecision,
+        decision: VoteDecision,
+        reason: Option<String>,
+    },
+    #[serde(skip)]
+    AttributedAgentVote {
+        ticket_id: String,
+        stage_number: u32,
+        execution_id: FlowExecutionId,
+        decision: VoteDecision,
+        reason: Option<String>,
+        attribution: VoteAttribution,
+    },
+    #[privileged(reason = "User gate votes are user-only gate authority")]
+    #[serde(skip)]
+    CastUserVote {
+        ticket_id: String,
+        stage_number: u32,
+        execution_id: FlowExecutionId,
+        decision: VoteDecision,
+        reason: Option<String>,
+    },
+    #[privileged(reason = "Message-derived reviewer decisions must come from Ticket's verified request correlation")]
+    #[serde(skip)]
+    RecordReviewVote {
+        ticket_id: String,
+        stage_number: u32,
+        execution_id: FlowExecutionId,
+        decision: VoteDecision,
+        request_correlation: String,
+        decided_at: i64,
     },
     #[privileged(reason = "Gate evaluation is internal ticket policy")]
     #[serde(skip)]
     EvaluateGate {
-        rule: GateRule,
+        project_id: String,
+        selection: GatePolicySelection,
         evidence: StageOutcomeEvidence,
     },
     #[privileged(reason = "Gate decision history is internal ticket state")]
@@ -52,36 +82,55 @@ pub enum GateRequestPayload {
         stage_number: u32,
         basis: ApprovalBasis,
     },
-    #[privileged(reason = "User decline decisions are internal gate authority")]
-    #[serde(skip)]
-    Decline { ticket_id: String, stage_number: u32 },
     #[privileged(reason = "User override decisions are internal gate authority")]
     #[serde(skip)]
     OverrideGate { ticket_id: String, stage_number: u32 },
-    #[privileged(reason = "Sonya authority is durable user-only gate policy")]
+    #[privileged(reason = "Gate role membership is user-only gate authority")]
     #[serde(skip)]
-    ReadSonyaAuthority,
-    #[privileged(reason = "Sonya general authority is durable user-only gate policy")]
-    #[serde(skip)]
-    SetSonyaGeneralGrant {
-        granted: bool,
-        authorization: SignedBody<SonyaAuthorityChange>,
+    UpsertRole {
+        scope: RoleScope,
+        role_id: String,
+        name: String,
     },
-    #[privileged(reason = "Sonya revocations are durable user-only gate policy")]
+    #[privileged(reason = "Gate role membership is user-only gate authority")]
     #[serde(skip)]
-    AddSonyaDenial {
-        scope: SonyaDenialScope,
-        authorization: SignedBody<SonyaAuthorityChange>,
+    DeleteRole { role_id: String },
+    #[privileged(reason = "Gate role membership is user-only gate authority")]
+    #[serde(skip)]
+    AssignRole {
+        role_id: String,
+        agent_provider: String,
+        agent_name: String,
     },
-    #[privileged(reason = "Sonya revocations are durable user-only gate policy")]
+    #[privileged(reason = "Gate role membership is user-only gate authority")]
     #[serde(skip)]
-    RemoveSonyaDenial {
-        scope: SonyaDenialScope,
-        authorization: SignedBody<SonyaAuthorityChange>,
+    UnassignRole {
+        role_id: String,
+        agent_provider: String,
+        agent_name: String,
     },
-    #[privileged(reason = "Sonya authority evaluation is internal gate policy")]
+    #[privileged(reason = "Gate quorum policies are user-only gate authority")]
     #[serde(skip)]
-    EvaluateSonyaAuthority { scope: SonyaActionScope },
+    UpsertPolicy {
+        policy_id: String,
+        scope: RoleScope,
+        mode: CombinationMode,
+        rules: Vec<QuorumRule>,
+    },
+    #[privileged(reason = "Gate quorum policies are user-only gate authority")]
+    #[serde(skip)]
+    DeletePolicy { policy_id: String },
+    #[operation(name = "listRoles", kind = "query", response = GateRolesListedOutput, response_variant = "GateRolesListed")]
+    ListRoles { scope: RoleScope },
+    #[operation(name = "listPolicies", kind = "query", response = GatePoliciesListedOutput, response_variant = "GatePoliciesListed")]
+    ListPolicies { scope: RoleScope },
+    #[operation(name = "validatePolicySelection", kind = "query", response = PolicySelectionValidOutput, response_variant = "PolicySelectionValid")]
+    ValidatePolicySelection {
+        project_id: String,
+        selection: GatePolicySelection,
+    },
+    #[operation(name = "readGateProgress", kind = "query", response = GateProgressReadOutput, response_variant = "GateProgressRead")]
+    ReadGateProgress { ticket_id: String, stage_number: u32 },
 }
 
 #[expect(
@@ -89,8 +138,8 @@ pub enum GateRequestPayload {
     reason = "Aves-generated protocol diagnostics use format!"
 )]
 mod responses {
-    use super::super::types::{DecisionKind, SonyaAuthority};
-    use super::{GateDecision, GateEvaluation};
+    use super::super::types::DecisionKind;
+    use super::{GateDecision, GateEvaluation, GateOpening, GateProgress, GateRole, GateVote, QuorumPolicy};
     use serde::{Deserialize, Serialize};
 
     /// Responses to Gate actor requests.
@@ -102,6 +151,43 @@ mod responses {
         },
         GateDecisionsListed {
             decisions: Vec<GateDecision>,
+            opening: Option<GateOpening>,
+            counted_votes: Vec<GateVote>,
+        },
+        GateVoteRecorded {
+            vote: GateVote,
+        },
+        GateRoleUpserted {
+            role: GateRole,
+        },
+        GateRoleDeleted {
+            role_id: String,
+        },
+        GateRoleAssigned {
+            role_id: String,
+            agent_provider: String,
+            agent_name: String,
+        },
+        GateRoleUnassigned {
+            role_id: String,
+            agent_provider: String,
+            agent_name: String,
+        },
+        GatePolicyUpserted {
+            policy: QuorumPolicy,
+        },
+        GatePolicyDeleted {
+            policy_id: String,
+        },
+        GateRolesListed {
+            roles: Vec<GateRole>,
+        },
+        GatePoliciesListed {
+            policies: Vec<QuorumPolicy>,
+        },
+        PolicySelectionValid {},
+        GateProgressRead {
+            progress: Option<GateProgress>,
         },
         GateDecisionRecorded {
             decision: GateDecision,
@@ -109,21 +195,14 @@ mod responses {
         UnlockCandidatesListed {
             candidates: Vec<(i64, String, u32, DecisionKind)>,
         },
-        SonyaAuthorityRead {
-            authority: SonyaAuthority,
-        },
-        SonyaAuthorityUpdated {
-            authority: SonyaAuthority,
-        },
-        SonyaAuthorityEvaluated {
-            permitted: bool,
-        },
     }
 }
 
 pub use responses::{
-    GateDecisionRecordedOutput, GateDecisionsListedOutput, GateEvaluatedOutput, GateResponse,
-    SonyaAuthorityEvaluatedOutput, SonyaAuthorityReadOutput, SonyaAuthorityUpdatedOutput, UnlockCandidatesListedOutput,
+    GateDecisionRecordedOutput, GateDecisionsListedOutput, GateEvaluatedOutput, GatePoliciesListedOutput,
+    GatePolicyDeletedOutput, GatePolicyUpsertedOutput, GateProgressReadOutput, GateResponse, GateRoleAssignedOutput,
+    GateRoleDeletedOutput, GateRoleUnassignedOutput, GateRoleUpsertedOutput, GateRolesListedOutput,
+    GateVoteRecordedOutput, PolicySelectionValidOutput, UnlockCandidatesListedOutput,
 };
 
 /// Outbound-only Gate domain events.
@@ -133,5 +212,16 @@ pub enum GateBroadcast {
         ticket_id: String,
         stage_number: u32,
         decision: GateDecision,
+    },
+    VoteRecorded {
+        ticket_id: String,
+        stage_number: u32,
+        vote: GateVote,
+    },
+    EvaluationChanged {
+        ticket_id: String,
+        stage_number: u32,
+        execution_id: FlowExecutionId,
+        evaluation: GateEvaluation,
     },
 }

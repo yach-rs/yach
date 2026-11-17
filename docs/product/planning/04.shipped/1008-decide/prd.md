@@ -2,7 +2,7 @@
 title: 1008 Decide domain
 description: Designed provider-neutral decision nodes that ask bounded typed questions, use separate model credentials, and record their answers.
 roadmap_row: oh-yeah
-depends_on: [1002, 1003]
+depends_on: []
 type: guide
 updated: 2026-11-12
 references:

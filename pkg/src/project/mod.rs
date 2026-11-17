@@ -6,7 +6,10 @@ mod machine_ops;
 mod move_here;
 mod sonya_session;
 pub(crate) use agent_project::ensure_sonya_project;
-pub(crate) use sonya_session::{bootstrap_nudges, ensure_project_sonya_session, ensure_welcome_session};
+pub(crate) use sonya_session::{
+    bootstrap_nudges, ensure_project_sonya_session, ensure_welcome_session, project_sonya_provider,
+    start_reconciliation_session,
+};
 pub(crate) mod caches;
 pub(crate) mod canvas;
 pub mod delegation;
@@ -25,6 +28,7 @@ pub(super) use messages::{ProjectRequest, ProjectRequestPayload, ProjectResponse
 pub(crate) use schema_history::{ProjectSchemaSnapshot, read_active_schema_snapshot};
 mod scripts;
 mod settings_ops;
+mod stage_review;
 mod task_handoff;
 mod tasks;
 pub(crate) mod transfer;
@@ -37,6 +41,7 @@ pub use workspace::{ProjectDirtyCount, ProjectGitHistory, ProjectRefComparison};
 pub use canvas::CanvasErrorReason;
 pub use delegation::{DelegationError, client::DelegationClientError, launch::ReceiverPreparationError};
 pub use domain::{ProjectDomain, ProjectSudoService};
+pub use messages::ReadPublicationContextInput;
 pub use transfer::{FetchError, TransferError};
 pub use workspace::WorkspaceError;
 #[cfg(test)]
@@ -54,6 +59,7 @@ pub(crate) use messages::CheckRecordDependencyInput;
 pub(crate) use messages::HandOffProjectTaskInput;
 pub use messages::LandingOutcome;
 pub(crate) use messages::LaunchDelegatedStageInput;
+pub(crate) use messages::PrepareStageReviewWorkspaceInput;
 pub(crate) use messages::ReadDelegationForFlowInput;
 pub(crate) use messages::ReadDelegationReviewInput;
 pub(crate) use messages::ResolveTicketCommitInput;
@@ -85,6 +91,7 @@ pub(crate) use messages::{ResolveCanvasScriptInput, dispatch_resolve_canvas_scri
 pub(crate) use scripts::{CanvasTab, ResolvedCanvasScript, ScriptSurface};
 pub use scripts::{CanvasTabScripts, CapturedCanvasScripts, ProjectCanvasScripts, ProjectFlyoverSection};
 pub use types::ProjectMachineKind;
+pub(crate) use types::StageReviewWorkspace;
 pub(crate) use types::{Project, ProjectLandingState, ProjectWorkspaceIntent};
 pub use types::{
     ProjectError, ProjectRecordDependency, ProjectSlotDefinition, ProjectTaskOutcome, ProjectTaskView,

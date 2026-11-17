@@ -107,13 +107,13 @@ A ticket moves through **steps**. Each step does some work, then hits a checkpoi
 | Part | What it does |
 |---|---|
 | **The work** | A chat with your agent, an agent working on its own, a build, a test run. |
-| **The checkpoint** | Decides whether the ticket moves on: when the work succeeds, when you approve, or when you overrule it. |
+| **The checkpoint** | Decides whether the ticket moves on: when its reviewers vote yes, when you approve, or when you overrule it. |
 | **Shipping** | An optional last step that sends approved work out as a pull request, a push or a release. Only this step holds your credentials. Your agents never do. |
 
 The same pieces cover every shape of work:
 
 - **Just do it.** One chat, one Approve. The smallest useful thing.
-- **Build and watch.** A build that moves on by itself when it passes.
+- **Build and watch.** A build that moves on by itself when the reviewers you configured vote yes.
 - **Build and decide.** A build that waits for you.
 - **Hand off more.** Planning, coding, review and decisions, chained wherever they help.
 

@@ -2,7 +2,7 @@
 title: 1014 Diff and Review views
 description: Brainstorming for the two lenses on a change — the commit and Yach's record of how it was made — with the canvas blocks, repository read and check evidence they need.
 roadmap_row: oh-yeah
-depends_on: [1002, 1004]
+depends_on: [1004]
 type: guide
 updated: 2026-11-15
 references:

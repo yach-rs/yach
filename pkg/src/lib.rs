@@ -13,6 +13,7 @@ mod enclave;
 mod frontend;
 mod gate;
 mod project;
+mod publishing;
 mod ticket;
 mod ticket_ui;
 mod user;

@@ -1,6 +1,7 @@
 pub(crate) const GATE_DATABASE_FAILED: &str = "Could not open Gate storage.";
 pub(crate) const GATE_QUERY_FAILED: &str = "Could not read or write gate decisions.";
 pub(crate) const GATE_JSON_FAILED: &str = "Could not process Gate data.";
+pub(crate) const GATE_MEMBER_KEY_SERIALIZE: &str = "string pairs serialize to JSON";
 pub(crate) const GATE_DISPATCH_CONTEXT_INVALID: &str = "The Gate request context is invalid.";
 pub(crate) const GATE_AUTHENTICATION_FAILED: &str = "Gate request authentication failed.";
 pub(crate) const GATE_CHANNEL_SEND_FAILED: &str = "Could not deliver the Gate request.";
@@ -16,11 +17,18 @@ pub(crate) const GATE_CLOCK_UNAVAILABLE: &str = "Could not read the system clock
 pub(crate) const GATE_STORED_DECISION_INVALID: &str = "Gate storage contains an unknown decision kind.";
 pub(crate) const GATE_STORED_SIGNER_INVALID: &str = "Gate storage contains an unknown signer.";
 pub(crate) const GATE_AGENT_NOT_AUTHORIZED: &str = "The agent is not authorized to decide this gate.";
-pub(crate) const GATE_SONYA_SCOPE_INVALID: &str =
-    "Sonya authority needs a non-empty project, ticket, or positive stage identifier.";
-pub(crate) const GATE_STORED_AUTHORITY_INVALID: &str = "Gate storage contains an unknown Sonya authority scope.";
-pub(crate) const GATE_SONYA_AUTHORIZATION_UNAVAILABLE: &str =
-    "Sonya policy changes need trusted root authorization, which is not available yet.";
+pub(crate) const GATE_UNKNOWN_ROLE: &str = "The gate role does not exist.";
+pub(crate) const GATE_BUILT_IN_ROLE: &str = "Built-in human roles cannot be modified.";
+pub(crate) const GATE_INVALID_ROLE_INPUT: &str = "Role and agent fields must not be empty.";
+pub(crate) const GATE_INVALID_POLICY_INPUT: &str = "The policy ID and approval thresholds must be valid.";
+pub(crate) const GATE_HUMAN_ROLE_NAME: &str = "Human";
+pub(crate) const GATE_UNKNOWN_POLICY: &str = "The gate policy does not exist.";
+pub(crate) const GATE_SCOPE_MISMATCH: &str = "The gate policy scope does not match.";
+pub(crate) const GATE_IDENTITY_UNRESOLVED: &str = "The gate reviewer identity could not be resolved.";
+pub(crate) const GATE_IDENTITY_RESOLUTION_FAILED: &str = "Could not resolve the gate reviewer identity.";
+pub(crate) const GATE_IDENTITY_SERVICE_UNAVAILABLE: &str = "The gate reviewer identity service is unavailable.";
+pub(crate) const GATE_IN_USE: &str = "The gate role or policy is still in use.";
+pub(crate) const GATE_ALREADY_OPEN: &str = "This gate is already open.";
 
 pub(crate) fn gate_unexpected_response(expected: &str, actual: &str) -> String {
     format!("Gate expected {expected}, but received {actual}.")

@@ -19,6 +19,8 @@ use crate::application_runtime::{AppearanceSettings, CredentialOwner, Credential
 use crate::application_ui::labels::accounts as account_labels;
 use crate::application_ui::{components::Button, labels::settings as labels};
 use crate::backend::YachBackend;
+use crate::enclave::EnclaveCredentialService;
+use crate::publishing::PublishingSudoService;
 
 use super::super::edit::SaveFuture;
 use super::types::{Area, AreaView};
@@ -168,6 +170,8 @@ pub(crate) struct SettingsInputs {
     pub(crate) broadcasts: broadcast::Receiver<crate::utils::events::YachBroadcast>,
     pub(crate) credential_owner: Arc<CredentialOwner>,
     pub(crate) credential_service: Arc<dyn tyto::MessagingRuntimeService>,
+    pub(crate) enclave_credentials: Arc<dyn EnclaveCredentialService>,
+    pub(crate) publishing: Arc<dyn PublishingSudoService>,
     pub(crate) credential_supply: CredentialSupplyState,
     pub(crate) close: BoxedCloseHandler,
 }
@@ -342,10 +346,15 @@ fn build(
         cx,
         &inputs.runtime,
         context.clone(),
-        inputs.credential_owner,
-        inputs.credential_service,
+        super::accounts::AccountsServices {
+            owner: inputs.credential_owner,
+            service: inputs.credential_service,
+            enclave_credentials: inputs.enclave_credentials,
+            publishing: inputs.publishing,
+        },
         inputs.credential_supply,
         [
+            ScrollAnchor::for_handle(scroll_handle.clone()),
             ScrollAnchor::for_handle(scroll_handle.clone()),
             ScrollAnchor::for_handle(scroll_handle.clone()),
         ],

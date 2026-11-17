@@ -19,6 +19,7 @@ use crate::{
     application_ui::{labels::chat as labels, shell::services::DomainServices},
     bridges::{BridgeError, DiscussBridge},
     chat_ui::transcript::HistoryLoad,
+    utils::acp_registry,
 };
 
 #[derive(Debug, Eq, PartialEq)]
@@ -75,6 +76,7 @@ impl ChatPage {
             providers_generation: 0,
             provider_action_generation: 0,
             observed_provider_names: HashSet::new(),
+            observed_ready_generations: HashMap::new(),
             sessions: SessionListLoad::Loading,
             session_menu_open: false,
             session_id: None,
@@ -100,6 +102,9 @@ impl ChatPage {
             rename_draft: String::new(),
             rename_open: false,
             conversation_menu_open: false,
+            opening_line: None,
+            details_open: false,
+            option_selects: Vec::new(),
             rename_in_flight: false,
             action_error: None,
             histories_generation: 0,
@@ -139,6 +144,11 @@ impl ChatPage {
         page
     }
 
+    /// Opens a never-prompted session with `line`, sent once the saved history proves it empty.
+    pub(crate) fn open_with(&mut self, line: &'static str) {
+        self.opening_line = Some(line);
+    }
+
     /// Apply the freshly read durable driver without losing the retained draft.
     pub(crate) fn set_embedded_read_only(&mut self, read_only: bool, reconnect: bool, cx: &mut Context<Self>) {
         if self.embedded_read_only == read_only {
@@ -172,6 +182,14 @@ impl ChatPage {
         let bus = self.bus.clone();
         let runtime = self.runtime.clone();
         let task = runtime.spawn(async move { dispatch_list_providers(&bus, ListProvidersInput {}).await });
+        // Choices render with bundled marks at once; registry marks appear when the cached registry is read.
+        let registry = runtime.spawn(acp_registry::load());
+        cx.spawn(async move |weak, app| {
+            if registry.await.is_ok_and(|loaded| loaded.is_ok()) {
+                let _ = weak.update(app, |_, cx| cx.notify());
+            }
+        })
+        .detach();
         cx.spawn(async move |weak, app| {
             let result = task.await;
             let _ = weak.update(app, |this, cx| {
@@ -482,10 +500,16 @@ impl ChatPage {
                                 this.reconnect_errors.insert(id, error);
                             } else {
                                 this.reconnect_errors.remove(&id);
+                                let opening = (turn_count == 0)
+                                    .then(|| this.opening_line.take())
+                                    .flatten();
                                 if let Some(composer) = this.composers.get(&id) {
                                     composer.view.update(cx, |view, cx| {
                                         view.set_read_only(this.embedded_read_only, cx);
                                         view.resume_queued(cx);
+                                        if let Some(line) = opening {
+                                            view.send_text(line, cx);
+                                        }
                                     });
                                 }
                             }

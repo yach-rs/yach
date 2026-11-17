@@ -2,20 +2,22 @@
 title: Workspace Commit-Back
 description: Validation, staging, and create-only ref publication for archived executions, without changing the project's working tree or Git configuration.
 type: architecture
-updated: 2026-11-10
+updated: 2026-11-17
 references:
   - pkg/src/project/workspace/commit_back.rs
   - pkg/src/project/workspace/jj.rs
   - pkg/src/project/workspace/record.rs
   - pkg/src/project/workspace/roots.rs
+  - pkg/src/project/workspace/hook.rs
   - pkg/src/project/workspace/mod.rs
+  - pkg/src/project/actor.rs
 ---
 
 Commit-back converts a sequence of archived job executions into a new Git ref in the project's own repository. It writes no push, no fetch, no temporary remote, and no second Git repository. The project worktree, index, HEAD, and Git config are never touched.
 
 ## Entry point
 
-Project owns the configuration directory and jj settings used by its commit-back implementation. The Project actor's commit-back seam runs three stages: validate, stage, publish; gate integration is not yet wired.
+Project owns the configuration directory and jj settings used by its commit-back implementation. The Project actor's commit-back seam runs three stages: validate, stage, publish. Two callers reach it: the accepted-landing path in the workspace hook, which commits back the landed execution under the ticket's `yach/<ticket>/<stage>` ref, and the privileged `CommitBackStage` operation, which commits back one landed stage under that same ref name.
 
 ## Validation
 
@@ -63,7 +65,7 @@ repo.reference(
 )
 ```
 
-`PreviousValue::MustNotExist` makes the ref **create-only**. If the ref already exists, gix returns an error; commit-back surfaces it as `CommitBackRefInvalid` for bad names or as a ref-creation failure for occupied ones. An occupied ref is never overwritten.
+`PreviousValue::MustNotExist` makes the ref **create-only**. If the ref already exists, gix returns an error; commit-back then checks the existing ref — a ref already pointing at the same commit is idempotent and reported as `already_done`, a ref pointing elsewhere is refused with `CommitBackRefOccupied`. An occupied ref is never overwritten.
 
 The ref name defaults to `yach/commit-back/<id>`, where `<id>` is the ASCII-hex encoding of `execution_id.to_string()`; a caller-supplied name must start with `yach/`, contain no empty or dot-leading segments, contain no `..` or `//`, and each segment may contain only ASCII alphanumerics, `-`, `_` and `.`.
 
@@ -85,7 +87,7 @@ Commit-back is possible only while the archive directory under `<config_dir>/wor
 
 ## Reachability
 
-Commit-back currently has no production caller. The `commit_back.rs` entry points carry the PRD 1002 dead-code marker (`#[allow(dead_code)]` with the comment `// TODO: remove during execution of the 1002 session`); only tests exercise them.
+Commit-back is reachable from production: the workspace hook's accepted-landing path commits back the landed execution, and the privileged `CommitBackStage` operation commits back a single landed stage. Both use the same validation, staging, and publication code; the actor's operation requires the execution's landing state to be `Landed` and refuses a released record with `CommitBackReleased`.
 
 ## Related
 

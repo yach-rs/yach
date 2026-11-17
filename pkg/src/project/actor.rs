@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use aves::auth::messages::RevokePeerInput;
 use aves::auth::{AuthSudoService, MachineIssuerId};
@@ -11,7 +12,7 @@ use aves::utils::database::connect_database;
 use jj_lib::object_id::ObjectId as _;
 use jj_lib::settings::UserSettings;
 use serde_json::Value;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
@@ -20,7 +21,9 @@ use crate::enclave::{
     AcceptRotationInput, EnclaveManagementService, ImportMachineCertificatesInput, ReadMachineBindingInput,
 };
 use crate::gate::{DecisionKind, GateSudoService, ListDecisionsInput};
-use crate::ticket::{CaptureTicketValuesInput, GetTicketInput, Ticket, TicketSudoService, dispatch_get_ticket};
+use crate::ticket::{
+    CaptureTicketValuesInput, GetTicketInput, ProjectId, Ticket, TicketSudoService, dispatch_get_ticket,
+};
 use crate::user::{GetUserPublicIdentityInput, dispatch_get_user_public_identity};
 use crate::utils::database::open_local_db;
 
@@ -31,13 +34,13 @@ use super::messages::{LandingOutcome, ProjectBroadcast, ProjectRequest, ProjectR
 use super::types::{
     HandedOverProjectRoot, Project, ProjectCommitBack, ProjectError, ProjectLandingState, ProjectLocalBinding,
     ProjectMachineKind, ProjectRecordDependency, ProjectSlotDefinition, ProjectTicketCommit, ProjectWorkspaceIntent,
-    created_at, project_id,
+    PublicationProjectContext, created_at, project_id,
 };
 use super::workspace::{
     COMMIT_BACK_JOB_GET_SQL, ExecutionLandingRequest, HandedOverProjectRoot as WorkspaceHandedOverProjectRoot,
     JobRecordStore, ProjectGitHistory, ProjectHistoryEvidence, RootStore, SET_WORKSPACE_INTENT_CANCEL_MODE_SQL,
-    WorkspaceCancelMode, WorkspaceError, WorkspaceIntent, WorkspaceIntentSource, checked_out_branch, commit_back,
-    compare_ref, git_head, read_dirty_count, read_history,
+    WorkspaceCancelMode, WorkspaceError, WorkspaceIntent, WorkspaceIntentSource, WorkspaceOwnerKind, YachWorkspaceHook,
+    checked_out_branch, commit_back, compare_ref, git_head, read_dirty_count, read_history,
 };
 use super::{CREATE_PROJECT_SQL, GET_PROJECT_SQL, LIST_PROJECTS_SQL, RENAME_PROJECT_SQL, scripts};
 
@@ -91,6 +94,8 @@ pub(super) struct Actor {
     auth: Option<ServiceReader<dyn AuthSudoService>>,
     pub(super) delegation_peer: Option<DelegationPeer>,
     pub(super) landing: Option<mpsc::Sender<ExecutionLandingRequest>>,
+    pub(super) stage_review_lock: Arc<Mutex<()>>,
+    pub(super) workspace_hook: Option<Arc<YachWorkspaceHook>>,
     pub(super) context: BusRpcContext,
 }
 
@@ -114,12 +119,19 @@ impl Actor {
             auth: None,
             delegation_peer: None,
             landing: None,
+            stage_review_lock: Arc::new(Mutex::new(())),
+            workspace_hook: None,
             context,
         }
     }
 
     pub(super) fn with_gate(mut self, gate: ServiceReader<dyn GateSudoService>) -> Self {
         self.gate = Some(gate);
+        self
+    }
+
+    pub(super) fn with_workspace_hook(mut self, hook: Option<Arc<YachWorkspaceHook>>) -> Self {
+        self.workspace_hook = hook;
         self
     }
 
@@ -439,7 +451,9 @@ impl Actor {
             ProjectRequestPayload::ValidateProjectRoot { root_path } => {
                 self.validate_project_root(Path::new(&root_path))
             }
-            ProjectRequestPayload::SaveWorkspaceIntent { intent } => self.save_workspace_intent(intent).await,
+            ProjectRequestPayload::SaveWorkspaceIntent { intent, if_absent } => {
+                self.save_workspace_intent(intent, if_absent).await
+            }
             ProjectRequestPayload::SetWorkspaceCancelMode { flow_id, cancel_mode } => {
                 self.set_workspace_cancel_mode(flow_id, cancel_mode).await
             }
@@ -457,11 +471,25 @@ impl Actor {
             ProjectRequestPayload::LandExecution { .. } => Err(ProjectError::Workspace(Box::new(
                 crate::project::workspace::WorkspaceError::LandingHandoffUnavailable,
             ))),
+            ProjectRequestPayload::PrepareStageReviewWorkspace { .. } => {
+                Err(WorkspaceError::LandingHandoffUnavailable.into())
+            }
             ProjectRequestPayload::ReadStageLanding { flow_id, execution_id } => {
                 let state = JobRecordStore::new(&self.config_dir)
                     .read_landing(flow_id, execution_id)
                     .await?;
                 Ok(ProjectResponse::StageLandingRead { state })
+            }
+            ProjectRequestPayload::ReadPublicationContext {
+                flow_id,
+                execution_id,
+                execution_root,
+                project_id,
+            } => {
+                let context = self
+                    .read_publication_context(flow_id, execution_id, execution_root, project_id)
+                    .await?;
+                Ok(ProjectResponse::PublicationContextRead { context })
             }
             ProjectRequestPayload::ReadWorkLocation {
                 project_id,
@@ -537,6 +565,50 @@ impl Actor {
         }
         let scripts = scripts::read_resolved_scripts(&self.config_dir, &project_id).await?;
         Ok(ProjectResponse::CurrentScriptsRead { scripts })
+    }
+
+    /// Resolves a publication execution to its explicitly handed-over repository.
+    async fn read_publication_context(
+        &self,
+        flow_id: FlowId,
+        execution_id: FlowExecutionId,
+        execution_root: PathBuf,
+        project_id: ProjectId,
+    ) -> Result<PublicationProjectContext, ProjectError> {
+        let intent = WorkspaceIntent::load(&self.config_dir, flow_id)
+            .await?
+            .ok_or(ProjectError::PublicationIntentMissing)?;
+        if !intent
+            .owner
+            .is_some_and(|owner| owner.kind == WorkspaceOwnerKind::Publication)
+        {
+            return Err(ProjectError::PublicationOwnerMismatch);
+        }
+        if intent.project_id.as_ref() != Some(&project_id) {
+            return Err(ProjectError::PublicationProjectMismatch);
+        }
+        let record = RootStore::new(&self.config_dir)
+            .load_execution(flow_id, execution_id)
+            .await?
+            .ok_or(ProjectError::PublicationRootMissing)?;
+        if record.mount_point != execution_root {
+            return Err(ProjectError::PublicationMountMismatch);
+        }
+        let project = self
+            .load_project(&project_id.0)
+            .await?
+            .ok_or(ProjectError::PublicationBindingMissing)?;
+        let root = project
+            .local_root()
+            .map_err(|_| ProjectError::PublicationBindingMissing)?;
+        let (root, _) = HandedOverProjectRoot::validate(root)?;
+        if root.path() != record.project_root {
+            return Err(ProjectError::PublicationRootMismatch);
+        }
+        Ok(PublicationProjectContext {
+            project_id,
+            repository_path: root.path().to_path_buf(),
+        })
     }
 
     async fn resolve_ticket_commit(
@@ -756,7 +828,7 @@ impl Actor {
         Ok((row.get(0)?, row.get(1)?))
     }
 
-    /// Associate only execution-specific approvals with matching Project landing records.
+    /// Associate execution-specific gate evidence with matching Project landing records.
     pub(super) async fn join_history_evidence(
         config_dir: &Path,
         gate: Option<std::sync::Arc<dyn GateSudoService>>,
@@ -774,6 +846,18 @@ impl Actor {
             else {
                 continue;
             };
+            if let Some(opening) = output.opening
+                && let Some(execution_id) = opening.execution_id
+                && opening.ticket_id == landing.ticket_id
+                && opening.stage_number == landing.stage_number
+                && Self::landing_matches(config_dir, project, execution_id, &landing.commit_id).await
+            {
+                landing.evidence = ProjectHistoryEvidence::MatchedOpening {
+                    opening,
+                    counted_votes: output.counted_votes,
+                };
+                continue;
+            }
             if output.decisions.is_empty() {
                 landing.evidence = ProjectHistoryEvidence::NoDecision;
                 continue;
@@ -810,7 +894,11 @@ impl Actor {
         result.unwrap_or(false)
     }
 
-    async fn save_workspace_intent(&self, intent: ProjectWorkspaceIntent) -> Result<ProjectResponse, ProjectError> {
+    async fn save_workspace_intent(
+        &self,
+        intent: ProjectWorkspaceIntent,
+        if_absent: bool,
+    ) -> Result<ProjectResponse, ProjectError> {
         let source = match intent.source {
             WorkspaceIntentSource::Project { root } => WorkspaceIntentSource::Project {
                 root: WorkspaceHandedOverProjectRoot::new(root.as_path())?,
@@ -825,21 +913,23 @@ impl Actor {
             },
             WorkspaceIntentSource::TransferCommit { commit_id } => WorkspaceIntentSource::TransferCommit { commit_id },
         };
-        WorkspaceIntent::save(
-            &self.config_dir,
-            WorkspaceIntent {
-                flow_id: intent.flow_id,
-                project_id: intent.project_id,
-                source,
-                scope: intent.scope,
-                agent_identity: intent.agent_identity,
-                team: intent.team,
-                cancel_mode: intent.cancel_mode,
-                owner: intent.owner,
-                controller: intent.controller,
-            },
-        )
-        .await?;
+        let intent = WorkspaceIntent {
+            flow_id: intent.flow_id,
+            project_id: intent.project_id,
+            source,
+            scope: intent.scope,
+            agent_identity: intent.agent_identity,
+            team: intent.team,
+            cancel_mode: intent.cancel_mode,
+            owner: intent.owner,
+            controller: intent.controller,
+            review_parent: intent.review_parent,
+        };
+        if if_absent {
+            WorkspaceIntent::ensure(&self.config_dir, intent).await?;
+        } else {
+            WorkspaceIntent::save(&self.config_dir, intent).await?;
+        }
         Ok(ProjectResponse::WorkspaceIntentSaved)
     }
 
@@ -1253,6 +1343,31 @@ impl Actor {
             self.spawn_adopt_project_task(request, attaches).await;
         } else if matches!(request.payload, ProjectRequestPayload::AttachProjectTask { .. }) {
             self.start_attach(request, attaches).await;
+        } else if let ProjectRequestPayload::PrepareStageReviewWorkspace {
+            project_id,
+            ticket_id,
+            stage_number,
+            flow_id,
+            execution_id,
+        } = &request.payload
+        {
+            let input = super::messages::PrepareStageReviewWorkspaceInput {
+                project_id: project_id.clone(),
+                ticket_id: ticket_id.clone(),
+                stage_number: *stage_number,
+                flow_id: *flow_id,
+                execution_id: *execution_id,
+            };
+            let config_dir = self.config_dir.clone();
+            let stage_review_lock = self.stage_review_lock.clone();
+            let hook = self.workspace_hook.clone();
+            reads.spawn(async move {
+                let _guard = stage_review_lock.lock().await;
+                let result = super::stage_review::prepare(&config_dir, input, hook.as_deref())
+                    .await
+                    .map(|workspace| ProjectResponse::StageReviewWorkspacePrepared { workspace });
+                let _ = request.reply_to.send(result);
+            });
         } else if let ProjectRequestPayload::LandExecution { execution_id, outcome } = &request.payload {
             let (execution_id, decision) = (*execution_id, *outcome);
             let sender = self.landing.clone();

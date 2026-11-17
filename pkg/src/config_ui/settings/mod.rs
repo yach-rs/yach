@@ -1,6 +1,5 @@
 mod accounts;
 mod appearance;
-mod authority;
 mod desktop;
 mod discuss;
 mod discuss_provider;

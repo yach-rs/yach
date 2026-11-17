@@ -1,3 +1,4 @@
+pub(super) mod acp_registry;
 pub(super) mod agents;
 pub(super) mod database;
 pub(super) mod error;

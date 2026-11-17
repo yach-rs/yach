@@ -27,6 +27,9 @@ use super::messages::{
     TicketPrivilegedTakeBackSession, TicketPrivilegedTickInteractiveSession, TicketRequest, TicketRequestPayload,
     TicketSudoServicePrivilegeMapping, TicketValuesCapturedOutput,
 };
+use super::messages::{
+    PublicationContextReadOutput, ReadPublicationContextInput, TicketPrivilegedReadPublicationContext,
+};
 use super::types::TicketError;
 use crate::gate::GateSudoService;
 use corv::DiscussStreamingService;
@@ -43,6 +46,7 @@ aves::domain! {
     target = "ticket";
 
     pub service TicketSudoService {
+        ReadPublicationContext => PublicationContextRead,
         ListProjectTicketIds => ProjectTicketIdsListed,
         IsJustDoItStage => JustDoItStageChecked,
         HandOverSession => SessionHandedOver,

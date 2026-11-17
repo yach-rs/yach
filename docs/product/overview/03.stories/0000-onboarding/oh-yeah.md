@@ -68,7 +68,7 @@ Sonya decides who, if anyone, to suggest, and writes the invitation herself. For
 2. **Sonya routes them** to the stage researcher. She reads the repo's own build definitions, only the orientation files the project declares (such as `.github/workflows/*`, `Makefile`, `package.json` scripts, the root `Cargo.toml`) and only inside the project directory.
 3. **Proposal:** a stage mirroring what CI and the local commands already do, for example `check`: fmt → clippy → test, taken from the CI workflow and `make zedy`, with its steps, actors and permission buckets filled in.
 4. **Trial:** replay it against finished tickets and compare with what CI reported for the same commits.
-5. **Rule (in Stages):** the check stage runs before anything is pushed; its gate can open on pass and still wait on failure.
+5. **Rule (in Stages):** the check stage runs before anything is pushed; its gate opens on the votes of the reviewers configured for it, not on the pass alone, and on failure the stage waits.
 6. **Accept:** the stage goes into the user's Work; tickets and tasks can then place it.
 7. **What you won:** *lower CI bill.* Failing PRs reaching paid CI drop from 31 a month to 0.
 8. **Bill 03 and the Stages room opens.**

@@ -3,7 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use aves::auth::{AvesAuthError, MachineIssuerId};
 use aves::bus::DispatchContextError;
-use aves::flow::{FlowError, FlowExecutionId, FlowId, FlowTimestamp};
+use aves::flow::{FlowError, FlowExecutionId, FlowExecutionStatus, FlowId, FlowTimestamp, LifecycleCorrelation};
 use aves::machine::MachineError;
 use aves::runtime::GeneratedCallError;
 use aves::utils::database::DatabaseError;
@@ -17,7 +17,7 @@ use super::delegation::{DelegationError, client::DelegationClientError, launch::
 use crate::application_ui::labels::project as labels;
 use crate::enclave::EnclaveError;
 use crate::project::workspace::{
-    WorkspaceAgentIdentity, WorkspaceCancelMode, WorkspaceError, WorkspaceIntentSource, WorkspaceOwner,
+    ReviewParent, WorkspaceAgentIdentity, WorkspaceCancelMode, WorkspaceError, WorkspaceIntentSource, WorkspaceOwner,
 };
 use crate::ticket::{ProjectId, TicketError};
 use crate::user::UserError;
@@ -41,6 +41,13 @@ pub struct Project {
 #[serde(rename_all = "camelCase")]
 pub struct ProjectLocalBinding {
     pub root: Option<PathBuf>,
+}
+
+/// The authorized local repository for a ticket publication.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct PublicationProjectContext {
+    pub project_id: ProjectId,
+    pub repository_path: PathBuf,
 }
 
 impl Project {
@@ -143,6 +150,34 @@ pub(crate) struct ProjectWorkspaceIntent {
     pub(crate) cancel_mode: WorkspaceCancelMode,
     pub(crate) owner: Option<WorkspaceOwner>,
     pub(crate) controller: Option<String>,
+    #[serde(default)]
+    pub(crate) review_parent: Option<ReviewParent>,
+}
+
+/// Terminal evidence and the validated workspace for one stage review.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub enum StageReviewWorkspace {
+    Ready {
+        #[schemars(with = "String")]
+        flow_id: FlowId,
+        #[schemars(with = "String")]
+        execution_id: FlowExecutionId,
+        status: FlowExecutionStatus,
+        correlations: Vec<LifecycleCorrelation>,
+        root_id: String,
+        mount_point: PathBuf,
+    },
+    Pending {
+        reason: StageReviewPending,
+    },
+}
+
+/// Why a stage workspace is not yet available for review.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub enum StageReviewPending {
+    ResultNotFetched,
+    EvidenceMissing,
+    MaterializationInProgress,
 }
 
 /// Durable evidence for one child execution's workspace landing.
@@ -214,6 +249,27 @@ pub enum ProjectRecordDependency {
 /// Typed Project persistence and handed-over-root failures.
 #[derive(Debug, Error, specta::Type)]
 pub enum ProjectError {
+    /// No workspace intent exists for the publication flow.
+    #[error("{}", labels::PUBLICATION_INTENT_MISSING)]
+    PublicationIntentMissing,
+    /// The workspace belongs to something other than a publication.
+    #[error("{}", labels::PUBLICATION_OWNER_MISMATCH)]
+    PublicationOwnerMismatch,
+    /// The workspace intent names a different project.
+    #[error("{}", labels::PUBLICATION_PROJECT_MISMATCH)]
+    PublicationProjectMismatch,
+    /// This machine has no project repository binding.
+    #[error("{}", labels::PUBLICATION_BINDING_MISSING)]
+    PublicationBindingMissing,
+    /// The recorded execution root does not match the callback.
+    #[error("{}", labels::PUBLICATION_MOUNT_MISMATCH)]
+    PublicationMountMismatch,
+    /// The binding no longer matches the execution's recorded project root.
+    #[error("{}", labels::PUBLICATION_ROOT_MISMATCH)]
+    PublicationRootMismatch,
+    /// No execution root is recorded for the flow execution.
+    #[error("{}", labels::PUBLICATION_ROOT_MISSING)]
+    PublicationRootMissing,
     /// Pairing identity exchange could not be completed.
     #[error("{}", labels::PAIRING_FAILED)]
     PairingFailed,
@@ -449,6 +505,13 @@ impl ProjectError {
     /// Stable client-facing error code for Project bus failures.
     pub(crate) fn rpc_code(&self) -> &'static str {
         match self {
+            Self::PublicationIntentMissing => "publication_intent_missing",
+            Self::PublicationOwnerMismatch => "publication_owner_mismatch",
+            Self::PublicationProjectMismatch => "publication_project_mismatch",
+            Self::PublicationBindingMissing => "publication_binding_missing",
+            Self::PublicationMountMismatch => "publication_mount_mismatch",
+            Self::PublicationRootMismatch => "publication_root_mismatch",
+            Self::PublicationRootMissing => "publication_root_missing",
             Self::PairingFailed => "pairing_failed",
             Self::RemoteUnavailable => "remote_unavailable",
             Self::MachineUserMissing => "machine_user_missing",

@@ -47,6 +47,75 @@ impl fmt::Debug for SecretString {
     }
 }
 
+/// Username and token, both redacted and zeroized on drop.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct HttpsCredential {
+    pub(crate) username: SecretString,
+    pub(crate) token: SecretString,
+}
+
+/// A normalized HTTPS origin; paths and user information are not part of the binding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct HttpsOrigin {
+    scheme: String,
+    host: String,
+    port: u16,
+}
+
+impl HttpsOrigin {
+    /// Returns the normalized scheme, host, and explicit port.
+    pub(crate) fn as_origin_string(&self) -> String {
+        let mut origin = self.scheme.clone();
+        origin.push_str("://");
+        origin.push_str(&self.host);
+        origin.push(':');
+        origin.push_str(&self.port.to_string());
+        origin
+    }
+
+    pub(crate) fn parse(input: &str) -> Result<Self, EnclaveError> {
+        let url = url::Url::parse(input).map_err(|_| EnclaveError::CredentialOriginInvalid)?;
+        if url.scheme() != "https" {
+            return Err(EnclaveError::CredentialOriginInvalid);
+        }
+        Ok(Self {
+            scheme: url.scheme().to_owned(),
+            host: url
+                .host_str()
+                .ok_or(EnclaveError::CredentialOriginInvalid)?
+                .to_owned(),
+            port: url
+                .port_or_known_default()
+                .ok_or(EnclaveError::CredentialOriginInvalid)?,
+        })
+    }
+
+    pub(super) fn is_valid(&self) -> bool {
+        let mut url = String::from("https://");
+        url.push_str(&self.host);
+        url.push(':');
+        url.push_str(&self.port.to_string());
+        Self::parse(&url).is_ok_and(|parsed| parsed == *self) && self.port != 0
+    }
+}
+
+/// Non-secret information shown in the credential inventory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct CredentialMetadata {
+    pub(crate) id: Uuid,
+    pub(crate) display_name: String,
+    pub(crate) kind: CredentialKind,
+    pub(crate) origin: HttpsOrigin,
+    pub(crate) created_at: i64,
+    pub(crate) updated_at: i64,
+}
+
+/// Supported credential kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum CredentialKind {
+    Https,
+}
+
 /// Explicit disposition of one existing unlock mechanism during root rotation.
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 pub(crate) struct RotationDecision {
@@ -154,6 +223,33 @@ impl RootInconsistency {
 /// Typed root custody failure. Keyring failures keep their SDK source; no secret is carried.
 #[derive(Debug, Error, specta::Type)]
 pub enum EnclaveError {
+    /// The root must be unlocked before credential use.
+    #[error("{}", labels::CREDENTIAL_LOCKED)]
+    CredentialLocked,
+    /// A root must exist before credential use.
+    #[error("{}", labels::CREDENTIAL_ROOTLESS)]
+    CredentialRootless,
+    /// Plaintext roots cannot protect credentials.
+    #[error("{}", labels::CREDENTIAL_PLAINTEXT)]
+    CredentialPlaintext,
+    /// Root transitions block credential access.
+    #[error("{}", labels::CREDENTIAL_PENDING)]
+    CredentialTransitionPending,
+    /// No credential matches the ID.
+    #[error("{}", labels::CREDENTIAL_MISSING)]
+    CredentialNotFound,
+    /// Inventory cannot be trusted.
+    #[error("{}", labels::CREDENTIAL_INVENTORY_CORRUPT)]
+    CredentialInventoryCorrupt,
+    /// Payload cannot be trusted.
+    #[error("{}", labels::CREDENTIAL_PAYLOAD_CORRUPT)]
+    CredentialPayloadCorrupt,
+    /// Request does not match the bound origin.
+    #[error("{}", labels::CREDENTIAL_ORIGIN_MISMATCH)]
+    CredentialOriginMismatch,
+    /// URL is not a valid HTTPS origin.
+    #[error("{}", labels::CREDENTIAL_ORIGIN_INVALID)]
+    CredentialOriginInvalid,
     /// Root creation was requested when a root already exists.
     #[error("{}", labels::ROOT_ALREADY_EXISTS)]
     RootAlreadyExists,
@@ -300,6 +396,15 @@ impl EnclaveError {
     /// Stable client-facing error code for root custody failures.
     pub(crate) fn rpc_code(&self) -> &'static str {
         match self {
+            Self::CredentialLocked => "enclave_credential_locked",
+            Self::CredentialRootless => "enclave_credential_rootless",
+            Self::CredentialPlaintext => "enclave_credential_plaintext",
+            Self::CredentialTransitionPending => "enclave_credential_transition_pending",
+            Self::CredentialNotFound => "enclave_credential_not_found",
+            Self::CredentialInventoryCorrupt => "enclave_credential_inventory_corrupt",
+            Self::CredentialPayloadCorrupt => "enclave_credential_payload_corrupt",
+            Self::CredentialOriginMismatch => "enclave_credential_origin_mismatch",
+            Self::CredentialOriginInvalid => "enclave_credential_origin_invalid",
             Self::RootAlreadyExists => "enclave_root_already_exists",
             Self::RootNotFound => "enclave_root_not_found",
             Self::RootNotLockable => "enclave_root_not_lockable",

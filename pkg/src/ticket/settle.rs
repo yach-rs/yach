@@ -27,8 +27,6 @@ const CLAIM_SETTLE: &str = include_str!("queries/claim_settle.sql");
 const READ_SETTLE: &str = include_str!("queries/read_settle.sql");
 const UPDATE_SETTLE: &str = include_str!("queries/update_settle.sql");
 const MISSING_SETTLE: &str = include_str!("queries/missing_settle.sql");
-const DECLINE_UNSTARTED_TICKET: &str = include_str!("queries/decline_unstarted_ticket.sql");
-const DECLINE_UNSTARTED_ENTRIES: &str = include_str!("queries/decline_unstarted_entries.sql");
 const RECORD_LANDING_DISPOSITION: &str = include_str!("queries/record_landing_disposition.sql");
 const LOAD_LANDING_DISPOSITION: &str = include_str!("queries/load_landing_disposition.sql");
 const MARK_LANDING_LANDED: &str = include_str!("queries/mark_landing_landed.sql");
@@ -62,67 +60,6 @@ pub(super) async fn land(
         Some((id, executor)) => effects.land_delegated(id, executor, decision).await,
         None => effects.land_execution(execution_id, decision).await,
     }
-}
-
-/// Decline a stage that has not claimed a child, without dispatching any work.
-pub(super) async fn decline_unstarted(
-    config_dir: &Path,
-    gate: &dyn GateSudoService,
-    ticket: &Ticket,
-    verified_absent: bool,
-) -> Result<bool, TicketError> {
-    let Some(entry) = ticket
-        .entries
-        .iter()
-        .find(|entry| entry.stage_number == ticket.current_stage)
-    else {
-        return Ok(false);
-    };
-    if entry.status != EntryStatus::Upcoming
-        || entry.execution_id.is_some()
-        || (entry.child_flow_id.is_some() && !verified_absent)
-        || !matches!(entry.definition, SequenceDefinition::Stage { .. })
-    {
-        return Ok(false);
-    }
-    let decisions = gate
-        .list_decisions(ListDecisionsInput {
-            ticket_id: ticket.id.0.clone(),
-            stage_number: entry.stage_number,
-        })
-        .await?
-        .decisions;
-    let latest = decisions
-        .iter()
-        .rev()
-        .find(|decision| matches!(decision.kind, DecisionKind::Override | DecisionKind::Decline));
-    if !latest.is_some_and(|decision| decision.kind == DecisionKind::Decline) {
-        return Ok(false);
-    }
-    let database = open_local_db(config_dir).await?;
-    let mut connection = connect_database(&database).await?;
-    let transaction = connection.transaction().await?;
-    let stage = i64::from(entry.stage_number);
-    let closed = serde_json::to_string(&TicketState::Closed {
-        reason: CloseReason::Declined,
-    })?;
-    let flow = entry.child_flow_id.map(|id| id.to_string());
-    let definition = serde_json::to_string(&entry.definition)?;
-    let changed = transaction
-        .execute(
-            DECLINE_UNSTARTED_TICKET,
-            (ticket.id.0.as_str(), stage, closed, flow, definition),
-        )
-        .await?
-        == 1;
-    if changed {
-        let never_started = serde_json::to_string(&EntryStatus::NeverStartedDeclined)?;
-        transaction
-            .execute(DECLINE_UNSTARTED_ENTRIES, (ticket.id.0.as_str(), stage, never_started))
-            .await?;
-    }
-    transaction.commit().await?;
-    Ok(changed)
 }
 
 /// The claim records intent, not proof that Flow received an abort.
@@ -175,7 +112,7 @@ pub(super) async fn claim_missing_decision(
     let Some(decision) = latest(&decisions, ticket, entry, execution_id) else {
         return Ok(false);
     };
-    if !matches!(decision.kind, DecisionKind::Override | DecisionKind::Decline) {
+    if decision.kind != DecisionKind::Override {
         return Ok(false);
     }
     let database = open_local_db(config_dir).await?;
@@ -390,7 +327,8 @@ pub(super) fn latest<'a>(
                         && basis.stage_number == entry.stage_number
                         && basis.execution_id == execution_id
                 }),
-                DecisionKind::Override | DecisionKind::Decline => true,
+                DecisionKind::Override => true,
+                DecisionKind::Decline => false,
             }
     })
 }
@@ -601,6 +539,14 @@ pub(super) async fn cancel_run(
         .as_deref()
         != Some("landed")
     {
+        if matches!(
+            effects
+                .quiesce_writers(config_dir, context, ticket, run)
+                .await?,
+            super::review::WritersState::Pending
+        ) {
+            return Ok(false);
+        }
         match land(config_dir, effects, ticket, entry, run.execution_id, settled).await {
             Ok(()) => mark_landing_landed(config_dir, run.execution_id).await?,
             Err(error) => {
@@ -810,7 +756,9 @@ pub(super) async fn begin(
             flow_id, execution_id, ..
         },
     } = facts;
-    if entry.status != EntryStatus::Running || !matches!(kind, DecisionKind::Override | DecisionKind::Decline) {
+    if entry.status != EntryStatus::Running
+        || (kind != DecisionKind::Override && !matches!(ticket.state, TicketState::Cancelling { .. }))
+    {
         return Ok(());
     }
     let database = open_local_db(config_dir).await?;
@@ -920,7 +868,7 @@ mod tests {
         CLAIM_SETTLE, RunFacts, UPDATE_SETTLE, begin, cancel_unstarted, close_unstarted_cancellation,
         record_disposition,
     };
-    use crate::gate::{DecisionKind, GateDecision, GateEvaluation, GateRule, StageOutcomeEvidence};
+    use crate::gate::{DecisionKind, GateDecision, GateEvaluation, GatePolicySelection, StageOutcomeEvidence};
     use crate::project::{LandingOutcome, ProjectLandingState};
     use crate::ticket::completion::SequenceEvent;
     use crate::ticket::engine::{StageEffects, StageRun, process};
@@ -957,7 +905,8 @@ mod tests {
 
         async fn evaluate_gate(
             &self,
-            _rule: GateRule,
+            _project_id: String,
+            _selection: GatePolicySelection,
             _evidence: StageOutcomeEvidence,
         ) -> Result<GateEvaluation, TicketError> {
             Ok(GateEvaluation::WaitingForWork)
@@ -1270,7 +1219,7 @@ mod tests {
                 &failing,
                 facts(&ticket, &entry, flow_id, execution_id),
                 "decision-1",
-                DecisionKind::Decline,
+                DecisionKind::Override,
                 &broadcasts
             )
             .await
@@ -1293,7 +1242,7 @@ mod tests {
             &recovered,
             facts(&ticket, &entry, flow_id, execution_id),
             "decision-1",
-            DecisionKind::Decline,
+            DecisionKind::Override,
             &broadcasts,
         )
         .await
@@ -1321,7 +1270,7 @@ mod tests {
             &effects,
             facts(&ticket, &entry, flow_id, execution_id),
             "decision-1",
-            DecisionKind::Decline,
+            DecisionKind::Override,
             &broadcasts,
         )
         .await;
@@ -1339,7 +1288,7 @@ mod tests {
             &effects,
             facts(&ticket, &entry, flow_id, execution_id),
             "decision-1",
-            DecisionKind::Decline,
+            DecisionKind::Override,
             &broadcasts,
         )
         .await;
@@ -1372,7 +1321,7 @@ mod tests {
             &effects,
             facts(&ticket, &entry, flow_id, execution_id),
             "decision-1",
-            DecisionKind::Decline,
+            DecisionKind::Override,
             &broadcasts,
         )
         .await;
@@ -1390,7 +1339,7 @@ mod tests {
             &effects,
             facts(&ticket, &entry, flow_id, execution_id),
             "decision-1",
-            DecisionKind::Decline,
+            DecisionKind::Override,
             &broadcasts,
         )
         .await;
@@ -1498,7 +1447,8 @@ mod tests {
 
         async fn evaluate_gate(
             &self,
-            _rule: GateRule,
+            _project_id: String,
+            _selection: GatePolicySelection,
             _evidence: StageOutcomeEvidence,
         ) -> Result<GateEvaluation, TicketError> {
             Ok(GateEvaluation::WaitingForWork)

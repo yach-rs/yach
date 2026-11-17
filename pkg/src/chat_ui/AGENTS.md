@@ -17,6 +17,7 @@ Owns the retained chat page, per-session composers, transcript projection, assis
 - The inspector is read-only. There is no child-send API; the composer reserves, admits, starts, and disposes via the bridge, never sending into a child session.
 - Yach does not send a child Cancel to inspectors; disposal is the only child lifecycle operation from the parent. Corv worker execution independence is not guaranteed by this boundary.
 - The nine dashboard tickets are fixed fixture values. Chat does not require fixed messages or fake transcripts to drive them.
+- Launch-limitation disclosure is presentation only. Corv supplies the typed persisted facts; the page renders one icon when the fact set is nonempty — beside the title in standalone chat, in the row above the transcript in embedded chat. A read-only embedded session shows the icon without the mutable session controls, and shows no row when there are no limitations. The page adds no permission policy, fallback or enforcement.
 
 ## Provider and session guards
 
@@ -24,6 +25,7 @@ Owns the retained chat page, per-session composers, transcript projection, assis
 - Options load only after the session reaches `is_ready()`; responses whose session or generation no longer matches are discarded.
 - **F22 accepted limitation:** incoming `ConfigOptions` transcript metadata is not reconciled into the session header. Current option fetch happens on session ready and new session start, with reread after local set; no per-turn polling.
 - Reconnect advances `connection_generation` only for terminal or failed-start sessions; active sessions and disposed inspector identities are not revived.
+- The session list reloads when a session reports an explicit ready broadcast at a new connection generation, not on `phase == Ready` alone; the launch-limitation facts reach the UI through that reload.
 - Rename and removal dispatch to the typed Corv service first; local dismiss happens only after typed service success.
 
 ## Queue and failure

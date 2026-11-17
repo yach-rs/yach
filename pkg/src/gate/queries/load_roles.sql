@@ -1,0 +1,1 @@
+SELECT r.id, a.agent_provider, a.agent_name FROM gate_roles r LEFT JOIN gate_role_assignments a ON a.role_id=r.id WHERE r.scope_kind=?1 AND (r.project_id=?2 OR (r.project_id IS NULL AND ?2 IS NULL)) ORDER BY r.id;

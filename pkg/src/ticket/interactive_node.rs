@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use aves::bus::BusRpcContext;
 use aves::flow::{
     BoundOutputs, CancellationDisposition, FlowExecutionId, FlowId, FlowRegistrationError, NodeKind,
     NodeKindDescriptor, NodeKindRegistration, NodeLifecycleContext, NodeLifecycleDispatchError, NodeLifecycleResult,
@@ -9,24 +10,37 @@ use aves::flow::{
 };
 use aves::utils::database::connect_database;
 use corv::{
-    CancelSessionInput, DiscussError, DiscussSessionId, DiscussSessionSetup, NewSessionInput, send_new_session,
+    CancelSessionInput, DiscussError, DiscussSessionId, DiscussSessionSetup, DiscussStreamingService, LoadSessionInput,
+    NewSessionInput, SendUserTurnInput, dispatch_load_session, send_new_session,
 };
+use turso::transaction::TransactionBehavior;
 use uuid::Uuid;
 
 use crate::application_ui::labels::ticket as labels;
-use crate::gate::{DecisionKind, ListDecisionsInput};
-use crate::project::ReadDelegationForFlowInput;
+use crate::gate::{
+    DecisionKind, DecisionSigner, GateEvaluation, ListDecisionsInput, ReadGateProgressInput,
+    dispatch_read_gate_progress,
+};
 use crate::project::delegation::{DelegationManifest, DelegationRecord};
+use crate::project::{
+    PrepareStageReviewWorkspaceInput, ProjectSudoService, ReadDelegationForFlowInput, StageReviewWorkspace,
+    project_sonya_provider, start_reconciliation_session,
+};
 use crate::utils::database::open_local_db;
+use crate::utils::error::YachError;
 
 use super::actor::{Actor, shape_error};
 use super::capabilities::{CapabilityStore, CapabilitySubject};
 use super::domain::TicketSudoService;
+use super::engine::StageRun;
 use super::messages::{
     CancelInteractiveSessionInput, StartInteractiveSessionInput, TickInteractiveSessionInput, TicketBroadcast,
 };
 use super::session_tooling::compose;
-use super::types::{InteractiveConfig, StageIdentity, TicketError};
+use super::storage_error::TicketStorageError;
+use super::types::{
+    ChildSource, InteractiveConfig, SequenceDefinition, StageIdentity, Ticket, TicketError, TicketState,
+};
 
 const INSERT_INTERACTIVE_SESSION: &str = include_str!("queries/insert_interactive_session.sql");
 const INTERACTIVE_SESSION_BY_FLOW: &str = include_str!("queries/interactive_session_by_flow.sql");
@@ -35,6 +49,12 @@ const INTERACTIVE_SESSION_ROOT: &str = include_str!("queries/interactive_session
 const DELEGATED_SESSION_INSERT: &str = include_str!("queries/delegated_session_insert.sql");
 const DELEGATED_SESSION_GET: &str = include_str!("queries/delegated_session_get.sql");
 const DELEGATED_SESSION_ROOT: &str = include_str!("queries/delegated_session_root.sql");
+const RECONCILIATION_SESSION_ROOT: &str = include_str!("queries/reconciliation_session_root.sql");
+const RESERVE_RECONCILIATION: &str = include_str!("queries/reserve_reconciliation.sql");
+pub(super) const GET_RECONCILIATION: &str = include_str!("queries/get_reconciliation.sql");
+const LAUNCH_RECONCILIATION: &str = include_str!("queries/launch_reconciliation.sql");
+const RESERVED_RECONCILIATIONS: &str = include_str!("queries/reserved_reconciliations.sql");
+pub(super) static RECONCILIATION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const DELEGATED_SESSION_FAILURE: &str = include_str!("queries/delegated_session_failure.sql");
 
 /// Owner-visible blackboard binding for a ticket stage identity.
@@ -99,11 +119,7 @@ pub(super) fn registration(service: Arc<dyn TicketSudoService>) -> NodeKindRegis
                 .await
                 .map_err(|error| NodeLifecycleDispatchError::Owner(Box::new(error)))?;
             match output.decision {
-                None => Ok(NodeLifecycleResult::Running),
-                Some(DecisionKind::Decline) => Ok(NodeLifecycleResult::Failed {
-                    message: labels::INTERACTIVE_DECLINED.to_owned(),
-                    state: serde_json::Value::Null,
-                }),
+                None | Some(DecisionKind::Decline) => Ok(NodeLifecycleResult::Running),
                 Some(DecisionKind::Approval | DecisionKind::Override) => Ok(NodeLifecycleResult::Succeeded {
                     outputs: BoundOutputs::default(),
                     state: serde_json::Value::Null,
@@ -137,6 +153,240 @@ fn owner_service(context: &NodeLifecycleContext) -> Result<&Arc<dyn TicketSudoSe
         .ok_or_else(|| {
             NodeLifecycleDispatchError::Owner(Box::new(std::io::Error::other(labels::SERVICE_PUBLISH_FAILED)))
         })
+}
+
+/// Prepare a review workspace and verify that it belongs to the requested stage run.
+pub(super) async fn prepare_review_workspace(
+    project: &dyn ProjectSudoService,
+    input: PrepareStageReviewWorkspaceInput,
+) -> Result<StageReviewWorkspace, TicketError> {
+    let flow_id = input.flow_id;
+    let execution_id = input.execution_id;
+    let workspace = project
+        .prepare_stage_review_workspace(input)
+        .await
+        .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
+        .workspace;
+    match &workspace {
+        StageReviewWorkspace::Ready {
+            flow_id: actual_flow,
+            execution_id: actual_execution,
+            ..
+        } if *actual_flow != flow_id || *actual_execution != execution_id => Err(TicketError::LaunchAmbiguous),
+        _ => Ok(workspace),
+    }
+}
+
+/// Retry reserved reconciliation sessions for this ticket.
+pub(super) async fn reconcile_sonya(
+    config_dir: &Path,
+    context: &BusRpcContext,
+    project: &dyn ProjectSudoService,
+    discuss: Option<&dyn DiscussStreamingService>,
+    ticket: &Ticket,
+) -> Result<(), YachError> {
+    if ticket.state != TicketState::Active {
+        return Ok(());
+    }
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let mut rows = connection
+        .query(RESERVED_RECONCILIATIONS, (ticket.id.0.as_str(),))
+        .await
+        .map_err(TicketError::from)?;
+    let mut pending = Vec::new();
+    while let Some(row) = rows.next().await.map_err(TicketError::from)? {
+        pending.push((
+            row.get::<i64>(0).map_err(TicketError::from)?,
+            row.get::<String>(1).map_err(TicketError::from)?,
+        ));
+    }
+    drop(rows);
+    for (stage, execution) in pending {
+        let stage_number = u32::try_from(stage).map_err(|_| TicketError::StageNumberInvalid)?;
+        let Some(entry) = ticket
+            .entries
+            .iter()
+            .find(|entry| entry.stage_number == stage_number)
+        else {
+            continue;
+        };
+        let (Some(flow_id), Some(execution_id)) = (entry.child_flow_id, entry.execution_id) else {
+            continue;
+        };
+        if ticket.current_stage != stage_number || execution_id.to_string() != execution {
+            continue;
+        }
+        ensure_reconciliation(
+            config_dir,
+            context,
+            project,
+            discuss,
+            ticket,
+            StageRun {
+                stage_number,
+                flow_id,
+                execution_id,
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Reserve one Sonya session for the impossible gate and launch it in its review workspace.
+pub(super) async fn ensure_reconciliation(
+    config_dir: &Path,
+    context: &BusRpcContext,
+    project: &dyn ProjectSudoService,
+    discuss: Option<&dyn DiscussStreamingService>,
+    ticket: &Ticket,
+    run: StageRun,
+) -> Result<(), YachError> {
+    let _guard = RECONCILIATION_LOCK.lock().await;
+    let input = || ReadGateProgressInput {
+        ticket_id: ticket.id.0.clone(),
+        stage_number: run.stage_number,
+    };
+    let Some(progress) = dispatch_read_gate_progress(context, input())
+        .await
+        .map_err(TicketError::Gate)?
+        .progress
+    else {
+        return Ok(());
+    };
+    if progress.execution_id != run.execution_id
+        || progress.opening.is_some()
+        || progress.evaluation != GateEvaluation::Blocked
+    {
+        return Ok(());
+    }
+    let workspace = prepare_review_workspace(
+        project,
+        PrepareStageReviewWorkspaceInput {
+            project_id: ticket.project_id.0.clone(),
+            ticket_id: ticket.id.0.clone(),
+            stage_number: run.stage_number,
+            flow_id: run.flow_id,
+            execution_id: run.execution_id,
+        },
+    )
+    .await?;
+    let StageReviewWorkspace::Ready { mount_point, .. } = workspace else {
+        return Ok(());
+    };
+    let fallback = ticket
+        .entries
+        .iter()
+        .find(|entry| entry.stage_number == run.stage_number)
+        .and_then(|entry| match &entry.definition {
+            SequenceDefinition::Stage { stage } => match &stage.child {
+                ChildSource::Agent { config } => Some(config.provider.clone()),
+                ChildSource::Interactive { config } => Some(config.provider.clone()),
+                ChildSource::Referenced { .. } => None,
+            },
+            _ => None,
+        });
+    let Some(provider) = project_sonya_provider(config_dir, &ticket.project_id.0)
+        .await?
+        .or(fallback)
+        .filter(|p| !p.is_empty())
+    else {
+        return Ok(());
+    };
+    let Some(discuss) = discuss else { return Ok(()) };
+    let database = open_local_db(config_dir).await?;
+    let mut connection = connect_database(&database).await?;
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await
+        .map_err(TicketError::from)?;
+    let execution = run.execution_id.to_string();
+    let key = (ticket.id.0.as_str(), i64::from(run.stage_number), execution.as_str());
+    transaction
+        .execute(
+            RESERVE_RECONCILIATION,
+            (key.0, key.1, key.2, DiscussSessionId::new().to_string()),
+        )
+        .await
+        .map_err(TicketError::from)?;
+    let mut rows = transaction
+        .query(GET_RECONCILIATION, key)
+        .await
+        .map_err(TicketError::from)?;
+    let row = rows
+        .next()
+        .await
+        .map_err(TicketError::from)?
+        .ok_or(TicketError::LaunchAmbiguous)?;
+    let id: String = row.get(0).map_err(TicketError::from)?;
+    let status: String = row.get(1).map_err(TicketError::from)?;
+    drop(rows);
+    transaction.commit().await.map_err(TicketError::from)?;
+    let id: DiscussSessionId = id.parse().map_err(|_| TicketError::LaunchAmbiguous)?;
+    if status == "closed" {
+        return Ok(());
+    }
+    if status == "launched"
+        && let Ok(output) = dispatch_load_session(context, LoadSessionInput { discuss_session_id: id }).await
+        && output
+            .session
+            .acp_session_id
+            .as_deref()
+            .is_some_and(|id| !id.is_empty())
+    {
+        return Ok(());
+    }
+    let current = dispatch_read_gate_progress(context, input())
+        .await
+        .map_err(TicketError::Gate)?
+        .progress;
+    if current.as_ref().is_none_or(|p| {
+        p.opening.is_some() || p.execution_id != run.execution_id || p.evaluation != GateEvaluation::Blocked
+    }) {
+        return Ok(());
+    }
+    if let Err(error) =
+        start_reconciliation_session(config_dir, context, &ticket.project_id.0, &provider, id, mount_point).await
+    {
+        tracing::warn!(%error, "Sonya reconciliation launch failed");
+        return Ok(());
+    }
+    let transitioned = connection
+        .execute(LAUNCH_RECONCILIATION, key)
+        .await
+        .map_err(TicketError::from)?
+        == 1;
+    if transitioned {
+        let current = dispatch_read_gate_progress(context, input())
+            .await
+            .map_err(TicketError::Gate)?
+            .progress;
+        if let Some(current) = current.filter(|p| {
+            p.opening.is_none() && p.execution_id == run.execution_id && p.evaluation == GateEvaluation::Blocked
+        }) {
+            let rules = current
+                .rules
+                .iter()
+                .map(|rule| {
+                    labels::reconciliation_rule(&rule.role_id, rule.required_approvals, rule.eligible, rule.yes)
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let text = labels::reconciliation_brief(&ticket.id.0, run.stage_number, &execution, &rules);
+            if let Err(error) = discuss
+                .send_user_turn(SendUserTurnInput {
+                    discuss_session_id: id,
+                    text,
+                    images: Vec::new(),
+                })
+                .await
+            {
+                tracing::warn!(%error, "Sonya reconciliation brief failed");
+            }
+        }
+    }
+    Ok(())
 }
 
 impl Actor {
@@ -178,11 +428,45 @@ impl Actor {
         let mut rows = connection
             .query(DELEGATED_SESSION_ROOT, (session_id.to_string(),))
             .await?;
-        rows.next()
-            .await?
-            .map(|row| row.get::<String>(0).map(PathBuf::from))
-            .transpose()
-            .map_err(TicketError::from)
+        if let Some(row) = rows.next().await? {
+            return Ok(Some(PathBuf::from(row.get::<String>(0)?)));
+        }
+        drop(rows);
+        let mut rows = connection
+            .query(RECONCILIATION_SESSION_ROOT, (session_id.to_string(),))
+            .await?;
+        let Some(row) = rows.next().await? else { return Ok(None) };
+        let status: String = row.get(0)?;
+        if status == "closed" {
+            return Err(TicketStorageError::SessionNotFound.into());
+        }
+        let ticket_id: String = row.get(1)?;
+        let stage_number = u32::try_from(row.get::<i64>(2)?).map_err(|_| TicketError::StageNumberInvalid)?;
+        let execution: String = row.get(3)?;
+        let project_id: Option<String> = row.get(4)?;
+        let flow: Option<String> = row.get(5)?;
+        let project_id = project_id.ok_or(TicketError::LaunchAmbiguous)?;
+        let flow_id = FlowId(
+            Uuid::parse_str(&flow.ok_or(TicketError::LaunchAmbiguous)?).map_err(|_| TicketError::LaunchAmbiguous)?,
+        );
+        let execution_id = FlowExecutionId(Uuid::parse_str(&execution).map_err(|_| TicketError::LaunchAmbiguous)?);
+        drop(rows);
+        let project = self.project.get().ok_or(TicketError::ProjectNotFound)?;
+        let workspace = prepare_review_workspace(
+            project.as_ref(),
+            PrepareStageReviewWorkspaceInput {
+                project_id,
+                ticket_id,
+                stage_number,
+                flow_id,
+                execution_id,
+            },
+        )
+        .await?;
+        match workspace {
+            StageReviewWorkspace::Ready { mount_point, .. } => Ok(Some(mount_point)),
+            StageReviewWorkspace::Pending { .. } => Err(TicketError::LandingRequired),
+        }
     }
 
     async fn delegation_for_flow(&self, flow_id: FlowId) -> Result<Option<(Uuid, DelegationRecord)>, TicketError> {
@@ -366,12 +650,18 @@ impl Actor {
             .await
             .map_err(shape_error)?
             .decisions;
-        // Decline and Override end through Flow's abort (settle::begin on the gate event); the tick never cancels the session itself.
+        // Override ends through Flow's abort; historical declines do not affect the live session.
         let latest = decisions.iter().rev().find(|decision| match decision.kind {
-            DecisionKind::Approval => decision.basis.as_ref().is_some_and(|basis| {
-                basis.ticket_id == ticket_id && basis.stage_number == stage_number && basis.execution_id == execution_id
-            }),
-            DecisionKind::Decline | DecisionKind::Override => true,
+            DecisionKind::Approval => {
+                decision.signer == DecisionSigner::User
+                    && decision.basis.as_ref().is_some_and(|basis| {
+                        basis.ticket_id == ticket_id
+                            && basis.stage_number == stage_number
+                            && basis.execution_id == execution_id
+                    })
+            }
+            DecisionKind::Override => true,
+            DecisionKind::Decline => false,
         });
         Ok(latest
             .filter(|decision| decision.kind == DecisionKind::Approval)

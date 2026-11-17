@@ -3,24 +3,26 @@ use std::path::Path;
 
 use aves::auth::MachineIssuerId;
 use aves::bus::BusRpcContext;
-use aves::flow::{FlowExecutionStatus, GetFlowInput, dispatch_get_flow};
+use aves::flow::{FlowExecutionId, FlowExecutionStatus, GetFlowInput, dispatch_get_flow};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::application_ui::labels::ticket as labels;
 use crate::gate::{
-    DecisionKind, EvaluateGateInput, GateDecision, GateEvaluation, GateRule, GateSudoService, ListDecisionsInput,
-    StageOutcomeEvidence,
+    DecisionKind, GateDecision, GateEvaluation, GateIdentity, GatePolicySelection, GateProgress, GateSudoService,
+    GateVote, ListDecisionsInput, OpeningBasis, ReadGateProgressInput, VoteDecision, dispatch_read_gate_progress,
 };
 use crate::project::canvas::{
     CanvasBuiltins, CanvasCommit, CanvasController, CanvasDecision, CanvasDisplayLevel, CanvasGate, CanvasGateState,
-    CanvasLanding, CanvasSelection, CanvasSession, CanvasStage, CanvasStageStatus, CanvasSurface, CanvasTicket,
+    CanvasLanding, CanvasReview, CanvasRule, CanvasSelection, CanvasSession, CanvasStage, CanvasStageStatus,
+    CanvasSurface, CanvasTicket, CanvasVote,
 };
 use crate::project::{
     CapturedCanvasScripts, GetProjectInput, ListProjectSlotDefinitionsInput, ProjectCanvasScripts, ProjectLandingState,
     ProjectSudoService, ReadCurrentScriptsInput, ReadDelegationReviewInput, ReadLandingColumnsInput,
     ReadStageLandingInput, RecordColumns, dispatch_get_project, dispatch_list_project_slot_definitions,
 };
+use crate::publishing::{ItemResult, ListOutcomesInput, OperationRecord, OperationStatus, dispatch_list_outcomes};
 
 use super::capabilities::CapabilityStore;
 use super::record_levels::{self, RecordDisplayLevel, TicketRecordView};
@@ -52,11 +54,88 @@ pub struct CurrentFact {
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GateReadView {
-    pub rule: GateRule,
+    pub rule: GatePolicySelection,
+    /// Original selector text for a historical shape, not a live policy.
+    #[serde(default)]
+    pub historical_rule: Option<String>,
     pub state: Option<GateEvaluation>,
     pub history: Vec<GateDecision>,
+    #[serde(default)]
+    pub progress: Option<GateProgress>,
+    #[serde(default)]
+    pub rule_progress: Vec<RuleProgressView>,
+    #[serde(default)]
+    pub reviews: Vec<ReviewStatusView>,
+    #[serde(default)]
+    pub reconciliation: Option<ReconciliationView>,
     pub flow_completed: bool,
     pub flow_failed: bool,
+    #[serde(default)]
+    pub approvable_now: bool,
+}
+
+/// Additional reachability facts for a rule in the gate progress evidence.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleProgressView {
+    pub role_id: String,
+    #[serde(default)]
+    pub remaining_possible: u64,
+    #[serde(default)]
+    pub unattainable: bool,
+}
+
+/// The type of durable review dispatch.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ReviewPurpose {
+    Agent,
+    Human,
+}
+
+/// Durable state of a review attempt.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ReviewStatus {
+    Pending,
+    Launched,
+    Answered,
+    Expired,
+    Superseded,
+    Failed,
+    LaunchUnknown,
+    CompletedWithoutVote,
+    Quiescing,
+    Closed,
+}
+
+/// Latest dispatch attempt and the identity's latest persisted vote.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewStatusView {
+    pub purpose: ReviewPurpose,
+    pub member_key: String,
+    pub identity: GateIdentity,
+    pub attempt_number: u32,
+    pub status: ReviewStatus,
+    pub latest_vote: Option<GateVote>,
+}
+
+/// Durable reconciliation session lifecycle.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ReconciliationStatus {
+    Reserved,
+    Launched,
+    Closed,
+}
+
+/// A reconciliation session, whether or not it was launched.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReconciliationView {
+    pub session_id: String,
+    pub status: ReconciliationStatus,
 }
 
 /// Ticket progress and record availability for a dashboard or project list.
@@ -97,6 +176,62 @@ pub struct TicketStageDetail {
     pub landing: Option<StageLandingState>,
     pub blocked_reason: Option<String>,
     pub captured: Option<TicketCapturedCanvas>,
+    #[serde(default)]
+    pub receipts: StageReceipts,
+}
+
+/// Availability of publication outcomes for a stage execution.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StageReceiptsStatus {
+    Available,
+    #[default]
+    Unavailable,
+}
+
+/// Publication outcomes; unavailable is distinct from an empty successful read.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct StageReceipts {
+    pub status: StageReceiptsStatus,
+    pub operations: Vec<StageReceipt>,
+}
+
+/// One destination's publication outcome.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct StageReceipt {
+    pub provider: String,
+    pub destination: String,
+    pub status: OperationStatus,
+    pub items: Vec<ItemResult>,
+}
+
+fn stage_receipts(operations: Option<&[OperationRecord]>, execution: Option<FlowExecutionId>) -> StageReceipts {
+    let Some(execution) = execution else {
+        return StageReceipts {
+            status: StageReceiptsStatus::Available,
+            operations: Vec::new(),
+        };
+    };
+    let Some(operations) = operations else {
+        return StageReceipts::default();
+    };
+    StageReceipts {
+        status: StageReceiptsStatus::Available,
+        operations: operations
+            .iter()
+            .filter(|operation| operation.flow_execution_id == execution)
+            .map(|operation| StageReceipt {
+                provider: operation.provider.clone(),
+                destination: operation.destination.clone(),
+                status: operation.status,
+                items: operation
+                    .result
+                    .as_ref()
+                    .map(|result| result.items.clone())
+                    .unwrap_or_default(),
+            })
+            .collect(),
+    }
 }
 
 /// One verified commit and, when determinable, whether its landing record exists.
@@ -146,15 +281,8 @@ pub(crate) enum TicketCanvasScripts<'a> {
 }
 
 impl TicketDetail {
-    /// Supply the current surface context without writing it into the ticket record.
-    pub(crate) fn canvas_builtins(
-        &self,
-        surface: CanvasSurface,
-        width: f64,
-        selected: Option<CanvasSelection>,
-    ) -> CanvasBuiltins {
-        let full = matches!(self.view.record.level, RecordDisplayLevel::Full);
-        let stages = self.stages.as_ref().and_then(|details| {
+    fn canvas_stages(&self) -> Option<Vec<CanvasStage>> {
+        self.stages.as_ref().and_then(|details| {
             let entries = &self.view.ticket.entries;
             if details.len() != entries.len()
                 || self.view.gates.len() != entries.len()
@@ -172,28 +300,7 @@ impl TicketDetail {
                     .zip(&self.view.gates)
                     .map(|((detail, entry), gate)| {
                         let gate = gate.as_ref();
-                        let status = match entry.status {
-                            EntryStatus::Upcoming => CanvasStageStatus::Upcoming,
-                            EntryStatus::Running
-                                if gate.is_some_and(|gate| {
-                                    gate.flow_failed
-                                        && !gate.history.iter().any(|decision| {
-                                            matches!(decision.kind, DecisionKind::Decline | DecisionKind::Override)
-                                        })
-                                }) =>
-                            {
-                                CanvasStageStatus::Failed
-                            }
-                            EntryStatus::Running if gate.is_some_and(|gate| gate.flow_completed) => {
-                                CanvasStageStatus::Waiting
-                            }
-                            EntryStatus::Running => CanvasStageStatus::Running,
-                            EntryStatus::Finished { .. } => CanvasStageStatus::Finished,
-                            EntryStatus::LaunchFailed => CanvasStageStatus::Failed,
-                            EntryStatus::NeverStartedDeclined | EntryStatus::NeverStartedCancelled => {
-                                CanvasStageStatus::Waiting
-                            }
-                        };
+                        let status = Self::canvas_stage_status(entry, gate);
                         let canvas_gate = gate.map(|gate| {
                             let state = match gate.history.last().map(|decision| decision.kind) {
                                 Some(DecisionKind::Decline) => Some(CanvasGateState::Declined),
@@ -202,14 +309,17 @@ impl TicketDetail {
                                     GateEvaluation::Open => CanvasGateState::Open,
                                     GateEvaluation::WaitingForWork => CanvasGateState::WaitingForWork,
                                     GateEvaluation::WaitingForApproval => CanvasGateState::WaitingForApproval,
+                                    GateEvaluation::Blocked => CanvasGateState::Blocked,
                                 }),
                             };
                             CanvasGate {
-                                rule: match gate.rule {
-                                    GateRule::FlowCompletes => "flow_completes",
-                                    GateRule::FlowCompletesWithApproval => "flow_completes_with_approval",
-                                }
-                                .to_owned(),
+                                rule: gate
+                                    .historical_rule
+                                    .clone()
+                                    .unwrap_or_else(|| match &gate.rule {
+                                        GatePolicySelection::UserOpen => "user_open".to_owned(),
+                                        GatePolicySelection::Quorum { policy_id } => ["quorum:", policy_id].concat(),
+                                    }),
                                 state,
                                 history: gate
                                     .history
@@ -222,6 +332,125 @@ impl TicketDetail {
                                         basis: decision.basis.clone(),
                                     })
                                     .collect(),
+                                policy: gate.historical_rule.is_none().then(|| match &gate.rule {
+                                    GatePolicySelection::UserOpen => "user_open".to_owned(),
+                                    GatePolicySelection::Quorum { policy_id } => policy_id.clone(),
+                                }),
+                                rules: gate
+                                    .progress
+                                    .as_ref()
+                                    .map(|progress| {
+                                        progress
+                                            .rules
+                                            .iter()
+                                            .map(|rule| {
+                                                let reach = gate
+                                                    .rule_progress
+                                                    .iter()
+                                                    .find(|reach| reach.role_id == rule.role_id);
+                                                CanvasRule {
+                                                    role_id: rule.role_id.clone(),
+                                                    required: rule.required_approvals,
+                                                    eligible: rule.eligible,
+                                                    yes: rule.yes,
+                                                    remaining_possible: reach
+                                                        .map_or(0, |reach| reach.remaining_possible),
+                                                    unattainable: reach.is_some_and(|reach| reach.unattainable),
+                                                }
+                                            })
+                                            .collect()
+                                    })
+                                    .unwrap_or_default(),
+                                votes: gate
+                                    .progress
+                                    .as_ref()
+                                    .map(|progress| {
+                                        progress
+                                            .votes
+                                            .iter()
+                                            .map(|vote| {
+                                                let (identity_kind, agent_provider, agent_name) = match &vote.identity {
+                                                    GateIdentity::User => ("user", None, None),
+                                                    GateIdentity::Agent { provider, name } => {
+                                                        ("agent", Some(provider.clone()), Some(name.clone()))
+                                                    }
+                                                };
+                                                CanvasVote {
+                                                    vote_id: vote.vote_id.clone(),
+                                                    identity_kind: identity_kind.to_owned(),
+                                                    agent_provider,
+                                                    agent_name,
+                                                    decision: match vote.decision {
+                                                        VoteDecision::Yes => "yes",
+                                                        VoteDecision::No => "no",
+                                                    }
+                                                    .to_owned(),
+                                                    reason: vote.reason.clone(),
+                                                    discuss_session_id: vote.discuss_session_id.clone(),
+                                                    node_execution_id: vote.node_execution_id.clone(),
+                                                    recorded_at: vote.recorded_at,
+                                                }
+                                            })
+                                            .collect()
+                                    })
+                                    .unwrap_or_default(),
+                                reviews: gate
+                                    .reviews
+                                    .iter()
+                                    .map(|review| CanvasReview {
+                                        purpose: match review.purpose {
+                                            ReviewPurpose::Agent => "agent",
+                                            ReviewPurpose::Human => "human",
+                                        }
+                                        .to_owned(),
+                                        member_key: review.member_key.clone(),
+                                        status: match review.status {
+                                            ReviewStatus::Pending => "pending",
+                                            ReviewStatus::Launched => "launched",
+                                            ReviewStatus::Answered => "answered",
+                                            ReviewStatus::Expired => "expired",
+                                            ReviewStatus::Superseded => "superseded",
+                                            ReviewStatus::Failed => "failed",
+                                            ReviewStatus::LaunchUnknown => "launch_unknown",
+                                            ReviewStatus::CompletedWithoutVote => "completed_without_vote",
+                                            ReviewStatus::Quiescing => "quiescing",
+                                            ReviewStatus::Closed => "closed",
+                                        }
+                                        .to_owned(),
+                                        latest_decision: review.latest_vote.as_ref().map(|vote| {
+                                            match vote.decision {
+                                                VoteDecision::Yes => "yes",
+                                                VoteDecision::No => "no",
+                                            }
+                                            .to_owned()
+                                        }),
+                                    })
+                                    .collect(),
+                                reconciliation: gate.reconciliation.as_ref().map(|reconciliation| {
+                                    match reconciliation.status {
+                                        ReconciliationStatus::Reserved => "reserved",
+                                        ReconciliationStatus::Launched => "launched",
+                                        ReconciliationStatus::Closed => "closed",
+                                    }
+                                    .to_owned()
+                                }),
+                                overridden: gate
+                                    .history
+                                    .iter()
+                                    .any(|decision| decision.kind == DecisionKind::Override),
+                                opening_basis: gate
+                                    .progress
+                                    .as_ref()
+                                    .and_then(|progress| progress.opening.as_ref())
+                                    .map(|opening| {
+                                        match &opening.basis {
+                                            OpeningBasis::Quorum => "quorum",
+                                            OpeningBasis::Override => "override",
+                                            OpeningBasis::UserOpen => "user_open",
+                                            OpeningBasis::Historical => "historical",
+                                        }
+                                        .to_owned()
+                                    }),
                             }
                         });
                         CanvasStage {
@@ -240,11 +469,45 @@ impl TicketDetail {
                             }),
                             blocked_reason: detail.blocked_reason.clone(),
                             gate: canvas_gate,
+                            receipts: detail.receipts.clone(),
                         }
                     })
                     .collect(),
             )
-        });
+        })
+    }
+
+    fn canvas_stage_status(entry: &TicketEntry, gate: Option<&GateReadView>) -> CanvasStageStatus {
+        match entry.status {
+            EntryStatus::Upcoming => CanvasStageStatus::Upcoming,
+            EntryStatus::Running
+                if gate.is_some_and(|gate| {
+                    gate.flow_failed
+                        && !gate
+                            .history
+                            .iter()
+                            .any(|decision| matches!(decision.kind, DecisionKind::Decline | DecisionKind::Override))
+                }) =>
+            {
+                CanvasStageStatus::Failed
+            }
+            EntryStatus::Running if gate.is_some_and(|gate| gate.flow_completed) => CanvasStageStatus::Waiting,
+            EntryStatus::Running => CanvasStageStatus::Running,
+            EntryStatus::Finished { .. } => CanvasStageStatus::Finished,
+            EntryStatus::LaunchFailed => CanvasStageStatus::Failed,
+            EntryStatus::NeverStartedDeclined | EntryStatus::NeverStartedCancelled => CanvasStageStatus::Waiting,
+        }
+    }
+
+    /// Supply the current surface context without writing it into the ticket record.
+    pub(crate) fn canvas_builtins(
+        &self,
+        surface: CanvasSurface,
+        width: f64,
+        selected: Option<CanvasSelection>,
+    ) -> CanvasBuiltins {
+        let full = matches!(self.view.record.level, RecordDisplayLevel::Full);
+        let stages = self.canvas_stages();
         let selected_stage = selected
             .as_ref()
             .map(|selection| selection.stage_number)
@@ -499,7 +762,8 @@ pub(crate) fn archived_detail(
     if column("project_id")? != project_id {
         return None;
     }
-    let ticket: Ticket = serde_json::from_str(column("ticket_shape")?).ok()?;
+    let shape = serde_json::from_str(column("ticket_shape")?).ok()?;
+    let (ticket, historical_rules) = super::archived::decode(&shape).ok()?;
     let stage_number: u32 = column("stage_number")?.parse().ok()?;
     if ticket.project_id.0 != project_id || ticket.id.0 != column("ticket_id")? {
         return None;
@@ -512,7 +776,6 @@ pub(crate) fn archived_detail(
         return None;
     }
     let capture = decode_capture(&record)?;
-    let shape = serde_json::to_value(&ticket).ok()?;
     let stages = ticket
         .entries
         .iter()
@@ -533,9 +796,31 @@ pub(crate) fn archived_detail(
             landing: None,
             blocked_reason: None,
             captured: (entry.stage_number == stage_number).then(|| capture.clone()),
+            receipts: stage_receipts(None, entry.execution_id),
         })
         .collect::<Vec<_>>();
-    let gates = vec![None; ticket.entries.len()];
+    let gates = ticket
+        .entries
+        .iter()
+        .map(|entry| match &entry.definition {
+            SequenceDefinition::Stage { stage } => Some(GateReadView {
+                rule: stage.gate.clone(),
+                historical_rule: historical_rules
+                    .get(&entry.stage_number)
+                    .map(|rule| (*rule).to_owned()),
+                state: None,
+                history: Vec::new(),
+                progress: None,
+                rule_progress: Vec::new(),
+                reviews: Vec::new(),
+                reconciliation: None,
+                flow_completed: false,
+                flow_failed: false,
+                approvable_now: false,
+            }),
+            SequenceDefinition::Publication { .. } => None,
+        })
+        .collect();
     Some(TicketDetail {
         archived: true,
         view: TicketReadView {
@@ -656,6 +941,24 @@ pub(super) async fn detail(
         bus_requests: context.clone(),
     };
     let mut stages = Vec::new();
+    let outcomes = if view
+        .ticket
+        .entries
+        .iter()
+        .any(|entry| entry.execution_id.is_some())
+    {
+        dispatch_list_outcomes(
+            context,
+            ListOutcomesInput {
+                ticket_id: view.ticket.id.clone(),
+            },
+        )
+        .await
+        .ok()
+        .map(|output| output.operations)
+    } else {
+        None
+    };
     for (index, entry) in view.ticket.entries.iter().enumerate() {
         let source = match &entry.definition {
             SequenceDefinition::Stage { stage } => &stage.child,
@@ -776,6 +1079,7 @@ pub(super) async fn detail(
             landing,
             blocked_reason,
             captured,
+            receipts: stage_receipts(outcomes.as_deref(), entry.execution_id),
         });
     }
     Ok(TicketDetail {
@@ -833,30 +1137,65 @@ pub(super) async fn read(
                 FlowExecutionStatus::Failed | FlowExecutionStatus::Aborted
             )
         });
-        let state = if let Some(execution_id) = entry.execution_id {
-            let evidence = StageOutcomeEvidence {
+        let approvable_now = match entry.execution_id {
+            Some(execution) => {
+                super::approve::interactive_approvable(config_dir, &ticket, entry.stage_number, execution).await?
+            }
+            None => false,
+        };
+        let progress = dispatch_read_gate_progress(
+            context,
+            ReadGateProgressInput {
                 ticket_id: ticket.id.0.clone(),
                 stage_number: entry.stage_number,
-                execution_id,
-                flow_completed,
-            };
-            Some(
-                gate.evaluate_gate(EvaluateGateInput {
-                    rule: stage.gate,
-                    evidence,
-                })
-                .await?
-                .evaluation,
-            )
-        } else {
-            None
+            },
+        )
+        .await
+        .ok()
+        .and_then(|output| output.progress)
+        .filter(|progress| Some(progress.execution_id) == entry.execution_id);
+        let state = progress
+            .as_ref()
+            .map(|progress| progress.evaluation)
+            .or_else(|| entry.sequence_state.as_ref().map(|state| state.gate));
+        let rule_progress = progress
+            .as_ref()
+            .map(|progress| {
+                progress
+                    .rules
+                    .iter()
+                    .map(|rule| {
+                        let remaining_possible = rule.yes.saturating_add(rule.undecided);
+                        RuleProgressView {
+                            role_id: rule.role_id.clone(),
+                            remaining_possible,
+                            unattainable: progress.evaluation != GateEvaluation::Open
+                                && progress.opening.is_none()
+                                && remaining_possible < u64::from(rule.required_approvals),
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (reviews, reconciliation) = match entry.execution_id {
+            Some(execution) => {
+                super::review::read_status(config_dir, &ticket.id, entry.stage_number, execution, progress.as_ref())
+                    .await?
+            }
+            None => (Vec::new(), None),
         };
         gates.push(Some(GateReadView {
-            rule: stage.gate,
+            rule: stage.gate.clone(),
+            historical_rule: None,
             state,
             history,
+            progress,
+            rule_progress,
+            reviews,
+            reconciliation,
             flow_completed,
             flow_failed,
+            approvable_now,
         }));
     }
     let current_fact = fact(&ticket, &gates);
@@ -897,6 +1236,8 @@ fn fact(ticket: &Ticket, gates: &[Option<GateReadView>]) -> CurrentFact {
                 .is_some_and(|decision| decision.kind == DecisionKind::Decline)
         }) {
             (CurrentFactKind::Waiting, labels::FACT_SETTLING)
+        } else if gate.is_some_and(|gate| gate.state == Some(GateEvaluation::Blocked)) {
+            (CurrentFactKind::DecisionDue, labels::FACT_REVIEW_BLOCKED)
         } else if gate.is_some_and(|gate| gate.state == Some(GateEvaluation::WaitingForApproval)) {
             (CurrentFactKind::DecisionDue, labels::FACT_APPROVAL)
         } else if entry.status == EntryStatus::Running && !gate.is_some_and(|gate| gate.flow_completed) {
@@ -918,10 +1259,9 @@ fn has_failure(entry: &TicketEntry) -> bool {
         return true;
     }
     entry.handoff_pending()
-        || entry
-            .sequence_state
-            .as_ref()
-            .is_some_and(|state| matches!(state.landing, StageLandingState::NotLanded { .. }))
+        || entry.sequence_state.as_ref().is_some_and(|state| {
+            state.gate == GateEvaluation::Open && matches!(state.landing, StageLandingState::NotLanded { .. })
+        })
 }
 
 #[cfg(test)]
@@ -938,6 +1278,40 @@ mod tests {
     use crate::ticket::types::{
         ChildSource, EntryStatus, SequenceDefinition, SequenceState, StageLandingState, TicketEntry,
     };
+
+    #[test]
+    fn receipt_projection_distinguishes_empty_unavailable_and_matching_execution() {
+        let execution = FlowExecutionId(Uuid::new_v4());
+        let other = FlowExecutionId(Uuid::new_v4());
+        let no_execution = super::stage_receipts(None, None);
+        assert_eq!(no_execution.status, super::StageReceiptsStatus::Available);
+        assert!(no_execution.operations.is_empty());
+        let unavailable = super::stage_receipts(None, Some(execution));
+        assert_eq!(unavailable.status, super::StageReceiptsStatus::Unavailable);
+        assert!(unavailable.operations.is_empty());
+        let empty = super::stage_receipts(Some(&[]), Some(execution));
+        assert_eq!(empty.status, super::StageReceiptsStatus::Available);
+        assert!(empty.operations.is_empty());
+        let record = |id| {
+            serde_json::from_value::<crate::publishing::OperationRecord>(serde_json::json!({
+            "id": Uuid::new_v4(), "flow_id": FlowId(Uuid::new_v4()), "flow_node_id": "push",
+            "flow_execution_id": id, "project_id": null, "ticket_id": null,
+            "provider": "git", "destination": "origin", "status": "succeeded",
+            "result": {"items": [{"item": "refs/heads/main", "category": "already_current", "object_id": "abc", "summary": null}]},
+            "started_at": 1, "finished_at": 2
+        })).unwrap()
+        };
+        let projected = super::stage_receipts(Some(&[record(other), record(execution)]), Some(execution));
+        assert_eq!(projected.status, super::StageReceiptsStatus::Available);
+        assert_eq!(projected.operations.len(), 1);
+        let operation = &projected.operations[0];
+        assert_eq!(operation.provider, "git");
+        assert_eq!(operation.destination, "origin");
+        assert_eq!(
+            serde_json::to_value(operation).unwrap()["items"][0]["category"],
+            "already_current"
+        );
+    }
 
     fn stage_entry(landing: StageLandingState, handoff_pending: bool) -> TicketEntry {
         TicketEntry {

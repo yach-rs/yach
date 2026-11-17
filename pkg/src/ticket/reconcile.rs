@@ -3,26 +3,26 @@ use std::path::Path;
 use std::sync::Arc;
 
 use aves::bus::BusRpcContext;
-use aves::flow::{FlowError, FlowId};
+use aves::flow::{FlowError, FlowExecutionStatus, FlowId};
 use aves::utils::database::connect_database;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::gate::{GateError, GateSudoService};
-use crate::project::ProjectError;
-use crate::project::delegation::{DelegationPhase, read as read_delegation};
+use crate::project::delegation::{DelegationPhase, DelegationRecord, read as read_delegation};
+use crate::project::{PrepareStageReviewWorkspaceInput, ProjectError, ProjectSudoService, StageReviewWorkspace};
 use crate::utils::database::open_local_db;
 
-use super::completion::{SequenceEvent, record_snapshot};
+use super::completion::{SequenceEvent, record_snapshot, record_terminal_completion};
 use super::domain::TicketSudoService;
-use super::launch::{LaunchRecovery, adopt_child, recover_child};
+use super::launch::{LaunchRecovery, adopt_child, ensure_remote_workspace_intent, recover_child};
 use super::messages::TicketBroadcast;
 use super::messages::{
     GetTicketInput, LaunchCurrentStageInput, RecoverMissingStageInput, dispatch_get_ticket,
     dispatch_launch_current_stage,
 };
 use super::storage_error::TicketStorageError;
-use super::types::{EntryStatus, StageIdentity, Ticket, TicketError, TicketState};
+use super::types::{EntryStatus, StageIdentity, Ticket, TicketEntry, TicketError, TicketState};
 
 const GET_STAGE_DELEGATION: &str = include_str!("queries/get_stage_delegation.sql");
 
@@ -46,6 +46,7 @@ pub(super) async fn stage_delegation(
 pub(super) struct Services {
     pub(super) service: Arc<dyn TicketSudoService>,
     pub(super) gate: Arc<dyn GateSudoService>,
+    pub(super) project: Arc<dyn ProjectSudoService>,
 }
 
 struct EventSenders<'a> {
@@ -91,7 +92,7 @@ where
     F: Fn(FlowId) -> Fut,
     Fut: Future<Output = Result<LaunchRecovery, TicketError>>,
 {
-    let Services { service, gate } = services;
+    let Services { service, gate, project } = services;
     let EventSenders {
         sequence: sender,
         broadcasts,
@@ -101,6 +102,7 @@ where
             if matches!(ticket.state, TicketState::Closed { .. }) {
                 return Ok(());
             }
+            super::review::reconcile_started(config_dir, context, gate.as_ref(), project.as_ref(), &ticket).await?;
             // Cancelling tickets are recovered but never dispatch a new child or gate decision.
             let cancelling = matches!(ticket.state, TicketState::Cancelling { .. });
             let Some(entry) = ticket
@@ -126,36 +128,16 @@ where
                     }
                     return Ok(());
                 };
-                if record.manifest.project_id != ticket.project_id.0
-                    || entry.child_flow_id != Some(record.manifest.flow_id)
-                    || entry
-                        .execution_id
-                        .is_some_and(|execution| Some(execution) != record.execution_id)
-                {
-                    return Err(TicketError::LaunchAmbiguous);
-                }
-                match record.phase {
-                    DelegationPhase::Prepared | DelegationPhase::StartAttempted if !cancelling => {
-                        dispatch_launch_current_stage(
-                            context,
-                            LaunchCurrentStageInput {
-                                ticket_id: ticket.id.clone(),
-                            },
-                        )
-                        .await?;
-                    }
-                    DelegationPhase::Running | DelegationPhase::Finished | DelegationPhase::Landed
-                        if entry.execution_id.is_none() =>
-                    {
-                        let execution = record.execution_id.ok_or(TicketError::LaunchAmbiguous)?;
-                        let stage = StageIdentity {
-                            ticket_id: ticket.id.clone(),
-                            stage_number: entry.stage_number,
-                        };
-                        adopt_child(config_dir, &stage, record.manifest.flow_id, execution).await?;
-                    }
-                    _ => {}
-                }
+                reconcile_remote(
+                    config_dir,
+                    context,
+                    project.as_ref(),
+                    sender,
+                    (&ticket, entry),
+                    record,
+                    cancelling,
+                )
+                .await?;
                 return Ok(());
             }
             let Some(flow_id) = entry.child_flow_id else {
@@ -168,13 +150,6 @@ where
                         })
                         .await;
                     return Ok(());
-                }
-                if super::settle::decline_unstarted(config_dir, gate.as_ref(), &ticket, false).await? {
-                    let _ = broadcasts
-                        .send(TicketBroadcast::TicketChanged {
-                            ticket_id: ticket.id.clone(),
-                        })
-                        .await;
                 }
                 if entry.stage_number > 1 && entry.status == EntryStatus::Upcoming {
                     let current = dispatch_get_ticket(
@@ -281,16 +256,6 @@ where
                     return Ok(());
                 }
                 LaunchRecovery::Absent if entry.status == EntryStatus::Upcoming => {
-                    if !cancelling
-                        && startup
-                        && super::settle::decline_unstarted(config_dir, gate.as_ref(), &ticket, true).await?
-                    {
-                        let _ = broadcasts
-                            .send(TicketBroadcast::TicketChanged {
-                                ticket_id: ticket.id.clone(),
-                            })
-                            .await;
-                    }
                     let current = dispatch_get_ticket(
                         context,
                         GetTicketInput {
@@ -365,6 +330,93 @@ where
                 })
                 .await;
         }
+    }
+    Ok(())
+}
+
+/// Recover a delegated run and wake the normal sequence only after real terminal evidence is ready.
+async fn reconcile_remote(
+    config_dir: &Path,
+    context: &BusRpcContext,
+    project: &dyn ProjectSudoService,
+    sender: &mpsc::Sender<SequenceEvent>,
+    (ticket, entry): (&Ticket, &TicketEntry),
+    record: DelegationRecord,
+    cancelling: bool,
+) -> Result<(), TicketError> {
+    let flow_id = record.manifest.flow_id;
+    if record.manifest.project_id != ticket.project_id.0
+        || entry.child_flow_id != Some(flow_id)
+        || entry
+            .execution_id
+            .is_some_and(|execution| Some(execution) != record.execution_id)
+    {
+        return Err(TicketError::LaunchAmbiguous);
+    }
+    match record.phase {
+        DelegationPhase::Prepared | DelegationPhase::StartAttempted if !cancelling => {
+            dispatch_launch_current_stage(
+                context,
+                LaunchCurrentStageInput {
+                    ticket_id: ticket.id.clone(),
+                },
+            )
+            .await?;
+        }
+        DelegationPhase::Running | DelegationPhase::Finished | DelegationPhase::Landed => {
+            let execution_id = record.execution_id.ok_or(TicketError::LaunchAmbiguous)?;
+            if entry.execution_id.is_none() {
+                let stage = StageIdentity {
+                    ticket_id: ticket.id.clone(),
+                    stage_number: entry.stage_number,
+                };
+                adopt_child(config_dir, &stage, flow_id, execution_id).await?;
+            }
+            if matches!(record.phase, DelegationPhase::Finished | DelegationPhase::Landed) {
+                ensure_remote_workspace_intent(project, ticket, entry, flow_id, &record.manifest.base_commit).await?;
+                let workspace = project
+                    .prepare_stage_review_workspace(PrepareStageReviewWorkspaceInput {
+                        project_id: ticket.project_id.0.clone(),
+                        ticket_id: ticket.id.0.clone(),
+                        stage_number: entry.stage_number,
+                        flow_id,
+                        execution_id,
+                    })
+                    .await
+                    .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
+                    .workspace;
+                let StageReviewWorkspace::Ready {
+                    flow_id: actual_flow,
+                    execution_id: actual_execution,
+                    status,
+                    correlations,
+                    ..
+                } = workspace
+                else {
+                    return Ok(());
+                };
+                if actual_flow != flow_id
+                    || actual_execution != execution_id
+                    || !matches!(
+                        status,
+                        FlowExecutionStatus::Succeeded | FlowExecutionStatus::Failed | FlowExecutionStatus::Aborted
+                    )
+                    || correlations
+                        .iter()
+                        .any(|item| item.flow_id != flow_id || item.flow_execution_id != execution_id)
+                {
+                    return Err(TicketError::LaunchAmbiguous);
+                }
+                record_terminal_completion(config_dir, flow_id, execution_id, &status).await?;
+                let _ = sender
+                    .send(SequenceEvent::Decision {
+                        ticket_id: ticket.id.0.clone(),
+                        stage_number: entry.stage_number,
+                    })
+                    .await;
+            }
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -462,6 +514,7 @@ mod tests {
         Services {
             service: super::super::unavailable_test_service(),
             gate: crate::gate::unavailable_test_service(),
+            project: crate::project::unavailable_test_service(),
         }
     }
 

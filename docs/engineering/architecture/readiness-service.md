@@ -66,7 +66,7 @@ Cached, observed join results. `record_join_outcome` persists an actual join att
 
 ### Flow completion
 
-A spawned listener records terminal `ExecutionStatusChanged` broadcasts (`Succeeded`, `Failed`, `Aborted`) once per execution via `INSERT OR IGNORE`. On lag or at startup, `reconcile_flow_completions` lists terminal executions and fetches each detail to fill gaps, keeping the record independent of Flow's retention pruning. See [Flow completion evidence](../concepts/flow-completion-evidence.md).
+A spawned listener records terminal `ExecutionStatusChanged` broadcasts (`Succeeded`, `Failed`, `Aborted`) once per execution via `INSERT OR IGNORE`. On lag or at startup it lists terminal executions and fetches each detail to fill gaps, keeping the record independent of Flow's retention pruning. The listener and the query now live in the Ticket domain; see [Flow completion evidence](../concepts/flow-completion-evidence.md).
 
 ## Workspace session composition
 
@@ -84,7 +84,7 @@ The resulting execution is single-turn by default (Corv's `DEFAULT_MAX_TURNS = 1
 
 ## Dead-code markers
 
-Backend APIs waiting for PRD 1002 callers carry `#[allow(dead_code)]` with the comment `// TODO: remove during execution of the 1002 session`. This covers most permission-set, session-tracker mutation, join-outcome, flow-completion query, and workspace-session methods.
+None remain. The PRD 1002 `#[allow(dead_code)]` markers that once covered permission-set, session-tracker, join-outcome, flow-completion, and workspace-session methods have been removed as those paths found their callers.
 
 ## Related
 

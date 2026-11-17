@@ -1,7 +1,8 @@
 ---
 title: Ticket canvases
+description: Rhai canvases that render a ticket page and flyover from themed blocks, built-in ticket facts, and project-defined slot values.
 type: concept
-updated: 2026-11-11
+updated: 2026-11-17
 references:
   - pkg/src/canvas_ui/mod.rs
   - pkg/src/canvas_ui/render.rs
@@ -14,19 +15,14 @@ references:
   - pkg/src/project/canvas/version.rs
   - pkg/src/project/canvas/check.rs
   - pkg/src/project/scripts.rs
-  - pkg/src/project/actor.rs
-  - pkg/src/tickets_ui/page.rs
-  - pkg/src/tickets_ui/flyover.rs
-  - pkg/src/tickets_ui/canvas_host.rs
+  - pkg/src/ticket_ui/page.rs
+  - pkg/src/ticket_ui/flyover.rs
+  - pkg/src/ticket_ui/canvas_host.rs
   - pkg/src/ticket/record_levels.rs
   - pkg/src/ticket/read_model.rs
-  - pkg/src/ticket/types.rs
-  - pkg/src/application_ui/commands/mod.rs
 ---
 
-# Ticket canvases
-
-Each ticket page and flyover body is an agent-authored Rhai script that produces a tree of themed Yach building blocks. Scripts cannot select colours, fonts or pixel sizes. The canvas engine (`project/canvas/engine.rs`) is a raw `rhai::Engine` with no host I/O: only registered block builders (`section_heading`, `text`, `label_value`, `status_line`, `code`, `avatar`, `command_button`, `row`, `column`, `canvas`, `live_session`, `ticked_list`, `table`, `proportional_bar`, `commit_list`) plus Rhai built-ins.
+Each ticket page and flyover body is an agent-authored Rhai script that produces a tree of themed Yach building blocks. Scripts cannot select colours, fonts or pixel sizes. The canvas engine (`project/canvas/engine.rs`) is a raw `rhai::Engine` with no host I/O: only registered block builders (`section_heading`, `text`, `label_value`, `status_line`, `code`, `avatar`, `command_button`, `row`, `column`, `accordion_section`, `accordion`, `canvas`, `live_session`, `ticked_list`, `table`, `proportional_bar`, `commit_list`) plus Rhai built-ins.
 
 ## Script layers
 
@@ -34,20 +30,11 @@ Two layers: **global** (`UploadGlobalCanvasScripts`) and **project** (`UploadPro
 
 ## Fixed frame and tabs
 
-`TicketPage` renders the agreed frame: toolbar, title, ↑ project link, four tabs **Flows · River · Context · Terrain**, Continue in ▾, the stage strip, Sonya's bar. Each tab selects a different script from the project's `ProjectCanvasScripts`:
-
-```
-Tab::Flows  -> ("flows.page",  &scripts.flows.page)  // flyover: scripts.flows.flyover
-Tab::River  -> ("river.page",  &scripts.river.page)
-Tab::Context-> ("context.page",&scripts.context.page)
-Tab::Terrain-> ("terrain.page",&scripts.terrain.page)
-```
-
-`CanvasSurface::Flyover` falls back to the page script when the flyover script is absent (`tab.flyover.as_ref().unwrap_or(&tab.page)`).
+`TicketPage` renders the agreed frame: toolbar, title, ↑ project link, four tabs **Flows · River · Context · Terrain**, Continue in ▾, the stage strip, Sonya's bar. Each tab selects a different script from the project's `ProjectCanvasScripts` — `flows.page`, `river.page`, `context.page`, `terrain.page`, each with its own optional `*.flyover` script. `CanvasSurface::Flyover` falls back to the page script when the flyover script is absent.
 
 ## Script sets and versions
 
-`CanvasScriptSet { version, scripts }` — `CURRENT_CANVAS_VERSION = 1`. `upgrade_script_set` accepts v0 (bumped to 1) and v1; future versions are rejected with `UnknownFutureVersion`, past versions with `InvalidVersion`.
+`CanvasScriptSet { version, scripts }` — `CURRENT_CANVAS_VERSION = 3`, with the archived contract `2` still accepted. `upgrade_script_set` accepts 2 and 3 unchanged and never rewrites a set; a newer version is refused with `UnknownFutureVersion`, an older one with `InvalidVersion`. An archived capture therefore stays a readable historical script rather than being migrated.
 
 ## Builtins and slots
 
@@ -55,11 +42,25 @@ Tab::Terrain-> ("terrain.page",&scripts.terrain.page)
 
 Slots (`CanvasSlotValue { name, schema, value }`) are validated against their JSON Schema by `validate_slot_value` during upload checks and at slot upsert time. Builtins come from `ticket.canvas_builtins(surface, width, selected)`. At `Raw` and `GitOnly` display levels, `fields` are absent from the map (`selected_fields` returns `None` when `historical_stage` returns `None` for non-Full levels). `stages` are present when the Detail's stages and gates align with the display level, not level-gated. `session_available` is only inserted into the Rhai map when `stages` is `Some`; it is `false` when stages are present but the session is `None` for non-Full levels.
 
+## Gate facts in a canvas
+
+Each stage's `gate` map exposes the gate's machine-readable facts, not just a label:
+
+- `policy` — the selected quorum policy id; `rules` — per-role required, eligible and yes counts with `remaining_possible` and `unattainable`.
+- `votes` — each vote's id, identity kind, agent provider/name, decision, reason, discuss session id, node execution id and recorded time.
+- `reviews` — the durable review attempts: purpose (`agent_review` or `human_request`), member key, status and latest decision.
+- `reconciliation` — the Sonya reconciliation session's status.
+- `overridden` and `opening_basis` — whether the gate was overridden and on what basis it opened.
+- `decisions` — each durable decision's id, kind, signer, recorded time and basis.
+
+The v1 display-only `history` array of translated labels is preserved alongside these facts.
+
 ## Record display levels
 
-`RecordDisplayLevel` from `ticket/record_levels.rs`, with canvas scripts from `read_model.rs:296-340` and `decode_recorded_scripts:379-398`:
-- **Full** — recognized readable v4/v5 records (no `OLDER_RECORD` badge). Historical stage `captured=Some` ⇒ uses captured scripts, **including** `scripts=None` (known no-layout). Historical `captured=None` ⇒ `Unavailable` capture — this is unknown capture, distinct from known no-script. Current/live Full selection uses the current project scripts regardless of whether the stage is already running.
-- **Raw** — older or error-bearing columns; `OLDER_RECORD` badge. `raw_canvas_scripts` matches the selected child `flow_id` + `execution_id` against a readable v5 record whose `capture_status='captured'` with no errors on `capture_status` or `canvas_scripts`. `canvas_scripts` SQL cell null ⇒ known scripts none (no fallback to current). Unusable or no matching capture record ⇒ effective current project scripts.
+`RecordDisplayLevel` from `ticket/record_levels.rs`:
+
+- **Full** — recognized readable v5/v6 records (no `OLDER_RECORD` badge). Historical stage `captured=Some` ⇒ uses captured scripts, **including** `scripts=None` (known no-layout). Historical `captured=None` ⇒ `Unavailable` capture — this is unknown capture, distinct from known no-script. Current/live Full selection uses the current project scripts regardless of whether the stage is already running.
+- **Raw** — older or error-bearing columns; `OLDER_RECORD` badge. `raw_canvas_scripts` matches the selected child `flow_id` + `execution_id` against a readable v5/v6 record whose `capture_status='captured'` with no errors on `capture_status` or `canvas_scripts`. `canvas_scripts` SQL cell null ⇒ known scripts none (no fallback to current). Unusable or no matching capture record ⇒ effective current project scripts.
 - **GitOnly** — current project scripts; `GIT_ONLY` badge.
 
 `raw_files` carries `{ schema_version, columns, column_types, column_errors }` with nullable string cells (Rhai `()` for null).
@@ -84,11 +85,11 @@ The canvas emits `CanvasEvent::ExecuteCommand(id, context)`; the ticket host for
 - **Source size**: `source.len() > 65_536` bytes → `ScriptTooLarge` (checked before compilation).
 - **Runtime limits**: `max_operations(10_000)`, `max_call_levels(32)`, `max_expr_depths(64, 32)`, `max_array_size(1_024)`, `max_map_size(1_024)`, `max_string_size(65_536)`, `max_variables(256)`, `max_functions(128)`, `max_modules(0)`.
 - **No imports** — `max_modules = 0` disables module loading.
-- **No array membership operator** — Rhai parses `x in array` syntax but lowers it to a `contains` function call. `Engine::new_raw` registers no std array functions, so the AST checker rejects both the lowered `contains` and explicit `contains(array, value)` calls with `UnknownFunction`. No built-in array membership is available in canvas scripts.
+- **No array membership operator** — Rhai parses `x in array` but lowers it to a `contains` call; the raw engine registers no std array functions, so the AST checker rejects both the lowered `contains` and explicit `contains(array, value)` with `UnknownFunction`.
 
 ## Block types
 
-`CanvasBlock` enum: `SectionHeading`, `Text`, `Code`, `LabelValue`, `TickedList`, `StatusLine` (Passed/Failed/Running/Waiting), `Table`, `ProportionalBar`, `CommandButton`, `Avatar`, `CommitList`, `LiveSession`, `Row`, `Column`. Each block is decoded from a strict Rhai map and validated structurally.
+`CanvasBlock` enum: `SectionHeading`, `Text`, `Code`, `LabelValue`, `TickedList`, `StatusLine` (Passed/Failed/Running/Waiting), `Table`, `ProportionalBar`, `CommandButton`, `Avatar`, `CommitList`, `LiveSession`, `Row`, `Column`, `Accordion`. Each block is decoded from a strict Rhai map and validated structurally.
 
 ## Related
 
@@ -96,3 +97,4 @@ The canvas emits `CanvasEvent::ExecuteCommand(id, context)`; the ticket host for
 - [Project domain](../architecture/project-domain.md)
 - [Ticket domain](../architecture/ticket-domain.md)
 - [Gate domain](../architecture/gate-domain.md)
+- [Gate quorum policies](../guides/gate-quorum-policies.md)

@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use super::{
     AuthorizedPackGrant, DelegationError, DelegationManifest, DelegationPhase, DelegationRecord, DelegationResult,
-    RecordReadGrant,
+    DelegationTerminalEvidence, RecordReadGrant,
 };
 use crate::project::ProjectError;
 use crate::utils::database::open_local_db;
@@ -25,6 +25,96 @@ const LIST_DELEGATIONS: &str = include_str!("queries/list_delegation_ids.sql");
 const READ_BY_FLOW: &str = include_str!("queries/read_by_flow.sql");
 const ADOPT_TERMINAL: &str = include_str!("queries/adopt_terminal.sql");
 const TERMINAL_PENDING: &str = include_str!("queries/terminal_pending.sql");
+const FIND_BY_EXECUTION: &str = include_str!("queries/find_by_execution.sql");
+const MATERIALIZATION_PREPARED: &str = include_str!("queries/materialization_prepared.sql");
+const MATERIALIZATION_READY: &str = include_str!("queries/materialization_ready.sql");
+
+/// Durable controller-side materialization facts for one delegation.
+pub(in crate::project) struct MaterializationRecord {
+    pub(in crate::project) id: Uuid,
+    pub(in crate::project) result_effect: Option<String>,
+    pub(in crate::project) result_commit: Option<String>,
+    pub(in crate::project) local_materialization_phase: String,
+    pub(in crate::project) local_ready_root_id: Option<String>,
+}
+
+/// Find exactly one delegation for an execution.
+pub(in crate::project) async fn find_by_execution(
+    config_dir: &Path,
+    execution_id: FlowExecutionId,
+) -> Result<Option<MaterializationRecord>, DelegationError> {
+    let database = open_local_db(config_dir)
+        .await
+        .map_err(ProjectError::from)?;
+    let connection = connect_database(&database)
+        .await
+        .map_err(ProjectError::from)?;
+    let execution = serde_json::to_string(&execution_id).map_err(ProjectError::from)?;
+    let mut rows = connection
+        .query(FIND_BY_EXECUTION, (execution,))
+        .await
+        .map_err(ProjectError::from)?;
+    let Some(row) = rows.next().await.map_err(ProjectError::from)? else {
+        return Ok(None);
+    };
+    let record = MaterializationRecord {
+        id: Uuid::parse_str(&row.get::<String>(0).map_err(ProjectError::from)?)
+            .map_err(|_| DelegationError::Invalid)?,
+        result_effect: row.get(1).map_err(ProjectError::from)?,
+        result_commit: row.get(2).map_err(ProjectError::from)?,
+        local_materialization_phase: row.get(3).map_err(ProjectError::from)?,
+        local_ready_root_id: row.get(4).map_err(ProjectError::from)?,
+    };
+    if rows.next().await.map_err(ProjectError::from)?.is_some() {
+        return Err(DelegationError::Conflict);
+    }
+    Ok(Some(record))
+}
+
+/// Mark unexposed materialization prepared without overwriting a ready workspace.
+pub(in crate::project) async fn set_materialization_prepared(
+    config_dir: &Path,
+    id: Uuid,
+) -> Result<(), DelegationError> {
+    let database = open_local_db(config_dir)
+        .await
+        .map_err(ProjectError::from)?;
+    let connection = connect_database(&database)
+        .await
+        .map_err(ProjectError::from)?;
+    if connection
+        .execute(MATERIALIZATION_PREPARED, (id.to_string(),))
+        .await
+        .map_err(ProjectError::from)?
+        != 1
+    {
+        return Err(DelegationError::Conflict);
+    }
+    Ok(())
+}
+
+/// Atomically expose a prepared root, preserving an already-ready identity.
+pub(in crate::project) async fn set_materialization_ready(
+    config_dir: &Path,
+    id: Uuid,
+    root_id: &str,
+) -> Result<(), DelegationError> {
+    let database = open_local_db(config_dir)
+        .await
+        .map_err(ProjectError::from)?;
+    let connection = connect_database(&database)
+        .await
+        .map_err(ProjectError::from)?;
+    if connection
+        .execute(MATERIALIZATION_READY, (id.to_string(), root_id))
+        .await
+        .map_err(ProjectError::from)?
+        != 1
+    {
+        return Err(DelegationError::Conflict);
+    }
+    Ok(())
+}
 
 /// Resolve a Flow only if exactly one journal owns it.
 pub(crate) async fn read_by_flow(config_dir: &Path, flow_id: FlowId) -> Result<Option<Uuid>, DelegationError> {
@@ -283,12 +373,25 @@ pub(crate) async fn read(config_dir: &Path, delegation_id: Uuid) -> Result<Optio
     let commit: Option<String> = row.get(4).map_err(ProjectError::from)?;
     let transfer: Option<String> = row.get(5).map_err(ProjectError::from)?;
     let descriptor: Option<String> = row.get(6).map_err(ProjectError::from)?;
+    let terminal: Option<DelegationTerminalEvidence> = row
+        .get::<Option<String>>(7)
+        .map_err(ProjectError::from)?
+        .map(|value| serde_json::from_str(&value))
+        .transpose()
+        .map_err(ProjectError::from)?;
+    if let Some(evidence) = &terminal {
+        let execution = execution_id.ok_or(DelegationError::Invalid)?;
+        if !evidence.matches(manifest.flow_id, execution) {
+            return Err(DelegationError::Conflict);
+        }
+    }
     let result = match (commit, transfer, descriptor) {
         (None, None, None) => None,
         (Some(commit), Some(transfer), Some(descriptor)) => Some(DelegationResult {
             commit,
             transfer_id: Uuid::parse_str(&transfer).map_err(|_| DelegationError::Invalid)?,
             descriptor: serde_json::from_str(&descriptor).map_err(ProjectError::from)?,
+            terminal,
         }),
         (Some(commit), Some(transfer), None)
             if commit.len() == 40
@@ -308,6 +411,17 @@ pub(crate) async fn read(config_dir: &Path, delegation_id: Uuid) -> Result<Optio
         record_read_revoked: revoked == 1,
         result,
     }))
+}
+
+/// Read frozen evidence without inventing an outcome for an incomplete legacy result.
+pub(in crate::project) async fn read_terminal_evidence(
+    config_dir: &Path,
+    delegation_id: Uuid,
+) -> Result<Option<DelegationTerminalEvidence>, DelegationError> {
+    let record = read(config_dir, delegation_id)
+        .await?
+        .ok_or(DelegationError::NotFound)?;
+    Ok(record.result.and_then(|result| result.terminal))
 }
 
 /// Atomically claim the next phase. A failed claim never authorizes an effect or another start.
@@ -650,7 +764,7 @@ mod tests {
         let database = open_local_db(dir.path()).await.unwrap();
         let connection = connect_database(&database).await.unwrap();
         connection.execute("INSERT INTO workspace_finished_evidence (execution_id, flow_id, status_json, correlations_json) VALUES (?1, ?2, ?3, ?4)",
-            (execution.to_string(), manifest.flow_id.to_string(), "\"Succeeded\"", "[]")).await.unwrap();
+            (execution.to_string(), manifest.flow_id.to_string(), "\"succeeded\"", "[]")).await.unwrap();
         assert_eq!(terminal_pending(dir.path()).await.unwrap(), vec![id]);
         assert_eq!(terminal_pending(dir.path()).await.unwrap(), vec![id]);
     }

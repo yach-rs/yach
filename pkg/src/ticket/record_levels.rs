@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use aves::utils::database::connect_database;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::task::JoinSet;
 
 use crate::application_ui::labels::ticket as labels;
 use crate::project::workspace::read_columns;
@@ -12,7 +13,10 @@ use crate::project::{
 };
 use crate::utils::database::open_local_db;
 
+use super::actor::{Actor, OperationCompletion};
+use super::messages::{TicketRequest, TicketRequestPayload, TicketResponse};
 use super::types::{EntryStatus, Ticket, TicketError};
+use super::{read_model, record_levels};
 
 const SHAPE_PATH: &str = include_str!("queries/shape_path.sql");
 
@@ -286,4 +290,70 @@ pub(super) async fn read(
         commits,
         scripts,
     })
+}
+
+impl Actor {
+    pub(super) async fn start_record_read(
+        &self,
+        request: TicketRequest,
+        operations: &mut JoinSet<OperationCompletion>,
+    ) {
+        let project = self.project.get();
+        let gate = self.gate.get();
+        let config_dir = self.config_dir.clone();
+        let context = self.bus_context.clone();
+        match &request.payload {
+            TicketRequestPayload::GetTicketDetail { ticket_id } => {
+                let ticket = self.get_ticket(ticket_id).await;
+                operations.spawn(async move {
+                    let result = async {
+                        let ticket = ticket?;
+                        let project = project.ok_or(TicketError::ProjectNotFound)?;
+                        let gate = gate.ok_or(TicketError::NotFound)?;
+                        read_model::detail(&config_dir, &context, gate.as_ref(), project.as_ref(), ticket)
+                            .await
+                            .map(|detail| TicketResponse::TicketDetailFound { detail })
+                    }
+                    .await;
+                    let _ = request.reply_to.send(result);
+                    OperationCompletion::Complete
+                });
+            }
+            TicketRequestPayload::ListTicketViews { project_id } => {
+                let tickets = self.tickets_for_project(project_id.as_deref()).await;
+                operations.spawn(async move {
+                    let result = async {
+                        let project = project.ok_or(TicketError::ProjectNotFound)?;
+                        let gate = gate.ok_or(TicketError::NotFound)?;
+                        let mut views = Vec::new();
+                        for ticket in tickets? {
+                            views.push(
+                                read_model::read(&config_dir, &context, gate.as_ref(), project.as_ref(), ticket)
+                                    .await?,
+                            );
+                        }
+                        Ok(TicketResponse::TicketViewsListed { tickets: views })
+                    }
+                    .await;
+                    let _ = request.reply_to.send(result);
+                    OperationCompletion::Complete
+                });
+            }
+            TicketRequestPayload::GetTicketRecord { ticket_id } => {
+                let ticket = self.get_ticket(ticket_id).await;
+                operations.spawn(async move {
+                    let result = match (ticket, project) {
+                        (Ok(ticket), Some(project)) => record_levels::read(&config_dir, project.as_ref(), ticket)
+                            .await
+                            .map(|record| TicketResponse::TicketRecordFound { record }),
+                        (Err(error), _) => Err(error),
+                        (_, None) => Err(TicketError::ProjectNotFound),
+                    };
+                    let _ = request.reply_to.send(result);
+                    OperationCompletion::Complete
+                });
+            }
+            _ => unreachable!(),
+        }
+    }
 }

@@ -10,10 +10,54 @@ use uuid::Uuid;
 use crate::project::caches::CacheMapping;
 use crate::utils::database::open_local_db;
 
+use super::hook::YachWorkspaceHook;
 use super::{
     LOAD_EXECUTION_ROOT_SQL, ROOT_RECORD_GET_SQL, ROOT_RECORD_SAVE_SQL, ROOT_RECORDS_DELETE_EXECUTION_SQL,
     WorkspaceError, WorkspaceIntent,
 };
+
+impl YachWorkspaceHook {
+    /// Resolves a borrowed root only through the original execution and its durable intent.
+    pub(super) async fn review_root(&self, intent: &WorkspaceIntent) -> Result<PathBuf, WorkspaceError> {
+        let parent = intent
+            .review_parent
+            .as_ref()
+            .ok_or(WorkspaceError::RootRecordNotFound)?;
+        let original = WorkspaceIntent::load(&self.config_dir, parent.flow_id)
+            .await?
+            .ok_or(WorkspaceError::RootRecordNotFound)?;
+        if original.is_gate_review()
+            || original
+                .project_id
+                .as_ref()
+                .is_none_or(|id| id.0 != parent.project_id)
+        {
+            return Err(WorkspaceError::RootRecordNotFound);
+        }
+        let root = RootStore::new(&self.config_dir)
+            .load(&parent.root_id)
+            .await?;
+        if root.root_id != parent.root_id || root.flow_id != parent.flow_id || root.execution_id != parent.execution_id
+        {
+            return Err(WorkspaceError::RootRecordNotFound);
+        }
+        if let Some(scope) = &intent.scope {
+            RootStore::ensure_narrower(&root.scope, scope)?;
+        }
+        let metadata = tokio::fs::symlink_metadata(&root.mount_point)
+            .await
+            .map_err(|_| WorkspaceError::RootRecordNotFound)?;
+        if !metadata.is_dir()
+            || tokio::fs::canonicalize(&root.mount_point)
+                .await
+                .map_err(|_| WorkspaceError::RootRecordNotFound)?
+                != root.mount_point
+        {
+            return Err(WorkspaceError::RootRecordNotFound);
+        }
+        Ok(root.mount_point)
+    }
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) enum RootKind {

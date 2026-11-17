@@ -20,7 +20,10 @@ use corv::{
     dispatch_list_providers, dispatch_remove_provider,
 };
 
-use crate::application_ui::{components::Button, labels::discuss_settings as labels};
+use crate::application_ui::{
+    components::{Button, ProviderMark},
+    labels::discuss_settings as labels,
+};
 use crate::config_ui::{
     edit::{
         ApplyBehavior, CommitTrigger, EditFeedback, EditSnapshot, InputValidity, LiveEditController, SaveFuture,
@@ -28,6 +31,7 @@ use crate::config_ui::{
     },
     settings::types::AreaView,
 };
+use crate::utils::acp_registry;
 use crate::utils::error::YachError;
 
 const SECTION: &str = "discuss";
@@ -169,6 +173,14 @@ impl DiscussArea {
         runtime.spawn(async move {
             let _ = tx.send(dispatch_list_providers(&context, ListProvidersInput {}).await);
         });
+        // Rows render with bundled marks at once; registry marks appear when the cached registry is read.
+        let registry = runtime.spawn(acp_registry::load());
+        cx.spawn(async move |weak, app| {
+            if registry.await.is_ok_and(|loaded| loaded.is_ok()) {
+                let _ = weak.update(app, |_, cx| cx.notify());
+            }
+        })
+        .detach();
         cx.spawn(async move |weak, app| {
             if let Ok(result) = rx.await {
                 let _ = weak.update(app, |this, cx| {
@@ -512,7 +524,10 @@ impl Render for DiscussArea {
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .child(name.clone())
+                .child(ProviderMark::new(
+                    acp_registry::icon(&name),
+                    acp_registry::display_name(&name).unwrap_or_else(|| name.clone()),
+                ))
                 .child(labels::provider_status(status));
             if let Some(failure) = &provider.last_failure {
                 row = row.child(labels::provider_failure(&failure.message));

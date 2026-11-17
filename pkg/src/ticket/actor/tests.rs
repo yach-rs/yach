@@ -5,6 +5,13 @@ use crate::ticket::types::{CloseReason, TicketState};
 use crate::utils::database::open_local_db;
 use crate::utils::migrations::apply_all_migrations;
 use aves::utils::database::connect_database;
+use corv::{
+    AnswerElicitationInput, AnswerPermissionInput, AssignMcpInput, CancelElicitationInput, CancelSessionInput,
+    CancelTurnInput, CreateCustomMcpInput, DeleteCustomMcpInput, DiscussError, DiscussStreamingService,
+    DisposeInspectorInput, GetCustomAgentOutput, GetCustomSkillOutput, ImportCustomAgentFromUrlInput,
+    ImportCustomSkillFromUrlInput, ReserveInspectorInput, ReserveInspectorOutput, SendUserTurnInput,
+    StartInspectorInput, SuccessOutput, UnassignMcpInput, UpdateCustomMcpInput,
+};
 use std::path::Path;
 use tempfile::tempdir;
 use uuid::Uuid;
@@ -110,4 +117,250 @@ fn launch_remains_public_and_approval_remains_privileged() {
         execution_id: aves::flow::FlowExecutionId(uuid::Uuid::nil()),
     };
     assert!(serde_json::to_string(&approval).is_err());
+}
+
+#[test]
+fn publication_context_request_is_privileged() {
+    let request = TicketRequestPayload::ReadPublicationContext {
+        flow_id: aves::flow::FlowId(Uuid::nil()),
+        execution_id: aves::flow::FlowExecutionId(Uuid::nil()),
+    };
+    assert!(serde_json::to_string(&request).is_err());
+}
+
+struct UnusedDiscuss;
+
+#[async_trait::async_trait]
+impl DiscussStreamingService for UnusedDiscuss {
+    async fn import_custom_agent_from_url(
+        &self,
+        _: ImportCustomAgentFromUrlInput,
+    ) -> Result<GetCustomAgentOutput, DiscussError> {
+        unreachable!()
+    }
+    async fn import_custom_skill_from_url(
+        &self,
+        _: ImportCustomSkillFromUrlInput,
+    ) -> Result<GetCustomSkillOutput, DiscussError> {
+        unreachable!()
+    }
+    async fn create_custom_mcp(&self, _: CreateCustomMcpInput) -> Result<SuccessOutput, DiscussError> {
+        unreachable!()
+    }
+    async fn update_custom_mcp(&self, _: UpdateCustomMcpInput) -> Result<SuccessOutput, DiscussError> {
+        unreachable!()
+    }
+    async fn delete_custom_mcp(&self, _: DeleteCustomMcpInput) -> Result<SuccessOutput, DiscussError> {
+        unreachable!()
+    }
+    async fn assign_mcp(&self, _: AssignMcpInput) -> Result<SuccessOutput, DiscussError> {
+        unreachable!()
+    }
+    async fn unassign_mcp(&self, _: UnassignMcpInput) -> Result<SuccessOutput, DiscussError> {
+        unreachable!()
+    }
+    async fn send_user_turn(&self, _: SendUserTurnInput) -> Result<SuccessOutput, DiscussError> {
+        unreachable!()
+    }
+    async fn answer_permission(&self, _: AnswerPermissionInput) -> Result<SuccessOutput, DiscussError> {
+        unreachable!()
+    }
+    async fn answer_elicitation(&self, _: AnswerElicitationInput) -> Result<SuccessOutput, DiscussError> {
+        unreachable!()
+    }
+    async fn cancel_elicitation(&self, _: CancelElicitationInput) -> Result<SuccessOutput, DiscussError> {
+        unreachable!()
+    }
+    async fn cancel_turn(&self, _: CancelTurnInput) -> Result<SuccessOutput, DiscussError> {
+        unreachable!()
+    }
+    async fn cancel_session(&self, _: CancelSessionInput) -> Result<SuccessOutput, DiscussError> {
+        unreachable!()
+    }
+    async fn reserve_inspector(&self, _: ReserveInspectorInput) -> Result<ReserveInspectorOutput, DiscussError> {
+        unreachable!()
+    }
+    async fn start_inspector(&self, _: StartInspectorInput) -> Result<SuccessOutput, DiscussError> {
+        unreachable!()
+    }
+    async fn dispose_inspector(&self, _: DisposeInspectorInput) -> Result<SuccessOutput, DiscussError> {
+        unreachable!()
+    }
+}
+
+#[tokio::test]
+async fn publication_context_reads_and_validates_the_durable_launch() {
+    use crate::gate::GatePolicySelection;
+    use crate::ticket::handle::ServiceReaders;
+    use crate::ticket::types::{
+        ChildSource, EntryStatus, FinishedStage, SequenceDefinition, StageDefinition, TicketError,
+    };
+    use aves::auth::Jwt;
+    use aves::bus::BusRpcContext;
+    use aves::flow::{FlowExecutionId, FlowId};
+    use aves::runtime::ServiceReader;
+    use aves::utils::test_support::MockBus;
+    use std::sync::Arc;
+    use tokio::sync::mpsc;
+
+    let directory = tempdir().unwrap();
+    apply_all_migrations(directory.path()).await.unwrap();
+    let database = open_local_db(directory.path()).await.unwrap();
+    let connection = connect_database(&database).await.unwrap();
+    connection.execute(SEED_ACTIVE_TICKET, ()).await.unwrap();
+    connection
+        .execute("UPDATE tickets SET current_stage = 2 WHERE id = 'ticket-1'", ())
+        .await
+        .unwrap();
+    let flow = FlowId(Uuid::from_u128(1));
+    let execution = FlowExecutionId(Uuid::from_u128(2));
+    let stage = SequenceDefinition::Stage {
+        stage: StageDefinition {
+            child: ChildSource::Referenced {
+                flow_id: FlowId(Uuid::from_u128(3)),
+            },
+            gate: GatePolicySelection::UserOpen,
+            permission_set_ids: Vec::new(),
+        },
+    };
+    let publication = SequenceDefinition::Publication {
+        child: ChildSource::Referenced { flow_id: flow },
+    };
+    let stage_json = serde_json::to_string(&stage).unwrap();
+    let publication_json = serde_json::to_string(&publication).unwrap();
+    let finished = serde_json::to_string(&EntryStatus::Finished {
+        outcome: FinishedStage::Completed,
+    })
+    .unwrap();
+    let upcoming = serde_json::to_string(&EntryStatus::Upcoming).unwrap();
+    connection
+        .execute(
+            "INSERT INTO ticket_stages (ticket_id, stage_number, definition, status) VALUES ('ticket-1', 1, ?1, ?2)",
+            (stage_json.as_str(), finished.as_str()),
+        )
+        .await
+        .unwrap();
+    connection.execute("INSERT INTO ticket_stages (ticket_id, stage_number, definition, status, child_flow_id) VALUES ('ticket-1', 2, ?1, ?2, ?3)", (publication_json.as_str(), upcoming.as_str(), flow.to_string())).await.unwrap();
+    connection.execute("INSERT INTO ticket_stage_launches (ticket_id, stage_number, flow_id, execution_id) VALUES ('ticket-1', 2, ?1, ?2)", (flow.to_string(), execution.to_string())).await.unwrap();
+
+    let (sender, _bus) = MockBus::new(1);
+    let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test".into()));
+    let (_requests, receiver) = mpsc::channel(1);
+    let (broadcasts, _events) = mpsc::channel(1);
+    let readers = ServiceReaders {
+        gate: ServiceReader::from_published_test_service(crate::gate::unavailable_test_service()),
+        discuss: ServiceReader::from_published_test_service(Arc::new(UnusedDiscuss)),
+        project: ServiceReader::from_published_test_service(crate::project::unavailable_test_service()),
+    };
+    let (sequence_sender, sequence_events) = mpsc::channel(1);
+    let actor = super::Actor::new(
+        directory.path().to_path_buf(),
+        context,
+        receiver,
+        broadcasts,
+        readers,
+        crate::ticket::unavailable_test_service(),
+        (sequence_sender, sequence_events),
+    );
+
+    let context = actor
+        .read_publication_context(flow, execution)
+        .await
+        .unwrap();
+    assert_eq!(context.ticket_id, TicketId("ticket-1".into()));
+    assert_eq!(context.project_id.0, "project-1");
+    assert!(matches!(
+        actor
+            .read_publication_context(FlowId(Uuid::from_u128(9)), execution)
+            .await,
+        Err(TicketError::NotPublication)
+    ));
+    let other = FlowExecutionId(Uuid::from_u128(4));
+    assert!(matches!(
+        actor.read_publication_context(flow, other).await,
+        Err(TicketError::PublicationExecutionMismatch)
+    ));
+    connection
+        .execute(
+            "UPDATE ticket_stage_launches SET execution_id = NULL WHERE flow_id = ?1",
+            (flow.to_string(),),
+        )
+        .await
+        .unwrap();
+    assert!(
+        actor
+            .read_publication_context(flow, execution)
+            .await
+            .is_ok()
+    );
+    connection
+        .execute(
+            "UPDATE ticket_stages SET definition = ?1 WHERE ticket_id = 'ticket-1' AND stage_number = 2",
+            (stage_json.as_str(),),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        actor.read_publication_context(flow, execution).await,
+        Err(TicketError::NotPublication)
+    ));
+    connection
+        .execute(
+            "UPDATE ticket_stages SET definition = ?1 WHERE ticket_id = 'ticket-1' AND stage_number = 2",
+            (publication_json.as_str(),),
+        )
+        .await
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO ticket_stages (ticket_id, stage_number, definition, status) VALUES ('ticket-1', 3, ?1, ?2)",
+            (stage_json.as_str(), upcoming.as_str()),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        actor.read_publication_context(flow, execution).await,
+        Err(TicketError::NotPublication)
+    ));
+    connection
+        .execute(
+            "DELETE FROM ticket_stages WHERE ticket_id = 'ticket-1' AND stage_number = 3",
+            (),
+        )
+        .await
+        .unwrap();
+    let running = serde_json::to_string(&EntryStatus::Running).unwrap();
+    connection
+        .execute(
+            "UPDATE ticket_stages SET status = ?1 WHERE ticket_id = 'ticket-1' AND stage_number = 1",
+            (running.as_str(),),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        actor.read_publication_context(flow, execution).await,
+        Err(TicketError::PublicationPreviousUnsettled)
+    ));
+    connection
+        .execute(
+            "UPDATE ticket_stages SET status = ?1 WHERE ticket_id = 'ticket-1' AND stage_number = 1",
+            (finished.as_str(),),
+        )
+        .await
+        .unwrap();
+    let closed = serde_json::to_string(&TicketState::Closed {
+        reason: CloseReason::Completed,
+    })
+    .unwrap();
+    connection
+        .execute(
+            "UPDATE tickets SET state = ?1 WHERE id = 'ticket-1'",
+            (closed.as_str(),),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        actor.read_publication_context(flow, execution).await,
+        Err(TicketError::NotPublication)
+    ));
 }

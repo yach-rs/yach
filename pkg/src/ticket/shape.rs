@@ -6,20 +6,29 @@ use std::sync::Arc;
 use arrow::array::{ArrayRef, StringArray};
 use arrow::datatypes::{Field, Metadata, Schema};
 use arrow::record_batch::RecordBatch;
+use aves::bus::BusRpcContext;
 use aves::flow::{FlowExecutionId, FlowId};
 use aves::utils::database::connect_database;
 use corv::DiscussSessionId;
 use parquet::arrow::ArrowWriter;
+use tokio::task::JoinSet;
 use uuid::Uuid;
 
-use crate::project::ProjectTicketCommit;
+use crate::application_ui::labels::ticket as labels;
+use crate::gate::{GatePolicySelection, ValidatePolicySelectionInput, dispatch_validate_policy_selection};
+use crate::project::{
+    ProjectLandingState, ProjectTicketCommit, ReadLandingColumnsInput, ReadStageLandingInput, ResolveTicketCommitInput,
+};
 use crate::utils::database::open_local_db;
 
-use super::actor::shape_error;
+use super::actor::{Actor, OperationCompletion, ShapeCompletion, shape_error};
+use super::launch::LaunchRecovery;
+use super::messages::{LaunchCurrentStageInput, TicketBroadcast, TicketRequest, TicketRequestPayload, TicketResponse};
 use super::types::{
     ChildSource, EntryStatus, InteractiveSessionState, ProjectId, SequenceDefinition, SequenceState, Ticket,
     TicketEntry, TicketError, TicketId, TicketState,
 };
+use super::{launch, messages, record_levels, shape};
 
 const SHAPE_PATH: &str = include_str!("queries/shape_path.sql");
 const REPLACE_TICKET: &str = include_str!("queries/replace_shape_ticket.sql");
@@ -74,6 +83,7 @@ const REPLACE_REOPEN_STAGE: &str = include_str!("queries/replace_reopen_stage.sq
 /// Replace a ticket's unclaimed suffix, or append an interactive stage to a closed ticket.
 pub(super) async fn replace(
     config_dir: &Path,
+    context: &BusRpcContext,
     original: Ticket,
     from_stage: u32,
     definitions: Vec<SequenceDefinition>,
@@ -105,6 +115,7 @@ pub(super) async fn replace(
         absent,
         active_start,
     )?;
+    validate_policies(context, &original.project_id.0, &definitions).await?;
     let retained = if closed {
         original.entries.len()
     } else {
@@ -323,6 +334,30 @@ pub(super) async fn replace(
     result
 }
 
+/// Validate selected quorum policies against the ticket's project using Gate's registry.
+pub(super) async fn validate_policies(
+    context: &BusRpcContext,
+    project_id: &str,
+    definitions: &[SequenceDefinition],
+) -> Result<(), TicketError> {
+    for definition in definitions {
+        if let SequenceDefinition::Stage { stage } = definition
+            && matches!(stage.gate, GatePolicySelection::Quorum { .. })
+        {
+            dispatch_validate_policy_selection(
+                context,
+                ValidatePolicySelectionInput {
+                    project_id: project_id.to_owned(),
+                    selection: stage.gate.clone(),
+                },
+            )
+            .await
+            .map_err(TicketError::Gate)?;
+        }
+    }
+    Ok(())
+}
+
 /// Check the existing suffix and reopen prerequisites before building a replacement.
 fn validate_replacement(
     original: &Ticket,
@@ -448,4 +483,162 @@ pub(super) async fn read_ticket(
         current_stage,
         entries,
     })
+}
+
+impl Actor {
+    pub(super) async fn start_shape(
+        &self,
+        request: TicketRequest,
+        operations: &mut JoinSet<OperationCompletion>,
+        launching: &mut HashSet<TicketId>,
+    ) {
+        let TicketRequestPayload::SetUpcomingStages { ticket_id, .. } = &request.payload else {
+            unreachable!()
+        };
+        if !launching.insert(ticket_id.clone()) {
+            let _ = request.reply_to.send(Err(TicketError::LaunchBusy));
+            return;
+        }
+        let ticket = self.get_ticket(ticket_id).await;
+        let context = self.bus_context.clone();
+        let project = self.project.get();
+        let config_dir = self.config_dir.clone();
+        operations.spawn(async move {
+            let TicketRequestPayload::SetUpcomingStages {
+                ticket_id,
+                from_stage,
+                entries,
+            } = request.payload
+            else {
+                unreachable!()
+            };
+            let result = async {
+                let ticket = ticket?;
+                let mut absent = HashSet::new();
+                for entry in &ticket.entries {
+                    if entry.stage_number >= from_stage
+                        && entry.status == EntryStatus::LaunchFailed
+                        && entry.execution_id.is_none()
+                        && let Some(flow_id) = entry.child_flow_id
+                        && matches!(launch::recover_child(&context, flow_id).await?, LaunchRecovery::Absent)
+                    {
+                        absent.insert(flow_id);
+                    }
+                }
+                let source = if matches!(ticket.state, TicketState::Closed { .. }) {
+                    let project = project.ok_or(TicketError::ProjectNotFound)?;
+                    let mut commit_id = None;
+                    let mut reason = None;
+                    for entry in ticket.entries.iter().rev() {
+                        if let (Some(flow_id), Some(execution_id)) = (entry.child_flow_id, entry.execution_id)
+                            && let Ok(result) = project
+                                .read_stage_landing(ReadStageLandingInput { flow_id, execution_id })
+                                .await
+                            && let ProjectLandingState::Landed { landing } = result.state
+                            && let Some(work) = landing.work
+                        {
+                            commit_id = Some(work.state);
+                            reason = match project
+                                .read_landing_columns(ReadLandingColumnsInput { flow_id, execution_id })
+                                .await
+                            {
+                                Ok(output) => match output.columns {
+                                    Some(columns) if columns.schema_version.as_deref() == Some("4") => {
+                                        Some(labels::REOPEN_SCHEMA_MISSING)
+                                    }
+                                    Some(columns) if matches!(columns.schema_version.as_deref(), Some("5" | "6")) => {
+                                        if columns
+                                            .columns
+                                            .get("slot_schemas")
+                                            .and_then(|values| values.first())
+                                            .and_then(Option::as_ref)
+                                            .is_none()
+                                        {
+                                            Some(labels::REOPEN_SCHEMA_MISSING)
+                                        } else {
+                                            None
+                                        }
+                                    }
+                                    Some(_) => Some(labels::REOPEN_SCHEMA_UNKNOWN),
+                                    None => Some(labels::REOPEN_RECORD_MISSING),
+                                },
+                                Err(_) => Some(labels::REOPEN_RECORD_MISSING),
+                            };
+                            break;
+                        }
+                        if let Some(id) = entry.landed_commit() {
+                            commit_id = Some(id.to_owned());
+                            reason = Some(labels::REOPEN_RECORD_MISSING);
+                            break;
+                        }
+                    }
+                    let mut source = project
+                        .resolve_ticket_commit(ResolveTicketCommitInput {
+                            project_id: ticket.project_id.0.clone(),
+                            expected_commit: commit_id,
+                        })
+                        .await
+                        .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
+                        .commit;
+                    if let Some(reason) = reason {
+                        source.reason = reason.to_owned();
+                    }
+                    if let Some(dependency) =
+                        record_levels::dependency_reason(&config_dir, project.as_ref(), &ticket).await?
+                    {
+                        source.reason = labels::reopen_dependency(&source.reason, dependency);
+                    }
+                    Some(source)
+                } else {
+                    None
+                };
+                shape::replace(&config_dir, &context, ticket, from_stage, entries, source, &absent).await?;
+                Ok(())
+            }
+            .await;
+            OperationCompletion::Shape((ticket_id, request.reply_to, result))
+        });
+    }
+
+    pub(super) async fn complete_shape(
+        &self,
+        (ticket_id, reply, result): ShapeCompletion,
+        launching: &mut HashSet<TicketId>,
+    ) {
+        launching.remove(&ticket_id);
+        if result.is_ok() {
+            let _ = self
+                .broadcasts
+                .send(TicketBroadcast::TicketChanged {
+                    ticket_id: ticket_id.clone(),
+                })
+                .await;
+        }
+        let result = match result {
+            Ok(()) => match self.get_ticket(&ticket_id).await {
+                Ok(ticket) => {
+                    if ticket.entries.iter().any(|entry| {
+                        entry.stage_number == ticket.current_stage
+                            && entry.reopen_reason.is_some()
+                            && entry.status == EntryStatus::Upcoming
+                    }) {
+                        let context = self.bus_context.clone();
+                        let ticket_id = ticket_id.clone();
+                        tokio::spawn(async move {
+                            if let Err(error) =
+                                messages::dispatch_launch_current_stage(&context, LaunchCurrentStageInput { ticket_id })
+                                    .await
+                            {
+                                tracing::error!(%error, "Reopened ticket stage launch failed");
+                            }
+                        });
+                    }
+                    Ok(TicketResponse::UpcomingStagesSet { ticket })
+                }
+                Err(error) => Err(error),
+            },
+            Err(error) => Err(error),
+        };
+        let _ = reply.send(result);
+    }
 }

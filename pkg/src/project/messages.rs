@@ -17,12 +17,13 @@ use super::transfer::PublishedRepositoryPack;
 use super::types::{
     Project, ProjectCommitBack, ProjectError, ProjectLandingState, ProjectMachineKind, ProjectPermissionSet,
     ProjectRecordDependency, ProjectSlotDefinition, ProjectTaskView, ProjectTicketCommit, ProjectWorkspaceIntent,
+    PublicationProjectContext, StageReviewWorkspace,
 };
 use crate::enclave::certificates::{Anchor, RotationLink};
 use crate::project::workspace::{
     ProjectDirtyCount, ProjectGitHistory, ProjectRefComparison, RecordColumns, WorkspaceCancelMode,
 };
-use crate::ticket::TicketId;
+use crate::ticket::{ProjectId, TicketId};
 
 /// Project actor request routed over the application bus.
 pub struct ProjectRequest {
@@ -318,7 +319,11 @@ pub enum ProjectRequestPayload {
     ValidateProjectRoot { root_path: String },
     #[privileged(reason = "Ticket creates the per-run Project-owned workspace intent")]
     #[serde(skip)]
-    SaveWorkspaceIntent { intent: ProjectWorkspaceIntent },
+    SaveWorkspaceIntent {
+        intent: ProjectWorkspaceIntent,
+        #[serde(default)]
+        if_absent: bool,
+    },
     #[privileged(reason = "Ticket selects Archive before aborting a child Flow")]
     #[serde(skip)]
     SetWorkspaceCancelMode {
@@ -340,11 +345,28 @@ pub enum ProjectRequestPayload {
         execution_id: FlowExecutionId,
         outcome: LandingOutcome,
     },
+    #[privileged(reason = "Ticket prepares stage review workspaces from durable execution facts")]
+    #[serde(skip)]
+    PrepareStageReviewWorkspace {
+        project_id: String,
+        ticket_id: String,
+        stage_number: u32,
+        flow_id: FlowId,
+        execution_id: FlowExecutionId,
+    },
     #[privileged(reason = "Ticket reads durable stage landing evidence")]
     #[serde(skip)]
     ReadStageLanding {
         flow_id: FlowId,
         execution_id: FlowExecutionId,
+    },
+    #[privileged(reason = "Publishing verifies its execution workspace and local repository")]
+    #[serde(skip)]
+    ReadPublicationContext {
+        flow_id: FlowId,
+        execution_id: FlowExecutionId,
+        execution_root: PathBuf,
+        project_id: ProjectId,
     },
     #[privileged(reason = "Ticket resolves a stage workspace and its project remote")]
     #[serde(skip)]
@@ -391,8 +413,8 @@ mod responses {
     use super::{
         CacheMapping, MachineIssuerId, Project, ProjectCanvasContext, ProjectCanvasScripts, ProjectCommitBack,
         ProjectDirtyCount, ProjectGitHistory, ProjectLandingState, ProjectPermissionSet, ProjectRecordDependency,
-        ProjectRefComparison, ProjectSlotDefinition, ProjectTaskView, ProjectTicketCommit, RecordColumns,
-        ResolvedCanvasScript,
+        ProjectRefComparison, ProjectSlotDefinition, ProjectTaskView, ProjectTicketCommit, PublicationProjectContext,
+        RecordColumns, ResolvedCanvasScript, StageReviewWorkspace,
     };
     use crate::enclave::certificates::PairingBundle;
     use crate::project::transfer::PublishedRepositoryPack;
@@ -408,6 +430,9 @@ mod responses {
     #[aves::bus_responses]
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub enum ProjectResponse {
+        PublicationContextRead {
+            context: PublicationProjectContext,
+        },
         MachineRemovalStarted,
         MachineRemovalsListed {
             removals: Vec<RemovalStatus>,
@@ -537,6 +562,9 @@ mod responses {
         StageCommittedBack {
             result: ProjectCommitBack,
         },
+        StageReviewWorkspacePrepared {
+            workspace: StageReviewWorkspace,
+        },
         StageLandingRead {
             state: ProjectLandingState,
         },
@@ -573,9 +601,10 @@ pub use responses::{
     ProjectRenamedOutput, ProjectResponse, ProjectRootValidatedOutput, ProjectSlotDefinitionUpsertedOutput,
     ProjectSlotDefinitionsListedOutput, ProjectSlotValueUpsertedOutput, ProjectSlotValuesListedOutput,
     ProjectTaskAttachedOutput, ProjectTaskHandedOffOutput, ProjectTasksListedOutput, ProjectTicketRefComparedOutput,
-    ProjectTicketsListedOutput, ProjectUserCopyComparedOutput, ProjectsListedOutput, RecordDependencyCheckedOutput,
-    RepositoryPackPublishedOutput, RotatedCertificatesAppliedOutput, RotationDeliveriesListedOutput,
-    StageCommittedBackOutput, StageLandingReadOutput, TaskAdoptedOutput, TicketCanvasScriptsUploadedOutput,
+    ProjectTicketsListedOutput, ProjectUserCopyComparedOutput, ProjectsListedOutput, PublicationContextReadOutput,
+    RecordDependencyCheckedOutput, RepositoryPackPublishedOutput, RotatedCertificatesAppliedOutput,
+    RotationDeliveriesListedOutput, StageCommittedBackOutput, StageLandingReadOutput,
+    StageReviewWorkspacePreparedOutput, TaskAdoptedOutput, TicketCanvasScriptsUploadedOutput,
     TicketCommitResolvedOutput, WorkLocationReadOutput, WorkspaceCancelModeSetOutput, WorkspaceIntentSavedOutput,
 };
 

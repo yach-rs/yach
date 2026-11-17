@@ -15,16 +15,24 @@ use super::messages::{
     EnclavePrivilegedReadCertifiedMachines, EnclavePrivilegedReadMachineBinding, EnclavePrivilegedReadRootState,
     EnclavePrivilegedReadRotationBundle, EnclavePrivilegedReadSonyaPublicKey, EnclavePrivilegedRemoveMechanism,
     EnclavePrivilegedRotateRoot, EnclavePrivilegedSignMachineBinding, EnclavePrivilegedSignMachineUnbinding,
-    EnclavePrivilegedSignSonyaAuthority, EnclavePrivilegedUnlockFidoRoot, EnclavePrivilegedUnlockRoot, EnclaveRequest,
-    EnclaveRequestPayload, EnclaveResponse, EnclaveSudoServicePrivilegeMapping, ImportMachineCertificatesInput,
-    LoadRootInput, LockRootInput, MachineBindingReadOutput, MachineBindingSignedOutput,
-    MachineCertificatesImportedOutput, MachineUnbindingSignedOutput, MechanismAddedOutput, MechanismRemovedOutput,
-    ReadCertificateAnchorInput, ReadCertificateHistoryInput, ReadCertifiedMachinesInput, ReadMachineBindingInput,
-    ReadRootStateInput, ReadRotationBundleInput, ReadSonyaPublicKeyInput, RemoveMechanismInput, RootCreatedOutput,
-    RootLoadedOutput, RootLockedOutput, RootRotatedOutput, RootStateReadOutput, RootUnlockedOutput, RotateRootInput,
+    EnclavePrivilegedUnlockFidoRoot, EnclavePrivilegedUnlockRoot, EnclaveRequest, EnclaveRequestPayload,
+    EnclaveResponse, EnclaveSudoServicePrivilegeMapping, ImportMachineCertificatesInput, LoadRootInput, LockRootInput,
+    MachineBindingReadOutput, MachineBindingSignedOutput, MachineCertificatesImportedOutput,
+    MachineUnbindingSignedOutput, MechanismAddedOutput, MechanismRemovedOutput, ReadCertificateAnchorInput,
+    ReadCertificateHistoryInput, ReadCertifiedMachinesInput, ReadMachineBindingInput, ReadRootStateInput,
+    ReadRotationBundleInput, ReadSonyaPublicKeyInput, RemoveMechanismInput, RootCreatedOutput, RootLoadedOutput,
+    RootLockedOutput, RootRotatedOutput, RootStateReadOutput, RootUnlockedOutput, RotateRootInput,
     RotationAcceptedOutput, RotationBundleReadOutput, SignMachineBindingInput, SignMachineUnbindingInput,
-    SignSonyaAuthorityInput, SonyaAuthoritySignedOutput, SonyaPublicKeyReadOutput, UnlockFidoRootInput,
-    UnlockRootInput,
+    SonyaPublicKeyReadOutput, UnlockFidoRootInput, UnlockRootInput,
+};
+use super::messages::{
+    CreateCredentialInput, CredentialCreatedOutput, CredentialDeletedOutput, CredentialRenamedOutput,
+    CredentialReplacedOutput, CredentialsListedOutput, DeleteCredentialInput, EnclavePrivilegedCreateCredential,
+    EnclavePrivilegedDeleteCredential, EnclavePrivilegedListCredentials, EnclavePrivilegedListPublishingCredentials,
+    EnclavePrivilegedRenameCredential, EnclavePrivilegedReplaceCredential,
+    EnclavePrivilegedResolvePublishingCredential, ListCredentialsInput, ListPublishingCredentialsInput,
+    PublishingCredentialResolvedOutput, PublishingCredentialsListedOutput, RenameCredentialInput,
+    ReplaceCredentialInput, ResolvePublishingCredentialInput,
 };
 use super::types::EnclaveError;
 
@@ -53,7 +61,6 @@ aves::domain! {
         RotateRoot => RootRotated,
         SignMachineBinding => MachineBindingSigned,
         SignMachineUnbinding => MachineUnbindingSigned,
-        SignSonyaAuthority => SonyaAuthoritySigned,
         AdoptCertificateAnchor => CertificateAnchorAdopted,
         ReadCertificateAnchor => CertificateAnchorRead,
         ImportMachineCertificates => MachineCertificatesImported,
@@ -63,6 +70,19 @@ aves::domain! {
         ReadCertificateHistory => CertificateHistoryRead,
         AcceptRotation => RotationAccepted,
         ReadRotationBundle => RotationBundleRead,
+    }
+
+    pub service EnclaveCredentialService {
+        CreateCredential => CredentialCreated,
+        RenameCredential => CredentialRenamed,
+        ReplaceCredential => CredentialReplaced,
+        DeleteCredential => CredentialDeleted,
+        ListCredentials => CredentialsListed,
+    }
+
+    pub service EnclavePublishingCredentialsService {
+        ListPublishingCredentials => PublishingCredentialsListed,
+        ResolvePublishingCredential => PublishingCredentialResolved,
     }
 
     outbound EnclaveResponse => EnclaveBroadcast {
@@ -88,8 +108,10 @@ where
             facade: &'facade mut ConstructionFacade<'bus, EventBus<YachBroadcast>>,
         ) -> DomainFuture<'facade> {
             let service: ServicePublisher<dyn EnclaveManagementService> = facade.publisher();
+            let credentials: ServicePublisher<dyn EnclaveCredentialService> = facade.publisher();
+            let publishing: ServicePublisher<dyn EnclavePublishingCredentialsService> = facade.publisher();
             let context = facade.root_context().clone();
-            let future = handle::new(facade.bus_mut(), service, context);
+            let future = handle::new(facade.bus_mut(), service, credentials, publishing, context);
             Box::pin(async move {
                 let handler = future.await;
                 tokio::spawn(async move { handler.run().await });

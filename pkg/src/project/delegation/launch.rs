@@ -18,7 +18,7 @@ use gix::ObjectId;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{DelegationError, DelegationManifest, DelegationPhase, advance, read};
+use super::{DelegationError, DelegationManifest, DelegationPhase, DelegationTerminalEvidence, advance, read};
 use crate::application_ui::labels::project as labels;
 use crate::project::ProjectError;
 use crate::project::transfer::{
@@ -33,7 +33,7 @@ use crate::ticket::{CapabilitySubject, ProjectId};
 use crate::utils::database::open_local_db;
 
 const TERMINAL_CHECKPOINT: &str = include_str!("queries/terminal_checkpoint.sql");
-const RESULT_FREEZE: &str = include_str!("queries/result_freeze.sql");
+const RESULT_FREEZE: &str = include_str!("queries/result_freeze_terminal.sql");
 const RESULT_PUBLISH: &str = include_str!("queries/result_publish.sql");
 const RESULT_READ: &str = include_str!("queries/read.sql");
 
@@ -393,6 +393,7 @@ pub(crate) async fn prepare_workspace_intent(
             reference: record.manifest.flow_id.to_string(),
         }),
         controller: Some(record.manifest.controller.to_string()),
+        review_parent: None,
     })
 }
 
@@ -457,11 +458,20 @@ where
     let row = evidence
         .next()
         .await?
-        .ok_or(ProjectError::TaskDataInvalid)?;
+        .ok_or(ProjectError::StartOutcomeUnknown)?;
     if row.get::<String>(0)? != record.manifest.flow_id.to_string() {
         return Err(ProjectError::TaskDataInvalid);
     }
     let commit: String = row.get(1)?;
+    let terminal = DelegationTerminalEvidence {
+        flow_id: record.manifest.flow_id,
+        execution_id: execution,
+        status: serde_json::from_str(&row.get::<String>(2)?)?,
+        correlations: serde_json::from_str(&row.get::<String>(3)?)?,
+    };
+    if !terminal.matches(record.manifest.flow_id, execution) {
+        return Err(ProjectError::TaskDataInvalid);
+    }
     if commit.len() != 40
         || !commit
             .bytes()
@@ -470,7 +480,7 @@ where
         return Err(ProjectError::TaskDataInvalid);
     }
     let execution_json = serde_json::to_string(&execution)?;
-    connection
+    if connection
         .execute(
             RESULT_FREEZE,
             (
@@ -478,9 +488,14 @@ where
                 commit.as_str(),
                 Uuid::new_v4().to_string(),
                 execution_json,
+                serde_json::to_string(&terminal)?,
             ),
         )
-        .await?;
+        .await?
+        != 1
+    {
+        return Err(ProjectError::TaskDataInvalid);
+    }
     let mut rows = connection.query(RESULT_READ, (id.to_string(),)).await?;
     let row = rows.next().await?.ok_or(ProjectError::NotFound)?;
     if row.get::<Option<String>>(4)?.as_deref() != Some(commit.as_str()) {
@@ -683,7 +698,7 @@ mod tests {
         let database = open_local_db(dir.path()).await.unwrap();
         let connection = connect_database(&database).await.unwrap();
         connection.execute("INSERT INTO workspace_finished_evidence (execution_id, flow_id, status_json, correlations_json) VALUES (?1, ?2, ?3, ?4)",
-            (execution.to_string(), manifest.flow_id.to_string(), "\"Succeeded\"", "[]")).await.unwrap();
+            (execution.to_string(), manifest.flow_id.to_string(), "\"succeeded\"", "[]")).await.unwrap();
         connection
             .execute(
                 "INSERT INTO workspace_checkpoints (execution_id, change_id, commit_id) VALUES (?1, ?2, ?3)",

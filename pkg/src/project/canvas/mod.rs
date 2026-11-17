@@ -12,12 +12,14 @@ pub(crate) use blocks::{
 };
 pub(crate) use builtins::{
     CanvasBuiltins, CanvasCommit, CanvasController, CanvasDecision, CanvasDisplayLevel, CanvasGate, CanvasGateState,
-    CanvasLanding, CanvasSelection, CanvasSelectionKind, CanvasSession, CanvasSlotValue, CanvasStage,
-    CanvasStageStatus, CanvasSurface, CanvasTicket,
+    CanvasLanding, CanvasReview, CanvasRule, CanvasSelection, CanvasSelectionKind, CanvasSession, CanvasSlotValue,
+    CanvasStage, CanvasStageStatus, CanvasSurface, CanvasTicket, CanvasVote,
 };
 pub use builtins::{
-    ProjectCanvasActors, ProjectCanvasAgent, ProjectCanvasAvailability, ProjectCanvasDelivery, ProjectCanvasPeer,
-    ProjectCanvasReadiness, ProjectCanvasStagePlacement, ProjectCanvasTicketRef, ProjectCanvasUser,
+    ProjectCanvasActors, ProjectCanvasAgent, ProjectCanvasAvailability, ProjectCanvasCredentialState,
+    ProjectCanvasDelivery, ProjectCanvasPeer, ProjectCanvasPusher, ProjectCanvasPusherUnavailable,
+    ProjectCanvasPushers, ProjectCanvasReadiness, ProjectCanvasStagePlacement, ProjectCanvasTicketRef,
+    ProjectCanvasUser,
 };
 pub use builtins::{
     ProjectCanvasContext, ProjectCanvasDocument, ProjectCanvasKnowledge, ProjectCanvasOwnershipArea,

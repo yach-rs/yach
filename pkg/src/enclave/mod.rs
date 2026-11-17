@@ -10,16 +10,21 @@ mod keystore;
 mod messages;
 mod types;
 
-pub(crate) use domain::{EnclaveDomain, EnclaveManagementService};
+pub(crate) use domain::{
+    EnclaveCredentialService, EnclaveDomain, EnclaveManagementService, EnclavePublishingCredentialsService,
+};
 pub(crate) use messages::{
-    AcceptRotationInput, AddFidoMechanismInput, AddPasswordMechanismInput, CreateRootInput, EnclaveBroadcast,
-    ImportMachineCertificatesInput, LoadRootInput, LockRootInput, ReadCertificateAnchorInput,
+    AcceptRotationInput, AddFidoMechanismInput, AddPasswordMechanismInput, CreateCredentialInput, CreateRootInput,
+    DeleteCredentialInput, EnclaveBroadcast, ImportMachineCertificatesInput, ListCredentialsInput,
+    ListPublishingCredentialsInput, LoadRootInput, LockRootInput, ReadCertificateAnchorInput,
     ReadCertificateHistoryInput, ReadCertifiedMachinesInput, ReadMachineBindingInput, ReadRootStateInput,
-    ReadRotationBundleInput, ReadSonyaPublicKeyInput, RemoveMechanismInput, RotateRootInput, SignMachineBindingInput,
-    SignMachineUnbindingInput, SignSonyaAuthorityInput, UnlockFidoRootInput, UnlockRootInput,
+    ReadRotationBundleInput, ReadSonyaPublicKeyInput, RemoveMechanismInput, RenameCredentialInput,
+    ReplaceCredentialInput, ResolvePublishingCredentialInput, RotateRootInput, SignMachineBindingInput,
+    SignMachineUnbindingInput, UnlockFidoRootInput, UnlockRootInput,
 };
 pub(crate) use types::{
-    EnclaveError, RootMechanism, RootMechanismKind, RootStatus, RotationAction, RotationDecision, SecretString,
+    CredentialKind, CredentialMetadata, EnclaveError, HttpsCredential, HttpsOrigin, RootMechanism, RootMechanismKind,
+    RootStatus, RotationAction, RotationDecision, SecretString,
 };
 
 #[cfg(test)]
@@ -38,6 +43,29 @@ pub(super) fn rootless_test_service(runtime: &tokio::runtime::Handle) -> std::sy
                 _ => panic!("unexpected enclave request"),
             };
             let _ = request.reply_to.send(Ok(response));
+        }
+    });
+    service
+}
+
+#[cfg(test)]
+pub(crate) fn publishing_credentials_test_service(
+    credentials: Vec<CredentialMetadata>,
+) -> std::sync::Arc<dyn EnclavePublishingCredentialsService> {
+    use self::domain::EnclavePublishingCredentialsServiceImpl;
+    use self::messages::{EnclaveRequestPayload, EnclaveResponse};
+
+    let (service, mut requests) = EnclavePublishingCredentialsServiceImpl::channel(8);
+    tokio::spawn(async move {
+        while let Some(request) = requests.recv().await {
+            let response = match request.payload {
+                EnclaveRequestPayload::ListPublishingCredentials => Ok(EnclaveResponse::PublishingCredentialsListed {
+                    credentials: credentials.clone(),
+                }),
+                EnclaveRequestPayload::ResolvePublishingCredential { .. } => Err(EnclaveError::CredentialNotFound),
+                _ => panic!("unexpected enclave request"),
+            };
+            let _ = request.reply_to.send(response);
         }
     });
     service

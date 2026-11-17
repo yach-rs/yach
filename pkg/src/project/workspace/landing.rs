@@ -5,16 +5,17 @@
 use std::error::Error as StdError;
 use std::path::Path;
 
-use aves::flow::{FlowExecutionId, FlowId};
+use aves::flow::{FlowExecutionId, FlowExecutionStatus, FlowId, LifecycleCorrelation};
 use aves::utils::database::connect_database;
 use jj_lib::backend::{ChangeId, CommitId};
 use jj_lib::object_id::ObjectId as _;
 use serde::{Deserialize, Serialize};
 
-use super::WorkspaceError;
+use super::hook::evidence_error;
 use super::jj::JjLanding;
 use super::publish::PublishedRecord;
 use super::record::{JobRecord, LandingCapture};
+use super::{INSERT_FINISHED_EVIDENCE_SQL, LOAD_FINISHED_EVIDENCE_SQL, WorkspaceError};
 use crate::project::LandingOutcome;
 use crate::project::types::created_at;
 use crate::utils::database::open_local_db;
@@ -31,6 +32,60 @@ const LANDING_RECORD_SET_SQL: &str = include_str!("queries/landing_record_set.sq
 const LANDING_DESCRIPTOR_SET_SQL: &str = include_str!("queries/landing_descriptor_set.sql");
 const LANDING_LOCAL_DONE_SQL: &str = include_str!("queries/landing_local_done.sql");
 const LANDING_DONE_SQL: &str = include_str!("queries/landing_done.sql");
+
+/// Records immutable terminal evidence, rejecting mismatched execution identities or replays.
+pub(in crate::project) async fn record_first_terminal_evidence(
+    config_dir: &Path,
+    flow_id: FlowId,
+    execution_id: FlowExecutionId,
+    status: &FlowExecutionStatus,
+    correlations: &[LifecycleCorrelation],
+) -> Result<(), WorkspaceError> {
+    if !matches!(
+        status,
+        FlowExecutionStatus::Succeeded | FlowExecutionStatus::Failed | FlowExecutionStatus::Aborted
+    ) {
+        return Err(WorkspaceError::JobRecordNonterminal);
+    }
+    if correlations
+        .iter()
+        .any(|correlation| correlation.flow_id != flow_id || correlation.flow_execution_id != execution_id)
+    {
+        return Err(WorkspaceError::FinishedEvidenceMismatch);
+    }
+    let status_json = serde_json::to_string(status).map_err(evidence_error)?;
+    let correlations_json = serde_json::to_string(correlations).map_err(evidence_error)?;
+    let db = open_local_db(config_dir).await?;
+    let connection = connect_database(&db).await?;
+    connection
+        .execute(
+            INSERT_FINISHED_EVIDENCE_SQL,
+            (
+                execution_id.to_string(),
+                flow_id.to_string(),
+                status_json.clone(),
+                correlations_json.clone(),
+            ),
+        )
+        .await
+        .map_err(evidence_error)?;
+    let mut rows = connection
+        .query(LOAD_FINISHED_EVIDENCE_SQL, (execution_id.to_string(),))
+        .await
+        .map_err(evidence_error)?;
+    let row = rows
+        .next()
+        .await
+        .map_err(evidence_error)?
+        .ok_or(WorkspaceError::FinishedEvidenceMissing)?;
+    let recorded: String = row.get(0).map_err(evidence_error)?;
+    let recorded_correlations: String = row.get(1).map_err(evidence_error)?;
+    let recorded_flow: String = row.get(2).map_err(evidence_error)?;
+    if recorded != status_json || recorded_correlations != correlations_json || recorded_flow != flow_id.to_string() {
+        return Err(WorkspaceError::FinishedEvidenceMismatch);
+    }
+    Ok(())
+}
 
 /// Inputs and publication identity frozen independently from the ceremony phase.
 pub(super) struct FrozenRecord {
@@ -133,7 +188,7 @@ struct StoredIdentity {
 }
 
 /// Creates the awaiting-decision row once; repeated calls keep the existing row.
-pub(super) async fn begin(
+pub(in crate::project) async fn begin(
     config_dir: &Path,
     flow_id: FlowId,
     execution_id: FlowExecutionId,

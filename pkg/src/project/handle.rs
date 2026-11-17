@@ -110,7 +110,7 @@ where
     let (result_tx, result_rx) = mpsc::channel(DEFAULT_BUFFER_SIZE);
     let (disable_tx, disable_rx) = mpsc::channel(DEFAULT_BUFFER_SIZE);
     let landing_for_actor = landing_tx.clone();
-    match hook {
+    match hook.clone() {
         Some(hook) => {
             hook.set_project_broadcasts(actor_broadcast_tx.clone());
             hook.set_landing_handoff(landing_tx);
@@ -174,6 +174,7 @@ where
         .with_enclave(enclave)
         .with_auth(auth)
         .with_delegation_peer(peer)
+        .with_workspace_hook(hook)
         .with_landing(landing_for_actor),
     ));
     assert!(

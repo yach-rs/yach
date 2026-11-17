@@ -12,6 +12,7 @@ use tyto::MessagingBroadcast;
 use crate::enclave::EnclaveBroadcast;
 use crate::gate::GateBroadcast;
 use crate::project::ProjectBroadcast;
+use crate::publishing::PublishingBroadcast;
 use crate::ticket::TicketBroadcast;
 use crate::user::UserBroadcast;
 
@@ -36,6 +37,8 @@ pub enum YachBroadcast {
     Project(ProjectBroadcast),
     /// Gate decisions for downstream ticket coordination.
     Gate(GateBroadcast),
+    /// Publishing operation outcomes.
+    Publishing(PublishingBroadcast),
     /// Durable ticket changes.
     Ticket(TicketBroadcast),
     /// Per-user unlock changes.
@@ -108,6 +111,12 @@ impl From<ProjectBroadcast> for YachBroadcast {
 impl From<GateBroadcast> for YachBroadcast {
     fn from(event: GateBroadcast) -> Self {
         Self::Gate(event)
+    }
+}
+
+impl From<PublishingBroadcast> for YachBroadcast {
+    fn from(event: PublishingBroadcast) -> Self {
+        Self::Publishing(event)
     }
 }
 

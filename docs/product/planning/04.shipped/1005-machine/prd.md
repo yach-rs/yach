@@ -2,7 +2,7 @@
 title: 1005 Machine Domain
 description: Designed machine identity, authorized pairing, keys, capacity, and the project and ticket views that show where work runs.
 roadmap_row: aha
-depends_on: [1004]
+depends_on: []
 type: guide
 updated: 2026-11-12
 references:

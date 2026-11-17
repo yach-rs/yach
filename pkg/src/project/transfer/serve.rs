@@ -236,15 +236,17 @@ pub(super) fn generate_from(
     if request.wants.is_empty() {
         return Err(TransferError::EmptyWants);
     }
-    if !transfer_store && !supported_root(root) {
-        return Err(TransferError::ServeLinkedLayout);
-    }
-    let repo = open_existing(root)?;
-    if repo
-        .config_snapshot()
-        .plumbing()
-        .sections_by_name("filter")
-        .is_some()
+    let repo = if transfer_store {
+        open_existing(root)?
+    } else {
+        open_project(root)?
+    };
+    if transfer_store
+        && repo
+            .config_snapshot()
+            .plumbing()
+            .sections_by_name("filter")
+            .is_some()
     {
         return Err(TransferError::ServeFilterDriver);
     }
@@ -328,6 +330,23 @@ pub(super) fn generate_from(
     }
 
     Ok(GeneratedPack { path })
+}
+
+/// Opens a handed-over project without following unsupported Git layouts or filters.
+pub(super) fn open_project(root: &Path) -> Result<gix::Repository, TransferError> {
+    if !supported_root(root) {
+        return Err(TransferError::ServeLinkedLayout);
+    }
+    let repo = open_existing(root)?;
+    if repo
+        .config_snapshot()
+        .plumbing()
+        .sections_by_name("filter")
+        .is_some()
+    {
+        return Err(TransferError::ServeFilterDriver);
+    }
+    Ok(repo)
 }
 
 /// Walks the wanted commits and stops at the have boundaries, returning the new commit ids.
@@ -427,7 +446,7 @@ mod tests {
         std::fs::create_dir_all(&store).unwrap();
         let repo = gix::init_bare(&store).unwrap();
         let tree = repo
-            .write_object(&gix::objs::Tree::default())
+            .write_object(gix::objs::Tree::default())
             .unwrap()
             .detach();
         let id = repo

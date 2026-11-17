@@ -33,10 +33,12 @@ pub(crate) use hook::git_head;
 pub(crate) use hook::{ExecutionLandingRequest, YachWorkspaceHook, run_landing_worker_with_results};
 pub(crate) use intent::WorkspaceAgentIdentity;
 pub(crate) use intent::{
-    HandedOverProjectRoot, WorkspaceCancelMode, WorkspaceIntent, WorkspaceIntentSource, WorkspaceOwner,
+    HandedOverProjectRoot, ReviewParent, WorkspaceCancelMode, WorkspaceIntent, WorkspaceIntentSource, WorkspaceOwner,
     WorkspaceOwnerKind, WorkspaceSource,
 };
 use jj::{archive_landing, checkpoint as checkpoint_jj, discard_workspace, takeoff as takeoff_jj};
+pub(in crate::project) use landing::begin as begin_landing;
+pub(in crate::project) use landing::record_first_terminal_evidence;
 pub(crate) use recipient::issue_record_recipient;
 pub use record::RecordColumns;
 pub(crate) use record::read_columns;

@@ -15,7 +15,9 @@ use super::join_results::JoinOutcome;
 use super::read_model::{TicketDetail, TicketReadView};
 use super::record_levels::TicketRecordView;
 use super::session::SessionDriver;
-use super::types::{InteractiveConfig, SequenceDefinition, StageIdentity, Ticket, TicketError, TicketId};
+use super::types::{
+    InteractiveConfig, PublicationContext, SequenceDefinition, StageIdentity, Ticket, TicketError, TicketId,
+};
 
 /// A ticket request delivered to the owning actor.
 pub struct TicketRequest {
@@ -55,8 +57,27 @@ pub enum TicketRequestPayload {
     },
     #[operation(name = "refreshStageBase", kind = "mutation", response = StageBaseRefreshedOutput, response_variant = "StageBaseRefreshed")]
     RefreshStageBase { ticket_id: TicketId, stage_number: u32 },
+    #[operation(name = "retryReview", kind = "mutation", response = ReviewRetriedOutput, response_variant = "ReviewRetried")]
+    RetryReview {
+        ticket_id: String,
+        stage_number: u32,
+        execution_id: FlowExecutionId,
+        member_key: String,
+    },
+    #[operation(name = "requestMessagingApproval", kind = "mutation", response = MessagingApprovalRequestedOutput, response_variant = "MessagingApprovalRequested")]
+    RequestMessagingApproval {
+        ticket_id: String,
+        stage_number: u32,
+        execution_id: FlowExecutionId,
+        connection_id: String,
+        provider: String,
+        destination: String,
+        duration_seconds: u64,
+    },
     #[operation(name = "getTicket", kind = "query", response = TicketFoundOutput, response_variant = "TicketFound")]
     GetTicket { ticket_id: TicketId },
+    #[operation(name = "currentGateTarget", kind = "query", response = CurrentGateTargetReadOutput, response_variant = "CurrentGateTargetRead")]
+    CurrentGateTarget { ticket_id: TicketId },
     #[operation(name = "getTicketRecord", kind = "query", response = TicketRecordFoundOutput, response_variant = "TicketRecordFound")]
     GetTicketRecord { ticket_id: TicketId },
     #[operation(name = "listTickets", kind = "query", response = TicketsListedOutput, response_variant = "TicketsListed")]
@@ -77,6 +98,12 @@ pub enum TicketRequestPayload {
     #[privileged(reason = "Project captures a child landing through the Ticket owner")]
     #[serde(skip)]
     CaptureLanding {
+        flow_id: FlowId,
+        execution_id: FlowExecutionId,
+    },
+    #[privileged(reason = "Publishing verifies the actual ticket publication execution")]
+    #[serde(skip)]
+    ReadPublicationContext {
         flow_id: FlowId,
         execution_id: FlowExecutionId,
     },
@@ -212,7 +239,8 @@ pub enum TicketRequestPayload {
 mod responses {
     use super::{
         BTreeMap, DiscussSessionId, FlowExecutionId, FlowId, FlowPermissionGrant, JoinOutcome, PathBuf, PermissionSet,
-        SessionDriver, Ticket, TicketDetail, TicketLandingCapture, TicketReadView, TicketRecordView, Value,
+        PublicationContext, SessionDriver, Ticket, TicketDetail, TicketLandingCapture, TicketReadView,
+        TicketRecordView, Value,
     };
     use serde::{Deserialize, Serialize};
 
@@ -220,6 +248,9 @@ mod responses {
     #[aves::bus_responses]
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub enum TicketResponse {
+        PublicationContextRead {
+            context: PublicationContext,
+        },
         TicketCreated {
             ticket: Ticket,
         },
@@ -231,6 +262,9 @@ mod responses {
         },
         TicketFound {
             ticket: Ticket,
+        },
+        CurrentGateTargetRead {
+            stage_number: Option<u32>,
         },
         TicketRecordFound {
             record: TicketRecordView,
@@ -247,6 +281,14 @@ mod responses {
         TicketValueUpserted,
         StagePlacementSet,
         StageBaseRefreshed,
+        ReviewRetried {
+            attempt_number: u32,
+        },
+        MessagingApprovalRequested {
+            request_id: String,
+            attempt_number: u32,
+            status: String,
+        },
         TicketValuesCaptured {
             values: BTreeMap<String, Value>,
         },
@@ -326,16 +368,17 @@ mod responses {
 
 pub use responses::{
     CapabilityAssignmentResolvedOutput, CapabilityAssignmentSetOutput, CapabilityReferencesSetOutput,
-    FlowPermissionGrantSetOutput, FlowPermissionGrantedOutput, FlowPermissionGrantsListedOutput,
-    FlowPermissionWithheldOutput, GlobalCapabilityReferencesSetOutput, InteractiveFailureRecordedOutput,
-    InteractiveSessionCancelledOutput, InteractiveSessionRootFoundOutput, InteractiveSessionStartedOutput,
-    InteractiveSessionTickedOutput, JoinOutcomeFoundOutput, JoinOutcomeRecordedOutput, JustDoItCreatedOutput,
-    JustDoItStageCheckedOutput, LandingCapturedOutput, PermissionRulesSetOutput, PermissionSetAddedOutput,
-    PermissionSetsListedOutput, ProjectCapabilitiesAttachedOutput, ProjectCapabilitiesResolvedOutput,
-    ProjectTicketIdsListedOutput, SequencesReconciledOutput, SessionDriverFoundOutput, SessionHandedOverOutput,
-    SessionTakenBackOutput, StageApprovedOutput, StageBaseRefreshedOutput, StageLaunchedOutput,
-    StagePlacementSetOutput, TicketCancellationRequestedOutput, TicketCreatedOutput, TicketDetailFoundOutput,
-    TicketFoundOutput, TicketRecordFoundOutput, TicketResponse, TicketValueUpsertedOutput, TicketValuesCapturedOutput,
+    CurrentGateTargetReadOutput, FlowPermissionGrantSetOutput, FlowPermissionGrantedOutput,
+    FlowPermissionGrantsListedOutput, FlowPermissionWithheldOutput, GlobalCapabilityReferencesSetOutput,
+    InteractiveFailureRecordedOutput, InteractiveSessionCancelledOutput, InteractiveSessionRootFoundOutput,
+    InteractiveSessionStartedOutput, InteractiveSessionTickedOutput, JoinOutcomeFoundOutput, JoinOutcomeRecordedOutput,
+    JustDoItCreatedOutput, JustDoItStageCheckedOutput, LandingCapturedOutput, MessagingApprovalRequestedOutput,
+    PermissionRulesSetOutput, PermissionSetAddedOutput, PermissionSetsListedOutput, ProjectCapabilitiesAttachedOutput,
+    ProjectCapabilitiesResolvedOutput, ProjectTicketIdsListedOutput, PublicationContextReadOutput, ReviewRetriedOutput,
+    SequencesReconciledOutput, SessionDriverFoundOutput, SessionHandedOverOutput, SessionTakenBackOutput,
+    StageApprovedOutput, StageBaseRefreshedOutput, StageLaunchedOutput, StagePlacementSetOutput,
+    TicketCancellationRequestedOutput, TicketCreatedOutput, TicketDetailFoundOutput, TicketFoundOutput,
+    TicketRecordFoundOutput, TicketResponse, TicketValueUpsertedOutput, TicketValuesCapturedOutput,
     TicketViewsListedOutput, TicketsListedOutput, UpcomingStagesSetOutput,
 };
 

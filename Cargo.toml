@@ -26,19 +26,19 @@ disallowed_types = "deny"
 vergen-gitcl = { version = "=10.0.3" }
 
 [dev-dependencies]
-aves = { package = "aves", version = "=0.11.0", features = ["test-support"] }
+aves = { package = "aves", version = "=0.14.0", features = ["test-support"] }
 gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
 iroh = { version = "=1.4.1" }
 
 [dependencies]
 # internal
-aves = { package = "aves", version = "=0.11.0" }
-corv = { package = "aves-corv", version = "=0.11.0" }
-kea = { package = "aves-kea", version = "=0.11.0" }
-tyto = { package = "aves-tyto", version = "=0.11.0" }
+aves = { package = "aves", version = "=0.14.0" }
+corv = { package = "aves-corv", version = "=0.14.0" }
+kea = { package = "aves-kea", version = "=0.14.0" }
+tyto = { package = "aves-tyto", version = "=0.14.0" }
 
 # external
-agent-client-protocol = { version = "=5.2.0", features = ["process", "schemars", "unstable_mcp_over_acp"] }
+agent-client-protocol = { version = "=5.3.0", features = ["process", "schemars", "unstable_mcp_over_acp"] }
 anyhow = { version = "=1.0.104" }
 argon2 = { version = "=0.6.0" }
 async-trait = { version = "=0.1.92" }

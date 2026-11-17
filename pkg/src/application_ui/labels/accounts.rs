@@ -2,6 +2,7 @@
 
 pub const EMAIL: &str = "Email";
 pub const CHAT: &str = "Chat";
+pub const PUBLISHING_CREDENTIALS: &str = "Publishing credentials";
 pub const PROVIDER_EMAIL: &str = "Email";
 pub const PROVIDER_SLACK: &str = "Slack";
 pub const PROVIDER_TELEGRAM: &str = "Telegram";

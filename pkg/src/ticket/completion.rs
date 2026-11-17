@@ -78,12 +78,41 @@ pub(super) async fn record_snapshot(
     snapshot: FlowExecutionSnapshot,
     reconcile: bool,
 ) -> Result<(), TicketError> {
-    let status = match &snapshot.status {
+    if !matches!(
+        snapshot.status,
+        FlowExecutionStatus::Succeeded | FlowExecutionStatus::Failed | FlowExecutionStatus::Aborted
+    ) {
+        return Ok(());
+    }
+    record_terminal_completion(config_dir, snapshot.flow_id, snapshot.execution_id, &snapshot.status).await?;
+    let _ = sender
+        .send(SequenceEvent::Terminal { snapshot, reconcile })
+        .await;
+    Ok(())
+}
+
+/// Persist real terminal evidence for an exact child execution.
+pub(super) async fn record_terminal_completion(
+    config_dir: &Path,
+    flow_id: FlowId,
+    execution_id: FlowExecutionId,
+    status: &FlowExecutionStatus,
+) -> Result<(), TicketError> {
+    let status = match status {
         FlowExecutionStatus::Succeeded => "Succeeded",
         FlowExecutionStatus::Failed => "Failed",
         FlowExecutionStatus::Aborted => "Aborted",
-        _ => return Ok(()),
+        _ => return Err(TicketStorageError::InvalidFlowCompletion.into()),
     };
+    insert_completion(config_dir, flow_id, execution_id, status).await
+}
+
+async fn insert_completion(
+    config_dir: &Path,
+    flow_id: FlowId,
+    execution_id: FlowExecutionId,
+    status: &str,
+) -> Result<(), TicketError> {
     let completed_at = i64::try_from(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -96,17 +125,9 @@ pub(super) async fn record_snapshot(
         .await?
         .execute(
             RECORD_COMPLETION,
-            (
-                snapshot.execution_id.to_string(),
-                snapshot.flow_id.to_string(),
-                status,
-                completed_at,
-            ),
+            (execution_id.to_string(), flow_id.to_string(), status, completed_at),
         )
         .await?;
-    let _ = sender
-        .send(SequenceEvent::Terminal { snapshot, reconcile })
-        .await;
     Ok(())
 }
 

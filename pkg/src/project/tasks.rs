@@ -165,6 +165,7 @@ pub(super) async fn adopt_project_task(
                 reference: task,
             }),
             controller: None,
+            review_parent: None,
         },
     )
     .await?;
@@ -257,6 +258,7 @@ impl PlannedProjectTask {
                     reference: flow_id.to_string(),
                 }),
                 controller: None,
+                review_parent: None,
             },
         )
         .await?;

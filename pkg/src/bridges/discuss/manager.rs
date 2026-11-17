@@ -16,8 +16,8 @@ use corv::{
 
 use crate::application_ui::labels::discuss as labels;
 use crate::ticket::{
-    GetInteractiveSessionRootInput, GetSessionDriverInput, RecordInteractiveFailureInput, SessionDriver,
-    TicketSudoService, dispatch_get_session_driver,
+    GetInteractiveSessionRootInput, GetSessionDriverInput, RecordInteractiveFailureInput, SessionDriver, TicketError,
+    TicketStorageError, TicketSudoService, dispatch_get_session_driver,
 };
 use crate::utils::events::YachBroadcast;
 
@@ -61,6 +61,19 @@ impl DiscussBridge {
                 .execution_root),
             None => Err(BridgeError::ServiceUnavailable),
         }
+    }
+
+    /// Refuses writes to a closed reconciliation session without blocking ordinary chats.
+    async fn refuse_closed_reconciliation(&self, id: DiscussSessionId) -> Result<(), BridgeError> {
+        if let Some(service) = &self.ticket_service
+            && let Err(error @ TicketError::Session(_)) = service
+                .get_interactive_session_root(GetInteractiveSessionRootInput { session_id: id })
+                .await
+            && matches!(&error, TicketError::Session(cause) if matches!(cause.as_ref(), TicketStorageError::SessionNotFound))
+        {
+            return Err(error.into());
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -203,6 +216,7 @@ impl DiscussBridge {
 
     /// Sends one user turn through the existing Discuss streaming service.
     pub async fn send_user_turn(&self, id: DiscussSessionId, text: String) -> Result<(), BridgeError> {
+        self.refuse_closed_reconciliation(id).await?;
         if let Some(bus_requests) = &self.bus_requests
             && dispatch_get_session_driver(bus_requests, GetSessionDriverInput { session_id: id })
                 .await?
@@ -216,6 +230,7 @@ impl DiscussBridge {
                 .send_user_turn(SendUserTurnInput {
                     discuss_session_id: id,
                     text,
+                    images: Vec::new(),
                 })
                 .await
                 .map(|_| ())
@@ -262,6 +277,7 @@ impl DiscussBridge {
 
     pub async fn answer_permission(&self, input: AnswerPermissionInput) -> Result<(), BridgeError> {
         let id = input.discuss_session_id;
+        self.refuse_closed_reconciliation(id).await?;
         let request = input.permission_request_id;
         self.call(id, |service| async move { service.answer_permission(input).await })
             .await?;
@@ -270,6 +286,7 @@ impl DiscussBridge {
 
     pub async fn answer_elicitation(&self, input: AnswerElicitationInput) -> Result<(), BridgeError> {
         let id = input.discuss_session_id;
+        self.refuse_closed_reconciliation(id).await?;
         let request = input.elicitation_request_id;
         self.call(id, |service| async move { service.answer_elicitation(input).await })
             .await?;
@@ -279,6 +296,7 @@ impl DiscussBridge {
     /// Maps typed cancellation to Corv's exported typed Cancel answer.
     pub async fn cancel_elicitation(&self, input: CancelElicitationInput) -> Result<(), BridgeError> {
         let id = input.discuss_session_id;
+        self.refuse_closed_reconciliation(id).await?;
         let request = input.elicitation_request_id;
         self.call(id, |service| async move {
             service

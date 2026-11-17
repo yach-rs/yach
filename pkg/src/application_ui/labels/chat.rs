@@ -1,3 +1,7 @@
+use corv::{
+    Effect, LaunchLimitation, LaunchLimitationReason, LaunchLimitationSubject, LaunchPermissionOutcome, Operation,
+};
+
 pub(crate) const TITLE: &str = "Chat";
 pub(crate) const WORKSPACE_CHAT: &str = "Chat";
 pub(crate) const NEW_SESSION: &str = "Start new session";
@@ -20,8 +24,6 @@ pub(crate) const PROVIDERS_LOADING: &str = "Loading configured providers…";
 pub(crate) const RETRY_PROVIDERS: &str = "Retry";
 pub(crate) const SETTINGS_DISCUSS: &str = "Settings → Discuss";
 pub(crate) const CHOOSE_PROVIDER: &str = "Choose a configured provider to start a session.";
-pub(crate) const SESSION_TITLE: &str = "Current session";
-pub(crate) const SESSION_AWAITING_EVENTS: &str = "Waiting for connection status.";
 pub(crate) const CONNECTION_STATE: &str = "Connection";
 pub(crate) const SESSION_STARTING: &str = "Starting";
 pub(crate) const SESSION_READY: &str = "Ready";
@@ -37,10 +39,6 @@ pub(crate) const QUEUED_MESSAGES: &str = "Queued messages will be sent after the
 pub(crate) const QUEUED_SEND_FAILED: &str = "Queued text was retained because delivery failed.";
 pub(crate) const RETRY_QUEUED_MESSAGES: &str = "Retry queued messages";
 pub(crate) const RETURN_TO_CHAT: &str = "Return to current chat";
-pub(crate) const MCP_OFF: &str = "Off";
-pub(crate) const MCP_ACP: &str = "ACP";
-pub(crate) const MCP_FALLBACK: &str = "Fallback";
-pub(crate) const MCP_BROKEN: &str = "Broken";
 pub(crate) const SESSION_LIST: &str = "Recent conversations";
 pub(crate) const SESSIONS_LOADING: &str = "Loading conversations…";
 pub(crate) const COMPOSER_UNAVAILABLE: &str = "The composer is not ready.";
@@ -53,18 +51,14 @@ pub(crate) const HISTORY_FAILED: &str = "Saved transcript could not be loaded.";
 pub(crate) const HISTORY_NOT_LOADED: &str = "Select a saved conversation to load its transcript.";
 pub(crate) const NO_SAVED_TURNS: &str = "No saved turns.";
 pub(crate) const SAVED_HISTORY_LIMIT: &str = "Showing the latest ten saved turns; earlier history may not be included.";
-pub(crate) const SESSION_OPTIONS: &str = "Session options";
 pub(crate) const OPTIONS_LOADING: &str = "Loading provider-advertised options…";
 pub(crate) const OPTIONS_FAILED: &str = "Provider options could not be refreshed.";
-pub(crate) const NO_SESSION_OPTIONS: &str = "This session has no provider-advertised options.";
 pub(crate) const REMOVE_SESSION_TITLE: &str = "Remove this conversation?";
 pub(crate) const REMOVE_SESSION_DESCRIPTION: &str = "This removes the local conversation record and its saved transcript. It does not send a turn-cancel or session-cancel request.";
 pub(crate) const SAVE_RENAME: &str = "Save name";
 pub(crate) const CANCEL_RENAME: &str = "Cancel rename";
 pub(crate) const SESSION_ACTION_FAILED: &str = "The conversation change could not be completed.";
-pub(crate) const LIVE_EVENTS_RETAINED: &str = "Live events retained: ";
 pub(crate) const RECONNECT_FAILED: &str = "The saved transcript loaded, but the live session could not reconnect.";
-pub(crate) const RETRY_RECONNECT: &str = "Retry connection";
 pub(crate) const RETRY_HISTORY: &str = "Retry history load";
 pub(crate) const HISTORY_ONLY_SESSION: &str =
     "This saved conversation has no provider session and is available as history only.";
@@ -118,10 +112,6 @@ pub(crate) const NO_ADVERTISED_COMMANDS: &str = "No advertised commands match th
 pub(crate) const CLOSE_FULLSCREEN: &str = "Close full-screen view";
 pub(crate) const UNAVAILABLE_IMAGE: &str = "This image source is unsupported or unavailable.";
 pub(crate) const IMAGE_LOADING: &str = "Loading image…";
-pub(crate) const NO_PHASE_CONTEXT: &str = "Phase context is intentionally not inferred here.";
-pub(crate) const CHAT_TURN_ACTIVE: &str = "Assistant turn active";
-pub(crate) const CHAT_NO_ACTIVE_TURN: &str = "No active assistant turn";
-pub(crate) const CHAT_AWAITING_DECISION: &str = "Awaiting your decision";
 pub(crate) const TURN_STREAMING: &str = "Streaming";
 pub(crate) const TURN_COMPLETE: &str = "Complete";
 pub(crate) const TURN_STOPPED: &str = "Stopped";
@@ -144,7 +134,6 @@ pub(crate) const MALFORMED_DISPATCH: &str = "Malformed ACP dispatch for method:"
 pub(crate) const RESPONSE_FAILED: &str = "ACP response failed:";
 pub(crate) const RESPONSE_RECEIVED: &str = "ACP response received";
 pub(crate) const OPTIONS_UPDATED: &str = "Provider options updated";
-pub(crate) const COMMANDS_UPDATED: &str = "Available commands updated";
 pub(crate) const SESSION_UPDATED: &str = "Session information updated";
 pub(crate) const TOOL_INPUT: &str = "Input";
 pub(crate) const TOOL_OUTPUT: &str = "Output";
@@ -177,21 +166,92 @@ pub(crate) const READING_SAVE_PENDING: &str = "Saving assistant reading preferen
 pub(crate) const READING_SAVED: &str = "Assistant reading preferences saved.";
 pub(crate) const READING_SAVE_FAILED: &str = "Assistant reading preferences could not be saved.";
 pub(crate) const READING_RETRY: &str = "Retry";
+pub(crate) const DASHBOARD: &str = "Dashboard";
+pub(crate) const STATUS_WORKING: &str = "Working";
+pub(crate) const STATUS_IDLE: &str = "Idle";
+pub(crate) const STATUS_CONNECTING: &str = "Connecting";
+pub(crate) const STATUS_DECISION: &str = "Needs your decision";
+pub(crate) const STATUS_DISCONNECTED: &str = "Disconnected";
+pub(crate) const RECONNECT: &str = "Reconnect";
+pub(crate) const MODEL: &str = "Model";
+pub(crate) const SESSION_DETAILS: &str = "Session details";
+pub(crate) const DETAIL_CONNECTION: &str = "Connection";
+pub(crate) const DETAIL_TOOLS: &str = "Yach tools";
+pub(crate) const DETAIL_HARNESS: &str = "Harness";
+pub(crate) const DETAIL_SESSION: &str = "Session";
+pub(crate) const TOOLS_OFF: &str = "Off";
+pub(crate) const TOOLS_NATIVE: &str = "Connected";
+pub(crate) const TOOLS_FALLBACK: &str = "Connected (HTTP relay)";
+pub(crate) const TOOLS_BROKEN: &str = "Unavailable";
+pub(crate) const TOOLS_BROKEN_NOTE: &str = "Yach tools unavailable. This session can't reach Yach's tools.";
+pub(crate) const LAUNCH_LIMITATIONS_ACCESSIBLE: &str = "Launch setting limitations";
 
-pub(crate) fn current_option(value: &str) -> String {
-    format!("Current: {value}")
+/// Explain what could not be applied exactly when this session launched.
+pub(crate) fn launch_limitations(limitations: &[LaunchLimitation]) -> String {
+    let mut lines = vec!["Some launch settings could not be applied as requested:".to_owned()];
+    lines.extend(limitations.iter().map(launch_limitation));
+    lines.push("These describe launch settings only, not an ongoing guarantee after manual mode changes or a security boundary.".to_owned());
+    lines.join("\n")
 }
 
-pub(crate) fn live_event_count(count: usize) -> String {
-    format!("{LIVE_EVENTS_RETAINED}{count}")
+fn launch_limitation(limitation: &LaunchLimitation) -> String {
+    let reason = match limitation.reason {
+        LaunchLimitationReason::UnsupportedNativeControl => "unsupported native control",
+        LaunchLimitationReason::ModeCoupling => "permissions coupled by native mode",
+        LaunchLimitationReason::InheritedUnverifiedConfiguration => "inherited configuration not verified",
+        LaunchLimitationReason::UnavailableAdvertisedOption => "required option not advertised",
+        LaunchLimitationReason::UnsupportedTransport => "unsupported transport",
+        LaunchLimitationReason::UnsupportedPluginReference => "unsupported plugin reference",
+    };
+    match &limitation.subject {
+        LaunchLimitationSubject::Permission {
+            operation,
+            requested,
+            actual,
+        } => {
+            let operation = match operation {
+                Operation::Read => "Read",
+                Operation::Write => "Write",
+                Operation::Execute => "Execute",
+            };
+            let actual = match actual {
+                LaunchPermissionOutcome::Effect(effect) => format!("applied {}", permission_effect(*effect)),
+                LaunchPermissionOutcome::Mode(mode) => format!("native mode `{mode}` applied"),
+                LaunchPermissionOutcome::Inherited => "inherited settings apply (unverified)".to_owned(),
+            };
+            format!(
+                "{operation}: requested {}, {actual} ({reason})",
+                permission_effect(*requested)
+            )
+        }
+        LaunchLimitationSubject::ConfigurationIsolation => {
+            format!("Configuration isolation: not applied ({reason})")
+        }
+        LaunchLimitationSubject::McpServer { name } => format!("MCP server `{name}`: skipped ({reason})"),
+        LaunchLimitationSubject::PluginReference { index } => {
+            format!("Plugin reference at request index {index}: skipped ({reason})")
+        }
+    }
+}
+
+fn permission_effect(effect: Effect) -> &'static str {
+    match effect {
+        Effect::Allow => "Allow",
+        Effect::Ask => "Ask",
+        Effect::Deny => "Deny",
+    }
+}
+
+pub(crate) fn model_button(value: &str) -> String {
+    format!("{MODEL} · {value}")
 }
 
 pub(crate) fn session_button_id(session_id: impl std::fmt::Display) -> String {
     format!("chat-session:{session_id}")
 }
 
-pub(crate) fn config_value_button_id(option_id: &str, value_id: &str) -> String {
-    format!("chat-config:{option_id}:{value_id}")
+pub(crate) fn config_select_id(option_id: &str) -> String {
+    format!("chat-config:{option_id}")
 }
 
 pub(crate) fn request_control_id(
@@ -233,10 +293,6 @@ pub(crate) fn connection_state(status: &'static str) -> String {
     format!("{}: {status}", CONNECTION_STATE)
 }
 
-pub(crate) fn mcp_status(status: &'static str) -> String {
-    format!("MCP: {status}")
-}
-
 pub(crate) fn pending_decisions(count: usize) -> String {
     format!("Pending decisions: {count}")
 }
@@ -259,10 +315,6 @@ pub(crate) fn saved_turn_position(position: i64) -> String {
 
 pub(crate) fn provider_runtime_failure(provider: &str, message: &str) -> String {
     format!("{PROVIDER_RUNTIME_FAILURE}: {provider}: {message}")
-}
-
-pub(crate) fn chat_turn_state(activity: &'static str) -> String {
-    format!("Chat activity: {activity}")
 }
 
 pub(crate) fn tool_line(line: u64) -> String {

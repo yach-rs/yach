@@ -2,7 +2,7 @@
 title: Project Domain
 description: Bus domain owning user-handed-over Git projects, offline JSON-Schema slots, two-layer canvas scripts and the workspace intent, roots, checkpoints and Parquet landing records that back commit-back.
 type: architecture
-updated: 2026-11-11
+updated: 2026-11-17
 references:
   - pkg/src/project/domain.rs
   - pkg/src/project/handle.rs
@@ -11,6 +11,11 @@ references:
   - pkg/src/project/actor.rs
   - pkg/src/project/mod.rs
   - pkg/src/project/scripts.rs
+  - pkg/src/project/stage_review.rs
+  - pkg/src/project/delegation/mod.rs
+  - pkg/src/project/delegation/store.rs
+  - pkg/src/project/delegation/results.rs
+  - pkg/src/project/delegation_ops.rs
   - pkg/src/project/canvas/mod.rs
   - pkg/src/project/canvas/version.rs
   - pkg/src/project/canvas/engine.rs
@@ -24,6 +29,7 @@ references:
   - pkg/src/project/workspace/roots.rs
   - pkg/src/project/workspace/intent.rs
   - pkg/src/project/workspace/AGENTS.md
+  - pkg/migrations/0067_gate_quorum.sql
 ---
 
 Project is the Yach bus domain for a user-handed-over Git repository and the per-project metadata that flows, gates and canvases read. It owns the project record, the offline JSON-Schema slot catalogue, the permission-set catalogue, the two-layer canvas script store (global defaults and project overrides), and the workspace intent, root, checkpoint and Parquet landing artefacts that feed commit-back.
@@ -36,15 +42,20 @@ Four concerns live in the domain folder and share one actor and one database:
 - **Slot and permission catalogues** — `ProjectSlotDefinition { name, schema }` validated offline with `jsonschema::options().offline().build(...)` and `ProjectPermissionSet { id, name, created_at }`. Both are project-scoped.
 - **Canvas scripts** — `ProjectCanvasScripts` with four tabs (`flows`, `river`, `context`, `terrain`), each a page and optional flyover. Two layers, stored in one `project_canvas_scripts` table keyed by `owner_key`: empty string for global defaults, project id for project overrides. `read_canvas_scripts.sql` resolves by `WHERE owner_key IN (?1, '') ORDER BY CASE WHEN owner_key = ?1 THEN 0 ELSE 1 END LIMIT 1`, so a project row wins when present and the global row is the fallback. `UploadTicketCanvasScripts` captures the ticket's slot values through Ticket's typed `capture_ticket_values` call for representative checking, but writes to the **project layer** — there is no ticket-level script store. A missing flyover falls back to its page script; missing everything yields `ResolvedCanvasScript::NoScript`.
 - **Workspace evidence** — `WorkspaceIntent`, `RootStore`, checkpoint rows, `JobRecordStore` Parquet landing, and the commit-back seam. Implementation is in `pkg/src/project/workspace/`. The archive directory is `<config_dir>/work/<execution_id>`; the `execution_root` itself is Aves-owned and passed through `FlowAppHookContext`.
+- **Delegated stages** — the delegation journal, the controller-side materialization of a returned execution, and the borrowed review roots. Implementation is in `pkg/src/project/delegation/`, `pkg/src/project/stage_review.rs`, and `pkg/src/project/delegation_ops.rs`.
 
 ## Public vs privileged operations
 
-`ProjectSudoService` is generated from `messages::ProjectRequestPayload`. Operations split in two:
+`ProjectSudoService` is generated from `messages::ProjectRequestPayload`. The authoritative public/privileged boundary is each variant's own attributes on that enum: a variant with `#[operation(...)]` is public, and a variant with `#[privileged(reason = "...")]` plus `#[serde(skip)]` is internal — reachable only through the generated sudo-service mapping from a sibling domain, and never RPC-exposed. Read that enum for the complete set rather than a list restated here.
 
-- **Public** — `createProject`, `renameProject`, `listProjects`, `getProject`, `listProjectTickets`, `upsertProjectSlotDefinition`, `listProjectSlotDefinitions`, `defineProjectPermissionSet`, `listProjectPermissionSets`, `uploadGlobalCanvasScripts`, `uploadProjectCanvasScripts`, `uploadTicketCanvasScripts`, `resolveCanvasScript`.
-- **Privileged** — `ValidateProjectRoot`, `SaveWorkspaceIntent`, `SetWorkspaceCancelMode`, `CommitBackStage`, `ReadStageLanding`, `ReadWorkLocation`, `ResolveTicketCommit`, `ReadLandingColumns`, `ReadCurrentScripts`, `CheckRecordDependency`. Each is marked `#[privileged(reason = "...")]` and `#[serde(skip)]`; they are reachable only through generated sudo-service mappings from sibling domains (primarily Ticket). They are not RPC-exposed.
+Selected examples, **not an exhaustive inventory**:
 
-The privileged surface is where Ticket writes per-run workspace state and reads back durable landing evidence. Public operations do not touch workspace state.
+- **Public** — project records (`createProject`, `registerKnownProject`, `renameProject`, `listProjects`, `getProject`, `listProjectTickets`), machine pairing and certificates (`readPairingBundle`, `applyMachineUnbinding`, `applyRotatedCertificates`), delegation and transfer (`fetchRepositoryPack`, `delegateFlow`, `readDelegation`, `acknowledgeDelegationResult`, `interruptDelegation`, `landDelegation`), project tasks (`attachProjectTask`, `adoptProjectTask`, `listProjectTasks`), execution records (`listExecutionRecords`, `openExecutionRecord`, `listDelegatedExecutionRecords`, `openDelegatedExecutionRecord`), project history and canvas context (`readProjectGitHistory`, `getProjectCanvasContext`, `compareProjectTicketRef`, `readProjectDirtyCount`, `compareProjectUserCopy`), slots and permission sets, and the canvas script store.
+- **Privileged** — `ValidateProjectRoot`, `SaveWorkspaceIntent`, `SetWorkspaceCancelMode`, `CommitBackStage`, `PrepareStageReviewWorkspace`, `ReadStageLanding`, `ReadWorkLocation`, `ResolveTicketCommit`, `ReadLandingColumns`, `ReadCurrentScripts`, `CheckRecordDependency`, plus the delegation operations `LaunchDelegatedStage`, `LandDelegatedStage`, `InterruptDelegatedStage`, `ReadDelegationReview`, and `ReadDelegationForFlow`.
+
+The privileged surface is where Ticket writes per-run workspace state and reads back durable landing evidence. Public operations are not workspace-free: a delegated launch and a delegation landing can create workspace effects on the executor, and those operations carry their own authorization and validation — the requester or controller must equal `AuthProjection.issuer`, and the delegation must match its frozen grant. What the privileged surface adds is Ticket's *internal* per-run intent and landing authority, which no public caller can exercise.
+
+`SaveWorkspaceIntent` carries an `if_absent` flag. With it set, the intent is created only when absent — the atomic insert never replaces an existing row — and the retained row is checked against the requested project, owner, controller, and review parent; a mismatch is refused. This is how a controller holds its stage's original intent before a remote dispatch, and how a missing intent is repaired without disturbing a materialized one.
 
 ## Actor mailbox and capture spawn
 
@@ -59,9 +70,19 @@ The broadcast send is best-effort (the return is ignored with `let _ =`). Persis
 - **Ticket** — `facade.reader::<dyn TicketSudoService>()` is taken at construction and stored on the actor. Project calls the typed operations `list_project_ticket_ids`, `dispatch_get_ticket`, and `capture_ticket_values`. The workspace hook also receives the same reader via `hook.set_ticket_reader(tickets.clone())` and uses its typed `capture_landing` call to collect ticket values, project scripts and slot schemas at landing time.
 - **Workspace hook** — `Arc<YachWorkspaceHook>` is taken from `facade.input` at construction. The hook implements Aves's `FlowAppWorkspaceHook` and is the boundary where Flow's lifecycle drives Project's takeoff, checkpoint, restore, landing and release_artifacts. Project owns the config directory and jj `UserSettings` the hook reads.
 
+## Borrowed roots and delegated stages
+
+A reviewer — an agent review flow or Sonya reconciliation — works in the stage's own root, borrowed rather than copied. The borrow is durable: a gate-review workspace intent records the review parent (project, stage flow, stage execution, root id), and the takeoff hook returns that root instead of creating a workspace.
+
+For a stage that ran on another machine, `PrepareStageReviewWorkspace` resolves the delegation by execution id and requires the fetched result to be `done`. It then validates the frozen terminal evidence — flow id, execution id, and every lifecycle correlation must match the requested stage run — and imports the result commit as **objects only, without publishing a ref**: into the bound project when it has a local root (`GitCommit` intent source), otherwise into the transfer store (`TransferCommit`). The delegation's existing columns carry the local materialization phase (`absent` → `prepared` → `ready`) and the ready root id; the result effect stays `pending`/`done` and is not repurposed. A `ready` root is reused exactly as it is, so reviewer edits are never reset.
+
 ## Terminal does not mean landed
 
 `ReadStageLanding` returns `ProjectLandingState::Landed { landing }`, `NotLanded { reason }`, or `Unavailable`. The `reason` is `Option<String>`; it is populated only when the read path knows why the state is not `Landed` and is `None` when the read path cannot say. A Flow reaching a terminal status does not produce a `Landed` state — `landing` runs after the durable terminal snapshot, writes the Parquet record, and archives the workspace. The archive is physically created before or alongside the Parquet record; the durable `Landed` record and index row are required before commit-back will serve it, even if the archive directory already exists on disk. `CommitBackStage` rejects any execution whose state is not `Landed` with `CommitBackReleased`. Ticket must distinguish "Flow finished" from "evidence is durable and replayable" through this call; the two are not the same event.
+
+## River joins gate evidence by exact match
+
+The project's change map joins gate evidence to its landings by **exact matching**, never by proximity: an opening is matched only when its ticket id and stage number equal the landing's, its execution id resolves, and the landing's commit matches that execution's landed work. The matched opening carries the counted votes frozen with the quorum proof — policy revision, per-rule counts, and the counted vote ids — and a matching approval decision is the fallback when no opening matches. A landing with no matching evidence says so explicitly rather than implying a decision.
 
 ## No mutation of the project's Git working state
 
@@ -81,5 +102,5 @@ The broadcast send is best-effort (the return is ignored with `let _ =`). Persis
 - [Flow workspace hook](flow-workspace-hook.md) — Aves's `FlowAppWorkspaceHook` trait and Yach's answers.
 - [jj shared Git store](../concepts/jj-shared-git-store.md) — how execution workspaces attach to the project's Git store.
 - [App-owned checkpoints](../concepts/app-owned-checkpoints.md) — why Flow stores no checkpoint of its own when an intent exists.
-- [Job records](../concepts/job-records.md) — the Parquet v5 record Project lands for each archived execution.
+- [Job records](../concepts/job-records.md) — the Parquet v6 record Project lands for each archived execution.
 - [Permission sets](../concepts/permission-sets.md) — project-local capability definitions.

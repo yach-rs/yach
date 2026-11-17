@@ -10,7 +10,6 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::application_ui::labels::enclave as labels;
-use crate::gate::{SONYA_AUTHORITY_PURPOSE, SonyaAuthorityChange};
 
 use super::certificates::Anchor;
 use super::cryptography::{CryptoError, EncryptedKeyBlob, check_blob_structure, decrypt_root_seed, encrypt_root_seed};
@@ -22,6 +21,9 @@ use super::types::{
     RootInconsistency, RootMechanism, RootMechanismKind, RootMetadata, RootStatus, RotationAction, RotationDecision,
     SecretString,
 };
+
+#[path = "credentials.rs"]
+mod credentials;
 
 /// Loaded root. Only the signing key is kept; the public key is derived from it.
 struct LoadedRoot {
@@ -102,6 +104,36 @@ impl Actor {
         payload: EnclaveRequestPayload,
     ) -> Result<EnclaveResponse, EnclaveError> {
         match payload {
+            EnclaveRequestPayload::CreateCredential {
+                display_name,
+                origin,
+                credential,
+            } => Ok(EnclaveResponse::CredentialCreated {
+                metadata: self.create_credential(display_name, origin, credential)?,
+            }),
+            EnclaveRequestPayload::RenameCredential { id, display_name } => Ok(EnclaveResponse::CredentialRenamed {
+                metadata: self.rename_credential(id, display_name)?,
+            }),
+            EnclaveRequestPayload::ReplaceCredential { id, origin, credential } => {
+                Ok(EnclaveResponse::CredentialReplaced {
+                    metadata: self.replace_credential(id, origin, credential)?,
+                })
+            }
+            EnclaveRequestPayload::DeleteCredential { id } => {
+                self.delete_credential(id)?;
+                Ok(EnclaveResponse::CredentialDeleted)
+            }
+            EnclaveRequestPayload::ListCredentials => Ok(EnclaveResponse::CredentialsListed {
+                credentials: self.list_credentials()?,
+            }),
+            EnclaveRequestPayload::ListPublishingCredentials => Ok(EnclaveResponse::PublishingCredentialsListed {
+                credentials: self.list_credentials()?,
+            }),
+            EnclaveRequestPayload::ResolvePublishingCredential { id, requested_url } => {
+                Ok(EnclaveResponse::PublishingCredentialResolved {
+                    credential: self.resolve_credential(id, &requested_url)?,
+                })
+            }
             EnclaveRequestPayload::LoadRoot => {
                 if let Err(error) = self.reconcile_rotation() {
                     self.state = RootState::Rootless;
@@ -269,10 +301,6 @@ impl Actor {
                     .accept_rotation(link, anchor, bindings, unbindings)?;
                 Ok(EnclaveResponse::RotationAccepted)
             }
-            EnclaveRequestPayload::SignSonyaAuthority { change } => {
-                let authorization = self.sign_sonya_authority(change)?;
-                Ok(EnclaveResponse::SonyaAuthoritySigned { authorization })
-            }
             EnclaveRequestPayload::RemoveMechanism { mechanism_id } => {
                 let status = self.remove_mechanism(mechanism_id).await?;
                 Ok(EnclaveResponse::MechanismRemoved { status })
@@ -317,33 +345,6 @@ impl Actor {
             }
             _ => Err(EnclaveError::RootNotUnlocked),
         }
-    }
-
-    /// Local policy accepts plaintext custody as well as an unlocked wrapped root.
-    fn sign_sonya_authority(
-        &self,
-        change: SonyaAuthorityChange,
-    ) -> Result<SignedBody<SonyaAuthorityChange>, EnclaveError> {
-        let key = match (&self.state, self.read_root()?) {
-            (RootState::Plaintext(held), Some(DurableRoot::Plaintext(durable)))
-                if held.public_key() == durable.public_key() =>
-            {
-                &held.signing_key
-            }
-            (RootState::Unlocked(held), Some(DurableRoot::Wrapped { public_key }))
-                if held.public_key() == public_key =>
-            {
-                &held.signing_key
-            }
-            _ => return Err(EnclaveError::RootNotUnlocked),
-        };
-        let mut preimage = Vec::from(SONYA_AUTHORITY_PURPOSE.as_bytes());
-        serde_json::to_writer(&mut preimage, &change).map_err(EnclaveError::CertificationEncode)?;
-        Ok(SignedBody {
-            body: change,
-            signer: PublicKey(key.verifying_key().to_bytes()),
-            sig: key.sign(&preimage).to_bytes(),
-        })
     }
 
     /// Signs one certification body with the unlocked root. The preimage is the purpose label, then the
@@ -562,6 +563,7 @@ impl Actor {
     /// Builds replacement wraps before committing the recoverable rotation intent.
     async fn rotate_root(&mut self, decisions: Vec<RotationDecision>) -> Result<RootStatus, EnclaveError> {
         let old_key = self.unlocked_signing_key()?.clone();
+        let old_seed = Zeroizing::new(old_key.to_bytes());
         let old_public_key = old_key.verifying_key().to_bytes();
         let old = self.keyring.read_mechanisms()?;
         let mut seen = std::collections::HashSet::new();
@@ -642,6 +644,8 @@ impl Actor {
             for (id, blob) in &blobs {
                 self.keyring.write_wrapped_seed(*id, blob)?;
             }
+            self.keyring
+                .stage_credentials(&old_seed, old_public_key, &seed, new_public_key)?;
             let anchor = self
                 .keyring
                 .certificate_anchor()?
@@ -681,6 +685,9 @@ impl Actor {
 
     fn finish_rotation(&self, old_ids: &[Uuid], mechanisms: &[RootMechanism]) -> Result<(), EnclaveError> {
         self.validate_non_last_recovery(mechanisms)?;
+        let metadata = self.read_metadata()?.ok_or_else(pending_refusal)?;
+        self.keyring
+            .retain_credential_generation(metadata.public_key)?;
         for id in old_ids {
             self.keyring.delete_wrapped_seed(*id)?;
         }
@@ -704,6 +711,8 @@ impl Actor {
                 }
                 if metadata.public_key == old_public_key {
                     self.validate_non_last_recovery(&state.mechanisms)?;
+                    self.keyring
+                        .retain_credential_generation(metadata.public_key)?;
                     let anchor = self
                         .keyring
                         .certificate_anchor()?

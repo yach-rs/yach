@@ -48,16 +48,14 @@ pub(super) async fn compose_child(
                 application_mcp_enabled: config.sluice_mcp_enabled,
                 workspace: None,
             };
-            single_node(
+            super::review::agent_flow(
                 flow_id,
-                "AgentNode",
-                serde_json::to_value(node)?,
+                node,
                 RuntimeConstraints {
                     max_ticks: config.max_ticks,
                     max_duration_ms: config.max_duration_ms,
                 },
-                false,
-            )
+            )?
         }
         ChildSource::Interactive { config } => single_node(
             flow_id,
@@ -112,7 +110,7 @@ pub(crate) async fn configure_graph_agents(
     Ok(())
 }
 
-fn single_node(
+pub(super) fn single_node(
     flow_id: FlowId,
     kind: &str,
     configuration: Value,

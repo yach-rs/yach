@@ -1,8 +1,9 @@
 use corv::DiscussSessionId;
-use gpui::{AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
+use gpui::{AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px};
 use tokio::sync::watch;
 
 use crate::application_runtime::AssistantReadingSettings;
+use crate::application_ui::labels::first_touch as labels;
 use crate::application_ui::shell::services::DomainServices;
 use crate::bridges::DiscussBridge;
 use crate::chat_ui::ChatPage;
@@ -174,13 +175,17 @@ impl WelcomeScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let chat = cx.new(|cx| ChatPage::new_embedded(bridge, domains, reading, id, false, window, cx));
+        let chat = cx.new(|cx| {
+            let mut chat = ChatPage::new_embedded(bridge, domains, reading, id, false, window, cx);
+            chat.open_with(labels::WELCOME_OPENING);
+            chat
+        });
         Self { chat }
     }
 }
 
 impl Render for WelcomeScreen {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().child(self.chat.clone())
+        div().size_full().p(px(48.0)).child(self.chat.clone())
     }
 }

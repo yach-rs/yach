@@ -5,7 +5,7 @@ use gpui_kit::component::button::ButtonVariants as _;
 
 use crate::application_ui::{commands::CommandContext, components::Button, labels::project_view as labels, theme};
 use crate::project::{
-    GetProjectCanvasContextInput, GetProjectInput, ListProjectTasksInput, dispatch_get_project,
+    GetProjectCanvasContextInput, GetProjectInput, ListProjectTasksInput, ProjectError, dispatch_get_project,
     dispatch_get_project_canvas_context, dispatch_list_project_tasks,
 };
 use crate::ticket::{
@@ -65,7 +65,7 @@ impl ProjectView {
                 },
             )
             .await
-            .map_err(|_| ())?
+            .map_err(|error| matches!(error, ProjectError::NotFound))?
             .project;
             let tickets = dispatch_list_ticket_views(
                 &requests,
@@ -74,7 +74,7 @@ impl ProjectView {
                 },
             )
             .await
-            .map_err(|_| ())?
+            .map_err(|_| false)?
             .tickets;
             let mut rows = Vec::with_capacity(tickets.len());
             for view in tickets {
@@ -92,7 +92,8 @@ impl ProjectView {
                     .and_then(|detail| WorkLocation::from_detail(project_id.clone(), detail));
                 rows.push(ProjectRow { view, location, detail });
             }
-            Ok::<_, ()>((project, rows, tasks, machine, root, repo, certification))
+            // The error flag is true when the project itself no longer exists.
+            Ok::<_, bool>((project, rows, tasks, machine, root, repo, certification))
         });
         let mut window = self.window.clone();
         cx.spawn(async move |weak, _| {
@@ -145,6 +146,7 @@ impl ProjectView {
                         view.rows = Some(rows);
                         view.failed = false;
                     }
+                    Ok(Err(true)) => cx.emit(ProjectViewEvent::Dashboard),
                     _ => {
                         view.machine = None;
                         view.root = None;

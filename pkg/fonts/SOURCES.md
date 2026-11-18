@@ -1,6 +1,10 @@
 # Bundled typography assets
 
-Production font files and their redistribution notices belong in `pkg/fonts/`. The valid local TTFs are Lora, Nunito, Merriweather, Roboto, Prompt Regular/SemiBold, Source Serif 4, Literata, Geist, Geist Mono, Source Code Pro, and Fira Code — twelve variable or static TTF files in total.
+Production font files and their redistribution notices belong in `pkg/fonts/`. The valid local TTFs are Lora, Nunito, Merriweather, Roboto, Prompt Regular/SemiBold, Source Serif 4, Literata, Geist, Geist Mono, Source Code Pro, and Fira Code — twelve variable or static base TTF files, plus twenty static Medium (500) and Bold (700) faces and four static Regular (400) faces.
+
+## Static Medium and Bold faces
+
+GPUI's Linux text system loads every face at its default weight (`gpui-pre-wgpu` 0.3.12 `cosmic_text_system.rs`), so a variable font never renders medium or bold. Each variable family, plus Literata, therefore also ships `<Family>-Medium.ttf` and `<Family>-Bold.ttf`: Lora, Nunito, Merriweather, Roboto, SourceSerif4, Literata, Geist, GeistMono, SourceCodePro and FiraCode. They were fetched on 2026-11-17 from the Google Fonts CSS API (`fonts.googleapis.com/css2`, `wght@500;700`), which serves static TrueType instances from `fonts.gstatic.com`, and each was checked to start with the TrueType signature. The variable Nunito (200), Source Code Pro (200), Merriweather (300) and Fira Code (300) files default to a light instance, so `Nunito-Regular.ttf`, `SourceCodePro-Regular.ttf`, `Merriweather-Regular.ttf` and `FiraCode-Regular.ttf` were fetched the same way (`wght@400`) to make normal text render at 400. All static faces share the OFL notices already retained beside each family; no content hashes were compared with upstream repositories.
 
 ## Existing study-bundle assets
 

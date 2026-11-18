@@ -139,7 +139,7 @@ pub(crate) fn init(cx: &mut App, mut updates: watch::Receiver<KeybindingOverride
 pub(crate) fn workspace_key_context(workspace: Workspace) -> &'static str {
     match workspace {
         Workspace::Global => "YachWorkspaceGlobal",
-        Workspace::Dashboard => "YachWorkspaceDelivery",
+        Workspace::Dashboard => "YachWorkspaceDashboard",
         Workspace::Chat => "YachWorkspaceChat",
         Workspace::Project => "YachWorkspaceProject",
         Workspace::Ticket => "YachWorkspaceTicket",

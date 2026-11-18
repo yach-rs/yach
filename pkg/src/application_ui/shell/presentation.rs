@@ -166,7 +166,7 @@ impl YachUserInterface {
             .child(match self.workspace {
                 Workspace::Dashboard => div()
                     .size_full()
-                    .child(self.delivery.clone())
+                    .child(self.dashboard.clone())
                     .into_any_element(),
                 Workspace::Chat => div()
                     .size_full()

@@ -12,6 +12,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::{JoinError, JoinSet};
 use uuid::Uuid;
 
+use crate::application_ui::labels::session_names;
 use crate::gate::{GatePolicySelection, GateSudoService};
 use crate::project::{GetProjectInput, ProjectError, ProjectSudoService, dispatch_get_project};
 use crate::utils::database::open_local_db;
@@ -438,6 +439,7 @@ impl Actor {
         creation_key: Option<String>,
     ) -> Result<Ticket, TicketError> {
         let stage = StageDefinition {
+            name: Some(session_names::PERFORM.to_owned()),
             child: ChildSource::Interactive {
                 config: InteractiveConfig {
                     provider,
@@ -482,9 +484,10 @@ impl Actor {
             .into_iter()
             .enumerate()
             .map(|(index, definition)| {
+                let stage_number = u32::try_from(index + 1).map_err(|_| TicketError::StageNumberInvalid)?;
                 Ok(TicketEntry {
-                    stage_number: u32::try_from(index + 1).map_err(|_| TicketError::StageNumberInvalid)?,
-                    definition,
+                    stage_number,
+                    definition: definition.with_step_name(stage_number),
                     status: EntryStatus::Upcoming,
                     child_flow_id: None,
                     execution_id: None,

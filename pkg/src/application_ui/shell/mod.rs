@@ -1,4 +1,6 @@
 mod interaction;
+mod last_view;
+mod launch;
 mod passphrase_screen;
 mod presentation;
 pub(crate) mod provider_screen;

@@ -525,6 +525,7 @@ mod tests {
             stage_number: 1,
             definition: SequenceDefinition::Publication {
                 child: ChildSource::Referenced { flow_id },
+                name: None,
             },
             status: EntryStatus::Upcoming,
             child_flow_id: None,

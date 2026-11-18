@@ -5,7 +5,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
 };
-use gpui_kit::component::{ActiveTheme as _, button::ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, IconName, button::ButtonVariants as _};
 use tokio::sync::watch;
 
 use super::page::{TicketPage, TicketPageEvent};
@@ -100,27 +100,39 @@ impl Render for TicketFlyover {
                     .bg(cx.theme().background)
                     .border_l_1()
                     .border_color(cx.theme().border)
+                    .p(px(24.0))
                     .track_focus(&self.focus)
                     .id("ticket-flyover-panel")
                     .debug_selector(|| "ticket-flyover-panel".to_owned())
                     .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(div().flex_1().min_h_0().child(self.page.clone()))
+                    // The flyover's own actions sit at the right end of the page's tab row.
                     .child(
-                        Button::new("ticket-flyover-close")
-                            .label(labels::CLOSE_FLYOVER)
-                            .ghost()
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(TicketFlyoverEvent::DismissRequested))),
-                    )
-                    .child(
-                        Button::new("ticket-flyover-full-page")
-                            .label(labels::OPEN_FULL_PAGE)
-                            .ghost()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(ticket) = this.page.read(cx).ticket() {
-                                    cx.emit(TicketFlyoverEvent::OpenTicket(ticket));
-                                }
-                            })),
-                    )
-                    .child(div().flex_1().min_h_0().child(self.page.clone())),
+                        div()
+                            .absolute()
+                            .top(px(24.0))
+                            .right(px(24.0))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Button::new("ticket-flyover-full-page")
+                                    .label(labels::OPEN_FULL_PAGE)
+                                    .outline()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(ticket) = this.page.read(cx).ticket() {
+                                            cx.emit(TicketFlyoverEvent::OpenTicket(ticket));
+                                        }
+                                    })),
+                            )
+                            .child(
+                                Button::new("ticket-flyover-close")
+                                    .icon(IconName::Close)
+                                    .accessibility_label(labels::CLOSE_FLYOVER)
+                                    .ghost()
+                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(TicketFlyoverEvent::DismissRequested))),
+                            ),
+                    ),
             )
     }
 }

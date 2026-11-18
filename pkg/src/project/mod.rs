@@ -8,7 +8,7 @@ mod sonya_session;
 pub(crate) use agent_project::ensure_sonya_project;
 pub(crate) use sonya_session::{
     bootstrap_nudges, ensure_project_sonya_session, ensure_welcome_session, project_sonya_provider,
-    start_reconciliation_session,
+    project_sonya_sessions, start_reconciliation_session,
 };
 pub(crate) mod caches;
 pub(crate) mod canvas;

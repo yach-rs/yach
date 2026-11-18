@@ -145,6 +145,8 @@ pub enum ProjectRequestPayload {
         delegation_id: Uuid,
         interactive_launch: Option<corv::SessionLaunchConfig>,
         interactive_subject: Option<crate::ticket::CapabilitySubject>,
+        /// `project | ticket | step` name for the executor's interactive session.
+        session_name: Option<String>,
     },
     #[privileged(reason = "Ticket hands a landing decision to the delegated executor")]
     #[serde(skip)]

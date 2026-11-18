@@ -5,6 +5,8 @@ use std::sync::Arc;
 use tokio::runtime::{Builder, Runtime as TokioRuntime};
 use tokio::sync::{mpsc, watch};
 
+#[cfg(feature = "qa")]
+use aves::bus::BusRpcContext;
 use aves::utils::buffers::DEFAULT_BUFFER_SIZE;
 
 use crate::application_runtime::{
@@ -109,6 +111,12 @@ impl YachApplication {
                 self.config_dir.clone(),
             ),
         )
+    }
+
+    /// The authenticated bus request context, used to seed QA profiles.
+    #[cfg(feature = "qa")]
+    pub(crate) fn bus_requests(&self) -> BusRpcContext {
+        self.app.harness_connection().bus_requests
     }
 
     pub fn shutdown_signal(&self) -> watch::Receiver<bool> {

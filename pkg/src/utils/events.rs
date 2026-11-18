@@ -5,6 +5,7 @@ use aves::coordination::CoordinationBroadcast;
 use aves::flow::FlowBroadcast;
 use aves::machine::MachineBroadcast;
 use aves::tasks::TasksBroadcast;
+use aves_utils::SubscriptionBroadcast;
 use corv::DiscussBroadcast;
 use kea::KnowledgeBroadcast;
 use tyto::MessagingBroadcast;
@@ -33,6 +34,8 @@ pub enum YachBroadcast {
     Knowledge(KnowledgeBroadcast),
     /// Messaging events.
     Messaging(MessagingBroadcast),
+    /// Subscription lifecycle events.
+    Subscription(SubscriptionBroadcast),
     /// Project record changes.
     Project(ProjectBroadcast),
     /// Gate decisions for downstream ticket coordination.
@@ -99,6 +102,12 @@ impl From<KnowledgeBroadcast> for YachBroadcast {
 impl From<MessagingBroadcast> for YachBroadcast {
     fn from(event: MessagingBroadcast) -> Self {
         Self::Messaging(event)
+    }
+}
+
+impl From<SubscriptionBroadcast> for YachBroadcast {
+    fn from(event: SubscriptionBroadcast) -> Self {
+        Self::Subscription(event)
     }
 }
 

@@ -1,25 +1,17 @@
-use std::path::PathBuf;
-
 use corv::{ListProvidersInput, dispatch_list_providers};
 use gpui::{
-    Context, Entity, IntoElement, ParentElement as _, PathPromptOptions, Render, Styled as _, Subscription, WeakEntity,
-    Window, div, prelude::*,
+    Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, WeakEntity, Window, div,
+    prelude::*,
 };
 
 use crate::application_runtime::{load_last_chat_provider, save_last_chat_provider};
 use crate::application_ui::components::{Button, WindowExt as _};
 use crate::application_ui::labels::just_do_it as labels;
 use crate::application_ui::shell::YachUserInterface;
-use crate::project::{CreateProjectInput, ListProjectsInput, dispatch_create_project, dispatch_list_projects};
+use crate::project::{ListProjectsInput, ProjectMachineKind, dispatch_list_projects};
 use crate::ticket::{
     CreateJustDoItInput, LaunchCurrentStageInput, ProjectId, dispatch_create_just_do_it, dispatch_launch_current_stage,
 };
-
-#[derive(Clone)]
-enum ProjectChoice {
-    Existing(String),
-    Folder(PathBuf),
-}
 
 #[derive(Default)]
 pub(crate) struct State {
@@ -30,7 +22,8 @@ pub(crate) struct State {
     projects: Vec<(String, String)>,
     providers: Vec<String>,
     preferred: Option<String>,
-    project: Option<ProjectChoice>,
+    /// The chosen project's ID; Just do it always runs in an existing project.
+    project: Option<String>,
     error: Option<String>,
     dialog_open: bool,
 }
@@ -71,7 +64,7 @@ pub(crate) fn begin(
     state.projects.clear();
     state.providers.clear();
     state.preferred = None;
-    state.project = project.map(|id| ProjectChoice::Existing(id.0));
+    state.project = project.map(|id| id.0);
     state.dialog_open = true;
     let shell_entity = cx.entity().clone();
     let body: Entity<DialogBody> = cx.new(|cx| DialogBody {
@@ -82,7 +75,6 @@ pub(crate) fn begin(
     window.open_dialog(cx, move |dialog, _, _| {
         let weak = weak.clone();
         dialog
-            .title(labels::COMMAND)
             .centered()
             .close_button(false)
             .overlay_closable(false)
@@ -109,9 +101,11 @@ pub(crate) fn begin(
             .map_err(|_| ())?;
         let preferred = load_last_chat_provider(&requests).await.map_err(|_| ())?;
         Ok::<_, ()>((
+            // Agent projects (Sonya's own) are not places the user does work.
             projects
                 .projects
                 .into_iter()
+                .filter(|project| project.machine_kind == ProjectMachineKind::UserRepository)
                 .map(|project| (project.id, project.name))
                 .collect(),
             providers
@@ -165,49 +159,6 @@ pub(crate) fn sync_dialog(shell: &mut YachUserInterface, window: &mut Window, cx
     }
 }
 
-fn choose_folder(shell: &mut YachUserInterface, cx: &mut Context<YachUserInterface>) {
-    let generation = shell.just_do_it.generation;
-    shell.just_do_it.loading = true;
-    let receiver = cx.prompt_for_paths(PathPromptOptions {
-        files: false,
-        directories: true,
-        multiple: false,
-        prompt: Some(labels::CHOOSE_FOLDER.into()),
-    });
-    cx.spawn(async move |weak, cx| {
-        let result = receiver.await;
-        let _ = weak.update(cx, |shell, cx| {
-            let state = &mut shell.just_do_it;
-            if state.generation != generation || !state.visible {
-                return;
-            }
-            state.loading = false;
-            match result {
-                Ok(Ok(Some(paths))) => {
-                    if let Some(path) = paths.into_iter().next() {
-                        state.project = Some(ProjectChoice::Folder(path));
-                        state.error = None;
-                        let preferred = state.preferred.clone();
-                        if let Some(provider) = preferred {
-                            start(shell, provider, cx);
-                        }
-                    } else {
-                        state.visible = false;
-                        state.generation = state.generation.wrapping_add(1);
-                    }
-                }
-                Ok(Ok(None)) => {
-                    state.visible = false;
-                    state.generation = state.generation.wrapping_add(1);
-                }
-                _ => state.error = Some(labels::PICKER_FAILED.to_owned()),
-            }
-            cx.notify();
-        });
-    })
-    .detach();
-}
-
 fn start(shell: &mut YachUserInterface, provider: String, cx: &mut Context<YachUserInterface>) {
     let Some(domains) = shell.domain_services().cloned() else {
         return;
@@ -233,28 +184,10 @@ fn start(shell: &mut YachUserInterface, provider: String, cx: &mut Context<YachU
         {
             return Err(labels::LOAD_FAILED.to_owned());
         }
-        let project_id = match project {
-            ProjectChoice::Existing(id) => id,
-            ProjectChoice::Folder(path) => {
-                let path = path
-                    .to_str()
-                    .ok_or_else(|| labels::CREATE_FAILED.to_owned())?;
-                dispatch_create_project(
-                    &requests,
-                    CreateProjectInput {
-                        root_path: path.to_owned(),
-                    },
-                )
-                .await
-                .map_err(|error| error.to_string())?
-                .project
-                .id
-            }
-        };
         let ticket = dispatch_create_just_do_it(
             &requests,
             CreateJustDoItInput {
-                project_id,
+                project_id: project,
                 title: labels::TITLE.to_owned(),
                 provider: provider.clone(),
                 creation_key: None,
@@ -315,7 +248,7 @@ fn render(shell: &YachUserInterface, cx: &mut Context<YachUserInterface>) -> imp
                 Button::new(("just-do-it-project", index))
                     .label(name.clone())
                     .on_click(cx.listener(move |shell, _, _, cx| {
-                        shell.just_do_it.project = Some(ProjectChoice::Existing(id.clone()));
+                        shell.just_do_it.project = Some(id.clone());
                         if let Some(provider) = shell.just_do_it.preferred.clone() {
                             start(shell, provider, cx);
                         }
@@ -323,11 +256,6 @@ fn render(shell: &YachUserInterface, cx: &mut Context<YachUserInterface>) -> imp
                     })),
             );
         }
-        body = body.child(
-            Button::new("just-do-it-folder")
-                .label(labels::CHOOSE_FOLDER)
-                .on_click(cx.listener(|shell, _, _, cx| choose_folder(shell, cx))),
-        );
     } else {
         body = body.child(labels::CHOOSE_PROVIDER);
         if state.providers.is_empty() {

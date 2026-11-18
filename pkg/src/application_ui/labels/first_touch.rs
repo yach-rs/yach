@@ -6,6 +6,7 @@ pub(crate) const STEP_SONYA: &str = "Starting Sonya";
 pub(crate) const STEP_WELCOME: &str = "Opening the welcome chat";
 pub(crate) const ON_PROVIDER: &str = "on";
 pub(crate) const WELCOME_OPENING: &str = "Hi Sonya, let's get started.";
+/// The onboarding chat's fixed name; provider-suggested titles never replace it.
 pub(crate) const LOAD_FAILED: &str = "Couldn't load your setup. Try again.";
 pub(crate) const CHANGE_PROVIDER: &str = "Choose another provider";
 pub(crate) const PROVIDER_PENDING: &str = "Provider setup is not available yet.";

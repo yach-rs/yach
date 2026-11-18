@@ -766,6 +766,7 @@ mod tests {
     fn ticket_fixture(status: EntryStatus, flow_id: FlowId, execution_id: FlowExecutionId) -> Ticket {
         let definition = SequenceDefinition::Stage {
             stage: StageDefinition {
+                name: None,
                 child: ChildSource::Referenced { flow_id },
                 gate: GatePolicySelection::UserOpen,
                 permission_set_ids: Vec::new(),
@@ -1232,6 +1233,7 @@ mod tests {
             let mut ticket = ticket_fixture(EntryStatus::Running, flow_id, execution_id);
             ticket.entries[0].definition = SequenceDefinition::Publication {
                 child: ChildSource::Referenced { flow_id },
+                name: None,
             };
             seed(directory.path(), &ticket).await;
             complete_flow(directory.path(), flow_id, execution_id, status).await;

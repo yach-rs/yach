@@ -14,10 +14,19 @@ use super::interactive_node::INTERACTIVE_STAGE_IDENTITY_INPUT;
 use super::session_tooling::configure_agent_node;
 use super::types::{ChildSource, StageIdentity, TicketError};
 
+/// The names a composed stage run carries.
+pub(super) struct ChildNames<'a> {
+    /// The stage's step name, so every surface shows the name the user chose.
+    pub(super) step: &'a str,
+    /// The `project | ticket | step` name of the session an agent child starts.
+    pub(super) session: &'a str,
+}
+
 /// Prepare the immutable definition for a unique stage run, without creating it.
 pub(super) async fn compose_child(
     context: &BusRpcContext,
     source: &ChildSource,
+    names: ChildNames<'_>,
     flow_id: FlowId,
     stage: &StageIdentity,
     store: &CapabilityStore,
@@ -37,6 +46,7 @@ pub(super) async fn compose_child(
         }
         ChildSource::Agent { config } => {
             let node = AgentNodeConfig {
+                session_name: Some(names.session.to_owned()),
                 provider_name: config.provider.clone(),
                 agent_name: config.agent.clone(),
                 prompt: config.prompt.clone(),
@@ -70,6 +80,7 @@ pub(super) async fn compose_child(
         .as_object_mut()
         .ok_or_else(|| TicketError::Shape(Box::new(std::io::Error::other(labels::STORED_DATA_INVALID).into())))?;
     defaults.insert(INTERACTIVE_STAGE_IDENTITY_INPUT.to_owned(), identity);
+    names.step.clone_into(&mut flow.name);
     configure_graph_agents(store, project_id, flow_id, &mut flow.graph).await?;
     Ok(flow)
 }
@@ -168,7 +179,14 @@ mod tests {
     use tempfile::tempdir;
     use uuid::Uuid;
 
-    use super::{compose_child, configure_graph_agents, single_node};
+    use super::{ChildNames, compose_child, configure_graph_agents, single_node};
+
+    fn names() -> ChildNames<'static> {
+        ChildNames {
+            step: "perform",
+            session: "project | ticket | perform",
+        }
+    }
     use crate::project::{ProjectDomain, ProjectRequest, ProjectRequestPayload, ProjectResponse};
     use crate::ticket::CapabilityStore;
     use crate::ticket::types::{AgentConfig, ChildSource, StageIdentity, TicketId};
@@ -260,15 +278,26 @@ mod tests {
             ticket_id: TicketId("ticket".to_owned()),
             stage_number: 1,
         };
-        let Ok(flow) = compose_child(&requests, &source, FlowId(Uuid::new_v4()), &stage, &store, "project").await
+        let Ok(flow) = compose_child(
+            &requests,
+            &source,
+            names(),
+            FlowId(Uuid::new_v4()),
+            &stage,
+            &store,
+            "project",
+        )
+        .await
         else {
             panic!("composing the agent child must succeed");
         };
 
+        assert_eq!(flow.name, "perform");
         let GraphNode::Leaf { node } = flow.graph.root else {
             panic!("composed agent child must be a single leaf node");
         };
         let config: AgentNodeConfig = serde_json::from_value(node.configuration).unwrap();
+        assert_eq!(config.session_name.as_deref(), Some("project | ticket | perform"));
         let launch: SessionLaunchConfig = serde_json::from_value(
             config
                 .launch_config
@@ -319,6 +348,7 @@ mod tests {
 
         let agent = |name: &str| {
             let node = AgentNodeConfig {
+                session_name: None,
                 provider_name: "provider".to_owned(),
                 agent_name: name.to_owned(),
                 prompt: "do work".to_owned(),
@@ -411,7 +441,16 @@ mod tests {
                 ticket_id: TicketId("ticket".to_owned()),
                 stage_number: 1,
             };
-            let Ok(flow) = compose_child(&requests, &source, FlowId(Uuid::new_v4()), &stage, &store, "project").await
+            let Ok(flow) = compose_child(
+                &requests,
+                &source,
+                names(),
+                FlowId(Uuid::new_v4()),
+                &stage,
+                &store,
+                "project",
+            )
+            .await
             else {
                 panic!("composing the agent child must succeed");
             };

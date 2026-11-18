@@ -1,24 +1,23 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
+    path::PathBuf,
     sync::{Arc, Mutex},
 };
 
 use aves::bus::BusRpcContext;
 use corv::{
-    DiscussConfigOption, DiscussError, DiscussMcpStatus, DiscussSessionId, DiscussSessionInfo, DiscussStreamEvent,
-    ProviderRuntimeState, ProviderRuntimeStatus,
+    DiscussConfigOption, DiscussError, DiscussSessionId, DiscussSessionInfo, DiscussStreamEvent, ProviderRuntimeState,
 };
 use gpui::{
-    Anchor, AnyElement, App, AsyncWindowContext, Context, Div, Entity, EventEmitter, FocusHandle, IntoElement,
-    KeyDownEvent, ParentElement as _, Render, SharedString, SharedUri, Stateful, Subscription, Task, Window, div,
-    prelude::*, px,
+    AnyElement, AnyView, AsyncWindowContext, Context, Entity, EventEmitter, FocusHandle, IntoElement, KeyDownEvent,
+    ParentElement as _, Render, ScrollHandle, SharedString, SharedUri, StyleRefinement, Subscription, Task, Window,
+    div, prelude::*, px,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, WindowExt,
+    ActiveTheme as _, Disableable as _, IconName, WindowExt,
     button::{ButtonVariant, ButtonVariants as _},
-    input::{Input, InputEvent, InputState},
-    popover::Popover,
-    select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
+    input::{InputEvent, InputState},
+    select::{SearchableVec, SelectEvent, SelectItem, SelectState},
 };
 use tokio::{
     runtime::Handle,
@@ -27,11 +26,7 @@ use tokio::{
 
 use crate::{
     application_runtime::AssistantReadingSettings,
-    application_ui::{
-        components::{Button, ProviderMark},
-        labels::chat as labels,
-        theme::ticket_heading,
-    },
+    application_ui::{components::Button, labels::chat as labels, theme::ticket_heading},
     bridges::{BridgeError, DiscussBridge},
     chat_ui::{
         composer::{Composer, ComposerEvent},
@@ -40,18 +35,24 @@ use crate::{
         requests::{RequestsEvent, RequestsView},
         tool_rail::render_tool_rail,
         transcript::{
-            HistoryLoad, TranscriptAction, TranscriptControls, TranscriptExpansion, TranscriptUiAction,
-            TranscriptUiHandler, render_history as render_transcript_history,
+            HistoryLoad, TranscriptAction, TranscriptControls, TranscriptExpansion, TranscriptPane, TranscriptUiAction,
+            TranscriptUiHandler, TranscriptView, render_history as render_transcript_history,
         },
         view_model::{
             AcknowledgedUserTurn, AdvertisedCommand, DispatchProjection, TranscriptItem, TranscriptProjection,
-            TurnIdentity, latest_stream_activity_is_active,
+            TurnIdentity,
         },
     },
-    utils::acp_registry,
+    ticket::{ProjectId, TicketId},
 };
 
+mod header;
+mod input_area;
 mod lifecycle;
+mod model_menu;
+mod session_details;
+
+use model_menu::ModelMenu;
 
 struct SessionSurface {
     bridge: DiscussBridge,
@@ -126,11 +127,6 @@ impl SessionSurface {
             assistant_reading: settings,
             _assistant_reading_watch: assistant_reading_watch,
         }
-    }
-
-    fn toggle_reading(&mut self, cx: &mut Context<ChatPage>) {
-        self.reading_open = !self.reading_open;
-        cx.notify();
     }
 
     fn render_requests(
@@ -284,97 +280,13 @@ struct OptionSelect {
     _events: Subscription,
 }
 
-/// What the header status reports for the bound session.
-#[derive(Clone, Copy)]
-enum HeaderStatus {
-    Working,
-    Idle,
-    Connecting,
-    Decision,
-    Disconnected,
-}
-
-/// A left-aligned row in the ⋯ menu; the caller attaches its click handler.
-fn menu_item(id: &'static str, label: &'static str, icon: Option<IconName>, cx: &App) -> Stateful<Div> {
-    let hover = cx.theme().accent;
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .gap_2()
-        .w_full()
-        .min_h(px(32.0))
-        .px_2()
-        .rounded(px(2.0))
-        .cursor_pointer()
-        .hover(move |style| style.bg(hover))
-        .children(icon.map(Icon::new))
-        .child(label)
-}
-
-/// Read-only facts listed under Session details.
-struct SessionDetails {
-    connection: &'static str,
-    tools: Option<DiscussMcpStatus>,
-    agent: Option<String>,
-    session: String,
-}
-
-impl SessionDetails {
-    fn render(&self, cx: &App) -> Div {
-        let warning = cx.theme().warning;
-        let tools = match self.tools {
-            None | Some(DiscussMcpStatus::Off) => labels::TOOLS_OFF,
-            Some(DiscussMcpStatus::Acp) => labels::TOOLS_NATIVE,
-            Some(DiscussMcpStatus::Fallback) => labels::TOOLS_FALLBACK,
-            Some(DiscussMcpStatus::Broken) => labels::TOOLS_BROKEN,
-        };
-        let degraded = self.tools == Some(DiscussMcpStatus::Broken);
-        let row = |key: &'static str, value: AnyElement| {
-            div()
-                .flex()
-                .gap_3()
-                .min_w_0()
-                .child(div().w(px(96.0)).flex_shrink_0().child(key))
-                .child(value)
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .p_2()
-            .child(row(
-                labels::DETAIL_CONNECTION,
-                div().child(self.connection).into_any_element(),
-            ))
-            .child(row(
-                labels::DETAIL_TOOLS,
-                div()
-                    .when(degraded, |value| value.text_color(warning))
-                    .child(tools)
-                    .into_any_element(),
-            ))
-            .children(
-                self.agent
-                    .clone()
-                    .map(|agent| row(labels::DETAIL_HARNESS, div().child(agent).into_any_element())),
-            )
-            .child(row(
-                labels::DETAIL_SESSION,
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(self.session.clone())
-                    .into_any_element(),
-            ))
-    }
-}
-
 /// Retained chat surface and provider-direct session launcher.
 pub(crate) struct ChatPage {
     bridge: DiscussBridge,
     runtime: Handle,
     bus: BusRpcContext,
+    /// Yach's configuration folder, for linking Sonya's project chats to their project; absent when embedded.
+    config_dir: Option<PathBuf>,
     providers: ProviderLoad,
     providers_generation: u64,
     provider_action_generation: u64,
@@ -386,13 +298,24 @@ pub(crate) struct ChatPage {
     requested_session: Option<DiscussSessionId>,
     requested_session_missing: bool,
     embedded_session: Option<DiscussSessionId>,
+    /// A name that always replaces the session's own, e.g. for the onboarding chat.
+    fixed_title: Option<String>,
     embedded_read_only: bool,
     composer_window: Option<AsyncWindowContext>,
     histories: HashMap<DiscussSessionId, HistoryLoad>,
     transcripts: HashMap<DiscussSessionId, TranscriptProjection>,
     transcript_controls: HashMap<DiscussSessionId, TranscriptControls>,
+    /// Per-session transcript scroll position, kept so the view can follow new messages.
+    transcript_scroll: HashMap<DiscussSessionId, ScrollHandle>,
+    /// Cached transcript views; redrawn when this page notifies, not when the composer does.
+    transcript_panes: HashMap<DiscussSessionId, Entity<TranscriptPane>>,
     reconnect_errors: HashMap<DiscussSessionId, Arc<BridgeError>>,
     created_sessions: HashSet<DiscussSessionId>,
+    /// Sessions a harness is driving after Continue in; their input stays read-only until taken back.
+    harness_driven: HashSet<DiscussSessionId>,
+    take_back_failed: bool,
+    /// The model menu drawn in every composer's footer, mirroring the bound session.
+    model_menu: Entity<ModelMenu>,
     composers: HashMap<DiscussSessionId, ComposerEntry>,
     selecting_provider: bool,
     session_before_new_session: Option<DiscussSessionId>,
@@ -407,7 +330,12 @@ pub(crate) struct ChatPage {
     conversation_menu_open: bool,
     /// Line sent once if the bound session's saved history loads empty.
     opening_line: Option<&'static str>,
-    details_open: bool,
+    /// Project and ticket of each saved session that is a ticket stage's session.
+    session_links: HashMap<DiscussSessionId, header::SessionLink>,
+    /// Project ID and name of each Sonya project chat.
+    project_links: HashMap<DiscussSessionId, (ProjectId, String)>,
+    /// Each provider's image folder, from Yach's chat-provider settings.
+    image_dirs: BTreeMap<String, PathBuf>,
     option_selects: Vec<OptionSelect>,
     rename_in_flight: bool,
     action_error: Option<Arc<BridgeError>>,
@@ -421,8 +349,15 @@ pub(crate) struct ChatPage {
 }
 
 pub(crate) enum ChatPageEvent {
-    BackToDashboard,
+    /// Open the standard project flyover over the chat.
+    OpenProjectFlyover(ProjectId),
+    /// Open the standard ticket flyover over the chat.
+    OpenTicketFlyover(TicketId),
     OpenDiscussSettings,
+    /// Return a harness-driven session to Yach.
+    TakeBack(DiscussSessionId),
+    /// Open the ticket a saved session belongs to.
+    OpenTicket(Box<crate::ticket::Ticket>),
 }
 
 impl EventEmitter<ChatPageEvent> for ChatPage {}
@@ -448,14 +383,47 @@ impl ChatPage {
             .collect()
     }
 
-    fn request_back_to_dashboard(&mut self, cx: &mut Context<Self>) {
-        if let Some(composer) = self.session_id.and_then(|id| self.composers.get(&id)) {
-            composer
-                .view
-                .update(cx, |view, cx| view.request_back_to_dashboard(cx));
-            return;
+    /// The session shown, or the one still loading after a request to open it.
+    pub(crate) fn current_session(&self) -> Option<DiscussSessionId> {
+        self.session_id.or(self.requested_session)
+    }
+
+    /// Icon buttons opening the standard project and ticket flyovers; hover names the project or ticket.
+    fn render_flyover_buttons(&self, session: DiscussSessionId, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let ticket = self
+            .session_links
+            .get(&session)
+            .map(header::SessionLink::ticket);
+        let project = self
+            .project_links
+            .get(&session)
+            .cloned()
+            .or_else(|| ticket.map(|ticket| (ticket.project_id.clone(), labels::PROJECT_FLYOVER.to_owned())));
+        let ticket = ticket.map(|ticket| (ticket.id.clone(), ticket.title.clone()));
+        let mut buttons = Vec::new();
+        if let Some((id, name)) = project {
+            buttons.push(
+                Button::new("chat-project-flyover")
+                    .ghost()
+                    .icon(IconName::Folder)
+                    .accessibility_label(labels::PROJECT_FLYOVER)
+                    .tooltip(name)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatPageEvent::OpenProjectFlyover(id.clone()))))
+                    .into_any_element(),
+            );
         }
-        cx.emit(ChatPageEvent::BackToDashboard);
+        if let Some((id, title)) = ticket {
+            buttons.push(
+                Button::new("chat-ticket-flyover")
+                    .ghost()
+                    .icon(IconName::File)
+                    .accessibility_label(labels::TICKET_FLYOVER)
+                    .tooltip(title)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatPageEvent::OpenTicketFlyover(id.clone()))))
+                    .into_any_element(),
+            );
+        }
+        buttons
     }
 
     fn ensure_composer(
@@ -471,7 +439,12 @@ impl ChatPage {
         let bridge = self.bridge.clone();
         let runtime = self.runtime.clone();
         let settings = self.surface.assistant_reading.clone();
-        let view = cx.new(|cx| Composer::new(id, bridge, runtime, commands, settings, window, cx));
+        let model_menu: AnyView = self.model_menu.clone().into();
+        let view = cx.new(|cx| {
+            let mut composer = Composer::new(id, bridge, runtime, commands, settings, window, cx);
+            composer.set_leading(model_menu);
+            composer
+        });
         let subscription = cx.subscribe(&view, move |this, _, event: &ComposerEvent, cx| match event {
             ComposerEvent::Expand(expansion) => {
                 let owner = match expansion {
@@ -479,7 +452,6 @@ impl ChatPage {
                 };
                 this.surface.content_expansion(owner, expansion.clone(), cx);
             }
-            ComposerEvent::BackToDashboard => cx.emit(ChatPageEvent::BackToDashboard),
             ComposerEvent::RetireSession(session_id) => this.remove_session(*session_id, cx),
             ComposerEvent::Acknowledge(turn) => this.acknowledge_transcript(turn.clone(), cx),
         });
@@ -584,10 +556,14 @@ impl ChatPage {
             state.set_value(title.clone(), window, cx);
             state
         });
-        self.rename_subscription = Some(cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.rename_draft = input.read(cx).value().to_string();
+        self.rename_subscription = Some(cx.subscribe(&input, |this, input, event: &InputEvent, cx| match event {
+            InputEvent::Change => this.rename_draft = input.read(cx).value().to_string(),
+            InputEvent::PressEnter { .. } => {
+                if let Some(id) = this.rename_input_session {
+                    this.rename_session(id, cx);
+                }
             }
+            _ => {}
         }));
         self.rename_input_session = Some(id);
         self.rename_input = Some(input.clone());
@@ -693,74 +669,64 @@ impl ChatPage {
                 })
         });
     }
-
-    fn render_sessions(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut section = div().flex().flex_col().items_start().gap_2().child(
-            Button::new("chat-session-menu")
-                .outline()
-                .label(labels::SESSION_LIST)
-                .selected(self.session_menu_open)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.session_menu_open = !this.session_menu_open;
-                    cx.notify();
-                })),
-        );
-        if !self.session_menu_open {
-            return section;
-        }
-        match &self.sessions {
-            SessionListLoad::Loading => section = section.child(labels::SESSIONS_LOADING),
-            SessionListLoad::Failed(error) => {
-                section = section
-                    .child(labels::SESSION_LIST_FAILED)
-                    .child(error.to_string())
-                    .child(
-                        Button::new("chat-sessions-retry")
-                            .label(labels::RETRY_SESSIONS)
-                            .on_click(cx.listener(|this, _, _, cx| this.load_sessions(cx))),
-                    );
-            }
-            SessionListLoad::Ready(sessions) if sessions.is_empty() => {
-                section = section.child(labels::NO_SAVED_SESSIONS);
-            }
-            SessionListLoad::Ready(sessions) => {
-                for session in sessions {
-                    let id = session.discuss_session_id;
-                    let title = session_title(session).to_owned();
-                    let saved_session = session.clone();
-                    let selected = self.session_id == Some(id);
-                    section = section.child(
-                        Button::new(labels::session_button_id(id))
-                            .label(title)
-                            .disabled(selected)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.ensure_composer(id, window, cx);
-                                this.select_session(saved_session.clone(), cx);
-                            })),
-                    );
-                }
-            }
-        }
-        section
-    }
-
-    fn render_history(&self, id: DiscussSessionId, cx: &mut Context<Self>) -> AnyElement {
+    /// The transcript for `id`; rendered by its cached [`TranscriptPane`] so typing does not rebuild it.
+    pub(super) fn render_history(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) -> AnyElement {
+        let scroll = self.transcript_scroll.entry(id).or_default().clone();
         let weak = cx.weak_entity();
         let on_action: TranscriptUiHandler = Arc::new(move |action, app| {
             let _ = weak.update(app, |page, cx| match action {
                 TranscriptUiAction::Action(action) => page.transcript_action(action, cx),
                 TranscriptUiAction::Expand(expansion) => page.surface.content_expansion(id, expansion, cx),
                 TranscriptUiAction::RetryHistory(id) => page.retry_restore(id, cx),
+                TranscriptUiAction::RetryMessage(identity) => page.retry_message(id, &identity, cx),
             });
         });
+        let empty = TranscriptControls::default();
+        let assistant_name = self
+            .session_info(id)
+            .map_or_else(|| labels::DEFAULT_AGENT_NAME.to_owned(), labels::agent_display_name);
+        let turn_active = self.bridge.snapshot().ok().is_some_and(|snapshot| {
+            snapshot
+                .sessions
+                .iter()
+                .any(|session| session.id == id && session.turn_active)
+        });
+        let image_dir = self
+            .session_info(id)
+            .and_then(|session| self.image_dirs.get(&session.agent_name))
+            .cloned();
+        let view = TranscriptView {
+            turn_active,
+            image_dir: image_dir.as_deref(),
+            controls: self.transcript_controls.get(&id).unwrap_or(&empty),
+            on_action: &on_action,
+            settings: &self.surface.assistant_reading,
+            assistant_name: &assistant_name,
+        };
         render_transcript_history(
             id,
             self.histories.get(&id),
             self.transcripts.get(&id),
-            self.transcript_controls.get(&id),
-            &on_action,
-            &self.surface.assistant_reading,
+            &view,
+            &scroll,
+            cx,
         )
+    }
+
+    /// Resends the user text that preceded a failed reply through the composer's ordinary send path.
+    fn retry_message(&mut self, id: DiscussSessionId, identity: &TurnIdentity, cx: &mut Context<Self>) {
+        let Some(text) = self
+            .transcripts
+            .get(&id)
+            .and_then(|transcript| transcript.user_text_before(identity))
+        else {
+            return;
+        };
+        if let Some(composer) = self.composers.get(&id) {
+            composer
+                .view
+                .update(cx, |composer, cx| composer.send_text(&text, cx));
+        }
     }
 
     /// Rebuild the Kit selects only when the provider's advertised options change.
@@ -850,6 +816,16 @@ impl ChatPage {
         issues
     }
 
+    fn is_disconnected(&self, id: DiscussSessionId) -> bool {
+        self.reconnect_errors.contains_key(&id)
+            || self.bridge.snapshot().ok().is_some_and(|snapshot| {
+                snapshot
+                    .sessions
+                    .iter()
+                    .any(|session| session.id == id && session.connection_failed())
+            })
+    }
+
     fn reconnect(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
         if let Some(session) = self.session_info(id).cloned() {
             self.reconnect_errors.remove(&id);
@@ -858,299 +834,40 @@ impl ChatPage {
         }
     }
 
-    fn render_launch_limitations(&self, id: DiscussSessionId, cx: &mut Context<Self>) -> Option<Button> {
-        let session = self.session_info(id)?;
-        if session.launch_limitations.is_empty() {
-            return None;
-        }
-        Some(
-            Button::new("chat-launch-limitations")
-                .ghost()
-                .icon(Icon::new(IconName::TriangleAlert).text_color(cx.theme().warning))
-                .accessibility_label(labels::LAUNCH_LIMITATIONS_ACCESSIBLE)
-                .tooltip(labels::launch_limitations(&session.launch_limitations)),
-        )
-    }
-
-    /// The right-aligned header controls: status, tools warning, model, reading and the ⋯ menu.
-    fn render_session_controls(
-        &mut self,
-        id: DiscussSessionId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        self.sync_option_selects(id, window, cx);
-        let snapshot = self.bridge.snapshot().ok();
-        let session = snapshot
-            .as_ref()
-            .and_then(|snapshot| snapshot.sessions.iter().find(|session| session.id == id));
-        let status = match session {
-            None => HeaderStatus::Connecting,
-            Some(session) if session.connection_failed() || self.reconnect_errors.contains_key(&id) => {
-                HeaderStatus::Disconnected
-            }
-            Some(session) if !session.pending.is_empty() => HeaderStatus::Decision,
-            Some(session) if !session.is_ready() => HeaderStatus::Connecting,
-            Some(session) => {
-                let epoch_start = session
-                    .epoch_start_offset
-                    .saturating_sub(session.truncated_events)
-                    .min(session.events.len() as u64) as usize;
-                if latest_stream_activity_is_active(&session.events, epoch_start) {
-                    HeaderStatus::Working
-                } else {
-                    HeaderStatus::Idle
-                }
-            }
-        };
-        let tools = session.and_then(|session| session.mcp_status);
-        let details = SessionDetails {
-            connection: session.map_or(labels::STATUS_CONNECTING, |session| session.phase_label()),
-            tools,
-            agent: self
-                .session_info(id)
-                .map(|session| session.agent_name.clone()),
-            session: id.to_string(),
-        };
-        let theme = cx.theme();
-        let (cyan, yellow, muted) = (theme.cyan, theme.yellow, theme.muted_foreground);
-        let warning = theme.warning;
-
-        let dot = div().size(px(8.0)).rounded_full();
-        let (dot, status_text) = match status {
-            HeaderStatus::Working => (dot.bg(cyan), labels::STATUS_WORKING),
-            HeaderStatus::Idle => (dot.border_1().border_color(muted), labels::STATUS_IDLE),
-            HeaderStatus::Connecting => (dot.border_1().border_color(muted), labels::STATUS_CONNECTING),
-            HeaderStatus::Decision => (dot.bg(yellow), labels::STATUS_DECISION),
-            HeaderStatus::Disconnected => (
-                dot.border_1().border_dashed().border_color(muted),
-                labels::STATUS_DISCONNECTED,
-            ),
-        };
-        let mut row = div().flex().items_center().gap_3().child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .text_color(muted)
-                .child(dot)
-                .child(status_text),
-        );
-        if matches!(status, HeaderStatus::Disconnected) {
-            row = row.child(
-                Button::new("chat-reconnect")
-                    .outline()
-                    .label(labels::RECONNECT)
-                    .on_click(cx.listener(move |this, _, _, cx| this.reconnect(id, cx))),
-            );
-        }
-        if tools == Some(DiscussMcpStatus::Broken) {
-            row = row.child(
-                Button::new("chat-tools-warning")
-                    .ghost()
-                    .icon(Icon::new(IconName::TriangleAlert).text_color(warning))
-                    .tooltip(labels::TOOLS_BROKEN_NOTE),
-            );
-        }
-        if let Some(model) = self.render_model_menu() {
-            row = row.child(model);
-        }
-        row = row.child(
-            Button::new("chat-reading-toggle")
-                .ghost()
-                .icon(IconName::BookOpen)
-                .tooltip(labels::READING_SETTINGS)
-                .selected(self.surface.reading_open)
-                .on_click(cx.listener(|this, _, _, cx| this.surface.toggle_reading(cx))),
-        );
-        row = row.child(self.render_conversation_menu(id, details, window, cx));
-        row.into_any_element()
-    }
-
-    /// Model ▾: one popover holding a select per provider-advertised option.
-    fn render_model_menu(&self) -> Option<AnyElement> {
-        if self.option_selects.is_empty() && self.options.error.is_none() {
-            return None;
-        }
-        let model = self
-            .option_selects
-            .iter()
-            .find(|select| select.category == "model" || select.option_id == "model")
-            .or(self.option_selects.first());
-        let trigger = model.map_or_else(
-            || labels::MODEL.to_owned(),
-            |select| labels::model_button(&select.current_label),
-        );
-        let selects: Vec<_> = self
-            .option_selects
-            .iter()
-            .map(|select| (select.option_id.clone(), select.name.clone(), select.state.clone()))
-            .collect();
-        let loading = self.options.loading;
-        let failed = self.options.error.is_some();
-        Some(
-            Popover::new("chat-model-menu")
-                .anchor(Anchor::TopRight)
-                .trigger(Button::new("chat-model-trigger").outline().label(trigger))
-                .content(move |_, _, _| {
-                    let mut menu = div().flex().flex_col().gap_3().w(px(300.0));
-                    for (option_id, name, state) in &selects {
-                        menu = menu.child(
-                            div().flex().flex_col().gap_1().child(name.clone()).child(
-                                Select::new(state)
-                                    .id(labels::config_select_id(option_id))
-                                    .disabled(loading),
-                            ),
-                        );
-                    }
-                    if loading {
-                        menu = menu.child(labels::OPTIONS_LOADING);
-                    }
-                    if failed {
-                        menu = menu.child(labels::OPTIONS_FAILED);
-                    }
-                    menu
-                })
-                .into_any_element(),
-        )
-    }
-
-    fn render_conversation_menu(
-        &mut self,
-        id: DiscussSessionId,
-        details: SessionDetails,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let rename_input = (self.conversation_menu_open && self.rename_open).then(|| self.rename_input(id, window, cx));
-        let rename_in_flight = self.rename_in_flight;
-        let details = self.details_open.then_some(details);
-        let weak = cx.weak_entity();
-        let on_open = weak.clone();
-        Popover::new("chat-conversation-menu")
-            .anchor(Anchor::TopRight)
-            .open(self.conversation_menu_open)
-            .on_open_change(move |open, _, cx| {
-                let open = *open;
-                let _ = on_open.update(cx, |this, cx| {
-                    this.conversation_menu_open = open;
-                    if !open {
-                        this.rename_open = false;
-                        this.details_open = false;
-                    }
-                    cx.notify();
-                });
-            })
-            .trigger(
-                Button::new("chat-conversation-trigger")
-                    .ghost()
-                    .icon(IconName::Ellipsis)
-                    .tooltip(labels::SESSION_MENU),
-            )
-            .content(move |_, _, cx| {
-                let theme = cx.theme();
-                let (danger, border, selected) = (theme.danger, theme.border, theme.accent);
-                let mut menu = div().flex().flex_col().gap_1().w(px(320.0));
-                if let Some(input) = &rename_input {
-                    let save = weak.clone();
-                    let cancel = weak.clone();
-                    return menu
-                        .gap_2()
-                        .child(
-                            Input::new(input)
-                                .aria_label(labels::RENAME_SESSION)
-                                .w_full(),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .justify_end()
-                                .gap_2()
-                                .child(
-                                    Button::new("chat-rename-cancel")
-                                        .outline()
-                                        .label(labels::CANCEL_RENAME)
-                                        .on_click(move |_, _, cx| {
-                                            let _ = cancel.update(cx, |this, cx| {
-                                                this.rename_open = false;
-                                                cx.notify();
-                                            });
-                                        }),
-                                )
-                                .child(
-                                    Button::new("chat-rename-save")
-                                        .primary()
-                                        .label(labels::SAVE_RENAME)
-                                        .disabled(rename_in_flight)
-                                        .on_click(move |_, _, cx| {
-                                            let _ = save.update(cx, |this, cx| this.rename_session(id, cx));
-                                        }),
-                                ),
-                        )
-                        .into_any_element();
-                }
-                let rename = weak.clone();
-                let remove = weak.clone();
-                let toggle_details = weak.clone();
-                menu = menu
-                    .child(
-                        menu_item("chat-rename", labels::RENAME_SESSION, None, cx).on_click(move |_, _, cx| {
-                            let _ = rename.update(cx, |this, cx| {
-                                this.rename_open = true;
-                                this.rename_input_session = None;
-                                cx.notify();
-                            });
-                        }),
-                    )
-                    .child(
-                        menu_item("chat-remove", labels::REMOVE_SESSION, None, cx)
-                            .text_color(danger)
-                            .on_click(move |_, window, cx| {
-                                let _ = remove.update(cx, |this, cx| this.open_remove_confirmation(id, window, cx));
-                            }),
-                    )
-                    .child(div().h(px(1.0)).w_full().bg(border))
-                    .child(
-                        menu_item(
-                            "chat-session-details",
-                            labels::SESSION_DETAILS,
-                            Some(IconName::Info),
-                            cx,
-                        )
-                        .when(details.is_some(), |item| item.bg(selected))
-                        .on_click(move |_, _, cx| {
-                            let _ = toggle_details.update(cx, |this, cx| {
-                                this.details_open = !this.details_open;
-                                cx.notify();
-                            });
-                        }),
-                    );
-                if let Some(details) = &details {
-                    menu = menu.child(details.render(cx));
-                }
-                menu.into_any_element()
-            })
-            .into_any_element()
-    }
-
     fn render_session(&mut self, id: DiscussSessionId, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.sync_transcript(id);
-        let requests = (!self.embedded_read_only).then(|| self.surface.render_requests(id, window, cx));
-        let history = self.render_history(id, cx);
-        let can_compose = !self.reconnect_errors.contains_key(&id)
-            && (self.created_sessions.contains(&id)
-                || self.session_info(id).is_some_and(|session| {
-                    session
-                        .acp_session_id
-                        .as_deref()
-                        .is_some_and(|id| !id.is_empty())
-                })
-                || self.bridge.snapshot().ok().is_some_and(|snapshot| {
-                    snapshot
-                        .sessions
-                        .iter()
-                        .any(|session| session.id == id && !session.is_inspector && session.accepting_stream())
-                }));
+        let read_only = self.read_only(id);
+        let requests = (!read_only).then(|| self.surface.render_requests(id, window, cx));
+        let pane = self
+            .transcript_panes
+            .entry(id)
+            .or_insert_with(|| {
+                let page = cx.entity();
+                cx.new(|cx| TranscriptPane::new(page, id, cx))
+            })
+            .clone();
+        let history = pane.cached(StyleRefinement::default().flex_1().min_w_0().h_full());
+        let disconnected = self.is_disconnected(id);
+        if let Some(composer) = self.composers.get(&id) {
+            composer
+                .view
+                .update(cx, |composer, cx| composer.set_connection_available(!disconnected, cx));
+        }
+        let has_provider_session = self.session_info(id).is_some_and(|session| {
+            session
+                .acp_session_id
+                .as_deref()
+                .is_some_and(|id| !id.is_empty())
+        });
+        // The message input renders only once this window is attached to the session's worker.
+        let attached = self.created_sessions.contains(&id)
+            || self.bridge.snapshot().ok().is_some_and(|snapshot| {
+                snapshot
+                    .sessions
+                    .iter()
+                    .any(|session| session.id == id && !session.is_inspector)
+            });
+        let can_compose = attached;
         let composer_view = can_compose
             .then(|| self.composers.get(&id).map(|entry| entry.view.clone()))
             .flatten();
@@ -1161,19 +878,23 @@ impl ChatPage {
             .flex_1()
             .min_h_0()
             .child(history);
-        let selected_tool = self
-            .transcript_controls
-            .get(&id)
-            .and_then(TranscriptControls::selected_tool)
-            .cloned()
-            .and_then(|identity| {
-                self.transcripts
-                    .get(&id)?
-                    .tool_call(&identity)
-                    .map(|tool| (tool, identity))
-            });
+        let selected_tool = self.transcripts.get(&id).and_then(|transcript| {
+            let identity = self
+                .transcript_controls
+                .get(&id)?
+                .visible_selected_tool(transcript.items())?;
+            transcript
+                .tool_call(identity)
+                .map(|tool| (tool, identity.clone()))
+        });
         if let Some((tool, identity)) = selected_tool {
-            body = body.child(render_tool_rail(tool, &identity));
+            let close = cx.listener(move |this, _, _, cx| {
+                if let Some(controls) = this.transcript_controls.get_mut(&id) {
+                    controls.close_tool();
+                }
+                cx.notify();
+            });
+            body = body.child(render_tool_rail(tool, &identity, close, cx));
         }
         if let Some(inspector) = composer_view
             .as_ref()
@@ -1184,40 +905,31 @@ impl ChatPage {
         let mut content = div().flex().flex_col().gap_3().flex_1().min_h_0().w_full();
         if self.embedded_session.is_some() {
             let limitation_icon = self.render_launch_limitations(id, cx);
-            if limitation_icon.is_some() || !self.embedded_read_only {
-                let mut row = div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap_3()
-                    .children(limitation_icon);
-                if !self.embedded_read_only {
-                    row = row.child(self.render_session_controls(id, window, cx));
-                }
+            let has_limitations = limitation_icon.is_some();
+            let title = self
+                .fixed_title
+                .as_deref()
+                .or_else(|| self.session_info(id).map(session_title))
+                .unwrap_or(labels::TITLE)
+                .to_owned();
+            let mut row = div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(ticket_heading(title))
+                .children(limitation_icon)
+                .child(div().flex_1());
+            if !read_only {
+                row = row.child(self.render_session_controls(id, window, cx));
+            }
+            // A read-only embedded session shows no row unless it has launch limitations (chat_ui/AGENTS.md).
+            if has_limitations || !read_only {
                 content = content.child(row);
             }
         }
-        if self.surface.reading_open && !self.embedded_read_only {
-            content = content.child(self.surface.reading_view.clone());
-        }
-        let danger = cx.theme().danger;
-        content = content
-            .children(
-                self.session_issues(id)
-                    .into_iter()
-                    .map(|issue| div().text_color(danger).child(issue)),
-            )
-            .children(requests)
-            .child(body);
-        if self.embedded_read_only {
-            content = content.child(crate::application_ui::labels::canvas::HARNESS_DRIVING);
-        } else if let Some(composer) = composer_view {
-            content = content.child(composer);
-        } else if can_compose {
-            content = content.child(labels::COMPOSER_UNAVAILABLE);
-        } else {
-            content = content.child(labels::HISTORY_ONLY_SESSION);
-        }
+        // Questions and permission requests dock between the transcript and the message input.
+        content = content.child(body).children(requests);
+        content = content.child(self.render_input_area(id, composer_view, attached, has_provider_session, cx));
         content.into_any_element()
     }
 }
@@ -1259,26 +971,29 @@ impl Render for ChatPage {
             .and_then(|id| self.session_info(id))
             .map_or(labels::TITLE, session_title)
             .to_owned();
+        let title_element = self.render_title(shown_session, title, window, cx);
         let controls = shown_session.map(|id| self.render_session_controls(id, window, cx));
+        // With no chat open the Resume column lists the saved sessions, so the header needs no menu.
+        let sessions_menu = shown_session.map(|_| self.render_sessions(cx));
         let limitation_icon = shown_session.and_then(|id| self.render_launch_limitations(id, cx));
+        let flyover_buttons = shown_session
+            .map(|id| self.render_flyover_buttons(id, cx))
+            .unwrap_or_default();
+        let has_flyovers = !flyover_buttons.is_empty();
         let theme = cx.theme();
         let header = div()
             .flex()
             .items_center()
             .gap_3()
-            .child(
-                Button::new("chat-back-dashboard")
-                    .ghost()
-                    .icon(IconName::ArrowLeft)
-                    .label(labels::DASHBOARD)
-                    .tooltip(labels::BACK_TO_DASHBOARD)
-                    .on_click(cx.listener(|this, _, _, cx| this.request_back_to_dashboard(cx))),
-            )
-            .child(div().w(px(1.0)).h(px(20.0)).bg(theme.border))
-            .child(ticket_heading(title))
+            .children(flyover_buttons)
+            .when(has_flyovers, |header| {
+                header.child(div().w(px(1.0)).h(px(20.0)).bg(theme.border))
+            })
+            .child(title_element)
             .children(limitation_icon)
             .child(div().flex_1())
-            .children(controls);
+            .children(controls)
+            .children(sessions_menu);
         let mut page = div()
             .size_full()
             .track_focus(&self.surface.page_focus)
@@ -1288,8 +1003,7 @@ impl Render for ChatPage {
             .p(gpui::px(48.0))
             .bg(theme.background)
             .text_color(theme.foreground)
-            .child(header)
-            .child(self.render_sessions(cx));
+            .child(header);
         for provider in &providers_for_render {
             if let Some(failure) = &provider.last_failure {
                 page = page.child(labels::provider_runtime_failure(
@@ -1341,36 +1055,16 @@ impl Render for ChatPage {
                         .on_click(cx.listener(|this, _, window, cx| this.start_new_session_action(window, cx))),
                 ),
                 ProviderLoad::Ready(_) => {
-                    let mut choices = div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(labels::CHOOSE_PROVIDER);
-                    for provider in &providers_for_render {
-                        let name = provider.provider_name.clone();
-                        let status = match provider.status {
-                            ProviderRuntimeStatus::Running => labels::PROVIDER_RUNNING,
-                            ProviderRuntimeStatus::Starting => labels::PROVIDER_STARTING,
-                            ProviderRuntimeStatus::AutoRestarting => labels::PROVIDER_RESTARTING,
-                            ProviderRuntimeStatus::Stopped => labels::PROVIDER_STOPPED,
-                        };
-                        let mark = ProviderMark::new(
-                            acp_registry::icon(&name),
-                            acp_registry::display_name(&name).unwrap_or_else(|| name.clone()),
-                        );
-                        choices = choices
-                            .child(
-                                Button::new(name.clone())
-                                    .outline()
-                                    .child(mark)
-                                    .disabled(self.launching)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.start_selected_provider_action(name.clone(), window, cx);
-                                    })),
-                            )
-                            .child(div().child(status));
-                    }
-                    page.child(choices)
+                    let start = self.render_provider_choices(&providers_for_render, cx);
+                    let resume = self.render_resume_column(cx);
+                    page.child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap(px(48.0))
+                            .child(div().flex_1().min_w_0().child(start))
+                            .child(resume),
+                    )
                 }
             };
         }

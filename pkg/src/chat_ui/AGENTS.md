@@ -17,7 +17,7 @@ Owns the retained chat page, per-session composers, transcript projection, assis
 - The inspector is read-only. There is no child-send API; the composer reserves, admits, starts, and disposes via the bridge, never sending into a child session.
 - Yach does not send a child Cancel to inspectors; disposal is the only child lifecycle operation from the parent. Corv worker execution independence is not guaranteed by this boundary.
 - The nine dashboard tickets are fixed fixture values. Chat does not require fixed messages or fake transcripts to drive them.
-- Launch-limitation disclosure is presentation only. Corv supplies the typed persisted facts; the page renders one icon when the fact set is nonempty — beside the title in standalone chat, in the row above the transcript in embedded chat. A read-only embedded session shows the icon without the mutable session controls, and shows no row when there are no limitations. The page adds no permission policy, fallback or enforcement.
+- Launch-limitation disclosure is presentation only. Corv supplies the typed persisted facts; the page renders one icon when the fact set is nonempty — beside the title in standalone chat, beside the session title in the row above the transcript in embedded chat. A read-only embedded session shows the icon without the mutable session controls, and shows no row when there are no limitations. The page adds no permission policy, fallback or enforcement.
 
 ## Provider and session guards
 

@@ -11,14 +11,15 @@ use corv::{
     ElicitationRequestId, PermissionRequestId,
 };
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render, SharedString,
-    Subscription, Task, Window, div, prelude::*,
+    AnyElement, Context, Entity, EventEmitter, FocusHandle, Focusable as _, FontWeight, IntoElement, KeyDownEvent,
+    ParentElement as _, Render, Subscription, Task, Window, div, prelude::*, px,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _,
+    button::ButtonVariants as _,
     checkbox::Checkbox,
     input::{Input, InputEvent, InputState},
-    select::{Select, SelectEvent, SelectItem, SelectState},
+    radio::Radio,
 };
 use serde_json::{Map, Number, Value};
 use tokio::runtime::Handle;
@@ -75,17 +76,6 @@ impl PendingRequestCard {
         match self {
             Self::Permission { event, .. } | Self::Elicitation { event, .. } => event,
         }
-    }
-
-    fn title(&self) -> &'static str {
-        match self {
-            Self::Permission { .. } => labels::PERMISSION_REQUEST,
-            Self::Elicitation { .. } => labels::ELICITATION_REQUEST,
-        }
-    }
-
-    fn pending_label(&self) -> &'static str {
-        labels::REQUEST_PENDING
     }
 
     fn restricted_schema(&self) -> Option<&DiscussRestrictedFormSchema> {
@@ -219,50 +209,11 @@ pub(super) enum RequestsEvent {
     Acknowledged,
 }
 
-#[derive(Clone)]
-struct FormOption {
-    title: SharedString,
-    description: Option<String>,
-    value: String,
-}
-
-impl SelectItem for FormOption {
-    type Value = String;
-
-    fn title(&self) -> SharedString {
-        self.title.clone()
-    }
-
-    fn value(&self) -> &Self::Value {
-        &self.value
-    }
-
-    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let title = self.title.clone();
-        div()
-            .flex()
-            .flex_col()
-            .child(title)
-            .when_some(self.description.clone(), |this, description| {
-                this.child(div().child(description))
-            })
-    }
-}
-
 enum FieldControl {
     Text(Entity<InputState>),
-    Select {
-        state: Entity<SelectState<Vec<FormOption>>>,
-        value: Option<String>,
-    },
-    Boolean {
-        value: bool,
-        touched: bool,
-    },
-    Multiple {
-        values: Vec<String>,
-        touched: bool,
-    },
+    Select { value: Option<String> },
+    Boolean { value: bool, touched: bool },
+    Multiple { values: Vec<String>, touched: bool },
     Unsupported,
 }
 
@@ -285,11 +236,23 @@ enum RequestFailure {
     Task,
 }
 
+/// One question of a form: a field, plus its free-text companion when the provider sent one.
+#[derive(Clone, Copy)]
+struct Step {
+    field: usize,
+    other: Option<usize>,
+}
+
 struct RequestCardState {
     card: PendingRequestCard,
     fields: Vec<RequestField>,
     schema_supported: bool,
     status: RequestStatus,
+    steps: Vec<Step>,
+    step: usize,
+    /// Select fields whose "Something else" row is chosen instead of an offered option.
+    other_chosen: HashSet<usize>,
+    focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
     _task: Option<Task<()>>,
 }
@@ -328,14 +291,47 @@ impl RequestCardState {
             (Vec::new(), false)
         };
 
+        let steps = form_steps(&fields);
         Self {
             card,
             fields,
             schema_supported,
             status: RequestStatus::Ready,
+            steps,
+            step: 0,
+            other_chosen: HashSet::new(),
+            focus: cx.focus_handle(),
             _subscriptions: subscriptions,
             _task: None,
         }
+    }
+
+    fn current(&self) -> Option<Step> {
+        self.steps.get(self.step).copied()
+    }
+
+    fn last_step(&self) -> bool {
+        self.step + 1 >= self.steps.len()
+    }
+
+    /// Choices on the current step: offered options, then the free-text row when it has a companion.
+    fn choice_count(&self) -> usize {
+        let Some(step) = self.current() else {
+            return 0;
+        };
+        match &self.fields[step.field].control {
+            FieldControl::Select { .. } | FieldControl::Multiple { .. } => {
+                self.fields[step.field].definition.options.len() + usize::from(step.other.is_some())
+            }
+            _ => 0,
+        }
+    }
+
+    fn companion_primary(&self, field: usize) -> Option<usize> {
+        self.steps
+            .iter()
+            .find(|step| step.other == Some(field))
+            .map(|step| step.field)
     }
 
     fn busy(&self) -> bool {
@@ -345,6 +341,31 @@ impl RequestCardState {
     fn supported(&self) -> bool {
         self.schema_supported && self.fields.iter().all(|field| field.supported)
     }
+}
+
+/// Groups each `<name>_custom` free-text field with the choice field `<name>` it answers for.
+fn form_steps(fields: &[RequestField]) -> Vec<Step> {
+    let companion = |primary: &RequestField| {
+        fields.iter().position(|candidate| {
+            !primary.definition.options.is_empty()
+                && candidate.definition.options.is_empty()
+                && candidate
+                    .definition
+                    .name
+                    .strip_suffix("_custom")
+                    .is_some_and(|name| name == primary.definition.name)
+        })
+    };
+    let companions = fields.iter().filter_map(companion).collect::<HashSet<_>>();
+    fields
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !companions.contains(index))
+        .map(|(index, field)| Step {
+            field: index,
+            other: companion(field),
+        })
+        .collect()
 }
 
 impl RequestField {
@@ -405,32 +426,27 @@ impl RequestField {
                         state
                     });
                     let field_key = key.clone();
-                    subscriptions.push(cx.subscribe(&input, move |this, _, event, cx| {
-                        if matches!(event, InputEvent::Change) {
-                            this.clear_field_error(&field_key, field_index, cx);
-                        }
+                    subscriptions.push(cx.subscribe(&input, move |this, _, event, cx| match event {
+                        InputEvent::Change => this.text_changed(&field_key, field_index, cx),
+                        InputEvent::PressEnter { .. } => this.advance(&field_key, cx),
+                        _ => {}
                     }));
                     FieldControl::Text(input)
                 }
             }
             DiscussRestrictedFormFieldType::String => {
-                let options = form_options(definition);
                 let default = default.and_then(Value::as_str).map(str::to_owned);
-                let selected_index = default
-                    .as_ref()
-                    .and_then(|value| options.iter().position(|option| &option.value == value))
-                    .map(gpui_kit::component::IndexPath::new);
-                if default.as_ref().is_some_and(|_| selected_index.is_none()) {
+                let offered = default.as_ref().is_none_or(|value| {
+                    definition
+                        .options
+                        .iter()
+                        .any(|option| &option.value == value)
+                });
+                if offered {
+                    FieldControl::Select { value: default }
+                } else {
                     field.supported = false;
                     FieldControl::Unsupported
-                } else {
-                    let state = cx.new(|cx| SelectState::new(options, selected_index, window, cx));
-                    let field_key = key.clone();
-                    subscriptions.push(cx.subscribe(&state, move |this, _, event, cx| {
-                        let SelectEvent::Confirm(value) = event;
-                        this.update_select_value(&field_key, field_index, value.clone(), cx);
-                    }));
-                    FieldControl::Select { state, value: default }
                 }
             }
             DiscussRestrictedFormFieldType::Number | DiscussRestrictedFormFieldType::Integer
@@ -453,10 +469,10 @@ impl RequestField {
                         state
                     });
                     let field_key = key.clone();
-                    subscriptions.push(cx.subscribe(&input, move |this, _, event, cx| {
-                        if matches!(event, InputEvent::Change) {
-                            this.clear_field_error(&field_key, field_index, cx);
-                        }
+                    subscriptions.push(cx.subscribe(&input, move |this, _, event, cx| match event {
+                        InputEvent::Change => this.text_changed(&field_key, field_index, cx),
+                        InputEvent::PressEnter { .. } => this.advance(&field_key, cx),
+                        _ => {}
                     }));
                     FieldControl::Text(input)
                 }
@@ -608,32 +624,6 @@ impl RequestField {
     }
 }
 
-fn form_options(field: &DiscussRestrictedFormField) -> Vec<FormOption> {
-    field
-        .options
-        .iter()
-        .map(|option| FormOption {
-            title: option
-                .title
-                .clone()
-                .unwrap_or_else(|| option.value.clone())
-                .into(),
-            description: option.description.clone(),
-            value: option.value.clone(),
-        })
-        .collect()
-}
-
-fn field_type_label(field_type: DiscussRestrictedFormFieldType) -> &'static str {
-    match field_type {
-        DiscussRestrictedFormFieldType::String => labels::REQUEST_TEXT_FIELD,
-        DiscussRestrictedFormFieldType::Number => labels::REQUEST_NUMBER_FIELD,
-        DiscussRestrictedFormFieldType::Integer => labels::REQUEST_INTEGER_FIELD,
-        DiscussRestrictedFormFieldType::Boolean => labels::REQUEST_BOOLEAN_FIELD,
-        DiscussRestrictedFormFieldType::Array => labels::REQUEST_ARRAY_FIELD,
-    }
-}
-
 enum RequestOperation {
     Permission(AnswerPermissionInput),
     Elicitation(AnswerElicitationInput),
@@ -705,7 +695,10 @@ impl RequestsView {
                 state.card = card;
                 state
             } else {
-                RequestCardState::new(card, window, cx)
+                // A new question takes keyboard focus so its number keys and Enter work at once.
+                let state = RequestCardState::new(card, window, cx);
+                window.focus(&state.focus, cx);
+                state
             };
             order.push(key.clone());
             self.cards.insert(key, state);
@@ -726,26 +719,101 @@ impl RequestsView {
         }
     }
 
-    fn update_select_value(
-        &mut self,
-        key: &RequestKey,
-        field_index: usize,
-        value: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
+    /// Typing into a choice's free-text companion chooses "Something else" for that question.
+    fn text_changed(&mut self, key: &RequestKey, field_index: usize, cx: &mut Context<Self>) {
+        if let Some(card) = self.cards.get_mut(key)
+            && let Some(primary) = card.companion_primary(field_index)
+            && let FieldControl::Text(input) = &card.fields[field_index].control
+            && !input.read(cx).value().is_empty()
+        {
+            card.other_chosen.insert(primary);
+            if let FieldControl::Select { value } = &mut card.fields[primary].control {
+                *value = None;
+            }
+        }
+        self.clear_field_error(key, field_index, cx);
+    }
+
+    /// Picks choice `choice` on the current step: an offered option, or the free-text row after them.
+    fn choose(&mut self, key: &RequestKey, choice: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(card) = self.cards.get_mut(key) else {
             return;
         };
-        let Some(field) = card.fields.get_mut(field_index) else {
+        let Some(step) = card.current() else {
             return;
         };
-        if let FieldControl::Select { value: selected, .. } = &mut field.control {
-            *selected = value;
-            field.error = None;
-            if matches!(&card.status, RequestStatus::Failed(_)) {
-                card.status = RequestStatus::Ready;
+        if card.busy() || choice >= card.choice_count() {
+            return;
+        }
+        let options = card.fields[step.field].definition.options.clone();
+        match (&mut card.fields[step.field].control, options.get(choice)) {
+            (FieldControl::Select { value }, Some(option)) => {
+                *value = Some(option.value.clone());
+                card.other_chosen.remove(&step.field);
             }
+            (FieldControl::Select { value }, None) => {
+                *value = None;
+                card.other_chosen.insert(step.field);
+                if let Some(other) = step.other
+                    && let FieldControl::Text(input) = &card.fields[other].control
+                {
+                    let focus = input.read(cx).focus_handle(cx);
+                    window.focus(&focus, cx);
+                }
+            }
+            (FieldControl::Multiple { values, touched }, Some(option)) => {
+                if !values.contains(&option.value) {
+                    values.push(option.value.clone());
+                } else {
+                    values.retain(|value| value != &option.value);
+                }
+                *touched = true;
+            }
+            _ => {}
+        }
+        card.fields[step.field].error = None;
+        if matches!(&card.status, RequestStatus::Failed(_)) {
+            card.status = RequestStatus::Ready;
+        }
+        cx.notify();
+    }
+
+    /// Next question, or submit on the last one.
+    fn advance(&mut self, key: &RequestKey, cx: &mut Context<Self>) {
+        let Some(card) = self.cards.get_mut(key) else {
+            return;
+        };
+        if card.last_step() {
+            self.submit_elicitation(key, cx);
+        } else {
+            card.step += 1;
             cx.notify();
+        }
+    }
+
+    fn back(&mut self, key: &RequestKey, cx: &mut Context<Self>) {
+        if let Some(card) = self.cards.get_mut(key) {
+            card.step = card.step.saturating_sub(1);
+            cx.notify();
+        }
+    }
+
+    fn handle_card_key(&mut self, key: &RequestKey, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(card) = self.cards.get(key) else {
+            return;
+        };
+        if !card.focus.is_focused(window) {
+            return;
+        }
+        match event.keystroke.key.as_str() {
+            "enter" => self.advance(key, cx),
+            digit => {
+                if let Ok(number) = digit.parse::<usize>()
+                    && number >= 1
+                {
+                    self.choose(key, number - 1, window, cx);
+                }
+            }
         }
     }
 
@@ -771,35 +839,6 @@ impl RequestsView {
         }
     }
 
-    fn update_multiple(
-        &mut self,
-        key: &RequestKey,
-        field_index: usize,
-        option: &str,
-        selected: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(card) = self.cards.get_mut(key) else {
-            return;
-        };
-        let Some(field) = card.fields.get_mut(field_index) else {
-            return;
-        };
-        if let FieldControl::Multiple { values, touched } = &mut field.control {
-            if selected && !values.iter().any(|value| value == option) {
-                values.push(option.to_owned());
-            } else if !selected {
-                values.retain(|value| value != option);
-            }
-            *touched = true;
-            field.error = None;
-            if matches!(&card.status, RequestStatus::Failed(_)) {
-                card.status = RequestStatus::Ready;
-            }
-            cx.notify();
-        }
-    }
-
     fn submit_elicitation(&mut self, key: &RequestKey, cx: &mut Context<Self>) {
         let Some(card) = self.cards.get_mut(key) else {
             return;
@@ -809,7 +848,21 @@ impl RequestsView {
         }
         let mut content = Map::new();
         let mut first_invalid = None;
+        let other_chosen = card.other_chosen.clone();
+        let companions = card
+            .steps
+            .iter()
+            .filter_map(|step| step.other.map(|other| (other, step.field)))
+            .collect::<HashMap<_, _>>();
         for (index, field) in card.fields.iter_mut().enumerate() {
+            // A companion answers only when its question chose "Something else"; the choice then stays unset.
+            if companions
+                .get(&index)
+                .is_some_and(|primary| !other_chosen.contains(primary))
+                || other_chosen.contains(&index)
+            {
+                continue;
+            }
             match field.value(cx) {
                 Ok(Some(value)) => {
                     content.insert(field.definition.name.clone(), value);
@@ -821,7 +874,11 @@ impl RequestsView {
                 }
             }
         }
-        if first_invalid.is_some() {
+        if let Some(invalid) = first_invalid {
+            let owner = companions.get(&invalid).copied().unwrap_or(invalid);
+            if let Some(step) = card.steps.iter().position(|step| step.field == owner) {
+                card.step = step;
+            }
             cx.notify();
             return;
         }
@@ -928,204 +985,379 @@ impl RequestsView {
         cx.notify();
     }
 
-    fn render_field(
+    /// The current question: its text, any constraints, and its control.
+    fn render_step(
         &self,
         key: &RequestKey,
-        index: usize,
-        field: &RequestField,
-        busy: bool,
+        state: &RequestCardState,
+        message: &str,
+        step: Step,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let title = field
-            .definition
-            .title
-            .as_deref()
-            .unwrap_or(&field.definition.name)
-            .to_owned();
-        let mut row = div().flex().flex_col().gap_1();
-        if !matches!(field.definition.field_type, DiscussRestrictedFormFieldType::Boolean) {
-            row = row
-                .child(title.clone())
-                .child(field_type_label(field.definition.field_type));
-        }
+        let theme = cx.theme();
+        let (muted, border, primary, selection, danger) = (
+            theme.muted_foreground,
+            theme.border,
+            theme.primary,
+            theme.selection,
+            theme.danger,
+        );
+        let busy = state.busy();
+        let field = &state.fields[step.field];
+        let definition = &field.definition;
+        // Single questions carry their text in the message; several questions carry it per field.
+        let question = definition
+            .description
+            .clone()
+            .filter(|_| state.steps.len() > 1 || message.is_empty())
+            .or_else(|| (!message.is_empty()).then(|| message.to_owned()))
+            .or_else(|| definition.title.clone())
+            .unwrap_or_else(|| definition.name.clone());
+        let mut body = div().flex().flex_col().gap(px(12.0)).child(
+            div()
+                .text_size(px(16.0))
+                .font_weight(FontWeight::MEDIUM)
+                .child(question.clone()),
+        );
+        let mut notes = Vec::new();
         if field.required {
-            row = row.child(div().child(labels::REQUEST_REQUIRED_MARKER));
+            notes.push(labels::REQUEST_REQUIRED_MARKER.to_owned());
         }
-        if let Some(description) = &field.definition.description {
-            row = row.child(div().child(description.clone()));
+        if let Some(pattern) = &definition.pattern {
+            notes.push(labels::request_field_pattern(pattern));
         }
-        if let Some(pattern) = &field.definition.pattern {
-            row = row.child(div().child(labels::request_field_pattern(pattern)));
+        if let Some(minimum) = definition.min {
+            notes.push(labels::request_field_minimum(minimum));
         }
-        if let Some(minimum) = field.definition.min {
-            row = row.child(div().child(labels::request_field_minimum(minimum)));
+        if let Some(maximum) = definition.max {
+            notes.push(labels::request_field_maximum(maximum));
         }
-        if let Some(maximum) = field.definition.max {
-            row = row.child(div().child(labels::request_field_maximum(maximum)));
+        if !notes.is_empty() {
+            body = body.child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .text_size(px(12.0))
+                    .text_color(muted)
+                    .children(notes),
+            );
         }
-        row = match &field.control {
-            FieldControl::Text(input) => row.child(
-                Input::new(input)
-                    .id(key.control_id("input", Some(index), None))
-                    .aria_label(title.clone())
-                    .disabled(busy),
-            ),
-            FieldControl::Select { state, .. } => row.child(
-                Select::new(state)
-                    .placeholder(labels::REQUEST_SELECT_OPTION)
-                    .accessibility_label(title)
-                    .disabled(busy),
-            ),
-            FieldControl::Boolean { value, .. } => {
-                let key = key.clone();
-                row.child(
-                    Checkbox::new(key.control_id("boolean", Some(index), None))
-                        .label(title.clone())
-                        .checked(*value)
-                        .disabled(busy)
-                        .on_change(cx.listener(move |this, checked, _, cx| {
-                            this.update_boolean(&key, index, *checked, cx);
-                        })),
-                )
-            }
-            FieldControl::Multiple { values, .. } => {
-                for (option_index, option) in field.definition.options.iter().enumerate() {
-                    let option_value = option.value.clone();
-                    let key = key.clone();
-                    let title = option.title.clone().unwrap_or_else(|| option.value.clone());
-                    row = row.child(
-                        Checkbox::new(key.control_id("option", Some(index), Some(option_index)))
-                            .label(title)
-                            .checked(values.contains(&option_value))
-                            .disabled(busy)
-                            .on_change(cx.listener(move |this, checked, _, cx| {
-                                this.update_multiple(&key, index, &option_value, *checked, cx);
-                            })),
-                    );
-                    if let Some(description) = &option.description {
-                        row = row.child(div().child(description.clone()));
-                    }
-                }
-                row
-            }
-            FieldControl::Unsupported => row.child(div().child(labels::REQUEST_UNSUPPORTED_FIELD)),
+        let row = |id: String, selected: bool| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .min_h(px(40.0))
+                .px(px(12.0))
+                .border_1()
+                .rounded(px(2.0))
+                .cursor_pointer()
+                .border_color(if selected { primary } else { border })
+                .when(selected, |row| row.bg(selection))
         };
-        if let Some(error) = field.error {
-            row = row.child(div().child(error));
-        }
-        row.into_any_element()
+        let control = match &field.control {
+            FieldControl::Select { .. } | FieldControl::Multiple { .. } if !definition.options.is_empty() => {
+                let multiple = matches!(field.control, FieldControl::Multiple { .. });
+                let mut list = div().flex().flex_col().gap(px(6.0));
+                for (index, option) in definition.options.iter().enumerate() {
+                    let selected = match &field.control {
+                        FieldControl::Select { value } => value.as_deref() == Some(option.value.as_str()),
+                        FieldControl::Multiple { values, .. } => values.contains(&option.value),
+                        _ => false,
+                    };
+                    let title = option.title.clone().unwrap_or_else(|| option.value.clone());
+                    let mark = if multiple {
+                        Checkbox::new(key.control_id("mark", Some(step.field), Some(index)))
+                            .checked(selected)
+                            .into_any_element()
+                    } else {
+                        Radio::new(key.control_id("mark", Some(step.field), Some(index)))
+                            .checked(selected)
+                            .into_any_element()
+                    };
+                    let card_key = key.clone();
+                    list = list.child(
+                        row(key.control_id("option", Some(step.field), Some(index)), selected)
+                            .child(mark)
+                            .child(
+                                div()
+                                    .w(px(180.0))
+                                    .flex_shrink_0()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(title),
+                            )
+                            .children(option.description.clone().map(|description| {
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(13.0))
+                                    .text_color(muted)
+                                    .child(description)
+                            }))
+                            .when(!busy, |row| {
+                                row.on_click(
+                                    cx.listener(move |this, _, window, cx| this.choose(&card_key, index, window, cx)),
+                                )
+                            }),
+                    );
+                }
+                if let Some(other) = step.other
+                    && let FieldControl::Text(input) = &state.fields[other].control
+                {
+                    let chosen = state.other_chosen.contains(&step.field);
+                    let card_key = key.clone();
+                    let choice = definition.options.len();
+                    list = list.child(
+                        row(key.control_id("other", Some(step.field), None), chosen)
+                            .child(Radio::new(key.control_id("other-mark", Some(step.field), None)).checked(chosen))
+                            .child(
+                                div()
+                                    .w(px(180.0))
+                                    .flex_shrink_0()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(labels::QUESTION_OTHER),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().py(px(4.0)).child(
+                                    Input::new(input)
+                                        .id(key.control_id("input", Some(other), None))
+                                        .aria_label(labels::QUESTION_OTHER)
+                                        .disabled(busy),
+                                ),
+                            )
+                            .when(!busy, |row| {
+                                row.on_click(
+                                    cx.listener(move |this, _, window, cx| this.choose(&card_key, choice, window, cx)),
+                                )
+                            }),
+                    );
+                }
+                list.into_any_element()
+            }
+            FieldControl::Text(input) => Input::new(input)
+                .id(key.control_id("input", Some(step.field), None))
+                .aria_label(question)
+                .disabled(busy)
+                .into_any_element(),
+            FieldControl::Boolean { value, .. } => {
+                let card_key = key.clone();
+                let index = step.field;
+                Checkbox::new(key.control_id("boolean", Some(index), None))
+                    .label(
+                        definition
+                            .title
+                            .clone()
+                            .unwrap_or_else(|| definition.name.clone()),
+                    )
+                    .checked(*value)
+                    .disabled(busy)
+                    .on_change(cx.listener(move |this, checked, _, cx| {
+                        this.update_boolean(&card_key, index, *checked, cx);
+                    }))
+                    .into_any_element()
+            }
+            _ => div()
+                .text_size(px(13.0))
+                .text_color(muted)
+                .child(labels::REQUEST_UNSUPPORTED_FIELD)
+                .into_any_element(),
+        };
+        body = body.child(control);
+        let errors = [Some(step.field), step.other]
+            .into_iter()
+            .flatten()
+            .filter_map(|index| state.fields[index].error);
+        body.children(errors.map(|error| div().text_size(px(12.0)).text_color(danger).child(error)))
+            .into_any_element()
     }
 
     fn render_card(&self, key: &RequestKey, state: &RequestCardState, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, border, primary, background, danger) = (
+            theme.muted_foreground,
+            theme.border,
+            theme.primary,
+            theme.background,
+            theme.danger,
+        );
         let busy = state.busy();
+        let card_key = key.clone();
         let mut card = div()
+            .id(key.control_id("card", None, None))
+            .track_focus(&state.focus)
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                this.handle_card_key(&card_key, event, window, cx)
+            }))
             .flex()
             .flex_col()
-            .gap_2()
-            .p_3()
+            .gap(px(16.0))
+            .p(px(16.0))
             .border_1()
-            .border_color(cx.theme().border)
-            .child(state.card.title())
-            .child(state.card.pending_label());
+            .border_color(border)
+            .rounded(px(4.0))
+            .bg(background);
+        let button = |control: &str| Button::new(key.control_id(control, None, None)).disabled(busy);
+        let listener = |action: fn(&mut Self, &RequestKey, &mut Context<Self>)| {
+            let key = key.clone();
+            cx.listener(move |this: &mut Self, _, _, cx| action(this, &key, cx))
+        };
+        let mut left = div().flex().items_center().gap(px(12.0));
+        let mut right = div().flex().items_center().gap(px(8.0));
         match state.card.event().as_ref() {
             DiscussStreamEvent::PermissionRequested { payload, .. } => {
-                if let Some(details) = labels::request_tool_details(
+                let question = labels::request_tool_details(
                     payload.tool_call.fields.title.as_deref(),
                     payload.tool_call.fields.name.as_deref(),
-                ) {
-                    card = card.child(details);
-                }
-                let mut options = div().flex().flex_wrap().gap_2();
-                for (option_index, option) in payload.options.iter().enumerate() {
-                    let option_id = option.option_id.to_string();
-                    options = options.child(
-                        Button::new(key.control_id("option", None, Some(option_index)))
-                            .label(option.name.clone())
-                            .disabled(busy)
-                            .on_click(cx.listener({
-                                let key = key.clone();
-                                move |this, _, _, cx| this.answer_permission(&key, Some(option_id.clone()), cx)
-                            })),
+                )
+                .unwrap_or_else(|| labels::PERMISSION_REQUEST.to_owned());
+                card = card.child(
+                    div()
+                        .text_size(px(16.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(question),
+                );
+                if payload.options.is_empty() {
+                    card = card.child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(muted)
+                            .child(labels::REQUEST_NO_PERMISSION_OPTIONS),
                     );
                 }
-                if payload.options.is_empty() {
-                    card = card.child(labels::REQUEST_NO_PERMISSION_OPTIONS);
-                }
-                card = card.child(options).child(
-                    Button::new(key.control_id("cancel", None, None))
+                left = left.child(
+                    button("cancel")
+                        .text()
                         .label(labels::REQUEST_CANCEL)
-                        .disabled(busy)
                         .on_click(cx.listener({
                             let key = key.clone();
                             move |this, _, _, cx| this.answer_permission(&key, None, cx)
                         })),
                 );
+                for (option_index, option) in payload.options.iter().enumerate() {
+                    let option_id = option.option_id.to_string();
+                    let key = key.clone();
+                    let choice =
+                        Button::new(key.control_id("option", None, Some(option_index)))
+                            .label(option.name.clone())
+                            .disabled(busy)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.answer_permission(&key, Some(option_id.clone()), cx)
+                            }));
+                    right = right.child(if option_index == 0 {
+                        choice.primary()
+                    } else {
+                        choice.outline()
+                    });
+                }
             }
             DiscussStreamEvent::ElicitationRequested { payload, .. } => {
-                card = card.child(payload.message.clone());
-                if let Some(schema) = state.card.restricted_schema() {
-                    if let Some(title) = &schema.title {
-                        card = card.child(title.clone());
+                match state.current().filter(|_| state.supported()) {
+                    Some(step) => card = card.child(self.render_step(key, state, &payload.message, step, cx)),
+                    None => {
+                        card = card
+                            .child(
+                                div()
+                                    .text_size(px(16.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(payload.message.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .text_color(muted)
+                                    .child(labels::REQUEST_UNSUPPORTED_FORM),
+                            )
                     }
-                    if let Some(description) = &schema.description {
-                        card = card.child(description.clone());
-                    }
-                    for (index, field) in state.fields.iter().enumerate() {
-                        card = card.child(self.render_field(key, index, field, busy, cx));
-                    }
-                    if !state.supported() {
-                        card = card.child(labels::REQUEST_UNSUPPORTED_FORM);
-                    }
-                    card = card.child(
-                        Button::new(key.control_id("submit", None, None))
-                            .label(labels::REQUEST_SUBMIT)
-                            .disabled(busy || !state.supported())
-                            .on_click(cx.listener({
-                                let key = key.clone();
-                                move |this, _, _, cx| this.submit_elicitation(&key, cx)
-                            })),
+                }
+                if state.steps.len() > 1 {
+                    let dots = (0..state.steps.len()).map(|index| {
+                        div()
+                            .size(px(6.0))
+                            .rounded_full()
+                            .bg(if index == state.step { primary } else { border })
+                    });
+                    left = left.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .text_size(px(12.0))
+                            .text_color(muted)
+                            .child(labels::question_progress(state.step + 1, state.steps.len()))
+                            .children(dots),
                     );
-                    if state.supported() {
-                        card = card.child(
-                            Button::new(key.control_id("decline", None, None))
-                                .label(labels::REQUEST_DECLINE)
-                                .disabled(busy)
-                                .on_click(cx.listener({
-                                    let key = key.clone();
-                                    move |this, _, _, cx| {
-                                        this.answer_elicitation(&key, DiscussElicitationAnswer::Decline, cx)
-                                    }
-                                })),
+                }
+                left = left.child(
+                    button("cancel")
+                        .text()
+                        .label(labels::REQUEST_CANCEL)
+                        .on_click(listener(Self::cancel_elicitation)),
+                );
+                let choices = state.choice_count();
+                if choices > 0 {
+                    left = left.child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(muted)
+                            .child(labels::question_keys_hint(choices.min(9))),
+                    );
+                }
+                if state.supported() {
+                    if state.step > 0 {
+                        right = right.child(
+                            button("back")
+                                .outline()
+                                .label(labels::QUESTION_BACK)
+                                .on_click(listener(Self::back)),
                         );
                     }
-                } else {
-                    card = card.child(labels::REQUEST_UNSUPPORTED_FORM);
+                    let decline_key = key.clone();
+                    right = right
+                        .child(
+                            button("decline")
+                                .outline()
+                                .label(labels::REQUEST_DECLINE)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.answer_elicitation(&decline_key, DiscussElicitationAnswer::Decline, cx)
+                                })),
+                        )
+                        .child(
+                            button("submit")
+                                .primary()
+                                .label(if state.last_step() {
+                                    labels::REQUEST_SUBMIT
+                                } else {
+                                    labels::QUESTION_NEXT
+                                })
+                                .on_click(listener(Self::advance)),
+                        );
                 }
-                card = card.child(
-                    Button::new(key.control_id("cancel", None, None))
-                        .label(labels::REQUEST_CANCEL)
-                        .disabled(busy)
-                        .on_click(cx.listener({
-                            let key = key.clone();
-                            move |this, _, _, cx| this.cancel_elicitation(&key, cx)
-                        })),
-                );
             }
             _ => return div().into_any_element(),
         }
-        match &state.status {
-            RequestStatus::Ready => {}
-            RequestStatus::Submitting => card = card.child(labels::REQUEST_SUBMITTING),
+        let status = match &state.status {
+            RequestStatus::Ready => None,
+            RequestStatus::Submitting => Some((labels::REQUEST_SUBMITTING.to_owned(), muted)),
             RequestStatus::Failed(RequestFailure::Bridge(error)) => {
-                card = card
-                    .child(labels::REQUEST_ACTION_FAILED)
-                    .child(error.to_string());
+                Some((labels::request_action_failed(&error.to_string()), danger))
             }
-            RequestStatus::Failed(RequestFailure::Task) => {
-                card = card.child(labels::REQUEST_ACTION_FAILED);
-            }
-        }
-        card.into_any_element()
+            RequestStatus::Failed(RequestFailure::Task) => Some((labels::REQUEST_ACTION_FAILED.to_owned(), danger)),
+        };
+        card.children(status.map(|(text, color)| div().text_size(px(12.0)).text_color(color).child(text)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(left)
+                    .child(right),
+            )
+            .into_any_element()
     }
 }
 

@@ -383,6 +383,7 @@ impl Actor {
                     delegation_id,
                     interactive_launch,
                     interactive_subject,
+                    session_name,
                 } = request.payload
                 else {
                     unreachable!()
@@ -416,6 +417,7 @@ impl Actor {
                     definition,
                     interactive_launch,
                     interactive_subject,
+                    session_name,
                     transfer_grants: vec![super::delegation::TransferGrant {
                         transfer_id,
                         requester: executor.clone(),

@@ -1,0 +1,501 @@
+//! Subagent inspection: opening, binding and disposing a read-only viewer of one subagent's session.
+
+use std::sync::Arc;
+
+use corv::{DiscussSessionId, DiscussStreamEvent, DiscussSubagentRecord, DiscussUtilityPayload, InspectorBinding};
+use gpui::{
+    Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render, Subscription, Task, Window, div, prelude::*,
+};
+use gpui_kit::component::Disableable as _;
+use tokio::{runtime::Handle, sync::oneshot};
+
+use super::{Composer, ComposerEvent, reported_subagent_state};
+use crate::{
+    application_runtime::AssistantReadingSettings,
+    application_ui::{components::Button, labels::chat as labels},
+    bridges::{BridgeError, DiscussBridge},
+    chat_ui::{
+        tool_rail::render_tool_rail,
+        transcript::{
+            TranscriptAction, TranscriptControls, TranscriptExpansion, TranscriptUiAction, TranscriptUiHandler,
+            TranscriptView, render_transcript,
+        },
+        view_model::TranscriptProjection,
+    },
+};
+
+pub(super) struct InspectorSurface {
+    pub(super) viewer_session_id: DiscussSessionId,
+    pub(super) capture_id: String,
+    pub(super) view: Entity<InspectorView>,
+    pub(super) _events: Subscription,
+    pub(super) disposing: bool,
+    pub(super) disposal_generation: u64,
+}
+
+pub(super) fn retry_inspector_disposal(bridge: DiscussBridge, runtime: Handle, viewer: DiscussSessionId) {
+    runtime.spawn(async move {
+        if bridge.dispose_inspector(viewer).await.is_err() && bridge.dispose_inspector(viewer).await.is_err() {
+            tracing::error!(%viewer, "Inspector disposal retry failed after its composer was released");
+        }
+    });
+}
+
+impl Composer {
+    pub(super) fn open_inspector(&mut self, subagent: DiscussSubagentRecord, cx: &mut Context<Self>) {
+        if self.retire_after_disposal || self.inspector_opening || subagent.child_session_id.is_none() {
+            return;
+        }
+        if self
+            .inspector
+            .as_ref()
+            .is_some_and(|inspector| inspector.capture_id == subagent.capture_id)
+        {
+            return;
+        }
+        self.inspector_generation = self.inspector_generation.wrapping_add(1);
+        self.pending_inspector = Some(subagent);
+        if let Some(inspector) = &self.inspector {
+            self.dispose_inspector(inspector.viewer_session_id, cx);
+        } else {
+            self.start_pending_inspector(cx);
+        }
+    }
+
+    pub(super) fn start_pending_inspector(&mut self, cx: &mut Context<Self>) {
+        let Some(subagent) = self.pending_inspector.take() else {
+            return;
+        };
+        let Some(child_session_id) = subagent.child_session_id.clone() else {
+            return;
+        };
+        let parent_session_id = self.session_id;
+        let generation = self.inspector_generation;
+        self.inspector_opening = true;
+        self.inspector_error = false;
+        let bridge = self.bridge.clone();
+        let runtime = self.runtime.clone();
+        let cleanup_bridge = bridge.clone();
+        let cleanup_runtime = runtime.clone();
+        let failed_request_subagent = subagent.clone();
+        let (tx, rx) = oneshot::channel();
+        runtime.spawn(async move {
+            let _ = tx.send((
+                subagent,
+                bridge
+                    .open_inspector(parent_session_id, child_session_id)
+                    .await,
+            ));
+        });
+        cx.spawn(async move |weak, app| {
+            let (subagent, result) = rx
+                .await
+                .unwrap_or((failed_request_subagent, Err(BridgeError::ServiceUnavailable)));
+            let mut completion = Some((subagent, result));
+            let update = weak.update(app, |this, cx| {
+                let Some((subagent, result)) = completion.take() else {
+                    return;
+                };
+                let stale = !inspector_request_is_current(
+                    parent_session_id,
+                    generation,
+                    this.session_id,
+                    this.inspector_generation,
+                );
+                this.inspector_opening = false;
+                match result {
+                    Ok(binding) if stale => this.dispose_late_binding(binding, subagent, cx),
+                    Ok(binding) => this.install_inspector(binding, subagent, cx),
+                    Err(_) if stale => this.finish_pending_action(cx),
+                    Err(_) => {
+                        this.inspector_error = true;
+                        this.finish_pending_action(cx);
+                        cx.notify();
+                    }
+                }
+            });
+            if update.is_err()
+                && let Some((_, Ok(binding))) = completion.take()
+            {
+                retry_inspector_disposal(cleanup_bridge, cleanup_runtime, binding.viewer_session_id);
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn install_inspector(
+        &mut self,
+        binding: InspectorBinding,
+        subagent: DiscussSubagentRecord,
+        cx: &mut Context<Self>,
+    ) {
+        let viewer_session_id = binding.viewer_session_id;
+        let capture_id = subagent.capture_id.clone();
+        let parent_session_id = self.session_id;
+        let bridge = self.bridge.clone();
+        let settings = self.settings.clone();
+        let view = cx.new(|cx| InspectorView::new(binding, parent_session_id, subagent, bridge, settings, cx));
+        let events = cx.subscribe(&view, |this, _, event: &InspectorViewEvent, cx| match event {
+            InspectorViewEvent::Dispose(viewer) => this.dispose_inspector(*viewer, cx),
+            InspectorViewEvent::Expand(expansion) => cx.emit(ComposerEvent::Expand(expansion.clone())),
+        });
+        self.inspector = Some(InspectorSurface {
+            viewer_session_id,
+            capture_id,
+            view,
+            _events: events,
+            disposing: false,
+            disposal_generation: 0,
+        });
+        self.inspector_error = false;
+        self.finish_pending_action(cx);
+        cx.notify();
+    }
+
+    pub(super) fn dispose_late_binding(
+        &mut self,
+        binding: InspectorBinding,
+        subagent: DiscussSubagentRecord,
+        cx: &mut Context<Self>,
+    ) {
+        let viewer_session_id = binding.viewer_session_id;
+        let bridge = self.bridge.clone();
+        let runtime = self.runtime.clone();
+        let cleanup_bridge = bridge.clone();
+        let cleanup_runtime = runtime.clone();
+        let (tx, rx) = oneshot::channel();
+        runtime.spawn(async move {
+            let _ = tx.send(bridge.dispose_inspector(viewer_session_id).await);
+        });
+        cx.spawn(async move |weak, app| {
+            let result = rx.await.unwrap_or(Err(BridgeError::ServiceUnavailable));
+            let mut completion = Some((binding, subagent, result));
+            let update = weak.update(app, |this, cx| {
+                let Some((binding, subagent, result)) = completion.take() else { return; };
+                match result {
+                    Ok(()) => {
+                        this.inspector_opening = false;
+                        this.finish_pending_action(cx);
+                    }
+                    Err(_) => {
+                        this.inspector_opening = false;
+                        this.inspector_error = true;
+                        this.install_inspector(binding, subagent, cx);
+                        if let Some(inspector) = &this.inspector {
+                            inspector.view.update(cx, |view, cx| view.disposal_failed(cx));
+                        }
+                    }
+                }
+            });
+            if update.is_err()
+                && let Some((binding, _, Err(_))) = completion.take()
+            {
+                tracing::warn!(viewer_session_id = %binding.viewer_session_id, "Inspector disposal failed after its composer was released");
+                retry_inspector_disposal(cleanup_bridge, cleanup_runtime, binding.viewer_session_id);
+            }
+        }).detach();
+    }
+
+    pub(super) fn dispose_inspector(&mut self, viewer_session_id: DiscussSessionId, cx: &mut Context<Self>) {
+        let Some(inspector) = &mut self.inspector else {
+            return;
+        };
+        if inspector.viewer_session_id != viewer_session_id || inspector.disposing {
+            return;
+        }
+        inspector.disposing = true;
+        inspector.disposal_generation = inspector.disposal_generation.wrapping_add(1);
+        let generation = inspector.disposal_generation;
+        inspector
+            .view
+            .update(cx, |view, cx| view.disposal_started(cx));
+        let bridge = self.bridge.clone();
+        let runtime = self.runtime.clone();
+        let retry_bridge = bridge.clone();
+        let retry_runtime = runtime.clone();
+        let (tx, rx) = oneshot::channel();
+        runtime.spawn(async move {
+            let _ = tx.send(bridge.dispose_inspector(viewer_session_id).await);
+        });
+        cx.spawn(async move |weak, app| {
+            let result = rx.await.unwrap_or(Err(BridgeError::ServiceUnavailable));
+            let mut completion = Some(result);
+            let update = weak.update(app, |this, cx| {
+                let Some(result) = completion.take() else {
+                    return;
+                };
+                let matching = this.inspector.as_ref().is_some_and(|inspector| {
+                    inspector.viewer_session_id == viewer_session_id && inspector.disposal_generation == generation
+                });
+                if !matching {
+                    return;
+                }
+                match result {
+                    Ok(()) => {
+                        this.inspector = None;
+                        this.inspector_error = false;
+                        if this.pending_inspector.is_some() {
+                            this.start_pending_inspector(cx);
+                        } else {
+                            this.finish_pending_action(cx);
+                        }
+                    }
+                    Err(_) => {
+                        this.inspector_error = true;
+                        if let Some(inspector) = &mut this.inspector {
+                            inspector.disposing = false;
+                            inspector
+                                .view
+                                .update(cx, |view, cx| view.disposal_failed(cx));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+            if update.is_err()
+                && let Some(Err(_)) = completion.take()
+            {
+                retry_inspector_disposal(retry_bridge, retry_runtime, viewer_session_id);
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn finish_pending_action(&mut self, cx: &mut Context<Self>) {
+        if self.inspector_opening || self.inspector.is_some() {
+            return;
+        }
+        if self.retire_after_disposal {
+            self.retire_after_disposal = false;
+            cx.emit(ComposerEvent::RetireSession(self.session_id));
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum InspectorViewEvent {
+    /// Requests one explicit disposal of this reserved viewer session.
+    Dispose(DiscussSessionId),
+    /// Routes table/image expansion through the existing fullscreen owner.
+    Expand(TranscriptExpansion),
+}
+
+/// Read-only child transcript bound to Corv's reserved viewer session.
+pub(in crate::chat_ui) struct InspectorView {
+    binding: InspectorBinding,
+    parent_session_id: DiscussSessionId,
+    subagent: DiscussSubagentRecord,
+    bridge: DiscussBridge,
+    settings: AssistantReadingSettings,
+    projection: TranscriptProjection,
+    controls: TranscriptControls,
+    connection_state: Option<&'static str>,
+    pending_decisions: usize,
+    snapshot_unavailable: bool,
+    close_requested: bool,
+    close_failed: bool,
+    _bridge_watch: Task<()>,
+}
+
+impl EventEmitter<InspectorViewEvent> for InspectorView {}
+
+impl InspectorView {
+    /// Owns one observer task; dropping this view stops observation without cancelling its parent.
+    pub(super) fn new(
+        binding: InspectorBinding,
+        parent_session_id: DiscussSessionId,
+        subagent: DiscussSubagentRecord,
+        bridge: DiscussBridge,
+        settings: AssistantReadingSettings,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let bridge_watch = bridge.watch_view(cx);
+        Self {
+            binding,
+            parent_session_id,
+            subagent,
+            bridge,
+            settings,
+            projection: Default::default(),
+            controls: TranscriptControls::read_only(),
+            connection_state: None,
+            pending_decisions: 0,
+            snapshot_unavailable: false,
+            close_requested: false,
+            close_failed: false,
+            _bridge_watch: bridge_watch,
+        }
+    }
+
+    /// Applies changed settings from the parent observer, never from `Render`.
+    pub(super) fn update_settings(&mut self, settings: AssistantReadingSettings, cx: &mut Context<Self>) {
+        self.settings = settings;
+        cx.notify();
+    }
+
+    /// Applies provider-reported child state delivered by the parent utility observer.
+    pub(super) fn update_subagent(&mut self, subagent: DiscussSubagentRecord, cx: &mut Context<Self>) {
+        self.subagent = subagent;
+        cx.notify();
+    }
+
+    /// Re-enables explicit close after the parent reports a typed disposal failure.
+    pub(super) fn disposal_failed(&mut self, cx: &mut Context<Self>) {
+        self.close_requested = false;
+        self.close_failed = true;
+        cx.notify();
+    }
+
+    /// Marks navigation-driven disposal as pending without emitting a second dispose intent.
+    pub(super) fn disposal_started(&mut self, cx: &mut Context<Self>) {
+        self.close_requested = true;
+        self.close_failed = false;
+        cx.notify();
+    }
+
+    pub(super) fn sync_bridge_snapshot(&mut self) {
+        let Ok(snapshot) = self.bridge.snapshot() else {
+            self.snapshot_unavailable = true;
+            return;
+        };
+        self.snapshot_unavailable = false;
+        if let Some(parent) = snapshot
+            .sessions
+            .iter()
+            .find(|session| session.id == self.parent_session_id)
+            && let Some(surface_state) = parent
+                .utilities
+                .iter()
+                .find_map(|event| match event.as_ref() {
+                    DiscussStreamEvent::UtilityUpdate { utility, .. } => match &utility.payload {
+                        DiscussUtilityPayload::Subagent { subagent }
+                            if subagent.capture_id == self.subagent.capture_id =>
+                        {
+                            Some(subagent.surface_state)
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                })
+        {
+            self.subagent.surface_state = surface_state;
+        }
+        let Some(viewer) = snapshot
+            .sessions
+            .iter()
+            .find(|session| session.id == self.binding.viewer_session_id && session.is_inspector)
+        else {
+            self.connection_state = None;
+            self.pending_decisions = 0;
+            self.projection = Default::default();
+            self.controls = TranscriptControls::read_only();
+            return;
+        };
+        self.connection_state = Some(viewer.phase_label());
+        self.pending_decisions = viewer.pending.len();
+        let events = viewer.events.iter().cloned().collect::<Vec<_>>();
+        self.projection.consume_snapshot(
+            viewer.id,
+            viewer.connection_generation,
+            viewer.truncated_events,
+            viewer.epoch_start_offset,
+            &events,
+        );
+        self.controls.retain_projection(self.projection.items());
+    }
+
+    pub(super) fn on_transcript_action(&self, cx: &Context<Self>) -> TranscriptUiHandler {
+        let view = cx.weak_entity();
+        Arc::new(move |action, app| {
+            let _ = view.update(app, |this, cx| match action {
+                TranscriptUiAction::Action(action) => {
+                    match action {
+                        TranscriptAction::ToggleTools(identity) => this.controls.toggle_tools(identity),
+                        TranscriptAction::ToggleThoughts(identity) => this.controls.toggle_thoughts(identity),
+                        TranscriptAction::ToggleTool(identity) => this.controls.toggle_tool(identity),
+                        TranscriptAction::SelectTool(identity) => this.controls.select_tool(identity),
+                    }
+                    cx.notify();
+                }
+                TranscriptUiAction::Expand(expansion) => {
+                    cx.emit(InspectorViewEvent::Expand(expansion));
+                }
+                TranscriptUiAction::RetryHistory(_) | TranscriptUiAction::RetryMessage(_) => {}
+            });
+        })
+    }
+}
+
+impl Render for InspectorView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_bridge_snapshot();
+        let mut view = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(self.subagent.agent_name.clone())
+            .child(reported_subagent_state(self.subagent.surface_state))
+            .child(
+                Button::new(inspector_close_button_id(self.binding.viewer_session_id))
+                    .label(labels::RETURN_TO_CHAT)
+                    .disabled(self.close_requested)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_requested = true;
+                        this.close_failed = false;
+                        cx.emit(InspectorViewEvent::Dispose(this.binding.viewer_session_id));
+                    })),
+            );
+        if self.snapshot_unavailable {
+            return view.child(labels::SESSION_ACTION_FAILED);
+        }
+        if let Some(connection_state) = self.connection_state {
+            view = view.child(labels::connection_state(connection_state));
+        } else {
+            view = view.child(labels::SESSION_STARTING);
+        }
+        if self.pending_decisions > 0 {
+            view = view.child(labels::pending_decisions(self.pending_decisions));
+        }
+        if self.close_failed {
+            view = view.child(labels::SESSION_ACTION_FAILED);
+        }
+        let handler = self.on_transcript_action(cx);
+        let items = self.projection.items();
+        let name = self.subagent.agent_name.clone();
+        let transcript = TranscriptView {
+            controls: &self.controls,
+            on_action: &handler,
+            settings: &self.settings,
+            assistant_name: &name,
+            // A subagent's turns come only from its live capture, never a history replay.
+            turn_active: true,
+            image_dir: None,
+        };
+        view = view.child(render_transcript(items, &transcript, cx));
+        if let Some(identity) = self.controls.visible_selected_tool(self.projection.items())
+            && let Some(tool) = self.projection.tool_call(identity)
+        {
+            let close = cx.listener(|this, _, _, cx| {
+                this.controls.close_tool();
+                cx.notify();
+            });
+            view = view.child(render_tool_rail(tool, identity, close, cx));
+        }
+        view
+    }
+}
+
+pub(super) fn inspector_close_button_id(viewer_session_id: DiscussSessionId) -> String {
+    let mut id = String::from("chat-inspector-close:");
+    id.push_str(&viewer_session_id.to_string());
+    id
+}
+
+pub(super) fn inspector_request_is_current(
+    requested_session: DiscussSessionId,
+    requested_generation: u64,
+    current_session: DiscussSessionId,
+    current_generation: u64,
+) -> bool {
+    requested_session == current_session && requested_generation == current_generation
+}

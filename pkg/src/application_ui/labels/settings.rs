@@ -50,6 +50,12 @@ pub(crate) const TYPOGRAPHY_SAVE_FAILED: &str =
     "Typography could not be saved. Your previous saved pairing has been restored.";
 pub(crate) const TYPOGRAPHY_UNAVAILABLE: &str =
     "The saved type pairing could not be applied. The active pairing remains in use; choose another.";
+pub(crate) const WORKSPACE_SWITCHER: &str = "Workspace Switcher";
+pub(crate) const SWITCHER_COMPACT: &str = "Compact";
+pub(crate) const SWITCHER_COMFORTABLE: &str = "Comfortable";
+pub(crate) const SWITCHER_SAVED: &str = "Workspace Switcher saved.";
+pub(crate) const SWITCHER_SAVE_FAILED: &str =
+    "Workspace Switcher could not be saved. Your previous saved style has been restored.";
 pub(crate) const RETRY: &str = "Retry";
 pub(crate) const PENDING: &str = "Saving…";
 pub(crate) const SAVED: &str = "Saved.";

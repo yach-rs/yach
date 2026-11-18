@@ -8,6 +8,7 @@
 )]
 
 mod client;
+mod profiles;
 mod protocol;
 mod session;
 
@@ -18,6 +19,7 @@ use thiserror::Error;
 
 use crate::utils::error::YachError;
 
+use profiles::Profile;
 use protocol::{Button, Request};
 
 /// Help text for the `qa` subcommand.
@@ -41,6 +43,9 @@ enum QaAction {
         width: u32,
         #[arg(long, default_value_t = 1080)]
         height: u32,
+        /// State to seed before the window opens; omit to start at onboarding.
+        #[arg(long, value_enum)]
+        profile: Option<Profile>,
     },
     /// Stop the session and wait for its cleanup.
     Stop,
@@ -72,6 +77,8 @@ enum QaAction {
         width: u32,
         #[arg(long)]
         height: u32,
+        #[arg(long, value_enum)]
+        profile: Option<Profile>,
     },
 }
 
@@ -105,8 +112,8 @@ pub enum QaError {
 pub fn run_qa(command: QaCommand, verbose: bool) -> Result<(), YachError> {
     let paths = client::SessionPaths::new(&command.session)?;
     match command.action {
-        QaAction::Start { width, height } => client::start(&paths, width, height, verbose),
-        QaAction::Session { width, height } => session::run(&paths, width, height, verbose),
+        QaAction::Start { width, height, profile } => client::start(&paths, width, height, profile, verbose),
+        QaAction::Session { width, height, profile } => session::run(&paths, width, height, profile, verbose),
         QaAction::Stop => client::stop(&paths),
         QaAction::Move { x, y } => client::request(&paths, Request::Move { x, y }),
         QaAction::Click { x, y, button } => client::request(&paths, Request::Click { x, y, button }),

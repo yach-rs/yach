@@ -1,10 +1,11 @@
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
+use corv::DiscussSessionId;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext as _, Context, CursorStyle, ElementId, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Task, Window, div, px,
+    AppContext as _, Context, CursorStyle, ElementId, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement as _, PathPromptOptions, Render, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, Window, div, px,
 };
 use gpui_kit::component::{ActiveTheme as _, button::ButtonVariants as _, progress::ProgressCircle};
 
@@ -13,18 +14,19 @@ use crate::application_ui::{
     labels::{dashboard as labels, tickets_ui as ticket_labels},
     page_heading,
     shell::services::DomainServices,
+    theme::mono_text,
     ticket_heading,
 };
 use crate::project::{
-    ListProjectTasksInput, ListProjectsInput, Project, ProjectMachineKind, ProjectTaskView,
-    dispatch_list_project_tasks, dispatch_list_projects,
+    CreateProjectInput, ListProjectTasksInput, ListProjectsInput, Project, ProjectMachineKind, ProjectTaskView,
+    dispatch_create_project, dispatch_list_project_tasks, dispatch_list_projects,
 };
 use crate::ticket::ProjectId;
 use crate::ticket::{
     CurrentFactKind, EntryStatus, FinishedStage, GetTicketDetailInput, ListTicketViewsInput, SequenceDefinition,
-    TicketId, TicketReadView, TicketState, dispatch_get_ticket_detail, dispatch_list_ticket_views,
+    Ticket, TicketId, TicketReadView, TicketState, dispatch_get_ticket_detail, dispatch_list_ticket_views,
 };
-use crate::ticket_ui::{ContinueIn, WorkLocation, row_strip};
+use crate::ticket_ui::{ContinueIn, WorkLocation};
 
 use super::navigator::{NavigatorEvent, ProjectNavigator};
 
@@ -89,17 +91,20 @@ fn move_ticket_by(order: &mut [TicketId], id: &TicketId, offset: isize) -> bool 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum DashboardEvent {
     OpenTicket(TicketId),
+    /// Open the current stage's session in Chat.
+    OpenSession(DiscussSessionId),
     OpenProject(ProjectId),
     MoveHere(ProjectId),
     StartNewSessionRequested,
     OpenCommandPalette,
 }
 
-pub(crate) struct DeliveryDashboard {
+pub(crate) struct Dashboard {
     domains: Option<DomainServices>,
     tickets: Option<Vec<TicketRow>>,
     projects: Option<ProjectLoadResult>,
-    machine_kind: ProjectMachineKind,
+    /// The project collection shown; `None` shows every project.
+    machine_kind: Option<ProjectMachineKind>,
     controls: Vec<(TicketId, Entity<ContinueIn>)>,
     controls_dirty: bool,
     controls_scheduled: bool,
@@ -113,9 +118,9 @@ pub(crate) struct DeliveryDashboard {
     _watch: Option<Task<()>>,
 }
 
-impl EventEmitter<DashboardEvent> for DeliveryDashboard {}
+impl EventEmitter<DashboardEvent> for Dashboard {}
 
-impl DeliveryDashboard {
+impl Dashboard {
     pub(crate) fn with_domains(domains: Option<DomainServices>, cx: &mut Context<Self>) -> Self {
         let selected = Rc::new(RefCell::new(None));
         let navigator = cx.new(|_| ProjectNavigator::new(Rc::clone(&selected)));
@@ -123,7 +128,7 @@ impl DeliveryDashboard {
             NavigatorEvent::OpenTicket(id) => this.open(id.clone(), cx),
             NavigatorEvent::OpenProject(id) => cx.emit(DashboardEvent::OpenProject(id.clone())),
             NavigatorEvent::MoveHere(id) => cx.emit(DashboardEvent::MoveHere(id.clone())),
-            NavigatorEvent::Start => cx.emit(DashboardEvent::StartNewSessionRequested),
+            NavigatorEvent::AddProject => this.add_project(cx),
         });
         let watch = domains.as_ref().map(|domains| {
             let mut updates = domains.generation();
@@ -142,7 +147,7 @@ impl DeliveryDashboard {
             domains,
             tickets: None,
             projects: None,
-            machine_kind: ProjectMachineKind::UserRepository,
+            machine_kind: Some(ProjectMachineKind::UserRepository),
             controls: Vec::new(),
             controls_dirty: false,
             controls_scheduled: false,
@@ -160,7 +165,7 @@ impl DeliveryDashboard {
     }
 
     /// Selects the local project collection shown by both dashboard surfaces.
-    pub(crate) fn set_machine_kind(&mut self, kind: ProjectMachineKind, cx: &mut Context<Self>) {
+    pub(crate) fn set_machine_kind(&mut self, kind: Option<ProjectMachineKind>, cx: &mut Context<Self>) {
         if self.machine_kind != kind {
             self.machine_kind = kind;
             self.sync_navigator(cx);
@@ -168,12 +173,16 @@ impl DeliveryDashboard {
         }
     }
 
+    fn shows(&self, kind: ProjectMachineKind) -> bool {
+        self.machine_kind.is_none_or(|shown| shown == kind)
+    }
+
     fn sync_navigator(&mut self, cx: &mut Context<Self>) {
         let projects = self.projects.clone().map(|result| {
             result.map(|projects| {
                 projects
                     .into_iter()
-                    .filter(|(project, _)| project.machine_kind == self.machine_kind)
+                    .filter(|(project, _)| self.shows(project.machine_kind))
                     .collect::<Vec<_>>()
             })
         });
@@ -205,6 +214,50 @@ impl DeliveryDashboard {
         });
     }
 
+    /// Asks for a project folder, adds it as a project, then reloads the navigator's list.
+    fn add_project(&mut self, cx: &mut Context<Self>) {
+        let Some(domains) = self.domains.clone() else {
+            return;
+        };
+        self.navigator
+            .update(cx, |navigator, cx| navigator.set_adding(true, None, cx));
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(labels::ADD_PROJECT_PROMPT.into()),
+        });
+        cx.spawn(async move |weak, cx| {
+            let path = match receiver.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                _ => None,
+            };
+            let failure = match path.and_then(|path| path.to_str().map(str::to_owned)) {
+                None => None,
+                Some(root_path) => {
+                    let requests = domains.requests.clone();
+                    let created = domains
+                        .runtime
+                        .spawn(
+                            async move { dispatch_create_project(&requests, CreateProjectInput { root_path }).await },
+                        )
+                        .await;
+                    match created {
+                        Ok(Ok(_)) => None,
+                        Ok(Err(error)) => Some(error.to_string()),
+                        Err(_) => Some(labels::ADD_PROJECT_FAILED.to_owned()),
+                    }
+                }
+            };
+            let _ = weak.update(cx, |this, cx| {
+                this.navigator
+                    .update(cx, |navigator, cx| navigator.set_adding(false, failure, cx));
+                this.refresh(cx);
+            });
+        })
+        .detach();
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let Some(domains) = &self.domains else {
             self.failed = true;
@@ -213,9 +266,7 @@ impl DeliveryDashboard {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         let requests = domains.requests.clone();
-        self.projects = None;
-        self.navigator
-            .update(cx, |navigator, cx| navigator.begin_projects_load(cx));
+        // Keep showing the last loaded rows while this refresh runs; only the first load shows Loading.
         let project_requests = requests.clone();
         let project_task = domains.runtime.spawn(async move {
             let projects = dispatch_list_projects(&project_requests, ListProjectsInput {})
@@ -330,9 +381,16 @@ impl DeliveryDashboard {
         .detach();
     }
 
+    /// Opens or closes the project navigator; reached from the menu and command palette.
+    pub(crate) fn toggle_navigator(&mut self, cx: &mut Context<Self>) {
+        self.navigator
+            .update(cx, |navigator, cx| navigator.toggle(cx));
+    }
+
     fn open(&mut self, id: TicketId, cx: &mut Context<Self>) {
         *self.selected.borrow_mut() = Some(id.clone());
-        self.navigator.update(cx, |_, cx| cx.notify());
+        self.navigator
+            .update(cx, |navigator, cx| navigator.close(cx));
         cx.emit(DashboardEvent::OpenTicket(id));
         cx.notify();
     }
@@ -366,7 +424,7 @@ impl DeliveryDashboard {
     }
 }
 
-impl Render for DeliveryDashboard {
+impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.controls_dirty && !self.controls_scheduled {
             self.controls_scheduled = true;
@@ -378,9 +436,9 @@ impl Render for DeliveryDashboard {
             .and_then(|result| result.as_ref().ok());
         let allowed = |row: &TicketRow| {
             projects.is_some_and(|projects| {
-                projects.iter().any(|(project, _)| {
-                    project.machine_kind == self.machine_kind && project.id == row.view.ticket.project_id.0
-                })
+                projects
+                    .iter()
+                    .any(|(project, _)| self.shows(project.machine_kind) && project.id == row.view.ticket.project_id.0)
             })
         };
         let project_failed = self.projects.as_ref().is_some_and(Result::is_err);
@@ -417,6 +475,7 @@ impl Render for DeliveryDashboard {
             .flex_col()
             .gap(px(28.0))
             .p(px(48.0))
+            .pb(px(96.0))
             .child(dashboard_header(window.bounds().size.width < px(960.0), progress, cx));
         if self.failed || project_failed {
             content = content.child(ticket_labels::LOAD_FAILED);
@@ -435,11 +494,6 @@ impl Render for DeliveryDashboard {
                 };
                 let view = &ticket_row.view;
                 let id = id.clone();
-                let weak = cx.weak_entity();
-                let open_id = id.clone();
-                let open = Rc::new(move |_: &mut Window, cx: &mut App| {
-                    let _ = weak.update(cx, |dashboard, cx| dashboard.open(open_id.clone(), cx));
-                });
                 let focus = self
                     .focus
                     .iter()
@@ -486,10 +540,11 @@ impl Render for DeliveryDashboard {
                     .debug_selector(move || row_selector.clone())
                     .flex()
                     .items_center()
-                    .gap_3()
-                    .border_b_1()
+                    .gap_4()
+                    .border_1()
+                    .rounded(px(4.0))
                     .border_color(cx.theme().border)
-                    .py_3()
+                    .p_3()
                     .on_click(cx.listener(move |this, _, _, cx| this.open(row_id.clone(), cx)))
                     .drag_over::<TicketDrag>(|style, _, _, cx| style.border_color(cx.theme().primary))
                     .on_drop(cx.listener(move |this, drag: &TicketDrag, _, cx| {
@@ -509,36 +564,103 @@ impl Render for DeliveryDashboard {
                     )
                     .child(
                         div()
-                            .flex_1()
+                            .w(px(220.0))
+                            .flex_shrink_0()
                             .flex()
                             .flex_col()
-                            .gap_2()
-                            .child(view.project_name.clone())
-                            .child(ticket_heading(view.ticket.title.clone()))
-                            .child(row_strip(view, open))
-                            .child(view.current_fact.text.clone()),
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(view.project_name.clone()),
+                            )
+                            .child(ticket_heading(view.ticket.title.clone())),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(dashboard_track(view, cx)),
                     );
-                if matches!(view.current_fact.kind, CurrentFactKind::DecisionDue) {
-                    let action_id = id.clone();
-                    row = row.child(
-                        Button::new(ElementId::NamedChild(Arc::new(id.0.clone().into()), "decision".into()))
-                            .label(labels::INSPECT_WORK)
-                            .ghost()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.open(action_id.clone(), cx);
-                            })),
+                let action_id = id.clone();
+                let decision_due = matches!(view.current_fact.kind, CurrentFactKind::DecisionDue);
+                let action = Button::new(ElementId::NamedChild(
+                    Arc::new(id.0.clone().into()),
+                    "delivery-action".into(),
+                ))
+                .label(if decision_due {
+                    labels::INSPECT_WORK
+                } else {
+                    labels::INSPECT_WORK_LINK
+                })
+                .when(decision_due, |button| button.primary())
+                .when(!decision_due, |button| button.link())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.open(action_id.clone(), cx);
+                }));
+                let status = div()
+                    .w(px(280.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .child(status_mark(view.current_fact.kind, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .whitespace_nowrap()
+                                    .truncate()
+                                    .child(view.current_fact.text.clone()),
+                            )
+                            .child(action),
+                    );
+                // Open chat and Continue in sit in their own column so they never squeeze the status text.
+                let mut continuation = div()
+                    .w(px(260.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2();
+                if let Some(session) = current_session(&view.ticket) {
+                    continuation = continuation.child(
+                        Button::new(ElementId::NamedChild(
+                            Arc::new(id.0.clone().into()),
+                            "delivery-open-chat".into(),
+                        ))
+                        .label(ticket_labels::OPEN_CHAT)
+                        .outline()
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.stop_propagation();
+                            cx.emit(DashboardEvent::OpenSession(session));
+                        })),
                     );
                 }
                 if ticket_row.detail_failed {
-                    row = row.child(labels::LOCATION_UNAVAILABLE);
+                    continuation = continuation.child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(labels::LOCATION_UNAVAILABLE),
+                    );
                 }
                 if ticket_row.location.is_some()
-                    && !self.controls_dirty
                     && let Some((_, control)) = self.controls.iter().find(|(candidate, _)| candidate == &id)
                 {
-                    row = row.child(control.clone());
+                    continuation = continuation.child(control.clone());
                 }
+                row = row.child(status).child(continuation);
                 content = content.child(row);
             }
         } else {
@@ -548,61 +670,126 @@ impl Render for DeliveryDashboard {
             .size_full()
             .relative()
             .child(content)
+            .child(dashboard_footer(
+                self.tickets
+                    .as_ref()
+                    .map(|tickets| tickets.iter().filter(|ticket| allowed(ticket)).count())
+                    .unwrap_or(0),
+                projects.map_or(0, |projects| {
+                    projects
+                        .iter()
+                        .filter(|(project, _)| self.shows(project.machine_kind))
+                        .count()
+                }),
+                cx,
+            ))
             .child(self.navigator.clone())
             .debug_selector(|| "delivery-dashboard-content".into())
     }
 }
 
-fn dashboard_header(
-    compact: bool,
-    progress: Option<(usize, usize)>,
-    cx: &mut Context<DeliveryDashboard>,
-) -> impl IntoElement {
+fn dashboard_track(view: &TicketReadView, cx: &Context<Dashboard>) -> impl IntoElement {
+    let theme = cx.theme();
+    let mut track = div().flex().items_center().flex_shrink_0();
+    for (index, entry) in view.ticket.entries.iter().enumerate() {
+        let current = entry.stage_number == view.ticket.current_stage
+            && matches!(entry.definition, SequenceDefinition::Stage { .. });
+        let completed = matches!(
+            entry.status,
+            EntryStatus::Finished {
+                outcome: FinishedStage::Completed | FinishedStage::OverrideSettled
+            }
+        );
+        if index > 0 {
+            let previous_completed = matches!(
+                view.ticket.entries[index - 1].status,
+                EntryStatus::Finished {
+                    outcome: FinishedStage::Completed | FinishedStage::OverrideSettled
+                }
+            );
+            track = track.child(div().w(px(28.0)).h(px(1.0)).bg(if previous_completed {
+                theme.colors.success
+            } else {
+                theme.border
+            }));
+        }
+        let publication = matches!(entry.definition, SequenceDefinition::Publication { .. });
+        let flow = if publication {
+            div().text_color(theme.primary).child("→")
+        } else if current {
+            div()
+                .rounded(px(3.0))
+                .bg(theme.primary)
+                .text_color(theme.primary_foreground)
+                .px(px(12.0))
+                .py(px(4.0))
+                .child(mono_text(entry.definition.step_name(entry.stage_number)))
+        } else if completed {
+            div()
+                .size(px(16.0))
+                .rounded_full()
+                .bg(theme.colors.success)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(10.0))
+                .text_color(theme.foreground)
+                .child("✓")
+        } else {
+            div()
+                .size(px(12.0))
+                .rounded_full()
+                .border_1()
+                .border_color(theme.muted_foreground)
+        };
+        track = track.child(flow);
+        if matches!(entry.definition, SequenceDefinition::Stage { .. }) {
+            let decision_due = current && matches!(view.current_fact.kind, CurrentFactKind::DecisionDue);
+            let color = if decision_due {
+                theme.yellow
+            } else {
+                theme.muted_foreground
+            };
+            track = track
+                .child(div().w(px(16.0)).h(px(1.0)).bg(theme.border))
+                .child(div().text_color(color).child("◇"));
+        } else {
+            track = track.child(div().text_color(theme.primary).child(labels::PUBLICATION));
+        }
+    }
+    track
+}
+
+fn dashboard_header(compact: bool, progress: Option<(usize, usize)>, cx: &mut Context<Dashboard>) -> impl IntoElement {
+    let title = div().flex().items_start().gap_3().child(
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(page_heading(labels::TITLE))
+            .child(
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(labels::SUBTITLE),
+            ),
+    );
     let mut header = div()
         .flex()
+        .flex_wrap()
         .w_full()
         .pb(px(16.0))
         .border_b_1()
         .border_color(cx.theme().border)
         .gap_6()
         .debug_selector(|| "delivery-dashboard-header".into());
-    if compact {
-        header = header.flex_col().items_start();
+    header = if compact {
+        header.flex_col().items_start()
     } else {
-        header = header.items_center();
-    }
-    header = header.child(div().flex_1().min_w_0().child(page_heading(labels::TITLE)));
+        header.items_center()
+    };
+    header = header.child(div().flex_1().min_w_0().child(title));
     if let Some((completed, total)) = progress {
-        let percentage = if total == 0 {
-            0.0
-        } else {
-            completed as f32 * 100.0 / total as f32
-        };
-        header = header
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        ProgressCircle::new("dashboard-orbit")
-                            .value(percentage)
-                            .color(cx.theme().primary)
-                            .size(px(50.0))
-                            .accessibility_label(labels::PROGRESS),
-                    )
-                    .child(labels::stage_progress(completed, total)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .debug_selector(|| "delivery-dashboard-legend".into())
-                    .child(labels::LEGEND_COMPLETE)
-                    .child(labels::LEGEND_CURRENT)
-                    .child(labels::LEGEND_UPCOMING)
-                    .child(labels::LEGEND_HUMAN),
-            );
+        header = header.child(dashboard_progress(completed, total, cx));
     }
     header.child(
         div()
@@ -611,6 +798,7 @@ fn dashboard_header(
             .gap_2()
             .child(
                 Button::new("dashboard-start")
+                    .debug_selector(|| "delivery-dashboard-start".into())
                     .label(ticket_labels::JUST_DO_IT)
                     .primary()
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(DashboardEvent::StartNewSessionRequested))),
@@ -618,9 +806,235 @@ fn dashboard_header(
             .child(
                 Button::new("delivery-command-palette")
                     .debug_selector(|| "delivery-command-palette".into())
-                    .label(labels::COMMANDS)
-                    .ghost()
+                    .label(labels::COMMANDS_SHORTCUT)
+                    .outline()
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(DashboardEvent::OpenCommandPalette))),
             ),
     )
+}
+
+fn dashboard_progress(completed: usize, total: usize, cx: &Context<Dashboard>) -> impl IntoElement {
+    let percentage = if total == 0 {
+        0.0
+    } else {
+        completed as f32 * 100.0 / total as f32
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .child(
+            div()
+                .relative()
+                .size(px(64.0))
+                .child(
+                    ProgressCircle::new("dashboard-orbit")
+                        .value(percentage)
+                        .color(cx.theme().primary)
+                        .size(px(64.0))
+                        .accessibility_label(labels::PROGRESS),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(23.0))
+                        .left(px(17.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(labels::progress_percentage(completed, total)),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(labels::OVERALL_WORK)
+                .child(labels::stage_progress(completed, total)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_3()
+                .debug_selector(|| "delivery-dashboard-legend".into())
+                .child(legend_item(LegendMark::Complete, labels::LEGEND_COMPLETE, cx))
+                .child(legend_item(LegendMark::Current, labels::LEGEND_CURRENT, cx))
+                .child(legend_item(LegendMark::Upcoming, labels::LEGEND_UPCOMING, cx))
+                .child(legend_item(LegendMark::Decision, labels::LEGEND_HUMAN, cx)),
+        )
+}
+
+enum LegendMark {
+    Complete,
+    Current,
+    Upcoming,
+    Decision,
+}
+
+fn legend_item(mark: LegendMark, label: &'static str, cx: &Context<Dashboard>) -> impl IntoElement {
+    let theme = cx.theme();
+    let marker = match mark {
+        LegendMark::Complete => div()
+            .size(px(12.0))
+            .rounded_full()
+            .border_1()
+            .border_color(theme.colors.success)
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(9.0))
+            .text_color(theme.colors.success)
+            .child("✓"),
+        LegendMark::Current => div()
+            .size(px(12.0))
+            .rounded_full()
+            .border_1()
+            .border_color(theme.primary)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(div().size(px(4.0)).rounded_full().bg(theme.primary)),
+        LegendMark::Upcoming => div()
+            .size(px(10.0))
+            .rounded_full()
+            .border_1()
+            .border_color(theme.muted_foreground),
+        LegendMark::Decision => div().size(px(8.0)).rounded_full().bg(theme.yellow),
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .text_size(px(12.0))
+        .child(marker)
+        .child(label)
+}
+
+/// The session of the ticket's current stage, once that stage has started one.
+fn current_session(ticket: &Ticket) -> Option<DiscussSessionId> {
+    ticket
+        .entries
+        .iter()
+        .find(|entry| entry.stage_number == ticket.current_stage)
+        .and_then(|entry| entry.session_id)
+}
+
+fn status_mark(kind: CurrentFactKind, cx: &Context<Dashboard>) -> impl IntoElement {
+    let theme = cx.theme();
+    let color = match kind {
+        CurrentFactKind::ActiveWork => theme.colors.info,
+        CurrentFactKind::Waiting => theme.muted_foreground,
+        CurrentFactKind::DecisionDue => theme.yellow,
+        CurrentFactKind::Failure => theme.danger,
+        CurrentFactKind::Closed => theme.colors.success,
+    };
+    let glyph = match kind {
+        CurrentFactKind::Failure => "×",
+        CurrentFactKind::Closed => "✓",
+        CurrentFactKind::ActiveWork | CurrentFactKind::Waiting | CurrentFactKind::DecisionDue => "",
+    };
+    // Sits on the first text line of the status column.
+    let marker = div()
+        .mt(px(5.0))
+        .flex_shrink_0()
+        .size(px(12.0))
+        .rounded_full()
+        .border_1()
+        .border_color(color);
+    if glyph.is_empty() {
+        marker
+    } else {
+        marker
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(color)
+            .child(glyph)
+    }
+}
+
+fn dashboard_footer(deliveries: usize, projects: usize, cx: &Context<Dashboard>) -> impl IntoElement {
+    div()
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .w_full()
+        .flex()
+        .justify_between()
+        .border_t_1()
+        .border_color(cx.theme().border)
+        .text_color(cx.theme().muted_foreground)
+        .p_3()
+        .child(labels::delivery_counts(deliveries, projects))
+        .child(labels::FOOTER_NOTE)
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{AppContext as _, TestAppContext};
+
+    use super::*;
+
+    #[gpui::test]
+    fn project_navigator_toggle_renders_a_visible_panel(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut dashboard_entity = None;
+        let (_, cx) = cx.add_window_view(|window, app| {
+            let dashboard = app.new(|cx| Dashboard::with_domains(None, cx));
+            dashboard_entity = Some(dashboard.clone());
+            gpui_kit::base::Root::new(dashboard, window, app)
+        });
+        let dashboard = dashboard_entity.expect("the dashboard should be retained");
+        cx.update(|window, app| window.draw(app).clear(app));
+        assert!(
+            cx.debug_bounds("delivery-project-navigator-panel")
+                .is_none()
+        );
+
+        dashboard.update(cx, |dashboard, cx| dashboard.toggle_navigator(cx));
+        cx.update(|window, app| window.draw(app).clear(app));
+
+        let bounds = cx
+            .debug_bounds("delivery-project-navigator-panel")
+            .expect("the toggled project navigator should be rendered");
+        assert!(bounds.size.width > px(0.0));
+        assert!(bounds.size.height > px(0.0));
+    }
+
+    /// A row offers Open chat only for the current stage's session, once that stage has started one.
+    #[test]
+    fn open_chat_targets_the_current_stage_session() {
+        let earlier = DiscussSessionId::new();
+        let current = DiscussSessionId::new();
+        let entry = |stage_number: u32, session: Option<DiscussSessionId>| {
+            serde_json::json!({
+                "stageNumber": stage_number,
+                "definition": {"stage": {"stage": {
+                    "child": {"referenced": {"flow_id": "00000000-0000-0000-0000-000000000000"}},
+                    "gate": "userOpen",
+                    "permissionSetIds": []
+                }}},
+                "status": "upcoming",
+                "childFlowId": null,
+                "executionId": null,
+                "sessionId": session,
+            })
+        };
+        let mut ticket: Ticket = serde_json::from_value(serde_json::json!({
+            "id": "ticket-1",
+            "projectId": "project-1",
+            "title": "Tidy the README",
+            "state": "active",
+            "currentStage": 2,
+            "entries": [entry(1, Some(earlier)), entry(2, Some(current)), entry(3, None)],
+        }))
+        .expect("ticket fixture");
+
+        assert_eq!(current_session(&ticket), Some(current));
+        ticket.current_stage = 3;
+        assert_eq!(current_session(&ticket), None);
+    }
 }

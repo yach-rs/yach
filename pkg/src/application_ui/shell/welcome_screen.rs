@@ -3,14 +3,14 @@ use gpui::{AppContext as _, Context, Entity, IntoElement, ParentElement as _, Re
 use tokio::sync::watch;
 
 use crate::application_runtime::AssistantReadingSettings;
-use crate::application_ui::labels::first_touch as labels;
+use crate::application_ui::labels::{first_touch as labels, session_names};
 use crate::application_ui::shell::services::DomainServices;
 use crate::bridges::DiscussBridge;
 use crate::chat_ui::ChatPage;
 
 use crate::project::{
-    CanvasTab, GetProjectInput, ProjectFlyoverSection, ResolveCanvasScriptInput, ResolvedCanvasScript, ScriptSurface,
-    dispatch_get_project, dispatch_resolve_canvas_script, ensure_project_sonya_session,
+    CanvasTab, GetProjectInput, ResolveCanvasScriptInput, ResolvedCanvasScript, ScriptSurface, dispatch_get_project,
+    dispatch_resolve_canvas_script, ensure_project_sonya_session,
 };
 use crate::ticket::{IsJustDoItStageInput, ListTicketsInput, ProjectId, dispatch_list_tickets};
 use crate::user::{
@@ -59,44 +59,15 @@ pub(super) async fn complete_first_touch(
         },
     )
     .await?;
-    for (surface, tabs) in [
-        (
-            ScriptSurface::Page,
-            &[CanvasTab::Flows, CanvasTab::River, CanvasTab::Context][..],
-        ),
-        (
-            ScriptSurface::ProjectPage,
-            &[CanvasTab::Now, CanvasTab::River, CanvasTab::Context][..],
-        ),
-    ] {
-        for &tab in tabs {
-            let output = dispatch_resolve_canvas_script(
-                &domains.requests,
-                ResolveCanvasScriptInput {
-                    project_id: None,
-                    tab,
-                    surface,
-                    width: 800.0,
-                },
-            )
-            .await?;
-            if !matches!(output.result, ResolvedCanvasScript::Script { ref source, .. } if !source.trim().is_empty()) {
-                return Ok(None);
-            }
-        }
-    }
-    for section in [
-        ProjectFlyoverSection::Readiness,
-        ProjectFlyoverSection::Changes,
-        ProjectFlyoverSection::Actors,
-        ProjectFlyoverSection::Tasks,
-    ] {
+    // Only the ticket tabs are required; project tabs and flyover bodies are optional in the
+    // canvas-builder skill and show the no-layout state until written.
+    for tab in [CanvasTab::Flows, CanvasTab::River, CanvasTab::Context] {
         let output = dispatch_resolve_canvas_script(
             &domains.requests,
             ResolveCanvasScriptInput {
                 project_id: None,
-                tab: CanvasTab::Now,
-                surface: ScriptSurface::ProjectFlyover { section },
+                tab,
+                surface: ScriptSurface::Page,
                 width: 800.0,
             },
         )
@@ -178,6 +149,7 @@ impl WelcomeScreen {
         let chat = cx.new(|cx| {
             let mut chat = ChatPage::new_embedded(bridge, domains, reading, id, false, window, cx);
             chat.open_with(labels::WELCOME_OPENING);
+            chat.fix_title(session_names::agent(session_names::SONYA, &[session_names::WELCOME]));
             chat
         });
         Self { chat }

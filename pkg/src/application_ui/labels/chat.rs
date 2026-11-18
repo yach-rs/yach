@@ -1,5 +1,7 @@
+use chrono::{DateTime, Local, TimeZone as _};
 use corv::{
-    Effect, LaunchLimitation, LaunchLimitationReason, LaunchLimitationSubject, LaunchPermissionOutcome, Operation,
+    DiscussSessionInfo, Effect, LaunchLimitation, LaunchLimitationReason, LaunchLimitationSubject,
+    LaunchPermissionOutcome, Operation,
 };
 
 pub(crate) const TITLE: &str = "Chat";
@@ -12,18 +14,31 @@ pub(crate) const COMMANDS: &str = "Commands";
 pub(crate) const SUBAGENTS: &str = "Subagents";
 pub(crate) const TODOS: &str = "Todos";
 pub(crate) const TOOL_DETAILS: &str = "Tool details";
+pub(crate) const CLOSE_TOOL_DETAILS: &str = "Close tool details";
+pub(crate) const TOOL_ID: &str = "ID";
 pub(crate) const PROVIDER_REQUIRED: &str = "Configure a provider in Settings to start a session.";
-pub(crate) const COMMAND_SEARCH: &str = "Search advertised commands";
+pub(crate) const COMMAND_SEARCH: &str = "Search commands";
+pub(crate) const COMMANDS_NAVIGATE: &str = "to navigate";
+pub(crate) const COMMANDS_SELECT: &str = "to select";
+pub(crate) const KEY_ENTER: &str = "↵";
 pub(crate) const COPY_MARKDOWN: &str = "Copy response as Markdown";
 pub(crate) const SESSION_MENU: &str = "Conversation options";
 pub(crate) const RENAME_SESSION: &str = "Rename conversation";
 pub(crate) const REMOVE_SESSION: &str = "Remove conversation";
-pub(crate) const BACK_TO_DASHBOARD: &str = "Back to dashboard";
+pub(crate) const PROJECT_FLYOVER: &str = "Project";
+pub(crate) const TICKET_FLYOVER: &str = "Ticket";
 pub(crate) const DEFAULT_SESSION_NAME: &str = "New chat";
 pub(crate) const PROVIDERS_LOADING: &str = "Loading configured providers…";
 pub(crate) const RETRY_PROVIDERS: &str = "Retry";
 pub(crate) const SETTINGS_DISCUSS: &str = "Settings → Discuss";
 pub(crate) const CHOOSE_PROVIDER: &str = "Choose a configured provider to start a session.";
+pub(crate) const START_TITLE: &str = "Start a conversation";
+pub(crate) const ATTACH_IMAGES: &str = "Attach images";
+pub(crate) const VIEW_FULL_SCREEN: &str = "View full screen";
+pub(crate) const IMAGE_OUTSIDE_FOLDER: &str = "This image is outside the provider's image folder.";
+pub(crate) const REMOVE_ATTACHMENT: &str = "Remove image";
+pub(crate) const RESUME_TITLE: &str = "Resume a conversation";
+pub(crate) const RESUME_HINT: &str = "Pick up where a saved conversation left off.";
 pub(crate) const CONNECTION_STATE: &str = "Connection";
 pub(crate) const SESSION_STARTING: &str = "Starting";
 pub(crate) const SESSION_READY: &str = "Ready";
@@ -41,7 +56,6 @@ pub(crate) const RETRY_QUEUED_MESSAGES: &str = "Retry queued messages";
 pub(crate) const RETURN_TO_CHAT: &str = "Return to current chat";
 pub(crate) const SESSION_LIST: &str = "Recent conversations";
 pub(crate) const SESSIONS_LOADING: &str = "Loading conversations…";
-pub(crate) const COMPOSER_UNAVAILABLE: &str = "The composer is not ready.";
 pub(crate) const SESSION_LIST_FAILED: &str = "Conversations could not be loaded.";
 pub(crate) const RETRY_SESSIONS: &str = "Retry";
 pub(crate) const NO_SAVED_SESSIONS: &str = "No saved conversations.";
@@ -50,13 +64,10 @@ pub(crate) const HISTORY_LOADING: &str = "Loading saved transcript…";
 pub(crate) const HISTORY_FAILED: &str = "Saved transcript could not be loaded.";
 pub(crate) const HISTORY_NOT_LOADED: &str = "Select a saved conversation to load its transcript.";
 pub(crate) const NO_SAVED_TURNS: &str = "No saved turns.";
-pub(crate) const SAVED_HISTORY_LIMIT: &str = "Showing the latest ten saved turns; earlier history may not be included.";
 pub(crate) const OPTIONS_LOADING: &str = "Loading provider-advertised options…";
 pub(crate) const OPTIONS_FAILED: &str = "Provider options could not be refreshed.";
 pub(crate) const REMOVE_SESSION_TITLE: &str = "Remove this conversation?";
 pub(crate) const REMOVE_SESSION_DESCRIPTION: &str = "This removes the local conversation record and its saved transcript. It does not send a turn-cancel or session-cancel request.";
-pub(crate) const SAVE_RENAME: &str = "Save name";
-pub(crate) const CANCEL_RENAME: &str = "Cancel rename";
 pub(crate) const SESSION_ACTION_FAILED: &str = "The conversation change could not be completed.";
 pub(crate) const RECONNECT_FAILED: &str = "The saved transcript loaded, but the live session could not reconnect.";
 pub(crate) const RETRY_HISTORY: &str = "Retry history load";
@@ -69,14 +80,14 @@ pub(crate) const SAVED_PERMISSION: &str = "Saved permission request (not actiona
 pub(crate) const SAVED_ELICITATION: &str = "Saved elicitation (not actionable).";
 pub(crate) const PROVIDER_RUNTIME_FAILURE: &str = "Provider runtime failure";
 pub(crate) const PERMISSION_REQUEST: &str = "Permission request";
-pub(crate) const ELICITATION_REQUEST: &str = "Input requested";
-pub(crate) const REQUEST_PENDING: &str = "Waiting for your decision.";
-pub(crate) const REQUEST_SUBMIT: &str = "Submit response";
-pub(crate) const REQUEST_DECLINE: &str = "Decline request";
+pub(crate) const REQUEST_SUBMIT: &str = "Submit";
+pub(crate) const REQUEST_DECLINE: &str = "Decline";
 pub(crate) const REQUEST_CANCEL: &str = "Cancel request";
+pub(crate) const QUESTION_NEXT: &str = "Next";
+pub(crate) const QUESTION_BACK: &str = "Back";
+pub(crate) const QUESTION_OTHER: &str = "Something else…";
 pub(crate) const REQUEST_NO_PERMISSION_OPTIONS: &str = "The provider supplied no permission choices.";
 pub(crate) const REQUEST_TOOL_DETAILS: &str = "Requested tool: ";
-pub(crate) const REQUEST_SELECT_OPTION: &str = "Choose an option";
 pub(crate) const REQUEST_SUBMITTING: &str = "Sending response…";
 pub(crate) const REQUEST_ACTION_FAILED: &str = "The response was not acknowledged. This request is still pending.";
 pub(crate) const REQUEST_UNSUPPORTED_FORM: &str =
@@ -85,11 +96,6 @@ pub(crate) const REQUEST_UNSUPPORTED_FIELD: &str = "This field cannot be safely 
 pub(crate) const REQUEST_REQUIRED_VALUE: &str = "A value is required.";
 pub(crate) const REQUEST_INVALID_NUMBER: &str = "Enter a valid number.";
 pub(crate) const REQUEST_INVALID_INTEGER: &str = "Enter a valid integer.";
-pub(crate) const REQUEST_TEXT_FIELD: &str = "Text";
-pub(crate) const REQUEST_NUMBER_FIELD: &str = "Number";
-pub(crate) const REQUEST_INTEGER_FIELD: &str = "Integer";
-pub(crate) const REQUEST_BOOLEAN_FIELD: &str = "Boolean";
-pub(crate) const REQUEST_ARRAY_FIELD: &str = "Multiple selection";
 pub(crate) const REQUEST_REQUIRED_MARKER: &str = "Required";
 pub(crate) const REQUEST_FIELD_PATTERN: &str = "Pattern: ";
 pub(crate) const REQUEST_FIELD_MINIMUM: &str = "Minimum: ";
@@ -112,10 +118,24 @@ pub(crate) const NO_ADVERTISED_COMMANDS: &str = "No advertised commands match th
 pub(crate) const CLOSE_FULLSCREEN: &str = "Close full-screen view";
 pub(crate) const UNAVAILABLE_IMAGE: &str = "This image source is unsupported or unavailable.";
 pub(crate) const IMAGE_LOADING: &str = "Loading image…";
-pub(crate) const TURN_STREAMING: &str = "Streaming";
-pub(crate) const TURN_COMPLETE: &str = "Complete";
-pub(crate) const TURN_STOPPED: &str = "Stopped";
+pub(crate) const TURN_WORKING: &str = "Working";
+pub(crate) const TURN_COMPLETED: &str = "Completed";
 pub(crate) const TURN_FAILED: &str = "Failed";
+pub(crate) const RETRY_MESSAGE: &str = "Retry this message";
+pub(crate) const DEFAULT_AGENT_NAME: &str = "Assistant";
+pub(crate) const DETAILS_BUTTON: &str = "Details";
+pub(crate) const TOOL_STATUS_PENDING: &str = "Pending";
+pub(crate) const TOOL_STATUS_RUNNING: &str = "Running";
+pub(crate) const TOOL_STATUS_COMPLETED: &str = "Completed";
+pub(crate) const TOOL_STATUS_FAILED: &str = "Failed";
+pub(crate) const SESSION_ERRORS: &str = "Session errors";
+pub(crate) const SESSION_PROBLEMS: &str = "Session problems";
+pub(crate) const DETAIL_PROBLEMS: &str = "Problems";
+pub(crate) const PROBLEMS_HARMLESS: &str = "Your conversation isn't affected.";
+pub(crate) const PROBLEM_UNREAD_UPDATE: &str = "Provider sent updates Yach doesn't read";
+pub(crate) const PROBLEM_UNPARSED: &str = "Provider sent a message Yach couldn't parse";
+pub(crate) const DRAFT_KEPT: &str = "Your draft is kept.";
+pub(crate) const REFUSAL_REPLY: &str = "The model declined to answer this message.";
 pub(crate) const HIDE_TOOL_CALLS: &str = "Hide tool calls";
 pub(crate) const SHOW_TOOL_CALLS: &str = "Show tool calls";
 pub(crate) const HIDE_THINKING: &str = "Hide thinking";
@@ -125,16 +145,10 @@ pub(crate) const UNKNOWN_TOOL_STATUS: &str = "Status unavailable";
 pub(crate) const COLLAPSE_TOOL: &str = "Collapse tool details";
 pub(crate) const EXPAND_TOOL: &str = "Expand tool details";
 pub(crate) const EXPAND_TABLE: &str = "Expand table";
-pub(crate) const PERSISTED_LIVE_BOUNDARY: &str = "Saved and live transcript overlap is unknown.";
-pub(crate) const HISTORY_BOUNDARY: &str = "Some earlier live events are not retained.";
-pub(crate) const RECONNECTED_BOUNDARY: &str = "The live connection restarted; retained events are not replayed.";
-pub(crate) const PROJECTION_LIMIT: &str = "Older transcript items are omitted from this view.";
-pub(crate) const UNKNOWN_DISPATCH: &str = "Unsupported ACP dispatch method:";
-pub(crate) const MALFORMED_DISPATCH: &str = "Malformed ACP dispatch for method:";
-pub(crate) const RESPONSE_FAILED: &str = "ACP response failed:";
-pub(crate) const RESPONSE_RECEIVED: &str = "ACP response received";
-pub(crate) const OPTIONS_UPDATED: &str = "Provider options updated";
-pub(crate) const SESSION_UPDATED: &str = "Session information updated";
+pub(crate) const PERSISTED_LIVE_BOUNDARY: &str = "Reconnected · some messages may repeat";
+pub(crate) const HISTORY_BOUNDARY: &str = "Earlier messages aren't shown here";
+pub(crate) const RECONNECTED_BOUNDARY: &str = "Reconnected";
+pub(crate) const PROJECTION_LIMIT: &str = "Earlier messages aren't shown here";
 pub(crate) const TOOL_INPUT: &str = "Input";
 pub(crate) const TOOL_OUTPUT: &str = "Output";
 pub(crate) const TOOL_LOCATION: &str = "Reported location";
@@ -144,37 +158,40 @@ pub(crate) const DIFF_OLD: &str = "Previous content";
 pub(crate) const DIFF_NEW: &str = "Updated content";
 pub(crate) const TERMINAL_REFERENCE: &str = "Terminal reference";
 pub(crate) const TOOL_ERRORS: &str = "Reported errors";
-pub(crate) const READING_SETTINGS: &str = "Assistant reading preferences";
-pub(crate) const READING_ASSISTANT_ONLY: &str = "These preferences affect assistant content only.";
+pub(crate) const READING_SETTINGS: &str = "Reading settings";
+pub(crate) const READING_ASSISTANT_ONLY: &str = "Assistant rendering only";
 pub(crate) const READING_TYPOGRAPHY: &str = "Typography";
-pub(crate) const READING_COLORIZATION: &str = "Code colorization";
+pub(crate) const READING_TYPOGRAPHY_HINT: &str = "Five approved sets.";
+pub(crate) const READING_FOOTNOTE: &str = "Applies to assistant rendering only.";
+pub(crate) const READING_COLORIZATION: &str = "Colorization";
 pub(crate) const READING_COLOR: &str = "Color";
 pub(crate) const READING_MONO: &str = "Mono";
-pub(crate) const READING_TEXT_SCALE: &str = "Text scale";
-pub(crate) const READING_TABLE_SCALE: &str = "Table text scale";
-pub(crate) const READING_HEADER_SCALE: &str = "Header scale";
+pub(crate) const READING_TEXT_SCALE: &str = "Text size";
+pub(crate) const READING_TABLE_SCALE: &str = "Table text";
+pub(crate) const READING_HEADER_SCALE: &str = "Header text";
 pub(crate) const READING_CONTENT_WIDTH: &str = "Content width";
 pub(crate) const READING_LINE_HEIGHT: &str = "Line height";
-pub(crate) const READING_ALIGNMENT: &str = "Alignment";
+pub(crate) const READING_ALIGNMENT: &str = "Text alignment";
 pub(crate) const READING_ALIGNMENT_LEFT: &str = "Left";
 pub(crate) const READING_ALIGNMENT_JUSTIFIED: &str = "Justified";
 pub(crate) const READING_LINE_BREAKS: &str = "Line breaks";
 pub(crate) const READING_LINE_BREAKS_STANDARD: &str = "Standard";
 pub(crate) const READING_LINE_BREAKS_PRESERVE: &str = "Preserve";
-pub(crate) const READING_INVALID_SCALE: &str = "Enter a valid scale.";
 pub(crate) const READING_SAVE_PENDING: &str = "Saving assistant reading preferences…";
 pub(crate) const READING_SAVED: &str = "Assistant reading preferences saved.";
 pub(crate) const READING_SAVE_FAILED: &str = "Assistant reading preferences could not be saved.";
 pub(crate) const READING_RETRY: &str = "Retry";
-pub(crate) const DASHBOARD: &str = "Dashboard";
 pub(crate) const STATUS_WORKING: &str = "Working";
 pub(crate) const STATUS_IDLE: &str = "Idle";
 pub(crate) const STATUS_CONNECTING: &str = "Connecting";
 pub(crate) const STATUS_DECISION: &str = "Needs your decision";
 pub(crate) const STATUS_DISCONNECTED: &str = "Disconnected";
 pub(crate) const RECONNECT: &str = "Reconnect";
+pub(crate) const TAKE_BACK: &str = "Take back";
+pub(crate) const TAKE_BACK_FAILED: &str = "Could not take the session back from the harness.";
+pub(crate) const NOT_ATTACHED: &str = "This chat isn't attached to its session.";
+pub(crate) const ATTACHING: &str = "Attaching to the session…";
 pub(crate) const MODEL: &str = "Model";
-pub(crate) const SESSION_DETAILS: &str = "Session details";
 pub(crate) const DETAIL_CONNECTION: &str = "Connection";
 pub(crate) const DETAIL_TOOLS: &str = "Yach tools";
 pub(crate) const DETAIL_HARNESS: &str = "Harness";
@@ -246,6 +263,27 @@ pub(crate) fn model_button(value: &str) -> String {
     format!("{MODEL} · {value}")
 }
 
+pub(crate) const YACH_TOOLS_CONNECTED: &str = "Yach's tools are connected to this session.";
+pub(crate) const YACH_TOOLS_MISSING: &str = "Yach's tools should be connected to this session, but they aren't.";
+
+/// Context-window fill, e.g. "53k of 200k tokens in context".
+pub(crate) fn context_usage(used: u64, size: u64) -> String {
+    format!("{}k of {}k tokens in context", used / 1000, size / 1000)
+}
+
+/// Where a saved session belongs, e.g. "yach · Just do it".
+pub(crate) fn session_link(project: &str, ticket: &str) -> String {
+    format!("{project} · {ticket}")
+}
+
+pub(crate) fn session_link_id(session_id: impl std::fmt::Display) -> String {
+    format!("chat-session-link:{session_id}")
+}
+
+pub(crate) fn session_remove_id(session_id: impl std::fmt::Display) -> String {
+    format!("chat-session-remove:{session_id}")
+}
+
 pub(crate) fn session_button_id(session_id: impl std::fmt::Display) -> String {
     format!("chat-session:{session_id}")
 }
@@ -275,6 +313,24 @@ pub(crate) fn request_field_minimum(value: f64) -> String {
 
 pub(crate) fn request_field_maximum(value: f64) -> String {
     format!("{REQUEST_FIELD_MAXIMUM}{value}")
+}
+
+/// Position among a form's questions, e.g. `1 of 2`.
+pub(crate) fn question_progress(current: usize, total: usize) -> String {
+    format!("{current} of {total}")
+}
+
+/// Keyboard legend for a question with `choices` numbered choices.
+pub(crate) fn question_keys_hint(choices: usize) -> String {
+    if choices > 1 {
+        format!("1–{choices} to choose · Enter to continue")
+    } else {
+        "1 to choose · Enter to continue".to_owned()
+    }
+}
+
+pub(crate) fn request_action_failed(error: &str) -> String {
+    format!("{REQUEST_ACTION_FAILED} {error}")
 }
 
 pub(crate) fn request_tool_details(title: Option<&str>, name: Option<&str>) -> Option<String> {
@@ -309,10 +365,6 @@ pub(crate) fn saved_turn_role(role: &str) -> &'static str {
     }
 }
 
-pub(crate) fn saved_turn_position(position: i64) -> String {
-    format!("Turn {position}")
-}
-
 pub(crate) fn provider_runtime_failure(provider: &str, message: &str) -> String {
     format!("{PROVIDER_RUNTIME_FAILURE}: {provider}: {message}")
 }
@@ -321,14 +373,148 @@ pub(crate) fn tool_line(line: u64) -> String {
     format!("Line {line}")
 }
 
+/// Tool row argument: the first reported path, with its line when known.
+pub(crate) fn tool_argument(path: &str, line: Option<u64>) -> String {
+    match line {
+        Some(line) => format!("{path}:{line}"),
+        None => path.to_owned(),
+    }
+}
+
+/// A provider command as typed in the composer, e.g. `/init`.
+pub(crate) fn slash_command(name: &str) -> String {
+    format!("/{name}")
+}
+
 pub(crate) fn tool_reported_id(id: &str) -> String {
     format!("Provider-reported tool ID: {id}")
 }
 
-pub(crate) fn skipped_event_count(count: u64) -> String {
-    format!("{count} live events are missing from the retained transcript.")
+/// A scale value as a whole percentage, e.g. `100%`.
+pub(crate) fn percent(value_percent: f32) -> String {
+    format!("{}%", value_percent.round() as i32)
 }
 
-pub(crate) fn projection_items_dropped(count: usize) -> String {
-    format!("{count} older transcript items are omitted from this view.")
+fn agent_label(key: &str) -> String {
+    match key {
+        "" => DEFAULT_AGENT_NAME.to_owned(),
+        "chief-of-staff" => "Sonya".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+/// Display name of the session's agent, resolved from its team leader, then its agent key.
+pub(crate) fn agent_display_name(session: &DiscussSessionInfo) -> String {
+    agent_label(
+        session
+            .team_leader_id
+            .as_deref()
+            .filter(|leader| !leader.is_empty())
+            .unwrap_or(&session.agent_name),
+    )
+}
+
+fn turn_time_at(at_ms: i64, now: DateTime<Local>) -> String {
+    let Some(at) = Local.timestamp_millis_opt(at_ms).single() else {
+        return String::new();
+    };
+    if at.date_naive() == now.date_naive() {
+        at.format("%-I:%M %p").to_string()
+    } else {
+        at.format("%b %-d, %-I:%M %p").to_string()
+    }
+}
+
+/// Local time of a turn: clock time today, date and time otherwise.
+pub(crate) fn turn_time(at_ms: i64) -> String {
+    turn_time_at(at_ms, Local::now())
+}
+
+pub(crate) fn turn_failure(reason: &str) -> String {
+    if reason == "refusal" {
+        REFUSAL_REPLY.to_owned()
+    } else {
+        format!("This reply failed: {reason}")
+    }
+}
+
+pub(crate) fn response_error(message: &str) -> String {
+    format!("The provider returned an error: {message}")
+}
+
+/// Muted record under a stopped turn.
+pub(crate) fn turn_stopped(reason: &str, ended_at_ms: Option<i64>) -> String {
+    let time = ended_at_ms.map(turn_time).filter(|time| !time.is_empty());
+    let head = if reason == "cancelled" {
+        "Stopped by you".to_owned()
+    } else {
+        format!("Stopped · {reason}")
+    };
+    match time {
+        Some(time) => format!("{head} · {time}"),
+        None => head,
+    }
+}
+
+fn problem_seen_at(count: u32, last_at_ms: i64, now: DateTime<Local>) -> String {
+    let time = turn_time_at(last_at_ms, now);
+    if count > 1 {
+        format!("×{count} · last {time}")
+    } else {
+        format!("×1 · {time}")
+    }
+}
+
+pub(crate) fn problem_seen(count: u32, last_at_ms: i64) -> String {
+    problem_seen_at(count, last_at_ms, Local::now())
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeZone as _;
+
+    use super::*;
+
+    fn at(day: u32, hour: u32, minute: u32) -> DateTime<Local> {
+        Local
+            .with_ymd_and_hms(2026, 11, day, hour, minute, 0)
+            .single()
+            .expect("unambiguous local time")
+    }
+
+    #[test]
+    fn agent_label_maps_the_chief_of_staff_and_falls_back() {
+        assert_eq!(agent_label("chief-of-staff"), "Sonya");
+        assert_eq!(agent_label("x-researcher"), "x-researcher");
+        assert_eq!(agent_label(""), "Assistant");
+    }
+
+    #[test]
+    fn turn_time_shows_the_date_only_for_other_days() {
+        let now = at(17, 12, 0);
+        let today = at(17, 10, 2).timestamp_millis();
+        let earlier = at(16, 10, 2).timestamp_millis();
+        assert_eq!(turn_time_at(today, now), "10:02 AM");
+        assert_eq!(turn_time_at(earlier, now), "Nov 16, 10:02 AM");
+    }
+
+    #[test]
+    fn problem_seen_distinguishes_single_and_repeated_problems() {
+        let now = at(17, 12, 0);
+        let stamp = at(17, 10, 8).timestamp_millis();
+        assert_eq!(problem_seen_at(1, stamp, now), "\u{d7}1 \u{b7} 10:08 AM");
+        assert_eq!(problem_seen_at(3, stamp, now), "\u{d7}3 \u{b7} last 10:08 AM");
+    }
+
+    #[test]
+    fn turn_failure_names_refusals_and_other_reasons() {
+        assert_eq!(turn_failure("refusal"), REFUSAL_REPLY);
+        assert_eq!(turn_failure("rate limit"), "This reply failed: rate limit");
+    }
+
+    #[test]
+    fn stopped_record_names_who_stopped_the_turn() {
+        assert_eq!(turn_stopped("cancelled", None), "Stopped by you");
+        assert_eq!(turn_stopped("max_tokens", None), "Stopped \u{b7} max_tokens");
+    }
 }

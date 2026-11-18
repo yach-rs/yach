@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use agent_client_protocol::v1::schema::{EnvVariable, McpServer, McpServerStdio};
@@ -20,6 +21,7 @@ use corv::{
     ProviderRuntimeState, dispatch_add_provider, dispatch_list_providers,
 };
 
+use crate::application_runtime::{load_provider_image_dirs, save_provider_image_dir};
 use crate::application_ui::{components::Button, labels::discuss_settings as labels};
 use crate::utils::error::YachError;
 
@@ -177,6 +179,8 @@ pub(crate) struct ProviderEditor {
     runtime: Handle,
     context: BusRpcContext,
     inputs: Vec<(String, Entity<InputState>)>,
+    /// Yach's own image folder for this provider; `None` until it has loaded.
+    image_dir: Option<String>,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -218,8 +222,29 @@ impl ProviderEditor {
             runtime: runtime.clone(),
             context,
             inputs: Vec::new(),
+            image_dir: None,
             _subscriptions: Vec::new(),
         }
+    }
+
+    /// Reads this provider's image folder from Yach's chat-provider settings.
+    fn load_image_dir(&mut self, cx: &mut Context<Self>) {
+        let context = self.context.clone();
+        let task = self
+            .runtime
+            .spawn(async move { load_provider_image_dirs(&context).await });
+        cx.spawn(async move |weak, cx| {
+            let dirs = task.await.ok().and_then(Result::ok).unwrap_or_default();
+            let _ = weak.update(cx, |this, cx| {
+                this.image_dir = Some(
+                    dirs.get(&this.provider_name)
+                        .map(|dir| dir.display().to_string())
+                        .unwrap_or_default(),
+                );
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn input(&mut self, key: &str, value: String, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
@@ -240,6 +265,7 @@ impl ProviderEditor {
                     "default_session_config" => this.default_config_text = value,
                     "workspace_copy_sources" => this.sources_text = value,
                     "providerName" => this.provider_name = value,
+                    "provider_image_dir" => this.image_dir = Some(value),
                     "name" | "command" | "url" | "serverId" => this.draft[&field] = Value::String(value),
                     _ => {
                         if let Some(slot) = this.draft.get_mut(&field) {
@@ -286,16 +312,30 @@ impl ProviderEditor {
         let name = self.provider_name.clone();
         let context = self.context.clone();
         let runtime = self.runtime.clone();
+        let image_dir = self
+            .image_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from);
+        let image_dir_known = self.image_dir.is_some();
         let (tx, rx) = oneshot::channel();
         runtime.spawn(async move {
             let result = dispatch_add_provider(
                 &context,
                 AddProviderInput {
-                    provider_name: name,
+                    provider_name: name.clone(),
                     provider_spec: provider,
                 },
             )
             .await;
+            // The image folder is Yach's setting, saved beside the provider rather than inside its spec.
+            if result.is_ok()
+                && image_dir_known
+                && let Err(error) = save_provider_image_dir(&context, &name, image_dir).await
+            {
+                tracing::warn!(%error, "Provider image folder could not be saved");
+            }
             let section = crate::config_ui::edit::read_section::<DiscussSettings>(&context, SECTION).await;
             let providers = corv::dispatch_list_providers(&context, corv::ListProvidersInput {}).await;
             let _ = tx.send((result, section, providers, expected));
@@ -572,6 +612,10 @@ impl Render for ProviderEditor {
             fields.push((labels::SERVER_ID, input, false));
         }
         fields.push((labels::TOOLS_ACCESS, tools, false));
+        if let Some(dir) = self.image_dir.clone() {
+            let input = self.input("provider_image_dir", dir, window, cx);
+            fields.push((labels::PROVIDER_IMAGE_DIR, input, false));
+        }
         for (label, input, secret) in fields {
             let control = if secret {
                 Input::new(&input)
@@ -652,7 +696,11 @@ pub(crate) fn view(
     runtime: &Handle,
     context: BusRpcContext,
 ) -> Entity<ProviderEditor> {
-    cx.new(|_| ProviderEditor::new(name, value, runtime, context))
+    cx.new(|cx| {
+        let mut editor = ProviderEditor::new(name, value, runtime, context);
+        editor.load_image_dir(cx);
+        editor
+    })
 }
 
 #[cfg(test)]

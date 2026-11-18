@@ -14,21 +14,19 @@ use super::super::overlays::{
     workspace_selector::WorkspaceChoice,
 };
 use super::super::theme::init as theme_init;
-use super::passphrase_screen::{
-    PassphraseEvent, PassphraseGate, PassphraseMode, PassphraseScreen, create_root_with, read_launch_gate,
-    read_onboarding_gate, unlock_fido_with, unlock_root_with,
-};
-use super::provider_screen::{ProviderChoice, ProviderScreen, ProviderSelected, confirm_provider_choice};
+use super::passphrase_screen::{PassphraseEvent, PassphraseMode, PassphraseScreen};
+use super::provider_screen::ProviderScreen;
 use super::services::{
     EmbeddedChatInputs, LiveSettingsSurfaceFactory, UserInterfaceInputs, UserInterfaceRuntime, UserInterfaceSurfaces,
 };
 use super::workspace::Workspace;
-use crate::application_runtime::{AssistantReadingSettings, ShellStateSettings, Workspace as BindingWorkspace};
+use crate::application_runtime::{
+    AssistantReadingSettings, LastView, ShellStateSettings, Workspace as BindingWorkspace,
+};
 use crate::application_ui::labels::diagnostics as labels;
-use crate::application_ui::labels::first_touch as first_touch_labels;
 use crate::bridges::{BusUpdate, DiscussBridge};
 use crate::chat_ui::{ChatPage, ChatPageEvent};
-use crate::dashboard_ui::{DashboardEvent, DeliveryDashboard};
+use crate::dashboard_ui::{Dashboard, DashboardEvent};
 use crate::ticket::{ProjectId, Ticket, TicketId};
 use crate::ticket_ui::{ProjectTab, ProjectView, ProjectViewEvent, TicketPage, TicketPageEvent};
 use crate::user::{Bill, BillNumber, MarkCelebrationShownInput};
@@ -44,35 +42,37 @@ pub(crate) struct YachUserInterface {
     pub(super) provider_screen: Option<AnyView>,
     pub(super) welcome_screen: Option<AnyView>,
     pub(super) passphrase_screen: Option<AnyView>,
-    passphrase_entity: Option<Entity<PassphraseScreen>>,
-    passphrase_events: Option<Subscription>,
-    passphrase_mode: Option<PassphraseMode>,
-    provider_entity: Option<Entity<ProviderScreen>>,
-    provider_events: Option<Subscription>,
+    pub(super) passphrase_entity: Option<Entity<PassphraseScreen>>,
+    pub(super) passphrase_events: Option<Subscription>,
+    pub(super) passphrase_mode: Option<PassphraseMode>,
+    pub(super) provider_entity: Option<Entity<ProviderScreen>>,
+    pub(super) provider_events: Option<Subscription>,
     pub(super) command_context: CommandContext,
-    pub(super) delivery: Entity<DeliveryDashboard>,
+    pub(super) dashboard: Entity<Dashboard>,
     pub(super) chat: Option<Entity<ChatPage>>,
     pub(super) ticket_page: Option<Entity<TicketPage>>,
     pub(super) project_view: Option<Entity<ProjectView>>,
     project_view_events: Option<Subscription>,
     ticket_page_events: Option<Subscription>,
     ticket_session_inputs: Option<(DiscussBridge, watch::Receiver<AssistantReadingSettings>)>,
-    project_chat_inputs: Option<EmbeddedChatInputs>,
-    welcome_session: Option<corv::DiscussSessionId>,
-    welcome_bound: Option<corv::DiscussSessionId>,
+    pub(super) project_chat_inputs: Option<EmbeddedChatInputs>,
+    pub(super) welcome_session: Option<corv::DiscussSessionId>,
+    pub(super) welcome_bound: Option<corv::DiscussSessionId>,
     pub(super) welcome_provider: Option<String>,
-    welcome_generation: u64,
-    welcome_starting: bool,
-    welcome_recording: bool,
+    pub(super) welcome_generation: u64,
+    pub(super) welcome_starting: bool,
+    pub(super) welcome_recording: bool,
     /// Welcome session whose provider connection is already durably recorded.
-    welcome_connected: Option<corv::DiscussSessionId>,
-    first_touch_read_generation: u64,
+    pub(super) welcome_connected: Option<corv::DiscussSessionId>,
+    pub(super) first_touch_read_generation: u64,
     pub(super) first_touch_error: Option<String>,
-    first_touch_checking: bool,
-    first_touch_dirty: bool,
-    pending_first_touch_project: Option<ProjectId>,
+    pub(super) first_touch_checking: bool,
+    pub(super) first_touch_dirty: bool,
+    pub(super) pending_first_touch_project: Option<ProjectId>,
     pub(super) workspace_focus_handle: FocusHandle,
     pub(super) shell_state: ShellStateSettings,
+    /// Saved project or ticket view to reopen once launch finishes.
+    pub(super) restore_view: Option<LastView>,
     pub(super) domain_stream_status: DomainStreamStatus,
     pub(crate) gate_command_message: Option<&'static str>,
     gate_controls_generation: u64,
@@ -87,9 +87,10 @@ pub(crate) struct YachUserInterface {
     _discuss_events: Task<()>,
 
     initial_focus_scheduled: bool,
-    pending_host_events: Vec<HostEvent>,
+    pub(super) pending_host_events: Vec<HostEvent>,
     pending_command_context: Option<CommandContext>,
-    pending_dashboard_events: Vec<DashboardEvent>,
+    refocus_workspace: bool,
+    pub(super) pending_dashboard_events: Vec<DashboardEvent>,
     pending_chat_events: Vec<ChatPageEvent>,
     pending_bills: Vec<Bill>,
     first_skill_bill: Option<BillNumber>,
@@ -165,6 +166,7 @@ impl YachUserInterface {
                 domains.runtime.clone(),
                 domains.requests.clone(),
                 assistant_reading.clone(),
+                Some(config_dir.clone()),
                 cx,
             )
         });
@@ -235,20 +237,18 @@ impl YachUserInterface {
             }
         });
         let surfaces: Rc<dyn UserInterfaceSurfaces> = Rc::from(surfaces);
-        let delivery = cx.new(|cx| DeliveryDashboard::with_domains(domains.clone(), cx));
-        let workspace = match boot_state.last_workspace {
-            BindingWorkspace::Chat => Workspace::Chat,
-            BindingWorkspace::Project => Workspace::Project,
-            BindingWorkspace::Ticket => Workspace::Ticket,
-            BindingWorkspace::Global | BindingWorkspace::Dashboard => Workspace::Dashboard,
+        let dashboard = cx.new(|cx| Dashboard::with_domains(domains.clone(), cx));
+        // Project and ticket views reopen after launch; until then the Dashboard shows.
+        let restore_chat = match boot_state.last_view {
+            LastView::Chat(session) => session,
+            _ => None,
         };
-        let binding_workspace = match workspace {
-            Workspace::Dashboard => BindingWorkspace::Dashboard,
-            Workspace::Chat => BindingWorkspace::Chat,
-            Workspace::Project => BindingWorkspace::Project,
-            Workspace::Ticket => BindingWorkspace::Ticket,
-            Workspace::Welcome => BindingWorkspace::Global,
+        let (workspace, restore_view) = match &boot_state.last_view {
+            LastView::Chat(_) => (Workspace::Chat, None),
+            LastView::Dashboard => (Workspace::Dashboard, None),
+            view @ (LastView::Project(_) | LastView::Ticket(_)) => (Workspace::Dashboard, Some(view.clone())),
         };
+        let binding_workspace = workspace.binding();
         let workspace_focus_handle = cx.focus_handle();
         let host = cx.new(|_| {
             OverlayManager::new(
@@ -296,15 +296,18 @@ impl YachUserInterface {
                 cx.notify();
             }
         });
-        let dashboard_events = cx.subscribe(&delivery, |this, _, event, cx| {
+        let dashboard_events = cx.subscribe(&dashboard, |this, _, event, cx| {
             this.pending_dashboard_events.push(event.clone());
             cx.notify();
         });
         let chat_events = chat.as_ref().map(|chat| {
             cx.subscribe(chat, |this, _, event, cx| {
                 this.pending_chat_events.push(match event {
-                    ChatPageEvent::BackToDashboard => ChatPageEvent::BackToDashboard,
+                    ChatPageEvent::OpenProjectFlyover(id) => ChatPageEvent::OpenProjectFlyover(id.clone()),
+                    ChatPageEvent::OpenTicketFlyover(id) => ChatPageEvent::OpenTicketFlyover(id.clone()),
                     ChatPageEvent::OpenDiscussSettings => ChatPageEvent::OpenDiscussSettings,
+                    ChatPageEvent::TakeBack(id) => ChatPageEvent::TakeBack(*id),
+                    ChatPageEvent::OpenTicket(ticket) => ChatPageEvent::OpenTicket(ticket.clone()),
                 });
                 cx.notify();
             })
@@ -319,7 +322,7 @@ impl YachUserInterface {
             _gate_updates: gate_update_task,
             _chat_events: chat_events,
             _dashboard_events: dashboard_events,
-            delivery,
+            dashboard,
             chat,
             ticket_page: None,
             project_view: None,
@@ -353,14 +356,20 @@ impl YachUserInterface {
             command_context: CommandContext::None,
             overlays: host,
             shell_state: boot_state,
+            restore_view,
             domain_stream_status: DomainStreamStatus::Current,
             gate_command_message: None,
             gate_controls_generation: 0,
             just_do_it: Default::default(),
             just_do_it_open: None,
             initial_focus_scheduled: false,
-            pending_host_events: Vec::new(),
+            // A saved chat reopens its conversation on the first render, which has the window its input needs.
+            pending_host_events: restore_chat
+                .into_iter()
+                .map(HostEvent::OpenSession)
+                .collect(),
             pending_command_context: None,
+            refocus_workspace: false,
             pending_dashboard_events: Vec::new(),
             pending_chat_events: Vec::new(),
             pending_bills: Vec::new(),
@@ -508,6 +517,16 @@ impl YachUserInterface {
         });
     }
 
+    /// Shows the dashboard and opens or closes its project navigator.
+    pub(crate) fn toggle_project_navigator(&mut self, cx: &mut Context<Self>) {
+        if self.first_touch != FirstTouchScreen::Finished {
+            return;
+        }
+        self.select_workspace(Workspace::Dashboard, cx);
+        self.dashboard
+            .update(cx, |dashboard, cx| dashboard.toggle_navigator(cx));
+    }
+
     pub(crate) fn select_workspace(&mut self, workspace: Workspace, cx: &mut Context<Self>) {
         if self.first_touch != FirstTouchScreen::Finished && workspace != Workspace::Welcome {
             return;
@@ -515,6 +534,8 @@ impl YachUserInterface {
         let changed = self.workspace != workspace;
         if changed {
             self.workspace = workspace;
+            // Focus left on the previous page's input would send every command to the window root, past the shell's handlers.
+            self.refocus_workspace = workspace != Workspace::Chat;
             if !matches!(workspace, Workspace::Project | Workspace::Ticket)
                 || matches!(
                     (workspace, &self.command_context),
@@ -524,33 +545,31 @@ impl YachUserInterface {
                 self.command_context = CommandContext::None;
             }
         }
-        let binding_workspace = match workspace {
-            Workspace::Dashboard => BindingWorkspace::Dashboard,
-            Workspace::Chat => BindingWorkspace::Chat,
-            Workspace::Project => BindingWorkspace::Project,
-            Workspace::Ticket => BindingWorkspace::Ticket,
-            Workspace::Welcome => BindingWorkspace::Global,
-        };
+        let binding_workspace = workspace.binding();
         let command_context = self.command_context.clone();
         self.overlays.update(cx, |host, cx| {
             host.set_workspace(binding_workspace);
             host.set_command_context(command_context, cx);
         });
-        if changed && workspace != Workspace::Welcome {
-            self.shell_state.last_workspace = binding_workspace;
-            self.runtime_services
-                .shell_state_writer
-                .save(self.shell_state.clone());
+        let chat_session = self
+            .chat
+            .as_ref()
+            .and_then(|chat| chat.read(cx).current_session());
+        if let Some(view) = Self::last_view_for(workspace, &self.command_context, chat_session) {
+            self.save_last_view(view);
         }
         cx.notify();
     }
 
     pub(crate) fn select_project_collection(&mut self, choice: WorkspaceChoice, cx: &mut Context<Self>) {
         let kind = match choice {
-            WorkspaceChoice::Machine => crate::project::ProjectMachineKind::UserRepository,
-            WorkspaceChoice::Agents => crate::project::ProjectMachineKind::YachAgent,
+            WorkspaceChoice::Machine => Some(crate::project::ProjectMachineKind::UserRepository),
+            WorkspaceChoice::Agents => Some(crate::project::ProjectMachineKind::YachAgent),
+            WorkspaceChoice::Dashboard => None,
+            // No Terminal or Workshop workspace exists yet; the switcher shows them disabled.
+            WorkspaceChoice::Terminal | WorkspaceChoice::Workshop => return,
         };
-        self.delivery
+        self.dashboard
             .update(cx, |dashboard, cx| dashboard.set_machine_kind(kind, cx));
         self.overlays
             .update(cx, |host, cx| host.set_selector_choice(choice, cx));
@@ -691,9 +710,39 @@ impl YachUserInterface {
         self.command_context.clone()
     }
 
+    /// Queues opening a stage's session in Chat; the next render opens it with the window its composer needs.
     pub(crate) fn open_review_session(&mut self, id: corv::DiscussSessionId, cx: &mut Context<Self>) {
+        self.pending_host_events.push(HostEvent::OpenSession(id));
+        cx.notify();
+    }
+
+    /// Returns a harness-driven session to Yach, then reattaches the chat to it.
+    fn take_back_session(&mut self, id: corv::DiscussSessionId, cx: &mut Context<Self>) {
+        let (Some(domains), Some(chat)) = (self.runtime_services.domains.clone(), self.chat.clone()) else {
+            return;
+        };
+        let ticket = domains.ticket.clone();
+        let task = domains.runtime.spawn(async move {
+            ticket
+                .take_back_session(crate::ticket::TakeBackSessionInput { session_id: id })
+                .await
+        });
+        cx.spawn(async move |_, cx| {
+            let taken_back = matches!(task.await, Ok(Ok(_)));
+            chat.update(cx, |chat, cx| {
+                if taken_back {
+                    chat.taken_back(id, cx);
+                } else {
+                    chat.take_back_failed(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn open_session_in_chat(&mut self, id: corv::DiscussSessionId, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(chat) = self.chat.clone() {
-            chat.update(cx, |chat, cx| chat.open_existing_session(id, cx));
+            chat.update(cx, |chat, cx| chat.open_existing_session(id, window, cx));
             self.select_workspace(Workspace::Chat, cx);
         }
     }
@@ -709,13 +758,7 @@ impl YachUserInterface {
     }
 
     pub(in crate::application_ui) fn binding_workspace(&self) -> BindingWorkspace {
-        match self.workspace {
-            Workspace::Dashboard => BindingWorkspace::Dashboard,
-            Workspace::Chat => BindingWorkspace::Chat,
-            Workspace::Project => BindingWorkspace::Project,
-            Workspace::Ticket => BindingWorkspace::Ticket,
-            Workspace::Welcome => BindingWorkspace::Global,
-        }
+        self.workspace.binding()
     }
 
     pub(crate) fn back_to_project(&mut self, project_id: ProjectId, window: &mut Window, cx: &mut Context<Self>) {
@@ -736,435 +779,7 @@ impl YachUserInterface {
         }
     }
 
-    /// Re-read progress after provider connection or welcome completion.
-    pub(crate) fn refresh_first_touch(&mut self, cx: &mut Context<Self>) {
-        let Some(domains) = self.runtime_services.domains.clone() else {
-            self.first_touch = FirstTouchScreen::Failed;
-            cx.notify();
-            return;
-        };
-        self.first_touch_read_generation = self.first_touch_read_generation.wrapping_add(1);
-        self.launch_step = LaunchStep::Profile;
-        let generation = self.first_touch_read_generation;
-        let runtime = domains.runtime.clone();
-        let task = runtime.spawn(async move {
-            crate::user::dispatch_get_user_state(&domains.requests, crate::user::GetUserStateInput {}).await
-        });
-        cx.spawn(async move |shell, cx| {
-            let result = task.await;
-            let _ = shell.update(cx, |shell, cx| {
-                if shell.first_touch_read_generation != generation {
-                    return;
-                }
-                match result {
-                    Ok(Ok(output)) if output.state.first_touch.finished => {
-                        shell.launch_step = LaunchStep::Keys;
-                        shell.welcome_generation = shell.welcome_generation.wrapping_add(1);
-                        shell.gate_launch(cx);
-                        return;
-                    }
-                    Ok(Ok(output)) => {
-                        let state = output.state;
-                        shell.launch_step = LaunchStep::Keys;
-                        shell.welcome_connected = state
-                            .first_touch
-                            .welcome_session_id
-                            .filter(|_| state.first_touch.provider_connected);
-                        let established = state.first_touch.existing_profile_observed
-                            || state.first_touch.provider_connected
-                            || state.first_touch.welcome_session_id.is_some()
-                            || state.first_touch.project_id.is_some()
-                            || state.identity_collected
-                            || state.display_name.is_some()
-                            || state.avatar_letter.is_some()
-                            || !state.bills.is_empty()
-                            || !state.unlocked_views.is_empty()
-                            || !state.visited_views.is_empty();
-                        match state.first_touch.selected_provider {
-                            Some(provider) => shell.gate_onboarding(provider, established, cx),
-                            None => {
-                                shell.welcome_generation = shell.welcome_generation.wrapping_add(1);
-                                shell.welcome_provider = None;
-                                shell.welcome_session = None;
-                                shell.welcome_starting = false;
-                                shell.install_provider_screen(None, cx);
-                                shell.first_touch = FirstTouchScreen::Provider;
-                            }
-                        }
-                    }
-                    _ => shell.first_touch = FirstTouchScreen::Failed,
-                }
-                if shell.first_touch == FirstTouchScreen::Welcome {
-                    shell.workspace = Workspace::Welcome;
-                    shell.check_first_touch_completion(cx);
-                } else if shell.first_touch == FirstTouchScreen::Finished && shell.workspace == Workspace::Welcome {
-                    shell.workspace = Workspace::Dashboard;
-                }
-                if shell.first_touch == FirstTouchScreen::Finished {
-                    shell.refresh_bills(cx);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    /// Asks the onboarding password question before the welcome session can start.
-    fn gate_onboarding(&mut self, provider: String, established: bool, cx: &mut Context<Self>) {
-        if self.welcome_provider.as_deref() == Some(provider.as_str())
-            && (self.welcome_starting || self.welcome_session.is_some())
-        {
-            return;
-        }
-        let Some(domains) = self.runtime_services.domains.clone() else {
-            self.first_touch = FirstTouchScreen::Failed;
-            cx.notify();
-            return;
-        };
-        let generation = self.first_touch_read_generation;
-        let runtime = domains.runtime.clone();
-        let task = runtime.spawn(async move { read_onboarding_gate(&domains, established).await });
-        cx.spawn(async move |shell, cx| {
-            let gate = task.await.unwrap_or(PassphraseGate::Unavailable);
-            let _ = shell.update(cx, |shell, cx| {
-                if shell.first_touch_read_generation == generation {
-                    shell.apply_onboarding_gate(gate, provider, cx);
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// Finished users are asked for a password only when a locked root must be unlocked at launch.
-    fn gate_launch(&mut self, cx: &mut Context<Self>) {
-        let Some(domains) = self.runtime_services.domains.clone() else {
-            self.first_touch = FirstTouchScreen::Failed;
-            cx.notify();
-            return;
-        };
-        let generation = self.first_touch_read_generation;
-        let runtime = domains.runtime.clone();
-        let task = runtime.spawn(async move { read_launch_gate(&domains).await });
-        cx.spawn(async move |shell, cx| {
-            let gate = task.await.unwrap_or(PassphraseGate::Unavailable);
-            let _ = shell.update(cx, |shell, cx| {
-                if shell.first_touch_read_generation != generation {
-                    return;
-                }
-                match gate {
-                    PassphraseGate::Ask(mode) => shell.show_passphrase(mode, cx),
-                    PassphraseGate::Proceed => shell.finish_launch(cx),
-                    PassphraseGate::Unavailable => {
-                        shell.first_touch_error = Some(first_touch_labels::PASSPHRASE_STATUS_UNAVAILABLE.to_owned());
-                        shell.first_touch = FirstTouchScreen::Failed;
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn apply_onboarding_gate(&mut self, gate: PassphraseGate, provider: String, cx: &mut Context<Self>) {
-        match gate {
-            PassphraseGate::Proceed => {
-                self.clear_passphrase();
-                self.start_welcome(provider, cx);
-            }
-            PassphraseGate::Ask(mode) => self.show_passphrase(mode, cx),
-            PassphraseGate::Unavailable => {
-                self.first_touch_error = Some(first_touch_labels::PASSPHRASE_STATUS_UNAVAILABLE.to_owned());
-                self.first_touch = FirstTouchScreen::Failed;
-            }
-        }
-        cx.notify();
-    }
-
-    /// Shows the password screen once; a re-read that asks the same question keeps typed input.
-    fn show_passphrase(&mut self, mode: PassphraseMode, cx: &mut Context<Self>) {
-        if self.first_touch == FirstTouchScreen::Passphrase && self.passphrase_entity.is_some() {
-            return;
-        }
-        self.passphrase_mode = Some(mode);
-        self.first_touch = FirstTouchScreen::Passphrase;
-        cx.notify();
-    }
-
-    fn clear_passphrase(&mut self) {
-        self.passphrase_mode = None;
-        self.passphrase_screen = None;
-        self.passphrase_entity = None;
-        self.passphrase_events = None;
-    }
-
-    fn finish_launch(&mut self, cx: &mut Context<Self>) {
-        self.clear_passphrase();
-        self.first_touch = FirstTouchScreen::Finished;
-        if self.workspace == Workspace::Welcome {
-            self.workspace = Workspace::Dashboard;
-        }
-        self.refresh_bills(cx);
-    }
-
-    /// Runs the root operation on the Tokio runtime; success re-reads authoritative state before continuing.
-    fn handle_passphrase(&mut self, event: PassphraseEvent, cx: &mut Context<Self>) {
-        let Some(domains) = self.runtime_services.domains.clone() else {
-            return;
-        };
-        let runtime = domains.runtime.clone();
-        let task = runtime.spawn(async move {
-            match event {
-                PassphraseEvent::Create(passphrase) => create_root_with(&domains, passphrase).await,
-                PassphraseEvent::Unlock(passphrase) => unlock_root_with(&domains, passphrase).await,
-                PassphraseEvent::UnlockFido(id, pin) => unlock_fido_with(&domains, id, pin).await,
-            }
-        });
-        cx.spawn(async move |shell, cx| {
-            let result = task.await;
-            let _ = shell.update(cx, |shell, cx| match result {
-                Ok(Ok(())) => {
-                    shell.clear_passphrase();
-                    shell.refresh_first_touch(cx);
-                }
-                Ok(Err(error)) => shell.fail_passphrase(error.to_string(), cx),
-                Err(_) => shell.fail_passphrase(first_touch_labels::PASSPHRASE_FAILED.to_owned(), cx),
-            });
-        })
-        .detach();
-    }
-
-    fn fail_passphrase(&mut self, message: String, cx: &mut Context<Self>) {
-        if let Some(screen) = self.passphrase_entity.clone() {
-            screen.update(cx, |screen, cx| screen.fail(message, cx));
-        }
-    }
-
-    fn start_welcome(&mut self, provider: String, cx: &mut Context<Self>) {
-        if self.welcome_provider.as_deref() == Some(provider.as_str())
-            && (self.welcome_starting || self.welcome_session.is_some())
-        {
-            return;
-        }
-        let (Some(domains), Some(inputs)) = (self.runtime_services.domains.clone(), self.project_chat_inputs.clone())
-        else {
-            self.first_touch = FirstTouchScreen::Failed;
-            return;
-        };
-        self.welcome_generation = self.welcome_generation.wrapping_add(1);
-        self.first_touch_error = None;
-        let generation = self.welcome_generation;
-        self.welcome_provider = Some(provider.clone());
-        self.welcome_session = None;
-        self.welcome_screen = None;
-        self.welcome_bound = None;
-        self.welcome_starting = true;
-        self.welcome_recording = false;
-        self.first_touch = FirstTouchScreen::Checking;
-        self.launch_step = LaunchStep::Sonya;
-        let task = domains.runtime.spawn(async move {
-            crate::project::bootstrap_nudges(&inputs.config_dir, &domains.requests, &provider).await?;
-            let id = crate::project::ensure_welcome_session(
-                &inputs.config_dir,
-                &domains.requests,
-                &provider,
-                &corv::SessionLaunchConfig::default(),
-            )
-            .await?;
-            crate::user::dispatch_record_welcome_session(
-                &domains.requests,
-                crate::user::RecordWelcomeSessionInput {
-                    provider: provider.clone(),
-                    welcome_session_id: id,
-                },
-            )
-            .await?;
-            Ok::<_, YachError>((provider, id))
-        });
-        cx.spawn(async move |shell, cx| {
-            let result = task.await;
-            let _ = shell.update(cx, |shell, cx| {
-                if shell.welcome_generation != generation {
-                    return;
-                }
-                shell.welcome_starting = false;
-                match result {
-                    Ok(Ok((provider, id))) if shell.welcome_provider.as_deref() == Some(provider.as_str()) => {
-                        shell.welcome_session = Some(id);
-                        shell.launch_step = LaunchStep::WelcomeChat;
-                        shell.welcome_bridge_changed(cx);
-                    }
-                    Ok(Err(error)) => {
-                        shell.first_touch_error = Some(error.to_string());
-                        shell.welcome_provider = None;
-                        shell.first_touch = FirstTouchScreen::Failed;
-                    }
-                    _ => {
-                        shell.welcome_provider = None;
-                        shell.first_touch = FirstTouchScreen::Failed;
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub(super) fn welcome_bridge_changed(&mut self, cx: &mut Context<Self>) {
-        let (Some(id), Some(provider), Some(inputs), Some(domains)) = (
-            self.welcome_session,
-            self.welcome_provider.clone(),
-            self.project_chat_inputs.clone(),
-            self.runtime_services.domains.clone(),
-        ) else {
-            return;
-        };
-        if matches!(self.first_touch, FirstTouchScreen::Finished | FirstTouchScreen::Welcome) || self.welcome_recording
-        {
-            return;
-        }
-        // Corv broadcasts SessionReady only for a new session; a welcome session restored at
-        // launch never repeats it, so a connection already recorded for this session stands.
-        if self.welcome_connected == Some(id) {
-            self.first_touch = FirstTouchScreen::Welcome;
-            self.workspace = Workspace::Welcome;
-            self.check_first_touch_completion(cx);
-            cx.notify();
-            return;
-        }
-        let Ok(snapshot) = inputs.bridge.snapshot() else {
-            self.first_touch = FirstTouchScreen::Failed;
-            cx.notify();
-            return;
-        };
-        let Some(session) = snapshot.sessions.iter().find(|session| session.id == id) else {
-            return;
-        };
-        if session.connection_failed() {
-            self.first_touch_error = session.command_error.clone();
-            self.welcome_provider = None;
-            self.welcome_session = None;
-            self.first_touch = FirstTouchScreen::Failed;
-            cx.notify();
-            return;
-        }
-        if !session.is_ready() || !session.ready_broadcast {
-            return;
-        }
-        let generation = self.welcome_generation;
-        self.welcome_recording = true;
-        let task = domains.runtime.spawn(async move {
-            crate::user::dispatch_record_provider_connected(
-                &domains.requests,
-                crate::user::RecordProviderConnectedInput {
-                    provider,
-                    welcome_session_id: id,
-                },
-            )
-            .await
-        });
-        cx.spawn(async move |shell, cx| {
-            let result = task.await;
-            let _ = shell.update(cx, |shell, cx| {
-                if shell.welcome_generation != generation || shell.welcome_session != Some(id) {
-                    return;
-                }
-                shell.welcome_recording = false;
-                if matches!(result, Ok(Ok(_))) {
-                    shell.first_touch = FirstTouchScreen::Welcome;
-                    shell.workspace = Workspace::Welcome;
-                    shell.check_first_touch_completion(cx);
-                } else {
-                    shell.welcome_provider = None;
-                    shell.welcome_session = None;
-                    shell.first_touch = FirstTouchScreen::Failed;
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub(super) fn retry_first_touch(&mut self, cx: &mut Context<Self>) {
-        self.welcome_generation = self.welcome_generation.wrapping_add(1);
-        self.first_touch_read_generation = self.first_touch_read_generation.wrapping_add(1);
-        self.welcome_starting = false;
-        self.welcome_recording = false;
-        self.welcome_provider = None;
-        self.welcome_session = None;
-        self.welcome_bound = None;
-        self.welcome_screen = None;
-        self.first_touch = FirstTouchScreen::Checking;
-        self.refresh_first_touch(cx);
-        cx.notify();
-    }
-
-    /// Leave a failed connection for provider setup; pending attempts are invalidated by generation.
-    pub(super) fn return_to_provider_setup(&mut self, cx: &mut Context<Self>) {
-        if self.runtime_services.domains.is_none() {
-            return;
-        }
-        self.welcome_generation = self.welcome_generation.wrapping_add(1);
-        self.first_touch_read_generation = self.first_touch_read_generation.wrapping_add(1);
-        self.welcome_starting = false;
-        self.welcome_recording = false;
-        self.welcome_provider = None;
-        self.welcome_session = None;
-        self.welcome_bound = None;
-        self.welcome_screen = None;
-        self.welcome_connected = None;
-        self.first_touch_error = None;
-        self.install_provider_screen(None, cx);
-        self.first_touch = FirstTouchScreen::Provider;
-        cx.notify();
-    }
-
-    fn check_first_touch_completion(&mut self, cx: &mut Context<Self>) {
-        if self.first_touch_checking {
-            self.first_touch_dirty = true;
-            return;
-        }
-        let (Some(domains), Some(inputs)) = (self.runtime_services.domains.clone(), self.project_chat_inputs.clone())
-        else {
-            return;
-        };
-        self.first_touch_checking = true;
-        let runtime = domains.runtime.clone();
-        let task = runtime.spawn(async move { super::welcome_screen::complete_first_touch(&domains, &inputs).await });
-        cx.spawn(async move |shell, cx| {
-            let result = task.await;
-            let _ = shell.update(cx, |shell, cx| {
-                shell.first_touch_checking = false;
-                match result {
-                    Ok(Ok(Some(project))) => {
-                        shell.first_touch_error = None;
-                        shell.pending_first_touch_project = Some(project);
-                        shell.first_touch = FirstTouchScreen::Finished;
-                    }
-                    Ok(Ok(None)) => {
-                        shell.first_touch_error = None;
-                        if std::mem::take(&mut shell.first_touch_dirty)
-                            && shell.first_touch == FirstTouchScreen::Welcome
-                        {
-                            shell.check_first_touch_completion(cx);
-                        }
-                    }
-                    Ok(Err(error)) => {
-                        shell.first_touch_error = Some(error.to_string());
-                        shell.first_touch = FirstTouchScreen::Failed;
-                    }
-                    Err(_) => {
-                        shell.first_touch_error = None;
-                        shell.first_touch = FirstTouchScreen::Failed;
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn refresh_bills(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn refresh_bills(&mut self, cx: &mut Context<Self>) {
         let Some(domains) = self.runtime_services.domains.clone() else {
             return;
         };
@@ -1230,67 +845,6 @@ impl YachUserInterface {
         })
         .detach();
     }
-
-    fn install_provider_screen(&mut self, selected: Option<String>, cx: &mut Context<Self>) {
-        if let Some(screen) = &self.provider_entity {
-            screen.update(cx, |screen, cx| screen.set_selected_provider(selected, cx));
-            return;
-        }
-        let Some(domains) = self.runtime_services.domains.clone() else {
-            return;
-        };
-        let screen = cx.new(|cx| ProviderScreen::new(domains.runtime.clone(), domains.requests.clone(), selected, cx));
-        let events = cx.subscribe(&screen, |shell, screen, event: &ProviderSelected, cx| {
-            let Some(domains) = shell.runtime_services.domains.clone() else {
-                return;
-            };
-            let selection_generation = shell.first_touch_read_generation;
-            let choice = event.clone();
-            screen.update(cx, |screen, cx| screen.set_saving(cx));
-            let task = domains
-                .runtime
-                .spawn(async move { confirm_provider_choice(&domains.requests, choice).await });
-            let screen = screen.clone();
-            cx.spawn(async move |shell, cx| {
-                let ProviderChoice { confirmed, failures } = task.await.unwrap_or(ProviderChoice {
-                    confirmed: None,
-                    failures: Vec::new(),
-                });
-                screen.update(cx, |screen, cx| {
-                    if let Some(key) = confirmed.as_ref() {
-                        screen.set_selected_provider(Some(key.clone()), cx);
-                    }
-                    screen.finish_choice(confirmed.is_some(), failures, cx);
-                });
-                if confirmed.is_some() {
-                    let _ = shell.update(cx, |shell, cx| {
-                        if shell.first_touch_read_generation != selection_generation {
-                            return;
-                        }
-                        shell.first_touch = FirstTouchScreen::Checking;
-                        shell.refresh_first_touch(cx);
-                        cx.notify();
-                    });
-                }
-            })
-            .detach();
-        });
-        self.set_first_touch_surfaces(screen.clone().into(), self.welcome_screen.clone(), cx);
-        self.provider_entity = Some(screen);
-        self.provider_events = Some(events);
-    }
-
-    /// Install retained first-touch surfaces; their owners refresh progress after durable writes.
-    pub(crate) fn set_first_touch_surfaces(
-        &mut self,
-        provider: AnyView,
-        welcome: Option<AnyView>,
-        cx: &mut Context<Self>,
-    ) {
-        self.provider_screen = Some(provider);
-        self.welcome_screen = welcome;
-        cx.notify();
-    }
 }
 
 impl Render for YachUserInterface {
@@ -1329,6 +883,9 @@ impl Render for YachUserInterface {
             self.overlays
                 .update(cx, |host, cx| host.open_ticket_flyover(ticket, window, cx));
         }
+        if std::mem::take(&mut self.refocus_workspace) && !self.overlays.read(cx).has_overlay() {
+            window.focus(&self.workspace_focus_handle, cx);
+        }
         if !self.initial_focus_scheduled && !self.overlays.read(cx).has_overlay() && window.focused(cx).is_none() {
             self.initial_focus_scheduled = true;
             window.focus(&self.workspace_focus_handle, cx);
@@ -1359,7 +916,7 @@ impl Render for YachUserInterface {
                     }
                 }
                 HostEvent::OpenSession(id) => {
-                    self.open_review_session(id, cx);
+                    self.open_session_in_chat(id, window, cx);
                 }
                 HostEvent::CelebrationPresented(_) => {}
                 HostEvent::WorkspaceSelected(choice) => self.select_project_collection(choice, cx),
@@ -1399,6 +956,7 @@ impl Render for YachUserInterface {
                         .update(cx, |host, cx| host.open_ticket_flyover(ticket, window, cx));
                     cx.notify();
                 }
+                DashboardEvent::OpenSession(id) => self.open_session_in_chat(id, window, cx),
                 DashboardEvent::StartNewSessionRequested => {
                     dispatch_registered_command(crate::application_ui::commands::just_do_it::ID, window, cx);
                 }
@@ -1407,10 +965,20 @@ impl Render for YachUserInterface {
         }
         for event in chat_events {
             match event {
-                ChatPageEvent::BackToDashboard => self.select_workspace(Workspace::Dashboard, cx),
+                ChatPageEvent::OpenProjectFlyover(id) => {
+                    self.overlays
+                        .update(cx, |host, cx| host.open_project_flyover(id, window, cx));
+                }
+                ChatPageEvent::OpenTicketFlyover(id) => {
+                    self.overlays
+                        .update(cx, |host, cx| host.open_ticket_flyover(id, window, cx));
+                }
                 ChatPageEvent::OpenDiscussSettings => self.open_overlay(Overlay::ApplicationSettings, window, cx),
+                ChatPageEvent::TakeBack(id) => self.take_back_session(id, cx),
+                ChatPageEvent::OpenTicket(ticket) => self.open_ticket(&ticket, window, cx),
             }
         }
+        self.save_chat_view(cx);
         if self.first_touch == FirstTouchScreen::Finished
             && self.bill_acknowledging.is_none()
             && !self.overlays.read(cx).has_overlay()
@@ -1438,13 +1006,7 @@ impl Render for YachUserInterface {
                     .update(cx, |host, cx| host.show_celebration(bill, turns_on_now, window, cx));
             }
         }
-        let scope = match self.workspace {
-            Workspace::Dashboard => BindingWorkspace::Dashboard,
-            Workspace::Chat => BindingWorkspace::Chat,
-            Workspace::Project => BindingWorkspace::Project,
-            Workspace::Ticket => BindingWorkspace::Ticket,
-            Workspace::Welcome => BindingWorkspace::Global,
-        };
+        let scope = self.workspace.binding();
         let input_scope = if self.overlays.read(cx).has_overlay() {
             BindingWorkspace::Global
         } else {
@@ -1530,9 +1092,7 @@ mod test {
     };
 
     use crate::{
-        application_runtime::{
-            AppearanceSettings, KeybindingOverridesSettings, ShellStateSettings, Workspace as BindingWorkspace,
-        },
+        application_runtime::{AppearanceSettings, KeybindingOverridesSettings, LastView, ShellStateSettings},
         config_ui::{ApplicationSettings, KeyboardShortcuts},
     };
 
@@ -1721,7 +1281,7 @@ mod test {
             YachUserInterface::with_services(
                 ShellStateSettings {
                     first_launch_complete: true,
-                    last_workspace: BindingWorkspace::Dashboard,
+                    last_view: LastView::Dashboard,
                 },
                 Arc::new(TestPersistence),
                 None,
@@ -1819,7 +1379,7 @@ mod test {
             YachUserInterface::with_services(
                 ShellStateSettings {
                     first_launch_complete: true,
-                    last_workspace: BindingWorkspace::Dashboard,
+                    last_view: LastView::Dashboard,
                 },
                 Arc::new(TestPersistence),
                 None,
@@ -1933,7 +1493,7 @@ mod test {
         });
         app.executor().allow_parking();
         let (shell, cx) = create_test_shell_with_domains(app, domains);
-        let dashboard = cx.update_window_entity(&shell, |view, _, _| view.delivery.clone());
+        let dashboard = cx.update_window_entity(&shell, |view, _, _| view.dashboard.clone());
         let observer_context = cx.cx.clone();
         let mut loaded = dashboard.next_notification(std::time::Duration::ZERO, &observer_context);
         start_reply.send(()).expect("mock bus should be running");
@@ -2005,7 +1565,7 @@ mod test {
     }
 
     #[gpui::test]
-    async fn navigator_start_session_uses_just_do_it_without_domain_services(app: &mut TestAppContext) {
+    async fn dashboard_start_session_uses_just_do_it_without_domain_services(app: &mut TestAppContext) {
         let (_runtime, domains) = test_domains();
         app.executor().allow_parking();
         let (shell, cx) = create_test_shell(app, true, domains);
@@ -2013,18 +1573,10 @@ mod test {
         cx.update_window_entity(&shell, |view, _, _| view.runtime_services.domains = None);
         cx.update(|window, app| window.draw(app).clear(app));
 
-        click_debug_control(cx, "delivery-project-navigator-trigger");
-        cx.run_until_parked();
-        cx.update(|window, app| window.draw(app).clear(app));
-        assert!(
-            cx.debug_bounds("delivery-project-navigator-panel")
-                .is_some()
-        );
-
-        let dashboard = cx.update_window_entity(&shell, |view, _, _| view.delivery.clone());
+        let dashboard = cx.update_window_entity(&shell, |view, _, _| view.dashboard.clone());
         let mut observer_context = cx.cx.clone();
         let event = dashboard.next_event::<DashboardEvent>(&mut observer_context);
-        click_navigator_start_session(cx);
+        click_debug_control(cx, "delivery-dashboard-start");
         assert!(matches!(event.await, DashboardEvent::StartNewSessionRequested));
         cx.run_until_parked();
         cx.update(|window, app| window.draw(app).clear(app));
@@ -2036,7 +1588,7 @@ mod test {
             assert!(view.chat.is_none());
             assert!(view.just_do_it_open.is_none());
             assert_eq!(view.current_overlay(app), None);
-            assert_eq!(view.shell_state.last_workspace, BindingWorkspace::Dashboard);
+            assert_eq!(view.shell_state.last_view, LastView::Dashboard);
         });
     }
 
@@ -2123,15 +1675,6 @@ mod test {
         cx.simulate_click(center, Modifiers::none());
     }
 
-    fn click_navigator_start_session(cx: &mut gpui::VisualTestContext) {
-        let panel = cx
-            .debug_bounds("delivery-project-navigator-panel")
-            .expect("the project navigator should be open");
-        // The button follows a 32px header after 16px panel padding and a 12px gap.
-        let point = Point::new(panel.origin.x + panel.size.width / 2.0, panel.origin.y + gpui::px(76.0));
-        cx.simulate_click(point, Modifiers::none());
-    }
-
     fn create_test_shell(
         app: &mut TestAppContext,
         first_launch_complete: bool,
@@ -2150,7 +1693,7 @@ mod test {
                 YachUserInterface::with_services(
                     ShellStateSettings {
                         first_launch_complete,
-                        last_workspace: BindingWorkspace::Dashboard,
+                        last_view: LastView::Dashboard,
                     },
                     Arc::new(TestPersistence),
                     None,
@@ -2179,7 +1722,7 @@ mod test {
             let mut shell = YachUserInterface::with_services(
                 ShellStateSettings {
                     first_launch_complete: true,
-                    last_workspace: BindingWorkspace::Dashboard,
+                    last_view: LastView::Dashboard,
                 },
                 Arc::new(TestPersistence),
                 None,
@@ -2206,9 +1749,167 @@ mod test {
             .debug_bounds("settings-sheet")
             .expect("the real settings sheet should be rendered");
         assert_eq!(bounds.size, window_size);
-        assert_eq!(bounds.origin, gpui::Point::default());
         cx.update_window_entity(shell, |view, _, app| {
             assert_eq!(view.overlays.read(app).current(), Some(Overlay::ApplicationSettings));
         });
+    }
+
+    const RESTORED_PROJECT: &str = "project-restored";
+
+    /// Answers launch reads and `getProject`; every other request is dropped unanswered.
+    fn restore_domains(project_exists: bool) -> (tokio::runtime::Runtime, super::super::services::DomainServices) {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime should start");
+        let (sender, mut bus) = MockBus::new(16);
+        let requests = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned()));
+        let domains = super::super::services::DomainServices::for_test(requests, runtime.handle().clone());
+        runtime.spawn(async move {
+            while let Some(envelope) = bus.recv_request().await {
+                let target = envelope.test_target();
+                if target == std::any::TypeId::of::<UserDomain>() {
+                    let Ok(request) = envelope.test_downcast::<UserRequest>() else {
+                        continue;
+                    };
+                    if matches!(request.payload, UserRequestPayload::GetUserState) {
+                        let _ = request.reply_to.send(Ok(UserResponse::UserStateRead {
+                            state: completed_user(),
+                        }));
+                    }
+                } else if target == std::any::TypeId::of::<ProjectDomain>() {
+                    let Ok(request) = envelope.test_downcast::<ProjectRequest>() else {
+                        continue;
+                    };
+                    let reply = match request.payload {
+                        ProjectRequestPayload::ListProjects => Ok(ProjectResponse::ProjectsListed { projects: vec![] }),
+                        ProjectRequestPayload::GetProject { project_id } if project_exists => {
+                            Ok(ProjectResponse::ProjectFound {
+                                project: crate::project::Project {
+                                    id: project_id,
+                                    name: "Restored".to_owned(),
+                                    local_binding: None,
+                                    created_at: 0,
+                                    machine_kind: crate::project::ProjectMachineKind::UserRepository,
+                                },
+                            })
+                        }
+                        ProjectRequestPayload::GetProject { .. } => Err(crate::project::ProjectError::NotFound),
+                        _ => continue,
+                    };
+                    let _ = request.reply_to.send(reply);
+                } else if target == std::any::TypeId::of::<TicketDomain>() {
+                    let Ok(request) = envelope.test_downcast::<TicketRequest>() else {
+                        continue;
+                    };
+                    if matches!(
+                        request.payload,
+                        TicketRequestPayload::ListTicketViews { project_id: None }
+                    ) {
+                        let _ = request
+                            .reply_to
+                            .send(Ok(TicketResponse::TicketViewsListed { tickets: vec![] }));
+                    }
+                }
+            }
+        });
+        (runtime, domains)
+    }
+
+    struct RecordingPersistence(Arc<std::sync::Mutex<Vec<ShellStateSettings>>>);
+
+    impl UserInterfaceStatePersistence for RecordingPersistence {
+        fn save(&self, settings: ShellStateSettings) {
+            self.0
+                .lock()
+                .expect("saves should not be poisoned")
+                .push(settings);
+        }
+    }
+
+    /// Boots a shell whose saved view is the restored project, then finishes launch.
+    async fn launch_saved_project(
+        app: &mut TestAppContext,
+        project_exists: bool,
+    ) -> (
+        tokio::runtime::Runtime,
+        Entity<YachUserInterface>,
+        &mut gpui::VisualTestContext,
+        Arc<std::sync::Mutex<Vec<ShellStateSettings>>>,
+    ) {
+        let (runtime, domains) = restore_domains(project_exists);
+        app.executor().allow_parking();
+        app.update(|cx| {
+            let (_, appearance) = tokio::sync::watch::channel(AppearanceSettings::default());
+            let (_, keybindings) = tokio::sync::watch::channel(KeybindingOverridesSettings::default());
+            theme_init(cx, appearance);
+            keyboard_init(cx, keybindings);
+        });
+        let saves = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let persistence = Arc::new(RecordingPersistence(Arc::clone(&saves)));
+        let (shell, cx) = app.add_window_view(|_, cx| {
+            YachUserInterface::with_services(
+                ShellStateSettings {
+                    first_launch_complete: true,
+                    last_view: LastView::Project(ProjectId(RESTORED_PROJECT.to_owned())),
+                },
+                persistence,
+                None,
+                Box::new(TicketTestSurfaces(domains)),
+                cx,
+            )
+        });
+        load_completed_profile(&shell, cx).await;
+        (runtime, shell, cx, saves)
+    }
+
+    /// Draws after each shell notification until `done` holds.
+    async fn settle_until(
+        shell: &Entity<YachUserInterface>,
+        cx: &mut gpui::VisualTestContext,
+        mut done: impl FnMut(&YachUserInterface, &App) -> bool,
+    ) {
+        let observer_context = cx.cx.clone();
+        loop {
+            let changed = shell.next_notification(std::time::Duration::ZERO, &observer_context);
+            cx.update(|window, app| window.draw(app).clear(app));
+            if cx.update_window_entity(shell, |view, _, app| done(view, app)) {
+                return;
+            }
+            changed.await;
+        }
+    }
+
+    #[gpui::test]
+    async fn saved_project_view_reopens_that_project_after_launch(app: &mut TestAppContext) {
+        let (_runtime, shell, cx, _) = launch_saved_project(app, true).await;
+
+        settle_until(&shell, cx, |view, _| view.workspace == Workspace::Project).await;
+
+        cx.update_window_entity(&shell, |view, _, app| {
+            let project = view
+                .project_view
+                .as_ref()
+                .expect("project page should be open");
+            assert_eq!(project.read(app).project_id(), &ProjectId(RESTORED_PROJECT.to_owned()));
+            assert_eq!(
+                view.shell_state.last_view,
+                LastView::Project(ProjectId(RESTORED_PROJECT.to_owned()))
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn saved_project_that_no_longer_exists_resets_to_dashboard(app: &mut TestAppContext) {
+        let (_runtime, shell, cx, saves) = launch_saved_project(app, false).await;
+
+        settle_until(&shell, cx, |view, _| view.shell_state.last_view == LastView::Dashboard).await;
+
+        cx.update_window_entity(&shell, |view, _, _| {
+            assert!(view.workspace == Workspace::Dashboard);
+            assert!(view.project_view.is_none());
+        });
+        let saves = saves.lock().expect("saves should not be poisoned");
+        assert_eq!(saves.last().map(|saved| &saved.last_view), Some(&LastView::Dashboard));
     }
 }

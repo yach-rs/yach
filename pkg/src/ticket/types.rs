@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::capabilities::CapabilitySubject;
 use super::storage_error::TicketStorageError;
-use crate::application_ui::labels::ticket as labels;
+use crate::application_ui::labels::{session_names, ticket as labels};
 use crate::gate::GateError;
 use crate::gate::GatePolicySelection;
 use crate::project::ProjectError;
@@ -80,6 +80,9 @@ pub enum ChildSource {
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct StageDefinition {
+    /// User-chosen step name, such as `plan`; Yach fills one in at creation when unset.
+    #[serde(default)]
+    pub name: Option<String>,
     pub child: ChildSource,
     pub gate: GatePolicySelection,
     /// Project-resolved permission sets attached to this stage's child Flow.
@@ -91,8 +94,58 @@ pub struct StageDefinition {
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum SequenceDefinition {
-    Stage { stage: StageDefinition },
-    Publication { child: ChildSource },
+    Stage {
+        stage: StageDefinition,
+    },
+    Publication {
+        child: ChildSource,
+        /// Step name; Yach fills in `publish` at creation when unset.
+        #[serde(default)]
+        name: Option<String>,
+    },
+}
+
+impl SequenceDefinition {
+    /// The step's name, falling back to the creation default for records stored before names existed.
+    pub(crate) fn step_name(&self, stage_number: u32) -> String {
+        match self {
+            Self::Stage { stage } => stage
+                .name
+                .clone()
+                .unwrap_or_else(|| session_names::stage(stage_number)),
+            Self::Publication { name, .. } => name
+                .clone()
+                .unwrap_or_else(|| session_names::PUBLISH.to_owned()),
+        }
+    }
+
+    /// Trim the given step name, filling in the default when none was chosen.
+    pub(crate) fn with_step_name(mut self, stage_number: u32) -> Self {
+        let chosen = self
+            .name_slot()
+            .take()
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty());
+        *self.name_slot() = chosen;
+        let name = self.step_name(stage_number);
+        *self.name_slot() = Some(name);
+        self
+    }
+
+    fn name_slot(&mut self) -> &mut Option<String> {
+        match self {
+            Self::Stage { stage } => &mut stage.name,
+            Self::Publication { name, .. } => name,
+        }
+    }
+
+    /// The child source this entry runs.
+    pub(crate) fn child(&self) -> &ChildSource {
+        match self {
+            Self::Stage { stage } => &stage.child,
+            Self::Publication { child, .. } => child,
+        }
+    }
 }
 
 /// Outcome of a stage that was started.
@@ -260,6 +313,24 @@ pub struct Ticket {
     pub state: TicketState,
     pub current_stage: u32,
     pub entries: Vec<TicketEntry>,
+}
+
+impl Ticket {
+    /// The step name of one of this ticket's stages.
+    pub(crate) fn step_name(&self, stage_number: u32) -> String {
+        self.entries
+            .iter()
+            .find(|entry| entry.stage_number == stage_number)
+            .map_or_else(
+                || session_names::stage(stage_number),
+                |entry| entry.definition.step_name(stage_number),
+            )
+    }
+
+    /// `project | ticket | step` for a session working on one of this ticket's stages.
+    pub(crate) fn stage_session_name(&self, project_name: &str, stage_number: u32) -> String {
+        session_names::ticket_step(project_name, &self.title, &self.step_name(stage_number))
+    }
 }
 
 /// Identity supplied to each child Flow's blackboard by the later launch protocol.

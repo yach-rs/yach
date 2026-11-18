@@ -4,11 +4,12 @@ use gpui::{
     Context, ElementId, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use gpui_kit::component::{ActiveTheme as _, IconName, Selectable as _, button::ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Selectable as _, button::ButtonVariants as _};
 
 use crate::application_ui::{
     components::Button,
-    labels::{dashboard as labels, project_view as project_labels, tickets_ui as ticket_labels},
+    labels::{dashboard as labels, project_view as project_labels},
+    page_heading,
 };
 use crate::project::ProjectTaskOutcome;
 use crate::ticket::{ProjectId, TicketId, TicketReadView};
@@ -19,7 +20,7 @@ pub(super) enum NavigatorEvent {
     OpenTicket(TicketId),
     OpenProject(ProjectId),
     MoveHere(ProjectId),
-    Start,
+    AddProject,
 }
 
 pub(super) struct ProjectNavigator {
@@ -27,6 +28,9 @@ pub(super) struct ProjectNavigator {
     tickets: Vec<TicketReadView>,
     projects: Option<ProjectLoadResult>,
     open: bool,
+    /// A project folder is being added; the button waits until it settles.
+    adding: bool,
+    add_failed: Option<String>,
     scroll: ScrollHandle,
 }
 
@@ -39,9 +43,22 @@ impl ProjectNavigator {
             tickets: Vec::new(),
             projects: None,
             open: false,
+            adding: false,
+            add_failed: None,
             scroll: ScrollHandle::new(),
         }
     }
+    pub(super) fn toggle(&mut self, cx: &mut Context<Self>) {
+        self.open = !self.open;
+        cx.notify();
+    }
+
+    /// Closes the panel once the user has moved on to a ticket.
+    pub(super) fn close(&mut self, cx: &mut Context<Self>) {
+        self.open = false;
+        cx.notify();
+    }
+
     pub(super) fn set_tickets(&mut self, tickets: Vec<TicketReadView>, cx: &mut Context<Self>) {
         self.tickets = tickets;
         cx.notify();
@@ -49,6 +66,12 @@ impl ProjectNavigator {
 
     pub(super) fn begin_projects_load(&mut self, cx: &mut Context<Self>) {
         self.projects = None;
+        cx.notify();
+    }
+
+    pub(super) fn set_adding(&mut self, adding: bool, failure: Option<String>, cx: &mut Context<Self>) {
+        self.adding = adding;
+        self.add_failed = failure;
         cx.notify();
     }
 
@@ -60,23 +83,9 @@ impl ProjectNavigator {
 
 impl Render for ProjectNavigator {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut root = div().absolute().top_0().left_0().child(
-            div().absolute().top(px(56.0)).left(px(16.0)).child(
-                Button::new("delivery-project-navigator-trigger")
-                    .debug_selector(|| "delivery-project-navigator-trigger".into())
-                    .ghost()
-                    .compact()
-                    .rounded(px(2.0))
-                    .shadow_none()
-                    .icon(IconName::Menu)
-                    .accessibility_label(labels::NAVIGATOR)
-                    .selected(self.open)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open = !this.open;
-                        cx.notify();
-                    })),
-            ),
-        );
+        // The panel is absolutely positioned, so its parent must cover the dashboard viewport.
+        // Otherwise the parent has no in-flow children and collapses to zero size.
+        let mut root = div().absolute().top_0().left_0().size_full();
         if self.open {
             let mut panel = div()
                 .id("delivery-project-navigator-panel")
@@ -92,24 +101,50 @@ impl Render for ProjectNavigator {
                 .border_r_1()
                 .border_color(cx.theme().border)
                 .p_4()
+                // Clears the application menu mark pinned at the window's top-left.
+                .pt(px(56.0))
                 .flex()
                 .flex_col()
-                .gap_2()
+                .items_start()
+                .gap_1()
                 .child(
-                    Button::new("navigator-close")
-                        .label(labels::CLOSE_NAVIGATOR)
-                        .ghost()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open = false;
-                            cx.notify();
-                        })),
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .pb_3()
+                        .child(page_heading(labels::NAVIGATOR_TITLE))
+                        .child(
+                            Button::new("navigator-close")
+                                .icon(IconName::Close)
+                                .ghost()
+                                .accessibility_label(labels::CLOSE_NAVIGATOR)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open = false;
+                                    cx.notify();
+                                })),
+                        ),
                 )
                 .child(
-                    Button::new("navigator-start")
-                        .label(ticket_labels::JUST_DO_IT)
-                        .ghost()
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(NavigatorEvent::Start))),
+                    Button::new("navigator-add-project")
+                        .debug_selector(|| "delivery-project-navigator-add-project".into())
+                        .label(labels::ADD_PROJECT)
+                        .icon(IconName::Plus)
+                        .primary()
+                        .w_full()
+                        .mb_3()
+                        .disabled(self.adding)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(NavigatorEvent::AddProject))),
                 );
+            if let Some(failure) = &self.add_failed {
+                panel = panel.child(
+                    div()
+                        .pb_2()
+                        .text_color(cx.theme().danger)
+                        .child(failure.clone()),
+                );
+            }
             if let Some(Ok(projects)) = &self.projects {
                 if projects.is_empty() {
                     panel = panel.child(labels::PROJECTS_EMPTY);
@@ -121,8 +156,10 @@ impl Render for ProjectNavigator {
                             Arc::new(project.id.clone().into()),
                             "navigator-project".into(),
                         ))
+                        .icon(IconName::Folder)
                         .label(project.name.clone())
                         .ghost()
+                        .mt_2()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.open = false;
                             cx.emit(NavigatorEvent::OpenProject(project_id.clone()));
@@ -158,8 +195,10 @@ impl Render for ProjectNavigator {
                                 Arc::new(id.0.clone().into()),
                                 "navigator-ticket".into(),
                             ))
+                            .icon(IconName::File)
                             .label(label)
                             .ghost()
+                            .pl_6()
                             .selected(selected)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.open = false;
@@ -169,8 +208,8 @@ impl Render for ProjectNavigator {
                         );
                     }
                     match tasks {
-                        Err(()) => panel = panel.child(labels::TASKS_FAILED),
-                        Ok(tasks) if tasks.is_empty() => panel = panel.child(labels::TASKS_EMPTY),
+                        Err(()) => panel = panel.child(muted(labels::TASKS_FAILED, cx)),
+                        Ok(tasks) if tasks.is_empty() => panel = panel.child(muted(labels::TASKS_EMPTY, cx)),
                         Ok(tasks) => {
                             for task in tasks {
                                 let next = task
@@ -191,9 +230,11 @@ impl Render for ProjectNavigator {
                                 };
                                 panel = panel.child(
                                     div()
+                                        .pl_6()
                                         .flex()
                                         .flex_col()
-                                        .gap_1()
+                                        .text_size(px(12.0))
+                                        .text_color(cx.theme().muted_foreground)
                                         .child(task.name.clone())
                                         .child(labels::task_schedule(&task.schedule))
                                         .child(labels::task_last_result(outcome))
@@ -212,4 +253,13 @@ impl Render for ProjectNavigator {
         }
         root
     }
+}
+
+/// Secondary navigator text, set in the metadata size and muted role.
+fn muted(text: &'static str, cx: &Context<ProjectNavigator>) -> impl IntoElement + use<> {
+    div()
+        .pl_6()
+        .text_size(px(12.0))
+        .text_color(cx.theme().muted_foreground)
+        .child(text)
 }

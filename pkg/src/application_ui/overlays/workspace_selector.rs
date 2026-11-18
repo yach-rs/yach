@@ -1,26 +1,128 @@
-//! Retained compact-cup selector for the two project collections.
+//! Retained top-edge pendant for switching workspaces, drawn compact or comfortable.
 
 use std::time::Duration;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, Bounds, Context, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
-    PathBuilder, Pixels, Point, Render, Styled as _, Subscription, Task, Window, canvas, div, px, relative,
+    Context, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point,
+    Render, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
-use gpui_kit::component::{ActiveTheme as _, Selectable as _, button::ButtonVariants as _};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, button::ButtonVariants as _,
+};
+
+use crate::application_runtime::WorkspaceSwitcherStyle;
 
 use super::super::components::Button;
 use super::super::labels::switcher as labels;
+use super::super::theme;
 
-const ARC_WIDTH: f32 = 320.0;
-const ARC_RADIUS: f32 = ARC_WIDTH / 2.0;
 const PROXIMITY_WIDTH: f32 = 520.0;
 const PROXIMITY_HEIGHT: f32 = 70.0;
+const PADDING_X: f32 = 10.0;
+const COMFORTABLE_CELL: (f32, f32) = (64.0, 44.0);
+const COMFORTABLE_GAP: f32 = 2.0;
+const COMFORTABLE_HEIGHT: f32 = 6.0 + COMFORTABLE_CELL.1 + 8.0;
+const COMPACT_CELL: (f32, f32) = (32.0, 28.0);
+const COMPACT_GAP: f32 = 4.0;
+const COMPACT_HEIGHT: f32 = 4.0 + COMPACT_CELL.1 + 6.0;
+const CAPTION_GAP: f32 = 8.0;
+const CAPTION_HEIGHT: f32 = 24.0;
+const CORNER: f32 = 18.0;
 
-/// The project collection displayed by the dashboard and navigator.
+const MONITOR_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg>"#;
+const BOT_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>"#;
+const TERMINAL_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/></svg>"#;
+const WRENCH_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>"#;
+const GRID_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg>"#;
+
+/// The workspace the pendant offers; Terminal and Workshop are shown but not yet available.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum WorkspaceChoice {
     Machine,
     Agents,
+    Terminal,
+    Workshop,
+    Dashboard,
+}
+
+impl WorkspaceChoice {
+    const ALL: [Self; 5] = [
+        Self::Machine,
+        Self::Agents,
+        Self::Terminal,
+        Self::Workshop,
+        Self::Dashboard,
+    ];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Machine => "workspace-machine",
+            Self::Agents => "workspace-agents",
+            Self::Terminal => "workspace-terminal",
+            Self::Workshop => "workspace-workshop",
+            Self::Dashboard => "workspace-dashboard",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Machine => labels::MACHINE,
+            Self::Agents => labels::AGENTS,
+            Self::Terminal => labels::TERMINAL,
+            Self::Workshop => labels::WORKSHOP,
+            Self::Dashboard => labels::DASHBOARD,
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Self::Machine => labels::MACHINE_DESCRIPTION,
+            Self::Agents => labels::AGENTS_DESCRIPTION,
+            Self::Terminal => labels::TERMINAL_DESCRIPTION,
+            Self::Workshop => labels::WORKSHOP_DESCRIPTION,
+            Self::Dashboard => labels::DASHBOARD_DESCRIPTION,
+        }
+    }
+
+    fn accessibility_label(self) -> &'static str {
+        match self {
+            Self::Machine => labels::SELECT_MACHINE,
+            Self::Agents => labels::SELECT_AGENTS,
+            Self::Terminal => labels::SELECT_TERMINAL,
+            Self::Workshop => labels::SELECT_WORKSHOP,
+            Self::Dashboard => labels::SELECT_DASHBOARD,
+        }
+    }
+
+    fn icon(self) -> Icon {
+        Icon::default().data(match self {
+            Self::Machine => MONITOR_ICON,
+            Self::Agents => BOT_ICON,
+            Self::Terminal => TERMINAL_ICON,
+            Self::Workshop => WRENCH_ICON,
+            Self::Dashboard => GRID_ICON,
+        })
+    }
+
+    fn available(self) -> bool {
+        !matches!(self, Self::Terminal | Self::Workshop)
+    }
+}
+
+/// Pendant size for a style: (width, height of the hover area).
+fn pendant_size(style: WorkspaceSwitcherStyle) -> (f32, f32) {
+    let count = WorkspaceChoice::ALL.len() as f32;
+    match style {
+        WorkspaceSwitcherStyle::Comfortable => (
+            count * COMFORTABLE_CELL.0 + (count - 1.0) * COMFORTABLE_GAP + 2.0 * PADDING_X,
+            COMFORTABLE_HEIGHT,
+        ),
+        WorkspaceSwitcherStyle::Compact => (
+            count * COMPACT_CELL.0 + (count - 1.0) * COMPACT_GAP + 2.0 * PADDING_X,
+            COMPACT_HEIGHT + CAPTION_GAP + CAPTION_HEIGHT,
+        ),
+    }
 }
 
 /// Selection and visibility requests for the overlay owner.
@@ -87,7 +189,7 @@ impl WorkspaceSelectorOverlay {
             self.set_visible(false, cx);
             return;
         }
-        self.pointer_inside = pointer_over_arc(position, window_width);
+        self.pointer_inside = pointer_over_pendant(position, window_width, theme::workspace_switcher_style(cx));
         if self.pointer_inside {
             self.cancel_exit();
         }
@@ -152,39 +254,112 @@ impl WorkspaceSelectorOverlay {
 impl Render for WorkspaceSelectorOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.register_focus_observers(window, cx);
-        let selected = self.selected;
-        let offset = (window.viewport_size().width.as_f32() - ARC_WIDTH) / 2.0;
+        let style = theme::workspace_switcher_style(cx);
+        let (width, height) = pendant_size(style);
+        let offset = (window.viewport_size().width.as_f32() - width) / 2.0;
+        let comfortable = style == WorkspaceSwitcherStyle::Comfortable;
+        let mut pendant = div()
+            .flex()
+            .flex_row()
+            .gap(px(if comfortable { COMFORTABLE_GAP } else { COMPACT_GAP }))
+            .px(px(PADDING_X))
+            .pt(px(if comfortable { 6.0 } else { 4.0 }))
+            .pb(px(if comfortable { 8.0 } else { 6.0 }))
+            .bg(cx.theme().popover)
+            .border_1()
+            .border_t_0()
+            .border_color(cx.theme().border)
+            .rounded_bl(px(CORNER))
+            .rounded_br(px(CORNER));
+        for choice in WorkspaceChoice::ALL {
+            pendant = pendant.child(if comfortable {
+                self.captioned_cell(choice, cx).into_any_element()
+            } else {
+                self.icon_cell(choice, cx).into_any_element()
+            });
+        }
         div()
             .absolute()
-            .top(px(if self.visible { -1.0 } else { -ARC_RADIUS - 1.0 }))
+            .top(px(if self.visible { 0.0 } else { -height - 1.0 }))
             .left(px(offset))
-            .w(px(ARC_WIDTH))
-            .h(px(ARC_RADIUS))
+            .w(px(width))
+            .h(px(height))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(CAPTION_GAP))
             .track_focus(&self.focus_handle)
-            .child(cup(selected))
-            .child(
-                div()
-                    .absolute()
-                    .top(px(50.0))
-                    .left(relative(0.15))
-                    .right(relative(0.15))
-                    .flex()
-                    .justify_between()
-                    .child(workspace_button(
-                        "workspace-machine",
-                        labels::MACHINE,
-                        labels::SELECT_MACHINE,
-                        selected == WorkspaceChoice::Machine,
-                        cx.listener(|_, _, _, cx| cx.emit(WorkspaceSelectorEvent::Selected(WorkspaceChoice::Machine))),
-                    ))
-                    .child(workspace_button(
-                        "workspace-agents",
-                        labels::AGENTS,
-                        labels::SELECT_AGENTS,
-                        selected == WorkspaceChoice::Agents,
-                        cx.listener(|_, _, _, cx| cx.emit(WorkspaceSelectorEvent::Selected(WorkspaceChoice::Agents))),
-                    )),
-            )
+            .child(pendant)
+            .when(!comfortable, |root| root.child(self.caption(cx)))
+    }
+}
+
+impl WorkspaceSelectorOverlay {
+    fn select(choice: WorkspaceChoice, cx: &mut Context<Self>) {
+        if choice.available() {
+            cx.emit(WorkspaceSelectorEvent::Selected(choice));
+        }
+    }
+
+    /// Comfortable: icon over its name; the current workspace takes the selection tint.
+    fn captioned_cell(&self, choice: WorkspaceChoice, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let selected = self.selected == choice;
+        let theme = cx.theme();
+        let (icon_color, text_color) = if selected {
+            (theme.primary, theme.foreground)
+        } else {
+            (theme.muted_foreground, theme.muted_foreground)
+        };
+        let (active, hover) = (theme.list_active, theme.list_hover);
+        div()
+            .id(choice.id())
+            .w(px(COMFORTABLE_CELL.0))
+            .h(px(COMFORTABLE_CELL.1))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(2.0))
+            .rounded(px(10.0))
+            .text_size(px(12.0))
+            .text_color(text_color)
+            .when(selected, |cell| cell.bg(active))
+            .when(!choice.available(), |cell| cell.opacity(0.4))
+            .when(choice.available() && !selected, |cell| {
+                cell.cursor_pointer().hover(move |cell| cell.bg(hover))
+            })
+            .on_click(cx.listener(move |_, _, _, cx| Self::select(choice, cx)))
+            .child(choice.icon().with_size(px(16.0)).text_color(icon_color))
+            .child(choice.name())
+    }
+
+    /// Compact: an icon-only button; the caption below names the current workspace.
+    fn icon_cell(&self, choice: WorkspaceChoice, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let selected = self.selected == choice;
+        let button = Button::new(choice.id())
+            .icon(choice.icon())
+            .accessibility_label(choice.accessibility_label())
+            .selected(selected)
+            .disabled(!choice.available())
+            .w(px(COMPACT_CELL.0))
+            .h(px(COMPACT_CELL.1))
+            .rounded(px(12.0))
+            .on_click(cx.listener(move |_, _, _, cx| Self::select(choice, cx)));
+        if selected { button.primary() } else { button.ghost() }
+    }
+
+    fn caption(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .h(px(CAPTION_HEIGHT))
+            .px(px(8.0))
+            .flex()
+            .items_center()
+            .bg(cx.theme().popover)
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded(px(4.0))
+            .text_size(px(12.0))
+            .child(labels::current(self.selected.name(), self.selected.description()))
     }
 }
 
@@ -195,92 +370,8 @@ fn pointer_in_proximity(position: Point<Pixels>, window_width: Pixels) -> bool {
         && (position.x.as_f32() - window_width.as_f32() / 2.0).abs() <= PROXIMITY_WIDTH / 2.0
 }
 
-fn pointer_over_arc(position: Point<Pixels>, window_width: Pixels) -> bool {
-    let y = position.y.as_f32();
-    (0.0..=ARC_RADIUS).contains(&y)
-        && (position.x.as_f32() - window_width.as_f32() / 2.0).abs() <= (ARC_RADIUS.powi(2) - y.powi(2)).sqrt()
-}
-
-fn workspace_button(
-    id: &'static str,
-    label: &'static str,
-    accessibility_label: &'static str,
-    selected: bool,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let button = Button::new(id)
-        .label(label)
-        .accessibility_label(accessibility_label)
-        .selected(selected)
-        .compact()
-        .rounded(px(2.0))
-        .on_click(on_click);
-    if selected { button.primary() } else { button.ghost() }
-}
-
-fn cup(selected: WorkspaceChoice) -> impl IntoElement {
-    canvas(
-        move |bounds, _, cx| {
-            let theme = cx.theme();
-            (
-                cup_path(bounds, false),
-                cup_path(bounds, true),
-                sector_path(bounds, selected),
-                theme.colors.popover,
-                theme.colors.foreground.opacity(0.42),
-                theme.colors.list_active.opacity(0.42),
-            )
-        },
-        |_, (fill, outline, sector, fill_color, outline_color, sector_color), window, _| {
-            if let Some(path) = fill {
-                window.paint_path(path, fill_color);
-            }
-            if let Some(path) = sector {
-                window.paint_path(path, sector_color);
-            }
-            if let Some(path) = outline {
-                window.paint_path(path, outline_color);
-            }
-        },
-    )
-    .size_full()
-}
-
-fn cup_path(bounds: Bounds<Pixels>, outline: bool) -> Option<gpui::Path<Pixels>> {
-    let mut path = if outline {
-        PathBuilder::stroke(px(1.0))
-    } else {
-        PathBuilder::fill()
-    };
-    path.move_to(point(0.0, 0.0));
-    path.arc_to(
-        point(ARC_RADIUS, ARC_RADIUS),
-        px(0.0),
-        false,
-        false,
-        point(ARC_WIDTH, 0.0),
-    );
-    if !outline {
-        path.close();
-    }
-    path.translate(bounds.origin);
-    path.build().ok()
-}
-
-fn sector_path(bounds: Bounds<Pixels>, selected: WorkspaceChoice) -> Option<gpui::Path<Pixels>> {
-    let mut path = PathBuilder::fill();
-    let (start, end) = match selected {
-        WorkspaceChoice::Machine => (point(0.0, 0.0), point(ARC_RADIUS, ARC_RADIUS)),
-        WorkspaceChoice::Agents => (point(ARC_RADIUS, ARC_RADIUS), point(ARC_WIDTH, 0.0)),
-    };
-    path.move_to(start);
-    path.arc_to(point(ARC_RADIUS, ARC_RADIUS), px(0.0), false, false, end);
-    path.line_to(point(ARC_RADIUS, 0.0));
-    path.close();
-    path.translate(bounds.origin);
-    path.build().ok()
-}
-
-fn point(x: f32, y: f32) -> Point<Pixels> {
-    Point::new(px(x), px(y))
+fn pointer_over_pendant(position: Point<Pixels>, window_width: Pixels, style: WorkspaceSwitcherStyle) -> bool {
+    let (width, height) = pendant_size(style);
+    (0.0..=height).contains(&position.y.as_f32())
+        && (position.x.as_f32() - window_width.as_f32() / 2.0).abs() <= width / 2.0
 }

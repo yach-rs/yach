@@ -1,4 +1,4 @@
 mod dashboard;
 mod navigator;
 
-pub(crate) use dashboard::{DashboardEvent, DeliveryDashboard};
+pub(crate) use dashboard::{Dashboard, DashboardEvent};

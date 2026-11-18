@@ -216,6 +216,7 @@ async fn publication_context_reads_and_validates_the_durable_launch() {
     let execution = FlowExecutionId(Uuid::from_u128(2));
     let stage = SequenceDefinition::Stage {
         stage: StageDefinition {
+            name: None,
             child: ChildSource::Referenced {
                 flow_id: FlowId(Uuid::from_u128(3)),
             },
@@ -225,6 +226,7 @@ async fn publication_context_reads_and_validates_the_durable_launch() {
     };
     let publication = SequenceDefinition::Publication {
         child: ChildSource::Referenced { flow_id: flow },
+        name: None,
     };
     let stage_json = serde_json::to_string(&stage).unwrap();
     let publication_json = serde_json::to_string(&publication).unwrap();
@@ -363,4 +365,101 @@ async fn publication_context_reads_and_validates_the_durable_launch() {
         actor.read_publication_context(flow, execution).await,
         Err(TicketError::NotPublication)
     ));
+}
+
+/// Unnamed steps take their creation defaults, chosen names are trimmed, and old records read the same defaults.
+#[test]
+fn step_names_fill_trim_and_default_for_old_records() {
+    use crate::gate::GatePolicySelection;
+    use crate::ticket::types::{ChildSource, SequenceDefinition, StageDefinition};
+    use aves::flow::FlowId;
+
+    let child = || ChildSource::Referenced {
+        flow_id: FlowId(Uuid::nil()),
+    };
+    let stage = |name: Option<&str>| SequenceDefinition::Stage {
+        stage: StageDefinition {
+            name: name.map(str::to_owned),
+            child: child(),
+            gate: GatePolicySelection::UserOpen,
+            permission_set_ids: Vec::new(),
+        },
+    };
+    let stored = |definition: SequenceDefinition| match definition {
+        SequenceDefinition::Stage { stage } => stage.name,
+        SequenceDefinition::Publication { name, .. } => name,
+    };
+
+    assert_eq!(stored(stage(None).with_step_name(2)), Some("stage-2".to_owned()));
+    assert_eq!(
+        stored(stage(Some("  plan  ")).with_step_name(1)),
+        Some("plan".to_owned())
+    );
+    assert_eq!(stored(stage(Some("   ")).with_step_name(3)), Some("stage-3".to_owned()));
+    let publication = SequenceDefinition::Publication {
+        child: child(),
+        name: None,
+    };
+    assert_eq!(stored(publication.with_step_name(4)), Some("publish".to_owned()));
+
+    let old: SequenceDefinition =
+        serde_json::from_str(r#"{"stage":{"stage":{"child":{"referenced":{"flow_id":"00000000-0000-0000-0000-000000000000"}},"gate":"userOpen","permissionSetIds":[]}}}"#)
+            .unwrap();
+    assert_eq!(old.step_name(5), "stage-5");
+}
+
+/// Stage sessions are named `project | ticket | step`, using the stage's own step name.
+#[test]
+fn stage_sessions_are_named_project_ticket_step() {
+    use crate::gate::GatePolicySelection;
+    use crate::ticket::types::{
+        ChildSource, EntryStatus, ProjectId, SequenceDefinition, StageDefinition, Ticket, TicketEntry,
+    };
+    use aves::flow::FlowId;
+
+    let entry = |stage_number, definition| TicketEntry {
+        stage_number,
+        definition,
+        status: EntryStatus::Upcoming,
+        child_flow_id: None,
+        execution_id: None,
+        session_id: None,
+        session_state: None,
+        launch_failure: None,
+        sequence_state: None,
+        reopen_reason: None,
+    };
+    let child = || ChildSource::Referenced {
+        flow_id: FlowId(Uuid::nil()),
+    };
+    let ticket = Ticket {
+        id: TicketId("ticket-1".to_owned()),
+        project_id: ProjectId("project-1".to_owned()),
+        title: "Tidy the README".to_owned(),
+        state: TicketState::Active,
+        current_stage: 1,
+        entries: vec![
+            entry(
+                1,
+                SequenceDefinition::Stage {
+                    stage: StageDefinition {
+                        name: Some("plan".to_owned()),
+                        child: child(),
+                        gate: GatePolicySelection::UserOpen,
+                        permission_set_ids: Vec::new(),
+                    },
+                },
+            ),
+            entry(
+                2,
+                SequenceDefinition::Publication {
+                    child: child(),
+                    name: None,
+                },
+            ),
+        ],
+    };
+
+    assert_eq!(ticket.stage_session_name("yach", 1), "yach | Tidy the README | plan");
+    assert_eq!(ticket.stage_session_name("yach", 2), "yach | Tidy the README | publish");
 }

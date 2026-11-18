@@ -1034,6 +1034,7 @@ mod tests {
             stage_number: 1,
             definition: SequenceDefinition::Publication {
                 child: ChildSource::Referenced { flow_id },
+                name: None,
             },
             status: EntryStatus::Running,
             child_flow_id: Some(flow_id),

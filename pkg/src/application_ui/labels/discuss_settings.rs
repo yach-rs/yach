@@ -34,6 +34,7 @@ pub(crate) const ENVIRONMENT: &str = "Environment (JSON array)";
 pub(crate) const URL: &str = "Connection URL";
 pub(crate) const HEADERS: &str = "Connection headers (JSON array)";
 pub(crate) const TOOLS_ACCESS: &str = "Application-tool access (true or false)";
+pub(crate) const PROVIDER_IMAGE_DIR: &str = "Image folder (chat shows images saved here as thumbnails)";
 pub(crate) const DEFAULT_SESSION_CONFIG: &str = "Default session configuration (JSON value)";
 pub(crate) const WORKSPACE_COPY_SOURCES: &str =
     "Workspace-copy sources (JSON string array or null for provider defaults)";

@@ -118,6 +118,7 @@ async fn grant_record(
         definition,
         interactive_launch: None,
         interactive_subject: None,
+        session_name: None,
         transfer_grants: Vec::new(),
     };
     let id = Uuid::new_v4();

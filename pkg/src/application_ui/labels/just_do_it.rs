@@ -1,12 +1,10 @@
 pub const COMMAND: &str = "Just do it";
 pub const CHOOSE_PROJECT: &str = "Choose a project";
-pub const CHOOSE_FOLDER: &str = "Choose a project folder…";
 pub const CHOOSE_PROVIDER: &str = "Choose a provider";
 pub const CANCEL: &str = "Cancel";
 pub const LOADING: &str = "Loading…";
 pub const NO_PROVIDERS: &str = "No providers are configured.";
 pub const LOAD_FAILED: &str = "Unable to load projects or providers.";
-pub const PICKER_FAILED: &str = "Unable to open the folder picker.";
 pub const CREATE_FAILED: &str = "Unable to create the ticket.";
 pub const LAUNCH_FAILED: &str = "The ticket was created, but its session could not start.";
 pub const TITLE: &str = "Just do it";

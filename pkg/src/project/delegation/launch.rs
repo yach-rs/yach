@@ -571,6 +571,7 @@ mod tests {
                 },
                 interactive_launch: None,
                 interactive_subject: None,
+                session_name: None,
                 transfer_grants: vec![TransferGrant {
                     transfer_id: Uuid::from_u128(3),
                     requester: executor,

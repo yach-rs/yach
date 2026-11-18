@@ -14,7 +14,8 @@ use tokio::{
 
 use aves::bus::BusRpcContext;
 
-use crate::application_runtime::AppearanceSettings;
+use crate::application_runtime::{AppearanceSettings, WorkspaceSwitcherStyle};
+use crate::application_ui::components::Button;
 use crate::application_ui::{
     THEME_CHOICES, TYPOGRAPHY_PAIRINGS, TypographyPairing, active_theme_choice, active_typography, available_families,
     labels::settings as labels, missing_families,
@@ -35,6 +36,7 @@ const SECTION: &str = "appearance";
 enum EditedPreference {
     Theme,
     Typography,
+    Switcher,
 }
 
 struct AppearanceArea {
@@ -228,6 +230,7 @@ impl AppearanceArea {
         let (saved, failed) = match preference {
             EditedPreference::Theme => (labels::THEME_SAVED, labels::THEME_SAVE_FAILED),
             EditedPreference::Typography => (labels::TYPOGRAPHY_SAVED, labels::TYPOGRAPHY_SAVE_FAILED),
+            EditedPreference::Switcher => (labels::SWITCHER_SAVED, labels::SWITCHER_SAVE_FAILED),
         };
         match snapshot.feedback {
             EditFeedback::Pending if self.last_edited == preference => (Some(labels::PENDING.to_owned()), false),
@@ -235,6 +238,50 @@ impl AppearanceArea {
             EditFeedback::Failed if self.last_edited == preference => (Some(failed.to_owned()), true),
             _ => (None, false),
         }
+    }
+
+    /// Two-part Compact | Comfortable toggle; the chosen part fills.
+    fn switcher_toggle(&self, current: WorkspaceSwitcherStyle, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let mut toggle = div().w(px(260.0)).flex().flex_row().gap(px(2.0));
+        for (id, label, style) in [
+            (
+                "settings-switcher-compact",
+                labels::SWITCHER_COMPACT,
+                WorkspaceSwitcherStyle::Compact,
+            ),
+            (
+                "settings-switcher-comfortable",
+                labels::SWITCHER_COMFORTABLE,
+                WorkspaceSwitcherStyle::Comfortable,
+            ),
+        ] {
+            let button = Button::new(id)
+                .label(label)
+                .rounded(px(2.0))
+                .flex_1()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let snapshot = this.state.borrow();
+                    let mut next = snapshot
+                        .attempted
+                        .as_ref()
+                        .unwrap_or(&snapshot.persisted)
+                        .clone();
+                    drop(snapshot);
+                    if next.workspace_switcher == style {
+                        return;
+                    }
+                    next.workspace_switcher = style;
+                    this.last_edited = EditedPreference::Switcher;
+                    this.edits.on_change(next);
+                    cx.notify();
+                }));
+            toggle = toggle.child(if current == style {
+                button.primary()
+            } else {
+                button.outline()
+            });
+        }
+        toggle
     }
 
     fn preference_row(
@@ -275,7 +322,7 @@ impl AppearanceArea {
                         .gap(px(8.0))
                         .child(message)
                         .child(
-                            crate::application_ui::components::Button::new("settings-appearance-retry")
+                            Button::new("settings-appearance-retry")
                                 .text()
                                 .label(labels::RETRY)
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -363,6 +410,8 @@ impl Render for AppearanceArea {
             self.selection_recovered = false;
         }
         let preview = typography_pairing(&typography_value);
+        let (switcher_feedback, switcher_retry) = self.feedback(&snapshot, EditedPreference::Switcher);
+        let switcher = self.switcher_toggle(displayed.workspace_switcher, cx);
 
         div()
             .w_full()
@@ -405,6 +454,13 @@ impl Render for AppearanceArea {
                     cx,
                 ),
             )
+            .child(self.preference_row(
+                labels::WORKSPACE_SWITCHER,
+                switcher,
+                switcher_feedback,
+                switcher_retry,
+                cx,
+            ))
             .when_some(preview, |area, pairing| {
                 area.child(crate::application_ui::pairing_preview(
                     cx,

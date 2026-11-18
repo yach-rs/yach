@@ -48,6 +48,8 @@ pub struct SessionSnapshot {
     pub(crate) connection_generation: u64,
     /// Whether this connection received an explicit SessionReady broadcast.
     pub(crate) ready_broadcast: bool,
+    /// Corv's own record of a prompt in flight; a provider's history replay never sets it.
+    pub(crate) turn_active: bool,
     last_sequence: u64,
     created_sequence: u64,
 }
@@ -158,6 +160,7 @@ impl State {
             command_error: None,
             connection_generation: 0,
             ready_broadcast: false,
+            turn_active: false,
             last_sequence: self.sequence,
             created_sequence: self.sequence,
         }))
@@ -211,8 +214,14 @@ impl State {
                     session.ready_broadcast = true;
                 }
             }
-            // Turn activity is not tracked by this bridge state.
-            DiscussBroadcast::SessionActivity { .. } => {}
+            DiscussBroadcast::SessionActivity {
+                discuss_session_id,
+                active,
+            } => {
+                if let Some(session) = self.session(discuss_session_id) {
+                    session.turn_active = active;
+                }
+            }
             DiscussBroadcast::SessionWarning {
                 discuss_session_id,
                 warning,
@@ -273,6 +282,7 @@ impl State {
             };
             session.pending.clear();
             session.command_error = None;
+            session.turn_active = false;
         }
     }
 
@@ -295,6 +305,7 @@ impl State {
             session.phase = SessionPhase::Starting;
             session.connection_generation = session.connection_generation.wrapping_add(1);
             session.ready_broadcast = false;
+            session.turn_active = false;
             session.command_error = None;
             return Ok(true);
         }
@@ -389,5 +400,37 @@ mod tests {
         assert!(!state.prepare_reconnect(id).unwrap());
         assert_eq!(state.sessions[&id].phase, SessionPhase::Disposed);
         assert_eq!(state.sessions[&id].connection_generation, 0);
+    }
+
+    #[test]
+    fn replayed_history_without_a_prompt_is_not_an_active_turn() {
+        let mut state = State::default();
+        let id = DiscussSessionId::new();
+        state.stream(DiscussStreamEvent::AgentMessage {
+            discuss_session_id: id,
+            acp_session_id: "provider-session".into(),
+            payload: corv::AcpAgentMessagePayload::Dispatch {
+                session_id: "provider-session".to_owned(),
+                dispatch: corv::AcpDispatchPayload::Notification {
+                    method: "session/update".to_owned(),
+                    params: serde_json::json!({
+                        "sessionId": "provider-session",
+                        "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Hello!"}}
+                    }),
+                },
+            },
+        });
+        assert!(!state.sessions[&id].turn_active);
+
+        state.broadcast(DiscussBroadcast::SessionActivity {
+            discuss_session_id: id,
+            active: true,
+        });
+        assert!(state.sessions[&id].turn_active);
+        state.broadcast(DiscussBroadcast::SessionActivity {
+            discuss_session_id: id,
+            active: false,
+        });
+        assert!(!state.sessions[&id].turn_active);
     }
 }

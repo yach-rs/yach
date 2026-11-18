@@ -27,6 +27,7 @@ pub(crate) mod project;
 pub(crate) mod project_view;
 pub(crate) mod providers;
 pub(crate) mod publishing;
+pub(crate) mod session_names;
 pub(crate) mod settings;
 pub(crate) mod shortcuts;
 pub(crate) mod switcher;

@@ -1,7 +1,7 @@
-use crate::enclave::RootStatus;
-use aves::machine::MachineStatus;
 use std::{collections::HashMap, rc::Rc, sync::Arc};
 
+use aves::machine::MachineStatus;
+use corv::SessionLaunchConfig;
 use gpui::{
     AnyElement, AsyncWindowContext, Context, ElementId, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
     IntoElement, KeyDownEvent, ParentElement as _, Render, Styled as _, Subscription, Task, Window, div, prelude::*,
@@ -9,6 +9,14 @@ use gpui::{
 };
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, button::ButtonVariants as _};
 
+use super::flows_tab::{FlowsFilter, task_row};
+use super::machine_row::{self, RepoFacts};
+use super::page::Tab as TicketTab;
+use super::project_canvas::{ProjectCanvas, ProjectCanvasEvent};
+use super::sonya_bar::SonyaBar;
+use super::strip::OpenTicket;
+use super::{ContinueIn, WorkLocation, frame, row_strip};
+use crate::application_runtime::Workspace;
 use crate::application_ui::{
     commands::{self, CommandContext},
     components::{Button, Icon, Input, InputEvent, InputState, WindowExt as _},
@@ -16,31 +24,18 @@ use crate::application_ui::{
     shell::services::{DomainServices, EmbeddedChatInputs},
     theme,
 };
+use crate::canvas_ui::{CanvasHost, CanvasView};
 use crate::chat_ui::ChatPage;
+use crate::enclave::RootStatus;
+use crate::project::caches::{CacheMapping, CacheMode};
+use crate::project::canvas::{CanvasSelection, CanvasSelectionKind, CanvasSession, CanvasSurface};
 use crate::project::{
-    AddProjectCacheInput, ListProjectCachesInput, Project, ProjectTaskView, RemoveProjectCacheInput,
-    ensure_project_sonya_session,
+    AddProjectCacheInput, CanvasTab, ExecutionDisposition, ListExecutionRecordsInput, ListProjectCachesInput,
+    OpenExecutionRecordInput, Project, ProjectExecutionRecord, ProjectTaskView, RecordColumns, RemoveProjectCacheInput,
+    ScriptSurface, dispatch_list_execution_records, dispatch_open_execution_record, ensure_project_sonya_session,
 };
 use crate::ticket::{ProjectId, TicketDetail, TicketId, TicketReadView};
 use crate::user::{GetUserStateInput, MarkViewVisitedInput, UserState, ViewKey, dispatch_get_user_state};
-use corv::SessionLaunchConfig;
-
-use super::flows_tab::{FlowsFilter, task_row};
-use super::machine_row::{self, RepoFacts};
-use super::page::Tab as TicketTab;
-use super::project_canvas::{ProjectCanvas, ProjectCanvasEvent};
-use super::sonya_bar::SonyaBar;
-use super::strip::OpenTicket;
-use super::{ContinueIn, WorkLocation, row_strip};
-use crate::application_runtime::Workspace;
-use crate::canvas_ui::{CanvasHost, CanvasView};
-use crate::project::caches::{CacheMapping, CacheMode};
-use crate::project::canvas::{CanvasSelection, CanvasSelectionKind, CanvasSession, CanvasSurface};
-use crate::project::{CanvasTab, ScriptSurface};
-use crate::project::{
-    ExecutionDisposition, ListExecutionRecordsInput, OpenExecutionRecordInput, ProjectExecutionRecord, RecordColumns,
-    dispatch_list_execution_records, dispatch_open_execution_record,
-};
 
 struct ArchivedCanvasHost;
 
@@ -668,19 +663,26 @@ impl ProjectView {
     }
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let context = CommandContext::Project(self.project_id.clone());
+        let name = self
+            .project
+            .as_ref()
+            .map(|project| project.name.clone())
+            .unwrap_or_else(|| labels::YACH.to_string());
         div()
+            .w_full()
             .flex()
             .items_center()
             .gap_3()
             .child(
                 Button::new("project-dashboard")
                     .label(labels::DASHBOARD)
-                    .ghost()
+                    .link()
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ProjectViewEvent::Dashboard))),
             )
-            .child(labels::YACH)
+            .child(div().h_6().border_l_1().border_color(cx.theme().border))
+            .child(theme::page_heading(name.clone()))
             .child(labels::PROJECTS)
-            .children(self.project.as_ref().map(|project| project.name.clone()))
+            .child(name)
             .child(div().flex_1())
             .child(
                 Button::new("project-workshop")
@@ -689,6 +691,7 @@ impl ProjectView {
             )
             .child(
                 Button::new("project-just-do-it")
+                    .icon(frame::play_icon())
                     .label(labels::JUST_DO_IT)
                     .primary()
                     .on_click(cx.listener(move |_, _, _, cx| {
@@ -706,18 +709,21 @@ impl ProjectView {
     }
 
     fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        // The six tabs spread across the title row, as in the comps.
         let mut tabs = div()
+            .flex_1()
             .flex()
+            .items_stretch()
+            .justify_between()
             .gap_3()
-            .border_b_1()
-            .border_color(cx.theme().border);
-        for (id, label, tab) in [
-            ("now", labels::NOW, ProjectTab::Now),
-            ("flows", labels::FLOWS, ProjectTab::Flows),
-            ("river", labels::RIVER, ProjectTab::River),
-            ("context", labels::CONTEXT, ProjectTab::Context),
-            ("terrain", labels::TERRAIN, ProjectTab::Terrain),
-            ("manage", labels::MANAGE, ProjectTab::Manage),
+            .pl(px(48.0));
+        for (id, label, tab, icon) in [
+            ("now", labels::NOW, ProjectTab::Now, frame::TabIcon::Now),
+            ("flows", labels::FLOWS, ProjectTab::Flows, frame::TabIcon::Flows),
+            ("river", labels::RIVER, ProjectTab::River, frame::TabIcon::River),
+            ("context", labels::CONTEXT, ProjectTab::Context, frame::TabIcon::Context),
+            ("terrain", labels::TERRAIN, ProjectTab::Terrain, frame::TabIcon::Terrain),
+            ("manage", labels::MANAGE, ProjectTab::Manage, frame::TabIcon::Manage),
         ] {
             let key = tab.view();
             let enabled = key.is_none_or(|key| {
@@ -730,13 +736,19 @@ impl ProjectView {
                     .as_ref()
                     .is_some_and(|user| user.unlocked_views.contains(&key) && !user.visited_views.contains(&key))
             });
-            let mut item = div().flex().items_center().gap_1().child(
-                Button::new(id)
-                    .label(label)
-                    .ghost()
-                    .disabled(!enabled)
-                    .on_click(cx.listener(move |view, _, _, cx| view.select_tab(tab, cx))),
-            );
+            let mut item = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .pb_2()
+                .child(frame::tab_icon(icon, enabled, cx))
+                .child(
+                    Button::new(id)
+                        .label(label)
+                        .ghost()
+                        .disabled(!enabled)
+                        .on_click(cx.listener(move |view, _, _, cx| view.select_tab(tab, cx))),
+                );
             if !enabled {
                 item = item.child(Icon::default().data(LOCK_ICON));
             }
@@ -744,12 +756,12 @@ impl ProjectView {
                 item = item.child(div().size(px(6.0)).rounded_full().bg(cx.theme().primary));
             }
             if self.tab == tab {
-                item = item.border_b_1().border_color(cx.theme().primary);
+                item = item.border_b_2().border_color(cx.theme().primary);
             }
             tabs = tabs.child(item);
         }
         let project_id = self.project_id.clone();
-        tabs = tabs.child(div().flex_1()).child(
+        tabs = tabs.child(
             Button::new("project-show-everything")
                 .label(labels::SHOW_EVERYTHING)
                 .ghost()
@@ -1183,6 +1195,7 @@ impl Render for ProjectView {
                 .into_any_element();
         }
         let toolbar = self.toolbar(cx);
+        let toolbar = frame::toolbar_row(toolbar, cx);
         let tabs = self.tabs(cx);
         let body = self.flows_body(cx).into_any_element();
         let selected = self.selected_body(body, cx);
@@ -1190,17 +1203,25 @@ impl Render for ProjectView {
             .size_full()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap(px(28.0))
             .p(px(48.0))
             .child(toolbar)
-            .children(
+            .child(frame::title_tabs(
                 self.project
                     .as_ref()
-                    .map(|project| theme::page_heading(project.name.clone())),
-            )
-            .child(tabs)
+                    .map(|project| theme::page_heading(project.name.clone()))
+                    .unwrap_or_else(|| theme::page_heading(labels::YACH.to_string())),
+                tabs,
+                cx,
+            ))
             .child(selected)
-            .children(self.sonya_bar.clone())
+            // Manage is Sonya's own conversation, so its composer replaces the steer bar there.
+            .children(
+                self.sonya_bar
+                    .clone()
+                    .filter(|_| self.tab != ProjectTab::Manage)
+                    .map(|bar| frame::sonya_bar(bar, cx)),
+            )
             .into_any_element()
     }
 }

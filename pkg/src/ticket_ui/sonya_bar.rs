@@ -5,6 +5,7 @@ use gpui::{
 };
 use gpui_kit::component::{
     Disableable as _,
+    button::ButtonVariants as _,
     input::{Input, InputState},
 };
 use tokio::runtime::Handle;
@@ -116,7 +117,9 @@ impl Render for SonyaBar {
             .child(
                 div().flex().gap_3().child(Input::new(&self.input)).child(
                     Button::new("sonya-send")
+                        .icon(super::frame::send_icon())
                         .label(labels::SONYA_SEND)
+                        .primary()
                         .disabled(self.session.is_none() || self.sending)
                         .on_click(cx.listener(|bar, _, _, cx| bar.send(cx))),
                 ),

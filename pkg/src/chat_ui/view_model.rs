@@ -3,13 +3,15 @@
 //! Provider JSON is interpreted only here. Rendering receives typed data and
 //! must treat every provider-supplied string, path, and image source as data.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use corv::{
-    AcpAgentMessagePayload, AcpDispatchPayload, AcpDispatchResponsePayload, DiscussChatTurnRecord, DiscussSessionId,
-    DiscussStreamEvent,
+    AcpAgentMessagePayload, AcpDispatchPayload, AcpDispatchResponsePayload, DiscussChatTurnRecord,
+    DiscussImageAttachment, DiscussSessionId, DiscussStreamEvent,
 };
+use regex::Regex;
 use serde_json::Value;
 
 const TRANSCRIPT_LIMIT: usize = 256;
@@ -113,6 +115,30 @@ pub(crate) struct Turn {
     pub lifecycle: TurnLifecycle,
     pub has_hidden_structured_content: bool,
     pub unreadable: bool,
+    /// Unix ms the turn was persisted or first seen live.
+    pub at_ms: Option<i64>,
+    /// Unix ms a stop reason arrived for the turn.
+    pub ended_at_ms: Option<i64>,
+}
+
+/// Provider problem kinds counted for the session instead of shown in the transcript.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProblemKind {
+    UnreadUpdate,
+    Unparsed,
+}
+
+/// One counted provider problem, grouped by kind and method.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SessionProblem {
+    pub kind: ProblemKind,
+    pub method: String,
+    pub count: u32,
+    pub last_at_ms: i64,
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -122,6 +148,8 @@ pub(super) struct AcknowledgedUserTurn {
     pub(super) event_offset: u64,
     pub(super) dispatch_id: u64,
     pub(super) text: String,
+    /// Images sent with the turn, shown with it as thumbnails.
+    pub(super) images: Vec<DiscussImageAttachment>,
 }
 
 impl AcknowledgedUserTurn {
@@ -140,7 +168,14 @@ impl AcknowledgedUserTurn {
             event_offset,
             dispatch_id,
             text: text.to_owned(),
+            images: Vec::new(),
         })
+    }
+
+    /// The same turn carrying the images that were sent with it.
+    pub(super) fn with_images(mut self, images: Vec<DiscussImageAttachment>) -> Self {
+        self.images = images;
+        self
     }
 }
 
@@ -188,15 +223,41 @@ pub(crate) enum BoundaryReason {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum DispatchProjection {
-    Parts { speaker: Speaker, parts: Vec<MessagePart> },
+    Parts {
+        speaker: Speaker,
+        parts: Vec<MessagePart>,
+    },
     ConfigOptions(Vec<ConfigOption>),
     Commands(Vec<AdvertisedCommand>),
     SessionTitle(Option<String>),
     Response(StructuredPayload),
     ResponseError(String),
-    Unknown { method: String },
-    Malformed { method: String },
+    Unknown {
+        method: String,
+    },
+    Malformed {
+        method: String,
+    },
     StopReason(String),
+    /// ACP `usage_update`: tokens currently in context out of the window size.
+    Usage(ContextUsage),
+}
+
+/// How full the session's context window is, from the provider's latest `usage_update`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ContextUsage {
+    pub used: u64,
+    pub size: u64,
+}
+
+impl ContextUsage {
+    /// Share of the window in use, 0–100.
+    pub(crate) fn percent(self) -> f32 {
+        if self.size == 0 {
+            return 0.0;
+        }
+        (self.used as f64 / self.size as f64 * 100.0).clamp(0.0, 100.0) as f32
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -225,33 +286,6 @@ pub(crate) fn decode_event(event: &DiscussStreamEvent) -> Option<DispatchProject
         }
         AcpAgentMessagePayload::Dispatch { dispatch, .. } => decode_dispatch(dispatch),
     })
-}
-
-pub(crate) fn latest_stream_activity_is_active(
-    events: &VecDeque<std::sync::Arc<DiscussStreamEvent>>,
-    epoch_start: usize,
-) -> bool {
-    events
-        .iter()
-        .skip(epoch_start)
-        .rev()
-        .find_map(|event| match event.as_ref() {
-            DiscussStreamEvent::AgentMessage {
-                payload: AcpAgentMessagePayload::StopReason { .. },
-                ..
-            }
-            | DiscussStreamEvent::SessionFailed { .. } => Some(false),
-            DiscussStreamEvent::AgentMessage { .. } => match decode_event(event) {
-                Some(DispatchProjection::Parts {
-                    speaker: Speaker::Assistant | Speaker::Metadata,
-                    ..
-                }) => Some(true),
-                Some(DispatchProjection::StopReason(_)) => Some(false),
-                _ => None,
-            },
-            _ => None,
-        })
-        .unwrap_or(false)
 }
 
 pub(super) fn turn_ended_after_dispatch(
@@ -388,6 +422,13 @@ fn decode_session_update(update: Option<&Value>) -> DispatchProjection {
         "config_option_update" => parse_config_options(update)
             .map(DispatchProjection::ConfigOptions)
             .unwrap_or_else(malformed_update),
+        "usage_update" => match (
+            update.get("used").and_then(Value::as_u64),
+            update.get("size").and_then(Value::as_u64),
+        ) {
+            (Some(used), Some(size)) => DispatchProjection::Usage(ContextUsage { used, size }),
+            _ => malformed_update(),
+        },
         "session_info_update" => DispatchProjection::SessionTitle(
             update
                 .get("title")
@@ -661,11 +702,57 @@ pub(crate) struct TranscriptProjection {
     persisted: HashMap<(DiscussSessionId, i64), Turn>,
     has_live: bool,
     pending_echoes: VecDeque<(u64, u64, String)>,
+    problems: Vec<SessionProblem>,
+    context: Option<ContextUsage>,
 }
 
 impl TranscriptProjection {
     pub(crate) fn items(&self) -> &VecDeque<TranscriptItem> {
         &self.items
+    }
+
+    /// The latest context-window usage the provider reported for this session.
+    pub(crate) fn context_usage(&self) -> Option<ContextUsage> {
+        self.context
+    }
+
+    pub(crate) fn problems(&self) -> &[SessionProblem] {
+        &self.problems
+    }
+
+    fn record_problem(&mut self, kind: ProblemKind, method: String) {
+        let at = now_ms();
+        if let Some(problem) = self
+            .problems
+            .iter_mut()
+            .find(|problem| problem.kind == kind && problem.method == method)
+        {
+            problem.count = problem.count.saturating_add(1);
+            problem.last_at_ms = at;
+        } else {
+            self.problems.push(SessionProblem {
+                kind,
+                method,
+                count: 1,
+                last_at_ms: at,
+            });
+        }
+    }
+
+    /// Plain text of the user turn closest before `identity`, for resending after a failure.
+    pub(crate) fn user_text_before(&self, identity: &TurnIdentity) -> Option<String> {
+        let index = self
+            .items
+            .iter()
+            .position(|item| matches!(item, TranscriptItem::Turn(turn) if turn.identity == *identity))?;
+        self.items
+            .iter()
+            .take(index)
+            .rev()
+            .find_map(|item| match item {
+                TranscriptItem::Turn(turn) if turn.speaker == Speaker::User => turn_plain_text(turn),
+                _ => None,
+            })
     }
 
     pub(crate) fn tool_call(&self, identity: &ToolIdentity) -> Option<&ToolCall> {
@@ -724,10 +811,26 @@ impl TranscriptProjection {
             },
             speaker: Speaker::User,
             persisted_role: None,
-            parts: vec![MessagePart::Markdown(acknowledged.text)],
+            parts: Some(acknowledged.text)
+                .filter(|text| !text.is_empty())
+                .map(MessagePart::Markdown)
+                .into_iter()
+                .chain(
+                    acknowledged
+                        .images
+                        .into_iter()
+                        .map(|image| MessagePart::Image {
+                            mime_type: Some(image.mime_type),
+                            data: Some(image.data),
+                            uri: None,
+                        }),
+                )
+                .collect(),
             lifecycle: TurnLifecycle::Complete,
             has_hidden_structured_content: false,
             unreadable: false,
+            at_ms: Some(now_ms()),
+            ended_at_ms: None,
         });
         let insertion = self.items.iter().position(|item| {
             matches!(item, TranscriptItem::Turn(Turn {
@@ -847,6 +950,7 @@ impl TranscriptProjection {
                 });
                 if let Some(turn) = last_assistant {
                     turn.lifecycle = lifecycle;
+                    turn.ended_at_ms = Some(now_ms());
                 } else {
                     self.push(TranscriptItem::Turn(Turn {
                         identity: TurnIdentity::Live {
@@ -860,6 +964,8 @@ impl TranscriptProjection {
                         lifecycle,
                         has_hidden_structured_content: false,
                         unreadable: false,
+                        at_ms: Some(now_ms()),
+                        ended_at_ms: Some(now_ms()),
                     }));
                 }
                 if let Some(turn) = self.items.iter_mut().rev().find_map(|item| match item {
@@ -871,14 +977,15 @@ impl TranscriptProjection {
                     turn.lifecycle = TurnLifecycle::Complete;
                 }
             }
-            projection @ (DispatchProjection::Unknown { .. } | DispatchProjection::Malformed { .. }) => {
+            DispatchProjection::Usage(usage) => self.context = Some(usage),
+            DispatchProjection::Unknown { method } => self.record_problem(ProblemKind::UnreadUpdate, method),
+            DispatchProjection::Malformed { method } => self.record_problem(ProblemKind::Unparsed, method),
+            DispatchProjection::ConfigOptions(_)
+            | DispatchProjection::SessionTitle(_)
+            | DispatchProjection::Response(_) => {}
+            projection @ (DispatchProjection::Commands(_) | DispatchProjection::ResponseError(_)) => {
                 self.push(TranscriptItem::Metadata(projection));
             }
-            projection @ (DispatchProjection::ConfigOptions(_)
-            | DispatchProjection::Commands(_)
-            | DispatchProjection::SessionTitle(_)
-            | DispatchProjection::Response(_)
-            | DispatchProjection::ResponseError(_)) => self.push(TranscriptItem::Metadata(projection)),
         }
     }
 
@@ -912,6 +1019,8 @@ impl TranscriptProjection {
                 lifecycle: TurnLifecycle::Streaming,
                 has_hidden_structured_content: false,
                 unreadable: false,
+                at_ms: Some(now_ms()),
+                ended_at_ms: None,
             }));
         }
     }
@@ -978,6 +1087,8 @@ impl TranscriptProjection {
             self.has_live = false;
             self.items.clear();
             self.pending_echoes.clear();
+            self.problems.clear();
+            self.context = None;
         }
     }
 }
@@ -993,7 +1104,7 @@ fn parts_plain_text(parts: &[MessagePart]) -> Option<String> {
     Some(text)
 }
 
-fn turn_plain_text(turn: &Turn) -> Option<String> {
+pub(crate) fn turn_plain_text(turn: &Turn) -> Option<String> {
     parts_plain_text(&turn.parts)
 }
 
@@ -1134,6 +1245,8 @@ fn persisted_turn(record: &DiscussChatTurnRecord) -> Turn {
         lifecycle,
         has_hidden_structured_content: hidden,
         unreadable: decoded.is_none(),
+        at_ms: Some(record.created_at),
+        ended_at_ms: None,
     }
 }
 
@@ -1169,6 +1282,13 @@ fn parse_table(value: &Value) -> Option<(Vec<String>, Vec<Vec<String>>)> {
     Some((headers, rows))
 }
 
+/// Removes the `§N§` section markers some harnesses prefix to reply text, so a following heading still renders.
+pub(crate) fn strip_section_markers(text: &str) -> Cow<'_, str> {
+    static MARKER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"§\d+§[ \t]*").expect("section marker pattern is valid"));
+    MARKER.replace_all(text, "")
+}
+
 /// Plain response text follows Hades' `turn.text` contract and excludes thoughts/tools.
 pub(crate) fn assistant_markdown(turn: &Turn) -> String {
     if turn.speaker != Speaker::Assistant {
@@ -1177,7 +1297,7 @@ pub(crate) fn assistant_markdown(turn: &Turn) -> String {
     let mut markdown = String::new();
     for part in &turn.parts {
         match part {
-            MessagePart::Markdown(text) => markdown.push_str(text),
+            MessagePart::Markdown(text) => markdown.push_str(&strip_section_markers(text)),
             MessagePart::Code { language, source } => {
                 markdown.push_str(&code_block_markdown(language.as_deref(), source))
             }
@@ -1204,10 +1324,13 @@ pub(crate) fn assistant_markdown(turn: &Turn) -> String {
     markdown
 }
 
+/// Largest image data URI the chat shows: a 20 MB image once base64-encoded.
+pub(crate) const MAX_IMAGE_DATA_URI_LENGTH: usize = 28 * 1024 * 1024;
+
 pub(crate) fn image_data_url(mime_type: &str, data: &str) -> Option<String> {
     if !matches!(mime_type, "image/png" | "image/jpeg" | "image/gif" | "image/webp")
         || data.is_empty()
-        || data.len() > 1_048_576
+        || data.len() > MAX_IMAGE_DATA_URI_LENGTH
         || !data
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'='))
@@ -1222,7 +1345,7 @@ pub(crate) fn image_data_url(mime_type: &str, data: &str) -> Option<String> {
 }
 
 pub(crate) fn is_safe_image_source(source: &str) -> bool {
-    if source.len() > 1_048_576 {
+    if source.len() > MAX_IMAGE_DATA_URI_LENGTH {
         return false;
     }
     let Some((metadata, data)) = source
@@ -1391,6 +1514,16 @@ fn parse_persisted_parts(value: &Value) -> Vec<MessagePart> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn section_markers_are_removed_so_headings_render() {
+        assert_eq!(
+            strip_section_markers("§20§ ## Directory listing"),
+            "## Directory listing"
+        );
+        assert_eq!(strip_section_markers("§5§ Hello!"), "Hello!");
+        assert_eq!(strip_section_markers("keeps § alone and §x§"), "keeps § alone and §x§");
+    }
+
     fn dispatch_event(session: DiscussSessionId, dispatch: AcpDispatchPayload) -> std::sync::Arc<DiscussStreamEvent> {
         std::sync::Arc::new(DiscussStreamEvent::AgentMessage {
             discuss_session_id: session,
@@ -1460,6 +1593,7 @@ mod tests {
             event_offset: 0,
             dispatch_id: 1,
             text: "sent prompt".to_owned(),
+            images: Vec::new(),
         });
 
         assert!(matches!(
@@ -1489,6 +1623,7 @@ mod tests {
             event_offset: 0,
             dispatch_id: 1,
             text: "prompt".to_owned(),
+            images: Vec::new(),
         });
 
         assert!(matches!(
@@ -1517,6 +1652,7 @@ mod tests {
                 event_offset,
                 dispatch_id,
                 text: "same prompt".to_owned(),
+                images: Vec::new(),
             });
         }
         assert_eq!(
@@ -1546,6 +1682,7 @@ mod tests {
             event_offset: 0,
             dispatch_id: 1,
             text: "echoed prompt".to_owned(),
+            images: Vec::new(),
         });
         let echo = event(
             session,
@@ -1581,6 +1718,7 @@ mod tests {
             event_offset: 0,
             dispatch_id: 1,
             text: "same".to_owned(),
+            images: Vec::new(),
         });
         let unrelated = event(
             session,
@@ -1625,6 +1763,7 @@ mod tests {
             event_offset: 0,
             dispatch_id: 1,
             text: "stale send".to_owned(),
+            images: Vec::new(),
         });
         projection.acknowledge_outgoing(AcknowledgedUserTurn {
             session,
@@ -1632,6 +1771,7 @@ mod tests {
             event_offset: 0,
             dispatch_id: 2,
             text: "current send".to_owned(),
+            images: Vec::new(),
         });
         projection.refresh_persisted(session, &[record]);
 
@@ -1860,6 +2000,8 @@ mod tests {
                 lifecycle: TurnLifecycle::Complete,
                 has_hidden_structured_content: false,
                 unreadable: false,
+                at_ms: None,
+                ended_at_ms: None,
             }));
         }
         assert_eq!(projection.items.len(), TRANSCRIPT_LIMIT);
@@ -1978,6 +2120,8 @@ mod tests {
             lifecycle: TurnLifecycle::Complete,
             has_hidden_structured_content: false,
             unreadable: false,
+            at_ms: None,
+            ended_at_ms: None,
         };
         let markdown = assistant_markdown(&turn);
         assert!(markdown.starts_with("Answer"));
@@ -2087,49 +2231,86 @@ mod tests {
     }
 
     #[test]
-    fn activity_stops_at_the_current_epoch_turn_boundary() {
+    fn provider_notices_are_counted_not_shown_in_the_transcript() {
+        let session = DiscussSessionId::new();
+        let unknown = || event(session, "future_update", serde_json::json!({}));
+        let mut projection = TranscriptProjection::default();
+        projection.consume_snapshot(session, 0, 0, 0, &[unknown(), unknown()]);
+        assert!(projection.items().is_empty());
+        assert_eq!(projection.problems().len(), 1);
+        assert_eq!(projection.problems()[0].kind, ProblemKind::UnreadUpdate);
+        assert_eq!(projection.problems()[0].count, 2);
+        projection.select_session(DiscussSessionId::new());
+        assert!(projection.problems().is_empty());
+    }
+
+    #[test]
+    fn usage_updates_report_context_fill_without_a_problem() {
+        let session = DiscussSessionId::new();
+        let usage = |used: u64| {
+            event(
+                session,
+                "session/update",
+                serde_json::json!({"sessionUpdate":"usage_update","used":used,"size":200_000,"cost":{"amount":0.04,"currency":"USD"}}),
+            )
+        };
+        let mut projection = TranscriptProjection::default();
+        projection.consume_snapshot(session, 0, 0, 0, &[usage(20_000), usage(50_000)]);
+        let context = projection.context_usage().expect("usage is read");
+        assert_eq!(
+            context,
+            ContextUsage {
+                used: 50_000,
+                size: 200_000
+            }
+        );
+        assert_eq!(context.percent(), 25.0);
+        assert!(projection.problems().is_empty());
+        assert!(projection.items().is_empty());
+    }
+
+    #[test]
+    fn response_errors_stay_in_the_transcript() {
+        let session = DiscussSessionId::new();
+        let error = dispatch_event(
+            session,
+            AcpDispatchPayload::Response {
+                result: AcpDispatchResponsePayload::Error {
+                    message: "rate limited".to_owned(),
+                },
+            },
+        );
+        let mut projection = TranscriptProjection::default();
+        projection.consume_snapshot(session, 0, 0, 0, &[error]);
+        assert!(matches!(
+            projection.items().front(),
+            Some(TranscriptItem::Metadata(DispatchProjection::ResponseError(_)))
+        ));
+    }
+
+    #[test]
+    fn live_turns_keep_their_first_seen_time_and_stops_record_arrival() {
         let session = DiscussSessionId::new();
         let chunk = event(
             session,
             "session/update",
             serde_json::json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"reply"}}),
         );
-        let active_events = VecDeque::from([chunk.clone()]);
-        assert!(latest_stream_activity_is_active(&active_events, 0));
-
-        let user_chunk = event(
-            session,
-            "session/update",
-            serde_json::json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"question"}}),
-        );
-        assert!(!latest_stream_activity_is_active(&VecDeque::from([user_chunk]), 0));
-        let plan = event(
-            session,
-            "session/update",
-            serde_json::json!({"sessionUpdate":"plan","entries":[{"content":"Review","status":"in_progress"}]}),
-        );
-        assert!(latest_stream_activity_is_active(&VecDeque::from([plan]), 0));
         let stop = std::sync::Arc::new(DiscussStreamEvent::AgentMessage {
             discuss_session_id: session,
             acp_session_id: "provider-session".into(),
             payload: serde_json::from_value(
-                serde_json::json!({"kind":"stopReason","sessionId":"provider-session","stopReason":"end_turn"}),
+                serde_json::json!({"kind":"stopReason","sessionId":"provider-session","stopReason":"cancelled"}),
             )
             .unwrap(),
         });
-        let events = VecDeque::from([chunk, stop]);
-        assert!(!latest_stream_activity_is_active(&events, 0));
-        assert!(!latest_stream_activity_is_active(&events, 1));
-        assert!(!latest_stream_activity_is_active(&events, 2));
-
-        let failed = std::sync::Arc::new(DiscussStreamEvent::SessionFailed {
-            discuss_session_id: session,
-            error: corv::DiscussError::ProtocolError {
-                message: "session failed".to_owned(),
-            },
-            terminal_auth_methods: Vec::new(),
-        });
-        let failed_events = VecDeque::from([active_events[0].clone(), failed]);
-        assert!(!latest_stream_activity_is_active(&failed_events, 0));
+        let mut projection = TranscriptProjection::default();
+        projection.consume_snapshot(session, 0, 0, 0, &[chunk, stop]);
+        let TranscriptItem::Turn(turn) = &projection.items()[0] else {
+            panic!("expected a turn");
+        };
+        assert!(turn.at_ms.is_some());
+        assert!(turn.ended_at_ms.is_some());
+        assert!(matches!(turn.lifecycle, TurnLifecycle::Stopped(_)));
     }
 }

@@ -649,6 +649,7 @@ async fn pack_request_checks_grant_and_wants_before_project_binding() {
         definition,
         interactive_launch: None,
         interactive_subject: None,
+        session_name: None,
         transfer_grants: vec![TransferGrant {
             transfer_id,
             requester: recipient.clone(),
@@ -897,6 +898,7 @@ async fn attach_returns_while_self_read_is_pending_and_loop_keeps_serving() {
     );
 
     let agent = AgentNodeConfig {
+        session_name: None,
         provider_name: "fixture-provider".to_owned(),
         agent_name: "fixture-agent".to_owned(),
         prompt: "Summarize the repository".to_owned(),

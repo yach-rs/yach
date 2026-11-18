@@ -35,7 +35,7 @@ QA = direnv exec . target/debug/yach qa --session "$(SESSION_DIR)"
 .PHONY: qa-start qa-stop qa-move qa-click qa-key qa-type qa-capture
 
 qa-start:
-	$(QA) start $(if $(WIDTH),--width "$(WIDTH)") $(if $(HEIGHT),--height "$(HEIGHT)")
+	$(QA) start $(if $(WIDTH),--width "$(WIDTH)") $(if $(HEIGHT),--height "$(HEIGHT)") $(if $(PROFILE),--profile "$(PROFILE)")
 
 qa-stop:
 	$(QA) stop

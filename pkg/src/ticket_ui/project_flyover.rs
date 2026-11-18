@@ -5,18 +5,14 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
-use gpui_kit::component::{ActiveTheme as _, accordion::Accordion, button::ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, button::ButtonVariants as _};
 use std::path::PathBuf;
 
 use super::machine_row;
 use super::project_canvas::{ProjectCanvas, ProjectCanvasEvent};
 use super::sonya_bar::SonyaBar;
 use crate::application_ui::{
-    commands::CommandContext,
-    components::Button,
-    labels::{project_view, tickets_ui},
-    shell::services::DomainServices,
-    theme,
+    commands::CommandContext, components::Button, labels::project_view, shell::services::DomainServices, theme,
 };
 use crate::bridges::DiscussBridge;
 use crate::project::{
@@ -98,6 +94,10 @@ pub(crate) struct ProjectFlyover {
 impl EventEmitter<ProjectFlyoverEvent> for ProjectFlyover {}
 
 impl ProjectFlyover {
+    fn summary(&self, _section: FlyoverSection) -> &'static str {
+        ""
+    }
+
     pub(crate) fn new(
         project_id: ProjectId,
         domains: DomainServices,
@@ -339,28 +339,51 @@ impl Render for ProjectFlyover {
                 .unwrap_or_else(|| project_view::LOADING.to_owned())
         };
         let open = self.open;
-        let weak = cx.weak_entity();
-        let mut accordion = Accordion::new("project-flyover-accordion".to_owned())
-            .multiple(false)
-            .on_toggle_click(move |indices, _, cx| {
-                if let Some(section) = indices
-                    .first()
-                    .and_then(|&index| SECTIONS.get(index).copied())
-                {
-                    let _ = weak.update(cx, |view, cx| {
-                        view.open = section;
-                        cx.notify();
-                    });
-                }
-            });
-        for section in SECTIONS {
-            let body = self.body(section, cx);
-            accordion = accordion.item(|item| {
-                item.title(section.title().to_owned())
-                    .open(section == open)
-                    .child(body)
-            });
-        }
+        let sections = SECTIONS
+            .into_iter()
+            .enumerate()
+            .map(|(index, section)| {
+                let body = self.body(section, cx);
+                let is_open = section == open;
+                let summary = self.summary(section);
+                div()
+                    .w_full()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        div()
+                            .id(("project-flyover-section", index))
+                            .w_full()
+                            .min_h(px(44.0))
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.open = section;
+                                cx.notify();
+                            }))
+                            .child(
+                                Icon::new(if is_open {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .with_size(px(16.0))
+                                .text_color(cx.theme().muted_foreground),
+                            )
+                            .child(theme::section_heading(section.title()))
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(summary),
+                            ),
+                    )
+                    .children(is_open.then_some(div().pb_3().pt_1().child(body)))
+            })
+            .collect::<Vec<_>>();
         div()
             .absolute()
             .size_full()
@@ -381,6 +404,7 @@ impl Render for ProjectFlyover {
                     .bg(cx.theme().background)
                     .border_l_1()
                     .border_color(cx.theme().border)
+                    .p_6()
                     .track_focus(&self.focus)
                     .id("project-flyover-panel")
                     .on_click(|_, _, cx| cx.stop_propagation())
@@ -388,11 +412,28 @@ impl Render for ProjectFlyover {
                         div()
                             .flex()
                             .items_center()
+                            .gap_2()
                             .child(theme::page_heading(title))
+                            .child(
+                                div()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(project_view::PROJECT_KIND),
+                            )
                             .child(div().flex_1())
                             .child(
+                                div()
+                                    .px_2()
+                                    .py_1()
+                                    .text_size(px(12.0))
+                                    .text_color(cx.theme().muted_foreground)
+                                    .border_1()
+                                    .border_color(cx.theme().border)
+                                    .child(project_view::PROJECT_SHORTCUT),
+                            )
+                            .child(
                                 Button::new("project-flyover-close")
-                                    .label(tickets_ui::CLOSE_FLYOVER)
+                                    .icon(IconName::Close)
+                                    .accessibility_label(project_view::CLOSE_PROJECT_FLYOVER)
                                     .ghost()
                                     .on_click(
                                         cx.listener(|_, _, _, cx| cx.emit(ProjectFlyoverEvent::DismissRequested)),
@@ -402,12 +443,15 @@ impl Render for ProjectFlyover {
                     .child(
                         div()
                             .id("project-flyover-canvas")
+                            .mt_4()
+                            .border_t_1()
+                            .border_color(cx.theme().border)
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
-                            .child(accordion),
+                            .children(sections),
                     )
-                    .child(self.sonya_bar.clone()),
+                    .child(super::frame::sonya_bar(self.sonya_bar.clone(), cx)),
             )
     }
 }

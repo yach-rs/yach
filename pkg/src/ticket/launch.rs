@@ -26,8 +26,9 @@ use crate::project::{
 use crate::utils::database::open_local_db;
 
 use super::capabilities::{CapabilityStore, CapabilitySubject};
-use super::compose::compose_child;
+use super::compose::{ChildNames, compose_child};
 use super::domain::TicketSudoService;
+use super::interactive_node::project_name;
 use super::messages::{AttachProjectCapabilitiesInput, TicketBroadcast};
 use super::placement::{committed_base, read_placement};
 use super::session_tooling::compose;
@@ -138,6 +139,7 @@ struct ChildPreparation<'a> {
     permission_set_ids: Vec<String>,
     existing_flow_id: Option<FlowId>,
     definition: &'a SequenceDefinition,
+    session_name: String,
 }
 
 /// Persist the stage's unique flow identity before creating its immutable child.
@@ -157,6 +159,7 @@ async fn prepare_child(
         permission_set_ids,
         existing_flow_id,
         definition,
+        session_name,
     } = input;
     let flow_id = existing_flow_id.unwrap_or_else(|| FlowId(Uuid::new_v4()));
     if existing_flow_id.is_none() {
@@ -208,7 +211,12 @@ async fn prepare_child(
                 config_dir: config_dir.to_owned(),
                 bus_requests: context.clone(),
             };
-            let flow = compose_child(context, source, flow_id, &stage, &store, &project_id).await?;
+            let step = definition.step_name(stage.stage_number);
+            let names = ChildNames {
+                step: &step,
+                session: &session_name,
+            };
+            let flow = compose_child(context, source, names, flow_id, &stage, &store, &project_id).await?;
             dispatch_create_flow(context, CreateFlowInput { flow })
                 .await
                 .map_err(TicketStorageError::from)?;
@@ -281,7 +289,7 @@ pub(super) async fn ensure_remote_workspace_intent(
 ) -> Result<(), TicketError> {
     let child = match &entry.definition {
         SequenceDefinition::Stage { stage } => &stage.child,
-        SequenceDefinition::Publication { child } => child,
+        SequenceDefinition::Publication { child, .. } => child,
     };
     project
         .save_workspace_intent(SaveWorkspaceIntentInput {
@@ -540,8 +548,10 @@ async fn launch_remote(
         };
         let (child, permissions) = match &entry.definition {
             SequenceDefinition::Stage { stage } => (&stage.child, stage.permission_set_ids.clone()),
-            SequenceDefinition::Publication { child } => (child, Vec::new()),
+            SequenceDefinition::Publication { child, .. } => (child, Vec::new()),
         };
+        let session_name =
+            ticket.stage_session_name(&project_name(context, &ticket.project_id.0).await?, entry.stage_number);
         let flow = match dispatch_get_flow(context, GetFlowInput { flow_id }).await {
             Ok(output) => output.flow,
             Err(FlowError::DefinitionNotFound) => {
@@ -556,7 +566,12 @@ async fn launch_remote(
                     config_dir: config_dir.to_owned(),
                     bus_requests: context.clone(),
                 };
-                let flow = compose_child(context, child, flow_id, &stage, &store, &ticket.project_id.0).await?;
+                let step = entry.definition.step_name(entry.stage_number);
+                let names = ChildNames {
+                    step: &step,
+                    session: &session_name,
+                };
+                let flow = compose_child(context, child, names, flow_id, &stage, &store, &ticket.project_id.0).await?;
                 dispatch_create_flow(context, CreateFlowInput { flow: flow.clone() })
                     .await
                     .map_err(TicketStorageError::from)?;
@@ -632,6 +647,7 @@ async fn launch_remote(
                 delegation_id,
                 interactive_launch,
                 interactive_subject,
+                session_name: Some(session_name),
             })
             .await
             .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
@@ -703,7 +719,7 @@ pub(super) async fn launch_current(
     }
     let (child, permission_set_ids) = match &entry.definition {
         SequenceDefinition::Stage { stage } => (&stage.child, stage.permission_set_ids.clone()),
-        SequenceDefinition::Publication { child } => (child, Vec::new()),
+        SequenceDefinition::Publication { child, .. } => (child, Vec::new()),
     };
     let database = open_local_db(config_dir).await?;
     let connection = connect_database(&database).await?;
@@ -765,12 +781,15 @@ pub(super) async fn launch_current(
         }
         WorkspaceIntentSource::RecordedLanding { flow_id, execution_id }
     };
+    let session_name =
+        ticket.stage_session_name(&project_name(context, &ticket.project_id.0).await?, entry.stage_number);
     let flow_id = prepare_child(
         config_dir,
         context,
         project_service,
         tickets,
         ChildPreparation {
+            session_name,
             project_id: ticket.project_id.0,
             stage: stage.clone(),
             source: child,

@@ -3,7 +3,7 @@ use std::path::Path;
 
 use aves::auth::MachineIssuerId;
 use aves::bus::BusRpcContext;
-use aves::flow::{FlowExecutionId, FlowExecutionStatus, GetFlowInput, dispatch_get_flow};
+use aves::flow::{FlowExecutionId, FlowExecutionStatus};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -787,7 +787,7 @@ pub(crate) fn archived_detail(
             placement_machine: None,
             known_base_commit: None,
             approval_behavior: None,
-            flow_name: None,
+            flow_name: Some(entry.definition.step_name(entry.stage_number)),
             actor: None,
             session_id: None,
             session_state: None,
@@ -960,21 +960,8 @@ pub(super) async fn detail(
         None
     };
     for (index, entry) in view.ticket.entries.iter().enumerate() {
-        let source = match &entry.definition {
-            SequenceDefinition::Stage { stage } => &stage.child,
-            SequenceDefinition::Publication { child } => child,
-        };
-        let flow_id = entry.child_flow_id.or(match source {
-            ChildSource::Referenced { flow_id } => Some(*flow_id),
-            _ => None,
-        });
-        let flow_name = match flow_id {
-            Some(flow_id) => dispatch_get_flow(context, GetFlowInput { flow_id })
-                .await
-                .ok()
-                .map(|output| output.flow.name),
-            None => None,
-        };
+        let source = entry.definition.child();
+        let flow_name = Some(entry.definition.step_name(entry.stage_number));
         let actor = match source {
             ChildSource::Agent { config } => Some(config.agent.clone()),
             ChildSource::Interactive { config } => Some(config.provider.clone()),
@@ -1320,6 +1307,7 @@ mod tests {
                 child: ChildSource::Referenced {
                     flow_id: FlowId(Uuid::nil()),
                 },
+                name: None,
             },
             status: EntryStatus::Finished {
                 outcome: crate::ticket::types::FinishedStage::Completed,

@@ -21,6 +21,7 @@ use aves::machine::MachineDomain;
 use aves::machine::messages::machine_operation_descriptors_with_root_error;
 use aves::runtime::{ConstructionInputs, DomainDescriptor, Runtime, RuntimeOptions};
 use aves::tasks::{TasksDomain as ScriptsDomain, generated_guest_rpc_factory};
+use aves_utils::{SubscriptionDomain, subscription_operation_descriptors_with_root_error};
 use corv::{
     DiscussBootOptions, DiscussDomain, DiscussStreamEvent, DiscussStreamingService, discuss_mcp_domains,
     discuss_operation_descriptors_with_root_error, run_mcp,
@@ -96,6 +97,8 @@ static MACHINE_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext
     LazyLock::new(machine_operation_descriptors_with_root_error::<YachError>);
 static MESSAGING_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
     LazyLock::new(messaging_operation_descriptors_with_root_error::<YachError>);
+static SUBSCRIPTION_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
+    LazyLock::new(subscription_operation_descriptors_with_root_error::<YachError>);
 static PROJECT_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
     LazyLock::new(project_operation_descriptors_with_root_error::<YachError>);
 static REMOTE_PROJECT_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
@@ -136,6 +139,7 @@ fn domains() -> Vec<DomainDescriptor<EventBus<YachBroadcast>>> {
         DomainDescriptor::for_domain::<DiscussDomain>("discuss"),
         DomainDescriptor::for_domain::<KnowledgeDomain>("knowledge"),
         DomainDescriptor::for_domain::<MessagingDomain>("messaging"),
+        DomainDescriptor::for_domain::<SubscriptionDomain>("subscription"),
         // Yach's bus domains are constructed before Flow, which drains registrations.
         DomainDescriptor::for_domain::<ProjectDomain>("project"),
         DomainDescriptor::for_domain::<TicketDomain>("ticket"),
@@ -156,6 +160,7 @@ fn agent_publications() -> Vec<DomainPublication<BusRpcContext, YachError>> {
         ("yach knowledge", "knowledge", KNOWLEDGE_OPERATIONS.as_slice()),
         ("yach machine", "machine", MACHINE_OPERATIONS.as_slice()),
         ("yach messaging", "messaging", MESSAGING_OPERATIONS.as_slice()),
+        ("yach subscription", "subscription", SUBSCRIPTION_OPERATIONS.as_slice()),
         ("yach project", "project", PROJECT_OPERATIONS.as_slice()),
         ("yach ticket", "ticket", TICKET_OPERATIONS.as_slice()),
         ("yach gate", "gate", GATE_OPERATIONS.as_slice()),

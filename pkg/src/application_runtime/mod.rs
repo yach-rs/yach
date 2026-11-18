@@ -17,9 +17,9 @@ pub(crate) use cli::{run_cmd, unlock_daemon};
 pub(crate) use config::{
     AppearanceSettings, AssistantColorization, AssistantLineBreaks, AssistantReadingSettings, AssistantTextAlignment,
     AssistantTypography, BindingOverride, ConfigWatches, ContinueSettings, ContinueTarget, KeybindingOverridesSettings,
-    ShellStateSettings, Workspace, load_config, load_continue_settings, load_last_chat_provider,
-    register as register_config, save_assistant_reading_settings, save_continue_settings, save_keybinding_changes,
-    save_last_chat_provider, setup_config,
+    LastView, ShellStateSettings, Workspace, WorkspaceSwitcherStyle, load_config, load_continue_settings,
+    load_last_chat_provider, load_provider_image_dirs, register as register_config, save_assistant_reading_settings,
+    save_continue_settings, save_keybinding_changes, save_last_chat_provider, save_provider_image_dir, setup_config,
 };
 pub(crate) use config::{RECORD_RETENTION_SECTION, RecordRetentionSettings, load_record_retention};
 pub(crate) use credentials::{

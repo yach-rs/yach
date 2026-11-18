@@ -21,7 +21,7 @@ Owns the retained delivery overview and its on-demand project navigator. The sur
 
 - `DashboardEvent::OpenTicket` routes to the overlay manager, which creates or reuses the flyover entity and focuses it.
 - `DashboardEvent::OpenProject` and `DashboardEvent::MoveHere` route to the shell, which opens the project workspace or dispatches the registered move-here command with the project as its context.
-- `DashboardEvent::StartNewSessionRequested` routes to the shell for real session creation; the navigator's `Start` propagates as the same variant — a single shared event route.
+- `DashboardEvent::StartNewSessionRequested` routes to the shell for real session creation. The navigator has no Just do it; its **Add new project** asks for a folder, creates the project through Project's `createProject`, and reloads the list.
 - `DashboardEvent::OpenCommandPalette` routes to the shell, which toggles the existing shared command palette (no dashboard-local palette or new command identity).
 - The ticket flyover is retained by the overlay manager; the dashboard must not construct or dispose it.
 

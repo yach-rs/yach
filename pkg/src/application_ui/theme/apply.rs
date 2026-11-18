@@ -1,8 +1,19 @@
-use gpui::App;
+use gpui::{App, Global};
 use gpui_kit::component::{Theme, ThemeMode};
 use tokio::sync::watch;
 
-use crate::application_runtime::AppearanceSettings;
+use crate::application_runtime::{AppearanceSettings, WorkspaceSwitcherStyle};
+
+struct SwitcherStyle(WorkspaceSwitcherStyle);
+
+impl Global for SwitcherStyle {}
+
+/// The saved workspace switcher style, Comfortable until appearance loads.
+pub(crate) fn workspace_switcher_style(cx: &App) -> WorkspaceSwitcherStyle {
+    cx.try_global::<SwitcherStyle>()
+        .map(|style| style.0)
+        .unwrap_or_default()
+}
 
 use super::fonts::{PAIRINGS, TypographyPairing};
 
@@ -36,6 +47,7 @@ pub(crate) fn init(cx: &mut App, mut appearance: watch::Receiver<AppearanceSetti
 }
 
 fn apply_theme_and_typography(cx: &mut App, settings: &AppearanceSettings) {
+    cx.set_global(SwitcherStyle(settings.workspace_switcher));
     if !super::themes::apply(cx, &settings.selected_theme) {
         tracing::warn!(theme_id = %settings.selected_theme, "Saved appearance theme could not be applied");
     }

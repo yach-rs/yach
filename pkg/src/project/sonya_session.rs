@@ -9,9 +9,9 @@ use corv::{
 use tokio::sync::Mutex;
 use turso::transaction::TransactionBehavior;
 
-use crate::application_ui::labels::first_touch as labels;
+use crate::application_ui::labels::{first_touch as labels, session_names};
 use crate::ticket::{
-    CapabilityStore, CapabilitySubject, CreateJustDoItInput, EntryStatus, LaunchCurrentStageInput, TicketId,
+    CapabilityStore, CapabilitySubject, CreateJustDoItInput, EntryStatus, LaunchCurrentStageInput, ProjectId, TicketId,
     compose_project_chat_tooling, dispatch_create_just_do_it, dispatch_launch_current_stage,
 };
 use crate::utils::{database::open_local_db, error::YachError};
@@ -21,6 +21,7 @@ use super::{GET_PROJECT_SQL, ProjectError, ensure_sonya_project};
 const RESERVE_SESSION: &str = include_str!("queries/reserve_sonya_session.sql");
 const GET_SESSION: &str = include_str!("queries/get_sonya_session.sql");
 const GET_PROJECT_PROVIDER: &str = include_str!("queries/get_sonya_provider.sql");
+const LIST_PROJECT_SESSIONS: &str = include_str!("queries/list_sonya_project_sessions.sql");
 const LEADER: &str = "chief-of-staff";
 /// Corv's validation message for providers without configured launches; a machine identity, not display text.
 const UNSUPPORTED_LAUNCH_CONFIG: &str = "Provider does not support session launch configuration";
@@ -115,13 +116,13 @@ async fn ensure_session(
         .query(GET_PROJECT_SQL, (project_id,))
         .await
         .map_err(ProjectError::from)?;
-    let root: Option<String> = projects
+    let row = projects
         .next()
         .await
         .map_err(ProjectError::from)?
-        .ok_or(ProjectError::NotFound)?
-        .get(2)
-        .map_err(ProjectError::from)?;
+        .ok_or(ProjectError::NotFound)?;
+    let project_name: String = row.get(1).map_err(ProjectError::from)?;
+    let root: Option<String> = row.get(2).map_err(ProjectError::from)?;
     drop(projects);
     let candidate = DiscussSessionId::new();
     tx.execute(RESERVE_SESSION, (project_id, provider, purpose, candidate.to_string()))
@@ -152,17 +153,23 @@ async fn ensure_session(
     }
 
     let launch_config = sonya_launch_config(compose_sonya_tooling(config_dir, context, project_id, tooling).await?);
-    // Corv's discuss folder holds the installed Team, so a session started elsewhere needs the
-    // configured launch to reach it; a rootless project starts there directly, as Sluice does.
+    // With a project root Corv writes the Team into `<root>/.opencode` and launches there; a rootless
+    // project starts in Corv's discuss folder, which already holds the installed Team, as Sluice does.
     let (launch_config, session_cwd) = match root {
         Some(root) => (Some(launch_config.unwrap_or_default()), Some(PathBuf::from(root))),
         None => (launch_config, None),
     };
     let configured = launch_config.is_some();
-    match start_sonya_team(context, provider, id, launch_config, session_cwd).await {
+    let scope = if purpose == "welcome" {
+        session_names::WELCOME
+    } else {
+        &project_name
+    };
+    let name = Some(session_names::agent(session_names::SONYA, &[scope]));
+    match start_sonya_team(context, provider, id, name.clone(), launch_config, session_cwd).await {
         Ok(()) => Ok(id),
         Err(error) if configured && launch_config_unsupported(&error) => {
-            start_sonya_team(context, provider, id, None, None).await?;
+            start_sonya_team(context, provider, id, name, None, None).await?;
             Ok(id)
         }
         Err(error) => Err(error.into()),
@@ -211,6 +218,7 @@ pub(crate) async fn start_reconciliation_session(
     project_id: &str,
     provider: &str,
     id: DiscussSessionId,
+    session_name: String,
     session_cwd: PathBuf,
 ) -> Result<(), YachError> {
     let launch = compose_sonya_tooling(config_dir, context, project_id, &SessionLaunchConfig::default()).await?;
@@ -218,6 +226,7 @@ pub(crate) async fn start_reconciliation_session(
         context,
         provider,
         id,
+        Some(session_name),
         Some(launch.unwrap_or_default()),
         Some(session_cwd),
     )
@@ -241,11 +250,35 @@ pub(crate) async fn project_sonya_provider(config_dir: &Path, project_id: &str) 
         .map_err(Into::into)
 }
 
+/// Each project's Sonya chat with the project it belongs to: (session, project ID, project name).
+pub(crate) async fn project_sonya_sessions(
+    config_dir: &Path,
+) -> Result<Vec<(DiscussSessionId, ProjectId, String)>, YachError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let mut rows = connection
+        .query(LIST_PROJECT_SESSIONS, ())
+        .await
+        .map_err(ProjectError::from)?;
+    let mut sessions = Vec::new();
+    while let Some(row) = rows.next().await.map_err(ProjectError::from)? {
+        let session: String = row.get(0).map_err(ProjectError::from)?;
+        let Ok(session) = session.parse() else { continue };
+        sessions.push((
+            session,
+            ProjectId(row.get(1).map_err(ProjectError::from)?),
+            row.get(2).map_err(ProjectError::from)?,
+        ));
+    }
+    Ok(sessions)
+}
+
 /// Installs Sonya's Team for the provider and starts her session on it.
 async fn start_sonya_team(
     context: &BusRpcContext,
     provider: &str,
     id: DiscussSessionId,
+    session_name: Option<String>,
     launch_config: Option<SessionLaunchConfig>,
     session_cwd: Option<PathBuf>,
 ) -> Result<(), DiscussError> {
@@ -258,7 +291,7 @@ async fn start_sonya_team(
             setup: DiscussSessionSetup::Team {
                 leader_id: LEADER.to_owned(),
             },
-            session_name: None,
+            session_name,
             launch_config,
             session_cwd,
             application_mcp_enabled: Some(true),

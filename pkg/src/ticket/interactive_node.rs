@@ -16,15 +16,15 @@ use corv::{
 use turso::transaction::TransactionBehavior;
 use uuid::Uuid;
 
-use crate::application_ui::labels::ticket as labels;
+use crate::application_ui::labels::{session_names, ticket as labels};
 use crate::gate::{
     DecisionKind, DecisionSigner, GateEvaluation, ListDecisionsInput, ReadGateProgressInput,
     dispatch_read_gate_progress,
 };
 use crate::project::delegation::{DelegationManifest, DelegationRecord};
 use crate::project::{
-    PrepareStageReviewWorkspaceInput, ProjectSudoService, ReadDelegationForFlowInput, StageReviewWorkspace,
-    project_sonya_provider, start_reconciliation_session,
+    GetProjectInput, PrepareStageReviewWorkspaceInput, ProjectSudoService, ReadDelegationForFlowInput,
+    StageReviewWorkspace, dispatch_get_project, project_sonya_provider, start_reconciliation_session,
 };
 use crate::utils::database::open_local_db;
 use crate::utils::error::YachError;
@@ -346,8 +346,19 @@ pub(super) async fn ensure_reconciliation(
     }) {
         return Ok(());
     }
-    if let Err(error) =
-        start_reconciliation_session(config_dir, context, &ticket.project_id.0, &provider, id, mount_point).await
+    let project = project_name(context, &ticket.project_id.0).await?;
+    let step = ticket.step_name(run.stage_number);
+    let name = session_names::agent(session_names::SONYA, &[&project, &ticket.title, &step]);
+    if let Err(error) = start_reconciliation_session(
+        config_dir,
+        context,
+        &ticket.project_id.0,
+        &provider,
+        id,
+        name,
+        mount_point,
+    )
+    .await
     {
         tracing::warn!(%error, "Sonya reconciliation launch failed");
         return Ok(());
@@ -570,6 +581,8 @@ impl Actor {
             .interactive_session_root(session_id)
             .await?
             .ok_or(TicketError::NotFound)?;
+        let project_name = project_name(&self.bus_context, &ticket.project_id.0).await?;
+        let session_name = ticket.stage_session_name(&project_name, stage.stage_number);
         let jwt = self.bus_context.jwt()?;
         let sender = self.bus_context.bus_sender()?;
         send_new_session(
@@ -579,7 +592,7 @@ impl Actor {
                 launch_config,
                 discuss_session_id: session_id,
                 agent_key: config.provider,
-                session_name: Some(ticket.title),
+                session_name: Some(session_name),
                 setup: Some(match &config.subject {
                     Some(CapabilitySubject::Team(leader_id)) => DiscussSessionSetup::TeamAtRoot {
                         leader_id: leader_id.clone(),
@@ -709,6 +722,20 @@ impl Actor {
     }
 }
 
+/// The project's display name, used to name the sessions Yach starts for it.
+pub(super) async fn project_name(context: &BusRpcContext, project_id: &str) -> Result<String, TicketError> {
+    Ok(dispatch_get_project(
+        context,
+        GetProjectInput {
+            project_id: project_id.to_owned(),
+        },
+    )
+    .await
+    .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
+    .project
+    .name)
+}
+
 fn delegated_session_input(
     manifest: DelegationManifest,
     provider: String,
@@ -719,7 +746,7 @@ fn delegated_session_input(
         launch_config: manifest.interactive_launch,
         discuss_session_id: session_id,
         agent_key: provider,
-        session_name: Some(manifest.definition.name),
+        session_name: Some(manifest.session_name.unwrap_or(manifest.definition.name)),
         setup: Some(match manifest.interactive_subject {
             Some(CapabilitySubject::Team(leader_id)) => DiscussSessionSetup::TeamAtRoot { leader_id },
             _ => DiscussSessionSetup::Provider {

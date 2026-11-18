@@ -1,5 +1,11 @@
-use std::{future::Future, io::Cursor, sync::Arc};
+use std::{
+    future::Future,
+    io::Cursor,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use data_url::{DataUrl, DataUrlError, forgiving_base64::InvalidBase64};
 use gif::{ColorOutput, DecodeOptions as GifDecodeOptions, DecodingError as GifDecodingError};
 use gpui::{
@@ -18,7 +24,7 @@ use thiserror::Error;
 
 use crate::{
     application_ui::{components::Button, labels::chat as labels},
-    chat_ui::view_model::is_safe_image_source,
+    chat_ui::view_model::{image_data_url, is_safe_image_source},
 };
 
 /// The exact retained table or immutable image identity shared with inline rendering.
@@ -50,6 +56,71 @@ async fn load_safe_image(uri: SharedUri) -> Result<SafeImageSource, Arc<ImageDec
     try_safe_data_image_source(&uri, MAX_DECODED_IMAGE_BYTES)
         .map_err(Arc::new)?
         .ok_or_else(|| Arc::new(ImageDecodeError::InvalidData))
+}
+
+/// A local image file named in a reply, readable only inside its provider's image folder.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(super) struct ProviderImage {
+    pub(super) path: PathBuf,
+    pub(super) dir: PathBuf,
+}
+
+#[derive(Clone)]
+pub(super) enum ProviderImageAsset {}
+
+impl Asset for ProviderImageAsset {
+    type Source = ProviderImage;
+    type Output = Result<SafeImageSource, Arc<ImageDecodeError>>;
+
+    fn load(source: Self::Source, _: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
+        load_provider_image_asset(source)
+    }
+}
+
+async fn load_provider_image_asset(source: ProviderImage) -> Result<SafeImageSource, Arc<ImageDecodeError>> {
+    load_provider_image(&source).map_err(Arc::new)
+}
+
+const MAX_PROVIDER_IMAGE_FILE_BYTES: u64 = 20 * 1024 * 1024;
+
+/// Reads an image file only after resolving it (links included) to a path inside the provider's folder.
+fn load_provider_image(source: &ProviderImage) -> Result<SafeImageSource, ImageDecodeError> {
+    let dir = std::fs::canonicalize(&source.dir).map_err(|_| ImageDecodeError::InvalidData)?;
+    let path = std::fs::canonicalize(&source.path).map_err(|_| ImageDecodeError::InvalidData)?;
+    if !path.starts_with(&dir) {
+        return Err(ImageDecodeError::OutsideImageFolder);
+    }
+    let format = provider_image_format(&path).ok_or(ImageDecodeError::InvalidData)?;
+    let size = std::fs::metadata(&path)
+        .map_err(|_| ImageDecodeError::InvalidData)?
+        .len();
+    if size > MAX_PROVIDER_IMAGE_FILE_BYTES {
+        return Err(ImageDecodeError::OutputLimit);
+    }
+    let bytes = std::fs::read(&path).map_err(|_| ImageDecodeError::InvalidData)?;
+    let image = decode_render_image(&bytes, format, MAX_DECODED_IMAGE_BYTES)?;
+    // A data URI lets the full-screen view open it like any other reply image.
+    let mime = match format {
+        ImageFormat::Png => "image/png",
+        ImageFormat::Jpeg => "image/jpeg",
+        ImageFormat::Gif => "image/gif",
+        _ => "image/webp",
+    };
+    let uri = image_data_url(mime, &STANDARD.encode(&bytes)).ok_or(ImageDecodeError::OutputLimit)?;
+    Ok(SafeImageSource {
+        uri: SharedUri::from(uri),
+        image,
+    })
+}
+
+fn provider_image_format(path: &Path) -> Option<ImageFormat> {
+    Some(match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => ImageFormat::Png,
+        "jpg" | "jpeg" => ImageFormat::Jpeg,
+        "gif" => ImageFormat::Gif,
+        "webp" => ImageFormat::WebP,
+        _ => return None,
+    })
 }
 
 /// Resolve only payload-carried image data through GPUI's deduplicated asset cache.
@@ -101,6 +172,9 @@ pub(super) enum ImageDecodeError {
     /// The payload contains no valid image frames.
     #[error("{}", labels::INVALID_IMAGE_DATA)]
     InvalidData,
+    /// A local image path resolves outside its provider's image folder.
+    #[error("{}", labels::IMAGE_OUTSIDE_FOLDER)]
+    OutsideImageFolder,
 }
 
 const MAX_DECODED_IMAGE_BYTES: usize = 100 * 1024 * 1024;
@@ -121,7 +195,6 @@ fn try_safe_data_image_source(
     uri: &SharedUri,
     max_decoded_bytes: usize,
 ) -> Result<Option<SafeImageSource>, ImageDecodeError> {
-    const MAX_DATA_URI_LENGTH: usize = 1_048_576;
     const PREFIXES: [&str; 4] = [
         "data:image/png;base64,",
         "data:image/jpeg;base64,",
@@ -130,7 +203,7 @@ fn try_safe_data_image_source(
     ];
 
     let value = uri.as_ref();
-    if value.len() > MAX_DATA_URI_LENGTH || !is_safe_image_source(value) {
+    if !is_safe_image_source(value) {
         return Ok(None);
     }
     let Some((prefix, format)) = PREFIXES.iter().find_map(|prefix| {
@@ -573,6 +646,38 @@ mod tests {
     use image::{ImageBuffer, Rgba, codecs::gif::GifEncoder as ImageGifEncoder};
 
     use super::*;
+
+    fn write_png(path: &Path) {
+        ImageBuffer::from_pixel(2, 2, Rgba([255u8, 0, 0, 255]))
+            .save_with_format(path, ImageFormat::Png)
+            .unwrap();
+    }
+
+    #[test]
+    fn provider_images_load_only_from_inside_the_image_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("images");
+        std::fs::create_dir(&folder).unwrap();
+        let inside = folder.join("shot.png");
+        let outside = root.path().join("elsewhere.png");
+        write_png(&inside);
+        write_png(&outside);
+        let request = |path: &Path| ProviderImage {
+            path: path.to_path_buf(),
+            dir: folder.clone(),
+        };
+
+        assert!(load_provider_image(&request(&inside)).is_ok());
+        assert!(matches!(
+            load_provider_image(&request(&outside)),
+            Err(ImageDecodeError::OutsideImageFolder)
+        ));
+        let escape = folder.join("..").join("elsewhere.png");
+        assert!(matches!(
+            load_provider_image(&request(&escape)),
+            Err(ImageDecodeError::OutsideImageFolder)
+        ));
+    }
 
     /// Normalize the decoder's data/URI pair without interpreting provider JSON.
     fn image_source_from_message(

@@ -1566,6 +1566,7 @@ mod tests {
             },
             interactive_launch: None,
             interactive_subject: None,
+            session_name: None,
             transfer_grants: Vec::new(),
         };
         let ciphertext = b"ciphertext".to_vec();
@@ -3723,6 +3724,7 @@ mod tests {
             },
             interactive_launch: None,
             interactive_subject: None,
+            session_name: None,
             transfer_grants: Vec::new(),
         };
         let pack = PublishedRepositoryPack {

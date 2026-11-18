@@ -1,26 +1,26 @@
-use crate::enclave::RootStatus;
+use std::path::PathBuf;
+use std::rc::Rc;
+
 use aves::machine::MachineStatus;
 use corv::SessionLaunchConfig;
 use gpui::{
     Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
     Styled as _, Subscription, Task, Window, div, prelude::*, px,
 };
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, button::ButtonVariants as _};
-use std::path::PathBuf;
-use std::rc::Rc;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, button::ButtonVariants as _};
 use tokio::sync::watch;
 
+use super::sonya_bar::SonyaBar;
+use super::{ContinueIn, WorkLocation, canvas_host, frame, machine_row, review, strip};
 use crate::application_runtime::{AssistantReadingSettings, Workspace};
 use crate::application_ui::{components::Button, labels::tickets_ui as labels, shell::services::DomainServices, theme};
 use crate::bridges::DiscussBridge;
 use crate::canvas_ui::{CanvasEvent, CanvasHost, CanvasView, LiveSessionBuilder, OpenSession};
+use crate::enclave::RootStatus;
 use crate::project::canvas::{CanvasBuiltins, CanvasSelection, CanvasSelectionKind, CanvasSurface};
 use crate::project::ensure_project_sonya_session;
-use crate::ticket::{GetTicketDetailInput, TicketDetail, TicketId, dispatch_get_ticket_detail};
+use crate::ticket::{GetTicketDetailInput, TicketDetail, TicketError, TicketId, dispatch_get_ticket_detail};
 use crate::user::{GetUserStateInput, dispatch_get_user_state};
-
-use super::sonya_bar::SonyaBar;
-use super::{ContinueIn, WorkLocation, canvas_host, frame, machine_row, review, strip};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Tab {
@@ -263,6 +263,7 @@ impl TicketPage {
                         page.sync_canvas(cx);
                         page.bind_sonya(project_id, cx);
                     }
+                    Ok((Err(TicketError::NotFound), ..)) => cx.emit(TicketPageEvent::Dashboard),
                     _ => {
                         page.machine = None;
                         page.root = None;
@@ -365,15 +366,24 @@ impl Render for TicketPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut root = div().size_full().flex().flex_col().gap_4();
         if self.surface == CanvasSurface::Page {
-            root = root.child(frame::toolbar(cx));
+            root = root.gap(px(28.0)).p(px(48.0));
+            let toolbar = frame::toolbar(
+                cx,
+                self.detail
+                    .as_ref()
+                    .map(|detail| detail.view.project_name.clone()),
+                self.detail
+                    .as_ref()
+                    .map(|detail| detail.view.ticket.title.clone()),
+            );
+            root = root.child(frame::toolbar_row(toolbar, cx));
         }
+        let sonya = frame::sonya_bar(self.sonya_bar.clone(), cx).into_any_element();
         if self.failed {
-            return root
-                .child(labels::LOAD_FAILED)
-                .child(self.sonya_bar.clone());
+            return root.child(labels::LOAD_FAILED).child(sonya);
         }
         let Some(detail) = &self.detail else {
-            return root.child(labels::LOADING).child(self.sonya_bar.clone());
+            return root.child(labels::LOADING).child(sonya);
         };
         let context = crate::application_ui::commands::CommandContext::Ticket {
             ticket_id: detail.view.ticket.id.clone(),
@@ -381,73 +391,95 @@ impl Render for TicketPage {
             gate_controls: Some(crate::application_ui::commands::ticket::gate_controls(detail)),
         };
         let project_id = detail.view.ticket.project_id.clone();
+        // The same source as the dashboard row's Open chat: the current entry's recorded session.
         let session = detail
-            .stages
-            .as_ref()
-            .and_then(|stages| {
-                stages
-                    .iter()
-                    .find(|stage| stage.stage_number == detail.view.ticket.current_stage)
-            })
-            .and_then(|stage| stage.session_id);
-        let mut title = div()
-            .flex()
-            .items_center()
-            .gap_3()
-            .child(theme::page_heading(detail.view.ticket.title.clone()));
-        if self.surface == CanvasSurface::Flyover {
-            title = title.child(
-                Button::new("ticket-flyover-open-chat")
-                    .label(labels::OPEN_CHAT)
-                    .disabled(session.is_none())
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        if let Some(id) = session {
-                            cx.emit(TicketPageEvent::OpenSession(id));
-                        }
-                    })),
-            );
-        }
-        root = root.child(title).child(
-            Button::new("ticket-project")
-                .label(labels::PROJECT)
-                .ghost()
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(TicketPageEvent::OpenProject(project_id.clone())))),
-        );
-        if self.surface == CanvasSurface::Flyover && session.is_none() {
-            root = root.child(labels::CHAT_UNAVAILABLE);
-        }
-        let mut tabs = div().flex().gap_3();
-        for (tab, id, label) in [
-            (Tab::Flows, "ticket-tab-flows", labels::FLOWS),
-            (Tab::River, "ticket-tab-river", labels::RIVER),
-            (Tab::Context, "ticket-tab-context", labels::CONTEXT),
-            (Tab::Terrain, "ticket-tab-terrain", labels::TERRAIN),
-        ] {
-            tabs = tabs.child(
-                Button::new(id)
-                    .label(label)
-                    .ghost()
-                    .on_click(cx.listener(move |page, _, _, cx| {
-                        page.tab = tab;
-                        page.sync_canvas(cx);
-                    })),
-            );
-        }
+            .view
+            .ticket
+            .entries
+            .iter()
+            .find(|entry| entry.stage_number == detail.view.ticket.current_stage)
+            .and_then(|entry| entry.session_id);
         let record = &detail.view.record;
         let badge = match record.level {
             crate::ticket::RecordDisplayLevel::Full => None,
             crate::ticket::RecordDisplayLevel::Raw => Some(labels::OLDER_RECORD),
             crate::ticket::RecordDisplayLevel::GitOnly => Some(labels::GIT_ONLY),
         };
-        if let Some(badge) = badge {
-            root = root.child(
-                div()
-                    .child(badge)
-                    .when_some(record.reason.clone(), |row, reason| row.child(reason)),
-            );
+        let reason = record.reason.clone();
+        let title = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(theme::page_heading(detail.view.ticket.title.clone()))
+            .child(
+                Button::new("ticket-open-chat")
+                    .label(labels::OPEN_CHAT)
+                    .outline()
+                    .small()
+                    .disabled(session.is_none())
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        if let Some(id) = session {
+                            cx.emit(TicketPageEvent::OpenSession(id));
+                        }
+                    })),
+            )
+            // A record below the full display level is a quiet note on the title; its reason shows on hover.
+            .children(badge.map(|badge| {
+                Button::new("ticket-record-level")
+                    .label(badge)
+                    .ghost()
+                    .xsmall()
+                    .when_some(reason, |button, reason| button.tooltip(reason))
+            }));
+        let project_link = Button::new("ticket-project")
+            .label(labels::up_to(&detail.view.project_name))
+            .link()
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(TicketPageEvent::OpenProject(project_id.clone()))));
+        let mut tabs = div().flex().items_stretch().gap_3();
+        for (tab, id, label, icon) in [
+            (Tab::Flows, "ticket-tab-flows", labels::FLOWS, frame::TabIcon::Flows),
+            (Tab::River, "ticket-tab-river", labels::RIVER, frame::TabIcon::River),
+            (
+                Tab::Context,
+                "ticket-tab-context",
+                labels::CONTEXT,
+                frame::TabIcon::Context,
+            ),
+            (
+                Tab::Terrain,
+                "ticket-tab-terrain",
+                labels::TERRAIN,
+                frame::TabIcon::Terrain,
+            ),
+        ] {
+            let item = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .pb_2()
+                .when(self.tab == tab, |item| {
+                    item.border_b_2().border_color(cx.theme().primary)
+                })
+                .child(frame::tab_icon(icon, true, cx))
+                .child(
+                    Button::new(id)
+                        .label(label)
+                        .ghost()
+                        .on_click(cx.listener(move |page, _, _, cx| {
+                            page.tab = tab;
+                            page.sync_canvas(cx);
+                        })),
+                );
+            tabs = tabs.child(item);
         }
         let controls = crate::application_ui::commands::ticket::gate_controls(detail);
-        let mut decisions = div().flex().gap_3();
+        // Decisions belong to a selected gate, never to a flow that is still working.
+        let gate_selected = self
+            .selected
+            .as_ref()
+            .is_some_and(|selection| selection.kind == CanvasSelectionKind::Gate);
+        let show_decisions = gate_selected && (controls.approve_enabled || controls.override_enabled);
+        let mut decisions = div().flex().items_center().gap_3();
         for (id, label, enabled) in [
             (
                 crate::application_ui::commands::ticket::APPROVE_ID,
@@ -456,7 +488,7 @@ impl Render for TicketPage {
             ),
             (
                 crate::application_ui::commands::ticket::DECLINE_ID,
-                crate::application_ui::labels::tickets_commands::DECLINE,
+                labels::VOTE_NO,
                 controls.override_enabled,
             ),
             (
@@ -466,12 +498,23 @@ impl Render for TicketPage {
             ),
         ] {
             let context = context.clone();
-            decisions = decisions.child(Button::new(id).label(label).disabled(!enabled).on_click(
-                cx.listener(move |_, _, _, cx| cx.emit(TicketPageEvent::ExecuteCommand(id, context.clone()))),
-            ));
+            if show_decisions {
+                // Approve is the gate's one filled action; Vote no and Override stay quiet links beside it.
+                let approve = id == crate::application_ui::commands::ticket::APPROVE_ID;
+                let button = Button::new(id).label(label).disabled(!enabled);
+                let button = if approve { button.primary() } else { button.link() };
+                decisions = decisions.child(button.on_click(
+                    cx.listener(move |_, _, _, cx| cx.emit(TicketPageEvent::ExecuteCommand(id, context.clone()))),
+                ));
+            }
         }
-        if let Some(reason) = controls.approve_reason {
-            decisions = decisions.child(reason);
+        if show_decisions && let Some(reason) = controls.approve_reason {
+            decisions = decisions.child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(reason),
+            );
         }
         let weak = cx.weak_entity();
         let measured = gpui::canvas(
@@ -533,18 +576,22 @@ impl Render for TicketPage {
         let can_right = -offset < max;
         let scroll = self.stage_scroll.clone();
         let stage_strip = strip::render(detail, self.selected.as_ref(), &scroll, cx);
+        // Only the flyover's narrow map offers ‹ ›; the page's map scrolls on its own.
+        let arrows = self.surface == CanvasSurface::Flyover;
         let stage_map = div()
             .flex()
             .items_center()
             .min_w_0()
             .w_full()
-            .child(
-                Button::new("ticket-stages-left")
-                    .label(labels::SCROLL_LEFT)
-                    .ghost()
-                    .disabled(!can_left)
-                    .on_click(cx.listener(|page, _, _, cx| page.scroll_stages(1.0, cx))),
-            )
+            .when(arrows, |map| {
+                map.child(
+                    Button::new("ticket-stages-left")
+                        .label(labels::SCROLL_LEFT)
+                        .ghost()
+                        .disabled(!can_left)
+                        .on_click(cx.listener(|page, _, _, cx| page.scroll_stages(1.0, cx))),
+                )
+            })
             .child(
                 div()
                     .relative()
@@ -571,13 +618,16 @@ impl Render for TicketPage {
                             .bg(cx.theme().background.opacity(0.65))
                     })),
             )
-            .child(
-                Button::new("ticket-stages-right")
-                    .label(labels::SCROLL_RIGHT)
-                    .ghost()
-                    .disabled(!can_right)
-                    .on_click(cx.listener(|page, _, _, cx| page.scroll_stages(-1.0, cx))),
-            );
+            .when(arrows, |map| {
+                map.child(
+                    Button::new("ticket-stages-right")
+                        .label(labels::SCROLL_RIGHT)
+                        .ghost()
+                        .disabled(!can_right)
+                        .on_click(cx.listener(|page, _, _, cx| page.scroll_stages(-1.0, cx))),
+                )
+            });
+        let muted = cx.theme().muted_foreground;
         let review = self
             .selected
             .as_ref()
@@ -606,21 +656,76 @@ impl Render for TicketPage {
                     cx,
                 )
             });
-        root.child(tabs)
-            .child(self.continuation.clone())
-            .child(stage_map)
+        let title = div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_1()
+            .child(title)
+            .child(project_link);
+        let root = if self.surface == CanvasSurface::Page {
+            // Title and project link left; tabs and the ticket's Continue in on the right of the same ruled row.
+            let trailing = div()
+                .flex()
+                .items_center()
+                .gap_6()
+                .child(tabs)
+                .child(div().h_6().border_l_1().border_color(cx.theme().border))
+                .child(self.continuation.clone());
+            root.child(frame::title_tabs(title, trailing, cx)).child(
+                div()
+                    .w_full()
+                    .pb_3()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(stage_map),
+            )
+        } else {
+            // Flyover: tabs first (the panel's own actions sit beside them), then the title, then the map.
+            let hint = div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .text_size(px(12.0))
+                .text_color(muted)
+                .child(labels::CLICK_FOR_DETAILS);
+            root.child(
+                div()
+                    .w_full()
+                    .pr(px(160.0))
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(tabs),
+            )
+            .child(title)
             .child(
                 div()
-                    .id("ticket-canvas-scroll")
-                    .flex_1()
-                    .min_h_0()
                     .w_full()
-                    .overflow_y_scroll()
-                    .child(measured)
-                    .child(canvas)
-                    .children(review)
-                    .child(decisions),
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .pb_3()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(stage_map)
+                    .child(hint),
             )
-            .child(self.sonya_bar.clone())
+        };
+        root.child(
+            div()
+                .id("ticket-canvas-scroll")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(measured)
+                .child(canvas)
+                .children(review)
+                .child(decisions),
+        )
+        .child(sonya)
     }
 }

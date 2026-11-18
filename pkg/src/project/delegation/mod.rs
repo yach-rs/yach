@@ -45,6 +45,9 @@ pub struct DelegationManifest {
     pub interactive_launch: Option<corv::SessionLaunchConfig>,
     #[serde(default)]
     pub interactive_subject: Option<crate::ticket::CapabilitySubject>,
+    /// Display name for the executor's interactive session; not part of the launch identity.
+    #[serde(default)]
+    pub session_name: Option<String>,
     pub transfer_grants: Vec<TransferGrant>,
 }
 

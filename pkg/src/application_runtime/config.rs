@@ -1,8 +1,10 @@
+use std::collections::BTreeMap;
 use std::fs::{canonicalize, create_dir_all};
 use std::future::Future;
 use std::path::PathBuf;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 use tokio::sync::watch;
 
 use aves::bus::BusRpcContext;
@@ -10,9 +12,10 @@ use aves::config::{
     ConfigError, GetConfigSectionInput, RegisterSectionInput, SaveConfigSectionInput, SectionRegistration,
     dispatch_get_config_section, dispatch_save_config_section,
 };
+use corv::DiscussSessionId;
 
 use crate::backend::YachBackend;
-use crate::ticket::{CAPABILITIES_SECTION, CapabilitySettings};
+use crate::ticket::{CAPABILITIES_SECTION, CapabilitySettings, ProjectId, TicketId};
 use crate::utils::error::YachError;
 
 const KEYBINDING_OVERRIDES_VERSION: u32 = 1;
@@ -31,9 +34,11 @@ static CHAT_PROVIDER_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_n
 #[serde(default, deny_unknown_fields)]
 struct ChatProviderSettings {
     last_used: Option<String>,
+    /// Per provider, the folder its sessions save images in; chat shows images from there as thumbnails.
+    provider_image_dirs: BTreeMap<String, PathBuf>,
 }
 
-pub(crate) async fn load_last_chat_provider(context: &BusRpcContext) -> Result<Option<String>, ConfigError> {
+async fn load_chat_provider_settings(context: &BusRpcContext) -> Result<ChatProviderSettings, ConfigError> {
     let result = dispatch_get_config_section(
         context,
         GetConfigSectionInput {
@@ -41,21 +46,62 @@ pub(crate) async fn load_last_chat_provider(context: &BusRpcContext) -> Result<O
         },
     )
     .await?;
-    Ok(serde_json::from_value::<ChatProviderSettings>(result.value)?.last_used)
+    Ok(serde_json::from_value(result.value)?)
 }
 
-pub(crate) async fn save_last_chat_provider(context: &BusRpcContext, provider: &str) -> Result<(), ConfigError> {
+/// Reads, changes and writes the whole section so one setting never drops the others.
+async fn update_chat_provider_settings(
+    context: &BusRpcContext,
+    change: impl FnOnce(&mut ChatProviderSettings),
+) -> Result<(), ConfigError> {
     let _guard = CHAT_PROVIDER_WRITE.lock().await;
-    let value = serde_json::json!({ "last_used": provider });
+    let mut settings = load_chat_provider_settings(context).await?;
+    change(&mut settings);
     dispatch_save_config_section(
         context,
         SaveConfigSectionInput {
             section: CHAT_PROVIDER_SECTION.to_owned(),
-            value,
+            value: serde_json::to_value(&settings)?,
         },
     )
     .await?;
     Ok(())
+}
+
+pub(crate) async fn load_last_chat_provider(context: &BusRpcContext) -> Result<Option<String>, ConfigError> {
+    Ok(load_chat_provider_settings(context).await?.last_used)
+}
+
+pub(crate) async fn save_last_chat_provider(context: &BusRpcContext, provider: &str) -> Result<(), ConfigError> {
+    update_chat_provider_settings(context, |settings| settings.last_used = Some(provider.to_owned())).await
+}
+
+/// Every provider's image folder, keyed by provider name.
+pub(crate) async fn load_provider_image_dirs(
+    context: &BusRpcContext,
+) -> Result<BTreeMap<String, PathBuf>, ConfigError> {
+    Ok(load_chat_provider_settings(context)
+        .await?
+        .provider_image_dirs)
+}
+
+/// Sets or clears (`None`) one provider's image folder.
+pub(crate) async fn save_provider_image_dir(
+    context: &BusRpcContext,
+    provider: &str,
+    dir: Option<PathBuf>,
+) -> Result<(), ConfigError> {
+    update_chat_provider_settings(context, |settings| match dir {
+        Some(dir) => {
+            settings
+                .provider_image_dirs
+                .insert(provider.to_owned(), dir);
+        }
+        None => {
+            settings.provider_image_dirs.remove(provider);
+        }
+    })
+    .await
 }
 
 /// The destination used by the primary Continue action.
@@ -158,6 +204,7 @@ impl Default for DesktopSettings {
 pub(crate) struct AppearanceSettings {
     pub(crate) selected_theme: String,
     pub(crate) selected_typography: String,
+    pub(crate) workspace_switcher: WorkspaceSwitcherStyle,
 }
 
 impl Default for AppearanceSettings {
@@ -165,8 +212,20 @@ impl Default for AppearanceSettings {
         Self {
             selected_theme: "kit_dark".to_owned(),
             selected_typography: "readable".to_owned(),
+            workspace_switcher: WorkspaceSwitcherStyle::default(),
         }
     }
+}
+
+/// How the top-edge workspace switcher draws its choices.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WorkspaceSwitcherStyle {
+    /// Icons only; the current choice is named below.
+    Compact,
+    /// Each icon carries its name.
+    #[default]
+    Comfortable,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -258,7 +317,6 @@ impl Default for AssistantReadingSettings {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub(crate) enum Workspace {
     Global,
-    #[serde(alias = "Read", alias = "Write", alias = "Organize", rename = "Delivery")]
     Dashboard,
     Chat,
     Project,
@@ -318,11 +376,33 @@ impl Default for KeybindingOverridesSettings {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+/// The view the shell reopens at launch; chat, project and ticket views name their record.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) enum LastView {
+    #[default]
+    Dashboard,
+    /// The Chat page, with the conversation it showed.
+    Chat(Option<DiscussSessionId>),
+    Project(ProjectId),
+    Ticket(TicketId),
+}
+
+/// Where the shell was; unreadable values reset rather than block startup.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
 pub(crate) struct ShellStateSettings {
     pub(crate) first_launch_complete: bool,
-    pub(crate) last_workspace: Workspace,
+    #[serde(deserialize_with = "last_view_or_dashboard")]
+    pub(crate) last_view: LastView,
+}
+
+/// A saved view that no longer parses only means there is nowhere to return to.
+fn last_view_or_dashboard<'de, D: Deserializer<'de>>(deserializer: D) -> Result<LastView, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_else(|error| {
+        tracing::warn!(%error, "Saved shell view is unreadable; starting on the Dashboard");
+        LastView::default()
+    }))
 }
 
 #[derive(Clone)]
@@ -335,15 +415,6 @@ pub(crate) struct ConfigWatches {
     assistant_reading_sender: watch::Sender<AssistantReadingSettings>,
     keybinding_sender: watch::Sender<KeybindingOverridesSettings>,
     shell_state_sender: watch::Sender<ShellStateSettings>,
-}
-
-impl Default for ShellStateSettings {
-    fn default() -> Self {
-        Self {
-            first_launch_complete: false,
-            last_workspace: Workspace::Dashboard,
-        }
-    }
 }
 
 pub(crate) async fn register(app: &YachBackend, enabled: watch::Sender<bool>) -> Result<ConfigWatches, ConfigError> {
@@ -681,9 +752,9 @@ mod tests {
 
     use super::{
         AssistantColorization, AssistantLineBreaks, AssistantReadingSettings, AssistantTextAlignment,
-        AssistantTypography, BindingOverride, DesktopSettings, KeybindingOverridesSettings, ShellStateSettings,
-        Workspace, load_assistant_reading_with, publish_registered_change, reset_legacy_keybinding_settings,
-        save_assistant_reading_with, update_keybinding_settings,
+        AssistantTypography, BindingOverride, DesktopSettings, KeybindingOverridesSettings, LastView, ProjectId,
+        ShellStateSettings, TicketId, Workspace, load_assistant_reading_with, publish_registered_change,
+        reset_legacy_keybinding_settings, save_assistant_reading_with, update_keybinding_settings,
     };
 
     #[test]
@@ -799,28 +870,49 @@ mod tests {
     }
 
     #[test]
-    fn legacy_workspaces_load_as_delivery_without_dropping_stale_bindings() {
-        for legacy in ["Read", "Write", "Organize"] {
-            let value = serde_json::json!({
-                "first_launch_complete": true,
-                "last_workspace": legacy
-            });
-            let settings: ShellStateSettings = serde_json::from_value(value).unwrap();
-            assert_eq!(settings.last_workspace, Workspace::Dashboard);
+    fn shell_state_round_trips_the_record_behind_each_view() {
+        for view in [
+            LastView::Dashboard,
+            LastView::Chat(None),
+            LastView::Chat(Some(corv::DiscussSessionId::new())),
+            LastView::Project(ProjectId("project-1".to_owned())),
+            LastView::Ticket(TicketId("ticket-1".to_owned())),
+        ] {
+            let settings = ShellStateSettings {
+                first_launch_complete: true,
+                last_view: view.clone(),
+            };
+            let value = serde_json::to_value(&settings).unwrap();
+            let restored: ShellStateSettings = serde_json::from_value(value).unwrap();
+            assert_eq!(restored.last_view, view);
         }
+    }
 
-        let settings: KeybindingOverridesSettings = serde_json::from_value(serde_json::json!({
-            "version": 1,
-            "bindings": [{
-                "command_id": "yach.select-read",
-                "workspace": "Read",
-                "binding": "ctrl+r"
-            }]
-        }))
-        .unwrap();
-        assert_eq!(settings.bindings.len(), 1);
-        assert_eq!(settings.bindings[0].workspace, Workspace::Dashboard);
-        assert_eq!(settings.bindings[0].command_id, "yach.select-read");
+    #[test]
+    fn unreadable_saved_view_starts_on_dashboard() {
+        for saved in [
+            serde_json::json!("Project"),
+            serde_json::json!("Ticket"),
+            serde_json::json!("Delivery"),
+            serde_json::json!("Read"),
+            serde_json::json!(42),
+        ] {
+            let value = serde_json::json!({ "first_launch_complete": true, "last_view": saved });
+            let settings: ShellStateSettings = serde_json::from_value(value).unwrap();
+            assert_eq!(settings.last_view, LastView::Dashboard);
+            assert!(settings.first_launch_complete);
+        }
+    }
+
+    #[test]
+    fn legacy_last_workspace_beside_last_view_is_ignored() {
+        let value = serde_json::json!({
+            "first_launch_complete": true,
+            "last_workspace": "Delivery",
+            "last_view": { "Ticket": "ticket-1" }
+        });
+        let settings: ShellStateSettings = serde_json::from_value(value).unwrap();
+        assert_eq!(settings.last_view, LastView::Ticket(TicketId("ticket-1".to_owned())));
     }
 
     #[test]
@@ -917,8 +1009,8 @@ mod tests {
             "version": 1,
             "bindings": [
                 {"command_id":"read.open","workspace":"Global","binding":"ctrl+o"},
-                {"command_id":"read.open","workspace":"Delivery","binding":"ctrl+shift+o"},
-                {"command_id":"write.save","workspace":"Delivery","binding":"ctrl+s"}
+                {"command_id":"read.open","workspace":"Dashboard","binding":"ctrl+shift+o"},
+                {"command_id":"write.save","workspace":"Dashboard","binding":"ctrl+s"}
             ]
         });
         std::fs::write(&path, serde_json::to_vec(&existing).unwrap()).unwrap();

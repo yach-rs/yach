@@ -17,6 +17,7 @@ use gpui::{
 };
 use gpui_kit::assets::Assets;
 use gpui_platform::{current_headless_renderer, current_platform};
+use log::{LevelFilter, set_max_level};
 
 use crate::application::{YachApplication, run_application};
 use crate::application_runtime::LaunchKind;
@@ -25,6 +26,7 @@ use crate::utils::error::YachError;
 
 use super::QaError;
 use super::client::SessionPaths;
+use super::profiles::Profile;
 use super::protocol::{Reply, Request};
 
 /// Simulated time each input step advances; exceeds the longest UI transition (450 ms).
@@ -37,12 +39,25 @@ const IDLE_POLL: Duration = Duration::from_millis(16);
 type Pending = (Request, Sender<Reply>);
 
 /// Runs the session until `Stop`, a shutdown signal, or a failure; always removes the socket.
-pub(super) fn run(paths: &SessionPaths, width: u32, height: u32, verbose: bool) -> Result<(), YachError> {
+pub(super) fn run(
+    paths: &SessionPaths,
+    width: u32,
+    height: u32,
+    profile: Option<Profile>,
+    verbose: bool,
+) -> Result<(), YachError> {
     let result = run_application(
         Some(paths.config.clone()),
         LaunchKind::Command,
         verbose,
-        |runtime, _, _| serve(runtime, paths, size(px(width as f32), px(height as f32))),
+        |runtime, _, _| {
+            if let Some(profile) = profile {
+                runtime
+                    .executor
+                    .block_on(profile.seed(&paths.config, &runtime.bus_requests()))?;
+            }
+            serve(runtime, paths, size(px(width as f32), px(height as f32)))
+        },
     );
     match fs::remove_file(&paths.socket) {
         Err(error) if error.kind() != ErrorKind::NotFound => tracing::warn!(%error, "QA socket was not removed"),
@@ -52,6 +67,15 @@ pub(super) fn run(paths: &SessionPaths, width: u32, height: u32, verbose: bool) 
 }
 
 fn serve(runtime: &YachApplication, paths: &SessionPaths, window_size: Size<Pixels>) -> Result<(), YachError> {
+    let result = serve_requests(runtime, paths, window_size);
+    // The headless renderer's EGL driver reports through `log` while the process tears down,
+    // after the tracing bridge's thread-local buffer is gone; that panic aborts the process
+    // and holds it alive in a core dump. The session is over, so `log` output is no longer needed.
+    set_max_level(LevelFilter::Off);
+    result
+}
+
+fn serve_requests(runtime: &YachApplication, paths: &SessionPaths, window_size: Size<Pixels>) -> Result<(), YachError> {
     let text_system = current_platform(true).text_system();
     let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(Assets), current_headless_renderer);
     cx.allow_parking();

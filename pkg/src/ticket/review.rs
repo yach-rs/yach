@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use turso::Connection;
 use uuid::Uuid;
 
-use crate::application_ui::labels::ticket as labels;
+use crate::application_ui::labels::{session_names, ticket as labels};
 use crate::gate::{
     GateError, GateEvaluation, GateIdentity, GatePolicySelection, GateSudoService, ListRolesInput,
     ReadGateProgressInput, RecordReviewVoteInput, RoleScope, VoteDecision, dispatch_list_roles,
@@ -540,7 +540,12 @@ pub(super) async fn retry(
     let facts = serde_json::to_string(&detail)?;
     let prompt = labels::agent_review_prompt(&ticket.id.0, stage_number, &execution_id.to_string(), &facts);
     let flow_id = FlowId(Uuid::new_v4());
+    let step = ticket.step_name(stage_number);
     let node = AgentNodeConfig {
+        session_name: Some(session_names::agent(
+            &name[..],
+            &[&detail.view.project_name, &ticket.title, &step],
+        )),
         provider_name: provider.to_owned(),
         agent_name: name.to_owned(),
         prompt,
@@ -1062,6 +1067,7 @@ pub(super) async fn dispatch_agents(
     let detail = super::read_model::detail(config_dir, context, gate, project, ticket.clone()).await?;
     let facts = serde_json::to_string(&detail)?;
     let prompt = labels::agent_review_prompt(&ticket.id.0, run.stage_number, &run.execution_id.to_string(), &facts);
+    let step = ticket.step_name(run.stage_number);
     let store = CapabilityStore {
         config_dir: config_dir.to_owned(),
         bus_requests: context.clone(),
@@ -1088,6 +1094,10 @@ pub(super) async fn dispatch_agents(
         };
         let flow_id = FlowId(Uuid::new_v4());
         let node = AgentNodeConfig {
+            session_name: Some(session_names::agent(
+                &name[..],
+                &[&detail.view.project_name, &ticket.title, &step],
+            )),
             provider_name: provider.clone(),
             agent_name: name.clone(),
             prompt: prompt.clone(),

@@ -1,10 +1,10 @@
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Entity, IntoElement, Render, Subscription, Task, Window, div, px, rems};
+use gpui::{AnyElement, Context, Entity, IntoElement, Render, Subscription, Task, Window, div, px};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _,
-    button::ButtonVariants as _,
-    input::{Input, InputEvent, InputState},
+    button::{ButtonGroup, ButtonVariants as _},
     select::{Select, SelectEvent, SelectItem, SelectState},
+    slider::{Slider, SliderEvent, SliderState},
 };
 use tokio::{
     runtime::Handle,
@@ -17,7 +17,9 @@ use crate::application_runtime::{
     AssistantColorization, AssistantLineBreaks, AssistantReadingSettings, AssistantTextAlignment, AssistantTypography,
     save_assistant_reading_settings,
 };
-use crate::application_ui::{TYPOGRAPHY_PAIRINGS, TypographyPairing, components::Button, labels::chat as labels};
+use crate::application_ui::{
+    TYPOGRAPHY_PAIRINGS, TypographyPairing, components::Button, labels::chat as labels, theme::ticket_heading,
+};
 
 type TypographySelect = SelectState<Vec<TypographyChoice>>;
 
@@ -61,14 +63,26 @@ impl ScaleField {
         }
     }
 
-    fn value(self, settings: &AssistantReadingSettings) -> f32 {
+    /// Slider range in percent.
+    fn range(self) -> (f32, f32) {
         match self {
+            Self::Text | Self::Table | Self::Header => (50.0, 200.0),
+            Self::Width => (40.0, 100.0),
+            Self::LineHeight => (100.0, 250.0),
+        }
+    }
+
+    /// The saved value as a percentage clamped into the slider's range.
+    fn percent(self, settings: &AssistantReadingSettings) -> f32 {
+        let value = match self {
             Self::Text => settings.text_scale,
             Self::Table => settings.table_scale,
             Self::Header => settings.header_scale,
             Self::Width => settings.content_width,
             Self::LineHeight => settings.line_height,
-        }
+        };
+        let (min, max) = self.range();
+        (value * 100.0).clamp(min, max)
     }
 
     fn set(self, settings: &mut AssistantReadingSettings, value: f32) {
@@ -98,10 +112,10 @@ pub(super) struct AssistantReadingView {
     persisted: AssistantReadingSettings,
     save_state: SaveState,
     failed_attempt: Option<AssistantReadingSettings>,
-    invalid_scale: Option<ScaleField>,
-    active_scale: Option<ScaleField>,
-    inputs: Vec<Entity<InputState>>,
-    _input_subscriptions: Vec<Subscription>,
+    /// Latest value requested while a write was in flight; written when that write finishes.
+    pending: Option<AssistantReadingSettings>,
+    sliders: Vec<Entity<SliderState>>,
+    _slider_subscriptions: Vec<Subscription>,
     typography_select: Option<Entity<TypographySelect>>,
     _typography_subscription: Option<Subscription>,
     selected_typography: Option<AssistantTypography>,
@@ -136,10 +150,9 @@ impl AssistantReadingView {
             persisted: initial,
             save_state: SaveState::Idle,
             failed_attempt: None,
-            invalid_scale: None,
-            active_scale: None,
-            inputs: Vec::with_capacity(ScaleField::ALL.len()),
-            _input_subscriptions: Vec::with_capacity(ScaleField::ALL.len()),
+            pending: None,
+            sliders: Vec::with_capacity(ScaleField::ALL.len()),
+            _slider_subscriptions: Vec::with_capacity(ScaleField::ALL.len()),
             typography_select: None,
             _typography_subscription: None,
             selected_typography: None,
@@ -147,35 +160,28 @@ impl AssistantReadingView {
         }
     }
 
-    fn ensure_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        while self.inputs.len() < ScaleField::ALL.len() {
-            let field = ScaleField::ALL[self.inputs.len()];
-            let initial = percent_value(field.value(&self.settings));
-            let input = cx.new(|cx| {
-                let mut state = InputState::new(window, cx).validate(|value, _| valid_scale_prefix(value));
-                state.set_value(initial, window, cx);
-                state
+    fn ensure_sliders(&mut self, cx: &mut Context<Self>) {
+        while self.sliders.len() < ScaleField::ALL.len() {
+            let field = ScaleField::ALL[self.sliders.len()];
+            let (min, max) = field.range();
+            let initial = field.percent(&self.settings);
+            let slider = cx.new(|_| {
+                SliderState::new()
+                    .min(min)
+                    .max(max)
+                    .step(5.0)
+                    .default_value(initial)
             });
-            let subscription = cx.subscribe(&input, move |this, input, event: &InputEvent, cx| {
-                if !matches!(event, InputEvent::Change | InputEvent::Blur) {
+            let subscription = cx.subscribe(&slider, move |this, _, event: &SliderEvent, cx| {
+                let SliderEvent::Change(value) = event else {
                     return;
-                }
-                let parsed = parse_scale(&input.read(cx).value());
-                this.invalid_scale = parsed.is_none().then_some(field);
-                if matches!(event, InputEvent::Change) {
-                    this.active_scale = Some(field);
-                } else {
-                    this.active_scale = None;
-                    if let Some(value) = parsed {
-                        let mut next = this.settings.clone();
-                        field.set(&mut next, value);
-                        this.save(next, cx);
-                    }
-                }
-                cx.notify();
+                };
+                let mut next = this.settings.clone();
+                field.set(&mut next, value.end() / 100.0);
+                this.save(next, cx);
             });
-            self.inputs.push(input);
-            self._input_subscriptions.push(subscription);
+            self.sliders.push(slider);
+            self._slider_subscriptions.push(subscription);
         }
     }
 
@@ -205,15 +211,10 @@ impl AssistantReadingView {
     }
 
     fn sync_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_scale.is_none() {
-            for (field, input) in ScaleField::ALL.into_iter().zip(&self.inputs) {
-                if self.invalid_scale == Some(field) {
-                    continue;
-                }
-                let value = percent_value(field.value(&self.settings));
-                if input.read(cx).value() != value {
-                    input.update(cx, |state, cx| state.set_value(value, window, cx));
-                }
+        for (field, slider) in ScaleField::ALL.into_iter().zip(&self.sliders) {
+            let shown = field.percent(&self.settings);
+            if (slider.read(cx).value().end() - shown).abs() > 0.01 {
+                slider.update(cx, |state, cx| state.set_value(shown, window, cx));
             }
         }
         if self.selected_typography != Some(self.settings.typography)
@@ -235,12 +236,17 @@ impl AssistantReadingView {
         cx.notify();
     }
 
+    /// Applies `next` to the controls at once and persists it; one write is in flight at a time.
     fn save(&mut self, next: AssistantReadingSettings, cx: &mut Context<Self>) {
-        if self.save_state == SaveState::Saving || self.settings == next {
+        if self.settings == next {
             return;
         }
         self.settings = next.clone();
-        self.invalid_scale = None;
+        if self.save_state == SaveState::Saving {
+            self.pending = Some(next);
+            cx.notify();
+            return;
+        }
         self.failed_attempt = None;
         self.save_state = SaveState::Saving;
 
@@ -264,10 +270,16 @@ impl AssistantReadingView {
     fn finish_save(&mut self, attempted: AssistantReadingSettings, succeeded: bool, cx: &mut Context<Self>) {
         if succeeded {
             self.persisted = attempted.clone();
-            self.settings = attempted;
             self.failed_attempt = None;
             self.save_state = SaveState::Saved;
+            if let Some(newer) = self.pending.take() {
+                self.settings = attempted;
+                self.save(newer, cx);
+                return;
+            }
+            self.settings = attempted;
         } else {
+            self.pending = None;
             self.settings = self.persisted.clone();
             self.failed_attempt = Some(attempted);
             self.save_state = SaveState::Failed;
@@ -281,149 +293,88 @@ impl AssistantReadingView {
         }
     }
 
-    fn colorization_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let colorization = self.settings.colorization;
-        let saving = self.save_state == SaveState::Saving;
-        self.row(
-            labels::READING_COLORIZATION,
-            div()
-                .flex()
-                .flex_row()
-                .gap(px(6.0))
-                .child(
-                    Button::new("chat-reading-color")
-                        .label(labels::READING_COLOR)
-                        .selected(colorization == AssistantColorization::Color)
-                        .disabled(saving)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let mut next = this.settings.clone();
-                            next.colorization = AssistantColorization::Color;
-                            this.save(next, cx);
-                        })),
-                )
-                .child(
-                    Button::new("chat-reading-mono")
-                        .label(labels::READING_MONO)
-                        .selected(colorization == AssistantColorization::Mono)
-                        .disabled(saving)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let mut next = this.settings.clone();
-                            next.colorization = AssistantColorization::Mono;
-                            this.save(next, cx);
-                        })),
-                ),
-        )
+    fn section(&self, label: &'static str, control: impl IntoElement, cx: &Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .w_full()
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(label),
+            )
+            .child(control)
     }
 
-    fn alignment_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let alignment = self.settings.alignment;
+    /// A full-width two-segment control; `choose` receives the clicked segment index.
+    fn segmented<const N: usize>(
+        &self,
+        id: &'static str,
+        segments: [(&'static str, bool); N],
+        choose: fn(&mut AssistantReadingSettings, usize),
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<N> {
         let saving = self.save_state == SaveState::Saving;
-        self.row(
-            labels::READING_ALIGNMENT,
-            div()
-                .flex()
-                .flex_row()
-                .gap(px(6.0))
-                .child(
-                    Button::new("chat-reading-left")
-                        .label(labels::READING_ALIGNMENT_LEFT)
-                        .selected(alignment == AssistantTextAlignment::Left)
-                        .disabled(saving)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let mut next = this.settings.clone();
-                            next.alignment = AssistantTextAlignment::Left;
-                            this.save(next, cx);
-                        })),
-                )
-                .child(
-                    Button::new("chat-reading-justified")
-                        .label(labels::READING_ALIGNMENT_JUSTIFIED)
-                        .selected(alignment == AssistantTextAlignment::Justified)
-                        .disabled(saving)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let mut next = this.settings.clone();
-                            next.alignment = AssistantTextAlignment::Justified;
-                            this.save(next, cx);
-                        })),
-                ),
-        )
+        let mut group = ButtonGroup::new(id).w_full().disabled(saving);
+        for (index, (label, selected)) in segments.into_iter().enumerate() {
+            let segment = Button::new((id, index))
+                .label(label)
+                .flex_1()
+                .selected(selected);
+            group = group.child(if selected { segment.primary() } else { segment.outline() });
+        }
+        group.on_click(cx.listener(move |this, clicked: &Vec<usize>, _, cx| {
+            if let Some(index) = clicked.first() {
+                let mut next = this.settings.clone();
+                choose(&mut next, *index);
+                this.save(next, cx);
+            }
+        }))
     }
 
-    fn line_breaks_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let line_breaks = self.settings.line_breaks;
-        let saving = self.save_state == SaveState::Saving;
-        self.row(
-            labels::READING_LINE_BREAKS,
-            div()
-                .flex()
-                .flex_row()
-                .gap(px(6.0))
-                .child(
-                    Button::new("chat-reading-standard-breaks")
-                        .label(labels::READING_LINE_BREAKS_STANDARD)
-                        .selected(line_breaks == AssistantLineBreaks::Standard)
-                        .disabled(saving)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let mut next = this.settings.clone();
-                            next.line_breaks = AssistantLineBreaks::Standard;
-                            this.save(next, cx);
-                        })),
-                )
-                .child(
-                    Button::new("chat-reading-preserve-breaks")
-                        .label(labels::READING_LINE_BREAKS_PRESERVE)
-                        .selected(line_breaks == AssistantLineBreaks::Preserve)
-                        .disabled(saving)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let mut next = this.settings.clone();
-                            next.line_breaks = AssistantLineBreaks::Preserve;
-                            this.save(next, cx);
-                        })),
-                ),
-        )
-    }
-
-    fn render_scale_row(&self, field: ScaleField, input: &Entity<InputState>, cx: &Context<Self>) -> impl IntoElement {
+    fn render_scale_row(
+        &self,
+        field: ScaleField,
+        slider: &Entity<SliderState>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         div()
             .w_full()
             .flex()
             .flex_row()
-            .flex_wrap()
             .items_center()
-            .justify_between()
-            .gap(px(12.0))
-            .child(field.label())
+            .gap(px(8.0))
             .child(
                 div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        Input::new(input)
-                            .aria_label(field.label())
-                            .w(px(92.0))
-                            .disabled(self.save_state == SaveState::Saving),
-                    )
-                    .child(
-                        div()
-                            .text_size(rems(0.875))
-                            .text_color(cx.theme().muted_foreground)
-                            .child("%"),
-                    ),
+                    .w(px(96.0))
+                    .flex_shrink_0()
+                    .text_size(px(13.0))
+                    .child(field.label()),
+            )
+            .child(
+                Slider::new(slider)
+                    .accessibility_label(field.label())
+                    .flex_1(),
+            )
+            .child(
+                div()
+                    .w(px(44.0))
+                    .flex_shrink_0()
+                    .text_right()
+                    .text_size(px(13.0))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(labels::percent(field.percent(&self.settings))),
             )
     }
 
     fn status(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let message = if self.invalid_scale.is_some() {
-            Some(labels::READING_INVALID_SCALE)
-        } else {
-            match self.save_state {
-                SaveState::Idle => None,
-                SaveState::Saving => Some(labels::READING_SAVE_PENDING),
-                SaveState::Saved => Some(labels::READING_SAVED),
-                SaveState::Failed => Some(labels::READING_SAVE_FAILED),
-            }
+        let message = match self.save_state {
+            SaveState::Idle => None,
+            SaveState::Saving => Some(labels::READING_SAVE_PENDING),
+            SaveState::Saved => Some(labels::READING_SAVED),
+            SaveState::Failed => Some(labels::READING_SAVE_FAILED),
         }?;
         Some(
             div()
@@ -433,7 +384,7 @@ impl AssistantReadingView {
                 .gap(px(8.0))
                 .child(
                     div()
-                        .text_size(rems(0.875))
+                        .text_size(px(12.0))
                         .text_color(cx.theme().muted_foreground)
                         .child(message),
                 )
@@ -451,93 +402,151 @@ impl AssistantReadingView {
 
 impl Render for AssistantReadingView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.ensure_inputs(window, cx);
+        self.ensure_sliders(cx);
         self.ensure_typography_select(window, cx);
         self.sync_controls(window, cx);
-        let Some(typography_select) = &self.typography_select else {
+        let Some(typography_select) = self.typography_select.clone() else {
             return div().w_full();
         };
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let colorization = self.settings.colorization;
+        let alignment = self.settings.alignment;
+        let line_breaks = self.settings.line_breaks;
         let mut children: Vec<AnyElement> = vec![
             div()
-                .text_size(rems(1.0))
-                .child(labels::READING_SETTINGS)
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(ticket_heading(labels::READING_SETTINGS))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(muted)
+                        .child(labels::READING_ASSISTANT_ONLY),
+                )
                 .into_any_element(),
-            div()
-                .text_size(rems(0.875))
-                .text_color(cx.theme().muted_foreground)
-                .child(labels::READING_ASSISTANT_ONLY)
-                .into_any_element(),
-            self.row(
+            self.section(
                 labels::READING_TYPOGRAPHY,
-                Select::new(typography_select)
-                    .id("chat-reading-typography")
-                    .accessibility_label(labels::READING_TYPOGRAPHY)
-                    .disabled(self.save_state == SaveState::Saving)
-                    .min_h(px(32.0))
-                    .rounded(px(2.0))
-                    .bg(cx.theme().muted)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .w(px(190.0)),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        Select::new(&typography_select)
+                            .id("chat-reading-typography")
+                            .accessibility_label(labels::READING_TYPOGRAPHY)
+                            .disabled(self.save_state == SaveState::Saving)
+                            .w_full(),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(muted)
+                            .child(labels::READING_TYPOGRAPHY_HINT),
+                    ),
+                cx,
             )
             .into_any_element(),
-            self.colorization_row(cx).into_any_element(),
+            self.section(
+                labels::READING_COLORIZATION,
+                self.segmented(
+                    "chat-reading-colorization",
+                    [
+                        (labels::READING_COLOR, colorization == AssistantColorization::Color),
+                        (labels::READING_MONO, colorization == AssistantColorization::Mono),
+                    ],
+                    |settings, index| {
+                        settings.colorization = if index == 0 {
+                            AssistantColorization::Color
+                        } else {
+                            AssistantColorization::Mono
+                        };
+                    },
+                    cx,
+                ),
+                cx,
+            )
+            .into_any_element(),
         ];
-        for (field, input) in ScaleField::ALL.into_iter().zip(&self.inputs) {
-            children.push(self.render_scale_row(field, input, cx).into_any_element());
+        for (field, slider) in ScaleField::ALL.into_iter().zip(&self.sliders) {
+            children.push(self.render_scale_row(field, slider, cx).into_any_element());
         }
-        children.push(self.alignment_row(cx).into_any_element());
-        children.push(self.line_breaks_row(cx).into_any_element());
+        children.push(
+            self.section(
+                labels::READING_ALIGNMENT,
+                self.segmented(
+                    "chat-reading-alignment",
+                    [
+                        (
+                            labels::READING_ALIGNMENT_LEFT,
+                            alignment == AssistantTextAlignment::Left,
+                        ),
+                        (
+                            labels::READING_ALIGNMENT_JUSTIFIED,
+                            alignment == AssistantTextAlignment::Justified,
+                        ),
+                    ],
+                    |settings, index| {
+                        settings.alignment = if index == 0 {
+                            AssistantTextAlignment::Left
+                        } else {
+                            AssistantTextAlignment::Justified
+                        };
+                    },
+                    cx,
+                ),
+                cx,
+            )
+            .into_any_element(),
+        );
+        children.push(
+            self.section(
+                labels::READING_LINE_BREAKS,
+                self.segmented(
+                    "chat-reading-line-breaks",
+                    [
+                        (
+                            labels::READING_LINE_BREAKS_STANDARD,
+                            line_breaks == AssistantLineBreaks::Standard,
+                        ),
+                        (
+                            labels::READING_LINE_BREAKS_PRESERVE,
+                            line_breaks == AssistantLineBreaks::Preserve,
+                        ),
+                    ],
+                    |settings, index| {
+                        settings.line_breaks = if index == 0 {
+                            AssistantLineBreaks::Standard
+                        } else {
+                            AssistantLineBreaks::Preserve
+                        };
+                    },
+                    cx,
+                ),
+                cx,
+            )
+            .into_any_element(),
+        );
         if let Some(status) = self.status(cx) {
             children.push(status.into_any_element());
         }
+        children.push(div().h(px(1.0)).w_full().bg(border).into_any_element());
+        children.push(
+            div()
+                .text_size(px(12.0))
+                .text_color(muted)
+                .child(labels::READING_FOOTNOTE)
+                .into_any_element(),
+        );
 
         div()
-            .w(px(288.0))
+            // The longest typography label must fit the full-width select untruncated.
+            .w(px(360.0))
             .flex()
             .flex_col()
             .gap(px(12.0))
-            .p(px(12.0))
-            .bg(cx.theme().muted)
-            .border_1()
-            .border_color(cx.theme().border)
-            .rounded(px(4.0))
+            .p(px(16.0))
             .children(children)
     }
-}
-
-impl AssistantReadingView {
-    fn row(&self, label: &'static str, control: impl IntoElement) -> impl IntoElement {
-        div()
-            .w_full()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap(px(12.0))
-            .child(label)
-            .child(control)
-    }
-}
-
-fn valid_scale_prefix(value: &str) -> bool {
-    let mut decimal_seen = false;
-    value.chars().all(|character| match character {
-        '.' if !decimal_seen => {
-            decimal_seen = true;
-            true
-        }
-        '0'..='9' => true,
-        _ => false,
-    })
-}
-
-fn parse_scale(value: &str) -> Option<f32> {
-    let percent = value.parse::<f32>().ok()?;
-    (percent.is_finite() && percent > 0.0).then_some(percent / 100.0)
-}
-
-fn percent_value(value: f32) -> String {
-    (value * 100.0).to_string()
 }

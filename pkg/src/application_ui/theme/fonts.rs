@@ -7,11 +7,14 @@ use std::{
 };
 
 use gpui::{
-    App, Global, HighlightStyle, IntoElement, ParentElement as _, RenderOnce, SharedString, StyleRefinement, Styled,
-    TextAlign, Window, div, px, relative, rems,
+    App, FontWeight, Global, HighlightStyle, IntoElement, ParentElement as _, RenderOnce, SharedString,
+    StyleRefinement, Styled, TextAlign, Window, div, px, relative, rems,
 };
 use gpui_kit::base::text::{CodeBlock, TextView as BaseTextView, TextViewStyle as BaseTextViewStyle};
-use gpui_kit::component::{ActiveTheme as _, Theme};
+use gpui_kit::component::{
+    ActiveTheme as _, Theme,
+    text::{MarkdownNode, MarkdownParseContext, MarkdownPlugin, markdown_ast},
+};
 
 use crate::application_runtime::{AssistantColorization, AssistantReadingSettings};
 
@@ -19,7 +22,10 @@ use super::super::labels::settings;
 
 use super::apply::TypographyApplyError;
 
-const BUNDLED_FONT_DATA: [&[u8]; 12] = [
+/// Variable fonts render only their default instance on GPUI's Linux text system, so each
+/// variable family also ships static Medium and Bold faces for weighted text, and families
+/// whose default instance is lighter than 400 also ship a static Regular face.
+const BUNDLED_FONT_DATA: [&[u8]; 36] = [
     include_bytes!("../../../fonts/Lora-Variable.ttf"),
     include_bytes!("../../../fonts/Nunito-Variable.ttf"),
     include_bytes!("../../../fonts/Merriweather-Variable.ttf"),
@@ -32,6 +38,30 @@ const BUNDLED_FONT_DATA: [&[u8]; 12] = [
     include_bytes!("../../../fonts/GeistMono-Variable.ttf"),
     include_bytes!("../../../fonts/SourceCodePro-Variable.ttf"),
     include_bytes!("../../../fonts/FiraCode-Variable.ttf"),
+    include_bytes!("../../../fonts/Lora-Medium.ttf"),
+    include_bytes!("../../../fonts/Lora-Bold.ttf"),
+    include_bytes!("../../../fonts/Nunito-Medium.ttf"),
+    include_bytes!("../../../fonts/Nunito-Bold.ttf"),
+    include_bytes!("../../../fonts/Merriweather-Medium.ttf"),
+    include_bytes!("../../../fonts/Merriweather-Bold.ttf"),
+    include_bytes!("../../../fonts/Roboto-Medium.ttf"),
+    include_bytes!("../../../fonts/Roboto-Bold.ttf"),
+    include_bytes!("../../../fonts/SourceSerif4-Medium.ttf"),
+    include_bytes!("../../../fonts/SourceSerif4-Bold.ttf"),
+    include_bytes!("../../../fonts/Literata-Medium.ttf"),
+    include_bytes!("../../../fonts/Literata-Bold.ttf"),
+    include_bytes!("../../../fonts/Geist-Medium.ttf"),
+    include_bytes!("../../../fonts/Geist-Bold.ttf"),
+    include_bytes!("../../../fonts/GeistMono-Medium.ttf"),
+    include_bytes!("../../../fonts/GeistMono-Bold.ttf"),
+    include_bytes!("../../../fonts/SourceCodePro-Medium.ttf"),
+    include_bytes!("../../../fonts/SourceCodePro-Bold.ttf"),
+    include_bytes!("../../../fonts/FiraCode-Medium.ttf"),
+    include_bytes!("../../../fonts/FiraCode-Bold.ttf"),
+    include_bytes!("../../../fonts/Nunito-Regular.ttf"),
+    include_bytes!("../../../fonts/Merriweather-Regular.ttf"),
+    include_bytes!("../../../fonts/SourceCodePro-Regular.ttf"),
+    include_bytes!("../../../fonts/FiraCode-Regular.ttf"),
 ];
 
 type AssistantHighlighter = dyn Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync;
@@ -95,6 +125,7 @@ pub(crate) struct TypographyPairing {
 #[derive(Clone, Copy)]
 enum HeadingSize {
     Page,
+    Section,
     Ticket,
 }
 
@@ -114,6 +145,14 @@ pub(crate) fn page_heading(text: impl Into<SharedString>) -> impl IntoElement {
     }
 }
 
+/// Renders a section heading (20px) using the active pairing's heading role.
+pub(crate) fn section_heading(text: impl Into<SharedString>) -> impl IntoElement {
+    HeadingText {
+        text: text.into(),
+        size: HeadingSize::Section,
+    }
+}
+
 /// Renders a delivery title using the active pairing's heading role.
 pub(crate) fn ticket_heading(text: impl Into<SharedString>) -> impl IntoElement {
     HeadingText {
@@ -125,6 +164,28 @@ pub(crate) fn ticket_heading(text: impl Into<SharedString>) -> impl IntoElement 
 /// Renders literal code using Kit's current monospace role.
 pub(crate) fn code_text(text: impl Into<SharedString>) -> impl IntoElement {
     CodeText { text: text.into() }
+}
+
+/// Renders identifiers inline in Kit's monospace role, without the code block's box.
+pub(crate) fn mono_text(text: impl Into<SharedString>) -> impl IntoElement {
+    MonoText { text: text.into() }
+}
+
+#[derive(IntoElement)]
+struct MonoText {
+    text: SharedString,
+}
+
+impl RenderOnce for MonoText {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "The appearance owner applies Kit's monospace role"
+    )]
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        div()
+            .font_family(cx.theme().mono_font_family.clone())
+            .child(self.text)
+    }
 }
 
 #[derive(IntoElement)]
@@ -157,6 +218,7 @@ impl RenderOnce for HeadingText {
         let heading = div().font_family(family);
         match self.size {
             HeadingSize::Page => heading.text_size(px(26.0)).child(self.text),
+            HeadingSize::Section => heading.text_size(px(20.0)).child(self.text),
             HeadingSize::Ticket => heading.text_size(px(16.0)).child(self.text),
         }
     }
@@ -288,6 +350,9 @@ impl RenderOnce for AssistantContentView {
         let style = assistant_text_view_style(&self.settings, pairing, cx.theme());
         let view = self
             .view
+            .plugin(StrongPlugin {
+                mono: self.settings.colorization == AssistantColorization::Mono,
+            })
             .style(style)
             .font_family(pairing.reading_family)
             .text_size(rems(self.settings.text_scale))
@@ -320,7 +385,34 @@ fn assistant_text_view_style(
     let mono = settings.colorization == AssistantColorization::Mono;
     let foreground = theme.foreground;
     let secondary = if mono { foreground } else { theme.muted_foreground };
-    let link = if mono { foreground } else { theme.link };
+    let role = |name: &str| {
+        theme
+            .highlight_theme
+            .style
+            .syntax
+            .style(name)
+            .and_then(|style| style.color)
+    };
+    let pick = |name: &str| {
+        if mono {
+            foreground
+        } else {
+            role(name).unwrap_or(foreground)
+        }
+    };
+    let link = if mono {
+        foreground
+    } else {
+        role("link_text").unwrap_or(theme.link)
+    };
+    let title = pick("title");
+    let marker = pick("punctuation.list_marker");
+    let code_span = pick("text.code.span");
+    let quote = if mono {
+        foreground
+    } else {
+        role("comment").unwrap_or(secondary)
+    };
     let table_head_foreground = if mono { foreground } else { theme.table_head_foreground };
     let radius = theme.semantic_tokens().radius.md;
     let mut table = StyleRefinement::default();
@@ -369,6 +461,7 @@ fn assistant_text_view_style(
             move |level| {
                 StyleRefinement::default()
                     .font_family(heading_family)
+                    .text_color(title)
                     .text_size(rems(text_scale * header_scale * assistant_heading_scale(level)))
                     .line_height(relative(line_height))
             }
@@ -377,13 +470,82 @@ fn assistant_text_view_style(
         .with_table(table)
         .with_table_head(table_head)
         .with_table_cell(table_cell)
+        .with_list_style(StyleRefinement::default().text_color(marker))
+        .with_blockquote_style(
+            StyleRefinement::default()
+                .text_color(quote)
+                .italic()
+                .border_l_2()
+                .border_color(quote),
+        )
         .with_inline_code(HighlightStyle {
-            color: mono.then_some(foreground),
-            background_color: Some(theme.accent),
+            color: Some(code_span),
+            background_color: Some(theme.background),
             ..Default::default()
         })
-        .with_inline_code_style(StyleRefinement::default().font_family(pairing.code_family))
+        .with_inline_code_style(
+            StyleRefinement::default()
+                .font_family(pairing.code_family)
+                .text_color(code_span)
+                .bg(theme.background)
+                .px(px(0.0)),
+        )
         .with_dark(theme.is_dark())
+}
+
+/// Longest bold span restyled as one inline object; longer spans keep normal wrapping.
+const STRONG_SPAN_LIMIT: usize = 60;
+
+/// Colours short plain bold spans in assistant prose with the theme's strong role.
+#[derive(Clone)]
+struct StrongPlugin {
+    mono: bool,
+}
+
+impl MarkdownPlugin for StrongPlugin {
+    fn name(&self) -> &str {
+        "yach-strong"
+    }
+
+    fn parse(&self, node: &markdown_ast::Node, context: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let markdown_ast::Node::Strong(strong) = node else {
+            return None;
+        };
+        let mut text = String::new();
+        for child in &strong.children {
+            let markdown_ast::Node::Text(value) = child else {
+                return None;
+            };
+            text.push_str(&value.value);
+        }
+        if text.is_empty() || text.len() > STRONG_SPAN_LIMIT {
+            return None;
+        }
+        Some(
+            MarkdownNode::new(self.name().to_owned(), ())
+                .text(text)
+                .markdown(context.node_source(node)?.to_owned()),
+        )
+    }
+
+    fn render(&self, node: &MarkdownNode, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let color = if self.mono {
+            theme.foreground
+        } else {
+            theme
+                .highlight_theme
+                .style
+                .syntax
+                .style("emphasis.strong")
+                .and_then(|style| style.color)
+                .unwrap_or(theme.foreground)
+        };
+        div()
+            .font_weight(FontWeight::BOLD)
+            .text_color(color)
+            .child(node.as_text().to_owned())
+    }
 }
 
 fn assistant_pairing(settings: &AssistantReadingSettings) -> Option<&'static TypographyPairing> {

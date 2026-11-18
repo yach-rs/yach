@@ -10,9 +10,12 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use clap::ValueEnum;
+
 use crate::utils::error::YachError;
 
 use super::QaError;
+use super::profiles::Profile;
 use super::protocol::{Reply, Request};
 
 const START_TIMEOUT: Duration = Duration::from_secs(60);
@@ -52,7 +55,13 @@ impl SessionPaths {
 }
 
 /// Spawns the detached session process and waits until it has drawn its first frame.
-pub(super) fn start(paths: &SessionPaths, width: u32, height: u32, verbose: bool) -> Result<(), YachError> {
+pub(super) fn start(
+    paths: &SessionPaths,
+    width: u32,
+    height: u32,
+    profile: Option<Profile>,
+    verbose: bool,
+) -> Result<(), YachError> {
     if send(&paths.socket, &Request::Ping).is_ok() {
         return Err(QaError::AlreadyRunning(paths.socket.clone()).into());
     }
@@ -70,6 +79,9 @@ pub(super) fn start(paths: &SessionPaths, width: u32, height: u32, verbose: bool
         .stdout(log.try_clone()?)
         .stderr(log)
         .process_group(0);
+    if let Some(profile) = profile.as_ref().and_then(ValueEnum::to_possible_value) {
+        command.args(["--profile", profile.get_name()]);
+    }
     if verbose {
         command.arg("--verbose");
     }

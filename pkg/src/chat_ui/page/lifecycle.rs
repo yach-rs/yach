@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
+    path::PathBuf,
     sync::Arc,
 };
 
@@ -10,12 +11,15 @@ use corv::{
     dispatch_get_config_options, dispatch_list_providers, dispatch_list_sessions, dispatch_load_session,
     dispatch_remove_session, dispatch_rename_session, dispatch_set_config_option, send_new_session,
 };
-use gpui::{Context, VisualContext as _, Window};
+use gpui::{AppContext as _, Context, VisualContext as _, Window};
 use tokio::{runtime::Handle, sync::watch};
+
+use crate::project::project_sonya_sessions;
+use crate::ticket::{ListTicketViewsInput, dispatch_list_ticket_views};
 
 use super::{ChatPage, ConfigOptionsLoad, ProviderLoad, SessionListLoad, SessionSurface};
 use crate::{
-    application_runtime::AssistantReadingSettings,
+    application_runtime::{AssistantReadingSettings, load_provider_image_dirs},
     application_ui::{labels::chat as labels, shell::services::DomainServices},
     bridges::{BridgeError, DiscussBridge},
     chat_ui::transcript::HistoryLoad,
@@ -64,6 +68,7 @@ impl ChatPage {
         runtime: Handle,
         bus: BusRpcContext,
         assistant_reading: watch::Receiver<AssistantReadingSettings>,
+        config_dir: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> Self {
         let bridge_watch = bridge.watch_view_with(cx, |page, cx| page.bridge_changed(cx));
@@ -72,6 +77,7 @@ impl ChatPage {
             bridge,
             runtime,
             bus,
+            config_dir,
             providers: ProviderLoad::Loading,
             providers_generation: 0,
             provider_action_generation: 0,
@@ -83,13 +89,19 @@ impl ChatPage {
             requested_session: None,
             requested_session_missing: false,
             embedded_session: None,
+            fixed_title: None,
             embedded_read_only: false,
             composer_window: None,
             histories: HashMap::new(),
             transcripts: HashMap::new(),
             transcript_controls: HashMap::new(),
+            transcript_scroll: HashMap::new(),
+            transcript_panes: HashMap::new(),
             reconnect_errors: HashMap::new(),
             created_sessions: HashSet::new(),
+            harness_driven: HashSet::new(),
+            take_back_failed: false,
+            model_menu: cx.new(|_| super::ModelMenu::default()),
             composers: HashMap::new(),
             selecting_provider: false,
             session_before_new_session: None,
@@ -103,7 +115,9 @@ impl ChatPage {
             rename_open: false,
             conversation_menu_open: false,
             opening_line: None,
-            details_open: false,
+            session_links: HashMap::new(),
+            project_links: HashMap::new(),
+            image_dirs: Default::default(),
             option_selects: Vec::new(),
             rename_in_flight: false,
             action_error: None,
@@ -135,6 +149,7 @@ impl ChatPage {
             domains.runtime.clone(),
             domains.requests.clone(),
             assistant_reading,
+            None,
             cx,
         );
         page.embedded_session = Some(session_id);
@@ -147,6 +162,23 @@ impl ChatPage {
     /// Opens a never-prompted session with `line`, sent once the saved history proves it empty.
     pub(crate) fn open_with(&mut self, line: &'static str) {
         self.opening_line = Some(line);
+    }
+
+    /// Shows `title` for this chat in place of the session's stored or provider-suggested name.
+    pub(crate) fn fix_title(&mut self, title: String) {
+        self.fixed_title = Some(title);
+    }
+
+    /// The harness released this session: attach to it again so the input works.
+    pub(crate) fn taken_back(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
+        self.harness_driven.remove(&id);
+        self.take_back_failed = false;
+        self.reconnect(id, cx);
+    }
+
+    pub(crate) fn take_back_failed(&mut self, cx: &mut Context<Self>) {
+        self.take_back_failed = true;
+        cx.notify();
     }
 
     /// Apply the freshly read durable driver without losing the retained draft.
@@ -264,12 +296,41 @@ impl ChatPage {
         self.sessions = SessionListLoad::Loading;
         let bus = self.bus.clone();
         let runtime = self.runtime.clone();
-        let task = runtime.spawn(async move { dispatch_list_sessions(&bus, ListSessionsInput {}).await });
+        let config_dir = self.config_dir.clone();
+        let task = runtime.spawn(async move {
+            let sessions = dispatch_list_sessions(&bus, ListSessionsInput {}).await;
+            // Sonya's project chats belong to their project; a failed read only leaves them unlinked.
+            let projects = match config_dir {
+                Some(dir) => project_sonya_sessions(&dir).await.ok(),
+                None => None,
+            };
+            // Ticket views name each stage's session; a failed read only leaves sessions unlinked.
+            let tickets = dispatch_list_ticket_views(&bus, ListTicketViewsInput { project_id: None }).await;
+            let image_dirs = load_provider_image_dirs(&bus).await;
+            (
+                sessions,
+                tickets.ok().map(|output| output.tickets),
+                image_dirs.ok(),
+                projects,
+            )
+        });
         cx.spawn(async move |weak, app| {
-            if let Ok(result) = task.await {
+            if let Ok((result, tickets, image_dirs, projects)) = task.await {
                 let _ = weak.update(app, |this, cx| {
                     if this.sessions_generation != generation {
                         return;
+                    }
+                    if let Some(image_dirs) = image_dirs {
+                        this.image_dirs = image_dirs;
+                    }
+                    if let Some(tickets) = tickets {
+                        this.session_links = super::header::session_links(tickets);
+                    }
+                    if let Some(projects) = projects {
+                        this.project_links = projects
+                            .into_iter()
+                            .map(|(session, project, name)| (session, (project, name)))
+                            .collect();
                     }
                     this.sessions = match result {
                         Ok(output) => SessionListLoad::Ready(output.sessions),
@@ -296,8 +357,9 @@ impl ChatPage {
     }
 
     /// Navigate to an existing provider session without creating a new one.
-    pub(crate) fn open_existing_session(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
+    pub(crate) fn open_existing_session(&mut self, id: DiscussSessionId, window: &mut Window, cx: &mut Context<Self>) {
         self.requested_session_missing = false;
+        self.ensure_composer(id, window, cx);
         if let Some(session) = self.session_info(id).cloned() {
             self.select_session(session, cx);
         } else {
@@ -465,12 +527,14 @@ impl ChatPage {
             match loaded {
                 Err(error) => Err(error),
                 Ok(output) => {
-                    let (generation, recovery_error) = if read_only {
+                    // A harness-driven session stays with the harness; attaching here would fight it.
+                    let harness = bridge.is_harness_driven(id).await;
+                    let (generation, recovery_error) = if read_only || harness {
                         (None, None)
                     } else {
                         reconnect_saved_session(&bridge, &bus, id, &saved_session).await
                     };
-                    Ok((output, generation, recovery_error))
+                    Ok((output, generation, recovery_error, harness))
                 }
             }
         });
@@ -481,7 +545,12 @@ impl ChatPage {
                         return;
                     }
                     match result {
-                        Ok((output, _reconnect_generation, reconnect_error)) => {
+                        Ok((output, _reconnect_generation, reconnect_error, harness)) => {
+                            if harness {
+                                this.harness_driven.insert(id);
+                            } else {
+                                this.harness_driven.remove(&id);
+                            }
                             let bounded_window = output.turns.len() == 10;
                             let turn_count = output.turns.len();
                             this.replace_session_info(output.session);
@@ -505,7 +574,7 @@ impl ChatPage {
                                     .flatten();
                                 if let Some(composer) = this.composers.get(&id) {
                                     composer.view.update(cx, |view, cx| {
-                                        view.set_read_only(this.embedded_read_only, cx);
+                                        view.set_read_only(this.read_only(id), cx);
                                         view.resume_queued(cx);
                                         if let Some(line) = opening {
                                             view.send_text(line, cx);
@@ -738,6 +807,8 @@ impl ChatPage {
                             this.histories.remove(&id);
                             this.transcripts.remove(&id);
                             this.transcript_controls.remove(&id);
+                            this.transcript_scroll.remove(&id);
+                            this.transcript_panes.remove(&id);
                             this.reconnect_errors.remove(&id);
                             this.created_sessions.remove(&id);
                             this.composers.remove(&id);

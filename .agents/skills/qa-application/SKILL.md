@@ -28,7 +28,7 @@ make qa-stop
 
 | Target | Options and defaults |
 |---|---|
-| `qa-start` | Optional `WIDTH`, `HEIGHT` (window pixels). Default 1920×1080. Returns once the first frame is drawn; fails after 60 seconds and kills the session. |
+| `qa-start` | Optional `WIDTH`, `HEIGHT` (window pixels). Default 1920×1080. Optional `PROFILE` (see [Profiles](#profiles)). Returns once the first frame is drawn; fails after 60 seconds and kills the session. |
 | `qa-move` | Required `X`, `Y`: window pixels from the top-left. Hover only. |
 | `qa-click` | Required `X`, `Y`. Optional `BUTTON`: `left` (default), `right`, `middle`. The pointer stays there afterward. |
 | `qa-key` | Required `KEYS`: space-separated GPUI keystrokes, for example `secondary-, escape`. |
@@ -70,6 +70,10 @@ When an agreed set is built, QA captures of the running screens can replace its 
 
 With `SESSION_DIR`, the session uses `.tmp/sessions/<SESSION_DIR>/config/` as its profile, separate from the default profile. Its control socket is `/tmp/yach-qa-<digest>.sock`, keyed on that profile, so different sessions can run at the same time. A session never takes over a profile already owned by a running Yach.
 
+### Profiles
+
+A new session starts at onboarding. For anything past onboarding, start with `PROFILE=onboarded`: before the window opens it marks onboarding finished, adds this repository as a project, and creates two Just do it tickets that are not launched (`pkg/src/qa/profiles.rs`). A session that already finished onboarding is left as it is. Profiles are Rust functions; add one there when QA needs another starting state.
+
 ## What headless QA covers
 
 Input enters Yach through GPUI's own event dispatch, so hit-testing, hover, focus, keybindings, actions and text input behave as on screen. It does not exercise the compositor or GPUI's Linux platform layer: Wayland input delivery, keyboard layouts and input methods, the system clipboard, native window activation, the tray, or multiple native windows. Verify those on a real desktop.
@@ -84,4 +88,4 @@ Input enters Yach through GPUI's own event dispatch, so hit-testing, hover, focu
 - **`on_next_frame` callbacks need `simulate_next_frame`.** Test executors do not fire `on_next_frame` during `run_until_parked`. A view that defers focus to `on_next_frame` must see `window.simulate_next_frame(cx)` (or the QA `draw()` loop that calls it per step) before the focus assertion. Source: `pkg/src/application_ui/shell/view.rs:624-630`, `chat_ui/fullscreen.rs:534, 691-698`.
 - **Test contexts accept `gpui::ScrollEvent` even though the QA CLI has no scroll-wheel input.** `visual.simulate_event(gpui::ScrollEvent { ... })` is a supported native test API for in-unit scroll regression; the QA CLI only exposes `qa-move`/`qa-click`/`qa-key`/`qa-type`. Do not claim scroll events are unsupported because the CLI omits a scroll target. Source: `pkg/src/delivery_ui/flyover.rs:945-954` (retained flyover scrolls middle viewport and asserts destination/activity/Next move while document and quick-steer bounds stay pinned).
 - **Kit `IconName` enum variant ≠ default bundled asset.** The enum exposes many Lucide variants, but the default bundled set ships only 101 icons. A variant compiling does not prove the asset is embedded; `Activity`, `Clock`, `ClockCircle`, grip variants and similar are absent from the default set. Verify against `default-icons.txt`/build output or register the asset explicitly before using it in a surface the QA host renders. Source: `docs/external/gpui-kit/gpui-kit-0.8.1-iconname-enum.md`, `gpui-kit-0.8.1-iconname-grip-activity.md`.
-- **Headless teardown TLS AccessError (observed, unresolved).** After `make qa-stop` reports the session stopped and the backend database cleanup maintenance has run, the headless host sometimes logs `cannot access a Thread Local Storage value during or after destruction: AccessError` followed by a fatal abort. Record the abort in the log, then check process termination separately (e.g. `ps`); an absent PID confirms the host is no longer running, not a clean exit. Recorded before the dashboard work and reproduced after; root cause not established, no fix in Yach. Do not infer timing between the abort and PID disappearance from the log alone — report both observations (abort in log, PID absent on subsequent check) and the harness-level limitation, not a claimed sequence.
+- **Headless teardown abort (fixed 2026-11-17).** At process teardown the headless renderer's EGL driver reported `eglDestroyContext` through the `log` crate after the tracing bridge's thread-local buffer was destroyed; the resulting `AccessError` panic aborted the host, and `systemd-coredump` held the PID alive for many seconds while it wrote the dump. `qa::session::serve` now switches `log` output off once the session ends (`pkg/src/qa/session.rs`), and the host exits within seconds of `make qa-stop`. If a PID lingers again, check the log for a panic and `coredumpctl list` before killing anything.

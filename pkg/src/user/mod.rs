@@ -82,6 +82,17 @@ pub(crate) async fn write_adopted_user(
     Ok(())
 }
 
+/// Replaces the local user record without the onboarding checks; QA profiles only.
+#[cfg(feature = "qa")]
+pub(crate) async fn write_qa_user(config_dir: &Path, state: &UserState) -> Result<(), UserError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    connection
+        .execute(WRITE_SQL, (serde_json::to_string(state)?,))
+        .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 pub(super) fn unavailable_test_service() -> std::sync::Arc<dyn UserSudoService> {
     use self::domain::UserSudoServiceImpl;

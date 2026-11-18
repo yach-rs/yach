@@ -9,9 +9,9 @@ use tokio::time::timeout;
 
 use corv::{
     AnswerElicitationInput, AnswerPermissionInput, CancelElicitationInput, CancelSessionInput, CancelTurnInput,
-    DiscussBroadcast, DiscussElicitationAnswer, DiscussError, DiscussSessionId, DiscussStreamEvent,
-    DiscussStreamingService, DisposeInspectorInput, InspectorBinding, ReserveInspectorInput, SendUserTurnInput,
-    StartInspectorInput,
+    DiscussBroadcast, DiscussElicitationAnswer, DiscussError, DiscussImageAttachment, DiscussSessionId,
+    DiscussStreamEvent, DiscussStreamingService, DisposeInspectorInput, InspectorBinding, ReserveInspectorInput,
+    SendUserTurnInput, StartInspectorInput,
 };
 
 use crate::application_ui::labels::discuss as labels;
@@ -214,8 +214,28 @@ impl DiscussBridge {
         result
     }
 
+    /// Whether a harness is driving this session after Continue in; an unreadable driver counts as not handed over.
+    pub(crate) async fn is_harness_driven(&self, id: DiscussSessionId) -> bool {
+        let Some(bus_requests) = &self.bus_requests else {
+            return false;
+        };
+        dispatch_get_session_driver(bus_requests, GetSessionDriverInput { session_id: id })
+            .await
+            .is_ok_and(|output| output.driver == SessionDriver::Harness)
+    }
+
     /// Sends one user turn through the existing Discuss streaming service.
     pub async fn send_user_turn(&self, id: DiscussSessionId, text: String) -> Result<(), BridgeError> {
+        self.send_user_turn_with_images(id, text, Vec::new()).await
+    }
+
+    /// Sends one user turn with attached images through the existing Discuss streaming service.
+    pub async fn send_user_turn_with_images(
+        &self,
+        id: DiscussSessionId,
+        text: String,
+        images: Vec<DiscussImageAttachment>,
+    ) -> Result<(), BridgeError> {
         self.refuse_closed_reconciliation(id).await?;
         if let Some(bus_requests) = &self.bus_requests
             && dispatch_get_session_driver(bus_requests, GetSessionDriverInput { session_id: id })
@@ -230,7 +250,7 @@ impl DiscussBridge {
                 .send_user_turn(SendUserTurnInput {
                     discuss_session_id: id,
                     text,
-                    images: Vec::new(),
+                    images,
                 })
                 .await
                 .map(|_| ())

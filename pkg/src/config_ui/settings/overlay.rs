@@ -28,9 +28,10 @@ use super::types::{Area, AreaView};
 type CloseHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 type BoxedCloseHandler = Box<dyn Fn(&mut Window, &mut App)>;
 
-pub(super) const ORDER: [Area; 7] = [
+pub(super) const ORDER: [Area; 8] = [
     super::flow::AREA,
     super::desktop::AREA,
+    super::terminal::AREA,
     super::knowledge::AREA,
     Area::Discuss,
     super::accounts::AREA,
@@ -43,9 +44,9 @@ pub(crate) struct ApplicationSettings {
     close: CloseHandler,
     focus_handle: FocusHandle,
     scroll_handle: ScrollHandle,
-    anchors: [ScrollAnchor; 7],
-    expanded: [bool; 7],
-    areas: [AnyView; 7],
+    anchors: [ScrollAnchor; 8],
+    expanded: [bool; 8],
+    areas: [AnyView; 8],
     accounts: Option<Entity<super::accounts::AccountsArea>>,
     identity: Option<Entity<super::identity::IdentityArea>>,
 }
@@ -55,7 +56,7 @@ impl ApplicationSettings {
     pub(crate) fn new(
         cx: &mut Context<Self>,
         close: impl Fn(&mut Window, &mut App) + 'static,
-        areas: [AreaView; 7],
+        areas: [AreaView; 8],
     ) -> Self {
         let focus_handle = cx.focus_handle();
         let scroll_handle = ScrollHandle::default();
@@ -65,7 +66,7 @@ impl ApplicationSettings {
             focus_handle,
             anchors: std::array::from_fn(|_| ScrollAnchor::for_handle(scroll_handle.clone())),
             scroll_handle,
-            expanded: [false; 7],
+            expanded: [false; 8],
             areas,
             accounts: None,
             identity: None,
@@ -337,7 +338,7 @@ fn build(
     context: BusRpcContext,
     scroll_handle: ScrollHandle,
 ) -> (
-    [AreaView; 7],
+    [AreaView; 8],
     Entity<super::accounts::AccountsArea>,
     Entity<super::identity::IdentityArea>,
     BoxedCloseHandler,
@@ -392,6 +393,7 @@ fn build(
         super::discuss::view(cx, &inputs.runtime, context.clone()),
         accounts.clone().into(),
         identity.clone().into(),
+        super::terminal::view(cx, &inputs.runtime, context.clone()),
     ];
     (views, accounts, identity, inputs.close)
 }

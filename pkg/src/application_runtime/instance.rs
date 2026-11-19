@@ -18,6 +18,8 @@ pub(crate) use windows::Instance;
 pub(crate) enum DesktopAction {
     Open,
     ToggleNotifications,
+    ToggleDiscussServer,
+    TogglePeerConnectivity,
     Quit,
 }
 

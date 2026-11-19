@@ -47,13 +47,14 @@ impl YachApplication {
             harness: YachHarnessPlug { discuss_stream_tx },
         };
         let (enabled, notifications) = watch::channel(true);
+        let (peer_connectivity, _) = watch::channel(false);
 
         let mut app = executor.block_on(YachBackend::new(options))?;
         let mut config_watches = None;
         let mut credential_supply = None;
         let mut credential_owner = None;
         if let Err(error) = executor.block_on(shutdown.run_until_requested(async {
-            let registered = register_config(&app, enabled.clone()).await?;
+            let registered = register_config(&app, enabled.clone(), peer_connectivity.clone()).await?;
             app.start().await?;
             let owner = Arc::new(CredentialOwner::new(&data_dir)?);
             let supplied = owner
@@ -146,7 +147,13 @@ impl YachApplication {
     }
 }
 
-pub fn run_yach(config: Option<PathBuf>, command: Option<Commands>, verbose: bool) -> Result<(), YachError> {
+pub fn run_yach(
+    config: Option<PathBuf>,
+    command: Option<Commands>,
+    verbose: bool,
+    log_file: bool,
+) -> Result<(), YachError> {
+    let logging = LoggingConfig::from_startup(verbose, log_file);
     let kind = match &command {
         None => LaunchKind::Window,
         Some(Commands::Daemon { .. }) => LaunchKind::Daemon,
@@ -156,7 +163,7 @@ pub fn run_yach(config: Option<PathBuf>, command: Option<Commands>, verbose: boo
         Some(Commands::Qa(_)) => unreachable!("{}", diagnostics::QA_BEFORE_RUNTIME),
     };
 
-    run_application(config, kind, verbose, |runtime, actions, requests| match command {
+    run_application(config, kind, logging, |runtime, actions, requests| match command {
         command @ (None | Some(Commands::Daemon { .. })) => {
             if matches!(command, Some(Commands::Daemon { unlock: true })) {
                 runtime.run_until_shutdown(unlock_daemon(&runtime.app))?;
@@ -171,6 +178,7 @@ pub fn run_yach(config: Option<PathBuf>, command: Option<Commands>, verbose: boo
                 actions,
                 requests,
                 enabled: runtime.notifications.clone(),
+                peer_connectivity: runtime.config_watches.peer_connectivity.clone(),
                 headless: kind == LaunchKind::Daemon,
             })
         }
@@ -185,7 +193,7 @@ pub fn run_yach(config: Option<PathBuf>, command: Option<Commands>, verbose: boo
 pub(crate) fn run_application(
     config: Option<PathBuf>,
     kind: LaunchKind,
-    verbose: bool,
+    logging: LoggingConfig,
     operation: impl FnOnce(
         &YachApplication,
         mpsc::Sender<DesktopAction>,
@@ -195,7 +203,7 @@ pub(crate) fn run_application(
     let executor = Builder::new_multi_thread().enable_all().build()?;
     let shutdown = Shutdown::new(&executor)?;
 
-    setup_tracing(LoggingConfig::from_startup(verbose))?;
+    setup_tracing(logging)?;
     let data_dir = setup_config(config)?;
 
     let (actions, requests) = mpsc::channel(DEFAULT_BUFFER_SIZE);

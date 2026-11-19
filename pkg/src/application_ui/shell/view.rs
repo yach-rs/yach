@@ -27,6 +27,7 @@ use crate::application_ui::labels::diagnostics as labels;
 use crate::bridges::{BusUpdate, DiscussBridge};
 use crate::chat_ui::{ChatPage, ChatPageEvent};
 use crate::dashboard_ui::{Dashboard, DashboardEvent};
+use crate::terminal_ui::TerminalPage;
 use crate::ticket::{ProjectId, Ticket, TicketId};
 use crate::ticket_ui::{ProjectTab, ProjectView, ProjectViewEvent, TicketPage, TicketPageEvent};
 use crate::user::{Bill, BillNumber, MarkCelebrationShownInput};
@@ -52,6 +53,9 @@ pub(crate) struct YachUserInterface {
     pub(super) chat: Option<Entity<ChatPage>>,
     pub(super) ticket_page: Option<Entity<TicketPage>>,
     pub(super) project_view: Option<Entity<ProjectView>>,
+    pub(super) terminal: Option<Entity<TerminalPage>>,
+    terminal_page_changes: Option<Subscription>,
+    last_collection: WorkspaceChoice,
     project_view_events: Option<Subscription>,
     ticket_page_events: Option<Subscription>,
     ticket_session_inputs: Option<(DiscussBridge, watch::Receiver<AssistantReadingSettings>)>,
@@ -246,7 +250,9 @@ impl YachUserInterface {
         let (workspace, restore_view) = match &boot_state.last_view {
             LastView::Chat(_) => (Workspace::Chat, None),
             LastView::Dashboard => (Workspace::Dashboard, None),
-            view @ (LastView::Project(_) | LastView::Ticket(_)) => (Workspace::Dashboard, Some(view.clone())),
+            view @ (LastView::Project(_) | LastView::Ticket(_) | LastView::Terminal) => {
+                (Workspace::Dashboard, Some(view.clone()))
+            }
         };
         let binding_workspace = workspace.binding();
         let workspace_focus_handle = cx.focus_handle();
@@ -326,6 +332,9 @@ impl YachUserInterface {
             chat,
             ticket_page: None,
             project_view: None,
+            terminal: None,
+            terminal_page_changes: None,
+            last_collection: WorkspaceChoice::Machine,
             project_view_events: None,
             ticket_page_events: None,
             ticket_session_inputs: None,
@@ -532,6 +541,8 @@ impl YachUserInterface {
             return;
         }
         let changed = self.workspace != workspace;
+        let restore_collection = (changed && self.workspace == Workspace::Terminal && workspace != Workspace::Terminal)
+            .then_some(self.last_collection);
         if changed {
             self.workspace = workspace;
             // Focus left on the previous page's input would send every command to the window root, past the shell's handlers.
@@ -550,6 +561,9 @@ impl YachUserInterface {
         self.overlays.update(cx, |host, cx| {
             host.set_workspace(binding_workspace);
             host.set_command_context(command_context, cx);
+            if let Some(choice) = restore_collection {
+                host.set_selector_choice(choice, cx);
+            }
         });
         let chat_session = self
             .chat
@@ -563,17 +577,37 @@ impl YachUserInterface {
 
     pub(crate) fn select_project_collection(&mut self, choice: WorkspaceChoice, cx: &mut Context<Self>) {
         let kind = match choice {
-            WorkspaceChoice::Machine => Some(crate::project::ProjectMachineKind::UserRepository),
-            WorkspaceChoice::Agents => Some(crate::project::ProjectMachineKind::YachAgent),
-            WorkspaceChoice::Dashboard => None,
-            // No Terminal or Workshop workspace exists yet; the switcher shows them disabled.
+            WorkspaceChoice::Machine => crate::project::ProjectMachineKind::UserRepository,
+            WorkspaceChoice::Agents => crate::project::ProjectMachineKind::YachAgent,
+            // Terminal is selected through its own entry point; Workshop has no workspace yet.
             WorkspaceChoice::Terminal | WorkspaceChoice::Workshop => return,
         };
+        self.last_collection = choice;
         self.dashboard
             .update(cx, |dashboard, cx| dashboard.set_machine_kind(kind, cx));
         self.overlays
             .update(cx, |host, cx| host.set_selector_choice(choice, cx));
         self.select_workspace(Workspace::Dashboard, cx);
+    }
+
+    /// Selects the Terminal workspace, creating its page on first use.
+    pub(crate) fn select_terminal(&mut self, cx: &mut Context<Self>) {
+        if self.first_touch != FirstTouchScreen::Finished {
+            return;
+        }
+        let Some(domains) = self.runtime_services.domains.clone() else {
+            return;
+        };
+        if self.terminal.is_none() {
+            let page = cx.new(|cx| TerminalPage::new(domains, cx));
+            self.terminal_page_changes = Some(cx.observe(&page, |_, _, cx| cx.notify()));
+            self.terminal = Some(page);
+        }
+        let Some(page) = self.terminal.clone() else { return };
+        page.update(cx, |page, cx| page.show(cx));
+        self.overlays
+            .update(cx, |host, cx| host.set_selector_choice(WorkspaceChoice::Terminal, cx));
+        self.select_workspace(Workspace::Terminal, cx);
     }
 
     /// Opens a Project workspace with its durable identity as command context.
@@ -890,6 +924,13 @@ impl Render for YachUserInterface {
             self.initial_focus_scheduled = true;
             window.focus(&self.workspace_focus_handle, cx);
         }
+        if self.workspace == Workspace::Terminal
+            && !self.overlays.read(cx).has_overlay()
+            && (window.focused(cx).is_none() || self.workspace_focus_handle.is_focused(window))
+            && let Some(page) = self.terminal.clone()
+        {
+            page.update(cx, |page, cx| page.focus(window, cx));
+        }
         let host_events = std::mem::take(&mut self.pending_host_events);
         let dashboard_events = std::mem::take(&mut self.pending_dashboard_events);
         let chat_events = std::mem::take(&mut self.pending_chat_events);
@@ -919,7 +960,11 @@ impl Render for YachUserInterface {
                     self.open_session_in_chat(id, window, cx);
                 }
                 HostEvent::CelebrationPresented(_) => {}
-                HostEvent::WorkspaceSelected(choice) => self.select_project_collection(choice, cx),
+                HostEvent::WorkspaceSelected(choice) => match choice {
+                    WorkspaceChoice::Machine | WorkspaceChoice::Agents => self.select_project_collection(choice, cx),
+                    WorkspaceChoice::Terminal => self.select_terminal(cx),
+                    WorkspaceChoice::Workshop => {}
+                },
                 HostEvent::CelebrationOpen(number) => {
                     let id = self.celebration_project.take();
                     if let Some(id) = id {
@@ -1087,8 +1132,7 @@ mod test {
     use std::{future, sync::Arc};
 
     use gpui::{
-        App, AppContext as _, Context, Entity, IntoElement, Modifiers, Point, Render, Styled as _, TestAppContext,
-        VisualContext as _, Window, div,
+        App, Context, Entity, IntoElement, Modifiers, Point, Render, TestAppContext, VisualContext as _, Window, div,
     };
 
     use crate::{

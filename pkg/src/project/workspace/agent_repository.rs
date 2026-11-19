@@ -12,24 +12,23 @@ pub(in crate::project) async fn ensure_sonya_repository(config_dir: &Path) -> Re
 
 fn ensure(config_dir: &Path) -> Result<PathBuf, WorkspaceError> {
     let agents = config_dir.join("agents");
-    for path in [&agents] {
-        match std::fs::create_dir(path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                let metadata = std::fs::symlink_metadata(path).map_err(|source| WorkspaceError::WorkspaceIo {
-                    path: path.to_owned(),
-                    source,
-                })?;
-                if !metadata.is_dir() || metadata.file_type().is_symlink() {
-                    return Err(WorkspaceError::ProjectInvalidDirectory { path: path.to_owned() });
-                }
+    let path = &agents;
+    match std::fs::create_dir(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let metadata = std::fs::symlink_metadata(path).map_err(|source| WorkspaceError::WorkspaceIo {
+                path: path.to_owned(),
+                source,
+            })?;
+            if !metadata.is_dir() || metadata.file_type().is_symlink() {
+                return Err(WorkspaceError::ProjectInvalidDirectory { path: path.to_owned() });
             }
-            Err(source) => {
-                return Err(WorkspaceError::WorkspaceIo {
-                    path: path.to_owned(),
-                    source,
-                });
-            }
+        }
+        Err(source) => {
+            return Err(WorkspaceError::WorkspaceIo {
+                path: path.to_owned(),
+                source,
+            });
         }
     }
     let lock_path = agents.join(".sonya.lock");

@@ -5,6 +5,18 @@ pub(crate) const FLOW: &str = "Flow";
 pub(crate) const APPEARANCE: &str = "Appearance";
 pub(crate) const KNOWLEDGE: &str = "Knowledge";
 pub(crate) const DISCUSS: &str = "Discuss";
+pub(crate) const TERMINAL_TITLE: &str = "Terminal";
+pub(crate) const TERMINAL_SHELL_LABEL: &str = "Shell interpreter (empty uses your default shell)";
+pub(crate) const TERMINAL_INITIAL_COMMAND_LABEL: &str =
+    "Initial command (optional; runs inside the shell when Terminal starts)";
+pub(crate) const TERMINAL_RESTART_NOTE: &str = "Shell and initial command changes apply the next time Terminal starts.";
+pub(crate) const TERMINAL_FONT_FAMILY: &str = "Font family";
+pub(crate) const TERMINAL_FONT_DEFAULT: &str = "Use application monospace font";
+pub(crate) const TERMINAL_FONT_SIZE: &str = "Font size (px; empty uses the application font size)";
+pub(crate) const TERMINAL_FONT_SIZE_INVALID: &str =
+    "Enter a whole number from 1 to 256, or leave blank to use the application font size.";
+pub(crate) const TERMINAL_CONFIG_LOADING: &str = "Loading Terminal settings…";
+pub(crate) const TERMINAL_CONFIG_LOAD_FAILED: &str = "Terminal settings could not be loaded.";
 pub(crate) const ACCOUNTS: &str = "Accounts";
 pub(crate) const NOTIFICATIONS: &str = "Desktop notifications";
 pub(crate) const NOTIFICATIONS_SAVE_FAILED: &str =

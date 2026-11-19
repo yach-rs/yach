@@ -43,6 +43,9 @@ pub struct Cli {
     /// Enable verbose diagnostic logging.
     #[arg(long, short, global = true, env = "YACH_VERBOSE", help = labels::VERBOSE_HELP)]
     pub verbose: bool,
+    /// Write logs to the daily-rotated file in Yach's platform data directory.
+    #[arg(long, global = true, help = labels::LOG_FILE_HELP)]
+    pub log_file: bool,
 }
 
 #[derive(Subcommand)]

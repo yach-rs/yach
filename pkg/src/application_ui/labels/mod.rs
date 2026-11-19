@@ -31,6 +31,7 @@ pub(crate) mod session_names;
 pub(crate) mod settings;
 pub(crate) mod shortcuts;
 pub(crate) mod switcher;
+pub(crate) mod terminal;
 pub(crate) mod ticket;
 pub(crate) mod tickets_commands;
 pub(crate) mod tickets_ui;

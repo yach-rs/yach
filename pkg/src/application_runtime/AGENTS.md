@@ -12,7 +12,7 @@ Owns CLI parsing/commands, configuration registration, logging, instance ownersh
 - Preserve operation-error precedence and panic cleanup: stop the backend and bridges before returning/resuming; a later cleanup error must not replace the original failure/panic. Keep bridge receivers alive through backend shutdown, then stop the bridge tasks.
 - `shutdown.rs` owns the one retained shutdown notification: Unix INT/TERM/HUP/QUIT; Windows interrupt/break/close/logoff/shutdown. Do not install additional listeners in CLI/views. KILL/STOP cannot be trapped.
 - Never wait indefinitely on uncancellable stdin reads while releasing Tokio.
-- `tray.rs` owns the Open/Notifications/Quit menu, embedded `pkg/logos/yach_tray.png` default art, and bounded typed desktop-action callbacks. The frontend retains the tray for its event loop; native worker callbacks never mutate GPUI directly.
+- `tray.rs` owns the tray icon, embedded `pkg/logos/yach_tray.png` art, menu construction, and bounded typed desktop-action callbacks. The frontend retains the tray and applies its state in the event loop; native worker callbacks never mutate GPUI directly.
 
 ## Configuration and logs
 

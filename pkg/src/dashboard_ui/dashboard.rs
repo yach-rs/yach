@@ -103,8 +103,8 @@ pub(crate) struct Dashboard {
     domains: Option<DomainServices>,
     tickets: Option<Vec<TicketRow>>,
     projects: Option<ProjectLoadResult>,
-    /// The project collection shown; `None` shows every project.
-    machine_kind: Option<ProjectMachineKind>,
+    /// The project collection shown.
+    machine_kind: ProjectMachineKind,
     controls: Vec<(TicketId, Entity<ContinueIn>)>,
     controls_dirty: bool,
     controls_scheduled: bool,
@@ -147,7 +147,7 @@ impl Dashboard {
             domains,
             tickets: None,
             projects: None,
-            machine_kind: Some(ProjectMachineKind::UserRepository),
+            machine_kind: ProjectMachineKind::UserRepository,
             controls: Vec::new(),
             controls_dirty: false,
             controls_scheduled: false,
@@ -165,7 +165,7 @@ impl Dashboard {
     }
 
     /// Selects the local project collection shown by both dashboard surfaces.
-    pub(crate) fn set_machine_kind(&mut self, kind: Option<ProjectMachineKind>, cx: &mut Context<Self>) {
+    pub(crate) fn set_machine_kind(&mut self, kind: ProjectMachineKind, cx: &mut Context<Self>) {
         if self.machine_kind != kind {
             self.machine_kind = kind;
             self.sync_navigator(cx);
@@ -174,7 +174,7 @@ impl Dashboard {
     }
 
     fn shows(&self, kind: ProjectMachineKind) -> bool {
-        self.machine_kind.is_none_or(|shown| shown == kind)
+        self.machine_kind == kind
     }
 
     fn sync_navigator(&mut self, cx: &mut Context<Self>) {
@@ -974,7 +974,7 @@ fn dashboard_footer(deliveries: usize, projects: usize, cx: &Context<Dashboard>)
 
 #[cfg(test)]
 mod tests {
-    use gpui::{AppContext as _, TestAppContext};
+    use gpui::TestAppContext;
 
     use super::*;
 

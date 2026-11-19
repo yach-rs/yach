@@ -8,6 +8,7 @@ use serde_json::Value;
 use tokio::sync::watch;
 
 use aves::bus::BusRpcContext;
+use aves::bus::SetPeerConnectivityInput;
 use aves::config::{
     ConfigError, GetConfigSectionInput, RegisterSectionInput, SaveConfigSectionInput, SectionRegistration,
     dispatch_get_config_section, dispatch_save_config_section,
@@ -27,6 +28,8 @@ const KEYBINDING_OVERRIDES_SECTION: &str = "keybinding_overrides";
 const SHELL_STATE_SECTION: &str = "shell_state";
 const CONTINUE_IN_SECTION: &str = "continue_in";
 const CHAT_PROVIDER_SECTION: &str = "chat_provider";
+const TERMINAL_SECTION: &str = "terminal";
+static DESKTOP_SETTINGS_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 pub(crate) const RECORD_RETENTION_SECTION: &str = "record_retention";
 static CHAT_PROVIDER_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -122,11 +125,32 @@ pub(crate) struct ContinueSettings {
     pub(crate) editor_argv: Vec<String>,
 }
 
+/// Terminal launch and typography preferences; unset typography follows the application theme.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct TerminalSettings {
+    pub(crate) shell: String,
+    pub(crate) initial_command: String,
+    pub(crate) font_family: Option<String>,
+    pub(crate) font_size: Option<u16>,
+}
+
 pub(crate) async fn load_continue_settings(context: &BusRpcContext) -> Result<ContinueSettings, ConfigError> {
     let result = dispatch_get_config_section(
         context,
         GetConfigSectionInput {
             section: CONTINUE_IN_SECTION.to_owned(),
+        },
+    )
+    .await?;
+    Ok(serde_json::from_value(result.value)?)
+}
+
+pub(crate) async fn load_terminal_settings(context: &BusRpcContext) -> Result<TerminalSettings, ConfigError> {
+    let result = dispatch_get_config_section(
+        context,
+        GetConfigSectionInput {
+            section: TERMINAL_SECTION.to_owned(),
         },
     )
     .await?;
@@ -189,12 +213,14 @@ pub(crate) fn setup_config(config_dir: Option<PathBuf>) -> Result<PathBuf, YachE
 #[serde(default, deny_unknown_fields)]
 struct DesktopSettings {
     notifications_enabled: bool,
+    peer_connectivity_enabled: bool,
 }
 
 impl Default for DesktopSettings {
     fn default() -> Self {
         Self {
             notifications_enabled: true,
+            peer_connectivity_enabled: false,
         }
     }
 }
@@ -385,6 +411,8 @@ pub(crate) enum LastView {
     Chat(Option<DiscussSessionId>),
     Project(ProjectId),
     Ticket(TicketId),
+    /// The application-wide Terminal workspace.
+    Terminal,
 }
 
 /// Where the shell was; unreadable values reset rather than block startup.
@@ -407,24 +435,54 @@ fn last_view_or_dashboard<'de, D: Deserializer<'de>>(deserializer: D) -> Result<
 
 #[derive(Clone)]
 pub(crate) struct ConfigWatches {
+    pub(crate) terminal: watch::Receiver<Option<TerminalSettings>>,
     pub(crate) appearance: watch::Receiver<AppearanceSettings>,
     pub(crate) assistant_reading: watch::Receiver<AssistantReadingSettings>,
+    pub(crate) peer_connectivity: watch::Receiver<bool>,
     pub(crate) _keybinding_overrides: watch::Receiver<KeybindingOverridesSettings>,
     pub(crate) _shell_state: watch::Receiver<ShellStateSettings>,
     appearance_sender: watch::Sender<AppearanceSettings>,
     assistant_reading_sender: watch::Sender<AssistantReadingSettings>,
     keybinding_sender: watch::Sender<KeybindingOverridesSettings>,
     shell_state_sender: watch::Sender<ShellStateSettings>,
+    peer_connectivity_sender: watch::Sender<bool>,
 }
 
-pub(crate) async fn register(app: &YachBackend, enabled: watch::Sender<bool>) -> Result<ConfigWatches, ConfigError> {
+pub(crate) async fn register(
+    app: &YachBackend,
+    enabled: watch::Sender<bool>,
+    peer_connectivity: watch::Sender<bool>,
+) -> Result<ConfigWatches, ConfigError> {
     let service = app.config_registration_service();
     let live = enabled.clone();
-    let registration =
-        SectionRegistration::new::<DesktopSettings>(SECTION)?.on_change::<DesktopSettings, _, _>(move |_, after| {
+    let peer_connectivity_receiver = peer_connectivity.subscribe();
+    let peer_live = peer_connectivity.clone();
+    let peer_service = app.bus_sudo_service();
+    let registration = SectionRegistration::new::<DesktopSettings>(SECTION)?
+        .before_write::<DesktopSettings, _, _>(move |before, after| {
+            let service = peer_service.clone();
+            async move {
+                if before.peer_connectivity_enabled != after.peer_connectivity_enabled {
+                    service
+                        .set_peer_connectivity(SetPeerConnectivityInput {
+                            enabled: after.peer_connectivity_enabled,
+                        })
+                        .await
+                        .map_err(|error| ConfigError::OwnerUpdate {
+                            section: SECTION.to_owned(),
+                            reason: error.to_string(),
+                            code: Some("PeerConnectivityUpdate".to_owned()),
+                        })?;
+                }
+                Ok(())
+            }
+        })
+        .on_change::<DesktopSettings, _, _>(move |_, after| {
             let enabled = live.clone();
+            let peer_connectivity = peer_live.clone();
             async move {
                 enabled.send_replace(after.notifications_enabled);
+                peer_connectivity.send_replace(after.peer_connectivity_enabled);
                 Ok(())
             }
         });
@@ -436,6 +494,18 @@ pub(crate) async fn register(app: &YachBackend, enabled: watch::Sender<bool>) ->
         .register_section(RegisterSectionInput { registration })
         .await?;
     let registration = SectionRegistration::new::<ContinueSettings>(CONTINUE_IN_SECTION)?;
+    service
+        .register_section(RegisterSectionInput { registration })
+        .await?;
+    let (terminal_sender, terminal) = watch::channel(None);
+    let registration = SectionRegistration::new::<TerminalSettings>(TERMINAL_SECTION)?
+        .on_change::<TerminalSettings, _, _>(move |_, after| {
+            let sender = terminal_sender.clone();
+            async move {
+                sender.send_replace(Some(after));
+                Ok(())
+            }
+        });
     service
         .register_section(RegisterSectionInput { registration })
         .await?;
@@ -457,14 +527,17 @@ pub(crate) async fn register(app: &YachBackend, enabled: watch::Sender<bool>) ->
     register_keybinding_section(app, keybinding_sender.clone()).await?;
     register_section::<ShellStateSettings>(app, SHELL_STATE_SECTION, shell_state_sender.clone()).await?;
     Ok(ConfigWatches {
+        terminal,
         appearance,
         assistant_reading,
+        peer_connectivity: peer_connectivity_receiver,
         _keybinding_overrides: keybinding_overrides,
         _shell_state: shell_state,
         appearance_sender,
         assistant_reading_sender,
         keybinding_sender,
         shell_state_sender,
+        peer_connectivity_sender: peer_connectivity,
     })
 }
 
@@ -482,6 +555,19 @@ pub(crate) async fn load_config(
     .await?;
     let settings: DesktopSettings = serde_json::from_value(result.value)?;
     enabled.send_replace(settings.notifications_enabled);
+    app.bus_sudo_service()
+        .set_peer_connectivity(SetPeerConnectivityInput {
+            enabled: settings.peer_connectivity_enabled,
+        })
+        .await
+        .map_err(|error| ConfigError::OwnerUpdate {
+            section: SECTION.to_owned(),
+            reason: error.to_string(),
+            code: Some("PeerConnectivityUpdate".to_owned()),
+        })?;
+    watches
+        .peer_connectivity_sender
+        .send_replace(settings.peer_connectivity_enabled);
     watches
         .appearance_sender
         .send_replace(load_appearance_section(app).await?);
@@ -726,13 +812,33 @@ where
 }
 
 pub(crate) async fn set_notifications(app: &YachBackend, enabled: bool) -> Result<(), ConfigError> {
+    update_desktop_settings(app, |settings| settings.notifications_enabled = enabled).await
+}
+
+pub(crate) async fn set_peer_connectivity_settings(app: &YachBackend, enabled: bool) -> Result<(), ConfigError> {
+    update_desktop_settings(app, |settings| settings.peer_connectivity_enabled = enabled).await
+}
+
+async fn update_desktop_settings(
+    app: &YachBackend,
+    change: impl FnOnce(&mut DesktopSettings),
+) -> Result<(), ConfigError> {
+    let _guard = DESKTOP_SETTINGS_WRITE.lock().await;
+    let context = &app.harness_connection().bus_requests;
+    let result = dispatch_get_config_section(
+        context,
+        GetConfigSectionInput {
+            section: SECTION.to_owned(),
+        },
+    )
+    .await?;
+    let mut settings: DesktopSettings = serde_json::from_value(result.value)?;
+    change(&mut settings);
     dispatch_save_config_section(
-        &app.harness_connection().bus_requests,
+        context,
         SaveConfigSectionInput {
             section: SECTION.to_owned(),
-            value: serde_json::to_value(DesktopSettings {
-                notifications_enabled: enabled,
-            })?,
+            value: serde_json::to_value(settings)?,
         },
     )
     .await?;
@@ -761,15 +867,18 @@ mod tests {
     fn notifications_default_to_enabled() {
         let settings: DesktopSettings = serde_json::from_str("{}").unwrap();
         assert!(settings.notifications_enabled);
+        assert!(!settings.peer_connectivity_enabled);
     }
 
     #[test]
     fn disabled_notifications_survive_serialization() {
         let settings = DesktopSettings {
             notifications_enabled: false,
+            peer_connectivity_enabled: true,
         };
         let restored: DesktopSettings = serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
         assert!(!restored.notifications_enabled);
+        assert!(restored.peer_connectivity_enabled);
     }
 
     #[test]
@@ -877,6 +986,7 @@ mod tests {
             LastView::Chat(Some(corv::DiscussSessionId::new())),
             LastView::Project(ProjectId("project-1".to_owned())),
             LastView::Ticket(TicketId("ticket-1".to_owned())),
+            LastView::Terminal,
         ] {
             let settings = ShellStateSettings {
                 first_launch_complete: true,

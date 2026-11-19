@@ -1,38 +1,65 @@
 use image::imageops::FilterType;
 use image::{ImageFormat, load_from_memory_with_format};
 use tokio::sync::mpsc;
-use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use crate::application_runtime::DesktopAction;
-use crate::application_ui::labels::tray::{
-    APPLICATION_NAME, TRAY_MENU_NOTIFICATIONS_ID, TRAY_MENU_NOTIFICATIONS_LABEL, TRAY_MENU_OPEN_ID,
-    TRAY_MENU_OPEN_LABEL, TRAY_MENU_QUIT_ID, TRAY_MENU_QUIT_LABEL,
-};
+use crate::application_ui::labels::tray as labels;
 use crate::utils::error::YachError;
 
 pub(crate) struct Tray {
     _icon: TrayIcon,
     notifications: CheckMenuItem,
+    agents: CheckMenuItem,
+    peer_connectivity: CheckMenuItem,
 }
 
 impl Tray {
-    pub(crate) fn new(actions: mpsc::Sender<DesktopAction>, enabled: bool) -> Result<Self, YachError> {
+    pub(crate) fn new(
+        actions: mpsc::Sender<DesktopAction>,
+        notifications_enabled: bool,
+        peer_connectivity_enabled: bool,
+    ) -> Result<Self, YachError> {
         let menu = Menu::new();
-        let open = MenuItem::with_id(TRAY_MENU_OPEN_ID, TRAY_MENU_OPEN_LABEL, true, None);
+        let open = MenuItem::with_id(labels::TRAY_MENU_OPEN_ID, labels::TRAY_MENU_OPEN_LABEL, true, None);
 
-        let notifications = CheckMenuItem::with_id(
-            TRAY_MENU_NOTIFICATIONS_ID,
-            TRAY_MENU_NOTIFICATIONS_LABEL,
-            true,
-            enabled,
+        let first_separator = PredefinedMenuItem::separator();
+        let agents = CheckMenuItem::with_id(
+            labels::TRAY_MENU_AGENTS_ID,
+            labels::TRAY_MENU_AGENTS_LABEL,
+            false,
+            false,
             None,
         );
-        let quit = MenuItem::with_id(TRAY_MENU_QUIT_ID, TRAY_MENU_QUIT_LABEL, true, None);
+        let peer_connectivity = CheckMenuItem::with_id(
+            labels::TRAY_MENU_PEER_ID,
+            labels::TRAY_MENU_PEER_LABEL,
+            true,
+            peer_connectivity_enabled,
+            None,
+        );
+        let notifications = CheckMenuItem::with_id(
+            labels::TRAY_MENU_NOTIFICATIONS_ID,
+            labels::TRAY_MENU_NOTIFICATIONS_LABEL,
+            true,
+            notifications_enabled,
+            None,
+        );
+        let second_separator = PredefinedMenuItem::separator();
+        let quit = MenuItem::with_id(labels::TRAY_MENU_QUIT_ID, labels::TRAY_MENU_QUIT_LABEL, true, None);
 
-        menu.append_items(&[&open, &notifications, &quit])?;
+        menu.append_items(&[
+            &open,
+            &first_separator,
+            &agents,
+            &peer_connectivity,
+            &notifications,
+            &second_separator,
+            &quit,
+        ])?;
         let icon = TrayIconBuilder::new()
-            .with_tooltip(APPLICATION_NAME)
+            .with_tooltip(labels::APPLICATION_NAME)
             .with_icon(tray_icon()?)
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
@@ -61,19 +88,39 @@ impl Tray {
         Ok(Self {
             _icon: icon,
             notifications,
+            agents,
+            peer_connectivity,
         })
     }
 
     pub(crate) fn set_notifications(&self, enabled: bool) {
         self.notifications.set_checked(enabled);
     }
+
+    pub(crate) fn set_agents(&self, enabled: bool) {
+        self.agents.set_checked(enabled);
+    }
+
+    pub(crate) fn set_agents_available(&self, available: bool) {
+        self.agents.set_enabled(available);
+    }
+
+    pub(crate) fn set_peer_connectivity(&self, enabled: bool) {
+        self.peer_connectivity.set_checked(enabled);
+    }
+
+    pub(crate) fn set_peer_connectivity_available(&self, available: bool) {
+        self.peer_connectivity.set_enabled(available);
+    }
 }
 
 fn menu_action(id: &str) -> Option<DesktopAction> {
     match id {
-        TRAY_MENU_OPEN_ID => Some(DesktopAction::Open),
-        TRAY_MENU_NOTIFICATIONS_ID => Some(DesktopAction::ToggleNotifications),
-        TRAY_MENU_QUIT_ID => Some(DesktopAction::Quit),
+        labels::TRAY_MENU_OPEN_ID => Some(DesktopAction::Open),
+        labels::TRAY_MENU_NOTIFICATIONS_ID => Some(DesktopAction::ToggleNotifications),
+        labels::TRAY_MENU_AGENTS_ID => Some(DesktopAction::ToggleDiscussServer),
+        labels::TRAY_MENU_PEER_ID => Some(DesktopAction::TogglePeerConnectivity),
+        labels::TRAY_MENU_QUIT_ID => Some(DesktopAction::Quit),
         _ => None,
     }
 }
@@ -98,12 +145,20 @@ mod tests {
 
     #[test]
     fn tray_actions_map_to_explicit_desktop_commands() {
-        assert_eq!(menu_action(TRAY_MENU_OPEN_ID), Some(DesktopAction::Open));
+        assert_eq!(menu_action(labels::TRAY_MENU_OPEN_ID), Some(DesktopAction::Open));
         assert_eq!(
-            menu_action(TRAY_MENU_NOTIFICATIONS_ID),
+            menu_action(labels::TRAY_MENU_NOTIFICATIONS_ID),
             Some(DesktopAction::ToggleNotifications)
         );
-        assert_eq!(menu_action(TRAY_MENU_QUIT_ID), Some(DesktopAction::Quit));
+        assert_eq!(
+            menu_action(labels::TRAY_MENU_AGENTS_ID),
+            Some(DesktopAction::ToggleDiscussServer)
+        );
+        assert_eq!(
+            menu_action(labels::TRAY_MENU_PEER_ID),
+            Some(DesktopAction::TogglePeerConnectivity)
+        );
+        assert_eq!(menu_action(labels::TRAY_MENU_QUIT_ID), Some(DesktopAction::Quit));
         assert_eq!(menu_action("unrecognized"), None);
     }
 

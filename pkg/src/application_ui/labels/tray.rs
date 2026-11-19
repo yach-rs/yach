@@ -1,8 +1,12 @@
 pub(crate) const APPLICATION_NAME: &str = "Yach";
 pub(crate) const TRAY_MENU_OPEN_ID: &str = "yach.open";
-pub(crate) const TRAY_MENU_OPEN_LABEL: &str = "Open Yach";
+pub(crate) const TRAY_MENU_OPEN_LABEL: &str = "Main Window";
 pub(crate) const TRAY_MENU_NOTIFICATIONS_ID: &str = "yach.notifications";
-pub(crate) const TRAY_MENU_NOTIFICATIONS_LABEL: &str = "Desktop Notifications";
+pub(crate) const TRAY_MENU_NOTIFICATIONS_LABEL: &str = "Desktop Alerts";
+pub(crate) const TRAY_MENU_AGENTS_ID: &str = "yach.agents";
+pub(crate) const TRAY_MENU_AGENTS_LABEL: &str = "Agents Connections";
+pub(crate) const TRAY_MENU_PEER_ID: &str = "yach.peer_connectivity";
+pub(crate) const TRAY_MENU_PEER_LABEL: &str = "Peer Connectivity";
 pub(crate) const TRAY_MENU_QUIT_ID: &str = "yach.quit";
 pub(crate) const TRAY_MENU_QUIT_LABEL: &str = "Quit";
 pub(crate) const TASK_COMPLETED_NOTIFICATION_TITLE: &str = "Yach task completed";

@@ -21,6 +21,6 @@ fn main() -> Result<(), YachError> {
 
         #[cfg(feature = "qa")]
         Some(Commands::Qa(command)) => run_qa(command, cli.verbose),
-        command => run_yach(cli.config, command, cli.verbose),
+        command => run_yach(cli.config, command, cli.verbose, cli.log_file),
     }
 }

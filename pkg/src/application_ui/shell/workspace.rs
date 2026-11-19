@@ -7,6 +7,7 @@ pub(crate) enum Workspace {
     Chat,
     Project,
     Ticket,
+    Terminal,
 }
 
 impl Workspace {
@@ -17,6 +18,7 @@ impl Workspace {
             Self::Chat => BindingWorkspace::Chat,
             Self::Project => BindingWorkspace::Project,
             Self::Ticket => BindingWorkspace::Ticket,
+            Self::Terminal => BindingWorkspace::Global,
             Self::Welcome => BindingWorkspace::Global,
         }
     }

@@ -63,6 +63,8 @@ impl Command for OpenProjectFlyover {
 static SHOW_MACHINE: &dyn Command = &ShowMachine;
 #[distributed_slice(COMMANDS)]
 static SHOW_AGENTS: &dyn Command = &ShowAgents;
+#[distributed_slice(COMMANDS)]
+static SHOW_TERMINAL: &dyn Command = &ShowTerminal;
 
 #[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
 #[action(namespace = yach, no_json)]
@@ -79,7 +81,7 @@ impl Command for ShowMachine {
         CommandScope::Global
     }
     fn default_shortcut(&self) -> Option<&'static str> {
-        None
+        Some("ctrl-1")
     }
     fn menu(&self) -> Option<MenuPlacement> {
         None
@@ -113,7 +115,7 @@ impl Command for ShowAgents {
         CommandScope::Global
     }
     fn default_shortcut(&self) -> Option<&'static str> {
-        None
+        Some("ctrl-2")
     }
     fn menu(&self) -> Option<MenuPlacement> {
         None
@@ -126,6 +128,40 @@ impl Command for ShowAgents {
         cx: &mut Context<YachUserInterface>,
     ) {
         shell.select_project_collection(WorkspaceChoice::Agents, cx);
+    }
+    fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
+        install_handler::<Self>(root, cx)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
+#[action(namespace = yach, no_json)]
+struct ShowTerminal;
+
+impl Command for ShowTerminal {
+    fn id(&self) -> &'static str {
+        "yach.show-terminal"
+    }
+    fn label(&self) -> &'static str {
+        switcher_labels::SELECT_TERMINAL
+    }
+    fn scope(&self) -> CommandScope {
+        CommandScope::Global
+    }
+    fn default_shortcut(&self) -> Option<&'static str> {
+        Some("ctrl-3")
+    }
+    fn menu(&self) -> Option<MenuPlacement> {
+        None
+    }
+    fn execute(
+        &self,
+        shell: &mut YachUserInterface,
+        _: CommandContext,
+        _: &mut Window,
+        cx: &mut Context<YachUserInterface>,
+    ) {
+        shell.select_terminal(cx);
     }
     fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
         install_handler::<Self>(root, cx)

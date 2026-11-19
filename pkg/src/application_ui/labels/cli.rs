@@ -3,6 +3,8 @@ use std::fmt::Display;
 pub(crate) const ABOUT: &str = "An application for reading and writing ... thoughtfully.";
 pub(crate) const CONFIG_HELP: &str = "Use a specific Yach configuration and data directory.";
 pub(crate) const VERBOSE_HELP: &str = "Enable verbose diagnostic logging.";
+pub(crate) const LOG_FILE_HELP: &str =
+    "Write logs to a daily-rotated file in Yach's data directory, keeping seven days.";
 pub(crate) const DAEMON_HELP: &str = "Run the complete runtime without opening a window.";
 pub(crate) const DAEMON_UNLOCK_HELP: &str = "Unlock a local root using a password read from the terminal.";
 pub(crate) const DAEMON_TTY_REQUIRED: &str = "Unlock requires a local interactive terminal.";

@@ -412,7 +412,7 @@ mod test {
             .iter()
             .map(|command| command.id())
             .collect::<Vec<_>>();
-        assert_eq!(ids.len(), 24);
+        assert_eq!(ids.len(), 25);
         for id in [
             "yach.start-new-session",
             "yach.just-do-it",
@@ -423,6 +423,7 @@ mod test {
             "yach.quit",
             "yach.back-to-project",
             "yach.show-everything",
+            "yach.show-terminal",
             "yach.project.edit-caches",
             "yach.project.open-execution-records",
             "yach.project.move-here",

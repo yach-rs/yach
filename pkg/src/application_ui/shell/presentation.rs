@@ -181,6 +181,10 @@ impl YachUserInterface {
                     .when_some(self.ticket_page.clone(), |this, page| this.child(page))
                     .when(self.ticket_page.is_none(), |this| this.child(labels::NO_TICKET))
                     .into_any_element(),
+                Workspace::Terminal => div()
+                    .size_full()
+                    .when_some(self.terminal.clone(), |this, page| this.child(page))
+                    .into_any_element(),
                 Workspace::Welcome => div().into_any_element(),
             })
             .into_any_element()

@@ -34,26 +34,17 @@ const MONITOR_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox=
 const BOT_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>"#;
 const TERMINAL_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/></svg>"#;
 const WRENCH_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>"#;
-const GRID_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg>"#;
-
-/// The workspace the pendant offers; Terminal and Workshop are shown but not yet available.
+/// The workspace the pendant offers; Workshop is shown but not yet available.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum WorkspaceChoice {
     Machine,
     Agents,
     Terminal,
     Workshop,
-    Dashboard,
 }
 
 impl WorkspaceChoice {
-    const ALL: [Self; 5] = [
-        Self::Machine,
-        Self::Agents,
-        Self::Terminal,
-        Self::Workshop,
-        Self::Dashboard,
-    ];
+    const ALL: [Self; 4] = [Self::Machine, Self::Agents, Self::Terminal, Self::Workshop];
 
     fn id(self) -> &'static str {
         match self {
@@ -61,7 +52,6 @@ impl WorkspaceChoice {
             Self::Agents => "workspace-agents",
             Self::Terminal => "workspace-terminal",
             Self::Workshop => "workspace-workshop",
-            Self::Dashboard => "workspace-dashboard",
         }
     }
 
@@ -71,7 +61,6 @@ impl WorkspaceChoice {
             Self::Agents => labels::AGENTS,
             Self::Terminal => labels::TERMINAL,
             Self::Workshop => labels::WORKSHOP,
-            Self::Dashboard => labels::DASHBOARD,
         }
     }
 
@@ -81,7 +70,6 @@ impl WorkspaceChoice {
             Self::Agents => labels::AGENTS_DESCRIPTION,
             Self::Terminal => labels::TERMINAL_DESCRIPTION,
             Self::Workshop => labels::WORKSHOP_DESCRIPTION,
-            Self::Dashboard => labels::DASHBOARD_DESCRIPTION,
         }
     }
 
@@ -91,7 +79,6 @@ impl WorkspaceChoice {
             Self::Agents => labels::SELECT_AGENTS,
             Self::Terminal => labels::SELECT_TERMINAL,
             Self::Workshop => labels::SELECT_WORKSHOP,
-            Self::Dashboard => labels::SELECT_DASHBOARD,
         }
     }
 
@@ -101,12 +88,11 @@ impl WorkspaceChoice {
             Self::Agents => BOT_ICON,
             Self::Terminal => TERMINAL_ICON,
             Self::Workshop => WRENCH_ICON,
-            Self::Dashboard => GRID_ICON,
         })
     }
 
     fn available(self) -> bool {
-        !matches!(self, Self::Terminal | Self::Workshop)
+        !matches!(self, Self::Workshop)
     }
 }
 

@@ -1,94 +1,100 @@
 ---
 title: Native UI Lifecycle
-description: How one Tokio backend runtime integrates with GPUI's main-thread window lifecycle, shared configuration watches, and retained workspaces.
+description: How one Tokio backend runtime integrates with GPUI's main-thread lifecycle, config watches, the tray, and retained shell workspaces.
 type: architecture
-updated: 2026-10-31
+updated: 2026-11-19
 references:
   - pkg/src/frontend.rs
   - pkg/src/application.rs
   - pkg/src/application_runtime/config.rs
+  - pkg/src/application_runtime/tray.rs
+  - pkg/src/application_runtime/mod.rs
   - pkg/src/application_ui/shell/view.rs
   - pkg/src/application_ui/shell/services.rs
+  - pkg/src/application_ui/shell/workspace.rs
+  - pkg/src/application_ui/shell/last_view.rs
   - pkg/src/application_ui/shell/presentation.rs
   - pkg/src/application_ui/overlays/coordinator.rs
 ---
 
-One Tokio runtime owns backend work. GPUI owns the main thread. `frontend.rs::run_yach_window` bridges them through a single `WindowRunOptions` bundle; no second runtime or frontend RPC layer exists. The shell hosts exactly **two workspaces**: `Delivery` and `Chat`.
+One Tokio runtime owns backend work. GPUI owns the main thread. `frontend.rs::run_yach_window` runs the GPUI loop from a single `WindowRunOptions` bundle. There is no second runtime and no frontend RPC layer.
 
-## ConfigWatches — four receivers
+## Startup
 
-`YachApplication::new` (application.rs) constructs the desktop notification watch **separately** from `ConfigWatches`:
+`main.rs` calls `application.rs::run_yach`, which calls `run_application`. `run_application` performs:
 
-```rust
-let (enabled, notifications) = watch::channel(true);
-```
+1. Builds the Tokio runtime and `Shutdown`, installs tracing, and resolves the config directory.
+2. Claims the instance (`YachInstance::claim`) and recovers pending adoption.
+3. Calls `YachApplication::new`. That creates the `notifications` watch (default `true`) and the `peer_connectivity` watch (default `false`). `YachBackend::new` constructs the backend without starting it. Then one shutdown-aware block runs `register_config(&app, enabled, peer_connectivity)`, `app.start()`, credential supply, and `load_config`, which loads stored values into the watches.
+4. Runs the operation through `with_shutdown`.
 
-`register_config(&app, enabled.clone())` wires the desktop section's `on_change` to push `notifications_enabled` into that sender. `ConfigWatches` carries **four** receivers:
+## Config watches
 
-- `appearance: watch::Receiver<AppearanceSettings>`
-- `assistant_reading: watch::Receiver<AssistantReadingSettings>`
-- `_keybinding_overrides: watch::Receiver<KeybindingOverridesSettings>`
-- `_shell_state: watch::Receiver<ShellStateSettings>`
+`ConfigWatches` (`application_runtime/config.rs`) carries five receivers: `appearance`, `assistant_reading`, `peer_connectivity`, `_keybinding_overrides`, and `_shell_state`.
 
-Notifications never flow through `ConfigWatches`. The `notifications: watch::Receiver<bool>` is threaded through `WindowRunOptions` into `UserInterfaceInputs`.
+Notifications are not in `ConfigWatches`. `YachApplication` keeps the `notifications` receiver and passes it to `Bridges`, `UserInterfaceInputs`, and `WindowRunOptions`.
+
+`register` registers these sections: `desktop`, `capabilities`, `continue_in`, `terminal`, `record_retention`, `chat_provider`, then `appearance`, `assistant_reading`, `keybinding_overrides`, and `shell_state`.
+
+- The `desktop` section holds `notifications_enabled` and `peer_connectivity_enabled`. Its `before_write` sends a changed peer-connectivity value to the owner before the save completes. Its `on_change` updates both watches.
+- `appearance`, `assistant_reading`, `keybinding_overrides`, and `shell_state` update their own watch in `on_change`. `terminal`, `continue_in`, `chat_provider`, `capabilities`, and `record_retention` have no watch and are read through Config on demand.
 
 ## UserInterfaceInputs
 
-`UserInterfaceInputs::new` (shell/services.rs) destructures `ConfigWatches` and adds the `notifications` receiver, `shell_state_writer`, backend, discuss bridge, credentials, and config directory. The `assistant_reading` receiver feeds the chat page's reading-preferences watch. Each window gets a clone holding fresh `watch::Receiver`s over the same underlying senders.
-
-## Startup inputs
-
-`register_config` registers four config sections: `appearance`, `assistant_reading`, `keybinding_overrides`, `shell_state`. Each section's `on_change` callback updates its watch sender. The desktop section's callback updates the **separate** `notifications` sender, not a `ConfigWatches` field.
+`UserInterfaceInputs::new` (`shell/services.rs`) takes the runtime handle, the notifications receiver, the `ConfigWatches`, the credential owner and supply, and the config directory. It creates one `UserInterfaceStateWriter` and builds `DomainServices` from the bus requests and sudo services. Each window receives a clone of these inputs from `YachApplication::ui_inputs`.
 
 ## Run loop
 
-`run_yach_window` builds `UserInterfaceInputs` once then enters `gpui_platform::application().run`:
+`run_yach_window` enters `gpui_platform::application().run`:
 
-1. `Tray::new(actions, *enabled.borrow())` — failure quits with a stored `YachError`.
-2. If `!headless`, `show_window` activates an existing window or constructs `YachUserInterface::new(inputs, cx)` and opens one 800×600 window.
-3. `cx.on_window_closed` quits when the last window closes.
-4. A `cx.spawn` async loop dispatches `DesktopAction::{Open, ToggleNotifications, Quit}` and shutdown.
+1. `Tray::new(actions, notifications, peer_connectivity)`. A failure stores the `YachError` and quits.
+2. Unless `headless`, `show_window` activates the first window or opens an 800×600 window through `YachUserInterface::new`. Command registry validation runs on every construction. Theme and keyboard initialization run once per process.
+3. `on_window_closed` quits when no windows remain. Closing a non-last window leaves the app running. There is no close-to-tray and no hidden window.
+4. A `cx.spawn` loop uses `tokio::select!` with `biased`. It handles shutdown, notification and peer watch changes, the two preference saves, Agents Connections status and saves, and `DesktopAction` requests. On exit it aborts its tasks and calls `cx.quit()`.
 
-`YachUserInterface::new` validates the command registry, then uses `EffectiveBindingProvider` as a process-level global guard: only the first call runs `theme_init` and `keyboard_init`. Subsequent windows reuse the globals.
+## Tray
+
+`application_runtime/tray.rs` owns the icon and menu. The menu has these items in order: **Main Window**, a separator, **Agents Connections** (check, disabled until status is known), **Peer Connectivity** (check), **Desktop Alerts** (check, id `yach.notifications`), a separator, and **Quit**. A left click sends `Open`. Tray callbacks only queue `DesktopAction` values with `try_send`. The frontend applies the state changes.
+
+## Preference and toggle behavior
+
+- **Desktop alerts (notifications).** One save runs at a time. A toggle during a save is kept as a coalesced `queued` value. When the save finishes, the tray shows the persisted value. A queued value is saved only if it differs from the persisted one.
+- **Peer connectivity.** Its item is disabled while a save runs. A toggle during a save resets the checkbox and is ignored. When the save finishes, the tray shows the persisted value and enables the item.
+- **Agents Connections.** It is enabled only when status is known and no save is pending. Toggling starts or stops the Discuss server through its bus dispatch. `track_agent_server` observes Discuss start and stop broadcasts and resyncs after a lag.
 
 ## Shell composition
 
-The shell hosts two workspaces: `Delivery` (dashboard with project navigator and ticket flyovers) and `Chat` (phase-independent chat session). `ShellState` tracks `last_workspace: Workspace` for session restoration. The `Delivery` workspace is the default; the `Chat` workspace is entered via `StartNewSession` command or delivery action.
+`Workspace` (`shell/workspace.rs`) has six cases: `Welcome`, `Dashboard`, `Chat`, `Project`, `Ticket`, and `Terminal`. Until first touch is finished, `select_workspace` refuses all but `Welcome`, and `open_overlay` refuses everything. While first touch is unfinished, the shell renders the launch splash or the current first-touch screen.
+
+The shell retains its pages: the Dashboard always, Chat when provided, and Project, Ticket, and Terminal pages after first use. A Project page is reused for the same project. A Ticket page is created each time a ticket opens. The Terminal page is described in the [Terminal workspace architecture](terminal-workspace.md).
+
+Saved views (`LastView`) restore at launch:
+
+- Chat reopens its saved session.
+- Project and Ticket open the Dashboard with `restore_view` pending. `restore_last_view` then opens the record. A missing record saves `Dashboard`. Another lookup failure keeps the saved view.
+- Terminal opens the Terminal only if the shell is still on the Dashboard.
 
 ## Daemon mode
 
-`headless: true` skips `show_window` entirely — no window, no onboarding. The tray and the action loop still run, so the process stays alive as a tray-only daemon.
-
-## Notification persistence
-
-The action loop keeps **one save in flight** plus a **coalesced `Option<desired>`**, not a FIFO queue:
-
-```rust
-Some(DesktopAction::ToggleNotifications) => {
-    desired = !desired;
-    if saves.is_empty() { save_notifications(&app, desired, &mut saves); }
-    else { queued = Some(desired); }
-    tray.set_notifications(*enabled.borrow());
-}
-```
-
-After a save resolves, the tray is reset to the **persisted** value. The queued desire is flushed only if it differs from that persisted value; otherwise it is discarded.
+`LaunchKind::Daemon` sets `headless`. No window is opened. The tray and the action loop still run. `daemon --unlock` runs `unlock_daemon` before the loop.
 
 ## Shell-state writer
 
-`UserInterfaceStateWriter::new` (coordinator.rs) spawns **one** worker on the existing Tokio runtime over an `mpsc::unbounded_channel`. `save` is fire-and-forget (sender is cloned, no new worker). `save_onboarding` attaches a oneshot to await persistence. The writer persists `ShellStateSettings { first_launch_complete, last_workspace }`.
-
-## Onboarding
-
-`complete_onboarding_after_presentation` guards with both `shell_state.first_launch_complete` and `onboarding_commit_attempted`. It spawns one async save; if the save returns `false`, the in-memory flag is left unchanged. `onboarding_commit_attempted` persists for the lifetime of this `YachUserInterface`, so Settings re-presented on the same view will not re-attempt.
+`UserInterfaceStateWriter::new` (`overlays/coordinator.rs`) starts one task on the Tokio runtime. It reads an unbounded channel of `ShellStateSettings`. `save` is fire-and-forget. `save_last_view` skips the write when the view is unchanged.
 
 ## Failure handling
 
 | Failure | Effect |
 |---|---|
-| Tray creation | stored in `Rc<RefCell<Option<YachError>>>`, `cx.quit()` |
-| `show_window` | same path, quit with error |
-| Notification save | `tracing::error!`; tray reflects persisted value; queued desire flushed if different |
-| Shell-state save | `tracing::error!`; onboarding flag unchanged |
+| Tray creation | Error stored, `cx.quit()` |
+| Window open | Error stored, loop breaks, quit |
+| Notification or peer save | `tracing::error!`; tray shows the persisted value |
+| Agents Connections request | `tracing::error!`; tray shows the last confirmed state |
 
-For the surfaces the window hosts, see [Overlay Lifecycle](overlay-lifecycle.md) and [Delivery Dashboard](delivery-dashboard.md). For chat session startup, see [Chat Session Lifecycle](chat-session-lifecycle.md). For appearance initialization, see [Appearance Runtime](appearance-runtime.md).
+## Related
+
+- [Terminal workspace](terminal-workspace.md) and its [guide](../guides/terminal-workspace.md)
+- [Overlay Lifecycle](overlay-lifecycle.md)
+- [Delivery Dashboard](delivery-dashboard.md)
+- [Chat Session Lifecycle](chat-session-lifecycle.md)
+- [Appearance Runtime](appearance-runtime.md)

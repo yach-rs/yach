@@ -11,7 +11,7 @@ use tokio::{
 
 use crate::application_runtime::{
     AppearanceSettings, AssistantReadingSettings, ConfigWatches, CredentialOwner, CredentialSupplyState,
-    KeybindingOverridesSettings, ShellStateSettings,
+    KeybindingOverridesSettings, ShellStateSettings, TerminalSettings,
 };
 use crate::backend::YachBackend;
 use crate::bridges::{DiscussBridge, watch_bus};
@@ -74,6 +74,7 @@ pub(crate) struct DomainServices {
     pub(crate) enclave_credentials: Option<Arc<dyn EnclaveCredentialService>>,
     pub(crate) publishing: Option<Arc<dyn PublishingSudoService>>,
     pub(crate) runtime: Handle,
+    pub(crate) terminal_settings: watch::Receiver<Option<TerminalSettings>>,
     subscribe: Arc<dyn Fn() -> broadcast::Receiver<YachBroadcast> + Send + Sync>,
     generation: watch::Sender<u64>,
 }
@@ -108,6 +109,7 @@ impl DomainServices {
             enclave_credentials: None,
             publishing: None,
             runtime,
+            terminal_settings: watch::channel(None).1,
             subscribe: Arc::new(move || broadcasts.subscribe()),
             generation,
         }
@@ -149,6 +151,7 @@ impl UserInterfaceInputs {
         let ConfigWatches {
             appearance,
             assistant_reading,
+            terminal,
             _keybinding_overrides: keybinding_overrides,
             _shell_state: shell_state,
             ..
@@ -165,6 +168,7 @@ impl UserInterfaceInputs {
             enclave_credentials: Some(application.enclave_credential_service()),
             publishing: Some(application.publishing_sudo_service()),
             runtime: runtime.clone(),
+            terminal_settings: terminal,
             subscribe: {
                 let application = Arc::clone(&application);
                 Arc::new(move || application.subscribe_broadcasts())

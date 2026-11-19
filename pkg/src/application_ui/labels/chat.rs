@@ -471,8 +471,6 @@ pub(crate) fn problem_seen(count: u32, last_at_ms: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone as _;
-
     use super::*;
 
     fn at(day: u32, hour: u32, minute: u32) -> DateTime<Local> {

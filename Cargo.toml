@@ -26,17 +26,17 @@ disallowed_types = "deny"
 vergen-gitcl = { version = "=10.0.3" }
 
 [dev-dependencies]
-aves = { package = "aves", version = "=0.20.0", features = ["test-support"] }
+aves = { package = "aves", version = "=0.21.0", features = ["test-support"] }
 gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
 iroh = { version = "=1.4.1" }
 
 [dependencies]
 # internal: `.cargo/local.toml` patches crates.io to a sibling Aves checkout when present.
-aves = { package = "aves", version = "=0.20.0" }
-corv = { package = "aves-corv", version = "=0.20.0" }
-kea = { package = "aves-kea", version = "=0.20.0" }
-tyto = { package = "aves-tyto", version = "=0.20.0" }
-aves-utils = { git = "https://github.com/aves-rs/aves", tag = "v0.20.0" }
+aves = { package = "aves", version = "=0.21.0" }
+corv = { package = "aves-corv", version = "=0.21.0" }
+kea = { package = "aves-kea", version = "=0.21.0" }
+tyto = { package = "aves-tyto", version = "=0.21.0" }
+aves-utils = { git = "https://github.com/aves-rs/aves", tag = "v0.21.0" }
 
 # external
 agent-client-protocol = { version = "=5.3.0", features = ["process", "schemars", "unstable_mcp_over_acp"] }
@@ -81,12 +81,14 @@ tempfile = { version = "=3.27.0" }
 tokio = { version = "=1.54.1", features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = { version = "=0.1.44" }
 tracing-subscriber = { version = "=0.3.23" }
+tracing-appender = { version = "=0.2.5" }
 turso = { version = "=0.8.3", default-features = false }
 notify-rust = { version = "=4.19.0" }
 base64 = { version = "=0.23.1" }
 parquet = { version = "=60.1.0", features = ["zstd"] }
 regex = { version = "=1.13.1" }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls"] }
+rio-vt = { version = "=0.5.32" }
 rhai = { version = "=1.27.0", features = ["internals"] }
 rspc = { version = "=0.4.1", features = ["typescript"] }
 schemars = { version = "=1.2.3", features = ["uuid1"] }

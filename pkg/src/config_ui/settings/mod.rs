@@ -8,6 +8,7 @@ mod identity;
 mod knowledge;
 mod machines;
 mod overlay;
+mod terminal;
 mod types;
 
 pub(crate) use discuss_provider::{ProviderEditEvent, ProviderEditor, view as build_provider_editor};

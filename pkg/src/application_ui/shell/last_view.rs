@@ -33,6 +33,7 @@ impl YachUserInterface {
         match (workspace, context) {
             (Workspace::Welcome, _) => None,
             (Workspace::Chat, _) => Some(LastView::Chat(chat_session)),
+            (Workspace::Terminal, _) => Some(LastView::Terminal),
             (Workspace::Project, CommandContext::Project(id)) => Some(LastView::Project(id.clone())),
             (Workspace::Ticket, CommandContext::Ticket { ticket_id, .. }) => Some(LastView::Ticket(ticket_id.clone())),
             _ => Some(LastView::Dashboard),
@@ -63,6 +64,12 @@ impl YachUserInterface {
     /// Reopens the saved project or ticket once launch finishes, unless the user already moved on.
     pub(super) fn restore_last_view(&mut self, cx: &mut Context<Self>) {
         let Some(view) = self.restore_view.take() else { return };
+        if matches!(view, LastView::Terminal) {
+            if self.workspace == Workspace::Dashboard {
+                self.select_terminal(cx);
+            }
+            return;
+        }
         let Some(domains) = self.runtime_services.domains.clone() else {
             return;
         };
@@ -109,7 +116,7 @@ async fn find(domains: &DomainServices, view: LastView) -> Found {
             Err(TicketError::NotFound) => Found::Missing,
             Err(_) => Found::Unavailable,
         },
-        LastView::Dashboard | LastView::Chat(_) => Found::Unavailable,
+        LastView::Dashboard | LastView::Chat(_) | LastView::Terminal => Found::Unavailable,
     }
 }
 
@@ -155,6 +162,10 @@ mod tests {
         assert_eq!(
             YachUserInterface::last_view_for(Workspace::Dashboard, &CommandContext::None, Some(session)),
             Some(LastView::Dashboard)
+        );
+        assert_eq!(
+            YachUserInterface::last_view_for(Workspace::Terminal, &CommandContext::None, None),
+            Some(LastView::Terminal)
         );
     }
 }

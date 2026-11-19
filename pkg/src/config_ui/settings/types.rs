@@ -12,9 +12,10 @@ pub(super) enum Area {
     Discuss,
     Accounts,
     Identity,
+    Terminal,
 }
 
-// Mounted composition is Flow, Desktop, Knowledge, Discuss, Accounts, Appearance, Identity.
+// Mounted composition is Flow, Desktop, Terminal, Knowledge, Discuss, Accounts, Appearance, Identity.
 // ORDER, per-area arrays, and mounting grow together; existing indices are never reshuffled.
 
 impl Area {
@@ -28,6 +29,7 @@ impl Area {
             Self::Discuss => 4,
             Self::Accounts => 5,
             Self::Identity => 6,
+            Self::Terminal => 7,
         }
     }
 
@@ -41,6 +43,7 @@ impl Area {
             Self::Discuss => "settings-area-discuss",
             Self::Accounts => "settings-area-accounts",
             Self::Identity => "settings-area-identity",
+            Self::Terminal => "settings-area-terminal",
         }
     }
 
@@ -54,6 +57,7 @@ impl Area {
             Self::Discuss => "settings-jump-discuss",
             Self::Accounts => "settings-jump-accounts",
             Self::Identity => "settings-jump-identity",
+            Self::Terminal => "settings-jump-terminal",
         }
     }
 
@@ -66,6 +70,7 @@ impl Area {
             Self::Discuss => labels::DISCUSS,
             Self::Accounts => labels::ACCOUNTS,
             Self::Identity => identity_labels::AREA_TITLE,
+            Self::Terminal => labels::TERMINAL_TITLE,
         }
     }
 }

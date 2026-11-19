@@ -14,6 +14,7 @@ mod frontend;
 mod gate;
 mod project;
 mod publishing;
+mod terminal_ui;
 mod ticket;
 mod ticket_ui;
 mod user;

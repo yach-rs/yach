@@ -20,7 +20,7 @@ use gpui_platform::{current_headless_renderer, current_platform};
 use log::{LevelFilter, set_max_level};
 
 use crate::application::{YachApplication, run_application};
-use crate::application_runtime::LaunchKind;
+use crate::application_runtime::{LaunchKind, LoggingConfig};
 use crate::frontend::open_ui_window;
 use crate::utils::error::YachError;
 
@@ -49,7 +49,7 @@ pub(super) fn run(
     let result = run_application(
         Some(paths.config.clone()),
         LaunchKind::Command,
-        verbose,
+        LoggingConfig::from_startup(verbose, false),
         |runtime, _, _| {
             if let Some(profile) = profile {
                 runtime

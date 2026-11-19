@@ -22,9 +22,11 @@ use crate::config_ui::edit::{
 };
 use crate::utils::error::YachError;
 
-use super::types::{Area, AreaView};
+use super::types::{Area, AreaView, action, hint, preference_row};
 
 pub(super) const AREA: Area = Area::Terminal;
+
+const CONTROL_WIDTH: f32 = 320.0;
 
 const SECTION: &str = "terminal";
 type FontSelect = SelectState<SearchableVec<String>>;
@@ -217,32 +219,21 @@ impl TerminalArea {
         }
     }
 
-    fn field(control: impl IntoElement, label: &'static str) -> impl IntoElement {
-        div().w_full().flex().flex_col().gap(px(8.0)).child(
-            div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(16.0))
-                .child(label)
-                .child(control),
-        )
-    }
-
-    fn text_field(input: &Entity<InputState>, label: &'static str, cx: &App) -> impl IntoElement {
-        Self::field(
+    fn text_field(
+        input: &Entity<InputState>,
+        label: &'static str,
+        hint_text: &'static str,
+        cx: &App,
+    ) -> impl IntoElement {
+        preference_row(
+            label,
+            Some(hint_text),
             Input::new(input)
                 .aria_label(label)
                 .min_h(px(32.0))
                 .rounded(px(2.0))
-                .bg(cx.theme().muted)
-                .border_1()
-                .border_color(cx.theme().border)
-                .w(px(360.0)),
-            label,
+                .w(px(CONTROL_WIDTH)),
+            cx,
         )
     }
 
@@ -260,16 +251,9 @@ impl TerminalArea {
         };
         let retry = snapshot.feedback == EditFeedback::Failed;
         div()
-            .when_some(message, |row, message| {
-                row.child(
-                    div()
-                        .text_size(rems(0.875))
-                        .text_color(cx.theme().muted_foreground)
-                        .child(message),
-                )
-            })
+            .when_some(message, |row, message| row.child(hint(message, cx)))
             .when(retry, |row| {
-                row.child(
+                row.child(action(
                     Button::new("settings-terminal-retry")
                         .text()
                         .label(labels::RETRY)
@@ -279,7 +263,7 @@ impl TerminalArea {
                             }
                             cx.notify();
                         })),
-                )
+                ))
             })
     }
 }
@@ -318,37 +302,52 @@ impl Render for TerminalArea {
             .flex()
             .flex_col()
             .gap(px(20.0))
-            .child(Self::text_field(shell, labels::TERMINAL_SHELL_LABEL, cx))
-            .child(Self::text_field(command, labels::TERMINAL_INITIAL_COMMAND_LABEL, cx))
-            .child(Self::field(
-                Select::new(font)
-                    .id("settings-terminal-font-family")
-                    .accessibility_label(labels::TERMINAL_FONT_FAMILY)
-                    .placeholder(labels::TERMINAL_FONT_DEFAULT)
-                    .cleanable(true)
-                    .min_h(px(32.0))
-                    .rounded(px(2.0))
-                    .bg(cx.theme().muted)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .w(px(360.0)),
-                labels::TERMINAL_FONT_FAMILY,
+            .child(Self::text_field(
+                shell,
+                labels::TERMINAL_SHELL_LABEL,
+                labels::TERMINAL_SHELL_HINT,
+                cx,
             ))
-            .child(Self::text_field(size, labels::TERMINAL_FONT_SIZE, cx))
+            .child(Self::text_field(
+                command,
+                labels::TERMINAL_INITIAL_COMMAND_LABEL,
+                labels::TERMINAL_INITIAL_COMMAND_HINT,
+                cx,
+            ))
+            .child(preference_row(
+                labels::TERMINAL_FONT_FAMILY,
+                None,
+                div().w(px(CONTROL_WIDTH)).child(
+                    Select::new(font)
+                        .id("settings-terminal-font-family")
+                        .accessibility_label(labels::TERMINAL_FONT_FAMILY)
+                        .placeholder(labels::TERMINAL_FONT_DEFAULT)
+                        .cleanable(true)
+                        .min_h(px(32.0))
+                        .rounded(px(2.0))
+                        .bg(cx.theme().muted)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .w_full(),
+                ),
+                cx,
+            ))
+            .child(Self::text_field(
+                size,
+                labels::TERMINAL_FONT_SIZE,
+                labels::TERMINAL_FONT_SIZE_HINT,
+                cx,
+            ))
             .when(self.size_invalid, |view| {
                 view.child(
                     div()
+                        .text_size(rems(0.875))
                         .text_color(cx.theme().danger)
                         .child(labels::TERMINAL_FONT_SIZE_INVALID),
                 )
             })
             .child(self.feedback(cx))
-            .child(
-                div()
-                    .text_size(rems(0.875))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(labels::TERMINAL_RESTART_NOTE),
-            )
+            .child(hint(labels::TERMINAL_RESTART_NOTE, cx))
     }
 }
 

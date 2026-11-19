@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use gpui::prelude::*;
-use gpui::{App, Context, IntoElement, Render, Window, div, px, rems};
+use gpui::{App, Context, IntoElement, Render, Window, div, px};
 use gpui_kit::component::{button::ButtonVariants as _, checkbox::Checkbox};
 use tokio::{runtime::Handle, sync::watch};
 
@@ -11,7 +11,7 @@ use crate::config_ui::edit::{
     ApplyBehavior, CommitTrigger, EditFeedback, EditSnapshot, LiveEditController, SaveFuture,
 };
 
-use super::types::{Area, AreaView};
+use super::types::{Area, AreaView, action, hint};
 
 pub(super) const AREA: Area = Area::Desktop;
 
@@ -93,11 +93,9 @@ impl Render for DesktopArea {
                             })),
                     ),
             )
-            .when_some(feedback, |row, text| {
-                row.child(div().text_size(rems(0.875)).child(text))
-            })
+            .when_some(feedback, |row, text| row.child(hint(text, cx)))
             .when(retry, |row| {
-                row.child(
+                row.child(action(
                     Button::new("settings-desktop-notifications-retry")
                         .text()
                         .label(labels::RETRY)
@@ -105,7 +103,7 @@ impl Render for DesktopArea {
                             this.retry();
                             cx.notify();
                         })),
-                )
+                ))
             })
     }
 }

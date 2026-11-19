@@ -1,3 +1,6 @@
+use gpui::{App, Div, IntoElement, SharedString, div, prelude::*, px, rems};
+use gpui_kit::component::ActiveTheme as _;
+
 use crate::application_ui::labels::identity as identity_labels;
 use crate::application_ui::labels::settings as labels;
 
@@ -73,4 +76,84 @@ impl Area {
             Self::Terminal => labels::TERMINAL_TITLE,
         }
     }
+}
+
+/// Supporting text beneath a label or after a change: smaller and muted.
+pub(super) fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_size(rems(0.875))
+        .text_color(cx.theme().muted_foreground)
+        .child(text.into())
+}
+
+/// Keeps an action at its own width, left-aligned, inside a stacked column.
+pub(super) fn action(button: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .child(button)
+}
+
+/// One aligned preference row: label and optional hint on the left, control on the right.
+pub(super) fn preference_row(
+    label: &'static str,
+    hint_text: Option<&'static str>,
+    control: impl IntoElement,
+    cx: &App,
+) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(24.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(label)
+                .when_some(hint_text, |column, text| column.child(hint(text, cx))),
+        )
+        .child(div().flex_shrink_0().child(control))
+}
+
+/// A label above its control, for stacked form fields.
+pub(super) fn labeled(label: &'static str, control: impl IntoElement, cx: &App) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(hint(label, cx))
+        .child(control)
+}
+
+/// Inset surface for an inline form opened inside an area: darker, square, thin edge.
+pub(super) fn form_panel(cx: &App) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(16.0))
+        .p(px(20.0))
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().background)
+}
+
+/// Right-aligned closing actions of a form.
+pub(super) fn form_actions() -> Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .justify_end()
+        .gap(px(8.0))
+        .pt(px(4.0))
 }

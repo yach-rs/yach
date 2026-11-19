@@ -13,13 +13,15 @@ use tyto::{
 use super::publishing::{PublishingCredentials, view as publishing_view};
 use crate::{
     application_runtime::{CredentialOwner, CredentialSupplyFailureKind, CredentialSupplyState},
-    application_ui::{components::Button, labels::accounts as labels},
+    application_ui::{components::Button, labels::accounts as labels, theme::ticket_heading},
     enclave::EnclaveCredentialService,
     publishing::PublishingSudoService,
     utils::error::YachError,
 };
 
-pub(in crate::config_ui::settings) const AREA: super::super::types::Area = super::super::types::Area::Accounts;
+use super::super::types::{Area, action, hint};
+
+pub(in crate::config_ui::settings) const AREA: Area = Area::Accounts;
 
 pub(in crate::config_ui::settings) struct AccountsServices {
     pub(in crate::config_ui::settings) owner: Arc<CredentialOwner>,
@@ -379,7 +381,8 @@ impl AccountsArea {
             .id(id)
             .anchor_scroll(Some(self.group_anchors[target.index()].clone()))
             .w_full()
-            .mb(px(16.0))
+            .pb(px(8.0))
+            .mb(px(8.0))
             .border_b_1()
             .border_color(cx.theme().border)
             .child(
@@ -391,7 +394,7 @@ impl AccountsArea {
                 .ghost()
                 .accessibility_label(labels::group_accessibility_label(title, count, &attention, open))
                 .rounded(px(2.0))
-                .min_h(px(32.0))
+                .min_h(px(66.0))
                 .w_full()
                 .child(
                     div()
@@ -405,10 +408,11 @@ impl AccountsArea {
                                 .flex()
                                 .flex_col()
                                 .items_start()
-                                .child(div().child(title))
-                                .child(div().text_sm().child(labels::connection_count(count))),
+                                .gap(px(2.0))
+                                .child(ticket_heading(title))
+                                .child(hint(labels::connection_count(count), cx)),
                         )
-                        .child(div().text_sm().child(attention)),
+                        .child(hint(attention, cx)),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle(email, cx))),
             )
@@ -416,16 +420,20 @@ impl AccountsArea {
                 this.child(
                     div()
                         .mt(px(12.0))
+                        .mb(px(8.0))
+                        .px(px(8.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.0))
                         .children(if rows.is_empty() {
                             vec![
-                                div()
-                                    .child(if email { labels::EMAIL_EMPTY } else { labels::CHAT_EMPTY })
+                                hint(if email { labels::EMAIL_EMPTY } else { labels::CHAT_EMPTY }, cx)
                                     .into_any_element(),
                             ]
                         } else {
                             rows
                         })
-                        .child(
+                        .child(action(
                             Button::new(if email {
                                 "accounts-add-email"
                             } else {
@@ -445,7 +453,7 @@ impl AccountsArea {
                                     this.add_chat(window, cx)
                                 }
                             })),
-                        )
+                        ))
                         .children(form)
                         .when_some(details, |view, details| view.child(details)),
                 )
@@ -486,10 +494,24 @@ impl Render for AccountsArea {
                     ))
                     .child(
                         Button::new("accounts-publishing-open")
-                            .label(labels::PUBLISHING_CREDENTIALS)
+                            .ghost()
+                            .rounded(px(2.0))
+                            .min_h(px(66.0))
+                            .w_full()
+                            .child(
+                                div()
+                                    .flex()
+                                    .w_full()
+                                    .items_center()
+                                    .child(ticket_heading(labels::PUBLISHING_CREDENTIALS)),
+                            )
                             .on_click(cx.listener(|this, _, window, cx| this.open_publishing(window, cx))),
                     )
-                    .children(self.publishing_form.clone()),
+                    .children(
+                        self.publishing_form
+                            .clone()
+                            .map(|form| div().px(px(8.0)).pb(px(8.0)).child(form)),
+                    ),
             )
             .into_any_element()
     }

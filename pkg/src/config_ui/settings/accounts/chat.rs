@@ -6,6 +6,7 @@ use gpui::prelude::*;
 use gpui::{App, Context, Entity, EventEmitter, IntoElement, Render, Subscription, Window, div, px};
 use gpui_kit::component::{
     ActiveTheme as _,
+    button::ButtonVariants as _,
     input::{Input, InputContentType, InputEvent, InputState},
     select::{Select, SelectEvent, SelectItem, SelectState},
 };
@@ -21,8 +22,11 @@ use zeroize::Zeroizing;
 
 use crate::{
     application_runtime::{CredentialOwner, MessagingCredentialsError},
-    application_ui::{components::Button, labels::accounts_chat as labels},
+    application_ui::{components::Button, labels::accounts_chat as labels, theme::ticket_heading},
+    config_ui::settings::types::{form_actions, form_panel, hint, labeled},
 };
+
+const FIELD_WIDTH: f32 = 420.0;
 
 type ProviderSelectState = SelectState<Vec<ProviderChoice>>;
 type UnitSelectState = SelectState<Vec<UnitChoice>>;
@@ -452,111 +456,126 @@ impl Render for ChatConnectionForm {
         } else {
             labels::TELEGRAM_TOKEN
         };
-        let mut view = div()
+        let mut view = form_panel(cx)
             .id("settings-chat-add")
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(labels::TITLE)
+                    .child(ticket_heading(labels::TITLE))
                     .child(
                         Button::new("chat-cancel")
+                            .outline()
                             .label(labels::CANCEL)
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_form(cx))),
                     ),
             )
-            .child(labels::PROVIDER)
-            .child(
-                Select::new(&self.provider_select)
-                    .id("chat-provider")
-                    .accessibility_label(labels::PROVIDER)
-                    .min_h(px(32.0))
-                    .rounded(px(2.0))
-                    .bg(cx.theme().muted)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .w(px(280.0)),
-            )
-            .child(if matches!(self.provider, Provider::Slack) {
-                labels::SLACK_GUIDANCE
-            } else {
-                labels::TELEGRAM_GUIDANCE
-            })
-            .child(
-                div().child(labels::NAME).child(
-                    Input::new(&self.name)
-                        .aria_label(labels::NAME)
+            .child(labeled(
+                labels::PROVIDER,
+                div().w(px(FIELD_WIDTH)).child(
+                    Select::new(&self.provider_select)
+                        .id("chat-provider")
+                        .accessibility_label(labels::PROVIDER)
                         .min_h(px(32.0))
                         .rounded(px(2.0))
-                        .w(px(360.0)),
+                        .bg(cx.theme().muted)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .w_full(),
                 ),
-            );
+                cx,
+            ))
+            .child(hint(
+                if matches!(self.provider, Provider::Slack) {
+                    labels::SLACK_GUIDANCE
+                } else {
+                    labels::TELEGRAM_GUIDANCE
+                },
+                cx,
+            ))
+            .child(labeled(
+                labels::NAME,
+                Input::new(&self.name)
+                    .aria_label(labels::NAME)
+                    .min_h(px(32.0))
+                    .rounded(px(2.0))
+                    .w(px(FIELD_WIDTH)),
+                cx,
+            ));
         if matches!(self.provider, Provider::Slack) {
-            view = view.child(div().child(labels::APP_TOKEN).child(app));
+            view = view.child(labeled(labels::APP_TOKEN, app.w(px(FIELD_WIDTH)), cx));
         }
         view = view
-            .child(
-                div().child(bot_label).child(
-                    Input::new(&self.bot_token)
-                        .content_type(InputContentType::Password)
-                        .mask_toggle()
-                        .aria_label(bot_label)
-                        .min_h(px(32.0))
-                        .rounded(px(2.0))
-                        .w(px(360.0)),
-                ),
-            )
-            .child(labels::RETENTION)
-            .child(
-                Input::new(&self.retention)
-                    .aria_label(labels::RETENTION_AMOUNT)
+            .child(labeled(
+                bot_label,
+                Input::new(&self.bot_token)
+                    .content_type(InputContentType::Password)
+                    .mask_toggle()
+                    .aria_label(bot_label)
                     .min_h(px(32.0))
                     .rounded(px(2.0))
-                    .w(px(360.0)),
-            )
-            .child(
-                Select::new(&self.unit_select)
-                    .id("chat-retention-unit")
-                    .accessibility_label(labels::RETENTION_UNIT)
-                    .min_h(px(32.0))
-                    .rounded(px(2.0))
-                    .bg(cx.theme().muted)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .w(px(160.0)),
-            )
-            .child(
+                    .w(px(FIELD_WIDTH)),
+                cx,
+            ))
+            .child(labeled(
+                labels::RETENTION,
                 div()
                     .flex()
+                    .flex_row()
+                    .items_center()
                     .gap(px(8.0))
                     .child(
-                        Button::new("chat-test")
-                            .label(match self.feedback {
-                                Feedback::Checking => labels::CHECKING,
-                                _ => labels::TEST,
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| this.test(cx))),
+                        Input::new(&self.retention)
+                            .aria_label(labels::RETENTION_AMOUNT)
+                            .min_h(px(32.0))
+                            .rounded(px(2.0))
+                            .w(px(FIELD_WIDTH - 168.0)),
                     )
                     .child(
-                        Button::new("chat-save")
-                            .label(labels::SAVE)
-                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                        div().w(px(160.0)).child(
+                            Select::new(&self.unit_select)
+                                .id("chat-retention-unit")
+                                .accessibility_label(labels::RETENTION_UNIT)
+                                .min_h(px(32.0))
+                                .rounded(px(2.0))
+                                .bg(cx.theme().muted)
+                                .border_1()
+                                .border_color(cx.theme().border)
+                                .w_full(),
+                        ),
                     ),
-            );
+                cx,
+            ));
         match self.feedback {
-            Feedback::Checking => view = view.child(labels::CHECKING),
-            Feedback::Passed => view = view.child(labels::PASSED),
-            Feedback::Failed => view = view.child(labels::FAILED),
+            Feedback::Checking => view = view.child(hint(labels::CHECKING, cx)),
+            Feedback::Passed => view = view.child(hint(labels::PASSED, cx)),
+            Feedback::Failed => {
+                view = view.child(div().text_color(cx.theme().danger).child(labels::FAILED));
+            }
             Feedback::Idle => {}
         }
         if let Some(error) = self.error {
-            view = view.child(error);
+            view = view.child(div().text_color(cx.theme().danger).child(error));
         }
-        view
+        view.child(
+            form_actions()
+                .child(
+                    Button::new("chat-test")
+                        .outline()
+                        .label(match self.feedback {
+                            Feedback::Checking => labels::CHECKING,
+                            _ => labels::TEST,
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| this.test(cx))),
+                )
+                .child(
+                    Button::new("chat-save")
+                        .primary()
+                        .label(labels::SAVE)
+                        .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                ),
+        )
     }
 }
 

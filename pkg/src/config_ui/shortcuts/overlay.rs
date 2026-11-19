@@ -1,6 +1,9 @@
 use std::rc::Rc;
 
-use gpui::{App, Context, Entity, FocusHandle, Focusable as _, Role, Subscription, Window, div, prelude::*, px, rems};
+use gpui::{
+    App, ClickEvent, Context, Entity, FocusHandle, Focusable as _, KeyDownEvent, Role, Subscription, Window, div,
+    prelude::*, px,
+};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, FocusTrapElement as _, button::ButtonVariants as _};
 use tokio::runtime::Handle;
 
@@ -12,6 +15,7 @@ use super::types::{BindingDraft, BindingKey, CloseHandler, LoadState};
 use crate::application_ui::{
     components::{Button, InputEvent, InputState},
     labels::shortcuts as labels,
+    theme::page_heading,
 };
 
 /// The native, retained Keyboard Shortcuts overlay and its local editor state.
@@ -86,6 +90,14 @@ impl KeyboardShortcuts {
         cx.notify();
     }
 
+    /// Selects the row; a double-click or keyboard activation also opens its editor.
+    pub(super) fn activate_binding(&mut self, key: BindingKey, event: &ClickEvent, cx: &mut Context<Self>) {
+        self.select_binding(key, cx);
+        if event.click_count() >= 2 || event.is_keyboard() {
+            self.open_edit(key, cx);
+        }
+    }
+
     pub(super) fn clear_binding(&mut self, cx: &mut Context<Self>) {
         if let Some(draft) = self.draft.as_mut() {
             draft.keystrokes.clear();
@@ -129,9 +141,8 @@ impl Render for KeyboardShortcuts {
             });
 
         let title = div()
-            .text_size(rems(1.625))
             .text_color(cx.theme().foreground)
-            .child(labels::TITLE);
+            .child(page_heading(labels::TITLE));
 
         let header = div()
             .flex()
@@ -158,6 +169,17 @@ impl Render for KeyboardShortcuts {
             .flex_col()
             .bg(cx.theme().background)
             .p(px(48.0))
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "enter"
+                    && !event.keystroke.modifiers.modified()
+                    && this.draft.is_none()
+                    && !this.save_pending
+                    && let Some(key) = this.selected
+                {
+                    this.open_edit(key, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .child(header)
             .child(controls)
             .child(render(self, cx))

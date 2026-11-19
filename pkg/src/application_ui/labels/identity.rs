@@ -38,6 +38,7 @@ pub(crate) const ROTATION_DELIVERY_LOADING: &str = "Loading rotation delivery st
 pub(crate) const ROTATION_DELIVERY_FAILED: &str = "Rotation delivery status is unavailable. Retry to read it.";
 pub(crate) const ROTATION_DELIVERY_NONE: &str = "No rotation deliveries are currently pending.";
 pub(crate) const ROTATION_DELIVERY_PENDING: &str = "Rotation delivery awaiting these machines:";
+pub(crate) const ROTATION_DELIVERY_REFRESH: &str = "Check again";
 pub(crate) const PASSPHRASE: &str = "Passphrase";
 pub(crate) const MECHANISM_NAME: &str = "Mechanism name";
 pub(crate) const MECHANISMS_TITLE: &str = "Unlock mechanisms";

@@ -41,6 +41,7 @@ pub(crate) const PENDING_PEERS: &str = "Awaiting delivery to:";
 pub(crate) const REMOVAL_WARNING: &str = "A removed machine keeps anything it could already read.";
 pub(crate) const REMOVAL_STARTED: &str = "Machine removal recorded. Delivery will retry until complete.";
 pub(crate) const RETRY: &str = "Retry";
+pub(crate) const REFRESH: &str = "Check again";
 pub(crate) const PLACE_TITLE: &str = "Move stage to";
 pub(crate) const PLACE_FAILED: &str = "The stage couldn't be moved. Try again.";
 pub(crate) const PLACE_SAVED: &str = "Placement saved. Close this dialog to continue.";

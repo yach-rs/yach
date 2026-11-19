@@ -4,9 +4,10 @@ use std::sync::Arc;
 
 use agent_client_protocol::v1::schema::{EnvVariable, McpServer, McpServerStdio};
 use gpui::prelude::*;
-use gpui::{App, Context, Entity, EventEmitter, IntoElement, Render, Window, div, px};
+use gpui::{App, Context, Div, Entity, EventEmitter, IntoElement, Render, Window, div, px};
 use gpui_kit::component::{
-    Disableable as _,
+    ActiveTheme as _, Disableable as _,
+    button::ButtonVariants as _,
     input::{Input, InputContentType, InputEvent, InputState},
 };
 use serde_json::{Value, json};
@@ -22,7 +23,12 @@ use corv::{
 };
 
 use crate::application_runtime::{load_provider_image_dirs, save_provider_image_dir};
-use crate::application_ui::{components::Button, labels::discuss_settings as labels};
+use crate::application_ui::{
+    components::Button,
+    labels::discuss_settings as labels,
+    theme::{mono_text, ticket_heading},
+};
+use crate::config_ui::settings::types::{action, labeled};
 use crate::utils::error::YachError;
 
 const SECTION: &str = "discuss";
@@ -569,27 +575,14 @@ impl Render for ProviderEditor {
         );
         let id = self.provider_name.clone();
         let mut root = div()
+            .w_full()
             .flex()
             .flex_col()
-            .gap(px(8.0))
-            .child(labels::PROVIDER_EDIT);
+            .gap(px(12.0))
+            .child(ticket_heading(labels::PROVIDER_EDIT));
         let identifier_view = identifier.map_or_else(
-            || {
-                div()
-                    .child(labels::PROVIDER_IDENTIFIER)
-                    .child(self.provider_name.clone())
-                    .into_any_element()
-            },
-            |input| {
-                div()
-                    .child(labels::PROVIDER_IDENTIFIER)
-                    .child(
-                        Input::new(&input)
-                            .aria_label(labels::PROVIDER_IDENTIFIER)
-                            .w(px(320.0)),
-                    )
-                    .into_any_element()
-            },
+            || labeled(labels::PROVIDER_IDENTIFIER, mono_text(self.provider_name.clone()), cx),
+            |input| field(labels::PROVIDER_IDENTIFIER, Input::new(&input), cx),
         );
         root = root.child(identifier_view);
         let mut fields = vec![(labels::SERVER_NAME, name, false)];
@@ -624,32 +617,20 @@ impl Render for ProviderEditor {
             } else {
                 Input::new(&input)
             };
-            root = root.child(
-                div()
-                    .child(label)
-                    .child(control.aria_label(label).w(px(480.0))),
-            );
+            root = root.child(field(label, control, cx));
         }
-        root = root.child(
-            div().child(labels::DEFAULT_SESSION_CONFIG).child(
-                Input::new(&self.json_input(window, cx))
-                    .aria_label(labels::DEFAULT_SESSION_CONFIG)
-                    .w(px(480.0)),
-            ),
-        );
-        root = root.child(
-            div().child(labels::WORKSPACE_COPY_SOURCES).child(
-                Input::new(&self.sources_input(window, cx))
-                    .aria_label(labels::WORKSPACE_COPY_SOURCES)
-                    .w(px(480.0)),
-            ),
-        );
+        let session_config = self.json_input(window, cx);
+        let copy_sources = self.sources_input(window, cx);
+        root = root
+            .child(field(labels::DEFAULT_SESSION_CONFIG, Input::new(&session_config), cx))
+            .child(field(labels::WORKSPACE_COPY_SOURCES, Input::new(&copy_sources), cx));
         if let Some(error) = &self.field_error {
-            root = root.child(error.clone());
+            root = root.child(div().text_color(cx.theme().danger).child(error.clone()));
         }
         if let Some(error) = &self.submit_error {
             root = root.child(
                 div()
+                    .text_color(cx.theme().danger)
                     .child(labels::PROVIDER_SAVE_FAILED)
                     .child(error.to_string()),
             );
@@ -661,23 +642,33 @@ impl Render for ProviderEditor {
                         .child(labels::PROVIDER_CONFIRMATION_FAILED)
                         .when_some(self.refresh_error.as_ref(), |row, error| row.child(error.to_string())),
                 )
-                .child(
+                .child(action(
                     Button::new(labels::provider_control_id(&id, "refresh"))
+                        .outline()
                         .label(labels::PROVIDER_REFRESH_RETRY)
                         .on_click(cx.listener(|this, _, _, cx| this.refresh_authoritative(cx))),
-                );
+                ));
         }
         root.child(
-            Button::new(labels::provider_control_id(&id, "save"))
-                .label(if self.saving {
-                    labels::PENDING
-                } else {
-                    labels::SAVE_PROVIDER
-                })
-                .disabled(self.pending_confirmation.is_some())
-                .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+            action(
+                Button::new(labels::provider_control_id(&id, "save"))
+                    .primary()
+                    .label(if self.saving {
+                        labels::PENDING
+                    } else {
+                        labels::SAVE_PROVIDER
+                    })
+                    .disabled(self.pending_confirmation.is_some())
+                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+            )
+            .pt(px(4.0)),
         )
     }
+}
+
+/// One provider field: its label above a full-width input.
+fn field(label: &'static str, control: Input, cx: &App) -> Div {
+    labeled(label, control.aria_label(label).w_full(), cx)
 }
 
 impl ProviderEditor {

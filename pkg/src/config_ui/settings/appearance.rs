@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use gpui::prelude::*;
-use gpui::{App, Context, Entity, IntoElement, Render, Subscription, Window, div, px, rems};
+use gpui::{App, Context, Entity, IntoElement, Render, Subscription, Window, div, px};
 use gpui_kit::component::{
     ActiveTheme as _,
     button::ButtonVariants as _,
@@ -24,7 +24,9 @@ use crate::config_ui::edit::{
     ApplyBehavior, CommitTrigger, EditFeedback, EditSnapshot, LiveEditController, save_section,
 };
 
-use super::types::{Area, AreaView};
+use super::types::{Area, AreaView, hint, preference_row as aligned_row};
+
+const CONTROL_WIDTH: f32 = 360.0;
 
 type ChoiceState = SelectState<SearchableVec<&'static str>>;
 
@@ -242,7 +244,7 @@ impl AppearanceArea {
 
     /// Two-part Compact | Comfortable toggle; the chosen part fills.
     fn switcher_toggle(&self, current: WorkspaceSwitcherStyle, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let mut toggle = div().w(px(260.0)).flex().flex_row().gap(px(2.0));
+        let mut toggle = div().w(px(CONTROL_WIDTH)).flex().flex_row().gap(px(2.0));
         for (id, label, style) in [
             (
                 "settings-switcher-compact",
@@ -297,23 +299,9 @@ impl AppearanceArea {
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(16.0))
-                    .child(label)
-                    .child(select),
-            )
+            .child(aligned_row(label, None, select, cx))
             .when_some(feedback, |row, text| {
-                let message = div()
-                    .text_size(rems(0.875))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(text);
+                let message = hint(text, cx);
                 row.child(if retry {
                     div()
                         .flex()
@@ -423,15 +411,17 @@ impl Render for AppearanceArea {
                     labels::COLOR_THEME,
                     // Kit Select uses its default dropdown popover surface; its public builder
                     // refines only the trigger, so this does not claim a shadow override.
-                    Select::new(theme_select)
-                        .id("settings-appearance-theme")
-                        .accessibility_label(labels::COLOR_THEME)
-                        .min_h(px(32.0))
-                        .rounded(px(2.0))
-                        .bg(cx.theme().muted)
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .w(px(260.0)),
+                    div().w(px(CONTROL_WIDTH)).child(
+                        Select::new(theme_select)
+                            .id("settings-appearance-theme")
+                            .accessibility_label(labels::COLOR_THEME)
+                            .min_h(px(32.0))
+                            .rounded(px(2.0))
+                            .bg(cx.theme().muted)
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .w_full(),
+                    ),
                     theme_feedback,
                     theme_retry,
                     cx,
@@ -440,15 +430,17 @@ impl Render for AppearanceArea {
             .child(
                 self.preference_row(
                     labels::TYPOGRAPHY,
-                    Select::new(typography_select)
-                        .id("settings-appearance-typography")
-                        .accessibility_label(labels::TYPOGRAPHY)
-                        .min_h(px(32.0))
-                        .rounded(px(2.0))
-                        .bg(cx.theme().muted)
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .w(px(260.0)),
+                    div().w(px(CONTROL_WIDTH)).child(
+                        Select::new(typography_select)
+                            .id("settings-appearance-typography")
+                            .accessibility_label(labels::TYPOGRAPHY)
+                            .min_h(px(32.0))
+                            .rounded(px(2.0))
+                            .bg(cx.theme().muted)
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .w_full(),
+                    ),
                     typography_feedback,
                     typography_retry,
                     cx,

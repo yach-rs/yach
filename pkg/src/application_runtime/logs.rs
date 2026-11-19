@@ -125,6 +125,7 @@ enum LogFileError {
     /// The platform reports no per-user data directory.
     NoDataDirectory,
     /// The log directory or file could not be created.
+    #[allow(dead_code)]
     Open(InitError),
 }
 

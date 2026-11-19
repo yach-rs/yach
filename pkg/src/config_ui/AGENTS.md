@@ -11,7 +11,7 @@ This is the single owner for application preferences and configuration screens. 
 
 ## Current inventory
 
-Six areas: Desktop, Flow, Knowledge, Discuss, Accounts, Appearance. `Area::index()` assigns stable array positions (Desktop=0, Flow=1, Appearance=2, Knowledge=3, Discuss=4, Accounts=5); `ORDER` in `overlay.rs` defines visual rendering order (Flow, Desktop, Knowledge, Discuss, Accounts, Appearance). The render loop walks `ORDER` and pulls `self.areas[area.index()]`. Do not assume `ORDER[i].index() == i`.
+Eight areas are mounted and seven sections are shown. `Area::index()` assigns stable array positions (Desktop=0, Flow=1, Appearance=2, Knowledge=3, Discuss=4, Accounts=5, Identity=6, Terminal=7); `ORDER` in `overlay.rs` defines the visual order: Discuss, Identity & machines, Tickets (the Flow area), Docs (the Knowledge area), App (the Appearance area, which also shows the Desktop area), Terminal, Accounts. Desktop has no section of its own. The render loop walks `ORDER` and pulls `self.areas[area.index()]`. Do not assume `ORDER[i].index() == i`.
 
 Knowledge and Discuss preference writes patch one field at a time via single-key JSON `Map` and `dispatch_save_config_section`. List fields (excluded_paths, allowed_extensions) encode per-row inputs to JSON arrays on blur; embedded delimiters are preserved through the encode/decode round trip.
 

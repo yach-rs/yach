@@ -1,8 +1,8 @@
 /// Search and execution state for the native command palette.
 use gpui::{
     Action, Anchor, Animation, AnimationExt as _, App, AppContext as _, Context, Div, ElementId, Entity, EventEmitter,
-    Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, Role, ScrollHandle,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, relative,
+    FluentBuilder as _, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
+    Role, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, relative,
 };
 use gpui_kit::component::Disableable;
 use gpui_kit::component::popover::Popover;
@@ -219,7 +219,8 @@ impl Render for CommandPaletteOverlay {
         let border_color = cx.theme().colors.border;
         let popover_background = cx.theme().colors.popover;
         let transition = self.transition;
-        let height = bounds.size.height.as_f32();
+        // Travel only far enough to clear the top edge, so the whole transition is visible motion.
+        let travel = panel_top + panel_height;
         let generation = transition.generation;
         let reduced_motion = transition.reduced_motion;
         let phase = transition.phase;
@@ -296,10 +297,10 @@ impl Render for CommandPaletteOverlay {
                 let identity = ElementId::Integer(generation);
                 match phase {
                     TransitionPhase::Entering => surface
-                        .with_animation(identity, animation, move |e, p| e.top(px(-height * (1.0 - p))))
+                        .with_animation(identity, animation, move |e, p| e.top(px(-travel * (1.0 - p))))
                         .into_any_element(),
                     TransitionPhase::Exiting => surface
-                        .with_animation(identity, animation, move |e, p| e.top(px(-height * p)))
+                        .with_animation(identity, animation, move |e, p| e.top(px(-travel * p)))
                         .into_any_element(),
                 }
             })
@@ -332,6 +333,8 @@ fn render_content(
     cx: &mut Context<gpui_kit::component::popover::PopoverState>,
 ) -> impl IntoElement {
     let muted = cx.theme().muted_foreground.opacity(0.72);
+    let selected_background = cx.theme().list_active;
+    let selected_border = cx.theme().list_active_border;
     let rows = if actions.is_empty() {
         div()
             .p_3()
@@ -381,7 +384,11 @@ fn render_content(
                             .shadow_none()
                             .role(Role::MenuItem)
                             .w_full()
+                            .border_1()
                             .selected(index == selected_index)
+                            .when(index == selected_index, |button| {
+                                button.bg(selected_background).border_color(selected_border)
+                            })
                             .disabled(reason.is_some())
                             .child(row)
                             .on_click(on_action)

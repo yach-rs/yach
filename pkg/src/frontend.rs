@@ -248,7 +248,11 @@ fn show_window(inputs: UserInterfaceInputs, cx: &mut App) -> Result<(), YachErro
 }
 
 /// Window class the desktop matches to Yach's launcher entry; development builds get their own.
-const APP_ID: &str = if cfg!(debug_assertions) { "me.yach.dev" } else { "me.yach" };
+const APP_ID: &str = if cfg!(debug_assertions) {
+    "me.yach.dev"
+} else {
+    "me.yach"
+};
 
 /// Opens Yach's shell in a new Kit-rooted window with the given bounds.
 pub(crate) fn open_ui_window(

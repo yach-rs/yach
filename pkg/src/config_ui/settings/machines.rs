@@ -2,7 +2,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use gpui::prelude::*;
-use gpui::{Context, Entity, IntoElement, Render, Task, WeakEntity, Window, div, px, rems};
+use gpui::{App, Context, Entity, IntoElement, Render, Task, WeakEntity, Window, div, px, rems};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _,
     button::ButtonVariants as _,
@@ -22,7 +22,9 @@ use aves::machine::{MachineStatus, OnlineState};
 use aves::messages::{CreateInvitationInput, FirstContactInput, ListPairingCandidatesInput, PairPeerInput};
 
 use super::identity::IdentityArea;
+use super::types::{action, hint};
 use crate::application_ui::labels::identity as identity_labels;
+use crate::application_ui::theme::{mono_text, ticket_heading};
 use crate::application_ui::{components::Button, labels::machines as labels};
 use crate::enclave::{EnclaveManagementService, ReadRootStateInput, RootStatus};
 use crate::project::{
@@ -475,18 +477,23 @@ impl MachinesView {
         input
     }
 
-    fn render_local(status: &MachineStatus) -> impl IntoElement {
+    fn render_local(status: &MachineStatus, cx: &App) -> impl IntoElement {
         div()
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(8.0))
-            .child(labels::THIS_MACHINE)
+            .gap(px(4.0))
+            .child(hint(labels::THIS_MACHINE, cx))
             .child(status.inventory.local.name.clone())
-            .child(labels::MACHINE_KEY)
-            .child(status.inventory.local.machine_key.clone())
-            .child(labels::LIVENESS_UNAVAILABLE)
-            .child(labels::ROOT_STATE_UNREPORTED)
+            .child(hint(labels::MACHINE_KEY, cx).mt(px(8.0)))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(mono_text(status.inventory.local.machine_key.clone())),
+            )
+            .child(hint(labels::LIVENESS_UNAVAILABLE, cx).mt(px(8.0)))
+            .child(hint(labels::ROOT_STATE_UNREPORTED, cx))
     }
 
     fn render_peers(&mut self, status: &MachineStatus, cx: &mut Context<Self>) -> gpui::Div {
@@ -501,7 +508,7 @@ impl MachinesView {
             .gap(px(8.0))
             .child(labels::admitted_count(peers.len()));
         if peers.is_empty() {
-            list = list.child(labels::NO_PEERS);
+            list = list.child(hint(labels::NO_PEERS, cx));
         } else {
             for (index, key) in peers.iter().enumerate() {
                 let issuer = key.parse::<MachineIssuerId>().ok();
@@ -509,10 +516,11 @@ impl MachinesView {
                     div()
                         .flex()
                         .flex_col()
-                        .child(key.clone())
-                        .child(online_note)
-                        .child(labels::ROOT_STATE_UNREPORTED)
-                        .child(
+                        .gap(px(4.0))
+                        .child(div().min_w_0().truncate().child(mono_text(key.clone())))
+                        .child(hint(online_note, cx))
+                        .child(hint(labels::ROOT_STATE_UNREPORTED, cx))
+                        .child(action(
                             Button::new(("settings-machines-remove", index))
                                 .text()
                                 .label(labels::REMOVE)
@@ -522,7 +530,7 @@ impl MachinesView {
                                         this.remove_machine(issuer.clone(), cx);
                                     }
                                 })),
-                        ),
+                        )),
                 );
             }
         }
@@ -552,26 +560,35 @@ impl MachinesView {
             let identity = self.identity.clone();
             list = list
                 .child(identity_labels::REMOVAL_ROTATION_SUGGESTION)
-                .child(
+                .child(action(
                     Button::new("settings-removal-rotate")
-                        .text()
+                        .outline()
                         .label(identity_labels::ROTATE)
                         .disabled(!self.invite_allowed)
                         .on_click(cx.listener(move |_, _, window, cx| {
                             let _ = identity.update(cx, |area, cx| area.open_rotation(window, cx));
                         })),
-                )
+                ))
                 .when(!self.invite_allowed, |list| {
                     list.child(identity_labels::REMOVAL_ROTATION_UNAVAILABLE)
                 });
         }
-        list = list.child(labels::REMOVAL_WARNING).child(
-            Button::new("settings-removal-refresh")
-                .text()
-                .label(labels::RETRY)
-                .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
-        );
-        list
+        list.child(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(16.0))
+                .child(hint(labels::REMOVAL_WARNING, cx))
+                .child(
+                    Button::new("settings-removal-refresh")
+                        .text()
+                        .label(labels::REFRESH)
+                        .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
+                ),
+        )
     }
 
     fn render_pairing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
@@ -585,31 +602,42 @@ impl MachinesView {
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .child(labels::PLAINTEXT_ROOT_GUIDANCE)
-            .when(!self.invite_allowed, |panel| panel.child(labels::INVITE_ROOT_REQUIRED))
-            .child(
+            .child(hint(labels::PLAINTEXT_ROOT_GUIDANCE, cx))
+            .when(!self.invite_allowed, |panel| {
+                panel.child(hint(labels::INVITE_ROOT_REQUIRED, cx))
+            })
+            .child(action(
                 Button::new("settings-machines-pair")
-                    .text()
+                    .outline()
                     .label(labels::PAIR)
                     .disabled(busy || !self.invite_allowed)
                     .on_click(cx.listener(|this, _, _, cx| this.invite(cx))),
-            )
-            .child(labels::ACCEPT_WARNING)
+            ))
+            .child(hint(labels::ACCEPT_WARNING, cx).mt(px(16.0)))
             .child(
-                Input::new(&input)
-                    .aria_label(labels::INVITATION)
-                    .disabled(busy),
-            )
-            .child(
-                Button::new("settings-machines-accept")
-                    .text()
-                    .label(labels::ACCEPT)
-                    .disabled(busy)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let text = input.read(cx).value().to_string();
-                        input.update(cx, |state, cx| state.set_value(String::new(), window, cx));
-                        this.accept(text, cx);
-                    })),
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        Input::new(&input)
+                            .aria_label(labels::INVITATION)
+                            .disabled(busy)
+                            .w_full(),
+                    )
+                    .child(
+                        Button::new("settings-machines-accept")
+                            .outline()
+                            .label(labels::ACCEPT)
+                            .disabled(busy)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let text = input.read(cx).value().to_string();
+                                input.update(cx, |state, cx| state.set_value(String::new(), window, cx));
+                                this.accept(text, cx);
+                            })),
+                    ),
             );
         panel = match &self.pairing {
             PairState::Idle => panel,
@@ -690,7 +718,7 @@ impl Render for MachinesView {
                     .flex()
                     .flex_col()
                     .gap(px(24.0))
-                    .child(Self::render_local(&status))
+                    .child(Self::render_local(&status, cx))
                     .child(
                         div()
                             .flex()
@@ -700,7 +728,7 @@ impl Render for MachinesView {
                             .child(Input::new(&input).aria_label(labels::NAME).w(px(220.0)))
                             .child(
                                 Button::new("settings-machines-rename")
-                                    .text()
+                                    .outline()
                                     .label(labels::RENAME)
                                     .disabled(matches!(self.rename, RenameState::Saving))
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -736,7 +764,7 @@ impl Render for MachinesView {
             .flex()
             .flex_col()
             .gap(px(16.0))
-            .child(labels::TITLE)
+            .child(ticket_heading(labels::TITLE))
             .child(body)
     }
 }

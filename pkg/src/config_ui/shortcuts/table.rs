@@ -1,4 +1,4 @@
-use gpui::{AnyElement, Context, ElementId, IntoElement, Keystroke, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, ElementId, IntoElement, Keystroke, div, prelude::*, px, rems};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Selectable as _, button::ButtonVariants as _};
 
@@ -7,6 +7,7 @@ use crate::application_ui::{
     BindingSource, EffectiveBinding, EffectiveBindingProvider,
     components::{Button, Input},
     labels::{chat as chat_labels, dashboard as dashboard_labels, shortcuts},
+    theme::mono_text,
 };
 use crate::utils::error::YachError;
 use crate::utils::host_os::host_os;
@@ -15,9 +16,11 @@ use super::editor::load_overrides;
 use super::overlay::KeyboardShortcuts;
 use super::types::{BindingKey, LoadState};
 
-const COLUMN_WIDTHS: [f32; 5] = [300.0, 180.0, 200.0, 150.0, 120.0];
-const COLUMN_GAP: f32 = 12.0;
-const TABLE_MIN_WIDTH: f32 = 300.0 + 180.0 + 200.0 + 150.0 + 120.0 + COLUMN_GAP * 4.0 + 16.0;
+/// The Action column grows from its width; the other columns keep theirs.
+const COLUMN_WIDTHS: [f32; 5] = [300.0, 160.0, 260.0, 200.0, 120.0];
+const COLUMN_GAP: f32 = 16.0;
+const ROW_INSET: f32 = 8.0;
+const TABLE_MIN_WIDTH: f32 = 300.0 + 160.0 + 260.0 + 200.0 + 120.0 + COLUMN_GAP * 4.0 + ROW_INSET * 2.0;
 
 pub(super) fn search(view: &KeyboardShortcuts) -> impl IntoElement {
     Input::new(&view.search)
@@ -30,7 +33,11 @@ pub(super) fn search(view: &KeyboardShortcuts) -> impl IntoElement {
 
 pub(super) fn render(view: &KeyboardShortcuts, cx: &mut Context<KeyboardShortcuts>) -> AnyElement {
     match &view.load_state {
-        LoadState::Loading => div().flex_1().child(shortcuts::LOADING).into_any_element(),
+        LoadState::Loading => div()
+            .flex_1()
+            .text_color(cx.theme().muted_foreground)
+            .child(shortcuts::LOADING)
+            .into_any_element(),
         LoadState::Failed(error) => load_failure(Some(error), cx),
         LoadState::Unavailable => load_failure(None, cx),
         LoadState::Loaded => render_loaded(view, cx),
@@ -78,10 +85,13 @@ fn render_loaded(view: &KeyboardShortcuts, cx: &mut Context<KeyboardShortcuts>) 
         })
         .cloned()
         .collect::<Vec<_>>();
+    let mut bindings = bindings;
+    bindings.sort_by_key(|binding| binding.label.to_lowercase());
 
     if bindings.is_empty() {
         return div()
             .flex_1()
+            .text_color(cx.theme().muted_foreground)
             .child(shortcuts::NO_MATCHING_ACTIONS)
             .into_any_element();
     }
@@ -112,15 +122,17 @@ fn render_header(cx: &Context<KeyboardShortcuts>) -> impl IntoElement {
         .flex_row()
         .items_center()
         .gap(px(COLUMN_GAP))
-        .px(px(8.0))
-        .py(px(10.0))
+        .px(px(ROW_INSET))
+        .pb(px(8.0))
         .border_b_1()
         .border_color(cx.theme().border)
-        .child(column(shortcuts::ACTION, COLUMN_WIDTHS[0]))
-        .child(column(shortcuts::ARGUMENTS, COLUMN_WIDTHS[1]))
-        .child(column(shortcuts::KEYSTROKES, COLUMN_WIDTHS[2]))
-        .child(column(shortcuts::WORKSPACE, COLUMN_WIDTHS[3]))
-        .child(column(shortcuts::SOURCE, COLUMN_WIDTHS[4]))
+        .text_size(rems(0.75))
+        .text_color(cx.theme().muted_foreground)
+        .child(column(shortcuts::ACTION, 0))
+        .child(column(shortcuts::ARGUMENTS, 1))
+        .child(column(shortcuts::KEYSTROKES, 2))
+        .child(column(shortcuts::WORKSPACE, 3))
+        .child(column(shortcuts::SOURCE, 4))
 }
 
 fn render_row(view: &KeyboardShortcuts, binding: EffectiveBinding, cx: &mut Context<KeyboardShortcuts>) -> AnyElement {
@@ -130,6 +142,10 @@ fn render_row(view: &KeyboardShortcuts, binding: EffectiveBinding, cx: &mut Cont
     };
     let selected = view.selected == Some(key);
     let id = row_id(key);
+    let bound = binding.keystrokes.is_some();
+    // While the editor is open the rows are disabled and Kit dims them as a whole.
+    let quiet = view.draft.is_none();
+    let muted = cx.theme().muted_foreground;
     let keystrokes = binding
         .keystrokes
         .as_deref()
@@ -151,31 +167,38 @@ fn render_row(view: &KeyboardShortcuts, binding: EffectiveBinding, cx: &mut Cont
         .disabled(view.draft.is_some())
         .accessibility_label(accessible_name)
         .rounded(px(2.0))
-        .min_h(px(32.0))
+        .min_h(px(36.0))
         .w_full()
-        .on_click(cx.listener(move |this, _, _, cx| this.select_binding(key, cx)))
+        .p(px(0.0))
+        .on_click(cx.listener(move |this, event, _, cx| this.activate_binding(key, event, cx)))
         .child(
             div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(px(COLUMN_GAP))
-                .px(px(8.0))
-                .py(px(8.0))
+                .px(px(ROW_INSET))
                 .w_full()
-                .border_b_1()
-                .border_color(cx.theme().border)
-                .child(column(binding.label, COLUMN_WIDTHS[0]))
-                .child(column(shortcuts::NO_ARGUMENTS, COLUMN_WIDTHS[1]))
-                .child(column(keystrokes.clone(), COLUMN_WIDTHS[2]))
-                .child(column(workspace, COLUMN_WIDTHS[3]))
-                .child(column(source, COLUMN_WIDTHS[4])),
+                .child(column(binding.label, 0))
+                .child(column(shortcuts::NO_ARGUMENTS, 1).when(quiet, |cell| cell.text_color(muted)))
+                .child(if bound {
+                    column(mono_text(keystrokes), 2)
+                } else {
+                    column(keystrokes, 2).when(quiet, |cell| cell.text_color(muted))
+                })
+                .child(column(workspace, 3))
+                .child(column(source, 4).when(quiet, |cell| cell.text_color(muted))),
         )
         .into_any_element()
 }
 
-fn column(value: impl IntoElement + 'static, width: f32) -> impl IntoElement {
-    div().w(px(width)).flex_shrink_0().child(value)
+fn column(value: impl IntoElement, index: usize) -> Div {
+    let cell = div().min_w_0().truncate().child(value);
+    if index == 0 {
+        cell.flex_1().min_w(px(COLUMN_WIDTHS[index]))
+    } else {
+        cell.w(px(COLUMN_WIDTHS[index])).flex_shrink_0()
+    }
 }
 
 fn matches_query(binding: &EffectiveBinding, query: &str) -> bool {

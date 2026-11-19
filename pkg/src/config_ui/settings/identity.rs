@@ -27,6 +27,7 @@ use aves::bus::{BusRpcContext, BusSudoService};
 use crate::application_ui::components::Button;
 use crate::application_ui::labels::identity as labels;
 use crate::application_ui::labels::settings as settings_labels;
+use crate::application_ui::theme::{mono_text, ticket_heading};
 use crate::enclave::{
     AddFidoMechanismInput, AddPasswordMechanismInput, EnclaveManagementService, LockRootInput,
     ReadCertifiedMachinesInput, ReadRootStateInput, ReadSonyaPublicKeyInput, RemoveMechanismInput, RootMechanism,
@@ -40,7 +41,7 @@ use crate::utils::error::YachError;
 use crate::utils::events::YachBroadcast;
 
 use super::machines::MachinesView;
-use super::types::Area;
+use super::types::{Area, action, hint};
 
 pub(super) const AREA: Area = Area::Identity;
 
@@ -437,7 +438,7 @@ impl IdentityArea {
             .gap(px(16.0))
             .child(self.key_row(snapshot, cx));
         match snapshot.status {
-            RootStatus::Rootless => column.child(labels::ROOTLESS_ACTIONS),
+            RootStatus::Rootless => column.child(hint(labels::ROOTLESS_ACTIONS, cx)),
             _ => column.child(self.mechanisms_block(snapshot, inputs, busy, cx)),
         }
     }
@@ -448,15 +449,15 @@ impl IdentityArea {
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .child(labels::PUBLIC_IDENTITY);
+            .child(ticket_heading(labels::PUBLIC_IDENTITY));
         match &self.public {
-            PublicLoad::Loading => row.child(labels::LOADING),
-            PublicLoad::Failed => row.child(labels::PUBLIC_IDENTITY_UNAVAILABLE).child(
+            PublicLoad::Loading => row.child(hint(labels::LOADING, cx)),
+            PublicLoad::Failed => row.child(labels::PUBLIC_IDENTITY_UNAVAILABLE).child(action(
                 Button::new("identity-public-retry")
                     .text()
                     .label(settings_labels::RETRY)
                     .on_click(cx.listener(|this, _, _, cx| this.refresh_public(cx))),
-            ),
+            )),
             PublicLoad::Ready(identity, certificates, sonya) => {
                 let mut row = row.child(
                     identity
@@ -465,15 +466,17 @@ impl IdentityArea {
                         .unwrap_or_else(|| labels::PUBLIC_NAME_MISSING.to_owned()),
                 );
                 row = match certificates {
-                    Some(keys) if keys.is_empty() => row.child(labels::NO_CERTIFIED_KEYS),
+                    Some(keys) if keys.is_empty() => row.child(hint(labels::NO_CERTIFIED_KEYS, cx)),
                     Some(keys) => row
-                        .child(labels::CERTIFIED_KEYS)
+                        .child(hint(labels::CERTIFIED_KEYS, cx).mt(px(8.0)))
                         .children(keys.iter().map(fingerprint)),
-                    None => row.child(labels::CERTIFIED_KEYS_UNAVAILABLE),
+                    None => row.child(hint(labels::CERTIFIED_KEYS_UNAVAILABLE, cx)),
                 };
                 match sonya {
-                    Some(key) => row.child(labels::SONYA_KEY).child(fingerprint(key)),
-                    None => row.child(labels::SONYA_KEY_UNAVAILABLE),
+                    Some(key) => row
+                        .child(hint(labels::SONYA_KEY, cx).mt(px(8.0)))
+                        .child(fingerprint(key)),
+                    None => row.child(hint(labels::SONYA_KEY_UNAVAILABLE, cx)),
                 }
             }
         }
@@ -488,13 +491,13 @@ impl IdentityArea {
             .child(labels::UNAVAILABLE)
             .child(labels::LOAD_FAILED)
             .child(error.to_owned())
-            .child(
+            .child(action(
                 Button::new("identity-retry")
                     .text()
                     .label(settings_labels::RETRY)
                     .disabled(busy)
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-            )
+            ))
     }
 
     /// Opens the user-controlled rotation dialog only for a ready local root.
@@ -541,19 +544,19 @@ impl IdentityArea {
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .child(labels::KEY_TITLE)
+            .child(ticket_heading(labels::KEY_TITLE))
             .child(state);
         if let Some(key) = key {
             row = row.child(fingerprint(&key));
         }
         if matches!(status, RootStatus::Unlocked { .. }) && !snapshot.mechanisms.is_empty() {
-            row.child(
+            row.child(action(
                 Button::new("identity-rotate")
-                    .text()
+                    .outline()
                     .label(labels::ROTATE)
                     .disabled(self.busy)
                     .on_click(cx.listener(|this, _, window, cx| this.open_rotation(window, cx))),
-            )
+            ))
         } else if key.is_some() {
             row.child(disabled_action(
                 "identity-rotate",
@@ -572,9 +575,9 @@ impl IdentityArea {
             .flex()
             .flex_col()
             .gap(px(12.0))
-            .child(labels::MECHANISMS_TITLE);
+            .child(ticket_heading(labels::MECHANISMS_TITLE));
         if snapshot.mechanisms.is_empty() {
-            block = block.child(labels::NO_MECHANISMS);
+            block = block.child(hint(labels::NO_MECHANISMS, cx));
         }
         if snapshot.mechanisms.len() == 1 {
             block = block
@@ -605,16 +608,16 @@ impl IdentityArea {
         let lock_inputs = inputs.clone();
         match status {
             RootStatus::Unlocked { .. } => block
-                .child(
+                .child(action(
                     Button::new("identity-lock")
-                        .text()
+                        .outline()
                         .label(labels::LOCK)
                         .disabled(busy)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             clear_secrets(&lock_inputs, window, cx);
                             this.lock(cx);
                         })),
-                )
+                ))
                 .child(Self::add_block(inputs, busy, cx)),
             RootStatus::Plaintext { .. } => block.child(Self::add_block(inputs, busy, cx)),
             RootStatus::Locked { .. } => block.child(labels::UNLOCK_NEEDED),
@@ -698,8 +701,9 @@ impl IdentityArea {
             .child(Input::new(&inputs.label).disabled(busy))
             .child(labels::PASSPHRASE)
             .child(Input::new(&inputs.add).disabled(busy))
-            .child(
+            .child(action(
                 Button::new("identity-add")
+                    .outline()
                     .label(labels::ADD_PASSPHRASE)
                     .disabled(busy)
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -708,12 +712,13 @@ impl IdentityArea {
                         clear_secrets(&password_fields, window, cx);
                         this.add_mechanism(label, passphrase, cx);
                     })),
-            )
-            .child(labels::FIDO_HINT)
+            ))
+            .child(hint(labels::FIDO_HINT, cx).mt(px(8.0)))
             .child(labels::FIDO_PIN)
             .child(Input::new(&inputs.pin).disabled(busy))
-            .child(
+            .child(action(
                 Button::new("identity-add-fido")
+                    .outline()
                     .label(labels::ADD_FIDO)
                     .disabled(busy)
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -722,7 +727,7 @@ impl IdentityArea {
                         clear_secrets(&fido_fields, window, cx);
                         this.add_fido(label, optional_secret(value), cx);
                     })),
-            )
+            ))
     }
 }
 
@@ -795,7 +800,7 @@ impl Render for RotationDialog {
                     })
                     .child(Input::new(&row.input));
             }
-            item = item.child(
+            item = item.child(action(
                 Button::new(("rotation-choice", index))
                     .text()
                     .label(if row.remove {
@@ -811,20 +816,28 @@ impl Render for RotationDialog {
                         }
                         cx.notify();
                     })),
-            );
+            ));
             body = body.child(item);
         }
         body.child(
-            Button::new("rotation-cancel")
-                .text()
-                .label(labels::ROTATE_CANCEL)
-                .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
-        )
-        .child(
-            Button::new("rotation-confirm")
-                .label(labels::ROTATE_CONFIRM)
-                .disabled(self.rows.iter().all(|row| row.remove))
-                .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+            div()
+                .flex()
+                .flex_row()
+                .justify_end()
+                .gap(px(8.0))
+                .child(
+                    Button::new("rotation-cancel")
+                        .outline()
+                        .label(labels::ROTATE_CANCEL)
+                        .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
+                )
+                .child(
+                    Button::new("rotation-confirm")
+                        .primary()
+                        .label(labels::ROTATE_CONFIRM)
+                        .disabled(self.rows.iter().all(|row| row.remove))
+                        .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                ),
         )
     }
 }
@@ -875,7 +888,7 @@ fn disabled_action(id: &'static str, label: &'static str, unavailable: &'static 
         .flex_col()
         .gap(px(8.0))
         .child(unavailable)
-        .child(Button::new(id).text().label(label).disabled(true))
+        .child(action(Button::new(id).outline().label(label).disabled(true)))
 }
 
 impl Render for IdentityArea {
@@ -905,22 +918,30 @@ impl Render for IdentityArea {
             }
         };
         let deliveries = match &self.deliveries {
-            DeliveryLoad::Loading => div().child(labels::ROTATION_DELIVERY_LOADING),
+            DeliveryLoad::Loading => hint(labels::ROTATION_DELIVERY_LOADING, cx),
             DeliveryLoad::Failed => div().child(labels::ROTATION_DELIVERY_FAILED),
-            DeliveryLoad::Ready(peers) if peers.is_empty() => div().child(labels::ROTATION_DELIVERY_NONE),
+            DeliveryLoad::Ready(peers) if peers.is_empty() => hint(labels::ROTATION_DELIVERY_NONE, cx),
             DeliveryLoad::Ready(peers) => div()
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
                 .child(labels::ROTATION_DELIVERY_PENDING)
-                .children(peers.iter().cloned()),
-        }
-        .child(
-            Button::new("rotation-delivery-refresh")
-                .text()
-                .label(settings_labels::RETRY)
-                .on_click(cx.listener(|this, _, _, cx| this.refresh_deliveries(cx))),
-        );
+                .children(peers.iter().cloned().map(mono_text)),
+        };
+        let deliveries = div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(16.0))
+            .child(deliveries)
+            .child(
+                Button::new("rotation-delivery-refresh")
+                    .text()
+                    .label(labels::ROTATION_DELIVERY_REFRESH)
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh_deliveries(cx))),
+            );
         if self.restart_required {
             return div()
                 .w_full()

@@ -1,18 +1,20 @@
 pub(crate) const TITLE: &str = "Settings";
 pub(crate) const CLOSE_WITH_ESCAPE: &str = "Close · Esc";
 pub(crate) const DESKTOP: &str = "Desktop";
-pub(crate) const FLOW: &str = "Flow";
-pub(crate) const APPEARANCE: &str = "Appearance";
-pub(crate) const KNOWLEDGE: &str = "Knowledge";
+pub(crate) const FLOW: &str = "Tickets";
+pub(crate) const APPEARANCE: &str = "App";
+pub(crate) const KNOWLEDGE: &str = "Docs";
 pub(crate) const DISCUSS: &str = "Discuss";
 pub(crate) const TERMINAL_TITLE: &str = "Terminal";
-pub(crate) const TERMINAL_SHELL_LABEL: &str = "Shell interpreter (empty uses your default shell)";
-pub(crate) const TERMINAL_INITIAL_COMMAND_LABEL: &str =
-    "Initial command (optional; runs inside the shell when Terminal starts)";
+pub(crate) const TERMINAL_SHELL_LABEL: &str = "Shell interpreter";
+pub(crate) const TERMINAL_SHELL_HINT: &str = "Leave empty to use your default shell.";
+pub(crate) const TERMINAL_INITIAL_COMMAND_LABEL: &str = "Initial command";
+pub(crate) const TERMINAL_INITIAL_COMMAND_HINT: &str = "Optional; runs inside the shell when Terminal starts.";
 pub(crate) const TERMINAL_RESTART_NOTE: &str = "Shell and initial command changes apply the next time Terminal starts.";
 pub(crate) const TERMINAL_FONT_FAMILY: &str = "Font family";
 pub(crate) const TERMINAL_FONT_DEFAULT: &str = "Use application monospace font";
-pub(crate) const TERMINAL_FONT_SIZE: &str = "Font size (px; empty uses the application font size)";
+pub(crate) const TERMINAL_FONT_SIZE: &str = "Font size";
+pub(crate) const TERMINAL_FONT_SIZE_HINT: &str = "In pixels. Leave empty to use the application font size.";
 pub(crate) const TERMINAL_FONT_SIZE_INVALID: &str =
     "Enter a whole number from 1 to 256, or leave blank to use the application font size.";
 pub(crate) const TERMINAL_CONFIG_LOADING: &str = "Loading Terminal settings…";
@@ -23,8 +25,8 @@ pub(crate) const NOTIFICATIONS_SAVE_FAILED: &str =
     "Desktop notifications could not be saved. The saved setting was restored.";
 pub(crate) const COMPLETED_RUN_RETENTION: &str = "Completed-run retention";
 pub(crate) const COMPLETED_RUN_RETENTION_UNIT: &str = "completed runs";
-pub(crate) const FLOW_CONFIG_LOADING: &str = "Loading Flow settings…";
-pub(crate) const FLOW_CONFIG_LOAD_FAILED: &str = "Flow settings could not be loaded.";
+pub(crate) const FLOW_CONFIG_LOADING: &str = "Loading Tickets settings…";
+pub(crate) const FLOW_CONFIG_LOAD_FAILED: &str = "Tickets settings could not be loaded.";
 pub(crate) const FLOW_RETENTION_INVALID: &str = "Enter a whole number from 0 to 4,294,967,295.";
 pub(crate) const FLOW_RETENTION_APPLY_PENDING: &str = "Waiting for Flow to confirm the applied value…";
 pub(crate) const DISCARDED_RECORD_RETENTION: &str = "Discarded-record retention";

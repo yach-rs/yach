@@ -5,7 +5,7 @@ use std::sync::Arc;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, AnyView, App, Context, Entity, FocusHandle, IntoElement, Render, ScrollAnchor, ScrollHandle, Window,
-    div, px, rems,
+    div, px,
 };
 use gpui_kit::component::{ActiveTheme, FocusTrapElement as _, Selectable as _, button::ButtonVariants as _};
 use tokio::{
@@ -17,7 +17,11 @@ use aves::bus::BusRpcContext;
 
 use crate::application_runtime::{AppearanceSettings, CredentialOwner, CredentialSupplyState, set_notifications};
 use crate::application_ui::labels::accounts as account_labels;
-use crate::application_ui::{components::Button, labels::settings as labels};
+use crate::application_ui::{
+    components::Button,
+    labels::settings as labels,
+    theme::{page_heading, section_heading},
+};
 use crate::backend::YachBackend;
 use crate::enclave::EnclaveCredentialService;
 use crate::publishing::PublishingSudoService;
@@ -28,15 +32,15 @@ use super::types::{Area, AreaView};
 type CloseHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 type BoxedCloseHandler = Box<dyn Fn(&mut Window, &mut App)>;
 
-pub(super) const ORDER: [Area; 8] = [
-    super::flow::AREA,
-    super::desktop::AREA,
-    super::terminal::AREA,
-    super::knowledge::AREA,
+/// Visual order of the sections. Desktop has no section of its own: App shows it.
+pub(super) const ORDER: [Area; 7] = [
     Area::Discuss,
-    super::accounts::AREA,
-    super::appearance::AREA,
     super::identity::AREA,
+    super::flow::AREA,
+    super::knowledge::AREA,
+    super::appearance::AREA,
+    super::terminal::AREA,
+    super::accounts::AREA,
 ];
 
 /// The full-window Settings sheet; area views own their respective data and controls.
@@ -123,24 +127,24 @@ impl ApplicationSettings {
         let index = area.index();
         let expanded = self.expanded[index];
         let content = self.areas[index].clone();
+        let desktop = (area == super::appearance::AREA).then(|| self.areas[super::desktop::AREA.index()].clone());
         let header = Button::new(area.id())
             .ghost()
-            .label(area.title())
+            .child(section_heading(area.title()))
             .dropdown_caret(true)
             .selected(expanded)
             .toggled(expanded)
-            .text_size(rems(1.0))
             .rounded(px(2.0))
             .w_full()
-            .min_h(px(32.0))
+            .min_h(px(48.0))
             .on_click(cx.listener(move |this, _, window, cx| this.toggle_section(area, window, cx)));
 
         let mut section = div()
             .id(area.id())
             .anchor_scroll(Some(self.anchors[index].clone()))
             .w_full()
-            .pb(px(16.0))
-            .mb(px(12.0))
+            .pb(px(8.0))
+            .mb(px(8.0))
             .border_b_1()
             .border_color(cx.theme().border)
             .child(header);
@@ -149,11 +153,16 @@ impl ApplicationSettings {
             section = section.child(
                 div()
                     .w_full()
-                    .mt(px(16.0))
-                    .p(px(16.0))
+                    .mt(px(8.0))
+                    .mb(px(16.0))
+                    .p(px(24.0))
                     .bg(cx.theme().sidebar)
                     .border_1()
                     .border_color(cx.theme().border)
+                    .flex()
+                    .flex_col()
+                    .gap(px(20.0))
+                    .children(desktop)
                     .child(content),
             );
         }
@@ -261,9 +270,8 @@ impl Render for ApplicationSettings {
                             .mb(px(24.0))
                             .child(
                                 div()
-                                    .text_size(rems(1.625))
                                     .text_color(cx.theme().foreground)
-                                    .child(labels::TITLE),
+                                    .child(page_heading(labels::TITLE)),
                             )
                             .child(close_button),
                     )

@@ -10,7 +10,11 @@ use tokio::sync::oneshot;
 
 use crate::application_runtime::{BindingOverride, KeybindingOverridesSettings, Workspace, save_keybinding_changes};
 use crate::application_ui::{
-    EffectiveBinding, EffectiveBindingProvider, components::Button, intercept_recording, labels::shortcuts,
+    EffectiveBinding, EffectiveBindingProvider,
+    components::Button,
+    intercept_recording,
+    labels::shortcuts,
+    theme::{mono_text, ticket_heading},
 };
 use crate::utils::{error::YachError, host_os::host_os};
 
@@ -462,9 +466,18 @@ fn render_content(
         })
         .role(Role::Dialog)
         .aria_label(heading)
-        .child(div().text_size(rems(1.0)).child(heading))
-        .child(div().child(draft.action_label))
-        .child(div().child(shortcuts::RECORDING_INSTRUCTIONS))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(ticket_heading(heading))
+                .child(
+                    div()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(draft.action_label),
+                ),
+        )
         .child(recording_controls)
         .child(render_conflicts(&conflicts, cx))
         .when(draft.invalid, |this| {
@@ -474,8 +487,20 @@ fn render_content(
                     .child(shortcuts::INVALID_RECORDING),
             )
         })
-        .child(div().child(shortcuts::WORKSPACE))
-        .child(div().child(table::workspace_scope(&draft.workspaces)))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(shortcuts::WORKSPACE),
+                )
+                .child(div().child(table::workspace_scope(&draft.workspaces))),
+        )
         .child(render_match_section(
             &draft,
             &matches,
@@ -506,15 +531,19 @@ fn render_recording_controls(
     } else {
         shortcuts::RECORD_KEYSTROKE
     };
-    let field = Button::new("binding-recording-field")
-        .ghost()
-        .label(field_label)
+    let recorded = (!recording && !draft.keystrokes.is_empty()).then(|| table::display_sequence(&draft.keystrokes));
+    let field = Button::new("binding-recording-field").ghost();
+    let field = match recorded {
+        Some(sequence) => field.child(mono_text(sequence)),
+        None => field.label(field_label),
+    };
+    let field = field
         .accessibility_label(shortcuts::RECORDING_INSTRUCTIONS)
         .rounded(px(2.0))
         .min_h(px(32.0))
         .w_full()
         .border_1()
-        .border_color(cx.theme().border)
+        .border_color(if recording { cx.theme().ring } else { cx.theme().border })
         .on_click({
             let weak = weak.clone();
             move |_, window, cx| {
@@ -535,17 +564,29 @@ fn render_recording_controls(
     div()
         .flex()
         .flex_col()
-        .gap(px(8.0))
-        .child(shortcuts::KEYSTROKE)
+        .gap(px(4.0))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(shortcuts::KEYSTROKE),
+                )
+                .child(clear),
+        )
         .child(field)
-        .child(clear)
-        .when(!draft.keystrokes.is_empty(), |this| {
-            this.child(
-                div()
-                    .text_color(cx.theme().foreground)
-                    .child(table::display_sequence(&draft.keystrokes)),
-            )
-        })
+        .child(
+            div()
+                .mt(px(4.0))
+                .text_size(rems(0.75))
+                .text_color(cx.theme().muted_foreground)
+                .child(shortcuts::RECORDING_INSTRUCTIONS),
+        )
 }
 
 fn render_match_section(
@@ -587,7 +628,11 @@ fn render_match_section(
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .child(shortcuts::MATCHING_BINDINGS)
+                .child(
+                    div()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(shortcuts::MATCHING_BINDINGS),
+                )
                 .child(button),
         )
         .child(matches_view)
@@ -653,18 +698,12 @@ fn render_save_controls(
         .flex()
         .flex_col()
         .gap(px(8.0))
+        .pt(px(4.0))
         .when(failed, |this| {
             this.child(
                 div()
                     .text_color(cx.theme().danger)
                     .child(shortcuts::SAVE_FAILED),
-            )
-        })
-        .when(!conflicts.is_empty(), |this| {
-            this.child(
-                div()
-                    .text_color(cx.theme().danger)
-                    .child(shortcuts::CONFLICT_WARNING),
             )
         })
         .when(saving, |this| this.child(div().child(shortcuts::SAVING_BINDING)))
@@ -675,7 +714,7 @@ fn render_save_controls(
                 .justify_end()
                 .gap(px(8.0))
                 .child(cancel)
-                .child(replace)
+                .when(!conflicts.is_empty(), |this| this.child(replace))
                 .child(save),
         )
 }
@@ -699,16 +738,18 @@ fn render_matches(bindings: &[EffectiveBinding], cx: &Context<PopoverState>) -> 
                 .border_b_1()
                 .border_color(cx.theme().border)
                 .child(div().flex_1().child(binding.label))
-                .child(div().child(table::workspace_label(binding.workspace)))
                 .child(
-                    div().child(
-                        binding
-                            .keystrokes
-                            .as_deref()
-                            .map(table::display_sequence)
-                            .unwrap_or_else(|| shortcuts::UNBOUND.to_owned()),
-                    ),
+                    div()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(table::workspace_label(binding.workspace)),
                 )
+                .child(mono_text(
+                    binding
+                        .keystrokes
+                        .as_deref()
+                        .map(table::display_sequence)
+                        .unwrap_or_else(|| shortcuts::UNBOUND.to_owned()),
+                ))
         })
         .collect::<Vec<_>>();
     div()

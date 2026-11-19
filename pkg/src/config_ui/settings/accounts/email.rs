@@ -18,7 +18,8 @@ use zeroize::Zeroizing;
 
 use crate::{
     application_runtime::{CredentialOwner, MessagingCredentialsError},
-    application_ui::{components::Button, labels::accounts_email as labels},
+    application_ui::{components::Button, labels::accounts_email as labels, theme::ticket_heading},
+    config_ui::settings::types::{action, form_actions, form_panel, hint, labeled},
 };
 
 use super::{
@@ -504,13 +505,13 @@ impl EmailSetup {
         .detach();
     }
 
-    fn result_view(&self, reading: bool) -> impl IntoElement {
+    fn result_view(&self, reading: bool, cx: &App) -> impl IntoElement {
         let (state, detail, title) = if reading {
             (self.reading_result, &self.reading_detail, labels::READING)
         } else {
             (self.sending_result, &self.sending_detail, labels::SENDING)
         };
-        let mut row = div().flex().flex_col().child(title).child(match state {
+        let status = match state {
             ResultState::Idle => {
                 if reading {
                     labels::READING_UNRESOLVED
@@ -521,9 +522,15 @@ impl EmailSetup {
             ResultState::Checking => labels::CHECKING,
             ResultState::Passed => labels::PASSED,
             ResultState::Failed => labels::FAILED,
-        });
+        };
+        let mut row = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(title)
+            .child(hint(status, cx));
         if let Some(detail) = detail {
-            row = row.child(detail.clone());
+            row = row.child(hint(detail.clone(), cx));
         }
         row
     }
@@ -532,39 +539,35 @@ impl EmailSetup {
 impl Render for EmailSetup {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cancel = Button::new("email-cancel")
+            .outline()
             .label(labels::CANCEL)
             .on_click(cx.listener(|this, _, _, cx| this.cancel_form(cx)));
-        let mut view = div()
-            .id("settings-email-add")
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(16.0))
-            .p(px(20.0))
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().muted)
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(labels::TITLE)
-                    .child(cancel),
-            )
-            .child(labels::step_progress(
-                labels::STEP_PROVIDER,
-                labels::STEP_IDENTITY,
-                labels::STEP_DETAILS,
-            ));
+        let mut view = form_panel(cx).id("settings-email-add").child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(ticket_heading(labels::TITLE))
+                        .child(hint(
+                            labels::step_progress(labels::STEP_PROVIDER, labels::STEP_IDENTITY, labels::STEP_DETAILS),
+                            cx,
+                        )),
+                )
+                .child(cancel),
+        );
         view = match self.step {
             Step::Provider => view.child(self.provider_step(cx)),
             Step::Identity => view.child(self.identity_step(cx)),
             Step::Details => view.child(self.details_step(cx)),
         };
         if let Some(error) = self.error {
-            view = view.child(error);
+            view = view.child(div().text_color(cx.theme().danger).child(error));
         }
         view
     }
@@ -572,40 +575,55 @@ impl Render for EmailSetup {
 
 impl EmailSetup {
     fn provider_step(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div().child(labels::PROVIDER_PROMPT).child(
-            div()
-                .w_full()
-                .max_w(px(480.0))
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(
-                    Button::new("email-provider-google")
-                        .w_full()
-                        .label(Provider::Google.label())
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.select_provider(Provider::Google, window, cx)),
-                        ),
-                )
-                .child(
-                    Button::new("email-provider-microsoft")
-                        .w_full()
-                        .label(Provider::Microsoft.label())
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.select_provider(Provider::Microsoft, window, cx)),
-                        ),
-                )
-                .child(
-                    Button::new("email-provider-other")
-                        .w_full()
-                        .label(Provider::Other.label())
-                        .on_click(cx.listener(|this, _, window, cx| this.select_provider(Provider::Other, window, cx))),
-                ),
-        )
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(labels::PROVIDER_PROMPT)
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(320.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        Button::new("email-provider-google")
+                            .outline()
+                            .w_full()
+                            .label(Provider::Google.label())
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.select_provider(Provider::Google, window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("email-provider-microsoft")
+                            .outline()
+                            .w_full()
+                            .label(Provider::Microsoft.label())
+                            .on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.select_provider(Provider::Microsoft, window, cx)
+                                }),
+                            ),
+                    )
+                    .child(
+                        Button::new("email-provider-other")
+                            .outline()
+                            .w_full()
+                            .label(Provider::Other.label())
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.select_provider(Provider::Other, window, cx)),
+                            ),
+                    ),
+            )
     }
 
     fn identity_step(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
             .child(self.provider.label())
             .child(
                 div()
@@ -614,10 +632,10 @@ impl EmailSetup {
                     .flex_row()
                     .flex_wrap()
                     .gap(px(24.0))
-                    .child(self.identity_field(labels::NAME, &self.name))
-                    .child(self.identity_field(labels::ADDRESS, &self.address)),
+                    .child(Self::identity_field(labels::NAME, &self.name, cx))
+                    .child(Self::identity_field(labels::ADDRESS, &self.address, cx)),
             )
-            .child(labels::USE_FOR)
+            .child(hint(labels::USE_FOR, cx).mt(px(4.0)))
             .child(
                 div()
                     .flex()
@@ -645,13 +663,10 @@ impl EmailSetup {
                     .child(labels::SENDING),
             )
             .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .justify_end()
-                    .gap(px(8.0))
+                form_actions()
                     .child(
                         Button::new("email-back-provider")
+                            .outline()
                             .label(labels::BACK)
                             .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
                     )
@@ -664,80 +679,87 @@ impl EmailSetup {
             )
     }
 
-    fn identity_field(&self, label: &'static str, input: &Entity<InputState>) -> impl IntoElement {
-        div()
-            .flex_1()
-            .min_w(px(240.0))
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .child(label)
-            .child(
-                Input::new(input)
-                    .aria_label(label)
-                    .min_h(px(32.0))
-                    .rounded(px(2.0)),
-            )
+    fn identity_field(label: &'static str, input: &Entity<InputState>, cx: &App) -> impl IntoElement {
+        div().flex_1().min_w(px(240.0)).child(labeled(
+            label,
+            Input::new(input)
+                .aria_label(label)
+                .min_h(px(32.0))
+                .rounded(px(2.0)),
+            cx,
+        ))
     }
 
     fn details_step(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut view = div().child(self.provider.label()).child(
-            div().child(labels::PASSWORD).child(
+        let mut view = div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(self.provider.label())
+            .child(labeled(
+                labels::PASSWORD,
                 Input::new(&self.password)
                     .content_type(InputContentType::Password)
                     .mask_toggle()
                     .aria_label(labels::PASSWORD)
                     .min_h(px(32.0))
                     .rounded(px(2.0)),
-            ),
-        );
+                cx,
+            ));
         if self.reading {
             view = view
-                .child(self.detail_field(labels::IMAP_SERVER, &self.imap_server))
-                .child(self.detail_field(labels::IMAP_PORT, &self.imap_port))
-                .child(self.result_view(true))
-                .child(
+                .child(Self::server_fields(
+                    (labels::IMAP_SERVER, &self.imap_server),
+                    (labels::IMAP_PORT, &self.imap_port),
+                    cx,
+                ))
+                .child(self.result_view(true, cx))
+                .child(action(
                     Button::new("email-test-reading")
+                        .outline()
                         .label(if self.reading_result == ResultState::Failed {
                             labels::RETRY
                         } else {
                             labels::CHECK_READING
                         })
                         .on_click(cx.listener(|this, _, _, cx| this.probe(true, cx))),
-                );
+                ));
         }
         if self.sending {
             view = view
-                .child(self.detail_field(labels::SMTP_SERVER, &self.smtp_server))
-                .child(self.detail_field(labels::SMTP_PORT, &self.smtp_port))
-                .child(self.result_view(false))
-                .child(
+                .child(Self::server_fields(
+                    (labels::SMTP_SERVER, &self.smtp_server),
+                    (labels::SMTP_PORT, &self.smtp_port),
+                    cx,
+                ))
+                .child(self.result_view(false, cx))
+                .child(action(
                     Button::new("email-test-sending")
+                        .outline()
                         .label(if self.sending_result == ResultState::Failed {
                             labels::RETRY
                         } else {
                             labels::CHECK_SENDING
                         })
                         .on_click(cx.listener(|this, _, _, cx| this.probe(false, cx))),
-                );
+                ));
         }
-        view.child(labels::PRE_SAVE)
-            .child(labels::RETENTION)
-            .child(
+        view.child(hint(labels::PRE_SAVE, cx))
+            .child(labeled(
+                labels::RETENTION,
                 Input::new(&self.retention)
                     .aria_label(labels::RETENTION)
                     .min_h(px(32.0))
-                    .rounded(px(2.0)),
-            )
-            .child(labels::RETENTION_HINT)
+                    .rounded(px(2.0))
+                    .w(px(160.0)),
+                cx,
+            ))
+            .child(hint(labels::RETENTION_HINT, cx))
             .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .justify_end()
-                    .gap(px(8.0))
+                form_actions()
                     .child(
                         Button::new("email-back-identity")
+                            .outline()
                             .label(labels::BACK)
                             .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
                     )
@@ -750,13 +772,29 @@ impl EmailSetup {
             )
     }
 
-    fn detail_field(&self, label: &'static str, input: &Entity<InputState>) -> impl IntoElement {
-        div().child(label).child(
-            Input::new(input)
-                .aria_label(label)
-                .min_h(px(32.0))
-                .rounded(px(2.0)),
-        )
+    /// A server host beside its port, on one aligned row.
+    fn server_fields(
+        server: (&'static str, &Entity<InputState>),
+        port: (&'static str, &Entity<InputState>),
+        cx: &App,
+    ) -> impl IntoElement {
+        let field = |(label, input): (&'static str, &Entity<InputState>)| {
+            labeled(
+                label,
+                Input::new(input)
+                    .aria_label(label)
+                    .min_h(px(32.0))
+                    .rounded(px(2.0)),
+                cx,
+            )
+        };
+        div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .gap(px(24.0))
+            .child(div().flex_1().child(field(server)))
+            .child(div().w(px(160.0)).child(field(port)))
     }
 }
 

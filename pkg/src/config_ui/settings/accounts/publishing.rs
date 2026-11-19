@@ -2,9 +2,9 @@ use std::{future::Future, sync::Arc};
 
 use aves::bus::BusRpcContext;
 use gpui::prelude::*;
-use gpui::{App, Context, Entity, IntoElement, Render, Window, div};
+use gpui::{App, Context, Entity, IntoElement, Render, Window, div, px, rems};
 use gpui_kit::component::{
-    Disableable as _,
+    ActiveTheme as _, Disableable as _,
     button::ButtonVariants as _,
     input::{Input, InputContentType, InputState},
 };
@@ -12,7 +12,8 @@ use tokio::{runtime::Handle, sync::oneshot};
 use uuid::Uuid;
 
 use crate::{
-    application_ui::{components::Button, labels::publishing as labels},
+    application_ui::{components::Button, labels::publishing as labels, theme::mono_text},
+    config_ui::settings::types::{action, form_actions, form_panel, hint, labeled},
     enclave::{
         CreateCredentialInput, CredentialMetadata, DeleteCredentialInput, EnclaveCredentialService, EnclaveError,
         HttpsCredential, HttpsOrigin, ListCredentialsInput, RenameCredentialInput, ReplaceCredentialInput,
@@ -25,6 +26,8 @@ use crate::{
     },
     ticket::ProjectId,
 };
+
+const FIELD_WIDTH: f32 = 420.0;
 
 #[derive(Clone, Copy)]
 enum CustodyHint {
@@ -397,6 +400,7 @@ impl PublishingCredentials {
         input: &Entity<InputState>,
         error: Option<&'static str>,
         secret: bool,
+        cx: &App,
     ) -> impl IntoElement {
         let control = Input::new(input).aria_label(label);
         let control = if secret {
@@ -406,40 +410,50 @@ impl PublishingCredentials {
         } else {
             control
         };
-        div()
-            .flex()
-            .flex_col()
-            .child(label)
-            .child(control)
-            .children(error)
+        labeled(label, control.w(px(FIELD_WIDTH)), cx).children(error.map(|text| {
+            div()
+                .text_size(rems(0.875))
+                .text_color(cx.theme().danger)
+                .child(text)
+        }))
     }
 
     fn form_view(&self, form: Form, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut view = div().flex().flex_col();
+        let mut view = form_panel(cx);
         if matches!(form, Form::Create | Form::Rename(_)) {
-            view = view.child(Self::field(labels::NAME, &self.name, self.errors.name, false));
+            view = view.child(Self::field(labels::NAME, &self.name, self.errors.name, false, cx));
         }
         if matches!(form, Form::Create | Form::Replace(_)) {
             if matches!(form, Form::Replace(_)) {
-                view = view.child(labels::REPLACE_HINT);
+                view = view.child(hint(labels::REPLACE_HINT, cx));
             }
             view = view
-                .child(Self::field(labels::ORIGIN, &self.origin, self.errors.origin, false))
-                .child(Self::field(labels::USERNAME, &self.username, self.errors.secret, false))
-                .child(Self::field(labels::TOKEN, &self.token, None, true));
+                .child(Self::field(labels::ORIGIN, &self.origin, self.errors.origin, false, cx))
+                .child(Self::field(
+                    labels::USERNAME,
+                    &self.username,
+                    self.errors.secret,
+                    false,
+                    cx,
+                ))
+                .child(Self::field(labels::TOKEN, &self.token, None, true, cx));
         }
         view.child(
-            Button::new("publishing-save")
-                .primary()
-                .label(labels::SAVE)
-                .disabled(self.busy || self.loading || self.load_failed || self.custody.is_some())
-                .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
-        )
-        .child(
-            Button::new("publishing-cancel")
-                .label(labels::CANCEL)
-                .disabled(self.busy)
-                .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
+            form_actions()
+                .child(
+                    Button::new("publishing-cancel")
+                        .outline()
+                        .label(labels::CANCEL)
+                        .disabled(self.busy)
+                        .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
+                )
+                .child(
+                    Button::new("publishing-save")
+                        .primary()
+                        .label(labels::SAVE)
+                        .disabled(self.busy || self.loading || self.load_failed || self.custody.is_some())
+                        .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                ),
         )
     }
 
@@ -452,12 +466,25 @@ impl PublishingCredentials {
             labels::missing_reference(&credential_id.to_string())
         };
         div()
+            .w_full()
             .flex()
-            .flex_col()
-            .child(text)
-            .when(!grant.credential_present, |row| row.child(project_id.0.clone()))
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(16.0))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(mono_text(text))
+                    .when(!grant.credential_present, |row| {
+                        row.child(mono_text(project_id.0.clone()))
+                    }),
+            )
             .child(
                 Button::new(("publishing-remove-grant", index))
+                    .text()
                     .label(labels::REMOVE_GRANT)
                     .disabled(self.busy || self.loading || self.load_failed || self.custody.is_some())
                     .on_click(
@@ -476,58 +503,80 @@ impl PublishingCredentials {
             .filter(|(_, grant)| grant.credential_id == id)
             .collect();
         let mut row = div()
+            .w_full()
             .flex()
             .flex_col()
-            .child(item.display_name.clone())
-            .child(item.origin.as_origin_string())
-            .child(labels::updated_at(item.updated_at))
+            .gap(px(8.0))
+            .pb(px(16.0))
+            .border_b_1()
+            .border_color(cx.theme().border)
             .child(
-                Button::new(("publishing-rename", index))
-                    .label(labels::RENAME)
-                    .disabled(disabled)
-                    .on_click(cx.listener(move |this, _, window, cx| this.start_form(Form::Rename(id), window, cx))),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(item.display_name.clone())
+                    .child(mono_text(item.origin.as_origin_string()))
+                    .child(hint(labels::updated_at(item.updated_at), cx)),
             )
             .child(
-                Button::new(("publishing-replace", index))
-                    .label(labels::REPLACE)
-                    .disabled(disabled)
-                    .on_click(cx.listener(move |this, _, window, cx| this.start_form(Form::Replace(id), window, cx))),
-            )
-            .child(
-                Button::new(("publishing-delete", index))
-                    .label(labels::DELETE)
-                    .disabled(disabled)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.confirm_delete = Some(id);
-                        cx.notify();
-                    })),
-            );
-        if self.confirm_delete == Some(id) {
-            row = row
-                .child(labels::CONFIRM_DELETE)
-                .child(
-                    Button::new(("publishing-confirm-delete", index))
-                        .label(labels::CONFIRM)
+                action(
+                    Button::new(("publishing-rename", index))
+                        .outline()
+                        .label(labels::RENAME)
                         .disabled(disabled)
-                        .on_click(cx.listener(move |this, _, _, cx| this.delete(id, cx))),
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| this.start_form(Form::Rename(id), window, cx)),
+                        ),
                 )
                 .child(
+                    Button::new(("publishing-replace", index))
+                        .outline()
+                        .label(labels::REPLACE)
+                        .disabled(disabled)
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| this.start_form(Form::Replace(id), window, cx)),
+                        ),
+                )
+                .child(
+                    Button::new(("publishing-delete", index))
+                        .text()
+                        .label(labels::DELETE)
+                        .disabled(disabled)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.confirm_delete = Some(id);
+                            cx.notify();
+                        })),
+                ),
+            );
+        if self.confirm_delete == Some(id) {
+            row = row.child(labels::CONFIRM_DELETE).child(
+                action(
                     Button::new(("publishing-cancel-delete", index))
+                        .outline()
                         .label(labels::CANCEL)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.confirm_delete = None;
                             cx.notify();
                         })),
-                );
+                )
+                .child(
+                    Button::new(("publishing-confirm-delete", index))
+                        .danger()
+                        .label(labels::CONFIRM)
+                        .disabled(disabled)
+                        .on_click(cx.listener(move |this, _, _, cx| this.delete(id, cx))),
+                ),
+            );
         }
-        row = row.child(labels::GRANTS);
+        row = row.child(hint(labels::GRANTS, cx).mt(px(8.0)));
         if grants.is_empty() {
-            row = row.child(labels::GRANTS_EMPTY);
+            row = row.child(hint(labels::GRANTS_EMPTY, cx));
         }
         for (grant_index, grant) in grants {
             row = row.child(self.grant_row(grant, grant_index, cx));
         }
-        row = row.child(labels::GRANTS_CHOICES);
+        row = row.child(hint(labels::GRANTS_CHOICES, cx).mt(px(8.0)));
         let mut choices = 0;
         for project in &self.projects {
             let project_id = ProjectId(project.id.clone());
@@ -544,16 +593,25 @@ impl PublishingCredentials {
             key.push(':');
             key.push_str(&project.id);
             row = row.child(
-                div().child(project.name.clone()).child(
-                    Button::new(key)
-                        .label(labels::GRANT)
-                        .disabled(self.busy || self.loading || self.load_failed || self.custody.is_some())
-                        .on_click(cx.listener(move |this, _, _, cx| this.grant(id, project_id.clone(), false, cx))),
-                ),
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16.0))
+                    .child(project.name.clone())
+                    .child(
+                        Button::new(key)
+                            .outline()
+                            .label(labels::GRANT)
+                            .disabled(self.busy || self.loading || self.load_failed || self.custody.is_some())
+                            .on_click(cx.listener(move |this, _, _, cx| this.grant(id, project_id.clone(), false, cx))),
+                    ),
             );
         }
         if choices == 0 {
-            row = row.child(labels::GRANTS_NO_CHOICES);
+            row = row.child(hint(labels::GRANTS_NO_CHOICES, cx));
         }
         row
     }
@@ -561,36 +619,38 @@ impl PublishingCredentials {
 
 impl Render for PublishingCredentials {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut view = div().flex().flex_col();
+        let mut view = div().w_full().flex().flex_col().gap(px(12.0)).pt(px(12.0));
         if self.loading {
-            view = view.child(labels::CREDENTIALS_LOADING);
+            view = view.child(hint(labels::CREDENTIALS_LOADING, cx));
         }
         if self.load_failed {
-            view = view.child(labels::CREDENTIALS_LOAD_FAILED).child(
+            view = view.child(labels::CREDENTIALS_LOAD_FAILED).child(action(
                 Button::new("publishing-retry-load")
+                    .outline()
                     .label(labels::RETRY)
                     .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
-            );
+            ));
         }
-        if let Some(hint) = self.custody {
-            view = view.child(hint.label()).child(
+        if let Some(custody) = self.custody {
+            view = view.child(custody.label()).child(action(
                 Button::new("publishing-retry-custody")
+                    .outline()
                     .label(labels::RETRY)
                     .disabled(self.loading || self.busy)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.custody = None;
                         this.reload(cx);
                     })),
-            );
+            ));
         }
         if self.busy {
-            view = view.child(labels::WORKING);
+            view = view.child(hint(labels::WORKING, cx));
         }
         if let Some(error) = self.errors.operation {
-            view = view.child(error);
+            view = view.child(div().text_color(cx.theme().danger).child(error));
         }
         if !self.loading && !self.load_failed && self.credentials.is_empty() {
-            view = view.child(labels::CREDENTIALS_EMPTY);
+            view = view.child(hint(labels::CREDENTIALS_EMPTY, cx));
         }
         for (index, item) in self.credentials.iter().enumerate() {
             view = view.child(self.credential_row(item, index, cx));
@@ -604,12 +664,13 @@ impl Render for PublishingCredentials {
         }) {
             view = view.child(self.grant_row(grant, index, cx));
         }
-        view = view.child(
+        view = view.child(action(
             Button::new("publishing-add")
+                .outline()
                 .label(labels::ADD_CREDENTIAL)
                 .disabled(self.busy || self.loading || self.load_failed || self.custody.is_some())
                 .on_click(cx.listener(|this, _, window, cx| this.start_form(Form::Create, window, cx))),
-        );
+        ));
         if let Some(form) = self.form {
             view = view.child(self.form_view(form, cx));
         }

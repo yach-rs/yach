@@ -23,7 +23,7 @@ use crate::config_ui::edit::{
 };
 use crate::utils::error::YachError;
 
-use super::types::{Area, AreaView};
+use super::types::{Area, AreaView, action, hint};
 
 pub(super) const AREA: Area = Area::Flow;
 
@@ -347,6 +347,7 @@ impl Render for RetentionField {
                             .child(Input::new(&input).aria_label(text.title).w(px(160.0)))
                             .child(
                                 div()
+                                    .w(px(112.0))
                                     .text_size(rems(0.875))
                                     .text_color(cx.theme().muted_foreground)
                                     .child(text.unit),
@@ -354,18 +355,16 @@ impl Render for RetentionField {
                     ),
             )
             .when(validation_error, |row| {
-                row.child(div().text_size(rems(0.875)).child(text.invalid))
-            })
-            .when_some(feedback, |row, message| {
                 row.child(
                     div()
                         .text_size(rems(0.875))
-                        .text_color(cx.theme().muted_foreground)
-                        .child(message),
+                        .text_color(cx.theme().danger)
+                        .child(text.invalid),
                 )
             })
+            .when_some(feedback, |row, message| row.child(hint(message, cx)))
             .when(retry, |row| {
-                row.child(
+                row.child(action(
                     Button::new(text.retry_id)
                         .text()
                         .label(labels::RETRY)
@@ -373,7 +372,7 @@ impl Render for RetentionField {
                             this.retry();
                             cx.notify();
                         })),
-                )
+                ))
             })
     }
 }

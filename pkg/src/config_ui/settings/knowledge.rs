@@ -30,7 +30,7 @@ use crate::{
 use super::super::edit::{
     ApplyBehavior, CommitTrigger, EditFeedback, EditSnapshot, LiveEditController, SaveFuture, read_section,
 };
-use super::types::{Area, AreaView};
+use super::types::{Area, AreaView, action};
 
 pub(super) const AREA: Area = Area::Knowledge;
 const SECTION: &str = "knowledge";
@@ -550,16 +550,16 @@ impl KnowledgeArea {
                                 )
                         }),
                 )
-                .child(
+                .child(action(
                     Button::new(if field == Field::Excluded {
                         "settings-knowledge-add-excluded"
                     } else {
                         "settings-knowledge-add-extensions"
                     })
-                    .text()
+                    .outline()
                     .label(labels::ADD_ENTRY)
                     .on_click(cx.listener(move |this, _, window, cx| this.add_list_entry(field, window, cx))),
-                );
+                ));
         } else {
             row = row.child(Input::new(&input).aria_label(field.label()).w_full());
         }
@@ -577,7 +577,7 @@ impl KnowledgeArea {
             );
         }
         if retry {
-            row = row.child(
+            row = row.child(action(
                 Button::new("settings-knowledge-retry")
                     .text()
                     .label(labels::RETRY)
@@ -585,7 +585,7 @@ impl KnowledgeArea {
                         this.retry(field);
                         cx.notify();
                     })),
-            );
+            ));
         }
         row
     }

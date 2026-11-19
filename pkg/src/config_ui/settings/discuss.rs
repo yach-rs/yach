@@ -3,7 +3,10 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, Entity, IntoElement, Render, Subscription, Window, div, px, rems};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{
+    ActiveTheme as _,
+    input::{Input, InputEvent, InputState},
+};
 use serde_json::{Map, Value, json};
 use tokio::{
     runtime::Handle,
@@ -23,13 +26,14 @@ use corv::{
 use crate::application_ui::{
     components::{Button, ProviderMark},
     labels::discuss_settings as labels,
+    theme::ticket_heading,
 };
 use crate::config_ui::{
     edit::{
         ApplyBehavior, CommitTrigger, EditFeedback, EditSnapshot, InputValidity, LiveEditController, SaveFuture,
         read_section,
     },
-    settings::types::AreaView,
+    settings::types::{AreaView, action, hint, preference_row},
 };
 use crate::utils::acp_registry;
 use crate::utils::error::YachError;
@@ -443,30 +447,27 @@ impl Render for DiscussArea {
             .flex()
             .flex_col()
             .gap(px(16.0))
-            .child(div().child(labels::PREFERENCES_GROUP))
-            .child(
-                div()
-                    .child(labels::WORKSPACE)
-                    .children(workspace.map(|input| {
-                        Input::new(&input)
-                            .aria_label(labels::WORKSPACE)
-                            .w(px(320.0))
-                    })),
-            )
-            .child(div().child(labels::PREFERENCES_NOT_LIVE))
-            .child(
-                div()
-                    .child(labels::RETENTION_ROW)
-                    .children(retention.map(|input| {
-                        Input::new(&input)
-                            .aria_label(labels::RETENTION_ROW)
-                            .w(px(120.0))
-                    })),
-            );
-        if let Some(editor) = &self.provider_editor {
-            let editor_view: AreaView = editor.clone().into();
-            root = root.child(editor_view);
-        }
+            .child(ticket_heading(labels::PREFERENCES_GROUP))
+            .children(workspace.map(|input| {
+                preference_row(
+                    labels::WORKSPACE,
+                    Some(labels::PREFERENCES_NOT_LIVE),
+                    Input::new(&input)
+                        .aria_label(labels::WORKSPACE)
+                        .w(px(320.0)),
+                    cx,
+                )
+            }))
+            .children(retention.map(|input| {
+                preference_row(
+                    labels::RETENTION_ROW,
+                    None,
+                    Input::new(&input)
+                        .aria_label(labels::RETENTION_ROW)
+                        .w(px(120.0)),
+                    cx,
+                )
+            }));
         if let Some(state) = workspace_state {
             root = root.child(Self::render_edit_feedback(
                 &state,
@@ -491,12 +492,22 @@ impl Render for DiscussArea {
                 cx,
             ));
         }
-        root = root.child(div().child(labels::PROVIDERS));
-        root = root.child(Button::new("discuss-provider-add").label(labels::ADD_PROVIDER).on_click(cx.listener(|this, _, _, cx| {
+        root = root.child(div().flex().flex_row().items_center().justify_between().gap(px(16.0)).child(ticket_heading(labels::PROVIDERS)).child(Button::new("discuss-provider-add").label(labels::ADD_PROVIDER).on_click(cx.listener(|this, _, _, cx| {
             let value = json!({"type":"stdio","name":"","command":"","args":[],"env":[],"meta":null,"default_session_config":null,"application_mcp_enabled":false,"workspace_copy_sources":null});
             this.open_provider_editor(String::new(), value, cx);
             cx.notify();
-        })));
+        }))));
+        if let Some(editor) = &self.provider_editor {
+            let editor_view: AreaView = editor.clone().into();
+            root = root.child(
+                div()
+                    .w_full()
+                    .p(px(16.0))
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .child(editor_view),
+            );
+        }
         if let Some(error) = &self.provider_error {
             root = root.child(
                 div()
@@ -510,7 +521,7 @@ impl Render for DiscussArea {
             );
         }
         if self.providers.is_empty() && self.provider_error.is_none() {
-            root = root.child(labels::NO_PROVIDERS);
+            root = root.child(hint(labels::NO_PROVIDERS, cx));
         }
         for provider in &self.providers {
             let name = provider.provider_name.clone();
@@ -555,8 +566,8 @@ impl Render for DiscussArea {
             } else {
                 let edit_name = name.clone();
                 let remove_name = name.clone();
-                row = row
-                    .child(
+                row = row.child(
+                    action(
                         Button::new(labels::provider_control_id(&name, "edit"))
                             .label(labels::EDIT_PROVIDER)
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -578,7 +589,8 @@ impl Render for DiscussArea {
                                 this.removing = Some(remove_name.clone());
                                 cx.notify();
                             })),
-                    );
+                    ),
+                );
             }
             root = root.child(row);
         }

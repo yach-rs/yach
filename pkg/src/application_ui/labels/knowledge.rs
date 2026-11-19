@@ -1,11 +1,11 @@
-pub(crate) const LOADING: &str = "Loading Knowledge settings…";
-pub(crate) const LOAD_FAILED: &str = "Knowledge settings could not be loaded.";
-pub(crate) const ROOT: &str = "Knowledge folder";
+pub(crate) const LOADING: &str = "Loading Docs settings…";
+pub(crate) const LOAD_FAILED: &str = "Docs settings could not be loaded.";
+pub(crate) const ROOT: &str = "Docs folder";
 pub(crate) const ROOT_NO_MOVE: &str = "Changing this folder does not move existing documents.";
 pub(crate) const CHOOSE_ROOT: &str = "Choose folder";
 pub(crate) const TRASH_PATH: &str = "Trash folder name";
 pub(crate) const EXCLUDED_PATHS: &str = "Excluded paths";
-pub(crate) const EXCLUDED_PATHS_HINT: &str = "Add paths relative to the Knowledge folder.";
+pub(crate) const EXCLUDED_PATHS_HINT: &str = "Add paths relative to the Docs folder.";
 pub(crate) const ALLOWED_EXTENSIONS: &str = "Allowed extensions";
 pub(crate) const ALLOWED_EXTENSIONS_HINT: &str = "Add extensions without leading dots.";
 pub(crate) const ADD_ENTRY: &str = "Add entry";

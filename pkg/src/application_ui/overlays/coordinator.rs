@@ -258,7 +258,8 @@ pub(crate) fn transition_element(
     let animation = Animation::new(OVERLAY_TRANSITION_DURATION).with_easing(overlay_transition_easing);
     let identity = ElementId::Integer(generation);
     match (overlay_type, phase.expect("transition phase checked above")) {
-        (Overlay::TopbarMenu, _) => element.into_any_element(),
+        // The palette slides its own panel; sliding its anchor too stacks two motions.
+        (Overlay::TopbarMenu | Overlay::CommandPalette, _) => element.into_any_element(),
         (Overlay::TicketFlyover | Overlay::ProjectFlyover, TransitionPhase::Entering) => element
             .with_animation(identity, animation, move |element, progress| {
                 element.left(px(width.as_f32() * (1.0 - progress)))

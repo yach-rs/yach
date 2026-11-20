@@ -2,13 +2,17 @@
 title: Flow Workspace Hook
 description: Aves Flow's opt-in application workspace hook and Yach's takeoff, checkpoint, restore, landing, and artifact-release behavior.
 type: architecture
-updated: 2026-11-10
+updated: 2026-11-20
 references:
   - ../aves/crates/aves/src/flow/hook.rs
   - ../aves/crates/aves/src/flow/types.rs
   - ../aves/crates/aves/src/flow/actor.rs
   - ../aves/crates/aves/src/flow/checkpoints.rs
   - pkg/src/project/workspace/hook.rs
+  - pkg/src/project/workspace/hook_landing.rs
+  - pkg/src/project/workspace/hook_release.rs
+  - pkg/src/project/workspace/git_link.rs
+  - pkg/src/project/workspace/hook/tests.rs
   - pkg/src/backend.rs
   - docs/engineering/architecture/workspace-lifecycle.md
 ---
@@ -19,11 +23,11 @@ references:
 
 | Step | When Flow calls | Yach's answer |
 |---|---|---|
-| `takeoff` | After workspace preparation, before the execution document and first tick. | Loads the workspace intent, resolves project or recorded root, records the root assembly, runs `takeoff_jj` to seed the jj working copy. |
+| `takeoff` | After workspace preparation, before the execution document and first tick. | Loads the workspace intent, resolves project or recorded root, records the root assembly, runs `takeoff_jj` to seed the jj working copy. A fresh takeoff also registers the linked Git worktree and builds its index. |
 | `checkpoint` | At start and at every transition. Returns `FlowAppCheckpoint`. | If there is no intent, returns `Flow`. Otherwise runs `checkpoint_jj`, writes the change and commit ids to `workspace_checkpoints`, returns `App` so Flow captures none of its own. |
 | `restore` | At restart, after Flow re-materializes its fresh inputs. | Reloads the root and last checkpoint, re-runs `takeoff_jj` against the saved commit so the working copy matches the app-owned snapshot. |
 | `landing` | After the durable terminal snapshot, before terminal history, for every outcome. | On abort, discards the workspace and writes the job record with `work: None`; otherwise archives the landing and writes the record with the full `WorkIdentity`. |
-| `release_artifacts` | At retention cleanup. | Deletes the job record, the checkpoint row, releases root records, and removes `<config_dir>/work/<execution_id>`. Idempotent. |
+| `release_artifacts` | At retention cleanup. | Deletes the job record, the checkpoint row, releases root records, and removes `<config_dir>/work/<execution_id>`. Deregisters the linked worktree when a root record exists. Idempotent. |
 
 ## Context types
 
@@ -45,6 +49,10 @@ For an app-owned execution (one whose saved snapshot has `workspace_checkpoint.i
 ## Deadlock avoidance
 
 `YachWorkspaceHook` touches only Yach's own database and filesystem areas and never dispatches bus requests. Flow's actor is never re-entered through the hook. See [workspace lifecycle](workspace-lifecycle.md) for the jj-level contract.
+
+## File split
+
+`hook.rs` holds the `FlowAppWorkspaceHook` implementation and the takeoff, checkpoint and restore paths, including the fresh-takeoff destination guard. Landing lives in `hook_landing.rs` (evidence, decision, disposition and the ceremony). Release lives in `hook_release.rs`, which also holds the cleanup that discard shares. Tests for `hook.rs` are in `hook/tests.rs`. The peer files sit directly under `workspace/`.
 
 ## Boundary
 

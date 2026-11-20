@@ -30,6 +30,7 @@ use crate::project::{
     dispatch_ensure_sonya_scope_session, dispatch_get_project, dispatch_list_sonya_scope_sessions,
     ensure_sonya_project,
 };
+use crate::user::{GetUserStateInput, dispatch_get_user_state};
 use crate::utils::database::open_local_db;
 use crate::utils::error::YachError;
 use crate::workshop::{
@@ -523,12 +524,12 @@ pub(super) fn stage_sonya_provider(definition: &SequenceDefinition) -> Option<St
     }
 }
 
-/// Prefer the stage provider, then the project and application associations.
+/// Prefer the stage, project, application, then selected user provider.
 pub(super) async fn resolve_sonya_provider(
     context: &BusRpcContext,
     project_id: &ProjectId,
     preferred: Option<String>,
-) -> Result<Option<String>, TicketError> {
+) -> Result<Option<String>, YachError> {
     if preferred.is_some() {
         return Ok(preferred);
     }
@@ -536,7 +537,7 @@ pub(super) async fn resolve_sonya_provider(
         .await
         .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
         .sessions;
-    Ok(sessions
+    let provider = sessions
         .iter()
         .find(|session| matches!(&session.scope, SonyaScope::Project { project_id: id } if id == project_id))
         .or_else(|| {
@@ -544,7 +545,15 @@ pub(super) async fn resolve_sonya_provider(
                 .iter()
                 .find(|session| matches!(&session.scope, SonyaScope::Application))
         })
-        .map(|session| session.provider.clone()))
+        .map(|session| session.provider.clone());
+    if provider.is_some() {
+        return Ok(provider);
+    }
+    Ok(dispatch_get_user_state(context, GetUserStateInput {})
+        .await?
+        .state
+        .first_touch
+        .selected_provider)
 }
 
 /// Deliver a durable reconciliation brief to the ticket's Sonya conversation.

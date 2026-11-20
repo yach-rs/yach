@@ -2,7 +2,7 @@
 title: Enclave Domain
 description: Yach root custody, unlock mechanisms, certificate trust, and recovery boundaries.
 type: architecture
-updated: 2026-11-17
+updated: 2026-11-20
 references:
   - Cargo.toml
   - pkg/src/enclave/domain.rs
@@ -64,7 +64,7 @@ Rotation requires an explicit decision for every existing mechanism and retains 
 
 ## Adoption and entry points
 
-After pairing confirmation, adoption stages a verified public bundle and a durable marker. Before backend construction, recovery resumes `Staged → ResetDone → Imported → UserWritten`: it clears prior root custody and certificate history, resets ticket, gate, landing, job and delegation history, imports the new anchor and certificates, and writes the adopted user profile. Settings, provider configuration, projects and the machine transport key are retained. Marker and bundle are removed after completion.
+After pairing confirmation, adoption stages a verified public bundle and a durable marker. Before backend construction, recovery resumes `Staged → ResetDone → Imported → UserWritten`: it clears prior root custody and certificate history, resets ticket, gate, landing, job and delegation history (including ticket-scope Sonya associations and reconciliation briefs, per `adoption_reset.sql`), imports the new anchor and certificates, and writes the adopted user profile. Settings, provider configuration, projects and the machine transport key are retained. Marker and bundle are removed after completion.
 
 First-touch and launch screens use authoritative state and fail closed on read failure; identity settings manage mechanisms through the privileged service. `daemon --unlock` is an explicit local-terminal password prompt: it tries password mechanisms, not FIDO, and refuses when none is available.
 

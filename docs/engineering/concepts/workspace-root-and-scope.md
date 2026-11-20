@@ -2,12 +2,13 @@
 title: Workspace Root and Scope
 description: Durable workspace root records identify the parent commit and sparse checkout scope, including constraints on narrowing recorded roots.
 type: concept
-updated: 2026-11-10
+updated: 2026-11-20
 references:
   - pkg/src/project/workspace/roots.rs
   - pkg/src/project/workspace/intent.rs
   - pkg/src/project/workspace/jj.rs
-  - pkg/src/project/workspace/queries/0006_workspace_roots.sql
+  - pkg/src/project/workspace/git_link.rs
+  - pkg/migrations/0006_workspace_roots.sql
 ---
 
 A root record is the durable record of one execution's attachment to a project: the commit id the workspace was built against and the scope paths the sparse checkout covers. There is no blob store — the record lives in `workspace_roots`.
@@ -65,7 +66,7 @@ for path in scope {
 locked_wc().set_sparse_patterns(paths).await?;
 ```
 
-This guarantees that ignore rules governing the scoped-in paths are always present — without them, jj's snapshot would track files the project's own ignores say to drop.
+This guarantees that ignore rules governing the scoped-in paths are always present — without them, jj's snapshot would track files the project's own ignores say to drop. A fresh takeoff builds the Git index from the same keep set: paths outside it are marked skip-worktree, not removed. See [takeoff, landing and the linked worktree](takeoff-landing-jj-git-worktrees.md).
 
 ## Uncommitted changes never enter
 
@@ -75,4 +76,5 @@ Takeoff imports only the parent commit id via `backend.import_head_commits([&par
 
 - [Workspace lifecycle](../architecture/workspace-lifecycle.md)
 - [jj shared Git store](jj-shared-git-store.md)
+- [Takeoff, landing and the linked worktree](takeoff-landing-jj-git-worktrees.md)
 - [Project workspace rules](../../../pkg/src/project/workspace/AGENTS.md)

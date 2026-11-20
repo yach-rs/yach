@@ -46,9 +46,20 @@ async fn deliver_workshop_message(
 }
 
 impl YachUserInterface {
+    fn record_machine_page(&mut self) {
+        if self.last_collection == WorkspaceChoice::Machine
+            && matches!(self.workspace, Workspace::Project | Workspace::Ticket)
+        {
+            self.machine_place = (self.workspace, self.command_context.clone());
+        }
+    }
+
     pub(crate) fn select_workspace(&mut self, workspace: Workspace, cx: &mut Context<Self>) {
         if self.first_touch != FirstTouchScreen::Finished && workspace != Workspace::Welcome {
             return;
+        }
+        if !matches!(workspace, Workspace::Project | Workspace::Ticket) {
+            self.record_machine_page();
         }
         self.workspace_generation = self.workspace_generation.wrapping_add(1);
         let changed = self.workspace != workspace;
@@ -75,6 +86,11 @@ impl YachUserInterface {
                 .map(CommandContext::Project)
                 .unwrap_or(CommandContext::None);
         }
+        if self.last_collection == WorkspaceChoice::Machine
+            && matches!(workspace, Workspace::Dashboard | Workspace::Project | Workspace::Ticket)
+        {
+            self.machine_place = (workspace, self.command_context.clone());
+        }
         let binding_workspace = workspace.binding();
         let command_context = self.command_context.clone();
         self.overlays.update(cx, |host, cx| {
@@ -98,6 +114,9 @@ impl YachUserInterface {
     }
 
     pub(crate) fn select_project_collection(&mut self, choice: WorkspaceChoice, cx: &mut Context<Self>) {
+        if self.first_touch != FirstTouchScreen::Finished {
+            return;
+        }
         let kind = match choice {
             WorkspaceChoice::Machine => crate::project::ProjectMachineKind::UserRepository,
             WorkspaceChoice::Agents => crate::project::ProjectMachineKind::YachAgent,
@@ -110,12 +129,38 @@ impl YachUserInterface {
                 return;
             }
         };
+        self.record_machine_page();
+        if choice != self.last_collection {
+            if self.last_collection == WorkspaceChoice::Machine {
+                self.machine_project_view = self.project_view.take();
+                self.machine_project_events = self.project_view_events.take();
+                self.machine_ticket_page = self.ticket_page.take();
+                self.machine_ticket_events = self.ticket_page_events.take();
+            } else {
+                self.project_view = self.machine_project_view.take();
+                self.project_view_events = self.machine_project_events.take();
+                self.ticket_page = self.machine_ticket_page.take();
+                self.ticket_page_events = self.machine_ticket_events.take();
+            }
+        }
         self.last_collection = choice;
         self.dashboard
             .update(cx, |dashboard, cx| dashboard.set_machine_kind(kind, cx));
         self.overlays
             .update(cx, |host, cx| host.set_selector_choice(choice, cx));
-        self.select_workspace(Workspace::Dashboard, cx);
+        if choice == WorkspaceChoice::Machine {
+            let (workspace, mut context) = self.machine_place.clone();
+            if let CommandContext::Ticket { gate_controls, .. } = &mut context {
+                *gate_controls = None;
+            }
+            self.command_context = context;
+            self.select_workspace(workspace, cx);
+            if workspace == Workspace::Ticket {
+                self.refresh_gate_controls(cx);
+            }
+        } else {
+            self.select_workspace(Workspace::Dashboard, cx);
+        }
     }
 
     /// Opens the retained conversation, or resolves a saved chat before falling back to Sonya.

@@ -2,7 +2,7 @@
 title: Session Driver Tracking
 description: Best-effort Yach or harness driver marks and the Discuss bridge's user-turn send gate, without claiming exclusive session control.
 type: concept
-updated: 2026-11-17
+updated: 2026-11-20
 references:
   - pkg/src/ticket/session.rs
   - pkg/src/ticket/queries/session_tracker_mark.sql
@@ -33,7 +33,7 @@ All other operations remain available regardless of driver:
 
 Flow `StartAgent`/`TickAgent` dispatches are never gated by the session driver. The chat composer's user turn goes through `DiscussBridge::send_user_turn` (`chat_ui/composer.rs`), so it IS gated, and a harness-driven session surfaces `BridgeError::HarnessDrivenSession`.
 
-A separate, narrower gate applies to the same write path: the bridge refuses a send into a **closed reconciliation session**. The bridge asks Ticket for the session's root; a closed reconciliation session is reported as not found and the write is refused. Ordinary chats are unaffected — only sessions Ticket records as a closed reconciliation are refused.
+Before dispatch, the bridge also ensures a Sonya-scope conversation is live at its scope root (`ensure_sonya_session`). While a project-directory move is pending, the send is refused with `BridgeError::SonyaMovePending`; it is never delivered into the wrong directory.
 
 ## What it does not do
 

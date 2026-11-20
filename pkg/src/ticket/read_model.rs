@@ -1181,10 +1181,19 @@ pub(super) async fn read(
                 entry.child_flow_id == Some(flow_id) && entry.execution_id == Some(execution_id)
             }
         });
-        let state = progress
+        let mut state = progress
             .as_ref()
             .map(|progress| progress.evaluation)
             .or_else(|| entry.sequence_state.as_ref().map(|state| state.gate));
+        // An unstarted conversation can be opened early; that is not work awaiting approval.
+        if entry.status == EntryStatus::Upcoming
+            && matches!(stage.child, ChildSource::Conversation { .. })
+            && matches!(stage.gate, GatePolicySelection::UserOpen)
+            && history.is_empty()
+            && state == Some(GateEvaluation::WaitingForApproval)
+        {
+            state = Some(GateEvaluation::WaitingForWork);
+        }
         let rule_progress = progress
             .as_ref()
             .map(|progress| {

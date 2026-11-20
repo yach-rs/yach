@@ -24,6 +24,7 @@ use jj_lib::object_id::ObjectId as _;
 use jj_lib::settings::UserSettings;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
+use uuid::Uuid;
 
 use super::caches::{cache_parent, materialize_caches, restore_recorded_cache};
 use super::git_link::{initialize_worktree_index, register_worktree, remove_worktree, worktree_is_registered};
@@ -58,7 +59,7 @@ pub(crate) struct YachWorkspaceHook {
     tickets: OnceLock<ServiceReader<dyn TicketSudoService>>,
     project_broadcasts: OnceLock<mpsc::Sender<ProjectBroadcast>>,
     landing_handoff: OnceLock<mpsc::Sender<ExecutionLandingRequest>>,
-    delegated_results: OnceLock<mpsc::Sender<uuid::Uuid>>,
+    delegated_results: OnceLock<mpsc::Sender<Uuid>>,
     task_fence: OnceLock<(BusRpcContext, mpsc::Sender<(FlowId, String)>)>,
     execution_chain: OnceLock<(BusRpcContext, Option<ServiceReader<dyn CoordinationSigningService>>)>,
     certificate_anchor: OnceLock<ServiceReader<dyn EnclaveManagementService>>,
@@ -85,7 +86,7 @@ impl YachWorkspaceHook {
         self.landing_handoff.get()
     }
 
-    pub(super) fn delegated_results(&self) -> Option<&mpsc::Sender<uuid::Uuid>> {
+    pub(super) fn delegated_results(&self) -> Option<&mpsc::Sender<Uuid>> {
         self.delegated_results.get()
     }
 
@@ -270,7 +271,7 @@ impl YachWorkspaceHook {
         let _ = self.tickets.set(tickets);
     }
 
-    pub(crate) fn set_delegated_results(&self, sender: mpsc::Sender<uuid::Uuid>) {
+    pub(crate) fn set_delegated_results(&self, sender: mpsc::Sender<Uuid>) {
         let _ = self.delegated_results.set(sender);
     }
 

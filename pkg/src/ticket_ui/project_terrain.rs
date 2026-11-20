@@ -1,8 +1,6 @@
 pub(super) mod sharing;
 
-use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, div, prelude::*,
-};
+use gpui::{AnyElement, Context, IntoElement, ParentElement as _, Styled as _, div, prelude::*};
 use gpui_kit::component::button::ButtonVariants as _;
 
 use crate::application_ui::{commands::CommandContext, components::Button, labels::project_view as labels, theme};
@@ -177,8 +175,10 @@ impl ProjectView {
             .flex()
             .flex_col()
             .gap_2()
-            .child(theme::ticket_heading(labels::TASKS))
-            .child(labels::TASK_HOST_UNAVAILABLE);
+            .child(theme::ticket_heading(labels::TASKS));
+        if self.terrain_details {
+            tasks = tasks.child(labels::TASK_HOST_UNAVAILABLE);
+        }
         if self.tasks_failed {
             tasks = tasks.child(labels::TASKS_FAILED);
         } else if let Some(items) = &self.tasks {
@@ -219,7 +219,7 @@ impl ProjectView {
             &self.certification,
             details.as_deref(),
             move_here,
-            &self.member_machine_badges(cx),
+            (&self.member_machine_badges(cx), self.terrain_details),
             cx,
         );
         let machines = if self.rows.is_none() {
@@ -228,14 +228,25 @@ impl ProjectView {
             machines
         };
         div()
-            .id("project-terrain-scroll")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap_4()
             .child(theme::ticket_heading(labels::TERRAIN))
+            .child(
+                div().flex().items_start().child(
+                    Button::new("terrain-details")
+                        .label(if self.terrain_details {
+                            labels::TERRAIN_HIDE_DETAILS
+                        } else {
+                            labels::TERRAIN_SHOW_DETAILS
+                        })
+                        .ghost()
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.terrain_details = !view.terrain_details;
+                            cx.notify();
+                        })),
+                ),
+            )
             .child(
                 div()
                     .flex()
@@ -258,10 +269,17 @@ impl ProjectView {
                             .flex()
                             .flex_col()
                             .gap_4()
-                            .child(machine_row::repo_rows(self.repo.as_ref())),
+                            .child(machine_row::repo_summary(self.repo.as_ref(), cx))
+                            .children(
+                                self.terrain_details
+                                    .then(|| machine_row::repo_rows(self.repo.as_ref())),
+                            ),
                     ),
             )
-            .child(machine_row::known_key_rows(self.root.as_ref(), &self.certification))
+            .children(
+                self.terrain_details
+                    .then(|| machine_row::known_key_rows(self.root.as_ref(), &self.certification)),
+            )
             .child(
                 Button::new("terrain-pair-machine")
                     .label(labels::PAIR_ANOTHER_MACHINE)

@@ -10,6 +10,7 @@
 - Notifications use terminal Flow success/failure broadcasts and generic content only. No invented email/RSS events, message previews, or startup notifications. Do not log notification contents.
 - Bridges forward typed Discuss stream events from the backend to chat_ui; they do not own chat-page presentation, stream-header rendering, or per-turn provider-option polling. Stream-header refresh on provider option changes is the chat page owner's concern.
 - `DiscussBridge::send_user_turn` checks the Ticket domain's session driver; a harness-driven session returns `BridgeError::HarnessDrivenSession` before dispatch. All other bridge operations remain available regardless of driver.
+- Discuss sends and reconnects ensure the session's Sonya association first (`ensure_sonya_session`). A pending directory move returns `BridgeError::SonyaMovePending`; never dispatch into a session whose move is pending.
 - Keep reusable components free of bus/service dependencies. Presentation belongs in the UI owner, not the bridge manager.
 - Preserve typed local failures and the common `YachError` boundary. Tests remain peers of their manager, mounted from the owning `mod.rs`; do not widen implementation visibility for tests.
 - Yach-authored status/warning/error text displayed by views comes from [application_ui/labels](../application_ui/labels/AGENTS.md), including lag, eviction, capacity, and stream-closure messages. Do not add a bridge-local text catalog. Preserve provider-supplied messages as external data; tracing messages remain at their call sites.

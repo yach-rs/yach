@@ -346,7 +346,12 @@ impl TerminalView {
         }
         if event.button == MouseButton::Left {
             let position = self.position(event.position);
-            self.session.grid().lock().selection = Some(Selection::new(SelectionType::Simple, position, Side::Left));
+            let selection_type = if event.modifiers.shift && event.click_count == 2 {
+                SelectionType::Semantic
+            } else {
+                SelectionType::Simple
+            };
+            self.session.grid().lock().selection = Some(Selection::new(selection_type, position, Side::Left));
             self.selecting = true;
             cx.notify();
         }

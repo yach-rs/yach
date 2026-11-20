@@ -2,9 +2,12 @@
 title: Workspace Lifecycle
 description: jj-backed execution workspaces attached to a project's Git store, driven by workspace intents and Aves Flow lifecycle callbacks.
 type: architecture
-updated: 2026-11-17
+updated: 2026-11-20
 references:
   - pkg/src/project/workspace/hook.rs
+  - pkg/src/project/workspace/hook_landing.rs
+  - pkg/src/project/workspace/hook_release.rs
+  - pkg/src/project/workspace/git_link.rs
   - pkg/src/project/workspace/jj.rs
   - pkg/src/project/workspace/intent.rs
   - pkg/src/project/workspace/roots.rs
@@ -35,10 +38,12 @@ No intent row means no takeoff, no checkpoint, no restore, no landing, no releas
 
 1. Load the intent. `Project { root }` reads the project's current HEAD; `RecordedRoot` loads a prior root and checks scope narrowing. `RecordedLanding`, `GitCommit`, and `TransferCommit` supply other recorded or explicit commit sources.
 2. Build a `RootAssemblyRecord` (uuid root id, flow and execution ids, project root, mount point, commit id, scope, kind).
-3. Run `jj::takeoff` inside `spawn_blocking`. It calls `Workspace::init_external_git(settings, execution_root, source_repo.path())`, imports the parent commit, writes a new working-copy commit on top of the parent tree, then — if the scope is non-empty — sets sparse patterns. The sparse set includes every scope path, the root `.gitignore`, and each scope ancestor's `.gitignore`.
-4. Save the root record.
+3. On a fresh takeoff, register the empty directory as a Git linked worktree (`register_worktree`) before any jj work. Its detached HEAD is the takeoff parent.
+4. Run `jj::takeoff` inside `spawn_blocking`. It calls `Workspace::init_external_git(settings, execution_root, source_repo.path())`, imports the parent commit, writes a new working-copy commit on top of the parent tree, then — if the scope is non-empty — sets sparse patterns. The sparse set includes every scope path, the root `.gitignore`, and each scope ancestor's `.gitignore`.
+5. On a fresh takeoff, build the Git index once from the parent's tree (`initialize_worktree_index`). Paths outside the keep set are marked skip-worktree.
+6. Save the root record.
 
-Takeoff never copies the user's folder. It never pulls in uncommitted changes. The parent commit is the only content that enters.
+Takeoff never copies the user's folder. It never pulls in uncommitted changes. The parent commit is the only content that enters. The linked Git worktree is registered and its index built in the same takeoff; see [takeoff, landing and the linked worktree](../concepts/takeoff-landing-jj-git-worktrees.md).
 
 A **gate-review intent** is the exception: a reviewer works in the stage's own borrowed root rather than a new workspace, so takeoff returns that root instead of creating one. The intent records the review parent — project, stage flow, stage execution, and root id — and that record is what makes the borrow verifiable.
 
@@ -59,7 +64,7 @@ A **gate-review intent** is the exception: a reviewer works in the stage's own b
 
 1. Load intent (absent → no-op).
 2. Load the execution's root record and latest checkpoint.
-3. Run `jj::takeoff` again with the checkpoint's commit id — or the root commit id if no checkpoint exists — as the parent. The scope is the intent's scope when it has one, otherwise the recorded root's scope; `ensure_narrower` is not re-checked at restore.
+3. Run `jj::takeoff` again with the checkpoint's commit id — or the root commit id if no checkpoint exists — as the parent. The scope is the intent's scope when it has one, otherwise the recorded root's scope; `ensure_narrower` is not re-checked at restore. Restore does not register the linked worktree or rebuild the Git index, so a directory that was deleted comes back without its Git linkage.
 
 Restore is effectively a fresh takeoff against the last known commit.
 
@@ -71,10 +76,11 @@ A **gate-review intent** never lands: the reviewer is not landing the stage's wo
 
 ## Release
 
-`FlowAppWorkspaceHook::release_artifacts` checks the completed landing and frozen result before deleting local preparation files, checkpoints, roots, and workspace artifacts. A delegated result also requires controller acknowledgment. Release is retryable and preserves the completed landing row; see [Landing ceremony](landing-ceremony.md).
+`FlowAppWorkspaceHook::release_artifacts` checks the completed landing and frozen result before deleting local preparation files, checkpoints, roots, and workspace artifacts. When a root record exists, it deregisters the linked worktree first. A delegated result also requires controller acknowledgment. Release is retryable and preserves the completed landing row; see [Landing ceremony](landing-ceremony.md).
 
 ## Related
 
+- [Takeoff, landing and the linked worktree](../concepts/takeoff-landing-jj-git-worktrees.md)
 - [Workspace commit-back](workspace-commit-back.md)
 - [jj shared Git store](../concepts/jj-shared-git-store.md)
 - [App-owned checkpoints](../concepts/app-owned-checkpoints.md)

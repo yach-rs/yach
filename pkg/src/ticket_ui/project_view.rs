@@ -7,7 +7,7 @@ use gpui::{
     IntoElement, KeyDownEvent, ParentElement as _, Render, Styled as _, Subscription, Task, Window, div, prelude::*,
     px,
 };
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, button::ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Selectable as _, button::ButtonVariants as _};
 
 use super::flows_tab::{FlowsFilter, task_row};
 use super::machine_row::{self, RepoFacts};
@@ -37,7 +37,7 @@ use crate::project::{
 };
 use crate::ticket::{ProjectId, TicketDetail, TicketId, TicketReadView};
 use crate::user::{GetUserStateInput, MarkViewVisitedInput, UserState, ViewKey, dispatch_get_user_state};
-use crate::workshop_ui::{ProjectEntry, ProjectEntryEvent, RefinedContext, RefinedTerrain};
+use crate::workshop_ui::{ProjectEntry, ProjectEntryEvent, RefinedContext};
 
 #[path = "project_body.rs"]
 mod project_body;
@@ -140,6 +140,8 @@ pub(crate) struct ProjectView {
     pub(super) root: Option<RootStatus>,
     pub(super) certification: machine_row::CertificationFacts,
     pub(super) repo: Option<RepoFacts>,
+    pub(super) terrain_details: bool,
+    manage_details: bool,
     filter: FlowsFilter,
     pub(super) order: Vec<TicketId>,
     pub(super) controls: HashMap<TicketId, Entity<ContinueIn>>,
@@ -164,7 +166,6 @@ pub(crate) struct ProjectView {
     cache_events: Option<Subscription>,
     workshop_entry: Entity<ProjectEntry>,
     refined_context: Entity<RefinedContext>,
-    refined_terrain: Entity<RefinedTerrain>,
     _workshop_entry_events: Subscription,
     _watch: Task<()>,
     _sharing_watch: Task<()>,
@@ -244,7 +245,6 @@ impl ProjectView {
             .map(|inputs| cx.new(|cx| SonyaBar::new(inputs.bridge.clone(), domains.runtime.clone(), window, cx)));
         let workshop_entry = cx.new(|cx| ProjectEntry::new(project_id.0.clone(), domains.clone(), cx));
         let refined_context = cx.new(|cx| RefinedContext::new(project_id.0.clone(), domains.clone(), cx));
-        let refined_terrain = cx.new(|cx| RefinedTerrain::new(project_id.0.clone(), domains.clone(), cx));
         let sharing =
             cx.new(|cx| super::project_terrain::sharing::View::new(project_id.clone(), domains.clone(), window, cx));
         let workshop_entry_events = cx.subscribe(&workshop_entry, |_, _, event, cx| match event {
@@ -270,6 +270,8 @@ impl ProjectView {
             root: None,
             certification: machine_row::CertificationFacts::default(),
             repo: None,
+            terrain_details: false,
+            manage_details: false,
             filter: FlowsFilter::All,
             order: Vec::new(),
             controls: HashMap::new(),
@@ -294,7 +296,6 @@ impl ProjectView {
             cache_events: None,
             workshop_entry,
             refined_context,
-            refined_terrain,
             _workshop_entry_events: workshop_entry_events,
             _watch: watch,
             _sharing_watch: sharing_watch,
@@ -787,14 +788,12 @@ impl ProjectView {
     }
 
     fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        // The six tabs spread across the title row, as in the comps.
         let mut tabs = div()
-            .flex_1()
             .flex()
-            .items_stretch()
-            .justify_between()
-            .gap_3()
-            .pl(px(48.0));
+            .flex_wrap()
+            .min_w_0()
+            .items_center()
+            .gap_3();
         for (id, label, tab, icon) in [
             ("now", labels::NOW, ProjectTab::Now, frame::TabIcon::Now),
             ("flows", labels::FLOWS, ProjectTab::Flows, frame::TabIcon::Flows),
@@ -839,19 +838,27 @@ impl ProjectView {
             tabs = tabs.child(item);
         }
         let project_id = self.project_id.clone();
-        tabs = tabs.child(
-            Button::new("project-show-everything")
-                .label(labels::SHOW_EVERYTHING)
-                .ghost()
-                .on_click(
-                    cx.listener(move |_, _, _, cx| cx.emit(ProjectViewEvent::ShowEverything(project_id.clone()))),
-                ),
-        );
-        tabs
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(tabs)
+            .child(
+                Button::new("project-show-everything")
+                    .label(labels::SHOW_EVERYTHING)
+                    .ghost()
+                    .on_click(
+                        cx.listener(move |_, _, _, cx| cx.emit(ProjectViewEvent::ShowEverything(project_id.clone()))),
+                    ),
+            )
     }
 
     fn flows_body(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let mut filters = div().flex().gap_3();
+        let mut filters = div().flex().flex_wrap().gap_3();
         for (id, label, filter) in [
             ("all", labels::FILTER_ALL, FlowsFilter::All),
             ("needs-me", labels::FILTER_NEEDS_ME, FlowsFilter::NeedsMe),
@@ -859,16 +866,14 @@ impl ProjectView {
             ("landed", labels::FILTER_LANDED, FlowsFilter::Landed),
             ("tasks", labels::FILTER_TASKS, FlowsFilter::Tasks),
         ] {
-            let mut button = Button::new(id)
+            let button = Button::new(id)
                 .label(label)
                 .ghost()
+                .selected(self.filter == filter)
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.filter = filter;
                     cx.notify();
                 }));
-            if self.filter == filter {
-                button = button.primary();
-            }
             filters = filters.child(button);
         }
         let mut body = div()
@@ -906,13 +911,31 @@ impl ProjectView {
                 let grip_id = id.clone();
                 let focus = self.focus.get(id).cloned();
                 let focus_click = focus.clone();
+                let mut dots = div()
+                    .w(px(8.0))
+                    .h(px(14.0))
+                    .flex()
+                    .flex_col()
+                    .justify_between();
+                for _ in 0..3 {
+                    let dot = || {
+                        div()
+                            .size(px(2.0))
+                            .rounded_full()
+                            .bg(cx.theme().muted_foreground)
+                    };
+                    dots = dots.child(div().flex().justify_between().child(dot()).child(dot()));
+                }
                 let mut grip = Button::new(ElementId::NamedChild(
                     Arc::new(id.0.clone().into()),
                     "project-grip".into(),
                 ))
-                .label("⋮⋮")
                 .ghost()
                 .accessibility_label(labels::REORDER)
+                .w(px(8.0))
+                .h(px(14.0))
+                .p_0()
+                .child(dots)
                 .on_key_down(cx.listener(
                     move |view, event: &KeyDownEvent, _, cx| match event.keystroke.key.as_str() {
                         "up" => view.move_by(&grip_id, -1, cx),
@@ -939,6 +962,7 @@ impl ProjectView {
                         Arc::new(id.0.clone().into()),
                         "project-drag".into(),
                     ))
+                    .flex_shrink_0()
                     .on_drag(drag, |drag, _, _, cx| {
                         cx.new(|_| TicketDrag {
                             id: drag.id.clone(),
@@ -946,6 +970,7 @@ impl ProjectView {
                         })
                     })
                     .child(grip);
+                let strip = row_strip(&row.view, open.clone());
                 let mut line = div()
                     .id(ElementId::NamedChild(
                         Arc::new(id.0.clone().into()),
@@ -953,23 +978,67 @@ impl ProjectView {
                     ))
                     .flex()
                     .items_center()
-                    .gap_3()
+                    .gap(px(14.0))
+                    .py(px(10.0))
+                    .border_b_1()
+                    .border_color(cx.theme().border)
                     .on_drop(cx.listener(move |view, drag: &TicketDrag, _, cx| view.move_before(&drag.id, &target, cx)))
                     .child(grip)
                     .child(
-                        Button::new(ElementId::NamedChild(
-                            Arc::new(id.0.clone().into()),
-                            "project-ticket".into(),
-                        ))
-                        .label(row.view.ticket.title.clone())
-                        .ghost()
-                        .on_click({
-                            let open = open.clone();
-                            move |_, window, cx| open(window, cx)
-                        }),
-                    )
-                    .child(row_strip(&row.view, open))
-                    .child(row.view.current_fact.text.clone());
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(14.0))
+                            .child(
+                                div()
+                                    .w(px(230.0))
+                                    .max_w_full()
+                                    .min_w_0()
+                                    .child(row.view.ticket.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .id(ElementId::NamedChild(
+                                        Arc::new(id.0.clone().into()),
+                                        "project-strip".into(),
+                                    ))
+                                    .min_w_0()
+                                    .max_w_full()
+                                    .overflow_x_scroll()
+                                    .child(strip),
+                            )
+                            .child(
+                                div()
+                                    .flex_auto()
+                                    .w(px(260.0))
+                                    .min_w_0()
+                                    .max_w_full()
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_right()
+                                            .text_size(px(12.0))
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(row.view.current_fact.text.clone()),
+                                    )
+                                    .child(
+                                        Button::new(ElementId::NamedChild(
+                                            Arc::new(id.0.clone().into()),
+                                            "project-ticket".into(),
+                                        ))
+                                        .label(crate::application_ui::labels::dashboard::OPEN_TICKET)
+                                        .ghost()
+                                        .on_click(move |_, window, cx| open(window, cx)),
+                                    ),
+                            ),
+                    );
                 if row.location.is_some()
                     && let Some(control) = self.controls.get(id)
                 {
@@ -1001,9 +1070,15 @@ impl ProjectView {
                     .unwrap_or_default(),
                 self.user.clone(),
                 cx,
-            )
+            );
+            entry.set_compact_empty(self.tab == ProjectTab::Flows, cx);
         });
-        body.child(self.workshop_entry.clone())
+        body.child(
+            div()
+                .max_w(px(360.0))
+                .pt_3()
+                .child(self.workshop_entry.clone()),
+        )
     }
 
     fn records_body(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1230,19 +1305,6 @@ impl Render for ProjectView {
         let tabs = self.tabs(cx);
         let body = self.flows_body(cx).into_any_element();
         let selected = self.selected_body(body, cx);
-        let selected = if self.tab == ProjectTab::Terrain {
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(selected)
-                .child(self.sharing.clone())
-                .into_any_element()
-        } else {
-            selected
-        };
         div()
             .size_full()
             .flex()

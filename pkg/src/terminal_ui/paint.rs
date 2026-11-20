@@ -66,10 +66,15 @@ pub(super) fn paint(view: &mut TerminalView, bounds: Bounds<Pixels>, window: &mu
         selection,
     };
     let dirty = view.paint_cache.dirty_rows(&mut grid, &frame, key);
-    paint_cells(&mut view.paint_cache, &dirty, &grid, &frame, window, cx);
+    for (row, row_paint) in view.paint_cache.rows.iter_mut().enumerate() {
+        if dirty[row] {
+            row_paint.collect(&grid, &frame, row);
+        }
+    }
     grid.reset_damage();
     grid.damage_event_in_flight = false;
     drop(grid);
+    paint_cells(&mut view.paint_cache, &dirty, &frame, window, cx);
 
     if focused && !view.marked.is_empty() {
         paint_marked_text(view, &frame, window, cx);
@@ -253,17 +258,9 @@ impl PaintCache {
     }
 }
 
-fn paint_cells(
-    cache: &mut PaintCache,
-    dirty: &[bool],
-    grid: &Crosswords<Listener>,
-    frame: &PaintFrame<'_>,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn paint_cells(cache: &mut PaintCache, dirty: &[bool], frame: &PaintFrame<'_>, window: &mut Window, cx: &mut App) {
     for (row, row_paint) in cache.rows.iter_mut().enumerate() {
         if dirty[row] {
-            row_paint.collect(grid, frame, row);
             row_paint.shape(frame, window);
         }
         row_paint.paint(frame, row, window, cx);

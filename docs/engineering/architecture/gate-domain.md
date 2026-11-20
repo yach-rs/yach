@@ -2,7 +2,7 @@
 title: Gate Domain
 description: Policy-only Yach bus domain that evaluates a ticket stage's gate against a quorum policy and records the first durable opening.
 type: architecture
-updated: 2026-11-17
+updated: 2026-11-20
 references:
   - pkg/src/gate/policy.rs
   - pkg/src/gate/messages.rs
@@ -117,6 +117,10 @@ Production SQL lives in `pkg/src/gate/queries/*.sql`, bound to module constants 
 `GateBroadcast` carries `DecisionRecorded`, `VoteRecorded` and `EvaluationChanged` on the global bus with no per-ticket filter; Ticket routes all three into its sequence evaluator (`pkg/src/ticket/decisions.rs`). `EvaluateGate` broadcasts nothing. A recorded vote broadcasts `VoteRecorded` and re-evaluates the instance, which may persist a quorum opening. Role membership changes and policy edits re-evaluate the affected active, currently running, not-yet-opened instances and broadcast `EvaluationChanged` for each.
 
 `ListUnlockCandidates` reads the legacy decision ledger only — User-origin approvals and overrides (`signer = 'user'`, an origin label rather than a signature), bounded to 128 rows per page. Votes in `gate_votes` are never unlock candidates, so a direct user or agent vote does not by itself qualify the user domain's first-touch check (`pkg/src/user/actor.rs`).
+
+## Stage run basis
+
+`StageRunBasis` is `Execution { execution_id, .. }` for a Flow-backed stage or `Conversation` for a Sonya conversation stage. `execution_id()` returns `None` for `Conversation`, so conversation gates record no execution id. A quorum policy is refused on a conversation basis.
 
 ## What Gate is not
 

@@ -2,7 +2,7 @@
 title: Ticket Domain
 description: Bus domain owning the durable ordered ticket sequence, its per-run child Flow identity, stage launch, gate review dispatch, and the settle/landing chain that hands finished work to Project.
 type: architecture
-updated: 2026-11-19
+updated: 2026-11-20
 references:
   - pkg/src/ticket/domain.rs
   - pkg/src/ticket/handle.rs
@@ -33,6 +33,7 @@ references:
   - pkg/migrations/0073_ticket_arrangement.sql
   - pkg/migrations/0074_ticket_work_instruction.sql
   - pkg/migrations/0075_interactive_instruction_state.sql
+  - pkg/migrations/0086_ticket_reconciliation_briefs.sql
 ---
 
 Ticket is the Yach bus domain that owns a **durable ordered sequence of stages**. Each stage is a fixed (child Flow, gate) pair with no upper stage limit; the last entry may be an ungated publication. The ticket itself is **not** an Aves Flow and carries no wrapper node kinds. Aves Flow's runtime executes every stage as a regular child Flow.
@@ -49,7 +50,7 @@ Ticket is the Yach bus domain that owns a **durable ordered sequence of stages**
 
 ## Sequence shape
 
-`SequenceDefinition` is `Stage { stage: StageDefinition }` or `Publication { child: ChildSource }`. Publications have no gate and must be the final entry. A stage's gate is a **policy selection**, `GatePolicySelection::{UserOpen, Quorum { policy_id }}` — not a node kind and not a two-value rule. `ChildSource` is `Referenced { flow_id }` | `Agent { config }` | `Interactive { config }` | `Pinned { definition, provenance }`. `Pinned` is how a Workshop stage link supplies its child: `compose_child` copies the pinned definition to a fresh child FlowId at revision 1 with `automatic_enabled = false` (`pkg/src/ticket/compose.rs`). See [Workshop links and adoption](../concepts/workshop-links-and-adoption.md). A publication's Workshop pin is stored in `tickets.publication_pin_json` (migration `0071_publication_pins.sql`).
+`SequenceDefinition` is `Stage { stage: StageDefinition }` or `Publication { child: ChildSource }`. Publications have no gate and must be the final entry. A stage's gate is a **policy selection**, `GatePolicySelection::{UserOpen, Quorum { policy_id }}` — not a node kind and not a two-value rule. `ChildSource` is `Referenced { flow_id }` | `Agent { config }` | `Interactive { config }` | `Pinned { definition, provenance }` | `Conversation { config }` (a ticket-owned Sonya conversation that never launches a child Flow; `pkg/src/ticket/types.rs`). `Pinned` is how a Workshop stage link supplies its child: `compose_child` copies the pinned definition to a fresh child FlowId at revision 1 with `automatic_enabled = false` (`pkg/src/ticket/compose.rs`). See [Workshop links and adoption](../concepts/workshop-links-and-adoption.md). A publication's Workshop pin is stored in `tickets.publication_pin_json` (migration `0071_publication_pins.sql`).
 
 `Ticket` is a plain struct with `id`, `project_id`, `title`, `state` (Active | Cancelling { request_id } | Closed), `current_stage` cursor, ordered `Vec<TicketEntry>`, and optional `work_instruction`. Each entry carries `stage_number`, `definition`, `status: EntryStatus` (Upcoming | Running | LaunchFailed | Finished { outcome } | NeverStartedDeclined | NeverStartedCancelled), optional `child_flow_id` and `execution_id`, optional `session_id` and `session_state`, optional `launch_failure`, optional `sequence_state`, optional `reopen_reason`.
 
@@ -110,7 +111,7 @@ The sequence evaluator reads the stage's durable completion, evaluates the gate,
 | Publication failed | `publication` | Discarded |
 | Cancellation | `cancellation` | Discarded |
 
-A **"no" vote produces no disposition**: the stage stays open for reconciliation. Before an Accepted or Discarded landing, Ticket **quiesces the writers** — reviewer flows are aborted and their attempts closed, the Sonya reconciliation session is cancelled and marked closed — so nothing writes into the workspace while it is disposed.
+A **"no" vote produces no disposition**: the stage stays open for reconciliation. Before an Accepted or Discarded landing, Ticket **quiesces the writers** — reviewer flows are aborted and their attempts closed, pending Sonya reconciliation briefs are removed — so nothing writes into the workspace while it is disposed.
 
 The disposition is recorded in `ticket_landing_dispositions` (`accepted` or `discarded`, with `landing_effect` `pending` or `landed`) and handed to Project's `landExecution` (or `landDelegatedStage` for a remote stage). Ticket advances or closes only after the handoff is durably `landed`; a failed or unavailable handoff stays `pending` and is retried through `SequenceEvent::LandingRetry`.
 
@@ -142,23 +143,28 @@ Readers merge on read: stored ids first in stored position, then group members a
 
 - `tickets.work_instruction` (nullable, migration `0074`) is the durable fact. `Ticket.work_instruction` is `#[serde(default)]`, so older shape snapshots decode unchanged. The shape file is never the storage.
 - `CreateTicket` and `CreateJustDoIt` carry the instruction. `CreateTicket` also honours `creation_key` dedupe. An empty instruction never launches.
-- **Eligibility** (`instruction_eligibility` in `compose.rs`) applies to configured-flow children only. Eligible shapes: a root `AgentNode`, or a root `Sequence` whose first entered child, descending through nested `Sequence`s, is an `AgentNode`. Every other shape is `Ineligible`. `Interactive` children are excluded by construction and use the Just do it path.
+- **Eligibility** (`instruction_eligibility` in `compose.rs`) applies to configured-flow children only. Eligible shapes: a root `AgentNode`, or a root `Sequence` whose first entered child, descending through nested `Sequence`s, is an `AgentNode`. Every other shape is `Ineligible`. `Interactive` and `Conversation` children are excluded by construction and receive their instruction through the delivery paths below.
 - Refusals are typed: `InstructionIneligible` at create and launch, and `InstructionIneligibleAtComposition` when a mutable `Referenced` child fails the re-check.
 - **Compose injection**: `compose_child` writes the instruction into the composed child's blackboard and its `AgentNode` input binding. The authored source flow is never mutated.
 
 **Known gap (review-01 F1, declined by the user):** `SetUpcomingStages` replacements are not re-validated for instruction eligibility. `shape::replace` checks policies only, so an ineligible replacement can run on an instructed ticket. No fix is scheduled.
 
-## Just do it delivery
+## Conversation stages
 
-Just do it runs one `ChildSource::Interactive` session with one gate. Its instruction is delivered as the session's first user turn, not through a graph.
+`ChildSource::Conversation { config }` is a stage whose child is the ticket's Sonya conversation: a gate with no Flow, takeoff or landing. Its gate runs with `StageRunBasis::Conversation`, which carries no execution id. A conversation gate cannot use a quorum policy (`ConversationQuorum`). Conversation stages refuse remote placement (`ConversationPlacementLocalOnly`). `settle.rs` handles a running conversation entry directly. Cancelling a ticket with a running conversation stage calls `cancel_conversation`, which finishes that stage. Reconcile (`reconcile.rs`) re-drives a conversation stage only when the current stage is Running, or is an Upcoming stage after stage 1. It never auto-launches stage 1.
 
-- `ticket_interactive_sessions.instruction_state` (migration `0075`) moves through one compare-and-set claim to `claimed`. Only the claim winner sends the composed first turn through Discuss, once. It is never resent.
-- A read-only reconcile follows. A matching turn completes delivery. Otherwise the state is an explicit unknown that needs manual recovery. A failed read retries the read only, never the send.
-- **Locality**: an instruction-bearing interactive stage refuses remote placement in `setStagePlacement` and remote or delegated launch before any side effect, with `InteractiveInstructionLocalOnly`. Delegated behaviour for other tickets is unchanged.
+## Instruction delivery
+
+Neither child kind puts the instruction into a graph; both send it as a user turn.
+
+- **Interactive child** (`ChildSource::Interactive`, `deliver_interactive_instruction` in `interactive_node.rs`): the state lives in `ticket_interactive_sessions.instruction_state` (migration `0075`). The claim moves the state to `claimed`, and only the claim winner sends, once, then records `sent`. It is never resent. An uncertain send leaves the state `claimed`. `reconcile_interactive_instruction` reads the session: a complete transcript whose first user turn matches the instruction records `sent`; otherwise it records `unknown`, which needs manual recovery.
+- **Conversation child** (`ChildSource::Conversation`, the Just do it path; conversation delivery in `interactive_node.rs` around line 885): the state lives in `sonya_scope_sessions` (migration `0085`: `instruction_state`, `instruction_claim_baseline`, `instruction_claimed_text`). The claim records the last user turn position as a baseline, plus the text. While `claimed`, the text is sent again if no user turn after the baseline matches it and the transcript is complete. The conversation is therefore resent until a matching turn is seen, unlike an Interactive child. A failed send is logged and leaves the state `claimed`.
+- Just do it creates one `ChildSource::Conversation` stage (the ticket's Sonya conversation) with one `UserOpen` gate. It has no Flow, takeoff, checkpoint or landing (`create_just_do_it`).
+- **Locality**: an instruction-bearing interactive stage refuses remote placement in `setStagePlacement` and remote or delegated launch before any side effect, with `InteractiveInstructionLocalOnly`. Delegated behaviour for other tickets is unchanged. A conversation stage refuses remote placement with `ConversationPlacementLocalOnly`.
 
 ## Persistence summary
 
-Durable state lives in the shared Yach database and per-ticket Parquet shape files under `<config_dir>/ticket_shapes/<id>.parquet`. Key tables: `tickets` (including `work_instruction`), `ticket_arrangements`, `ticket_stages`, `ticket_stage_launches`, `ticket_stage_sequence_state`, `ticket_landing_dispositions`, `ticket_stage_settle`, `ticket_values`, `flow_permission_grants`, `ticket_interactive_sessions`, `ticket_reopen_sources`, `ticket_shape_history`, `session_tracker`, `session_join_outcomes`, `session_handoff_attempts`, `ticket_interrupted_runs`, `ticket_decision_delivery`, `flow_completions`, plus the gate tables `gate_roles`, `gate_role_assignments`, `gate_quorum_policies`, `gate_quorum_policy_rules`, `gate_votes`, `gate_openings`, `gate_instances` and the ticket-side `ticket_review_attempts`, `ticket_reconciliation_sessions`. `read_model.rs` joins these into `TicketReadView`, `TicketDetail`, and `TicketCanvasScripts`; `record_levels.rs` exposes `TicketRecordView`; `shape.rs` owns the Parquet writer and the unstarted-suffix replacement rules.
+Durable state lives in the shared Yach database and per-ticket Parquet shape files under `<config_dir>/ticket_shapes/<id>.parquet`. Key tables: `tickets` (including `work_instruction`), `ticket_arrangements`, `ticket_stages`, `ticket_stage_launches`, `ticket_stage_sequence_state`, `ticket_landing_dispositions`, `ticket_stage_settle`, `ticket_values`, `flow_permission_grants`, `ticket_interactive_sessions`, `ticket_reopen_sources`, `ticket_shape_history`, `session_tracker`, `session_join_outcomes`, `session_handoff_attempts`, `ticket_interrupted_runs`, `ticket_decision_delivery`, `flow_completions`, plus the gate tables `gate_roles`, `gate_role_assignments`, `gate_quorum_policies`, `gate_quorum_policy_rules`, `gate_votes`, `gate_openings`, `gate_instances` and the ticket-side `ticket_review_attempts`, `ticket_reconciliation_briefs`. `read_model.rs` joins these into `TicketReadView`, `TicketDetail`, and `TicketCanvasScripts`; `record_levels.rs` exposes `TicketRecordView`; `shape.rs` owns the Parquet writer and the unstarted-suffix replacement rules.
 
 ## Failure boundary
 

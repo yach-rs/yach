@@ -19,11 +19,12 @@ references:
   - pkg/src/project/canvas/mod.rs
   - pkg/src/project/canvas/version.rs
   - pkg/src/project/canvas/engine.rs
-  - pkg/src/project/queries/0014_canvas_scripts.sql
+  - pkg/migrations/0014_canvas_scripts.sql
   - pkg/src/project/queries/write_canvas_scripts.sql
   - pkg/src/project/queries/read_canvas_scripts.sql
   - pkg/src/project/workspace/hook.rs
   - pkg/src/project/workspace/jj.rs
+  - pkg/src/project/workspace/git_link.rs
   - pkg/src/project/workspace/record.rs
   - pkg/src/project/workspace/commit_back.rs
   - pkg/src/project/workspace/roots.rs
@@ -75,7 +76,7 @@ The broadcast send is best-effort (the return is ignored with `let _ =`). Persis
 
 ## Borrowed roots and delegated stages
 
-A reviewer — an agent review flow or Sonya reconciliation — works in the stage's own root, borrowed rather than copied. The borrow is durable: a gate-review workspace intent records the review parent (project, stage flow, stage execution, root id), and the takeoff hook returns that root instead of creating a workspace.
+A reviewer — an agent review flow — works in the stage's own root, borrowed rather than copied. Sonya reconciliation no longer launches a session in that root; it is a brief delivered into Sonya's conversation (see [Ticket–Discuss integration](ticket-discuss-integration.md)). The borrow is durable: a gate-review workspace intent records the review parent (project, stage flow, stage execution, root id), and the takeoff hook returns that root instead of creating a workspace.
 
 For a stage that ran on another machine, `PrepareStageReviewWorkspace` resolves the delegation by execution id and requires the fetched result to be `done`. It then validates the frozen terminal evidence — flow id, execution id, and every lifecycle correlation must match the requested stage run — and imports the result commit as **objects only, without publishing a ref**: into the bound project when it has a local root (`GitCommit` intent source), otherwise into the transfer store (`TransferCommit`). The delegation's existing columns carry the local materialization phase (`absent` → `prepared` → `ready`) and the ready root id; the result effect stays `pending`/`done` and is not repurposed. A `ready` root is reused exactly as it is, so reviewer edits are never reset.
 
@@ -104,7 +105,7 @@ The project's change map joins gate evidence to its landings by **exact matching
 
 ## No mutation of the project's Git working state
 
-- The project's worktree, index, HEAD and Git config are never mutated. Commit-back writes only Git objects and creates refs of the form `yach/<ticket>/<stage>` with `PreviousValue::MustNotExist` into the project's `.git` via jj-lib's external-git backend.
+- The project's worktree, index, HEAD and Git config are never mutated. The one exception is an admin entry under `.git/worktrees/` added by a fresh takeoff's linked-worktree registration; see [takeoff, landing and the linked worktree](../concepts/takeoff-landing-jj-git-worktrees.md). Commit-back writes only Git objects and creates refs of the form `yach/<ticket>/<stage>` with `PreviousValue::MustNotExist` into the project's `.git` via jj-lib's external-git backend.
 - Reading is allowed: `takeoff_inner` reads the project's HEAD commit via `git_head(&path)` for the initial parent commit, and `read_work_location` reads the origin fetch URL via `repo.try_find_remote("origin")`. These are read-only Git operations.
 - `HandedOverProjectRoot::validate` canonicalizes only the supplied path and opens it with `gix::open`; it never searches parent directories. Absence of a Git repository is `ProjectError::NotGitRepository`, not a fallback.
 - Workspace evidence under the configuration directory (intent rows, root records, checkpoint rows, Parquet records in `job_records/`, landing archives under `work/`) is Yach-owned and is mutated by the domain.
@@ -119,6 +120,7 @@ The project's change map joins gate evidence to its landings by **exact matching
 - [Workspace commit-back](workspace-commit-back.md) — validation, staging and create-only ref publication.
 - [Flow workspace hook](flow-workspace-hook.md) — Aves's `FlowAppWorkspaceHook` trait and Yach's answers.
 - [jj shared Git store](../concepts/jj-shared-git-store.md) — how execution workspaces attach to the project's Git store.
+- [Takeoff, landing and the linked worktree](../concepts/takeoff-landing-jj-git-worktrees.md) — fresh takeoff registration, release and discard.
 - [App-owned checkpoints](../concepts/app-owned-checkpoints.md) — why Flow stores no checkpoint of its own when an intent exists.
 - [Job records](../concepts/job-records.md) — the Parquet v6 record Project lands for each archived execution.
 - [Permission sets](../concepts/permission-sets.md) — project-local capability definitions.

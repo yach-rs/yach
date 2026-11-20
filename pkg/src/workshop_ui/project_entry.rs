@@ -37,6 +37,8 @@ pub(crate) struct ProjectEntry {
     selected: Option<(String, i64)>,
     busy: bool,
     failed: bool,
+    compact_empty: bool,
+    expanded_empty: bool,
     generation: u64,
     _watch: Task<()>,
 }
@@ -71,6 +73,8 @@ impl ProjectEntry {
             selected: None,
             busy: false,
             failed: false,
+            compact_empty: false,
+            expanded_empty: false,
             generation: 0,
             _watch: watch,
         };
@@ -85,6 +89,13 @@ impl ProjectEntry {
         self.project_name = name;
         self.user = user;
         cx.notify();
+    }
+
+    pub(crate) fn set_compact_empty(&mut self, compact: bool, cx: &mut Context<Self>) {
+        if self.compact_empty != compact {
+            self.compact_empty = compact;
+            cx.notify();
+        }
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -245,6 +256,26 @@ impl ProjectEntry {
 
 impl Render for ProjectEntry {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let empty = matches!(&self.links, Some(Ok(rooms)) if rooms.iter().all(|(_, links)| links.iter().all(|link| link.detached)))
+            && matches!(&self.applied, Some((Ok(0), Ok(None))));
+        if self.compact_empty && empty && !self.expanded_empty && self.selected_room.is_none() {
+            return div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_3()
+                .child(theme::ticket_heading(labels::PROJECT_ENTRIES))
+                .child(labels::PROJECT_NO_LINKS)
+                .child(
+                    Button::new("project-workshop-expand")
+                        .label(labels::PROJECT_ADD)
+                        .ghost()
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.expanded_empty = true;
+                            cx.notify();
+                        })),
+                );
+        }
         let mut body = div()
             .flex()
             .flex_col()

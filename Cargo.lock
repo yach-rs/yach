@@ -1466,7 +1466,7 @@ dependencies = [
 
 [[package]]
 name = "aves"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "arc-malachitebft-app-channel",
  "arc-malachitebft-codec",
@@ -1524,7 +1524,7 @@ dependencies = [
 
 [[package]]
 name = "aves-corv"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "agent-client-protocol",
  "async-trait",
@@ -1554,7 +1554,7 @@ dependencies = [
 
 [[package]]
 name = "aves-kea"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "aves",
  "chrono",
@@ -1576,7 +1576,7 @@ dependencies = [
 
 [[package]]
 name = "aves-tyto"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "async-imap",
  "async-trait",
@@ -1606,7 +1606,7 @@ dependencies = [
 
 [[package]]
 name = "aves-utils"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "aes 0.9.4",
  "async-trait",
@@ -1628,7 +1628,7 @@ dependencies = [
 
 [[package]]
 name = "aves_macros"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "proc-macro2",
  "quote",

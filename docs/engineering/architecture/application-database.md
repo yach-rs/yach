@@ -2,18 +2,21 @@
 title: Application Database
 description: Shared SQLite storage in yach.db, with owner-local migrations, a path-keyed connection cache, and startup and shutdown maintenance.
 type: architecture
-updated: 2026-11-10
+updated: 2026-11-20
 references:
   - pkg/src/utils/database.rs
-  - pkg/src/utils/queries/0001_tasks.sql
-  - pkg/src/ticket/queries/0002_permission_sets.sql
-  - pkg/src/ticket/queries/0003_session_tracker.sql
-  - pkg/src/ticket/queries/0004_flow_completion.sql
-  - pkg/src/project/workspace/queries/0005_job_records.sql
-  - pkg/src/project/workspace/queries/0006_workspace_roots.sql
-  - pkg/src/project/workspace/queries/0007_job_record_root_scope.sql
-  - pkg/src/project/workspace/queries/0008_workspace_intent_identity.sql
-  - pkg/src/project/workspace/queries/0009_workspace_checkpoints.sql
+  - pkg/src/utils/migrations.rs
+  - pkg/migrations/0085_sonya_scope_sessions.sql
+  - pkg/migrations/0086_ticket_reconciliation_briefs.sql
+  - pkg/migrations/0001_tasks.sql
+  - pkg/migrations/0002_permission_sets.sql
+  - pkg/migrations/0003_session_tracker.sql
+  - pkg/migrations/0004_flow_completion.sql
+  - pkg/migrations/0005_job_records.sql
+  - pkg/migrations/0006_workspace_roots.sql
+  - pkg/migrations/0007_job_record_root_scope.sql
+  - pkg/migrations/0008_workspace_intent_identity.sql
+  - pkg/migrations/0009_workspace_checkpoints.sql
   - pkg/src/backend.rs
 ---
 
@@ -21,21 +24,26 @@ Yach keeps one SQLite database per configuration directory, `<config_dir>/yach.d
 
 ## Migration queue
 
-`pkg/src/utils/database.rs` holds an ordered `MIGRATIONS` array tracked in the `__yach_migrations` table. Versions are appended, never edited after release; owners add new tables as new versions.
+`pkg/src/utils/migrations.rs` holds an ordered `MIGRATIONS` array tracked in the `__yach_migrations` table. Versions are appended, never edited after release; owners add new tables as new versions.
 
 | Version | Name | Owner | Source |
 |---|---|---|---|
-| 1 | `tasks` | `utils` | `utils/queries/0001_tasks.sql` |
-| 2 | `permission_sets` | `readiness` | `readiness/queries/0002_permission_sets.sql` |
-| 3 | `session_tracker` | `readiness` | `readiness/queries/0003_session_tracker.sql` |
-| 4 | `flow_completion` | `readiness` | `readiness/queries/0004_flow_completion.sql` |
-| 5 | `job_records` | `workspace` | `workspace/queries/0005_job_records.sql` (also creates `workspace_intents`) |
-| 6 | `workspace_roots` | `workspace` | `workspace/queries/0006_workspace_roots.sql` |
-| 7 | `job_record_root_scope` | `workspace` | `workspace/queries/0007_job_record_root_scope.sql` (adds columns to `job_records`) |
-| 8 | `workspace_intent_identity` | `workspace` | `workspace/queries/0008_workspace_intent_identity.sql` (adds columns to `workspace_intents`) |
-| 9 | `workspace_checkpoints` | `workspace` | `workspace/queries/0009_workspace_checkpoints.sql` |
+| 1 | `tasks` | `utils` | `pkg/migrations/0001_tasks.sql` |
+| 2 | `permission_sets` | `ticket` | `pkg/migrations/0002_permission_sets.sql` |
+| 3 | `session_tracker` | `ticket` | `pkg/migrations/0003_session_tracker.sql` |
+| 4 | `flow_completion` | `ticket` | `pkg/migrations/0004_flow_completion.sql` |
+| 5 | `job_records` | `project/workspace` | `pkg/migrations/0005_job_records.sql` (also creates `workspace_intents`) |
+| 6 | `workspace_roots` | `project/workspace` | `pkg/migrations/0006_workspace_roots.sql` |
+| 7 | `job_record_root_scope` | `project/workspace` | `pkg/migrations/0007_job_record_root_scope.sql` (adds columns to `job_records`) |
+| 8 | `workspace_intent_identity` | `project/workspace` | `pkg/migrations/0008_workspace_intent_identity.sql` (adds columns to `workspace_intents`) |
+| 9 | `workspace_checkpoints` | `project/workspace` | `pkg/migrations/0009_workspace_checkpoints.sql` |
+| 84 | `gate_instances_conversation` | `gate` | `pkg/migrations/0084_gate_instances_conversation.sql` |
+| 85 | `sonya_scope_sessions` | `project` | `pkg/migrations/0085_sonya_scope_sessions.sql` (one Sonya conversation per application, project, or ticket scope) |
+| 86 | `ticket_reconciliation_briefs` | `ticket` | `pkg/migrations/0086_ticket_reconciliation_briefs.sql` (replaces `ticket_reconciliation_sessions`) |
 
-Each SQL asset is loaded via `include_str!` into a module-level `const` at its owner and assembled into the queue in `utils/database.rs`. Readiness and workspace import their constants through crate-root re-exports (`readiness::{PERMISSION_SETS_SQL, SESSION_TRACKER_SQL, FLOW_COMPLETION_SQL}`, `workspace::{JOB_RECORDS_SQL, WORKSPACE_ROOTS_SQL, JOB_RECORD_ROOT_SCOPE_SQL, WORKSPACE_INTENT_IDENTITY_SQL, CHECKPOINTS_SQL}`).
+Versions 10–83 are not listed here; the queue in `pkg/src/utils/migrations.rs` is the full list.
+
+Every numbered migration is a file in `pkg/migrations/NNNN_name.sql`, loaded with `include_str!` in `pkg/src/utils/migrations.rs`, which assembles the queue. Migration SQL does not live in owner `queries/` folders.
 
 ## Owner-local SQL pattern
 

@@ -2,9 +2,10 @@
 title: jj Shared Git Store
 description: How execution workspaces share the project's Git object store through jj without copying uncommitted work, fetching, or spawning Git.
 type: concept
-updated: 2026-11-10
+updated: 2026-11-20
 references:
   - pkg/src/project/workspace/jj.rs
+  - pkg/src/project/workspace/git_link.rs
   - Cargo.toml
 ---
 
@@ -19,6 +20,7 @@ Copying the project folder would risk pulling in the user's uncommitted edits, w
 - Commit, tree, and blob objects imported for the parent commit and every checkpoint — written into the project's `.git/objects/` via jj's external-git backend.
 - `refs/jj/keep/*` refs maintained by jj-lib to pin imported commits across garbage collection — written into the project's `.git/refs/`.
 - `.jj/` under the execution root holds jj's op log, working-copy state, and sparse-pattern metadata. Nothing jj writes lands in the project's worktree or index.
+- The execution root also carries a `.git` gitlink file from the linked-worktree registration (see [takeoff, landing and the linked worktree](takeoff-landing-jj-git-worktrees.md)). Registration adds an admin entry under the project's `.git/worktrees/`, and the execution's index lives in that admin directory. The project's own index, HEAD and config are not written.
 
 ## Takeoff never copies
 
@@ -42,8 +44,8 @@ Everything Yach needs is local:
 Avoiding a Git subprocess also removes the class of failures caused by shell quoting, PATH resolution, and per-platform `git` behavior. All writes go through typed Rust libraries pinned in the root `Cargo.toml`:
 
 ```toml
-jj-lib = { version = "=0.45.1" }
-gix = { version = "=0.87.1", ... }
+jj-lib = { version = "=0.47.1" }
+gix = { version = "=0.90.0", ... }
 ```
 
 ## Related
@@ -51,4 +53,5 @@ gix = { version = "=0.87.1", ... }
 - [Workspace lifecycle](../architecture/workspace-lifecycle.md)
 - [App-owned checkpoints](app-owned-checkpoints.md)
 - [Workspace root and scope](workspace-root-and-scope.md)
+- [Takeoff, landing and the linked worktree](takeoff-landing-jj-git-worktrees.md)
 - [Project workspace rules](../../../pkg/src/project/workspace/AGENTS.md)

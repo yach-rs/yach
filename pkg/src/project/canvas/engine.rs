@@ -24,7 +24,7 @@ impl Default for CanvasEngine {
 
 impl CanvasEngine {
     pub(crate) fn new() -> Self {
-        let mut engine = Engine::new_raw();
+        let mut engine = Engine::new();
         engine.set_max_operations(10_000);
         engine.set_max_call_levels(32);
         engine.set_max_expr_depths(64, 32);
@@ -33,8 +33,10 @@ impl CanvasEngine {
         engine.set_max_string_size(65_536);
         engine.set_max_variables(256);
         engine.set_max_functions(128);
-        // Keep imports disabled; raw engine has no resolver or print/debug handlers.
+        // Canvas scripts cannot import modules or write to the host console.
         engine.set_max_modules(0);
+        engine.on_print(|_| {});
+        engine.on_debug(|_, _, _| {});
         engine.register_fn("section_heading", |text: String| {
             node("section_heading", [("text", text.into())])
         });
@@ -106,7 +108,7 @@ impl CanvasEngine {
             node("commit_list", [("commits", commits.into())])
         });
         let registered_functions = engine
-            .collect_fn_metadata(None, |info| Some(info.metadata.name.to_string()), false)
+            .collect_fn_metadata(None, |info| Some(info.metadata.name.to_string()), true)
             .into_iter()
             .collect();
         Self {

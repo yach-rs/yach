@@ -1,7 +1,7 @@
 ---
 title: Terminal Workspace Guide
 type: guide
-updated: 2026-11-19
+updated: 2026-11-20
 references:
   - pkg/src/terminal_ui/launch.rs
   - pkg/src/terminal_ui/page.rs
@@ -92,7 +92,7 @@ Keys go to the shell, except:
 - Plain `Ctrl+letter` is sent as a control byte, so `Ctrl+C` interrupts the program.
 - Other `Cmd` keys are not sent to the shell.
 - Paste uses bracketed paste when the shell requests it.
-- Mouse drag selects text; the wheel scrolls the scrollback.
+- Mouse drag selects text; Shift+left double-click selects the word under the pointer; the wheel scrolls the scrollback.
 - Terminal adds no keybindings. `ctrl-1` to `ctrl-3` are global commands; remap them in the Keyboard Shortcuts editor (below).
 
 **Keyboard Shortcuts path:** open the command palette and choose "Toggle Keyboard Shortcuts", or use the Shortcuts menu section. Labels: "Keyboard Shortcuts" (title), "Shortcuts" (menu). The editor is `pkg/src/config_ui/shortcuts/editor.rs`.

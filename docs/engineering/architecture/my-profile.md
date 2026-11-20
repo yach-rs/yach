@@ -2,7 +2,7 @@
 title: My Profile and My Day
 description: Built architecture of the Myself page, root rotation dialog, All Bills album, and My Day overlay, with their user-domain, system-task, and shell support.
 type: architecture
-updated: 2026-11-19
+updated: 2026-11-20
 references:
   - pkg/src/profile_ui/mod.rs
   - pkg/src/profile_ui/myself.rs
@@ -109,8 +109,8 @@ The page does not call `GetUserPublicIdentity`, whose internal Enclave read woul
 **Reply bar.** Replies continue Sonya's existing project conversation:
 
 1. `ensure_sonya_project(config_dir)` resolves the local Sonya project. It does not use `UserState.sonya_project_id`, which may hold an imported id.
-2. Provider: `project_sonya_provider`, else `first_touch.selected_provider`, else a `NoProvider` notice.
-3. `ensure_project_sonya_session`, then `dispatch_load_session` (metadata only).
+2. Provider: `project_sonya_provider` (a read of the legacy `project_sonya_sessions` table), else `first_touch.selected_provider`, else a `NoProvider` notice.
+3. `dispatch_ensure_sonya_scope_session` for the application scope, then `dispatch_load_session` (metadata only).
 4. `bridge.is_harness_driven(id)`. If true, the reply is **read-only** and no reconnect happens.
 5. Otherwise `DiscussBridge::reconnect_saved_session`, shared with ChatPage.
 6. The session is live only when its snapshot `is_ready`.

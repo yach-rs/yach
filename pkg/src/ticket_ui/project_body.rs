@@ -3,7 +3,7 @@ use gpui::{
 };
 use gpui_kit::component::button::ButtonVariants as _;
 
-use super::{ProjectTab, ProjectView, ProjectViewEvent};
+use super::{ProjectTab, ProjectView, ProjectViewEvent, machine_row};
 use crate::application_ui::{components::Button, labels::project_view as labels, labels::workshop as workshop_labels};
 use crate::user::{UserState, WorkshopRoom};
 
@@ -26,7 +26,8 @@ impl ProjectView {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .child(self.terrain_body(cx));
+                    .child(self.terrain_body(cx))
+                    .child(self.sharing.clone());
                 if visible {
                     panel = panel.child(
                         Button::new("open-refined-terrain")
@@ -37,9 +38,7 @@ impl ProjectView {
                             })),
                     );
                 } else {
-                    panel = panel
-                        .child(workshop_labels::WORKSHOP_LOCKED)
-                        .child(self.refined_terrain.clone());
+                    panel = panel.child(workshop_labels::WORKSHOP_LOCKED);
                 }
                 panel.child(self.workshop_entry.clone()).into_any_element()
             }
@@ -93,14 +92,49 @@ impl ProjectView {
                 } else if self.user.is_none() {
                     panel.child(labels::MANAGE_LOADING)
                 } else if self.manage_failed {
-                    panel.child(labels::MANAGE_FAILED).child(
-                        Button::new("retry-project-sonya")
-                            .label(labels::MANAGE_RETRY)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                if let Some(provider) = view.manage_provider.clone() {
-                                    view.bind_manage_provider(provider, cx);
-                                }
-                            })),
+                    panel.child(
+                        div()
+                            .id("project-manage-recovery")
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(labels::MANAGE_FAILED)
+                                    .child(
+                                        Button::new("retry-project-sonya")
+                                            .label(labels::MANAGE_RETRY)
+                                            .ghost()
+                                            .on_click(cx.listener(|view, _, _, cx| {
+                                                if let Some(provider) = view.manage_provider.clone() {
+                                                    view.bind_manage_provider(provider, cx);
+                                                }
+                                            })),
+                                    ),
+                            )
+                            .child(machine_row::repo_summary(self.repo.as_ref(), cx))
+                            .child(
+                                Button::new("manage-project-details")
+                                    .label(if self.manage_details {
+                                        labels::MANAGE_HIDE_DETAILS
+                                    } else {
+                                        labels::MANAGE_SHOW_DETAILS
+                                    })
+                                    .ghost()
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.manage_details = !view.manage_details;
+                                        cx.notify();
+                                    })),
+                            )
+                            .children(
+                                self.manage_details
+                                    .then(|| machine_row::repo_rows(self.repo.as_ref())),
+                            ),
                     )
                 } else {
                     panel.child(labels::MANAGE_PROVIDER_REQUIRED)

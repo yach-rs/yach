@@ -2,7 +2,7 @@
 title: Ticket canvases
 description: Rhai canvases that render a ticket page and flyover from themed blocks, built-in ticket facts, and project-defined slot values.
 type: concept
-updated: 2026-11-17
+updated: 2026-11-20
 references:
   - pkg/src/canvas_ui/mod.rs
   - pkg/src/canvas_ui/render.rs
@@ -49,7 +49,7 @@ Each stage's `gate` map exposes the gate's machine-readable facts, not just a la
 - `policy` — the selected quorum policy id; `rules` — per-role required, eligible and yes counts with `remaining_possible` and `unattainable`.
 - `votes` — each vote's id, identity kind, agent provider/name, decision, reason, discuss session id, node execution id and recorded time.
 - `reviews` — the durable review attempts: purpose (`agent_review` or `human_request`), member key, status and latest decision.
-- `reconciliation` — the Sonya reconciliation session's status.
+- `reconciliation` — the status of the stage's Sonya reconciliation brief.
 - `overridden` and `opening_basis` — whether the gate was overridden and on what basis it opened.
 - `decisions` — each durable decision's id, kind, signer, recorded time and basis.
 

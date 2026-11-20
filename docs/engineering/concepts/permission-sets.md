@@ -5,7 +5,7 @@ type: concept
 updated: 2026-11-10
 references:
   - pkg/src/ticket/capabilities.rs
-  - pkg/src/ticket/queries/0002_permission_sets.sql
+  - pkg/migrations/0002_permission_sets.sql
   - pkg/src/application_ui/labels/ticket.rs
 ---
 

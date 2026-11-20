@@ -2,9 +2,13 @@
 title: Ticket–Discuss Integration
 description: How Yach's interactive chat sessions compose with Corv Discuss, the required execution root, the SessionReady relay, and the SessionFailed stream event.
 type: architecture
-updated: 2026-11-17
+updated: 2026-11-20
 references:
   - pkg/src/ticket/interactive_node.rs
+  - pkg/src/project/sonya_session.rs
+  - pkg/src/project/local_binding.rs
+  - pkg/migrations/0085_sonya_scope_sessions.sql
+  - pkg/migrations/0086_ticket_reconciliation_briefs.sql
   - pkg/src/ticket/completion.rs
   - pkg/src/ticket/review.rs
   - pkg/src/bridges/discuss/manager.rs
@@ -26,9 +30,9 @@ Interactive chat sessions are ordinary Corv Discuss sessions. Ticket does not mi
 
 Other normal chat callers (not ticket-driven) pass `session_cwd: None` and let Discuss fall back to its configured `agents_workspace`.
 
-## Corv auto-recovery doesn't save execution root
+## Corv persists the session directory
 
-`../aves/crates/corv/src/sessions.rs:324` — inside `spawn_session` — uses `session_cwd.unwrap_or_else(|| self.agents_workspace.clone())` but does not persist the execution root durably. On process restart, Corv's recovery path re-spawns persisted sessions with `session_cwd: None`, so recovered sessions land on the configured agents workspace, not the original execution root.
+`../aves/crates/corv/src/discuss/sessions.rs` `spawn_session` stores `session_cwd` in the session's launch context (`update_session_launch_context`). On a later spawn it prefers the stored value (`stored_cwd.or(session_cwd)`). The configured agents workspace is only the fallback when neither exists (`discuss/sessions.rs:578`).
 
 ## Ticket persists execution root for reconnect
 
@@ -36,7 +40,7 @@ Other normal chat callers (not ticket-driven) pass `session_cwd: None` and let D
 
 There are two distinct recovery paths with different failure modes:
 
-- **Corv automatic recovery** — re-spawns persisted sessions with `session_cwd: None`. The `spawn_session` fallback uses the configured `agents_workspace`. This is the gap: Corv has no durable record of the original execution root.
+- **Corv automatic recovery** — re-spawns persisted sessions with their stored `session_cwd` (see above).
 - **Yach explicit reconnect** — `chat_ui/page/lifecycle.rs` calls `bridge.ticket_session_root(id)`, which queries Ticket via `pkg/src/bridges/discuss/manager.rs`. A successful query returning `Ok(None)` (no Ticket record for this session) passes `None` through, and the ordinary Corv agents-workspace fallback is allowed. A Ticket service error propagates as `BridgeError`; a missing ticket service returns `BridgeError::ServiceUnavailable`. Reconnect fails closed and surfaces the error in `reconnect_errors` only on those error paths, not on `Ok(None)`.
 
 This is not a promise of always-correct directory restoration — the two paths behave differently.
@@ -59,17 +63,40 @@ An interactive child Flow's session is ticked by the `YachInteractiveSession` no
 
 This is the stage's existing approval button, and it is **independent of the aggregate quorum**: the user's yes releases the interactive work even when a quorum policy's counts are not satisfied. Conversely, an agent's vote can never release user work — agent decisions are recorded as votes, and only a user-signed approval (or an override) ends the interactive session.
 
-## Sonya reconciliation is one reserved session
+## Sonya reconciliation is a brief in Sonya's conversation
 
-When a stage's gate becomes blocked, Ticket reserves **exactly one** Sonya reconciliation session for that ticket, stage, and execution, in the ticket's own local store, and launches it in the stage's borrowed review workspace. The reservation is inserted with `INSERT OR IGNORE` on that key and the session id is unique, so a second reservation cannot produce a second session. A session that is already launched is not started again.
+When a stage's gate becomes blocked, Ticket reserves **one** reconciliation brief for that ticket, stage, and execution in `ticket_reconciliation_briefs` (migration `0086`; `reserve_reconciliation.sql` inserts with `INSERT OR IGNORE` on that key). The brief moves `ready` → `claimed` → `sent`, recording a claim baseline and the claimed text. It is delivered into the ticket's Sonya conversation (`sonya_scope_sessions`, scope `ticket`). If that association is missing, it is reserved and launched first. The brief table replaced `ticket_reconciliation_sessions`, which migration `0086` drops.
 
-Before the stage's workspace is disposed — accepted or discarded — the writers are quiesced: reviewer flows are aborted, and the reconciliation session is cancelled through `CancelSession` and marked closed in the durable record. The Discuss bridge refuses a user turn into a **closed** reconciliation session; ordinary chats are unaffected.
+Sonya's conversation is the one shared with the rest of Yach (see [Sonya and the profile](../concepts/sonya-and-the-profile.md)). Briefs are not separate sessions.
+
+Before the stage's workspace is disposed — accepted or discarded — the writers are quiesced: reviewer flows are aborted and their attempts closed. Pending reconciliation briefs for the stage are removed (`delete_reconciliation.sql`). Sends to Sonya's conversation go through `ensure_sonya_session` in the bridge, which refuses while a directory move is pending (`SonyaMovePending`).
 
 ## Bridge is a relay, not an owner
 
 `pkg/src/bridges/discuss/manager.rs` shows `DiscussBridge` holds `Arc<Mutex<State>>` for retained state and optional service references. It does not own the Discuss controller. `send_user_turn` (`pkg/src/bridges/discuss/manager.rs`) queries `dispatch_get_session_driver` to check if the session is harness-driven; if so, it rejects the send with `BridgeError::HarnessDrivenSession`. The bridge is a relay that queries the Ticket driver and gates the send path — it does not claim ownership of the session or the worker.
 
 There are no generic user guarantees about harness join takeover or worker stop. The bridge relays failures and queries drivers; it does not promise to observe a harness join when no producer is present.
+
+## Sonya scope conversations
+
+- Each application, project and ticket scope has one Sonya conversation, recorded in `sonya_scope_sessions` (migration `0085`, unique per scope). The project bus operations are `EnsureSonyaScopeSession` (`Reserve` records the association; `Launch` also starts or moves the conversation), `ListSonyaScopeSessions` and `GetSonyaScopeForSession` (`pkg/src/project/messages.rs`).
+- Working directory: the application scope runs in Sonya's own local root. Project and ticket scopes run in the bound project root. A rootless project uses Sonya's folder.
+- A binding change moves the same conversation. `drive_sonya_binding_change` (`pkg/src/project/local_binding.rs`) re-ensures the project scope and each ticket scope of that project, outside the Project mailbox. The move is Corv's privileged `ChangeSessionWorkingDir`, reached through `DiscussStreamingService` (`pkg/src/project/sonya_session.rs`).
+- A busy session defers the move (Corv `SessionBusy`, `discuss/sessions.rs`). A deferred scope refuses sends with `BridgeError::SonyaMovePending` until a launch completes, so a send never reaches the old directory.
+- Launch self-heals: a missing live session, or one without a provider anchor, is started again under the same association id, reusing the persisted anchor and launch context.
+- Provider order (`ticket/interactive_node.rs` `resolve_sonya_provider`): the stage's preferred provider, then the project scope's session, then the application scope's, then the user's selected provider.
+- Every created ticket reserves its ticket association before launch (`ticket/actor.rs`, `EnsureMode::Reserve`).
+- `DiscussBridge::send_user_turn` and `reconnect_saved_session` ensure the association before dispatch (`bridges/discuss/manager.rs`).
+
+## Corv provider connections
+
+- `ConnectionStrategy::Shared` (OpenCode, Claude, Codex) keeps one ACP connection per provider. A launch with isolated configuration gets no shared connection (`discuss/sessions.rs`, `isolated_configured`).
+- `ConnectionStrategy::Isolated` (Grok, Antigravity) gives each session its own process.
+- OpenCode writes session config into the session's root: `permissions` and `policies`, plus `mcp.servers`, go into `<root>/opencode.json`. What it wrote is recorded in `<root>/.opencode/corv-session.json`. Each launch removes the previous owner's entries before writing, so the last launch in a root wins.
+- Scope launches always pass the scope's root as `session_cwd`.
+- Reconnect restores the persisted directory and launch config, so a session's stored launch context decides how it reconnects.
+- `ConnectProviderSession` is a public Corv operation that connects a Discuss session to an existing provider conversation by provider session id. Yach's `pkg/src` does not call it.
+- Not verified in this pass: whether sessions created before this change isolate on reconnect.
 
 ## Native MCP selection
 

@@ -2,13 +2,14 @@
 title: Workspace Commit-Back
 description: Validation, staging, and create-only ref publication for archived executions, without changing the project's working tree or Git configuration.
 type: architecture
-updated: 2026-11-17
+updated: 2026-11-20
 references:
   - pkg/src/project/workspace/commit_back.rs
   - pkg/src/project/workspace/jj.rs
   - pkg/src/project/workspace/record.rs
   - pkg/src/project/workspace/roots.rs
   - pkg/src/project/workspace/hook.rs
+  - pkg/src/project/workspace/hook_landing.rs
   - pkg/src/project/workspace/mod.rs
   - pkg/src/project/actor.rs
 ---
@@ -17,7 +18,7 @@ Commit-back converts a sequence of archived job executions into a new Git ref in
 
 ## Entry point
 
-Project owns the configuration directory and jj settings used by its commit-back implementation. The Project actor's commit-back seam runs three stages: validate, stage, publish. Two callers reach it: the accepted-landing path in the workspace hook, which commits back the landed execution under the ticket's `yach/<ticket>/<stage>` ref, and the privileged `CommitBackStage` operation, which commits back one landed stage under that same ref name.
+Project owns the configuration directory and jj settings used by its commit-back implementation. The Project actor's commit-back seam runs three stages: validate, stage, publish. Two callers reach it: the accepted-landing path in `hook_landing.rs`, which commits back the landed execution under the ticket's `yach/<ticket>/<stage>` ref, and the privileged `CommitBackStage` operation, which commits back one landed stage under that same ref name.
 
 ## Validation
 
@@ -42,7 +43,7 @@ Validation opens each archive's `landing.json` and the Parquet record, compares 
 1. Open the first archive's repo via `load_workspace_for_landing`.
 2. Start a transaction; fetch the first commit; confirm its `change_id` matches the archive; `ensure_no_conflicts` rejects `CommitBackConflict`.
 3. For each subsequent job: `import_head_commits` brings its commit into the shared Git store; if its `parent_ids()` contains the current series tip (i.e. it is a direct child), use it as-is; otherwise `CommitRewriter::new(...).rebase()` rewrites it onto the current tip.
-4. After the loop, `rebase_descendants` is awaited **before** `transaction.commit(...)` — required by jj-lib 0.45.1 to settle descendant rewrites in the transaction log.
+4. After the loop, `rebase_descendants` is awaited **before** `transaction.commit(...)` — required by jj-lib 0.47.1 to settle descendant rewrites in the transaction log.
 5. Returns `StagedSeries { commits, final_commit_id }`.
 
 No working-copy snapshot or checkout happens during staging. All transaction writes go to the project's shared Git object store via jj's external-git backend.
@@ -83,7 +84,7 @@ The ref name defaults to `yach/commit-back/<id>`, where `<id>` is the ASCII-hex 
 
 ## Retention bound
 
-Commit-back is possible only while the archive directory under `<config_dir>/work/<execution_id>/` and the durable `job_records` row both exist. `FlowAppWorkspaceHook::release_artifacts` deletes both at Flow's retention cleanup. After release, `load_validated_jobs` returns `CommitBackReleased`. There is no separate marker and no crash guard: release is idempotent and already-gone counts as success.
+Commit-back is possible only while the archive directory under `<config_dir>/work/<execution_id>/` and the durable `job_records` row both exist. `FlowAppWorkspaceHook::release_artifacts` deletes both at Flow's retention cleanup. After release, `load_validated_jobs` returns `CommitBackReleased`. There is no separate marker and no crash guard: release is idempotent and already-gone counts as success. Deregistering a linked worktree does not affect this: archived `.jj` backends point at the project's main Git directory.
 
 ## Reachability
 
@@ -94,4 +95,5 @@ Commit-back is reachable from production: the workspace hook's accepted-landing 
 - [Workspace lifecycle](workspace-lifecycle.md)
 - [Job records](../concepts/job-records.md)
 - [jj shared Git store](../concepts/jj-shared-git-store.md)
+- [Takeoff, landing and the linked worktree](../concepts/takeoff-landing-jj-git-worktrees.md)
 - [Project workspace rules](../../../pkg/src/project/workspace/AGENTS.md)

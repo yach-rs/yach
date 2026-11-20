@@ -5,11 +5,14 @@ use std::collections::BTreeMap;
 use aves::auth::MachineIssuerId;
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 use aves::machine::{MachineStatus, OnlineState};
-use gpui::{AnyElement, App, Div, ParentElement as _, Styled as _, div};
-use gpui_kit::component::ActiveTheme as _;
+use gpui::{
+    AnyElement, App, Div, ElementId, InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _,
+    Styled as _, div,
+};
+use gpui_kit::component::{ActiveTheme as _, tooltip::Tooltip};
 
-use crate::application_ui::labels::project_view as labels;
 use crate::application_ui::shell::services::DomainServices;
+use crate::application_ui::{labels::project_view as labels, theme};
 use crate::enclave::RootStatus;
 use crate::enclave::{
     ReadCertificateAnchorInput, ReadCertifiedMachinesInput, ReadRootStateInput, ReadSonyaPublicKeyInput,
@@ -193,7 +196,7 @@ pub(super) fn machine_rows(
     move_here: Option<AnyElement>,
     cx: &App,
 ) -> Div {
-    machine_rows_with_sharing(status, root, facts, details, move_here, &[], cx)
+    machine_rows_inner(status, root, facts, details, move_here, None, cx)
 }
 
 /// Machine inventory with committed collective roles when the project Terrain supplies them.
@@ -203,9 +206,34 @@ pub(super) fn machine_rows_with_sharing(
     facts: &CertificationFacts,
     details: Option<&[Option<&TicketDetail>]>,
     move_here: Option<AnyElement>,
-    sharing_badges: &[(String, bool)],
+    project: (&[(String, bool)], bool),
     cx: &App,
 ) -> Div {
+    machine_rows_inner(status, root, facts, details, move_here, Some(project), cx)
+}
+
+fn identity_detail(id: String, text: String) -> impl gpui::IntoElement {
+    let tooltip = text.clone();
+    div()
+        .id(ElementId::Name(id.into()))
+        .min_w_0()
+        .w_full()
+        .truncate()
+        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+        .child(text)
+}
+
+fn machine_rows_inner(
+    status: Option<&MachineStatus>,
+    root: Option<&RootStatus>,
+    facts: &CertificationFacts,
+    details: Option<&[Option<&TicketDetail>]>,
+    move_here: Option<AnyElement>,
+    project: Option<(&[(String, bool)], bool)>,
+    cx: &App,
+) -> Div {
+    let project_terrain = project.is_some();
+    let (sharing_badges, show_details) = project.unwrap_or((&[], true));
     let mut groups: BTreeMap<Option<String>, Vec<Div>> = BTreeMap::new();
     let mut unavailable = false;
     if let Some(details) = details {
@@ -219,24 +247,24 @@ pub(super) fn machine_rows_with_sharing(
                 continue;
             };
             for stage in stages {
-                let mut row = div()
+                let mut row = div().flex().flex_col().gap_1().child(labels::placed_stage(
+                    &detail.view.ticket.title,
+                    stage.stage_number,
+                    stage.flow_name.as_deref(),
+                ));
+                let mut evidence = div()
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(labels::placed_stage(
-                        &detail.view.ticket.title,
-                        stage.stage_number,
-                        stage.flow_name.as_deref(),
-                    ))
                     .child(stage.placement_machine.as_ref().map_or_else(
                         || labels::STAGE_LOCAL_DEFAULT.to_owned(),
                         |target| labels::stage_target(&target.to_string()),
                     ))
                     .child(labels::GATE_CONTROLLER_UNAVAILABLE);
                 if let Some(base) = &stage.known_base_commit {
-                    row = row.child(labels::stage_base(base));
+                    evidence = evidence.child(labels::stage_base(base));
                 } else {
-                    row = row.child(labels::STAGE_BASE_UNAVAILABLE);
+                    evidence = evidence.child(labels::STAGE_BASE_UNAVAILABLE);
                 }
                 if let Some(id) = stage.delegation_id {
                     let phase = match stage.delegation_phase {
@@ -248,14 +276,27 @@ pub(super) fn machine_rows_with_sharing(
                         Some(DelegationPhase::Landed) => labels::DELEGATION_LANDED,
                         None => labels::DELEGATION_UNKNOWN,
                     };
-                    row = row
-                        .child(labels::delegation_id(&id.to_string()))
-                        .child(phase)
-                        .child(if stage.review_available == Some(true) {
-                            labels::REVIEW_AVAILABLE
-                        } else {
-                            labels::REVIEW_UNAVAILABLE
-                        });
+                    if project_terrain {
+                        row = row.child(phase);
+                        evidence = evidence.child(labels::delegation_id(&id.to_string()));
+                    } else {
+                        evidence = evidence
+                            .child(labels::delegation_id(&id.to_string()))
+                            .child(phase);
+                    }
+                    evidence = evidence.child(if stage.review_available == Some(true) {
+                        labels::REVIEW_AVAILABLE
+                    } else {
+                        labels::REVIEW_UNAVAILABLE
+                    });
+                } else if project_terrain && detail.view.ticket.current_stage == stage.stage_number {
+                    row = row.child(detail.view.current_fact.text.clone());
+                }
+                if show_details {
+                    row = row.child(evidence);
+                }
+                if project_terrain {
+                    row = row.border_b_1().border_color(cx.theme().border).py_2();
                 }
                 groups
                     .entry(stage.placement_machine.as_ref().map(ToString::to_string))
@@ -270,12 +311,41 @@ pub(super) fn machine_rows_with_sharing(
     }
     if let Some(status) = status {
         let local_key = status.transport_identity.to_string();
-        let mut local = local_rows(status, root, facts);
+        let mut local = if project_terrain {
+            div().flex().flex_col().gap_1().child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(theme::ticket_heading(status.inventory.local.name.clone()))
+                    .child(labels::HERE)
+                    .child(reachability(status)),
+            )
+        } else {
+            local_rows(status, root, facts)
+        };
         if let Some(stages) = groups.remove(&None) {
             local = local.children(stages);
         }
         if let Some(stages) = groups.remove(&Some(local_key)) {
             local = local.children(stages);
+        }
+        if project_terrain && show_details {
+            let key = &status.inventory.local.machine_key;
+            local = local
+                .child(labels::PLACEMENT_UNAVAILABLE)
+                .child(certification_line(facts, key))
+                .child(root_line(root))
+                .child(identity_detail(
+                    "project-local-machine-key".to_owned(),
+                    labels::machine_fact(labels::MACHINE_KEY, key),
+                ))
+                .child(identity_detail(
+                    "project-local-sonya-key".to_owned(),
+                    sonya_line(facts, key, true),
+                ))
+                .child(known_key_rows(root, facts));
         }
         body = body.child(
             local
@@ -289,21 +359,36 @@ pub(super) fn machine_rows_with_sharing(
             body = body.child(labels::NO_ADMITTED_PEERS);
         }
         for key in &status.peers.admitted_remote_machines {
-            let mut peer = div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(labels::machine_fact(labels::MACHINE_KEY, key))
-                .child(reachability(status))
-                .child(certification_line(facts, key))
-                .child(sonya_line(facts, key, false))
-                .child(labels::PLACEMENT_UNAVAILABLE);
+            let mut peer = div().flex().flex_col().gap_1();
+            if project_terrain {
+                peer = peer.child(reachability(status));
+            } else {
+                peer = peer
+                    .child(labels::machine_fact(labels::MACHINE_KEY, key))
+                    .child(reachability(status))
+                    .child(certification_line(facts, key))
+                    .child(sonya_line(facts, key, false))
+                    .child(labels::PLACEMENT_UNAVAILABLE);
+            }
             if let Some(badge) = member_badge(sharing_badges, key) {
                 peer = peer.child(badge);
             }
             let identity = key.parse::<MachineIssuerId>().ok().map(|id| id.to_string());
             if let Some(stages) = identity.and_then(|id| groups.remove(&Some(id))) {
                 peer = peer.children(stages);
+            }
+            if project_terrain && show_details {
+                peer = peer
+                    .child(labels::PLACEMENT_UNAVAILABLE)
+                    .child(certification_line(facts, key))
+                    .child(identity_detail(
+                        ["project-peer-machine-", key].concat(),
+                        labels::machine_fact(labels::MACHINE_KEY, key),
+                    ))
+                    .child(identity_detail(
+                        ["project-peer-sonya-", key].concat(),
+                        sonya_line(facts, key, false),
+                    ));
             }
             body = body.child(peer.border_1().border_color(cx.theme().border).p_3());
         }
@@ -366,6 +451,35 @@ pub(super) struct RepoFacts {
     pub(super) pushers: ProjectCanvasAvailability,
     pub(super) base: Option<String>,
     pub(super) project_root: ProjectCanvasAvailability,
+}
+
+/// Compact project facts for Terrain and the degraded Manage view.
+pub(super) fn repo_summary(repo: Option<&RepoFacts>, cx: &App) -> Div {
+    let repository = repo.map_or(labels::REPO_UNAVAILABLE, |repo| project_root_line(&repo.project_root));
+    let delivery = repo.map_or(labels::PUSHER_UNAVAILABLE, |repo| pusher_line(&repo.pushers));
+    div()
+        .flex()
+        .flex_wrap()
+        .gap_4()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .pb_2()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(labels::REPO_HUB)
+                .child(repository),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(labels::DELIVERY_PORTS)
+                .child(delivery),
+        )
 }
 
 fn dirty_line(dirty: &ProjectDirtyCount) -> String {

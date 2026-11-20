@@ -20,6 +20,8 @@ Production SQL lives in `queries/*.sql` and is bound to module-level constants w
 
 - **No git subprocess.** All Git access goes through jj-lib and gix. No `git` invocation, no fetch, no push, no temporary remote, no second repository.
 - **Never touch the project's worktree, index, HEAD, or Git config.** Commit objects and jj keep refs (`refs/jj/keep/*`) are written into the project's `.git` via jj-lib's external-git backend. The project's own branch pointers, index, and working tree are never mutated.
+- **Linked worktree ordering.** A fresh takeoff registers the empty execution directory as a Git linked worktree before the jj checkout, then builds the Git index once after it. A registered or non-empty directory is cleared only through the strict canonical path guard.
+- **Registration writes.** Registration may add an admin entry under the project's `.git/worktrees/`. It never writes the project's index, HEAD or Git config. Committer and relative-path settings are open-time config overrides, not written to any config file.
 - **Never copy the project folder and never pull in uncommitted changes.** Takeoff imports the parent commit id only. The execution root's working copy is checked out from a new working-copy commit whose tree equals the parent's tree.
 - **`spawn_blocking` boundary.** jj-lib futures are not `Send` and its backend initialization is synchronous. Every jj entry point runs inside `tokio::task::spawn_blocking` and drives async jj-lib calls with `Handle::current().block_on(...)`. Do not call jj-lib directly from the Tokio foreground.
 - **Owner-local SQL.** Production queries live in `queries/*.sql` and are bound to module-level constants with `include_str!`. Test-only setup SQL may stay inline.
@@ -32,11 +34,12 @@ Production SQL lives in `queries/*.sql` and is bound to module-level constants w
 
 - The workspace hook's peer files sit directly under `workspace/`, and the rules here cover them. Do not create a `hook/` subdirectory for them.
 - `landing.rs` is the separate landing-state module. It is not part of the hook split.
+- Landing and release logic belongs in `hook_landing.rs` and `hook_release.rs`, not `hook.rs`. Hook tests stay under `hook/tests.rs`.
 - Every production file in this scope stays within the root 1,500-line hard cap. Move code into a peer file before crossing it, and do not widen visibility to do so.
 
 ## Gotchas
 
-- **jj-lib 0.45.1 API names.** The pinned version uses `tree.tree_ids_and_labels()` for tree comparison and requires `tx.repo_mut().rebase_descendants().await` before `tx.commit(...)` — skipping the rebase leaves descendant rewrites unsettled in the op log.
+- **jj-lib 0.47.1 API names.** The pinned version uses `tree.tree_ids_and_labels()` for tree comparison and requires `tx.repo_mut().rebase_descendants().await` before `tx.commit(...)` — skipping the rebase leaves descendant rewrites unsettled in the op log.
 - **gix committer identity.** Ref creation via `repo.reference(...)` requires a committer name and email. `publish_staged_ref` sets `gix::config::tree::Committer::NAME` and `Committer::EMAIL` from `UserSettings` through `config_snapshot_mut().set_value(...)` before the reference call. gix's config snapshot is in-memory only, so `.git/config` is never written.
 - **PreviousValue::MustNotExist.** The ref is create-only; passing anything else would permit overwriting an existing branch.
 - **Atomic Parquet write.** `JobRecordStore::land` writes to a `.tmp` file with `create_new(true)`, calls `sync_all`, renames onto the final path, then inserts or updates the row with `landing_marker = 1`. A retry reuses an existing file and completes the marker; the marker alone does not mean the ceremony is done.

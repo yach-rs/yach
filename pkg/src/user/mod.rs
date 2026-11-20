@@ -11,21 +11,35 @@ use aves::utils::database::connect_database;
 
 use crate::enclave::certificates::PairingProfile;
 use crate::utils::database::open_local_db;
+use types::BillUnlock;
 
 #[cfg(test)]
 pub(super) use messages::{UserRequest, UserRequestPayload, UserResponse};
 
+pub(crate) use actor::{normalize_image, read_avatar_file};
 pub(crate) use domain::LocalSonyaProjectId;
 pub use domain::{UserDomain, UserSudoService};
 pub use messages::dispatch_get_user_state;
 pub use messages::{FinishFirstTouchInput, RecordExistingProfileInput, RecordProviderConnectedInput};
 pub(crate) use messages::{GetUserPublicIdentityInput, dispatch_get_user_public_identity};
+pub use messages::{ReadPersonalChainStateInput, dispatch_read_personal_chain_state};
+pub use messages::{
+    ReadPersonalValidatorsInput, SetPersonalValidatorsInput, dispatch_read_personal_validators,
+    dispatch_set_personal_validators,
+};
+// --- bill evidence (subtask 14) ---
+pub(crate) use messages::AwardRoomBillInput;
 pub use messages::{GetUserStateInput, MarkCelebrationShownInput, MarkViewVisitedInput};
+pub(crate) use messages::{ReadLocalAvatarInput, SetLocalAvatarInput};
 pub use messages::{RecordWelcomeSessionInput, dispatch_record_welcome_session};
 pub use messages::{SelectFirstTouchProviderInput, dispatch_select_first_touch_provider};
 pub use messages::{UserBroadcast, user_operation_descriptors_with_root_error};
 pub use messages::{dispatch_finish_first_touch, dispatch_record_existing_profile, dispatch_record_provider_connected};
-pub use types::{Bill, BillNumber, UserError, UserPublicIdentity, UserState, ViewKey};
+pub use types::{
+    Bill, BillNumber, BillScene, DayBriefing, DayBriefingAction, DayBriefingMoved, DayBriefingWaiting,
+    PersonalChainPendingReason, PersonalChainState, PersonalValidatorRoster, PersonalValidatorSubmissionState,
+    PersonalValidatorUpdate, UserError, UserPublicIdentity, UserState, ViewKey, WorkshopRoom,
+};
 
 const READ_SQL: &str = include_str!("queries/read.sql");
 const WRITE_SQL: &str = include_str!("queries/write.sql");
@@ -65,14 +79,17 @@ pub(crate) async fn write_adopted_user(
         ..UserState::default()
     };
     for bill in &profile.bills {
-        state.unlocked_views.insert(bill.number.view());
-        if bill.number != BillNumber::Bill01 {
-            state.unlocked_views.insert(ViewKey::Now);
+        if let BillUnlock::View(view) = bill.number.unlock() {
+            state.unlocked_views.insert(view);
+            if bill.number != BillNumber::Bill01 {
+                state.unlocked_views.insert(ViewKey::Now);
+            }
         }
         state.bills.push(Bill {
             number: bill.number,
             reason: bill.reason.clone(),
             earned_at: bill.earned_at,
+            scene: None,
             celebration_shown: true,
         });
     }

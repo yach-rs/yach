@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use tokio::sync::oneshot;
 
+use crate::gate::StageRunBasis;
+
 use super::capabilities::{CapabilitySubject, FlowPermissionGrant, PermissionRule, PermissionSet};
 use super::capture::TicketLandingCapture;
 use super::domain::TicketDomain;
@@ -16,7 +18,8 @@ use super::read_model::{TicketDetail, TicketReadView};
 use super::record_levels::TicketRecordView;
 use super::session::SessionDriver;
 use super::types::{
-    InteractiveConfig, PublicationContext, SequenceDefinition, StageIdentity, Ticket, TicketError, TicketId,
+    InteractiveConfig, PublicationContext, PublicationPin, SequenceDefinition, StageIdentity, StageLaunch, Ticket,
+    TicketError, TicketGroup, TicketId, TicketOrders,
 };
 
 /// A ticket request delivered to the owning actor.
@@ -34,6 +37,12 @@ pub enum TicketRequestPayload {
         project_id: String,
         title: String,
         entries: Vec<SequenceDefinition>,
+        #[serde(default)]
+        publication_pin: Option<PublicationPin>,
+        #[serde(default)]
+        creation_key: Option<String>,
+        #[serde(default)]
+        work_instruction: Option<String>,
     },
     #[operation(name = "createJustDoIt", kind = "mutation", response = JustDoItCreatedOutput, response_variant = "JustDoItCreated")]
     CreateJustDoIt {
@@ -42,6 +51,8 @@ pub enum TicketRequestPayload {
         provider: String,
         #[serde(default)]
         creation_key: Option<String>,
+        #[serde(default)]
+        work_instruction: Option<String>,
     },
     #[operation(name = "setUpcomingStages", kind = "mutation", response = UpcomingStagesSetOutput, response_variant = "UpcomingStagesSet")]
     SetUpcomingStages {
@@ -55,6 +66,14 @@ pub enum TicketRequestPayload {
         stage_number: u32,
         machine: Option<MachineIssuerId>,
     },
+    #[operation(name = "setTicketOrder", kind = "mutation", response = TicketOrderSetOutput, response_variant = "TicketOrderSet")]
+    SetTicketOrder {
+        project_id: String,
+        group: TicketGroup,
+        ticket_ids: Vec<TicketId>,
+    },
+    #[operation(name = "listTicketOrder", kind = "query", response = TicketOrderListedOutput, response_variant = "TicketOrderListed")]
+    ListTicketOrder { project_id: String },
     #[operation(name = "refreshStageBase", kind = "mutation", response = StageBaseRefreshedOutput, response_variant = "StageBaseRefreshed")]
     RefreshStageBase { ticket_id: TicketId, stage_number: u32 },
     #[operation(name = "retryReview", kind = "mutation", response = ReviewRetriedOutput, response_variant = "ReviewRetried")]
@@ -122,7 +141,7 @@ pub enum TicketRequestPayload {
     ApproveStage {
         ticket_id: TicketId,
         stage_number: u32,
-        execution_id: FlowExecutionId,
+        run: StageRunBasis,
     },
     #[privileged(reason = "Only the user may cancel a ticket's remaining work")]
     #[serde(skip)]
@@ -208,6 +227,7 @@ pub enum TicketRequestPayload {
         execution_id: FlowExecutionId,
         config: InteractiveConfig,
         execution_root: PathBuf,
+        leader_override: Option<String>,
     },
     #[privileged(reason = "Only Flow may tick an interactive stage session")]
     #[serde(skip)]
@@ -238,8 +258,8 @@ pub enum TicketRequestPayload {
 )]
 mod responses {
     use super::{
-        BTreeMap, DiscussSessionId, FlowExecutionId, FlowId, FlowPermissionGrant, JoinOutcome, PathBuf, PermissionSet,
-        PublicationContext, SessionDriver, Ticket, TicketDetail, TicketLandingCapture, TicketReadView,
+        BTreeMap, DiscussSessionId, FlowPermissionGrant, JoinOutcome, PathBuf, PermissionSet, PublicationContext,
+        SessionDriver, StageLaunch, Ticket, TicketDetail, TicketId, TicketLandingCapture, TicketOrders, TicketReadView,
         TicketRecordView, Value,
     };
     use serde::{Deserialize, Serialize};
@@ -280,6 +300,12 @@ mod responses {
         },
         TicketValueUpserted,
         StagePlacementSet,
+        TicketOrderSet {
+            ticket_ids: Vec<TicketId>,
+        },
+        TicketOrderListed {
+            orders: TicketOrders,
+        },
         StageBaseRefreshed,
         ReviewRetried {
             attempt_number: u32,
@@ -296,8 +322,7 @@ mod responses {
             capture: Option<TicketLandingCapture>,
         },
         StageLaunched {
-            flow_id: FlowId,
-            execution_id: FlowExecutionId,
+            launch: StageLaunch,
         },
         StageApproved,
         TicketCancellationRequested {
@@ -378,13 +403,17 @@ pub use responses::{
     SequencesReconciledOutput, SessionDriverFoundOutput, SessionHandedOverOutput, SessionTakenBackOutput,
     StageApprovedOutput, StageBaseRefreshedOutput, StageLaunchedOutput, StagePlacementSetOutput,
     TicketCancellationRequestedOutput, TicketCreatedOutput, TicketDetailFoundOutput, TicketFoundOutput,
-    TicketRecordFoundOutput, TicketResponse, TicketValueUpsertedOutput, TicketValuesCapturedOutput,
-    TicketViewsListedOutput, TicketsListedOutput, UpcomingStagesSetOutput,
+    TicketOrderListedOutput, TicketOrderSetOutput, TicketRecordFoundOutput, TicketResponse, TicketValueUpsertedOutput,
+    TicketValuesCapturedOutput, TicketViewsListedOutput, TicketsListedOutput, UpcomingStagesSetOutput,
 };
 
 /// Changes to ticket records.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum TicketBroadcast {
+    /// A project's durable dashboard order changed.
+    TicketOrderChanged {
+        project_id: String,
+    },
     TicketCreated {
         ticket_id: TicketId,
         project_id: String,

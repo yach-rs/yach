@@ -1,4 +1,5 @@
 use aves::bus::BusRpcContext;
+use aves::coordination::{MachineId, ScopedPublicationKey};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::oneshot;
@@ -17,12 +18,26 @@ pub struct PublishingRequest {
     pub reply_to: oneshot::Sender<Result<PublishingResponse, PublishingError>>,
 }
 
+/// Result of looking up one recipient's retained envelope.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub enum SharedEnvelopeLookup {
+    Missing,
+    Pending,
+    Prepared {
+        envelope_reference: Vec<u8>,
+        envelope_digest: Vec<u8>,
+        envelope_bytes: Vec<u8>,
+    },
+}
+
 /// Public publishing operations and user-only credential grants.
 #[aves::bus_requests(marker = PublishingDomain, context = BusRpcContext, root_error = PublishingError, domain_error = PublishingError)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum PublishingRequestPayload {
     #[operation(name = "listProviders", kind = "query", response = ProvidersListedOutput, response_variant = "ProvidersListed")]
     ListProviders,
+    #[operation(name = "checkProviderSettings", kind = "query", response = ProviderSettingsCheckedOutput, response_variant = "ProviderSettingsChecked")]
+    CheckProviderSettings { provider: String, settings: Value },
     #[operation(name = "createProfile", kind = "mutation", response = ProfileCreatedOutput, response_variant = "ProfileCreated")]
     CreateProfile {
         name: String,
@@ -60,6 +75,14 @@ pub enum PublishingRequestPayload {
         credential_id: Option<Uuid>,
         project_id: Option<ProjectId>,
     },
+    #[privileged(reason = "Retained recipient envelopes are local publishing custody")]
+    #[serde(skip)]
+    ReadSharedEnvelope {
+        key: ScopedPublicationKey,
+        record_root: String,
+        target_machine: MachineId,
+        certificate_revision: i64,
+    },
 }
 
 #[expect(
@@ -69,15 +92,22 @@ pub enum PublishingRequestPayload {
 mod responses {
     use super::{
         ConfigurationFacts, CredentialGrant, CredentialSummary, Materialized, OperationRecord, OperationStatus,
-        Profile, ProjectId, ProviderInfo, TicketId, Uuid,
+        Profile, ProjectId, ProviderInfo, SharedEnvelopeLookup, TicketId, Uuid,
     };
     use serde::{Deserialize, Serialize};
+    use serde_json::Value;
     /// Publishing operation responses.
     #[aves::bus_responses]
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub enum PublishingResponse {
         ProvidersListed {
             providers: Vec<ProviderInfo>,
+        },
+        ProviderSettingsChecked {
+            valid: bool,
+            error: Option<String>,
+            node_kind: Option<String>,
+            node_configuration: Option<Value>,
         },
         ProfileCreated {
             profile: Profile,
@@ -108,6 +138,9 @@ mod responses {
         CredentialGrantsListed {
             grants: Vec<CredentialGrant>,
         },
+        SharedEnvelopeRead {
+            lookup: SharedEnvelopeLookup,
+        },
         OutcomeRecorded {
             ticket_id: Option<TicketId>,
             operation_id: Uuid,
@@ -120,7 +153,8 @@ pub use responses::{
     CredentialGrantRemovedOutput, CredentialGrantSetOutput, CredentialGrantsListedOutput,
     CredentialMetadataListedOutput, MaterializedOutput, OutcomesListedOutput, ProfileCreatedOutput,
     ProfileDeletedOutput, ProfileProjectsListedOutput, ProfileProjectsSetOutput, ProfileUpdatedOutput,
-    ProfilesListedOutput, ProvidersListedOutput, PublishingResponse,
+    ProfilesListedOutput, ProviderSettingsCheckedOutput, ProvidersListedOutput, PublishingResponse,
+    SharedEnvelopeReadOutput,
 };
 
 /// Publishing outcome notifications.

@@ -8,6 +8,7 @@ pub(crate) const ROOT_SCOPE_WIDER: &str = "A replay scope must be equal to or na
 pub(crate) const ROOT_RECORD_NOT_FOUND: &str = "The requested workspace root record does not exist";
 pub(crate) const ROOT_GIT_COMMIT_KEY_INVALID: &str = "The recorded Git commit cannot be used as a jj parent";
 pub(crate) const JJ_FAILED: &str = "The execution-local jj workspace could not be initialized";
+pub(crate) const GIT_LINK_FAILED: &str = "The execution Git worktree could not be prepared or removed";
 pub(crate) const JJ_IO_FAILED: &str = "The execution workspace path could not be accessed";
 pub(crate) const PROJECT_NOT_GIT: &str = "The handed-over project must be a Git repository";
 pub(crate) const WORKING_COPY_COMMIT_MISSING: &str = "The execution workspace has no working-copy commit";
@@ -17,6 +18,8 @@ pub(crate) const INVALID_ARCHIVED_ID: &str = "The archived jj identity is invali
 pub(crate) const JOB_RECORD_FAILED: &str = "The landed job record could not be written or removed";
 pub(crate) const JOB_RECORD_EXECUTION_MISMATCH: &str =
     "The job record and root assembly execution identities do not match";
+pub(crate) const DELEGATED_DISPOSITION_CONFLICT: &str =
+    "The delegated disposition conflicts with the executor's signed effect";
 pub(crate) const JOB_RECORD_INCOMPLETE_MARKER: &str = "The job record has an incomplete landing marker";
 pub(crate) const JOB_RECORD_NONTERMINAL: &str = "A job record requires a terminal flow outcome";
 pub(crate) const JOB_RECORD_WORKER_FAILED: &str = "The job record writer worker failed";

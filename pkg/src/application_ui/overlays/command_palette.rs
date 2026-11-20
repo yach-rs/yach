@@ -1,8 +1,8 @@
 /// Search and execution state for the native command palette.
 use gpui::{
     Action, Anchor, Animation, AnimationExt as _, App, AppContext as _, Context, Div, ElementId, Entity, EventEmitter,
-    FluentBuilder as _, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
-    Role, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, relative,
+    Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, Role, ScrollHandle,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_kit::component::Disableable;
 use gpui_kit::component::popover::Popover;

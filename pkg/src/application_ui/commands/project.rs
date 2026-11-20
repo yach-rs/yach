@@ -5,10 +5,9 @@ use gpui::{Context, Div, Entity, IntoElement, ParentElement as _, Render, Styled
 use gpui_kit::component::Disableable as _;
 use linkme::distributed_slice;
 
-use super::{COMMANDS, Command, CommandContext, CommandScope, MenuPlacement, MenuSection, install_handler};
+use super::{COMMANDS, Command, CommandContext, CommandScope, MenuPlacement, install_handler};
 use crate::application_runtime::Workspace;
 use crate::application_ui::components::{Button, Input, InputState, WindowExt as _};
-use crate::application_ui::labels::dashboard as dashboard_labels;
 use crate::application_ui::labels::machines as machine_labels;
 use crate::application_ui::labels::project_view as labels;
 use crate::application_ui::shell::{YachUserInterface, services::DomainServices};
@@ -19,40 +18,84 @@ use crate::project::{
 
 #[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
 #[action(namespace = yach, no_json)]
-struct ToggleProjectNavigator;
+struct OpenManage;
 
 #[distributed_slice(COMMANDS)]
-static TOGGLE_PROJECT_NAVIGATOR: &dyn Command = &ToggleProjectNavigator;
+static OPEN_MANAGE: &dyn Command = &OpenManage;
 
-/// Shows the dashboard with the project navigator open, or closes it.
-impl Command for ToggleProjectNavigator {
+impl Command for OpenManage {
     fn id(&self) -> &'static str {
-        "yach.project-navigator"
+        "yach.project.open-manage"
     }
     fn label(&self) -> &'static str {
-        dashboard_labels::NAVIGATOR_COMMAND
+        labels::OPEN_MANAGE_COMMAND
     }
     fn scope(&self) -> CommandScope {
-        CommandScope::Global
+        CommandScope::Project
+    }
+    fn available(&self, workspace: Workspace, context: &CommandContext) -> bool {
+        matches!(workspace, Workspace::Dashboard | Workspace::Project | Workspace::Ticket)
+            && context.project_id().is_some()
     }
     fn default_shortcut(&self) -> Option<&'static str> {
         None
     }
     fn menu(&self) -> Option<MenuPlacement> {
-        Some(MenuPlacement {
-            section: MenuSection::View,
-            subsection: None,
-            order: 0,
-        })
+        None
     }
     fn execute(
         &self,
         shell: &mut YachUserInterface,
-        _: CommandContext,
-        _: &mut Window,
+        context: CommandContext,
+        _window: &mut Window,
         cx: &mut Context<YachUserInterface>,
     ) {
-        shell.toggle_project_navigator(cx);
+        if let Some(project_id) = context.project_id() {
+            shell.open_project_manage(project_id.clone(), cx);
+        }
+    }
+    fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
+        install_handler::<Self>(root, cx)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
+#[action(namespace = yach, no_json)]
+struct OpenTerrain;
+
+#[distributed_slice(COMMANDS)]
+static OPEN_TERRAIN: &dyn Command = &OpenTerrain;
+
+impl Command for OpenTerrain {
+    fn id(&self) -> &'static str {
+        "yach.project.open-terrain"
+    }
+    fn label(&self) -> &'static str {
+        labels::OPEN_TERRAIN_COMMAND
+    }
+    fn scope(&self) -> CommandScope {
+        CommandScope::Project
+    }
+    fn available(&self, workspace: Workspace, context: &CommandContext) -> bool {
+        matches!(workspace, Workspace::Dashboard | Workspace::Project | Workspace::Ticket)
+            && context.project_id().is_some()
+    }
+    fn default_shortcut(&self) -> Option<&'static str> {
+        None
+    }
+    fn menu(&self) -> Option<MenuPlacement> {
+        None
+    }
+    fn execute(
+        &self,
+        shell: &mut YachUserInterface,
+        context: CommandContext,
+        _window: &mut Window,
+        cx: &mut Context<YachUserInterface>,
+    ) {
+        if let Some(project_id) = context.project_id() {
+            shell.open_project_terrain(project_id.clone(), cx);
+        }
     }
     fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
         install_handler::<Self>(root, cx)

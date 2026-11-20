@@ -16,6 +16,7 @@ use crate::project::ProjectBroadcast;
 use crate::publishing::PublishingBroadcast;
 use crate::ticket::TicketBroadcast;
 use crate::user::UserBroadcast;
+use crate::workshop::WorkshopBroadcast;
 
 /// Aggregate broadcast contract for Yach consumers.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -50,6 +51,8 @@ pub enum YachBroadcast {
     Enclave(EnclaveBroadcast),
     /// Script execution events from Aves Tasks.
     Scripts(TasksBroadcast),
+    /// Workshop research, trial, and saved work changes.
+    Workshop(WorkshopBroadcast),
 }
 
 impl TryFrom<YachBroadcast> for ConfigBroadcast {
@@ -150,5 +153,11 @@ impl From<UserBroadcast> for YachBroadcast {
 impl From<EnclaveBroadcast> for YachBroadcast {
     fn from(event: EnclaveBroadcast) -> Self {
         Self::Enclave(event)
+    }
+}
+
+impl From<WorkshopBroadcast> for YachBroadcast {
+    fn from(event: WorkshopBroadcast) -> Self {
+        Self::Workshop(event)
     }
 }

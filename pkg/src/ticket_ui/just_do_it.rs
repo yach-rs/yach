@@ -1,6 +1,8 @@
+use std::rc::Rc;
+
 use corv::{ListProvidersInput, dispatch_list_providers};
 use gpui::{
-    Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, WeakEntity, Window, div,
+    App, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, WeakEntity, Window, div,
     prelude::*,
 };
 
@@ -12,6 +14,24 @@ use crate::project::{ListProjectsInput, ProjectMachineKind, dispatch_list_projec
 use crate::ticket::{
     CreateJustDoItInput, LaunchCurrentStageInput, ProjectId, dispatch_create_just_do_it, dispatch_launch_current_stage,
 };
+
+/// Result of a dashboard-seeded provider selection and launch.
+pub(crate) enum SeededOutcome {
+    Cancelled,
+    Failed(String),
+    Created { launch_error: Option<String> },
+}
+
+/// Completion is delivered on the UI thread, including cancellation.
+pub(crate) type SeededCompletion = Rc<dyn Fn(SeededOutcome, &mut App)>;
+
+/// Instruction and completion for a dashboard-seeded submission.
+pub(crate) struct Seed {
+    pub(crate) title: String,
+    pub(crate) instruction: String,
+    pub(crate) creation_key: String,
+    pub(crate) completion: SeededCompletion,
+}
 
 #[derive(Default)]
 pub(crate) struct State {
@@ -26,6 +46,7 @@ pub(crate) struct State {
     project: Option<String>,
     error: Option<String>,
     dialog_open: bool,
+    seed: Option<Seed>,
 }
 
 struct DialogBody {
@@ -47,10 +68,37 @@ pub(crate) fn begin(
     window: &mut Window,
     cx: &mut Context<YachUserInterface>,
 ) {
+    begin_inner(shell, project, None, window, cx);
+}
+
+/// Opens the existing provider picker for an instruction-bearing submission.
+pub(crate) fn begin_seeded(
+    shell: &mut YachUserInterface,
+    project: ProjectId,
+    seed: Seed,
+    window: &mut Window,
+    cx: &mut Context<YachUserInterface>,
+) {
+    begin_inner(shell, Some(project), Some(seed), window, cx);
+}
+
+fn begin_inner(
+    shell: &mut YachUserInterface,
+    project: Option<ProjectId>,
+    seed: Option<Seed>,
+    window: &mut Window,
+    cx: &mut Context<YachUserInterface>,
+) {
     if shell.just_do_it.visible || window.has_active_dialog(cx) {
+        if let Some(seed) = seed {
+            (seed.completion)(SeededOutcome::Cancelled, cx);
+        }
         return;
     }
     let Some(domains) = shell.domain_services().cloned() else {
+        if let Some(seed) = seed {
+            (seed.completion)(SeededOutcome::Cancelled, cx);
+        }
         return;
     };
     shell.dismiss_overlay(cx);
@@ -66,6 +114,7 @@ pub(crate) fn begin(
     state.preferred = None;
     state.project = project.map(|id| id.0);
     state.dialog_open = true;
+    state.seed = seed;
     let shell_entity = cx.entity().clone();
     let body: Entity<DialogBody> = cx.new(|cx| DialogBody {
         shell: shell_entity.downgrade(),
@@ -149,6 +198,9 @@ pub(crate) fn cancel(shell: &mut YachUserInterface, cx: &mut Context<YachUserInt
     }
     shell.just_do_it.visible = false;
     shell.just_do_it.generation = shell.just_do_it.generation.wrapping_add(1);
+    if let Some(seed) = shell.just_do_it.seed.take() {
+        (seed.completion)(SeededOutcome::Cancelled, cx);
+    }
     cx.notify();
 }
 
@@ -171,6 +223,13 @@ fn start(shell: &mut YachUserInterface, provider: String, cx: &mut Context<YachU
     state.busy = true;
     state.error = None;
     let generation = state.generation;
+    let title = state
+        .seed
+        .as_ref()
+        .map(|seed| seed.title.clone())
+        .unwrap_or_else(|| labels::TITLE.to_owned());
+    let instruction = state.seed.as_ref().map(|seed| seed.instruction.clone());
+    let creation_key = state.seed.as_ref().map(|seed| seed.creation_key.clone());
     let requests = domains.requests.clone();
     let runtime = domains.runtime.clone();
     let task = runtime.spawn(async move {
@@ -188,24 +247,26 @@ fn start(shell: &mut YachUserInterface, provider: String, cx: &mut Context<YachU
             &requests,
             CreateJustDoItInput {
                 project_id: project,
-                title: labels::TITLE.to_owned(),
+                title,
                 provider: provider.clone(),
-                creation_key: None,
+                creation_key,
+                work_instruction: instruction,
             },
         )
         .await
         .map_err(|error| error.to_string())?
         .ticket;
-        let launched = dispatch_launch_current_stage(
+        let launch_error = dispatch_launch_current_stage(
             &requests,
             LaunchCurrentStageInput {
                 ticket_id: ticket.id.clone(),
             },
         )
         .await
-        .is_ok();
-        let saved = !launched || save_last_chat_provider(&requests, &provider).await.is_ok();
-        Ok((ticket.id, launched, saved))
+        .err()
+        .map(|error| error.to_string());
+        let saved = launch_error.is_some() || save_last_chat_provider(&requests, &provider).await.is_ok();
+        Ok((ticket.id, launch_error, saved))
     });
     cx.spawn(async move |weak, cx| {
         let result = task.await;
@@ -216,17 +277,39 @@ fn start(shell: &mut YachUserInterface, provider: String, cx: &mut Context<YachU
             }
             state.busy = false;
             match result {
-                Ok(Ok((ticket, launched, saved))) => {
+                Ok(Ok((ticket, launch_error, saved))) => {
                     state.visible = false;
+                    if let Some(seed) = state.seed.take() {
+                        (seed.completion)(
+                            SeededOutcome::Created {
+                                launch_error: launch_error.clone(),
+                            },
+                            cx,
+                        );
+                    }
                     shell.just_do_it_open = Some(ticket);
-                    if !launched {
+                    if launch_error.is_some() {
                         shell.gate_command_message = Some(labels::LAUNCH_FAILED);
                     } else if !saved {
                         shell.gate_command_message = Some(labels::PROVIDER_SAVE_FAILED);
                     }
                 }
-                Ok(Err(error)) => state.error = Some(error),
-                Err(_) => state.error = Some(labels::CREATE_FAILED.to_owned()),
+                Ok(Err(error)) => {
+                    if let Some(seed) = state.seed.take() {
+                        state.visible = false;
+                        (seed.completion)(SeededOutcome::Failed(error), cx);
+                    } else {
+                        state.error = Some(error);
+                    }
+                }
+                Err(_) => {
+                    if let Some(seed) = state.seed.take() {
+                        state.visible = false;
+                        (seed.completion)(SeededOutcome::Failed(labels::CREATE_FAILED.to_owned()), cx);
+                    } else {
+                        state.error = Some(labels::CREATE_FAILED.to_owned());
+                    }
+                }
             }
             cx.notify();
         });

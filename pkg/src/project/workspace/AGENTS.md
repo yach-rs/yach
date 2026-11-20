@@ -28,6 +28,12 @@ Production SQL lives in `queries/*.sql` and is bound to module-level constants w
 - **Create-only ref.** Commit-back creates a new project ref with `PreviousValue::MustNotExist`. An occupied ref is never overwritten; gix failure surfaces as a commit-back error.
 - **Ref name contract.** Caller-supplied names must start with `yach/`, contain no empty segments, no leading/trailing dots, no `.lock` suffix, no `..`, no `//`; each segment may contain only ASCII alphanumerics, `-`, `_` and `.`. Invalid names return `CommitBackRefInvalid`.
 
+## File split
+
+- The workspace hook's peer files sit directly under `workspace/`, and the rules here cover them. Do not create a `hook/` subdirectory for them.
+- `landing.rs` is the separate landing-state module. It is not part of the hook split.
+- Every production file in this scope stays within the root 1,500-line hard cap. Move code into a peer file before crossing it, and do not widen visibility to do so.
+
 ## Gotchas
 
 - **jj-lib 0.45.1 API names.** The pinned version uses `tree.tree_ids_and_labels()` for tree comparison and requires `tx.repo_mut().rebase_descendants().await` before `tx.commit(...)` — skipping the rebase leaves descendant rewrites unsettled in the op log.

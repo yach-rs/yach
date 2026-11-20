@@ -1,13 +1,47 @@
 use std::fmt::{self, Debug, Formatter};
 
 use aves::bus::BusRpcContext;
-use aves::coordination::{DomainId, MachineBound, MachineId, MachineUnbound, PublicKey, SignedBody, UserId};
+use aves::coordination::{
+    ChainPolicyChanged, DomainId, GenesisDescriptor, Invitation, MachineBound, MachineId, MachineUnbound,
+    MemberMachineCertUpdate, MemberPowerChanged, MemberRemoved, MemberValidatorSplitChanged, MembershipDecision,
+    OwnerRegistration, PublicKey, SchemaActivated, ShareGrantChanged, SignedBody, UserId, UserRegistered,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::certificates::{Anchor, RotationLink};
 use super::types::{EnclaveError, HttpsCredential, HttpsOrigin, RotationDecision, SecretString};
+
+/// Fixed root-authorized coordination records. Personal records use the anchor domain.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum PersonalBootstrap {
+    UserRegistered(UserRegistered),
+    MachineBound(MachineBound),
+    GenesisDescriptor(GenesisDescriptor),
+}
+
+/// Closed set of records permitted to use the local root.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum RootRecord {
+    PersonalBootstrap(PersonalBootstrap),
+    /// Genesis for a collective chain owned by the held root.
+    CollectiveGenesis(GenesisDescriptor),
+    /// Registers the held root's user on a collective chain.
+    CollectiveUserRegistered(UserRegistered),
+    /// Certifies a machine on a collective chain.
+    CollectiveMachineBound(MachineBound),
+    OwnerRegistration(OwnerRegistration),
+    Invitation(Box<Invitation>),
+    MembershipDecision(Box<MembershipDecision>),
+    MemberRemoved(MemberRemoved),
+    MemberPowerChanged(MemberPowerChanged),
+    ChainPolicyChanged(ChainPolicyChanged),
+    SchemaActivated(SchemaActivated),
+    ShareGrantChanged(ShareGrantChanged),
+    MemberValidatorSplitChanged(MemberValidatorSplitChanged),
+    MemberMachineCertification(Box<MemberMachineCertUpdate>),
+}
 
 /// Root-custody request routed to the enclave actor.
 pub struct EnclaveRequest {
@@ -24,6 +58,32 @@ pub struct EnclaveRequest {
 )]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum EnclaveRequestPayload {
+    /// Mints only on the local creator when no paired peer requires explicit selection.
+    #[privileged(reason = "Only native initialization may mint a personal descriptor")]
+    #[serde(skip)]
+    MintPersonalDescriptor {
+        creator_machine: PublicKey,
+        owner_user: UserId,
+    },
+    /// Records the owner's explicit choice of one creator.
+    #[privileged(reason = "Only an explicit owner action may select the creator")]
+    #[serde(skip)]
+    SelectPersonalCreator {
+        creator_machine: PublicKey,
+        owner_user: UserId,
+    },
+    /// Pins a verified descriptor received from a paired machine.
+    #[privileged(reason = "Only native pairing may record a personal descriptor")]
+    #[serde(skip)]
+    RecordObservedDescriptor { signed_bytes: Vec<u8> },
+    /// Reads the local creator state.
+    #[privileged(reason = "Only native consumers may read creator state")]
+    #[serde(skip)]
+    ReadCreatorDescriptorState,
+    /// Signs a typed coordination record without exporting the root.
+    #[privileged(reason = "Only native coordination consumers may request root signatures")]
+    #[serde(skip)]
+    SignRootRecord { domain: DomainId, record: RootRecord },
     #[privileged(reason = "Only the Yach runtime may load root custody state")]
     #[serde(skip)]
     LoadRoot,
@@ -165,7 +225,7 @@ mod responses {
     use std::fmt::{self, Debug, Formatter};
 
     use super::super::types::{CredentialMetadata, HttpsCredential, RootMechanism, RootStatus};
-    use crate::enclave::certificates::{PairingBundle, RotationBundle};
+    use crate::enclave::certificates::{CreatorDescriptorState, PairingBundle, RotationBundle};
     use aves::coordination::{DomainId, MachineBound, MachineUnbound, PublicKey, SignedBody};
     use serde::{Deserialize, Serialize};
 
@@ -173,6 +233,12 @@ mod responses {
     #[aves::bus_responses]
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub enum EnclaveResponse {
+        CreatorDescriptorStateRead {
+            state: CreatorDescriptorState,
+        },
+        RootRecordSigned {
+            signed_bytes: Vec<u8>,
+        },
         RootLoaded {
             status: RootStatus,
         },
@@ -266,12 +332,13 @@ mod responses {
 
 pub use responses::{
     CertificateAnchorAdoptedOutput, CertificateAnchorReadOutput, CertificateHistoryReadOutput,
-    CertifiedMachinesReadOutput, CredentialCreatedOutput, CredentialDeletedOutput, CredentialRenamedOutput,
-    CredentialReplacedOutput, CredentialsListedOutput, EnclaveResponse, MachineBindingReadOutput,
-    MachineBindingSignedOutput, MachineCertificatesImportedOutput, MachineUnbindingSignedOutput, MechanismAddedOutput,
-    MechanismRemovedOutput, PublishingCredentialResolvedOutput, PublishingCredentialsListedOutput, RootCreatedOutput,
-    RootLoadedOutput, RootLockedOutput, RootRotatedOutput, RootStateReadOutput, RootUnlockedOutput,
-    RotationAcceptedOutput, RotationBundleReadOutput, SonyaPublicKeyReadOutput,
+    CertifiedMachinesReadOutput, CreatorDescriptorStateReadOutput, CredentialCreatedOutput, CredentialDeletedOutput,
+    CredentialRenamedOutput, CredentialReplacedOutput, CredentialsListedOutput, EnclaveResponse,
+    MachineBindingReadOutput, MachineBindingSignedOutput, MachineCertificatesImportedOutput,
+    MachineUnbindingSignedOutput, MechanismAddedOutput, MechanismRemovedOutput, PublishingCredentialResolvedOutput,
+    PublishingCredentialsListedOutput, RootCreatedOutput, RootLoadedOutput, RootLockedOutput, RootRecordSignedOutput,
+    RootRotatedOutput, RootStateReadOutput, RootUnlockedOutput, RotationAcceptedOutput, RotationBundleReadOutput,
+    SonyaPublicKeyReadOutput,
 };
 
 /// Outbound-only root custody events.

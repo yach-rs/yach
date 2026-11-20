@@ -5,6 +5,7 @@ use gpui::{App, Context, Entity, IntoElement, Render, Subscription, Window, div,
 use gpui_kit::component::{
     ActiveTheme as _,
     button::ButtonVariants as _,
+    checkbox::Checkbox,
     input::{Input, InputEvent, InputState},
     select::{SearchableVec, Select, SelectEvent, SelectState},
 };
@@ -195,6 +196,12 @@ impl TerminalArea {
 
     fn edit(&mut self, apply: impl FnOnce(&mut TerminalSettings)) {
         if let Some(edits) = &self.edits {
+            if let Some(state) = &self.state {
+                let snapshot = state.borrow();
+                if snapshot.feedback == EditFeedback::Failed {
+                    self.draft = snapshot.persisted.clone();
+                }
+            }
             apply(&mut self.draft);
             edits.on_blur(self.draft.clone());
         }
@@ -297,11 +304,57 @@ impl Render for TerminalArea {
         ) else {
             return div().w_full();
         };
+        let snapshot = self.state.as_ref().map(|state| state.borrow().clone());
+        let shown = snapshot
+            .map(|snapshot| {
+                if snapshot.feedback == EditFeedback::Failed {
+                    snapshot.persisted
+                } else {
+                    snapshot.attempted.unwrap_or(snapshot.persisted)
+                }
+            })
+            .unwrap_or_else(|| self.draft.clone());
         div()
             .w_full()
             .flex()
             .flex_col()
             .gap(px(20.0))
+            .child(preference_row(
+                labels::TERMINAL_SHOW_STATUS_BAR,
+                Some(labels::TERMINAL_SHOW_STATUS_BAR_HINT),
+                Checkbox::new("settings-terminal-status-bar")
+                    .checked(shown.show_status_bar)
+                    .accessibility_label(labels::TERMINAL_SHOW_STATUS_BAR)
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.edit(|settings| settings.show_status_bar = *value);
+                        cx.notify();
+                    })),
+                cx,
+            ))
+            .child(preference_row(
+                labels::TERMINAL_ALLOW_MENU,
+                Some(labels::TERMINAL_ALLOW_MENU_HINT),
+                Checkbox::new("settings-terminal-menu")
+                    .checked(shown.allow_menu_flyover)
+                    .accessibility_label(labels::TERMINAL_ALLOW_MENU)
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.edit(|settings| settings.allow_menu_flyover = *value);
+                        cx.notify();
+                    })),
+                cx,
+            ))
+            .child(preference_row(
+                labels::TERMINAL_ALLOW_MY_DAY,
+                Some(labels::TERMINAL_ALLOW_MY_DAY_HINT),
+                Checkbox::new("settings-terminal-my-day")
+                    .checked(shown.allow_my_day_flyover)
+                    .accessibility_label(labels::TERMINAL_ALLOW_MY_DAY)
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.edit(|settings| settings.allow_my_day_flyover = *value);
+                        cx.notify();
+                    })),
+                cx,
+            ))
             .child(Self::text_field(
                 shell,
                 labels::TERMINAL_SHELL_LABEL,

@@ -1,16 +1,20 @@
 use std::collections::BTreeSet;
 
-use aves::coordination::{DomainId, MachineBound, MachineId, MachineUnbound, PublicKey, SignedBody, UserId};
+use aves::coordination::{
+    AUTHORITY_RULES_VERSION, ChainKind, DomainId, GenesisDescriptor, GenesisFingerprint, MachineBound, MachineId,
+    MachineUnbound, PublicKey, RegisteredTransaction, SignedBody, UserId, UserRootRotated,
+};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
 use crate::ticket::ProjectId;
 use crate::user::BillNumber;
 
-use super::keystore::RootKeyring;
+use super::keystore::{MechanismPhase, RootKeyring};
 use super::types::{EnclaveError, MACHINE_BOUND_PURPOSE, MACHINE_UNBOUND_PURPOSE};
 
 const ANCHOR: &str = "certificate-anchor-v1";
+const CREATOR_DESCRIPTOR: &str = "personal-creator-descriptor-v1";
 const CERTIFICATES: &str = "machine-certificates-v1";
 const PENDING_ANCHOR: &str = "certificate-anchor-v1-pending";
 const PENDING_CERTIFICATES: &str = "machine-certificates-v1-pending";
@@ -23,6 +27,61 @@ const ROTATION_LINK_PURPOSE: &str = "yach-certificate-rotation-link-v1";
 pub struct Anchor {
     pub public_key: PublicKey,
     pub domain: DomainId,
+}
+
+/// Signed public chain identity and the fingerprint used by Coordination.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct CreatorDescriptor {
+    pub signed_bytes: Vec<u8>,
+    pub fingerprint: GenesisFingerprint,
+}
+
+/// Machine-local creator selection and conflict state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub enum CreatorDescriptorState {
+    None,
+    CreatorSelectionRequired,
+    Created {
+        descriptor: CreatorDescriptor,
+    },
+    Joined {
+        descriptor: CreatorDescriptor,
+    },
+    Conflict {
+        existing: CreatorDescriptor,
+        observed: CreatorDescriptor,
+    },
+}
+
+/// Verifies the signed descriptor before it may be pinned or used for adoption.
+pub(crate) fn verify_creator_descriptor(anchor: &Anchor, bytes: &[u8]) -> Result<CreatorDescriptor, EnclaveError> {
+    let signed: SignedBody<GenesisDescriptor> = serde_json::from_slice(bytes).map_err(EnclaveError::MetadataDecode)?;
+    let body = &signed.body;
+    if body.domain != anchor.domain
+        || body.owner_root != anchor.public_key
+        || body.kind != ChainKind::Personal
+        || body.rules_version != AUTHORITY_RULES_VERSION
+        || body.initial_roster != vec![(body.creator_machine, 1)]
+    {
+        return Err(EnclaveError::CertificateInvalid);
+    }
+    verify(&signed, anchor, GenesisDescriptor::PURPOSE)?;
+    let canonical = serde_json::to_vec(&serde_json::to_value(&signed).map_err(EnclaveError::MetadataEncode)?)
+        .map_err(EnclaveError::MetadataEncode)?;
+    let mut hasher = gix::hash::hasher(gix::hash::Kind::Sha256);
+    hasher.update(&canonical);
+    let hash = hasher
+        .try_finalize()
+        .map_err(|_| EnclaveError::CertificateInvalid)?;
+    let fingerprint = GenesisFingerprint(
+        hash.as_bytes()
+            .try_into()
+            .map_err(|_| EnclaveError::CertificateInvalid)?,
+    );
+    Ok(CreatorDescriptor {
+        signed_bytes: bytes.to_vec(),
+        fingerprint,
+    })
 }
 
 /// Authorizes a new certificate anchor under the previous root.
@@ -84,6 +143,9 @@ pub struct PairingBundle {
     pub bindings: Vec<SignedBody<MachineBound>>,
     pub unbindings: Vec<SignedBody<MachineUnbound>>,
     pub profile: PairingProfile,
+    /// Root-signed personal genesis, absent in bundles from older installations.
+    #[serde(default)]
+    pub creator_descriptor: Option<Vec<u8>>,
 }
 
 /// Promoted rotation and the current public certificate history.
@@ -93,15 +155,67 @@ pub struct RotationBundle {
     pub anchor: Anchor,
     pub bindings: Vec<SignedBody<MachineBound>>,
     pub unbindings: Vec<SignedBody<MachineUnbound>>,
+    /// Exact source-domain signed rotation proof, when a personal chain exists.
+    #[serde(default)]
+    pub root_rotated_proof: Option<Vec<u8>>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
 struct Certificates {
     bindings: Vec<SignedBody<MachineBound>>,
     unbindings: Vec<SignedBody<MachineUnbound>>,
+    #[serde(default)]
+    root_rotated_proof: Option<Vec<u8>>,
 }
 
 impl RootKeyring {
+    pub(super) fn creator_descriptor_state(&self) -> Result<CreatorDescriptorState, EnclaveError> {
+        self.read(CREATOR_DESCRIPTOR)?
+            .map(|bytes| serde_json::from_slice(&bytes).map_err(EnclaveError::MetadataDecode))
+            .transpose()
+            .map(|state| state.unwrap_or(CreatorDescriptorState::None))
+    }
+
+    /// The actor serializes create-only writes; differing observations persist a conflict.
+    pub(super) fn record_creator_descriptor(
+        &self,
+        bytes: &[u8],
+        created: bool,
+    ) -> Result<CreatorDescriptorState, EnclaveError> {
+        let anchor = self
+            .certificate_anchor()?
+            .ok_or(EnclaveError::CertificateAnchorMissing)?;
+        let descriptor = verify_creator_descriptor(&anchor, bytes)?;
+        let state = match self.creator_descriptor_state()? {
+            CreatorDescriptorState::None | CreatorDescriptorState::CreatorSelectionRequired => {
+                if created {
+                    CreatorDescriptorState::Created { descriptor }
+                } else {
+                    CreatorDescriptorState::Joined { descriptor }
+                }
+            }
+            state @ CreatorDescriptorState::Conflict { .. } => return Ok(state),
+            state @ (CreatorDescriptorState::Created { .. } | CreatorDescriptorState::Joined { .. }) => {
+                let existing = match &state {
+                    CreatorDescriptorState::Created { descriptor } | CreatorDescriptorState::Joined { descriptor } => {
+                        descriptor
+                    }
+                    _ => unreachable!(),
+                };
+                if existing.fingerprint == descriptor.fingerprint {
+                    return Ok(state);
+                }
+                CreatorDescriptorState::Conflict {
+                    existing: existing.clone(),
+                    observed: descriptor,
+                }
+            }
+        };
+        let encoded = serde_json::to_vec(&state).map_err(EnclaveError::MetadataEncode)?;
+        self.write(CREATOR_DESCRIPTOR, &encoded)?;
+        Ok(state)
+    }
+
     pub(super) fn certificate_anchor(&self) -> Result<Option<Anchor>, EnclaveError> {
         self.read(ANCHOR)?
             .map(|bytes| serde_json::from_slice(&bytes).map_err(EnclaveError::MetadataDecode))
@@ -139,12 +253,20 @@ impl RootKeyring {
             .ok_or(EnclaveError::CertificateAnchorMissing)?;
         let stored = self.certificates()?;
         verify_certificates(&anchor, user_id, &stored.bindings, &stored.unbindings)?;
+        let creator_descriptor = match self.creator_descriptor_state()? {
+            CreatorDescriptorState::Created { descriptor } | CreatorDescriptorState::Joined { descriptor } => {
+                Some(descriptor.signed_bytes)
+            }
+            CreatorDescriptorState::Conflict { .. } => return Err(EnclaveError::CreatorDescriptorConflict),
+            CreatorDescriptorState::None | CreatorDescriptorState::CreatorSelectionRequired => None,
+        };
         Ok(PairingBundle {
             user_id,
             anchor,
             bindings: stored.bindings,
             unbindings: stored.unbindings,
             profile: PairingProfile::default(),
+            creator_descriptor,
         })
     }
 
@@ -168,6 +290,21 @@ impl RootKeyring {
             ROTATION_LINK_PURPOSE,
         )?;
         let stored = self.certificates()?;
+        if let Some(bytes) = &stored.root_rotated_proof {
+            let proof: SignedBody<UserRootRotated> =
+                serde_json::from_slice(bytes).map_err(EnclaveError::MetadataDecode)?;
+            if proof.body.previous_root != link.body.old_public_key || proof.body.new_root != anchor.public_key {
+                return Err(EnclaveError::CertificateInvalid);
+            }
+            verify(
+                &proof,
+                &Anchor {
+                    public_key: link.body.old_public_key,
+                    domain: anchor.domain,
+                },
+                UserRootRotated::PURPOSE,
+            )?;
+        }
         for item in &stored.bindings {
             verify(item, &anchor, MACHINE_BOUND_PURPOSE)?;
         }
@@ -179,6 +316,7 @@ impl RootKeyring {
             anchor,
             bindings: stored.bindings,
             unbindings: stored.unbindings,
+            root_rotated_proof: stored.root_rotated_proof,
         }))
     }
 
@@ -216,6 +354,7 @@ impl RootKeyring {
                 .into_iter()
                 .map(|signed| sign(signed.body, &anchor, key, MACHINE_UNBOUND_PURPOSE))
                 .collect::<Result<_, _>>()?,
+            root_rotated_proof: None,
         };
         let certificates = serde_json::to_vec(&certificates).map_err(EnclaveError::MetadataEncode)?;
         let anchor_bytes = serde_json::to_vec(&anchor).map_err(EnclaveError::MetadataEncode)?;
@@ -283,6 +422,7 @@ impl RootKeyring {
         let certificates = serde_json::to_vec(&Certificates {
             bindings: bindings.clone(),
             unbindings: unbindings.clone(),
+            root_rotated_proof: None,
         })
         .map_err(EnclaveError::MetadataEncode)?;
         let anchor_bytes = serde_json::to_vec(&anchor).map_err(EnclaveError::MetadataEncode)?;
@@ -369,7 +509,7 @@ impl RootKeyring {
             return Err(EnclaveError::CertificateAnchorMismatch);
         }
         verify(&link, &old_anchor, ROTATION_LINK_PURPOSE)?;
-        let certificates: Certificates =
+        let mut certificates: Certificates =
             serde_json::from_slice(&certificate_bytes).map_err(EnclaveError::MetadataDecode)?;
         for binding in &certificates.bindings {
             verify(binding, &anchor, MACHINE_BOUND_PURPOSE)?;
@@ -377,6 +517,10 @@ impl RootKeyring {
         for unbinding in &certificates.unbindings {
             verify(unbinding, &anchor, MACHINE_UNBOUND_PURPOSE)?;
         }
+        if let MechanismPhase::Rotating { root_rotated_proof, .. } = self.read_mechanism_state()?.phase {
+            certificates.root_rotated_proof = root_rotated_proof;
+        }
+        let certificate_bytes = serde_json::to_vec(&certificates).map_err(EnclaveError::MetadataEncode)?;
         self.write(ROTATION_LINK, &link_bytes)?;
         self.write(CERTIFICATES, &certificate_bytes)?;
         self.write(ANCHOR, &anchor_bytes)
@@ -395,6 +539,7 @@ impl RootKeyring {
         self.delete_pending_certificates()?;
         self.delete(CERTIFICATES)?;
         self.delete(ROTATION_LINK)?;
+        self.delete(CREATOR_DESCRIPTOR)?;
         self.delete(ANCHOR)?;
         Ok(())
     }

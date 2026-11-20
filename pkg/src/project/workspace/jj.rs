@@ -3,6 +3,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use futures_util::StreamExt;
 use jj_lib::backend::{ChangeId, CommitId};
 use jj_lib::default_backend_factories::{default_backend_factories, default_working_copy_factories};
 use jj_lib::git;
@@ -75,7 +76,8 @@ pub(super) async fn validate_cache_destinations(
         .get_commit_async(parent_id)
         .await
         .map_err(jj_error)?;
-    for (path, value) in parent.tree().entries() {
+    let mut entries = parent.tree().entries();
+    while let Some((path, value)) = entries.next().await {
         value.map_err(jj_error)?;
         let tracked = Path::new(path.as_internal_file_string());
         if let Some(destination) = destinations.iter().find(|destination| {
@@ -235,11 +237,7 @@ pub(super) async fn load_workspace_for_landing(
     let workspace = loader
         .load(settings, &store_factories, &working_copy_factories)
         .map_err(jj_error)?;
-    let repo = workspace
-        .repo_loader()
-        .load_at_head()
-        .await
-        .map_err(jj_error)?;
+    let repo = workspace.load_at_head().await.map_err(jj_error)?;
     Ok((workspace, repo))
 }
 
@@ -369,9 +367,10 @@ async fn takeoff_async(
     })?;
     let source_repo = gix::open(project_root).map_err(jj_error)?;
 
-    let (mut workspace, repo) = Workspace::init_external_git(settings, &execution_root, source_repo.path())
-        .await
-        .map_err(jj_error)?;
+    let (mut workspace, repo) =
+        Workspace::init_external_git(settings, &execution_root, WorkspaceName::DEFAULT, source_repo.path())
+            .await
+            .map_err(jj_error)?;
 
     let mut tx = repo.start_transaction();
     {
@@ -411,26 +410,7 @@ async fn takeoff_async(
             .start_working_copy_mutation()
             .await
             .map_err(jj_error)?;
-        let mut paths = scope
-            .iter()
-            .map(|path| RepoPathBuf::from_relative_path(path).map_err(jj_error))
-            .collect::<Result<Vec<_>, _>>()?;
-        let root_ignore = RepoPathBuf::from_relative_path(Path::new(".gitignore")).map_err(jj_error)?;
-        if !paths.contains(&root_ignore) {
-            paths.push(root_ignore);
-        }
-        for path in scope {
-            let mut ancestor = PathBuf::new();
-            let components = path.components().collect::<Vec<_>>();
-            for component in components.iter().take(components.len().saturating_sub(1)) {
-                ancestor.push(component);
-                let ignore_path = ancestor.join(".gitignore");
-                let ignore_path = RepoPathBuf::from_relative_path(&ignore_path).map_err(jj_error)?;
-                if !paths.contains(&ignore_path) {
-                    paths.push(ignore_path);
-                }
-            }
-        }
+        let paths = sparse_keep_paths(scope)?;
         locked
             .locked_wc()
             .set_sparse_patterns(paths)
@@ -447,6 +427,33 @@ async fn takeoff_async(
         .map_err(jj_error)?;
 
     Ok(())
+}
+
+/// Returns the exact sparse roots and ignore files needed by the checkout.
+pub(super) fn sparse_keep_paths(scope: &[PathBuf]) -> Result<Vec<RepoPathBuf>, WorkspaceError> {
+    if scope.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut paths = scope
+        .iter()
+        .map(|path| RepoPathBuf::from_relative_path(path).map_err(jj_error))
+        .collect::<Result<Vec<_>, _>>()?;
+    let root_ignore = RepoPathBuf::from_relative_path(Path::new(".gitignore")).map_err(jj_error)?;
+    if !paths.contains(&root_ignore) {
+        paths.push(root_ignore);
+    }
+    for path in scope {
+        let mut ancestor = PathBuf::new();
+        let components = path.components().collect::<Vec<_>>();
+        for component in components.iter().take(components.len().saturating_sub(1)) {
+            ancestor.push(component);
+            let ignore_path = RepoPathBuf::from_relative_path(ancestor.join(".gitignore")).map_err(jj_error)?;
+            if !paths.contains(&ignore_path) {
+                paths.push(ignore_path);
+            }
+        }
+    }
+    Ok(paths)
 }
 
 fn jj_error(error: impl StdError + Send + Sync + 'static) -> WorkspaceError {
@@ -513,7 +520,7 @@ mod tests {
             .unwrap();
         let mut config = StackedConfig::with_defaults();
         config.add_layer(user);
-        UserSettings::from_config(config).unwrap()
+        UserSettings::from_config_and_home_dir(config, None).unwrap()
     }
 
     fn project(root: &Path) -> String {

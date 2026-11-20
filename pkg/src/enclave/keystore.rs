@@ -42,6 +42,8 @@ pub(super) enum MechanismPhase {
         new_public_key: [u8; 32],
         new_ids: Vec<RootMechanism>,
         old_ids: Vec<Uuid>,
+        #[serde(default)]
+        root_rotated_proof: Option<Vec<u8>>,
     },
     Retiring {
         old_ids: Vec<Uuid>,
@@ -236,6 +238,7 @@ fn validate_state(state: &MechanismState) -> Result<(), EnclaveError> {
             new_public_key,
             new_ids,
             old_ids,
+            ..
         } => {
             let old: HashSet<_> = old_ids.iter().copied().collect();
             let new: HashSet<_> = new_ids.iter().map(|item| item.id).collect();

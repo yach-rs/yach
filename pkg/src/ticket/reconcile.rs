@@ -22,7 +22,9 @@ use super::messages::{
     dispatch_launch_current_stage,
 };
 use super::storage_error::TicketStorageError;
-use super::types::{EntryStatus, StageIdentity, Ticket, TicketEntry, TicketError, TicketState};
+use super::types::{
+    ChildSource, EntryStatus, SequenceDefinition, StageIdentity, Ticket, TicketEntry, TicketError, TicketState,
+};
 
 const GET_STAGE_DELEGATION: &str = include_str!("queries/get_stage_delegation.sql");
 
@@ -138,6 +140,18 @@ where
                     cancelling,
                 )
                 .await?;
+                return Ok(());
+            }
+            if !cancelling && entry.child_flow_id.is_none() && entry.execution_id.is_none()
+                && matches!(&entry.definition, SequenceDefinition::Stage { stage } if matches!(stage.child, ChildSource::Conversation { .. }))
+            {
+                super::engine::process_conversation(config_dir, context, gate.as_ref(), &ticket, broadcasts).await?;
+                let current = dispatch_get_ticket(context, GetTicketInput { ticket_id: ticket.id.clone() }).await?.ticket;
+                if current.state == TicketState::Active && current.entries.iter().any(|entry|
+                    entry.stage_number == current.current_stage && (entry.status == EntryStatus::Running
+                        || (entry.stage_number > 1 && entry.status == EntryStatus::Upcoming))) {
+                    dispatch_launch_current_stage(context, LaunchCurrentStageInput { ticket_id: ticket.id.clone() }).await?;
+                }
                 return Ok(());
             }
             let Some(flow_id) = entry.child_flow_id else {
@@ -540,6 +554,7 @@ mod tests {
             id: TicketId("ticket-1".to_owned()),
             project_id: ProjectId("project-1".to_owned()),
             title: "ticket".to_owned(),
+            work_instruction: None,
             state,
             current_stage: 1,
             entries: vec![entry],

@@ -4,30 +4,71 @@ use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc};
 
 use crate::application_ui::labels::project as labels;
-use crate::enclave::{EnclaveBroadcast, EnclaveManagementService, ReadRotationBundleInput};
+use crate::enclave::{EnclaveBroadcast, EnclaveManagementService, EnclaveRootSigningService, ReadRotationBundleInput};
 use crate::gate::GateSudoService;
+use crate::publishing::PublishingSharedRecordsService;
 use crate::ticket::TicketSudoService;
 use crate::utils::database::open_local_db;
 use crate::utils::events::YachBroadcast;
-use aves::auth::{AuthSudoService, PairingOwner};
+use aves::auth::{AuthProjection, AuthSudoService, PairingOwner};
 use aves::bus::{BusRpcContext, EventBus};
 use aves::config::ConfigDirectory;
+use aves::coordination::{CoordinationBroadcast, CoordinationSigningService, DomainId};
 use aves::flow::FlowBroadcast;
 use aves::machine::MachinePeerServices;
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 use aves::runtime::{ConstructionFacade, ServicePublisher, ServiceReader};
 use aves::utils::buffers::DEFAULT_BUFFER_SIZE;
 use aves::utils::database::connect_database;
+use corv::DiscussStreamingService;
 use jj_lib::settings::UserSettings;
 
 use super::actor::{Actor, run_actor};
 use super::delegation::client::DelegationPeer;
 use super::domain::{ProjectDomain, ProjectGeneratedHandler, ProjectSudoService, ProjectSudoServiceImpl};
-use super::messages::{ProjectBroadcast, ProjectRequest};
+use super::messages::{ProjectBroadcast, ProjectRequest, ProjectRequestPayload};
 use super::types::ProjectError;
 use super::workspace::{YachWorkspaceHook, run_landing_worker_with_results};
 
 const LIST_TASK_PROJECTS_SQL: &str = include_str!("queries/list_task_projects.sql");
+
+async fn forward_project_requests(
+    mut requests: mpsc::Receiver<(ProjectRequest, AuthProjection)>,
+    forwarded: mpsc::Sender<(ProjectRequest, AuthProjection)>,
+    actor: mpsc::Sender<ProjectRequest>,
+) {
+    while let Some((request, projection)) = requests.recv().await {
+        let ProjectRequest { payload, reply_to } = request;
+        match payload {
+            ProjectRequestPayload::RespondToSharingInvitation {
+                notice_key,
+                expected_revision,
+                response,
+            } => {
+                let request = ProjectRequest {
+                    payload: ProjectRequestPayload::AttributedSharingResponse {
+                        issuer: projection.issuer,
+                        notice_key,
+                        expected_revision,
+                        response,
+                    },
+                    reply_to,
+                };
+                if let Err(error) = actor.send(request).await {
+                    let _ = error.0.reply_to.send(Err(ProjectError::ChannelSend));
+                }
+            }
+            payload => {
+                if let Err(error) = forwarded
+                    .send((ProjectRequest { payload, reply_to }, projection))
+                    .await
+                {
+                    let _ = error.0.0.reply_to.send(Err(ProjectError::ChannelSend));
+                }
+            }
+        }
+    }
+}
 
 /// Captures optional peer inputs without assuming the Machine service is installed.
 pub(super) fn delegation_peer(facade: &mut ConstructionFacade<'_, EventBus<YachBroadcast>>) -> Option<DelegationPeer> {
@@ -55,15 +96,20 @@ where
         .clone();
     let service_publisher: ServicePublisher<dyn ProjectSudoService> = facade.publisher();
     let tickets = facade.reader::<dyn TicketSudoService>();
+    let discuss = facade.reader::<dyn DiscussStreamingService>();
     let gate = facade.reader::<dyn GateSudoService>();
     let enclave = facade.reader::<dyn EnclaveManagementService>();
+    let root_signing = facade.reader::<dyn EnclaveRootSigningService>();
+    let machine_signing = facade.reader::<dyn CoordinationSigningService>();
     let auth = facade.reader::<dyn AuthSudoService>();
     let peer = delegation_peer(facade);
+    let machine_peer = facade.input::<MachinePeerServices>().cloned();
     let hook = facade.input::<Arc<YachWorkspaceHook>>().cloned();
+    let context = facade.root_context().clone();
     if let Some(hook) = &hook {
         hook.set_ticket_reader(tickets.clone());
+        hook.set_execution_chain(context.clone(), machine_signing.clone(), enclave.clone());
     }
-    let context = facade.root_context().clone();
     if let Some(peer) = peer.clone() {
         let config = config_dir.clone();
         let bus = context.clone();
@@ -78,17 +124,27 @@ where
         context.clone(),
         peer.clone(),
     ));
+    tokio::spawn(super::shared_records::reconcile(
+        config_dir.clone(),
+        context.clone(),
+        peer.clone(),
+    ));
     {
         let config = config_dir.clone();
+        let bus = context.clone();
+        let machine_signing = machine_signing.clone();
         let peer = peer.clone();
         tokio::spawn(async move {
-            if let Err(error) = super::rotation_delivery::retry_pending(&config, peer.as_ref()).await {
+            if let Err(error) =
+                super::rotation_delivery::retry_pending(&config, &bus, &machine_signing, peer.as_ref()).await
+            {
                 tracing::warn!(%error, "certificate rotation delivery deferred");
             }
         });
     }
     let flow_events = facade.bus_mut().subscribe();
     let rotation_events = facade.bus_mut().subscribe();
+    let sharing_events = facade.bus_mut().subscribe();
     tokio::spawn(reconcile_rotations(
         config_dir.clone(),
         context.clone(),
@@ -99,7 +155,19 @@ where
         .bus_mut()
         .register::<ProjectDomain, ProjectRequest, ProjectBroadcast>();
     let (actor_tasks, actor_tasks_rx) = mpsc::channel(DEFAULT_BUFFER_SIZE);
+    let (forwarded_requests, forwarded_requests_rx) = mpsc::channel(DEFAULT_BUFFER_SIZE);
+    tokio::spawn(forward_project_requests(
+        channels.requests_rx,
+        forwarded_requests,
+        actor_tasks.clone(),
+    ));
     let (actor_broadcast_tx, actor_broadcast_rx) = mpsc::channel(DEFAULT_BUFFER_SIZE);
+    tokio::spawn(discover_shared_stories(
+        config_dir.clone(),
+        context.clone(),
+        sharing_events,
+        actor_broadcast_tx.clone(),
+    ));
     tokio::spawn(refresh_scheduled_projects(
         config_dir.clone(),
         flow_events,
@@ -118,6 +186,7 @@ where
             hook.set_delegated_results(result_tx);
             let removal = super::removal::RemovalWorker {
                 enclave: enclave.clone(),
+                machine_signing: machine_signing.clone(),
                 peer: peer.clone(),
                 broadcasts: actor_broadcast_tx.clone(),
             };
@@ -135,6 +204,7 @@ where
             let config = config_dir.clone();
             let bus = context.clone();
             let enclave = enclave.clone();
+            let machine_signing = machine_signing.clone();
             let peer = peer.clone();
             let broadcasts = actor_broadcast_tx.clone();
             tokio::spawn(async move {
@@ -142,11 +212,14 @@ where
                 loop {
                     retry.tick().await;
                     if let Err(error) =
-                        super::removal::recover(&config, &bus, &enclave, peer.as_ref(), &broadcasts).await
+                        super::removal::recover(&config, &bus, &enclave, &machine_signing, peer.as_ref(), &broadcasts)
+                            .await
                     {
                         tracing::warn!(%error, "machine removal recovery deferred");
                     }
-                    if let Err(error) = super::rotation_delivery::retry_pending(&config, peer.as_ref()).await {
+                    if let Err(error) =
+                        super::rotation_delivery::retry_pending(&config, &bus, &machine_signing, peer.as_ref()).await
+                    {
                         tracing::warn!(%error, "certificate rotation delivery deferred");
                     }
                     if let Some(peer) = &peer
@@ -171,10 +244,15 @@ where
             context,
         )
         .with_gate(gate)
+        .with_discuss(discuss)
         .with_enclave(enclave)
+        .with_root_signing(root_signing)
+        .with_machine_signing(machine_signing)
         .with_auth(auth)
         .with_delegation_peer(peer)
+        .with_machine_peer(machine_peer)
         .with_workspace_hook(hook)
+        .with_publishing_shared_records(facade.reader::<dyn PublishingSharedRecordsService>())
         .with_landing(landing_for_actor),
     ));
     assert!(
@@ -184,12 +262,41 @@ where
     );
 
     ProjectGeneratedHandler::new(
-        channels.requests_rx,
+        forwarded_requests_rx,
         actor_tasks,
         channels.broadcasts_tx,
         actor_broadcast_rx,
         service_rx,
     )
+}
+
+/// Refreshes received story notices on startup and committed chain changes.
+async fn discover_shared_stories(
+    config: PathBuf,
+    context: BusRpcContext,
+    mut events: broadcast::Receiver<YachBroadcast>,
+    sender: mpsc::Sender<ProjectBroadcast>,
+) {
+    let mut domain: Option<DomainId> = None;
+    loop {
+        if let Err(error) = super::shared_records::discover_received(&config, &context, domain, &sender).await {
+            tracing::warn!(%error, "shared story discovery deferred");
+        }
+        loop {
+            match events.recv().await {
+                Ok(YachBroadcast::Coordination(CoordinationBroadcast::ChainAdvanced { domain: changed, .. })) => {
+                    domain = Some(changed);
+                    break;
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    domain = None;
+                    break;
+                }
+                Err(broadcast::error::RecvError::Closed) => return,
+                Ok(_) => {}
+            }
+        }
+    }
 }
 
 /// Reconciles at startup, on custody changes or lag, and after transient failures.

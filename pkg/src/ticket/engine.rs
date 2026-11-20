@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::gate::{
     DecisionKind, EvaluateGateInput, GateDecision, GateEvaluation, GatePolicySelection, GateSudoService,
-    ListDecisionsInput, StageOutcomeEvidence,
+    ListDecisionsInput, ReadGateProgressInput, StageOutcomeEvidence, StageRunBasis, dispatch_read_gate_progress,
 };
 use crate::project::workspace::WorkspaceCancelMode;
 use crate::project::{
@@ -26,12 +26,13 @@ use super::completion::{SequenceEvent, flow_completion};
 use super::interactive_node::ensure_reconciliation;
 use super::messages::TicketBroadcast;
 use super::types::{
-    CloseReason, EntryStatus, FinishedStage, SequenceDefinition, StageLandingState, Ticket, TicketEntry, TicketError,
-    TicketId, TicketState,
+    ChildSource, CloseReason, EntryStatus, FinishedStage, SequenceDefinition, StageLandingState, Ticket, TicketEntry,
+    TicketError, TicketId, TicketState,
 };
 
 const SAVE_SEQUENCE_STATE: &str = include_str!("queries/save_sequence_state.sql");
 const FINISH_STAGE: &str = include_str!("queries/finish_stage.sql");
+const FINISH_CONVERSATION_STAGE_OPEN: &str = include_str!("queries/finish_conversation_stage_open.sql");
 const ADVANCE_TICKET: &str = include_str!("queries/advance_ticket.sql");
 const NEXT_STAGE: &str = include_str!("queries/next_stage.sql");
 const RECORD_DECISION_DELIVERY: &str = include_str!("queries/record_decision_delivery.sql");
@@ -227,6 +228,7 @@ impl StageEffects for SudoEffects<'_> {
                 delegation_id,
                 executor,
                 decision,
+                disposition: None,
             })
             .await
             .map_err(project_error)?;
@@ -258,6 +260,101 @@ impl StageEffects for SudoEffects<'_> {
 
 fn project_error(error: ProjectError) -> TicketError {
     TicketError::ProjectValidation(Box::new(error))
+}
+
+/// Accomplish an open conversation gate without creating landing evidence.
+pub(super) async fn process_conversation(
+    config_dir: &Path,
+    context: &BusRpcContext,
+    gate: &dyn GateSudoService,
+    ticket: &Ticket,
+    broadcasts: &mpsc::Sender<TicketBroadcast>,
+) -> Result<bool, TicketError> {
+    if ticket.state != TicketState::Active {
+        return Ok(false);
+    }
+    let Some(entry) = ticket
+        .entries
+        .iter()
+        .find(|entry| entry.stage_number == ticket.current_stage)
+    else {
+        return Ok(false);
+    };
+    if !matches!(&entry.definition, SequenceDefinition::Stage { stage } if matches!(stage.child, ChildSource::Conversation { .. }))
+        || !matches!(entry.status, EntryStatus::Upcoming | EntryStatus::Running)
+        || entry.child_flow_id.is_some()
+        || entry.execution_id.is_some()
+    {
+        return Ok(false);
+    }
+    super::approve::ensure_conversation_gate(gate, ticket, entry).await?;
+    let progress = dispatch_read_gate_progress(
+        context,
+        ReadGateProgressInput {
+            ticket_id: ticket.id.0.clone(),
+            stage_number: entry.stage_number,
+        },
+    )
+    .await
+    .map_err(TicketError::Gate)?
+    .progress;
+    if !progress.is_some_and(|progress| {
+        progress.run == StageRunBasis::Conversation && progress.evaluation == GateEvaluation::Open
+    }) {
+        return Ok(false);
+    }
+    let database = open_local_db(config_dir).await?;
+    let mut connection = connect_database(&database).await?;
+    let transaction = connection.transaction().await?;
+    let stage = i64::from(entry.stage_number);
+    let mut rows = transaction
+        .query(NEXT_STAGE, (ticket.id.0.as_str(), stage))
+        .await?;
+    let next = rows
+        .next()
+        .await?
+        .ok_or(TicketError::StageNumberInvalid)?
+        .get::<Option<i64>>(0)?;
+    drop(rows);
+    let status = serde_json::to_string(&EntryStatus::Finished {
+        outcome: FinishedStage::OverrideSettled,
+    })?;
+    let definition = serde_json::to_string(&entry.definition)?;
+    if transaction
+        .execute(
+            FINISH_CONVERSATION_STAGE_OPEN,
+            (ticket.id.0.as_str(), stage, status, definition),
+        )
+        .await?
+        != 1
+    {
+        return Ok(false);
+    }
+    let state = if next.is_some() {
+        TicketState::Active
+    } else {
+        TicketState::Closed {
+            reason: CloseReason::Completed,
+        }
+    };
+    let state = serde_json::to_string(&state)?;
+    if transaction
+        .execute(
+            ADVANCE_TICKET,
+            (ticket.id.0.as_str(), stage, next.unwrap_or(stage), state),
+        )
+        .await?
+        != 1
+    {
+        return Ok(false);
+    }
+    transaction.commit().await?;
+    let _ = broadcasts
+        .send(TicketBroadcast::TicketChanged {
+            ticket_id: ticket.id.clone(),
+        })
+        .await;
+    Ok(next.is_some())
 }
 
 /// Evaluate exact durable evidence; a landing advances the ticket only once its handoff is durably landed.
@@ -331,8 +428,7 @@ pub(super) async fn process(
             let evidence = StageOutcomeEvidence {
                 ticket_id: ticket.id.0.clone(),
                 stage_number,
-                execution_id,
-                flow_id,
+                run: StageRunBasis::Execution { flow_id, execution_id },
                 flow_completed: true,
             };
             let evaluation = effects
@@ -776,6 +872,7 @@ mod tests {
             id: TicketId("ticket-1".to_owned()),
             project_id: ProjectId("project-1".to_owned()),
             title: "ticket".to_owned(),
+            work_instruction: None,
             state: TicketState::Active,
             current_stage: 1,
             entries: vec![TicketEntry {

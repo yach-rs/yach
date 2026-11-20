@@ -9,6 +9,8 @@ DELETE FROM ticket_shape_history;
 DELETE FROM ticket_values;
 DELETE FROM ticket_landing_dispositions;
 DELETE FROM ticket_stages;
+DELETE FROM sonya_scope_sessions WHERE scope_kind = 'ticket';
+DELETE FROM ticket_reconciliation_briefs;
 DELETE FROM tickets;
 DELETE FROM gate_decisions;
 DELETE FROM job_record_recipients;

@@ -3,25 +3,31 @@ use std::path::{Path, PathBuf};
 use aves::bus::BusRpcContext;
 use aves::utils::database::connect_database;
 use corv::{
-    DiscussError, DiscussSessionId, DiscussSessionSetup, InstallTeamAndStartSessionInput, LoadSessionInput,
-    SessionLaunchConfig, dispatch_install_team_and_start_session, dispatch_load_session,
+    ChangeSessionWorkingDirInput, DiscussError, DiscussSessionId, DiscussSessionSetup, DiscussStreamingService,
+    InstallTeamAndStartSessionInput, LoadSessionInput, SessionLaunchConfig, dispatch_install_team_and_start_session,
+    dispatch_load_session,
 };
+use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
+use turso::Row;
 use turso::transaction::TransactionBehavior;
 
-use crate::application_ui::labels::{first_touch as labels, session_names};
+use crate::application_ui::labels::{first_touch as labels, session_names, workshop as workshop_labels};
 use crate::ticket::{
     CapabilityStore, CapabilitySubject, CreateJustDoItInput, EntryStatus, LaunchCurrentStageInput, ProjectId, TicketId,
     compose_project_chat_tooling, dispatch_create_just_do_it, dispatch_launch_current_stage,
 };
 use crate::utils::{database::open_local_db, error::YachError};
 
+use super::messages::SonyaScopeSession;
 use super::{GET_PROJECT_SQL, ProjectError, ensure_sonya_project};
 
 const RESERVE_SESSION: &str = include_str!("queries/reserve_sonya_session.sql");
 const GET_SESSION: &str = include_str!("queries/get_sonya_session.sql");
 const GET_PROJECT_PROVIDER: &str = include_str!("queries/get_sonya_provider.sql");
-const LIST_PROJECT_SESSIONS: &str = include_str!("queries/list_sonya_project_sessions.sql");
+const RESERVE_SCOPE_SESSION: &str = include_str!("queries/reserve_sonya_scope_session.sql");
+const GET_SCOPE_SESSION: &str = include_str!("queries/get_sonya_scope_session.sql");
+const GET_TICKET_PROJECT: &str = include_str!("queries/get_sonya_ticket_project.sql");
 const LEADER: &str = "chief-of-staff";
 /// Corv's validation message for providers without configured launches; a machine identity, not display text.
 const UNSUPPORTED_LAUNCH_CONFIG: &str = "Provider does not support session launch configuration";
@@ -29,6 +35,168 @@ const UNSUPPORTED_LAUNCH_CONFIG: &str = "Provider does not support session launc
 // Prevent a second caller starting the same reserved id before Discuss persists it.
 static START_LOCK: Mutex<()> = Mutex::const_new(());
 static NUDGE_LOCK: Mutex<()> = Mutex::const_new(());
+
+/// The durable owner of one Sonya conversation.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub(crate) enum SonyaScope {
+    Application,
+    Project { project_id: ProjectId },
+    Ticket { ticket_id: TicketId },
+}
+
+/// Reserve an association or also start its provider session.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum EnsureMode {
+    Reserve,
+    Launch,
+}
+
+/// Result of ensuring a Sonya association.
+pub(crate) struct ScopeSession {
+    pub(crate) session_id: DiscussSessionId,
+    pub(crate) provider: String,
+    pub(crate) deferred: bool,
+}
+
+pub(crate) struct ScopeSessionSpec<'a> {
+    pub(crate) config_dir: &'a Path,
+    pub(crate) context: &'a BusRpcContext,
+    pub(crate) discuss: Option<&'a dyn DiscussStreamingService>,
+    pub(crate) scope: SonyaScope,
+    pub(crate) mode: EnsureMode,
+    pub(crate) provider: &'a str,
+    pub(crate) tooling: &'a SessionLaunchConfig,
+}
+
+/// Reserve and optionally launch the scope's pinned Sonya conversation.
+/// An absent Corv anchor launches under the same ID, whether reserved or removed.
+pub(crate) async fn ensure_scope_session(spec: ScopeSessionSpec<'_>) -> Result<ScopeSession, YachError> {
+    let _guard = START_LOCK.lock().await;
+    let (kind, project_key, ticket_key) = match &spec.scope {
+        SonyaScope::Application => ("application", None, None),
+        SonyaScope::Project { project_id } => ("project", Some(project_id.0.as_str()), None),
+        SonyaScope::Ticket { ticket_id } => ("ticket", None, Some(ticket_id.0.as_str())),
+    };
+    let database = open_local_db(spec.config_dir).await?;
+    let mut connection = connect_database(&database).await?;
+    let tx = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await
+        .map_err(ProjectError::from)?;
+    let candidate = DiscussSessionId::new();
+    tx.execute(
+        RESERVE_SCOPE_SESSION,
+        (kind, project_key, ticket_key, spec.provider, candidate.to_string()),
+    )
+    .await
+    .map_err(ProjectError::from)?;
+    let mut rows = tx
+        .query(GET_SCOPE_SESSION, (kind, project_key, ticket_key))
+        .await
+        .map_err(ProjectError::from)?;
+    let row = rows
+        .next()
+        .await
+        .map_err(ProjectError::from)?
+        .ok_or(ProjectError::NotFound)?;
+    let stored: String = row.get(0).map_err(ProjectError::from)?;
+    let provider: String = row.get(1).map_err(ProjectError::from)?;
+    drop(rows);
+    tx.commit().await.map_err(ProjectError::from)?;
+    let id = stored.parse().map_err(|_| ProjectError::TaskDataInvalid)?;
+    let mut result = ScopeSession {
+        session_id: id,
+        provider,
+        deferred: false,
+    };
+    if spec.mode == EnsureMode::Reserve {
+        return Ok(result);
+    }
+    let sonya = ensure_sonya_project(spec.config_dir).await?;
+    let fallback_root = sonya.local_root()?.to_path_buf();
+    let project_id = if let Some(ticket) = ticket_key {
+        let mut rows = connection
+            .query(GET_TICKET_PROJECT, (ticket,))
+            .await
+            .map_err(ProjectError::from)?;
+        let row = rows
+            .next()
+            .await
+            .map_err(ProjectError::from)?
+            .ok_or(ProjectError::NotFound)?;
+        row.get::<String>(0).map_err(ProjectError::from)?
+    } else {
+        project_key.unwrap_or(&sonya.id).to_owned()
+    };
+    let mut rows = connection
+        .query(GET_PROJECT_SQL, (project_id.as_str(),))
+        .await
+        .map_err(ProjectError::from)?;
+    let project = rows
+        .next()
+        .await
+        .map_err(ProjectError::from)?
+        .ok_or(ProjectError::NotFound)?;
+    let project_name: String = project.get(1).map_err(ProjectError::from)?;
+    let root: Option<String> = project.get(2).map_err(ProjectError::from)?;
+    drop(rows);
+    let cwd = if matches!(spec.scope, SonyaScope::Application) {
+        fallback_root
+    } else {
+        root.map(PathBuf::from).unwrap_or(fallback_root)
+    };
+    match dispatch_load_session(spec.context, LoadSessionInput { discuss_session_id: id }).await {
+        Ok(output) if has_provider_session(output.session.acp_session_id.as_deref()) => {
+            let discuss = spec.discuss.ok_or(ProjectError::SonyaServiceUnavailable)?;
+            match discuss
+                .change_session_working_dir(ChangeSessionWorkingDirInput {
+                    discuss_session_id: id,
+                    session_cwd: cwd.clone(),
+                })
+                .await
+            {
+                Ok(_) => {}
+                Err(DiscussError::SessionBusy { .. }) => {
+                    result.deferred = true;
+                    return Ok(result);
+                }
+                Err(error) => return Err(error.into()),
+            }
+            match dispatch_load_session(spec.context, LoadSessionInput { discuss_session_id: id }).await {
+                Ok(output) if has_provider_session(output.session.acp_session_id.as_deref()) => return Ok(result),
+                Ok(_) | Err(DiscussError::SessionNotFound { .. }) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(_) | Err(DiscussError::SessionNotFound { .. }) => {}
+        Err(error) => return Err(error.into()),
+    }
+    let launch = sonya_launch_config(
+        compose_agent_tooling(spec.config_dir, spec.context, &project_id, LEADER, spec.tooling).await?,
+    );
+    let configured = launch.is_some();
+    let name = Some(session_names::agent(session_names::SONYA, &[&project_name]));
+    match start_agent_team(
+        spec.context,
+        &result.provider,
+        id,
+        LEADER,
+        name.clone(),
+        launch,
+        Some(cwd.clone()),
+    )
+    .await
+    {
+        Ok(()) => {}
+        Err(error) if configured && launch_config_unsupported(&error) => {
+            start_agent_team(spec.context, &result.provider, id, LEADER, name, None, Some(cwd)).await?;
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(result)
+}
 
 /// Ensure independent onboarding tickets, starting only Welcome.
 pub(crate) async fn bootstrap_nudges(
@@ -55,6 +223,7 @@ pub(crate) async fn bootstrap_nudges(
                 title: title.to_owned(),
                 provider: provider.to_owned(),
                 creation_key: Some(key.to_owned()),
+                work_instruction: None,
             },
         )
         .await?
@@ -75,36 +244,68 @@ pub(crate) async fn bootstrap_nudges(
     Ok(tickets)
 }
 
-/// Ensure the onboarding session in Sonya's own project.
-pub(crate) async fn ensure_welcome_session(
+pub(crate) async fn ensure_researcher_session(
     config_dir: &Path,
     context: &BusRpcContext,
-    provider: &str,
-    tooling: &SessionLaunchConfig,
-) -> Result<DiscussSessionId, YachError> {
-    let project = ensure_sonya_project(config_dir).await?;
-    ensure_session(config_dir, context, &project.id, provider, "welcome", tooling).await
-}
-
-/// Ensure a project's own Sonya session, distinct from the welcome session.
-pub(crate) async fn ensure_project_sonya_session(
-    config_dir: &Path,
-    context: &BusRpcContext,
+    room: crate::user::WorkshopRoom,
     project_id: &str,
     provider: &str,
     tooling: &SessionLaunchConfig,
 ) -> Result<DiscussSessionId, YachError> {
-    ensure_session(config_dir, context, project_id, provider, "project", tooling).await
+    let (agent_id, display_name) = match room {
+        crate::user::WorkshopRoom::Stages => ("stage-researcher", workshop_labels::STAGE_RESEARCHER_NAME),
+        crate::user::WorkshopRoom::Tasks => ("task-researcher", workshop_labels::TASK_RESEARCHER_NAME),
+        crate::user::WorkshopRoom::Publication => {
+            ("publication-researcher", workshop_labels::PUBLICATION_RESEARCHER_NAME)
+        }
+        crate::user::WorkshopRoom::Context => ("context-researcher", workshop_labels::CONTEXT_RESEARCHER_NAME),
+        crate::user::WorkshopRoom::Terrain => ("terrain-researcher", workshop_labels::TERRAIN_RESEARCHER_NAME),
+    };
+    let purpose = match room {
+        crate::user::WorkshopRoom::Stages => "researcher-stages",
+        crate::user::WorkshopRoom::Tasks => "researcher-tasks",
+        crate::user::WorkshopRoom::Publication => "researcher-publication",
+        crate::user::WorkshopRoom::Context => "researcher-context",
+        crate::user::WorkshopRoom::Terrain => "researcher-terrain",
+    };
+    ensure_session(SessionSpec {
+        config_dir,
+        context,
+        project_id,
+        provider,
+        purpose,
+        agent_id,
+        display_name,
+        tooling,
+        fallback_without_config: false,
+    })
+    .await
 }
 
-async fn ensure_session(
-    config_dir: &Path,
-    context: &BusRpcContext,
-    project_id: &str,
-    provider: &str,
-    purpose: &str,
-    tooling: &SessionLaunchConfig,
-) -> Result<DiscussSessionId, YachError> {
+struct SessionSpec<'a> {
+    config_dir: &'a Path,
+    context: &'a BusRpcContext,
+    project_id: &'a str,
+    provider: &'a str,
+    purpose: &'a str,
+    agent_id: &'a str,
+    display_name: &'a str,
+    tooling: &'a SessionLaunchConfig,
+    fallback_without_config: bool,
+}
+
+async fn ensure_session(spec: SessionSpec<'_>) -> Result<DiscussSessionId, YachError> {
+    let SessionSpec {
+        config_dir,
+        context,
+        project_id,
+        provider,
+        purpose,
+        agent_id,
+        display_name,
+        tooling,
+        fallback_without_config,
+    } = spec;
     let _guard = START_LOCK.lock().await;
     let database = open_local_db(config_dir).await?;
     let mut connection = connect_database(&database).await?;
@@ -124,6 +325,9 @@ async fn ensure_session(
     let project_name: String = row.get(1).map_err(ProjectError::from)?;
     let root: Option<String> = row.get(2).map_err(ProjectError::from)?;
     drop(projects);
+    if !fallback_without_config && root.is_none() {
+        return Err(ProjectError::InvalidRoot.into());
+    }
     let candidate = DiscussSessionId::new();
     tx.execute(RESERVE_SESSION, (project_id, provider, purpose, candidate.to_string()))
         .await
@@ -152,7 +356,12 @@ async fn ensure_session(
         Err(error) => return Err(error.into()),
     }
 
-    let launch_config = sonya_launch_config(compose_sonya_tooling(config_dir, context, project_id, tooling).await?);
+    let launch_config = compose_agent_tooling(config_dir, context, project_id, agent_id, tooling).await?;
+    let launch_config = if fallback_without_config {
+        sonya_launch_config(launch_config)
+    } else {
+        launch_config
+    };
     // With a project root Corv writes the Team into `<root>/.opencode` and launches there; a rootless
     // project starts in Corv's discuss folder, which already holds the installed Team, as Sluice does.
     let (launch_config, session_cwd) = match root {
@@ -165,29 +374,40 @@ async fn ensure_session(
     } else {
         &project_name
     };
-    let name = Some(session_names::agent(session_names::SONYA, &[scope]));
-    match start_sonya_team(context, provider, id, name.clone(), launch_config, session_cwd).await {
+    let name = Some(session_names::agent(display_name, &[scope]));
+    match start_agent_team(
+        context,
+        provider,
+        id,
+        agent_id,
+        name.clone(),
+        launch_config,
+        session_cwd,
+    )
+    .await
+    {
         Ok(()) => Ok(id),
-        Err(error) if configured && launch_config_unsupported(&error) => {
-            start_sonya_team(context, provider, id, name, None, None).await?;
+        Err(error) if fallback_without_config && configured && launch_config_unsupported(&error) => {
+            start_agent_team(context, provider, id, agent_id, name, None, None).await?;
             Ok(id)
         }
         Err(error) => Err(error.into()),
     }
 }
 
-async fn compose_sonya_tooling(
+async fn compose_agent_tooling(
     config_dir: &Path,
     context: &BusRpcContext,
     project_id: &str,
+    agent_id: &str,
     tooling: &SessionLaunchConfig,
 ) -> Result<Option<SessionLaunchConfig>, YachError> {
     let store = CapabilityStore {
         config_dir: config_dir.to_owned(),
         bus_requests: context.clone(),
     };
-    let agent = CapabilitySubject::Agent(LEADER.to_owned());
-    let team = CapabilitySubject::Team(LEADER.to_owned());
+    let agent = CapabilitySubject::Agent(agent_id.to_owned());
+    let team = CapabilitySubject::Team(agent_id.to_owned());
     let agent_sets = store
         .resolve_assignment(project_id.to_owned(), agent.clone())
         .await?;
@@ -211,29 +431,6 @@ async fn compose_sonya_tooling(
     Ok(compose_project_chat_tooling(config_dir, context, project_id, None, &launch).await?)
 }
 
-/// Start reconciliation only in the verified execution workspace.
-pub(crate) async fn start_reconciliation_session(
-    config_dir: &Path,
-    context: &BusRpcContext,
-    project_id: &str,
-    provider: &str,
-    id: DiscussSessionId,
-    session_name: String,
-    session_cwd: PathBuf,
-) -> Result<(), YachError> {
-    let launch = compose_sonya_tooling(config_dir, context, project_id, &SessionLaunchConfig::default()).await?;
-    start_sonya_team(
-        context,
-        provider,
-        id,
-        Some(session_name),
-        Some(launch.unwrap_or_default()),
-        Some(session_cwd),
-    )
-    .await?;
-    Ok(())
-}
-
 /// Find a provider reserved for the project's Sonya session.
 pub(crate) async fn project_sonya_provider(config_dir: &Path, project_id: &str) -> Result<Option<String>, YachError> {
     let database = open_local_db(config_dir).await?;
@@ -250,34 +447,12 @@ pub(crate) async fn project_sonya_provider(config_dir: &Path, project_id: &str) 
         .map_err(Into::into)
 }
 
-/// Each project's Sonya chat with the project it belongs to: (session, project ID, project name).
-pub(crate) async fn project_sonya_sessions(
-    config_dir: &Path,
-) -> Result<Vec<(DiscussSessionId, ProjectId, String)>, YachError> {
-    let database = open_local_db(config_dir).await?;
-    let connection = connect_database(&database).await?;
-    let mut rows = connection
-        .query(LIST_PROJECT_SESSIONS, ())
-        .await
-        .map_err(ProjectError::from)?;
-    let mut sessions = Vec::new();
-    while let Some(row) = rows.next().await.map_err(ProjectError::from)? {
-        let session: String = row.get(0).map_err(ProjectError::from)?;
-        let Ok(session) = session.parse() else { continue };
-        sessions.push((
-            session,
-            ProjectId(row.get(1).map_err(ProjectError::from)?),
-            row.get(2).map_err(ProjectError::from)?,
-        ));
-    }
-    Ok(sessions)
-}
-
 /// Installs Sonya's Team for the provider and starts her session on it.
-async fn start_sonya_team(
+async fn start_agent_team(
     context: &BusRpcContext,
     provider: &str,
     id: DiscussSessionId,
+    agent_id: &str,
     session_name: Option<String>,
     launch_config: Option<SessionLaunchConfig>,
     session_cwd: Option<PathBuf>,
@@ -285,11 +460,11 @@ async fn start_sonya_team(
     dispatch_install_team_and_start_session(
         context,
         InstallTeamAndStartSessionInput {
-            leader_id: LEADER.to_owned(),
+            leader_id: agent_id.to_owned(),
             provider_name: provider.to_owned(),
             discuss_session_id: id,
             setup: DiscussSessionSetup::Team {
-                leader_id: LEADER.to_owned(),
+                leader_id: agent_id.to_owned(),
             },
             session_name,
             launch_config,
@@ -346,4 +521,54 @@ mod tests {
         assert_eq!(result.plugin_references, ["example-plugin"]);
         assert!(result.rule_sources.is_empty());
     }
+}
+
+const LIST_SCOPE_SESSIONS: &str = include_str!("queries/list_sonya_scope_sessions.sql");
+const GET_SCOPE_FOR_SESSION: &str = include_str!("queries/get_sonya_scope_for_session.sql");
+
+/// Decode a stored scope, rejecting malformed owner columns.
+fn decode_scope(row: &Row) -> Result<SonyaScope, ProjectError> {
+    let kind: String = row.get(0)?;
+    let project: Option<String> = row.get(1)?;
+    let ticket: Option<String> = row.get(2)?;
+    match (kind.as_str(), project, ticket) {
+        ("application", None, None) => Ok(SonyaScope::Application),
+        ("project", Some(project_id), None) => Ok(SonyaScope::Project {
+            project_id: ProjectId(project_id),
+        }),
+        ("ticket", None, Some(ticket_id)) => Ok(SonyaScope::Ticket {
+            ticket_id: TicketId(ticket_id),
+        }),
+        _ => Err(ProjectError::TaskDataInvalid),
+    }
+}
+
+/// List all persisted scope associations.
+pub(super) async fn list_scope_sessions(config_dir: &Path) -> Result<Vec<SonyaScopeSession>, ProjectError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let mut rows = connection.query(LIST_SCOPE_SESSIONS, ()).await?;
+    let mut sessions = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let stored: String = row.get(4)?;
+        sessions.push(SonyaScopeSession {
+            scope: decode_scope(&row)?,
+            provider: row.get(3)?,
+            session_id: stored.parse().map_err(|_| ProjectError::TaskDataInvalid)?,
+        });
+    }
+    Ok(sessions)
+}
+
+/// Find the scope associated with a session.
+pub(super) async fn scope_for_session(
+    config_dir: &Path,
+    session_id: DiscussSessionId,
+) -> Result<Option<SonyaScope>, ProjectError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let mut rows = connection
+        .query(GET_SCOPE_FOR_SESSION, (session_id.to_string(),))
+        .await?;
+    rows.next().await?.map(|row| decode_scope(&row)).transpose()
 }

@@ -10,7 +10,7 @@ use turso::Error as TursoError;
 use uuid::Uuid;
 
 use crate::application_ui::labels::publishing as labels;
-use crate::ticket::{ProjectId, TicketId};
+use crate::ticket::{ProjectId, PublicationPin, TicketId};
 
 /// Publishing failures at the bus boundary.
 #[derive(Debug, Error, specta::Type)]
@@ -52,6 +52,12 @@ pub enum PublishingError {
     /// An ignored operation insert had no existing record.
     #[error("{}", labels::OPERATION_RECORD_MISSING)]
     OperationRecordMissing,
+    /// A shared publication changed or its expected revision is stale.
+    #[error("{}", labels::shared_envelope::CONFLICT)]
+    SharedIntentConflict,
+    /// The persisted shared publication phase is invalid.
+    #[error("{}", labels::shared_envelope::INVALID_PHASE)]
+    InvalidSharedIntentPhase,
     #[error("{}", labels::DISPATCH)]
     #[specta(skip)]
     DispatchContext(#[from] DispatchContextError),
@@ -96,6 +102,8 @@ impl PublishingError {
             Self::InvalidIdentifier(_) => "invalid_identifier",
             Self::InvalidOperationStatus => "invalid_operation_status",
             Self::OperationRecordMissing => "operation_record_missing",
+            Self::SharedIntentConflict => "shared_intent_conflict",
+            Self::InvalidSharedIntentPhase => "invalid_shared_intent_phase",
             Self::DispatchContext(_) | Self::Auth(_) | Self::ChannelSend | Self::ChannelReceive => "infrastructure",
             Self::UnexpectedResponse { .. } => "unexpected_response",
         }
@@ -126,6 +134,64 @@ pub enum OperationStatus {
     Failed,
     Cancelled,
     Uncertain,
+}
+
+/// Durable effect boundary for a shared publication.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum SharedIntentPhase {
+    Frozen,
+    Persisted,
+    WrapsStaged,
+    SubmissionStarted,
+    PendingUncertain,
+    Committed,
+    Rejected,
+    CancelledBeforeSubmission,
+}
+
+impl SharedIntentPhase {
+    pub(super) fn parse(value: &str) -> Result<Self, PublishingError> {
+        match value {
+            "frozen" => Ok(Self::Frozen),
+            "persisted" => Ok(Self::Persisted),
+            "wraps_staged" => Ok(Self::WrapsStaged),
+            "submission_started" => Ok(Self::SubmissionStarted),
+            "pending_uncertain" => Ok(Self::PendingUncertain),
+            "committed" => Ok(Self::Committed),
+            "rejected" => Ok(Self::Rejected),
+            "cancelled_before_submission" => Ok(Self::CancelledBeforeSubmission),
+            _ => Err(PublishingError::InvalidSharedIntentPhase),
+        }
+    }
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Frozen => "frozen",
+            Self::Persisted => "persisted",
+            Self::WrapsStaged => "wraps_staged",
+            Self::SubmissionStarted => "submission_started",
+            Self::PendingUncertain => "pending_uncertain",
+            Self::Committed => "committed",
+            Self::Rejected => "rejected",
+            Self::CancelledBeforeSubmission => "cancelled_before_submission",
+        }
+    }
+
+    pub(super) fn permits(self, next: Self) -> bool {
+        matches!(
+            (self, next),
+            (Self::Frozen, Self::Persisted | Self::CancelledBeforeSubmission)
+                | (Self::Persisted, Self::WrapsStaged | Self::CancelledBeforeSubmission)
+                | (
+                    Self::WrapsStaged,
+                    Self::SubmissionStarted | Self::CancelledBeforeSubmission
+                )
+                | (
+                    Self::SubmissionStarted,
+                    Self::PendingUncertain | Self::Committed | Self::Rejected
+                )
+                | (Self::PendingUncertain, Self::Committed | Self::Rejected)
+        )
+    }
 }
 
 /// Per-item outcome classification.
@@ -172,6 +238,10 @@ pub struct OperationRecord {
     pub result: Option<OperationResult>,
     pub started_at: i64,
     pub finished_at: Option<i64>,
+    #[serde(default)]
+    pub workshop_pin_json: Option<PublicationPin>,
+    #[serde(default)]
+    pub workshop_pin_matched: Option<bool>,
 }
 /// Provider identity and configuration schema.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
@@ -199,7 +269,7 @@ pub enum CredentialFact {
 /// Reason configuration facts cannot be determined.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 pub enum UnavailableReason {
-    ProjectChainUnavailable,
+    SharingNotEnabled,
 }
 /// Configuration state only, never proof of network authentication.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]

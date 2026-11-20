@@ -151,6 +151,7 @@ pub(crate) enum WorkspaceOwnerKind {
     Publication,
     ProjectTask,
     GateReview,
+    WorkshopTrial,
 }
 
 impl WorkspaceOwnerKind {
@@ -160,6 +161,7 @@ impl WorkspaceOwnerKind {
             Self::Publication => "publication",
             Self::ProjectTask => "projectTask",
             Self::GateReview => "gateReview",
+            Self::WorkshopTrial => "workshopTrial",
         }
     }
 
@@ -169,6 +171,7 @@ impl WorkspaceOwnerKind {
             "publication" => Ok(Self::Publication),
             "projectTask" => Ok(Self::ProjectTask),
             "gateReview" => Ok(Self::GateReview),
+            "workshopTrial" => Ok(Self::WorkshopTrial),
             _ => Err(WorkspaceError::ExecutionOwnerInvalid),
         }
     }

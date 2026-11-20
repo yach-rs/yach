@@ -10,7 +10,8 @@ use uuid::Uuid;
 use crate::application_ui::labels::ticket as labels;
 use crate::gate::{
     DecisionKind, GateDecision, GateEvaluation, GateIdentity, GatePolicySelection, GateProgress, GateSudoService,
-    GateVote, ListDecisionsInput, OpeningBasis, ReadGateProgressInput, VoteDecision, dispatch_read_gate_progress,
+    GateVote, ListDecisionsInput, OpeningBasis, ReadGateProgressInput, StageRunBasis, VoteDecision,
+    dispatch_read_gate_progress,
 };
 use crate::project::canvas::{
     CanvasBuiltins, CanvasCommit, CanvasController, CanvasDecision, CanvasDisplayLevel, CanvasGate, CanvasGateState,
@@ -18,9 +19,10 @@ use crate::project::canvas::{
     CanvasSurface, CanvasTicket, CanvasVote,
 };
 use crate::project::{
-    CapturedCanvasScripts, GetProjectInput, ListProjectSlotDefinitionsInput, ProjectCanvasScripts, ProjectLandingState,
-    ProjectSudoService, ReadCurrentScriptsInput, ReadDelegationReviewInput, ReadLandingColumnsInput,
-    ReadStageLandingInput, RecordColumns, dispatch_get_project, dispatch_list_project_slot_definitions,
+    CapturedCanvasScripts, GetProjectInput, ListProjectSlotDefinitionsInput, ListSonyaScopeSessionsInput,
+    ProjectCanvasScripts, ProjectLandingState, ProjectSudoService, ReadCurrentScriptsInput, ReadDelegationReviewInput,
+    ReadLandingColumnsInput, ReadStageLandingInput, RecordColumns, SonyaScope, dispatch_get_project,
+    dispatch_list_project_slot_definitions, dispatch_list_sonya_scope_sessions,
 };
 use crate::publishing::{ItemResult, ListOutcomesInput, OperationRecord, OperationStatus, dispatch_list_outcomes};
 
@@ -28,7 +30,8 @@ use super::capabilities::CapabilityStore;
 use super::record_levels::{self, RecordDisplayLevel, TicketRecordView};
 use super::session::{SessionDriver, SessionStore};
 use super::types::{
-    ApprovalBehavior, ChildSource, EntryStatus, SequenceDefinition, StageLandingState, Ticket, TicketEntry, TicketError,
+    ApprovalBehavior, ChildSource, EntryStatus, InstructionState, SequenceDefinition, StageLandingState, Ticket,
+    TicketEntry, TicketError,
 };
 
 /// The kind of current fact; waiting for work is never a user decision.
@@ -121,20 +124,19 @@ pub struct ReviewStatusView {
     pub latest_vote: Option<GateVote>,
 }
 
-/// Durable reconciliation session lifecycle.
+/// Durable reconciliation brief delivery state.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ReconciliationStatus {
-    Reserved,
-    Launched,
-    Closed,
+    Ready,
+    Claimed,
+    Sent,
 }
 
-/// A reconciliation session, whether or not it was launched.
+/// A reconciliation brief's delivery fact.
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReconciliationView {
-    pub session_id: String,
     pub status: ReconciliationStatus,
 }
 
@@ -428,9 +430,9 @@ impl TicketDetail {
                                     .collect(),
                                 reconciliation: gate.reconciliation.as_ref().map(|reconciliation| {
                                     match reconciliation.status {
-                                        ReconciliationStatus::Reserved => "reserved",
-                                        ReconciliationStatus::Launched => "launched",
-                                        ReconciliationStatus::Closed => "closed",
+                                        ReconciliationStatus::Ready => "ready",
+                                        ReconciliationStatus::Claimed => "claimed",
+                                        ReconciliationStatus::Sent => "sent",
                                     }
                                     .to_owned()
                                 }),
@@ -519,7 +521,10 @@ impl TicketDetail {
                 .iter()
                 .find(|entry| entry.stage_number as usize == selected_stage)
                 .and_then(|entry| {
-                    if !matches!(entry.session_state, Some(super::types::InteractiveSessionState::Ready)) {
+                    let conversation = matches!(entry.definition.child(), ChildSource::Conversation { .. });
+                    if !conversation
+                        && !matches!(entry.session_state, Some(super::types::InteractiveSessionState::Ready))
+                    {
                         return None;
                     }
                     let detail = self
@@ -528,7 +533,7 @@ impl TicketDetail {
                         .iter()
                         .find(|stage| stage.stage_number == entry.stage_number)?;
                     Some(CanvasSession {
-                        session_id: entry.session_id?.to_string(),
+                        session_id: detail.session_id?.to_string(),
                         controller: canvas_controller(detail.controller?),
                     })
                 })
@@ -961,11 +966,15 @@ pub(super) async fn detail(
     };
     for (index, entry) in view.ticket.entries.iter().enumerate() {
         let source = entry.definition.child();
-        let flow_name = Some(entry.definition.step_name(entry.stage_number));
+        let flow_name = Some(match source {
+            ChildSource::Pinned { definition, .. } => definition.name.clone(),
+            _ => entry.definition.step_name(entry.stage_number),
+        });
         let actor = match source {
             ChildSource::Agent { config } => Some(config.agent.clone()),
             ChildSource::Interactive { config } => Some(config.provider.clone()),
-            ChildSource::Referenced { .. } => None,
+            ChildSource::Conversation { config } => Some(config.provider.clone()),
+            ChildSource::Referenced { .. } | ChildSource::Pinned { .. } => None,
         };
         let controller = match entry.session_id {
             Some(id) => Some(sessions.session_driver(id).await?),
@@ -1085,7 +1094,7 @@ pub(super) async fn read(
     context: &BusRpcContext,
     gate: &dyn GateSudoService,
     project: &dyn ProjectSudoService,
-    ticket: Ticket,
+    mut ticket: Ticket,
 ) -> Result<TicketReadView, TicketError> {
     let project_name = dispatch_get_project(
         context,
@@ -1097,6 +1106,25 @@ pub(super) async fn read(
     .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
     .project
     .name;
+    if ticket
+        .entries
+        .iter()
+        .any(|entry| matches!(entry.definition.child(), ChildSource::Conversation { .. }))
+    {
+        let association = dispatch_list_sonya_scope_sessions(context, ListSonyaScopeSessionsInput {})
+            .await
+            .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
+            .sessions
+            .into_iter()
+            .find(|session| matches!(&session.scope, SonyaScope::Ticket { ticket_id } if ticket_id == &ticket.id));
+        if let Some(association) = association {
+            for entry in &mut ticket.entries {
+                if matches!(entry.definition.child(), ChildSource::Conversation { .. }) {
+                    entry.session_id = Some(association.session_id);
+                }
+            }
+        }
+    }
     let record = record_levels::read(config_dir, project, ticket.clone()).await?;
     let mut gates = Vec::with_capacity(ticket.entries.len());
     for entry in &ticket.entries {
@@ -1128,7 +1156,10 @@ pub(super) async fn read(
             Some(execution) => {
                 super::approve::interactive_approvable(config_dir, &ticket, entry.stage_number, execution).await?
             }
-            None => false,
+            None => {
+                matches!(stage.child, ChildSource::Conversation { .. })
+                    && matches!(entry.status, EntryStatus::Upcoming | EntryStatus::Running)
+            }
         };
         let progress = dispatch_read_gate_progress(
             context,
@@ -1140,7 +1171,16 @@ pub(super) async fn read(
         .await
         .ok()
         .and_then(|output| output.progress)
-        .filter(|progress| Some(progress.execution_id) == entry.execution_id);
+        .filter(|progress| match progress.run {
+            StageRunBasis::Conversation => {
+                matches!(stage.child, ChildSource::Conversation { .. })
+                    && entry.child_flow_id.is_none()
+                    && entry.execution_id.is_none()
+            }
+            StageRunBasis::Execution { flow_id, execution_id } => {
+                entry.child_flow_id == Some(flow_id) && entry.execution_id == Some(execution_id)
+            }
+        });
         let state = progress
             .as_ref()
             .map(|progress| progress.evaluation)
@@ -1185,7 +1225,20 @@ pub(super) async fn read(
             approvable_now,
         }));
     }
-    let current_fact = fact(&ticket, &gates);
+    let mut current_fact = fact(&ticket, &gates);
+    if let Some(session_id) = ticket
+        .entries
+        .iter()
+        .find(|entry| {
+            entry.stage_number == ticket.current_stage
+                && !matches!(entry.definition.child(), ChildSource::Conversation { .. })
+        })
+        .and_then(|entry| entry.session_id)
+        && super::interactive_node::interactive_instruction_state(config_dir, session_id).await?
+            == Some(InstructionState::Unknown)
+    {
+        current_fact.text = labels::instruction_uncertain_fact(&current_fact.text);
+    }
     Ok(TicketReadView {
         ticket,
         project_name,
@@ -1225,6 +1278,10 @@ fn fact(ticket: &Ticket, gates: &[Option<GateReadView>]) -> CurrentFact {
             (CurrentFactKind::Waiting, labels::FACT_SETTLING)
         } else if gate.is_some_and(|gate| gate.state == Some(GateEvaluation::Blocked)) {
             (CurrentFactKind::DecisionDue, labels::FACT_REVIEW_BLOCKED)
+        } else if entry.status == EntryStatus::Running
+            && matches!(entry.definition.child(), ChildSource::Conversation { .. })
+        {
+            (CurrentFactKind::ActiveWork, labels::FACT_SONYA_CONVERSATION)
         } else if gate.is_some_and(|gate| gate.state == Some(GateEvaluation::WaitingForApproval)) {
             (CurrentFactKind::DecisionDue, labels::FACT_APPROVAL)
         } else if entry.status == EntryStatus::Running && !gate.is_some_and(|gate| gate.flow_completed) {

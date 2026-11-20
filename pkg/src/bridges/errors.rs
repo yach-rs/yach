@@ -5,6 +5,7 @@ use tokio::time::error::Elapsed;
 
 use crate::application_ui::labels::errors as labels;
 use crate::application_ui::labels::ticket as ticket_labels;
+use crate::project::ProjectError;
 use crate::ticket::TicketError;
 use corv::DiscussError;
 
@@ -19,6 +20,12 @@ pub enum BridgeError {
     /// Yach declined to route a turn to a session tracked as harness-driven.
     #[error("{}", ticket_labels::HARNESS_DRIVEN_SEND_SKIPPED)]
     HarnessDrivenSession,
+    /// The session is still busy in its previous working directory.
+    #[error("{}", labels::SONYA_MOVE_PENDING)]
+    SonyaMovePending,
+    /// A Project-domain failure while ensuring or looking up Sonya's session scope.
+    #[error(transparent)]
+    Project(#[from] ProjectError),
     #[error(transparent)]
     Ticket(#[from] TicketError),
     #[error(transparent)]

@@ -233,6 +233,7 @@ fn row_id(key: BindingKey) -> ElementId {
         Workspace::Chat => "chat",
         Workspace::Project => "project",
         Workspace::Ticket => "ticket",
+        Workspace::Workshop => "workshop",
     });
     ElementId::Name(id.into())
 }
@@ -258,6 +259,7 @@ pub(super) fn workspace_label(workspace: Workspace) -> &'static str {
         Workspace::Chat => chat_labels::WORKSPACE_CHAT,
         Workspace::Project => shortcuts::WORKSPACE_PROJECT,
         Workspace::Ticket => shortcuts::WORKSPACE_TICKET,
+        Workspace::Workshop => crate::application_ui::labels::workshop::TITLE,
     }
 }
 

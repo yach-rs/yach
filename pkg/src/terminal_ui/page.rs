@@ -1,6 +1,6 @@
 use gpui::{
     AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, StyleRefinement, Styled as _,
-    Subscription, Window, div, px,
+    Subscription, Window, div,
 };
 use gpui_kit::component::ActiveTheme as _;
 
@@ -116,7 +116,7 @@ impl TerminalPage {
 
 impl Render for TerminalPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let surface = div().size_full().p(px(48.0)).bg(cx.theme().background);
+        let surface = div().size_full().bg(cx.theme().background);
         match &self.state {
             // Cached so overlay animations above the terminal reuse its last painted grid.
             TerminalPageState::Running(view) => {

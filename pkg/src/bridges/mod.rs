@@ -5,6 +5,7 @@ mod errors;
 mod notifications;
 
 pub use discuss::DiscussBridge;
+pub(crate) use discuss::{SessionPhase, SessionSnapshot};
 pub use errors::BridgeError;
 
 use std::sync::Arc;

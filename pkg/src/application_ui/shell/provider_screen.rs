@@ -370,7 +370,7 @@ impl Render for ProviderScreen {
             .flex()
             .flex_col()
             .gap(px(28.0))
-            .p(px(48.0))
+            .p(px(crate::application_ui::theme::PAGE_GUTTER))
             .overflow_hidden()
             .child(
                 div()

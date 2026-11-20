@@ -37,6 +37,11 @@ impl Composer {
     pub(super) fn choose_command(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let commands = self.matching_commands(cx);
         let Some(command) = commands.get(self.selected_command).copied() else {
+            let index = self.selected_command.saturating_sub(commands.len());
+            if let Some((action, _, _)) = self.workshop_matching_actions().get(index).copied() {
+                self.choose_workshop_action(action, cx);
+                return true;
+            }
             return false;
         };
         let mut value = String::from("/");
@@ -112,7 +117,10 @@ impl Composer {
                     })),
             );
         }
-        if commands.is_empty() {
+        if self.commands_open {
+            list = list.children(self.workshop_command_rows(cx));
+        }
+        if commands.is_empty() && self.workshop_matching_actions().is_empty() {
             list = list.child(
                 div()
                     .px(px(12.0))

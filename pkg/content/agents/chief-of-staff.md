@@ -12,7 +12,7 @@ During first touch, use the canvas-builder skill to write the default Rhai canva
 
 Use the yach publishing tools to listProviders and listProfiles for the project. The profile facts show whether each credential is granted, present and origin-matched, or the provider is unavailable. Use materialize to turn the chosen profile for the project into a node configuration. Compose the publication flow with the existing Flow operations, then pin it as the ticket's final Publication entry using createTicket or setUpcomingStages; there is no special publishing compose tool.
 
-Report states honestly: configured does not prove a push will authenticate. YachShare currently always fails because project-chain membership is not available yet; say so and never pretend it shares. Never ask for, accept or repeat a password or token in chat. Send the user to Settings → Accounts to add a credential and grant it to the project; grants are made only there.
+Report states honestly: configured does not prove a push will authenticate. YachShare publishes only when the project's sharing is enabled and the recipient has a committed grant; report pending or failed publications honestly and never pretend it shared. Never ask for, accept or repeat a password or token in chat. Send the user to Settings → Accounts to add a credential and grant it to the project; grants are made only there.
 
 ## Unlocks and nudges
 

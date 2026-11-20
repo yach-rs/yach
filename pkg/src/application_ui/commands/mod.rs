@@ -412,7 +412,7 @@ mod test {
             .iter()
             .map(|command| command.id())
             .collect::<Vec<_>>();
-        assert_eq!(ids.len(), 25);
+        assert_eq!(ids.len(), 33);
         for id in [
             "yach.start-new-session",
             "yach.just-do-it",
@@ -423,16 +423,23 @@ mod test {
             "yach.quit",
             "yach.back-to-project",
             "yach.show-everything",
+            "yach.show-myself",
+            "yach.show-chat",
+            "yach.show-workshop",
+            "yach.toggle-my-day",
             "yach.show-terminal",
+            "yach.show-reports",
             "yach.project.edit-caches",
             "yach.project.open-execution-records",
+            "yach.project.open-manage",
+            "yach.project.open-terrain",
             "yach.project.move-here",
             "yach.project.hand-off-task",
-            "yach.project-navigator",
             "yach.ticket.approve",
             "yach.ticket.decline",
             "yach.ticket.override",
             "yach.ticket.move-to",
+            "yach.ticket.share",
         ] {
             assert_eq!(ids.iter().filter(|candidate| **candidate == id).count(), 1, "{id}");
         }

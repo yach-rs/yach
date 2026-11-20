@@ -2,7 +2,7 @@
 title: Publishing Domain
 description: Yach bus domain that publishes a ticket's final entry through provider-specific Flow pusher nodes and holds no credential material itself.
 type: architecture
-updated: 2026-11-15
+updated: 2026-11-19
 references:
   - pkg/src/publishing/domain.rs
   - pkg/src/publishing/handle.rs
@@ -93,7 +93,7 @@ A `succeeded` operation binds `operation_id` and `status` as node outputs. `canc
 
 ## Yach Share
 
-`YachShare` is registered and always refuses: it reports `unavailable` with `ProjectChainUnavailable`, because project-chain membership does not exist yet. It never fabricates recipients.
+`YachShare` publishes a frozen story to the project's collective chain and wraps it only for recipients with a committed grant. Success is reported only on commit. Pending or interrupted publications are reconciled at startup and on `ChainAdvanced`. Details: [Project sharing](project-sharing.md).
 
 ## Storage
 
@@ -107,6 +107,8 @@ Migration `0066_publishing.sql` adds four tables to `yach.db`:
 | `publishing_operations` | Operation identity, association, status and typed per-item result |
 
 No secret, token or provider error text is stored. Credential metadata and payloads live in the Enclave keyring, not in SQL.
+
+Migration `0071_publication_pins.sql` adds `workshop_pin_json` and `workshop_pin_matched` to `publishing_operations`. When the Workshop pin matches, Workshop Bill verification reads these columns; see [Workshop domain](workshop-domain.md).
 
 ## Enclave credential custody
 

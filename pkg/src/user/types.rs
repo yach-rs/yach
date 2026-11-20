@@ -2,7 +2,8 @@ use std::collections::BTreeSet;
 
 use aves::auth::AvesAuthError;
 use aves::bus::DispatchContextError;
-use aves::coordination::UserId;
+use aves::coordination::{CoordinationEventId, DomainId, MachineId, UserId};
+use aves::flow::FlowExecutionId;
 use aves::machine::{MachineError, MachineStatus};
 use aves::runtime::GeneratedCallError;
 use aves::utils::database::DatabaseError;
@@ -10,10 +11,70 @@ use corv::DiscussSessionId;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::application_ui::labels::profile as profile_labels;
 use crate::application_ui::labels::user as labels;
 use crate::enclave::EnclaveError;
 use crate::gate::GateError;
-use crate::ticket::{ProjectId, TicketError};
+use crate::ticket::{ProjectId, TicketError, TicketId};
+
+/// Why personal-chain initialization is waiting.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub enum PersonalChainPendingReason {
+    ServicesUnavailable,
+    RootLocked,
+    AwaitingCreatorSelection,
+}
+
+/// This machine's role in the personal chain.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub enum PersonalChainRole {
+    Creator,
+    Joiner,
+}
+
+/// The current local personal-chain initialization state.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub enum PersonalChainState {
+    Pending { reason: PersonalChainPendingReason },
+    Initializing,
+    Hosted { domain: DomainId, role: PersonalChainRole },
+    Conflict,
+}
+
+/// Local machine power derived from the committed personal-chain roster.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct PersonalValidatorWeight {
+    pub machine: MachineId,
+    pub parts: u64,
+    pub effective_weight: u64,
+    pub state: PersonalValidatorSubmissionState,
+}
+
+/// Committed validator allocations for the user's certified machines.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct PersonalValidatorRoster {
+    pub total: u64,
+    pub validators: Vec<PersonalValidatorWeight>,
+}
+
+/// Durable submission state for a personal validator record.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub enum PersonalValidatorSubmissionState {
+    Absent,
+    Admitted,
+    Committed,
+    Rejected,
+}
+
+/// Result and durable disposition of a requested validator update.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct PersonalValidatorUpdate {
+    pub roster: PersonalValidatorRoster,
+    pub power_event: CoordinationEventId,
+    pub power_status: PersonalValidatorSubmissionState,
+    pub split_event: CoordinationEventId,
+    pub split_status: PersonalValidatorSubmissionState,
+}
 
 /// Project views unlocked for this user across all projects.
 #[derive(
@@ -38,15 +99,118 @@ pub enum BillNumber {
     Bill02s,
     Bill02r,
     Bill02c,
+    Bill03Stages,
+    Bill03Tasks,
+    Bill03Publication,
+    Bill03Context,
+    Bill03Terrain,
 }
 
-impl BillNumber {
-    pub(super) fn view(self) -> ViewKey {
+/// A Workshop room unlocked by its corresponding room Bill.
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize, specta::Type, schemars::JsonSchema,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum WorkshopRoom {
+    Stages,
+    Tasks,
+    Publication,
+    Context,
+    Terrain,
+}
+
+impl WorkshopRoom {
+    /// Returns the room associated with a room Bill.
+    pub fn of_bill(bill: BillNumber) -> Option<Self> {
+        match bill {
+            BillNumber::Bill03Stages => Some(Self::Stages),
+            BillNumber::Bill03Tasks => Some(Self::Tasks),
+            BillNumber::Bill03Publication => Some(Self::Publication),
+            BillNumber::Bill03Context => Some(Self::Context),
+            BillNumber::Bill03Terrain => Some(Self::Terrain),
+            BillNumber::Bill01 | BillNumber::Bill02s | BillNumber::Bill02r | BillNumber::Bill02c => None,
+        }
+    }
+
+    /// Returns the Bill that unlocks this room.
+    pub fn bill(self) -> BillNumber {
         match self {
-            Self::Bill01 => ViewKey::Flows,
-            Self::Bill02s => ViewKey::Context,
-            Self::Bill02r => ViewKey::River,
-            Self::Bill02c => ViewKey::Terrain,
+            Self::Stages => BillNumber::Bill03Stages,
+            Self::Tasks => BillNumber::Bill03Tasks,
+            Self::Publication => BillNumber::Bill03Publication,
+            Self::Context => BillNumber::Bill03Context,
+            Self::Terrain => BillNumber::Bill03Terrain,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum BillUnlock {
+    View(ViewKey),
+    Room,
+}
+
+/// Stable artwork choice retained for an earned Bill.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BillScene {
+    Welcome,
+    Cache,
+    Cleanup,
+    Debugging,
+    Dependency,
+    Friday,
+    Localhost,
+    Meeting,
+    Prototype,
+    Rebase,
+    Review,
+    Standup,
+    Tests,
+}
+
+// Stable alphabetical filename order; the first hash byte indexes this list.
+const BILL_SCENES: [BillScene; 12] = [
+    BillScene::Cache,
+    BillScene::Cleanup,
+    BillScene::Debugging,
+    BillScene::Dependency,
+    BillScene::Friday,
+    BillScene::Localhost,
+    BillScene::Meeting,
+    BillScene::Prototype,
+    BillScene::Rebase,
+    BillScene::Review,
+    BillScene::Standup,
+    BillScene::Tests,
+];
+
+impl BillNumber {
+    fn discriminant_byte(self) -> u8 {
+        match self {
+            Self::Bill01 => 1,
+            Self::Bill02s => 2,
+            Self::Bill02r => 3,
+            Self::Bill02c => 4,
+            Self::Bill03Stages => 5,
+            Self::Bill03Tasks => 6,
+            Self::Bill03Publication => 7,
+            Self::Bill03Context => 8,
+            Self::Bill03Terrain => 9,
+        }
+    }
+
+    pub(super) fn unlock(self) -> BillUnlock {
+        match self {
+            Self::Bill01 => BillUnlock::View(ViewKey::Flows),
+            Self::Bill02s => BillUnlock::View(ViewKey::Context),
+            Self::Bill02r => BillUnlock::View(ViewKey::River),
+            Self::Bill02c => BillUnlock::View(ViewKey::Terrain),
+            Self::Bill03Stages
+            | Self::Bill03Tasks
+            | Self::Bill03Publication
+            | Self::Bill03Context
+            | Self::Bill03Terrain => BillUnlock::Room,
         }
     }
 }
@@ -57,7 +221,28 @@ pub struct Bill {
     pub number: BillNumber,
     pub reason: String,
     pub earned_at: i64,
+    /// Persisted artwork assignment; missing legacy values normalize on a user-state write.
+    #[serde(default)]
+    pub scene: Option<BillScene>,
     pub celebration_shown: bool,
+}
+
+impl Bill {
+    /// Returns the retained scene, or its deterministic legacy assignment.
+    pub fn scene(&self) -> BillScene {
+        self.scene
+            .unwrap_or_else(|| assigned_scene(self.number, self.earned_at))
+    }
+}
+
+fn assigned_scene(number: BillNumber, earned_at: i64) -> BillScene {
+    if number == BillNumber::Bill01 {
+        return BillScene::Welcome;
+    }
+    let mut input = [0_u8; 9];
+    input[0] = number.discriminant_byte();
+    input[1..].copy_from_slice(&earned_at.to_be_bytes());
+    BILL_SCENES[blake3::hash(&input).as_bytes()[0] as usize % BILL_SCENES.len()]
 }
 
 /// Independent first-touch facts; configuration is not proof of connection.
@@ -92,6 +277,62 @@ pub struct UserState {
     pub visited_views: BTreeSet<ViewKey>,
     pub bills: Vec<Bill>,
     pub first_touch: FirstTouch,
+    #[serde(default)]
+    pub day_briefing: Option<DayBriefing>,
+}
+
+impl UserState {
+    /// The Workshop is visible exactly when Bills 02s, 02r and 02c have all been earned.
+    pub fn workshop_visible(&self) -> bool {
+        [BillNumber::Bill02s, BillNumber::Bill02r, BillNumber::Bill02c]
+            .into_iter()
+            .all(|number| self.bills.iter().any(|bill| bill.number == number))
+    }
+
+    /// A room is unlocked exactly when its Bill 03 has been earned.
+    pub fn room_unlocked(&self, room: WorkshopRoom) -> bool {
+        self.bills.iter().any(|bill| bill.number == room.bill())
+    }
+}
+
+/// A saved, latest-only My Day briefing.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DayBriefing {
+    pub saved_at: i64,
+    pub greeting: String,
+    pub waiting: Vec<DayBriefingWaiting>,
+    pub waiting_note: String,
+    pub moved: Vec<DayBriefingMoved>,
+    pub handled: String,
+}
+
+/// A waiting item bound to the exact ticket stage execution.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DayBriefingWaiting {
+    pub summary: String,
+    pub project_id: ProjectId,
+    pub ticket_id: TicketId,
+    pub stage_number: u32,
+    pub execution_id: FlowExecutionId,
+    pub action: DayBriefingAction,
+}
+
+/// An action Sonya suggests for a waiting item.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum DayBriefingAction {
+    Approve,
+    LookInto,
+}
+
+/// A project with movement worth noting in the briefing.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DayBriefingMoved {
+    pub project_id: ProjectId,
+    pub summary: String,
 }
 
 /// Live public facts from their respective owners; no local onboarding state is included.
@@ -161,9 +402,25 @@ pub enum UserError {
     /// Operating-system entropy was unavailable for a new public identifier.
     #[error("{}", labels::INFRASTRUCTURE)]
     EntropyUnavailable,
+    /// Root custody is locked; personal validator changes require an unlocked root.
+    #[error("{}", labels::personal_validators::ROOT_LOCKED)]
+    PersonalValidatorRootLocked,
+    /// Personal validator changes require an unlocked root, not plaintext custody.
+    #[error("{}", labels::personal_validators::ROOT_NOT_UNLOCKED)]
+    PersonalValidatorRootNotUnlocked,
+    /// The personal chain or its committed validator state is unavailable.
+    #[error("{}", labels::personal_validators::CHAIN_UNAVAILABLE)]
+    PersonalValidatorChainUnavailable,
+    /// The validator update was rejected and the committed roster is unchanged.
+    #[error("{}", labels::personal_validators::UPDATE_REJECTED)]
+    PersonalValidatorUpdateRejected,
     /// The request carried a value the user domain does not accept.
     #[error("{}", labels::INVALID_INPUT)]
     InvalidInput,
+    /// A machine-local avatar asset could not be read or replaced.
+    #[error("{}", profile_labels::AVATAR_STORAGE_FAILED)]
+    #[specta(skip)]
+    AvatarStorage(#[source] std::io::Error),
     /// The selected provider or welcome session changed before the operation completed.
     #[error("{}", labels::FIRST_TOUCH_STALE)]
     FirstTouchStale,

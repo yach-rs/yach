@@ -143,6 +143,7 @@ pub(crate) fn workspace_key_context(workspace: Workspace) -> &'static str {
         Workspace::Chat => "YachWorkspaceChat",
         Workspace::Project => "YachWorkspaceProject",
         Workspace::Ticket => "YachWorkspaceTicket",
+        Workspace::Workshop => "YachWorkspaceWorkshop",
     }
 }
 

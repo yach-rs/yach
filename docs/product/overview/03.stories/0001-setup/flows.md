@@ -1,6 +1,6 @@
 ---
 title: "0001 Setup: 01 - Flows"
-description: How a person sets up a flow once, by defining its stages, items, agents and instructions, and what each flow gets when it runs.
+description: How a person sets up a flow once, by defining its stages, todos, agents and instructions, and what each flow gets when it runs.
 weight: 70
 ---
 
@@ -9,11 +9,11 @@ weight: 70
 ## The path
 
 1. **Define the stages.** Name the steps work moves through, each a flow and its gate. For example intake, plan, code, build, review, document; or design, plan, code, review; or whatever fits.
-2. **Define the items.** Items are fixed or dynamic.
-   - **Fixed** items are known up front: build-and-fix loops, a planning routine, an intake checklist.
-   - **Dynamic** items are generated as the work runs, such as a dependency graph of implementation items.
+2. **Define the todos.** Todos are fixed or dynamic.
+   - **Fixed** todos are known up front: build-and-fix loops, a planning routine, an intake checklist.
+   - **Dynamic** todos are generated as the work runs, such as a dependency graph of implementation todos.
    - Some sit in between, like a review whose shape is fixed but whose findings are not.
-3. **Define the agents.** One per stage, or one per item. Pick an existing agent, specialize one, or draft one from scratch. Each agent gets:
+3. **Define the agents.** One per stage, or one per todo. Pick an existing agent, specialize one, or draft one from scratch. Each agent gets:
    - its instructions;
    - its model routing;
    - its permissions.

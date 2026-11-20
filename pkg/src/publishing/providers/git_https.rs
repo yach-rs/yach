@@ -32,7 +32,9 @@ use super::super::flow_nodes::{self, PublishingNodeHandle};
 use super::super::types::{
     CredentialFact, ItemCategory, ItemResult, OperationResult, OperationStatus, PublishingError, UnavailableReason,
 };
-use super::{ConfiguredPusher, FactInputs, PUBLISHING_PROVIDERS, PublishingProvider, PushContext, PushOutcome};
+use super::{
+    ConfiguredPusher, FactInputs, PUBLISHING_PROVIDERS, PublishingProvider, PushContext, PushOutcome, QueryContext,
+};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -59,6 +61,7 @@ struct GitHttpsPushProvider;
 #[distributed_slice(PUBLISHING_PROVIDERS)]
 static GIT_HTTPS_PUSH: &dyn PublishingProvider = &GitHttpsPushProvider;
 
+#[async_trait]
 impl PublishingProvider for GitHttpsPushProvider {
     fn identity(&self) -> &'static str {
         "GitHttpsPush"
@@ -94,7 +97,12 @@ impl PublishingProvider for GitHttpsPushProvider {
         self.validate(settings)
     }
 
-    fn facts(&self, settings: &Value, inputs: &FactInputs) -> (CredentialFact, Option<UnavailableReason>) {
+    async fn facts(
+        &self,
+        settings: &Value,
+        inputs: &FactInputs,
+        _context: &QueryContext,
+    ) -> (CredentialFact, Option<UnavailableReason>) {
         let Ok(config) = from_value::<GitHttpsPushConfig>(settings.clone()) else {
             return (CredentialFact::Missing, None);
         };
@@ -493,8 +501,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn facts_distinguish_credential_grant_and_origin() {
+    #[tokio::test]
+    async fn facts_distinguish_credential_grant_and_origin() {
+        let context = QueryContext {
+            project_id: None,
+            bus: aves::bus::BusRpcContext::unavailable(),
+        };
         let settings = config();
         let id = Uuid::parse_str("00000000-0000-0000-0000-000000000001").unwrap();
         let mut inputs = FactInputs {
@@ -502,7 +514,9 @@ mod tests {
             granted: vec![],
         };
         assert_eq!(
-            GitHttpsPushProvider.facts(&settings, &inputs),
+            GitHttpsPushProvider
+                .facts(&settings, &inputs, &context)
+                .await,
             (CredentialFact::Missing, None)
         );
         inputs.credentials.push(CredentialMetadata {
@@ -514,7 +528,9 @@ mod tests {
             updated_at: 0,
         });
         assert_eq!(
-            GitHttpsPushProvider.facts(&settings, &inputs),
+            GitHttpsPushProvider
+                .facts(&settings, &inputs, &context)
+                .await,
             (
                 CredentialFact::Present {
                     granted: false,
@@ -525,7 +541,9 @@ mod tests {
         );
         inputs.granted.push(id);
         assert_eq!(
-            GitHttpsPushProvider.facts(&settings, &inputs),
+            GitHttpsPushProvider
+                .facts(&settings, &inputs, &context)
+                .await,
             (
                 CredentialFact::Present {
                     granted: true,
@@ -536,7 +554,9 @@ mod tests {
         );
         inputs.credentials[0].origin = HttpsOrigin::parse("https://other.example").unwrap();
         assert_eq!(
-            GitHttpsPushProvider.facts(&settings, &inputs),
+            GitHttpsPushProvider
+                .facts(&settings, &inputs, &context)
+                .await,
             (
                 CredentialFact::Present {
                     granted: true,

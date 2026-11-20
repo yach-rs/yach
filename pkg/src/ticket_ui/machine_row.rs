@@ -123,8 +123,21 @@ fn root_line(root: Option<&RootStatus>) -> &'static str {
 /// Liveness is never inferred from trust; the engine reports it as unavailable.
 fn reachability(status: &MachineStatus) -> &'static str {
     match status.peers.online {
-        OnlineState::Unavailable => labels::REACHABILITY_UNAVAILABLE,
+        OnlineState::Unavailable => labels::terrain_sharing::NOT_CHECKED,
     }
+}
+
+fn member_badge(badges: &[(String, bool)], key: &str) -> Option<&'static str> {
+    badges
+        .iter()
+        .find(|(machine, _)| machine == key)
+        .map(|(_, validator)| {
+            if *validator {
+                labels::terrain_sharing::VALIDATOR
+            } else {
+                labels::terrain_sharing::SHARING_ONLY
+            }
+        })
 }
 
 /// This machine's own facts, always shown first.
@@ -139,7 +152,7 @@ fn local_rows(status: &MachineStatus, root: Option<&RootStatus>, facts: &Certifi
             labels::MACHINE_KEY,
             &status.inventory.local.machine_key,
         ))
-        .child(labels::LOCAL_LIVENESS_UNAVAILABLE)
+        .child(reachability(status))
         .child(certification_line(facts, &status.inventory.local.machine_key))
         .child(sonya_line(facts, &status.inventory.local.machine_key, true))
         .child(root_line(root))
@@ -178,6 +191,19 @@ pub(super) fn machine_rows(
     facts: &CertificationFacts,
     details: Option<&[Option<&TicketDetail>]>,
     move_here: Option<AnyElement>,
+    cx: &App,
+) -> Div {
+    machine_rows_with_sharing(status, root, facts, details, move_here, &[], cx)
+}
+
+/// Machine inventory with committed collective roles when the project Terrain supplies them.
+pub(super) fn machine_rows_with_sharing(
+    status: Option<&MachineStatus>,
+    root: Option<&RootStatus>,
+    facts: &CertificationFacts,
+    details: Option<&[Option<&TicketDetail>]>,
+    move_here: Option<AnyElement>,
+    sharing_badges: &[(String, bool)],
     cx: &App,
 ) -> Div {
     let mut groups: BTreeMap<Option<String>, Vec<Div>> = BTreeMap::new();
@@ -272,6 +298,9 @@ pub(super) fn machine_rows(
                 .child(certification_line(facts, key))
                 .child(sonya_line(facts, key, false))
                 .child(labels::PLACEMENT_UNAVAILABLE);
+            if let Some(badge) = member_badge(sharing_badges, key) {
+                peer = peer.child(badge);
+            }
             let identity = key.parse::<MachineIssuerId>().ok().map(|id| id.to_string());
             if let Some(stages) = identity.and_then(|id| groups.remove(&Some(id))) {
                 peer = peer.children(stages);

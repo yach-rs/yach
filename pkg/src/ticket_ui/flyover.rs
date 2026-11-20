@@ -51,6 +51,7 @@ impl TicketFlyover {
                 TicketPageEvent::ExecuteCommand(id, context) => TicketPageEvent::ExecuteCommand(id, context.clone()),
                 TicketPageEvent::OpenProject(id) => TicketPageEvent::OpenProject(id.clone()),
                 TicketPageEvent::OpenSession(id) => TicketPageEvent::OpenSession(*id),
+                TicketPageEvent::OpenWorkshop { room } => TicketPageEvent::OpenWorkshop { room: *room },
             };
             cx.emit(TicketFlyoverEvent::Page(event));
         });
@@ -64,6 +65,13 @@ impl TicketFlyover {
 
     pub(crate) fn ticket_id(&self) -> &TicketId {
         &self.ticket_id
+    }
+
+    pub(crate) fn open_share_panel(&mut self, ticket_id: &TicketId, cx: &mut Context<Self>) {
+        if &self.ticket_id == ticket_id {
+            self.page
+                .update(cx, |page, cx| page.open_share_panel(ticket_id, cx));
+        }
     }
 
     pub(crate) fn ticket(&self, cx: &App) -> Option<Ticket> {

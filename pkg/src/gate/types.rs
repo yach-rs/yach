@@ -29,11 +29,35 @@ pub struct GateRole {
 #[serde(rename_all = "camelCase")]
 pub struct GateProgress {
     pub selection: GatePolicySelection,
-    pub execution_id: FlowExecutionId,
+    pub run: StageRunBasis,
     pub evaluation: GateEvaluation,
     pub rules: Vec<RuleEvidence>,
     pub votes: Vec<GateVote>,
     pub opening: Option<GateOpening>,
+}
+
+impl GateProgress {
+    /// Returns the execution when this gate belongs to a flow run.
+    pub fn execution_id(&self) -> Option<FlowExecutionId> {
+        match self.run {
+            StageRunBasis::Execution { execution_id, .. } => Some(execution_id),
+            StageRunBasis::Conversation => None,
+        }
+    }
+}
+
+/// The work underlying a stage gate.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum StageRunBasis {
+    /// A stage backed by a flow execution.
+    Execution {
+        #[schemars(with = "String")]
+        flow_id: FlowId,
+        execution_id: FlowExecutionId,
+    },
+    /// A stage backed by the ticket conversation, without a flow.
+    Conversation,
 }
 
 /// Ticket-owned evidence supplied to Gate for a single stage execution.
@@ -42,9 +66,7 @@ pub struct GateProgress {
 pub struct StageOutcomeEvidence {
     pub ticket_id: String,
     pub stage_number: u32,
-    #[schemars(with = "String")]
-    pub flow_id: FlowId,
-    pub execution_id: FlowExecutionId,
+    pub run: StageRunBasis,
     pub flow_completed: bool,
 }
 
@@ -223,6 +245,9 @@ pub enum GateError {
     /// The policy and role or project scopes do not match.
     #[error("{}", labels::GATE_SCOPE_MISMATCH)]
     ScopeMismatch,
+    /// Conversation stages cannot use quorum policies.
+    #[error("{}", labels::GATE_CONVERSATION_QUORUM)]
+    ConversationQuorum,
     /// The acting identity could not be resolved.
     #[error("{}", labels::GATE_IDENTITY_UNRESOLVED)]
     IdentityUnresolved,
@@ -267,6 +292,7 @@ impl GateError {
             Self::InvalidPolicyInput => "gate_invalid_policy_input",
             Self::UnknownPolicy => "gate_unknown_policy",
             Self::ScopeMismatch => "gate_scope_mismatch",
+            Self::ConversationQuorum => "gate_conversation_quorum",
             Self::IdentityUnresolved => "gate_identity_unresolved",
             Self::IdentityResolution(_) => "gate_identity_resolution_failed",
             Self::IdentityServiceUnavailable => "gate_identity_service_unavailable",

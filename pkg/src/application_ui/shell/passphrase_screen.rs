@@ -150,7 +150,7 @@ impl Render for PassphraseScreen {
             .flex_col()
             .items_start()
             .gap(px(12.0))
-            .p(px(48.0));
+            .p(px(crate::application_ui::theme::PAGE_GUTTER));
         match &self.mode {
             PassphraseMode::Create => {
                 content = content

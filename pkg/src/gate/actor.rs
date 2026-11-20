@@ -16,8 +16,8 @@ use super::policy::{
 };
 use super::types::{
     ApprovalBasis, DecisionKind, DecisionSigner, GateDecision, GateError, GateEvaluation, GateOpening, GateProgress,
-    GateRole, GateVote, OpeningBasis, OpeningEvidence, StageOutcomeEvidence, VoteDecision, decision_id, decode_stage,
-    encode_stage, recorded_at,
+    GateRole, GateVote, OpeningBasis, OpeningEvidence, StageOutcomeEvidence, StageRunBasis, VoteDecision, decision_id,
+    decode_stage, encode_stage, recorded_at,
 };
 use super::{INSERT_DECISION_SQL, LIST_DECISIONS_SQL};
 
@@ -538,18 +538,22 @@ impl Actor {
         };
         let project_id: String = row.get(0)?;
         let selection: GatePolicySelection = serde_json::from_str(&row.get::<String>(1)?)?;
-        let execution: String = row.get(3)?;
-        let execution_id = FlowExecutionId(Uuid::parse_str(&execution).map_err(|_| GateError::StoredDecisionInvalid)?);
-        let completed = row.get::<i64>(4)? != 0;
-        drop(rows);
-        let mut rows = connection
-            .query(INSTANCE_VOTE_HISTORY, (ticket_id, stage, execution.as_str()))
-            .await?;
-        let mut votes = Vec::new();
-        while let Some(row) = rows.next().await? {
-            votes.push(read_vote(&row)?);
+        let run = read_run(&row)?;
+        if matches!(run, StageRunBasis::Conversation) && matches!(selection, GatePolicySelection::Quorum { .. }) {
+            return Err(GateError::ConversationQuorum);
         }
+        let completed = matches!(run, StageRunBasis::Conversation) || row.get::<i64>(4)? != 0;
         drop(rows);
+        let mut votes = Vec::new();
+        if let StageRunBasis::Execution { execution_id, .. } = run {
+            let execution = execution_id.to_string();
+            let mut rows = connection
+                .query(INSTANCE_VOTE_HISTORY, (ticket_id, stage, execution.as_str()))
+                .await?;
+            while let Some(row) = rows.next().await? {
+                votes.push(read_vote(&row)?);
+            }
+        }
         let (opening, _) = self.list_opening(ticket_id, stage_number).await?;
         let (evaluation, rules) = if let Some(opening) = &opening {
             let rules = match &opening.evidence {
@@ -558,11 +562,15 @@ impl Actor {
             };
             (GateEvaluation::Open, rules)
         } else if let GatePolicySelection::Quorum { policy_id } = &selection {
+            let StageRunBasis::Execution { execution_id, .. } = run else {
+                return Err(GateError::ConversationQuorum);
+            };
             let policy = load_policy(&connection, policy_id).await?;
             if matches!(&policy.scope, RoleScope::Project { project_id: owner } if owner != &project_id) {
                 return Err(GateError::ScopeMismatch);
             }
-            let result = load_policy_evaluation(&connection, &policy, ticket_id, stage, &execution).await?;
+            let result =
+                load_policy_evaluation(&connection, &policy, ticket_id, stage, &execution_id.to_string()).await?;
             let evaluation = if !completed {
                 GateEvaluation::WaitingForWork
             } else {
@@ -581,7 +589,7 @@ impl Actor {
         };
         Ok(Some(GateProgress {
             selection,
-            execution_id,
+            run,
             evaluation,
             rules,
             votes,
@@ -645,7 +653,7 @@ impl Actor {
                 .await?;
             let row = rows.next().await?.ok_or(GateError::AgentNotAuthorized)?;
             let selection: GatePolicySelection = serde_json::from_str(&row.get::<String>(1)?)?;
-            if row.get::<String>(3)? != execution {
+            if row.get::<Option<String>>(3)?.as_deref() != Some(execution.as_str()) {
                 return Err(GateError::AgentNotAuthorized);
             }
             let GatePolicySelection::Quorum { policy_id } = selection else {
@@ -663,7 +671,7 @@ impl Actor {
                 .query(INSTANCE_EXECUTION_SQL, (vote.ticket_id.as_str(), stage))
                 .await?;
             match rows.next().await? {
-                Some(row) if row.get::<String>(0)? != execution => {
+                Some(row) if row.get::<Option<String>>(0)?.as_deref() != Some(execution.as_str()) => {
                     if approval {
                         return Ok(GateResponse::GateVoteRecorded { vote });
                     }
@@ -842,7 +850,18 @@ impl Actor {
     ) -> Result<GateEvaluation, GateError> {
         let stage = encode_stage(evidence.stage_number)?;
         let selection_json = serde_json::to_string(&selection)?;
-        let execution = evidence.execution_id.to_string();
+        if matches!(evidence.run, StageRunBasis::Conversation)
+            && matches!(selection, GatePolicySelection::Quorum { .. })
+        {
+            return Err(GateError::ConversationQuorum);
+        }
+        let (flow, execution) = match evidence.run {
+            StageRunBasis::Execution { flow_id, execution_id } => {
+                (Some(flow_id.to_string()), Some(execution_id.to_string()))
+            }
+            StageRunBasis::Conversation => (None, None),
+        };
+        let work_completed = matches!(evidence.run, StageRunBasis::Conversation) || evidence.flow_completed;
         connection
             .execute(
                 UPSERT_INSTANCE,
@@ -851,9 +870,9 @@ impl Actor {
                     stage,
                     project_id.as_str(),
                     selection_json,
-                    evidence.flow_id.to_string(),
-                    execution.as_str(),
-                    i64::from(evidence.flow_completed),
+                    flow.as_deref(),
+                    execution.as_deref(),
+                    i64::from(work_completed),
                     recorded_at()?,
                 ),
             )
@@ -863,12 +882,15 @@ impl Actor {
             .await?;
         let evaluation = if rows.next().await?.is_some() {
             GateEvaluation::Open
-        } else if !evidence.flow_completed {
+        } else if !work_completed {
             GateEvaluation::WaitingForWork
         } else {
             match selection {
-                GatePolicySelection::UserOpen => user_open(connection, &evidence, stage, &execution).await?,
+                GatePolicySelection::UserOpen => user_open(connection, &evidence, stage, execution.as_deref()).await?,
                 GatePolicySelection::Quorum { policy_id } => {
+                    let Some(execution) = execution.as_deref() else {
+                        return Err(GateError::ConversationQuorum);
+                    };
                     let policy = load_policy(connection, &policy_id).await?;
                     if let RoleScope::Project {
                         project_id: scope_project,
@@ -878,7 +900,7 @@ impl Actor {
                         return Err(GateError::ScopeMismatch);
                     }
                     let result =
-                        load_policy_evaluation(connection, &policy, &evidence.ticket_id, stage, &execution).await?;
+                        load_policy_evaluation(connection, &policy, &evidence.ticket_id, stage, execution).await?;
                     match result.outcome {
                         PolicyOutcome::Passed => {
                             persist_opening(
@@ -895,7 +917,7 @@ impl Actor {
                         }
                         PolicyOutcome::Impossible => GateEvaluation::Blocked,
                         PolicyOutcome::Waiting => GateEvaluation::WaitingForApproval,
-                        PolicyOutcome::UserOpenOnly => user_open(connection, &evidence, stage, &execution).await?,
+                        PolicyOutcome::UserOpenOnly => user_open(connection, &evidence, stage, Some(execution)).await?,
                     }
                 }
             }
@@ -921,21 +943,21 @@ impl Actor {
         };
         let project_id = row.get(0)?;
         let selection = serde_json::from_str(&row.get::<String>(1)?)?;
-        let flow_id = FlowId(Uuid::parse_str(&row.get::<String>(2)?).map_err(|_| GateError::StoredDecisionInvalid)?);
-        let execution_id =
-            FlowExecutionId(Uuid::parse_str(&row.get::<String>(3)?).map_err(|_| GateError::StoredDecisionInvalid)?);
+        let run = read_run(&row)?;
         let flow_completed = row.get::<i64>(4)? != 0;
         drop(rows);
         let evidence = StageOutcomeEvidence {
             ticket_id: ticket_id.to_owned(),
             stage_number,
-            flow_id,
-            execution_id,
+            run,
             flow_completed,
         };
         let evaluation = Self::evaluate_on(&transaction, project_id, selection, evidence).await?;
         transaction.commit().await?;
-        Ok(Some((execution_id, evaluation)))
+        Ok(match run {
+            StageRunBasis::Execution { execution_id, .. } => Some((execution_id, evaluation)),
+            StageRunBasis::Conversation => None,
+        })
     }
 
     async fn list_decisions(&self, ticket_id: &str, stage_number: u32) -> Result<Vec<GateDecision>, GateError> {
@@ -958,6 +980,17 @@ impl Actor {
             });
         }
         Ok(decisions)
+    }
+}
+
+fn read_run(row: &Row) -> Result<StageRunBasis, GateError> {
+    match (row.get::<Option<String>>(2)?, row.get::<Option<String>>(3)?) {
+        (Some(flow), Some(execution)) => Ok(StageRunBasis::Execution {
+            flow_id: FlowId(Uuid::parse_str(&flow).map_err(|_| GateError::StoredDecisionInvalid)?),
+            execution_id: FlowExecutionId(Uuid::parse_str(&execution).map_err(|_| GateError::StoredDecisionInvalid)?),
+        }),
+        (None, None) => Ok(StageRunBasis::Conversation),
+        _ => Err(GateError::StoredDecisionInvalid),
     }
 }
 
@@ -1124,14 +1157,14 @@ async fn user_open(
     connection: &Connection,
     evidence: &StageOutcomeEvidence,
     stage: i64,
-    execution: &str,
+    execution: Option<&str>,
 ) -> Result<GateEvaluation, GateError> {
     let mut rows = connection
         .query(USER_OPEN_DECISION, (evidence.ticket_id.as_str(), stage, execution))
         .await?;
     let decision_id = if let Some(row) = rows.next().await? {
         Some(row.get::<String>(0)?)
-    } else {
+    } else if let Some(execution) = execution {
         let mut votes = connection
             .query(LATEST_USER_VOTE, (evidence.ticket_id.as_str(), stage, execution))
             .await?;
@@ -1144,6 +1177,8 @@ async fn user_open(
         } else {
             None
         }
+    } else {
+        None
     };
     if let Some(decision_id) = decision_id {
         persist_opening(

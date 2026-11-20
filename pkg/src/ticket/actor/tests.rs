@@ -7,16 +7,118 @@ use crate::utils::migrations::apply_all_migrations;
 use aves::utils::database::connect_database;
 use corv::{
     AnswerElicitationInput, AnswerPermissionInput, AssignMcpInput, CancelElicitationInput, CancelSessionInput,
-    CancelTurnInput, CreateCustomMcpInput, DeleteCustomMcpInput, DiscussError, DiscussStreamingService,
-    DisposeInspectorInput, GetCustomAgentOutput, GetCustomSkillOutput, ImportCustomAgentFromUrlInput,
-    ImportCustomSkillFromUrlInput, ReserveInspectorInput, ReserveInspectorOutput, SendUserTurnInput,
-    StartInspectorInput, SuccessOutput, UnassignMcpInput, UpdateCustomMcpInput,
+    CancelTurnInput, ChangeSessionWorkingDirInput, CreateCustomMcpInput, DeleteCustomMcpInput, DiscussError,
+    DiscussStreamingService, DisposeInspectorInput, GetCustomAgentOutput, GetCustomSkillOutput,
+    ImportCustomAgentFromUrlInput, ImportCustomSkillFromUrlInput, ReserveInspectorInput, ReserveInspectorOutput,
+    SendUserTurnInput, StartInspectorInput, SuccessOutput, UnassignMcpInput, UpdateCustomMcpInput,
 };
 use std::path::Path;
 use tempfile::tempdir;
 use uuid::Uuid;
 
 const SEED_ACTIVE_TICKET: &str = "INSERT INTO tickets (id, project_id, title, state, current_stage, shape_path) VALUES ('ticket-1', 'project-1', 'ticket', '\"active\"', 1, '')";
+
+// Pinned Workshop child coverage.
+#[tokio::test]
+async fn pinned_child_composes_a_fresh_run_without_mutating_the_source() {
+    use aves::auth::Jwt;
+    use aves::bus::BusRpcContext;
+    use aves::flow::{FlowId, RuntimeConstraints};
+    use aves::utils::test_support::MockBus;
+
+    use crate::ticket::capabilities::CapabilityStore;
+    use crate::ticket::compose::{ChildNames, compose_child, single_node};
+    use crate::ticket::types::{ChildSource, StageIdentity};
+
+    let directory = tempdir().unwrap();
+    let (sender, _bus) = MockBus::new(8);
+    let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned()));
+    let store = CapabilityStore {
+        config_dir: directory.path().to_owned(),
+        bus_requests: context.clone(),
+    };
+    let mut definition = single_node(
+        FlowId(Uuid::new_v4()),
+        "YachInteractiveSession",
+        serde_json::json!({}),
+        RuntimeConstraints::default(),
+        true,
+    );
+    definition.revision = 7;
+    definition.automatic_enabled = true;
+    let original = serde_json::to_value(&definition).unwrap();
+    let source = ChildSource::Pinned {
+        definition,
+        provenance: None,
+    };
+    let flow_id = FlowId(Uuid::new_v4());
+    let stage = StageIdentity {
+        ticket_id: TicketId("ticket".to_owned()),
+        stage_number: 1,
+    };
+    let result = compose_child(
+        &context,
+        &source,
+        ChildNames {
+            step: "perform",
+            session: "session",
+        },
+        flow_id,
+        &stage,
+        &store,
+        "project",
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.flow_id, flow_id);
+    assert_eq!(result.revision, 1);
+    assert!(!result.automatic_enabled);
+    let ChildSource::Pinned { definition, .. } = source else {
+        unreachable!()
+    };
+    assert_eq!(serde_json::to_value(definition).unwrap(), original);
+}
+
+#[test]
+fn pinned_stage_round_trips_with_and_without_provenance() {
+    use aves::flow::{FlowId, RuntimeConstraints};
+
+    use crate::gate::GatePolicySelection;
+    use crate::ticket::compose::single_node;
+    use crate::ticket::types::{ChildSource, SequenceDefinition, StageDefinition, WorkshopProvenance};
+
+    let definition = single_node(
+        FlowId(Uuid::new_v4()),
+        "YachInteractiveSession",
+        serde_json::json!({}),
+        RuntimeConstraints::default(),
+        true,
+    );
+    for provenance in [
+        None,
+        Some(WorkshopProvenance {
+            adoption_id: Uuid::new_v4(),
+            work_item_id: Uuid::new_v4(),
+            revision: 3,
+        }),
+    ] {
+        let stage = SequenceDefinition::Stage {
+            stage: StageDefinition {
+                name: None,
+                child: ChildSource::Pinned {
+                    definition: definition.clone(),
+                    provenance,
+                },
+                gate: GatePolicySelection::UserOpen,
+                permission_set_ids: Vec::new(),
+            },
+        };
+        let encoded = serde_json::to_value(&stage).unwrap();
+        let decoded: SequenceDefinition = serde_json::from_value(encoded.clone()).unwrap();
+        assert_eq!(serde_json::to_value(decoded).unwrap(), encoded);
+    }
+}
+// End pinned Workshop child coverage.
 
 async fn stored_ticket_state(directory: &Path) -> String {
     let database = open_local_db(directory).await.unwrap();
@@ -85,11 +187,12 @@ fn just_do_it_creation_round_trips_on_the_public_bus() {
         title: "First ticket".to_owned(),
         provider: "provider".to_owned(),
         creation_key: None,
+        work_instruction: None,
     };
     let encoded = serde_json::to_string(&request).unwrap();
     let decoded: TicketRequestPayload = serde_json::from_str(&encoded).unwrap();
     assert!(
-        matches!(decoded, TicketRequestPayload::CreateJustDoIt { project_id, title, provider, creation_key: None }
+        matches!(decoded, TicketRequestPayload::CreateJustDoIt { project_id, title, provider, creation_key: None, work_instruction: None }
         if project_id == "project" && title == "First ticket" && provider == "provider")
     );
 }
@@ -114,7 +217,7 @@ fn launch_remains_public_and_approval_remains_privileged() {
     let approval = TicketRequestPayload::ApproveStage {
         ticket_id: TicketId("ticket".to_owned()),
         stage_number: 1,
-        execution_id: aves::flow::FlowExecutionId(uuid::Uuid::nil()),
+        run: crate::gate::StageRunBasis::Conversation,
     };
     assert!(serde_json::to_string(&approval).is_err());
 }
@@ -175,6 +278,9 @@ impl DiscussStreamingService for UnusedDiscuss {
         unreachable!()
     }
     async fn cancel_session(&self, _: CancelSessionInput) -> Result<SuccessOutput, DiscussError> {
+        unreachable!()
+    }
+    async fn change_session_working_dir(&self, _: ChangeSessionWorkingDirInput) -> Result<SuccessOutput, DiscussError> {
         unreachable!()
     }
     async fn reserve_inspector(&self, _: ReserveInspectorInput) -> Result<ReserveInspectorOutput, DiscussError> {
@@ -436,6 +542,7 @@ fn stage_sessions_are_named_project_ticket_step() {
         id: TicketId("ticket-1".to_owned()),
         project_id: ProjectId("project-1".to_owned()),
         title: "Tidy the README".to_owned(),
+        work_instruction: None,
         state: TicketState::Active,
         current_stage: 1,
         entries: vec![
@@ -462,4 +569,137 @@ fn stage_sessions_are_named_project_ticket_step() {
 
     assert_eq!(ticket.stage_session_name("yach", 1), "yach | Tidy the README | plan");
     assert_eq!(ticket.stage_session_name("yach", 2), "yach | Tidy the README | publish");
+}
+
+// Workshop publication pin coverage.
+#[tokio::test]
+async fn publication_pin_is_validated_and_returned_from_the_durable_context() {
+    use crate::gate::GatePolicySelection;
+    use crate::ticket::compose::single_node;
+    use crate::ticket::handle::ServiceReaders;
+    use crate::ticket::types::{
+        ChildSource, EntryStatus, FinishedStage, PublicationPin, SequenceDefinition, StageDefinition, TicketError,
+    };
+    use aves::auth::Jwt;
+    use aves::bus::BusRpcContext;
+    use aves::flow::{FlowExecutionId, FlowId, RuntimeConstraints};
+    use aves::runtime::ServiceReader;
+    use aves::utils::test_support::MockBus;
+    use std::sync::Arc;
+    use tokio::sync::mpsc;
+
+    let directory = tempdir().unwrap();
+    apply_all_migrations(directory.path()).await.unwrap();
+    let (sender, _bus) = MockBus::new(1);
+    let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test".into()));
+    let (_requests, receiver) = mpsc::channel(1);
+    let (broadcasts, _events) = mpsc::channel(4);
+    let readers = ServiceReaders {
+        gate: ServiceReader::from_published_test_service(crate::gate::unavailable_test_service()),
+        discuss: ServiceReader::from_published_test_service(Arc::new(UnusedDiscuss)),
+        project: ServiceReader::from_published_test_service(crate::project::unavailable_test_service()),
+    };
+    let (sequence_sender, sequence_events) = mpsc::channel(1);
+    let actor = super::Actor::new(
+        directory.path().to_path_buf(),
+        context,
+        receiver,
+        broadcasts,
+        readers,
+        crate::ticket::unavailable_test_service(),
+        (sequence_sender, sequence_events),
+    );
+    let pin = PublicationPin {
+        adoption_id: Uuid::new_v4(),
+        work_item_id: Uuid::new_v4(),
+        revision: 3,
+        destination: "destination".into(),
+        node_kind: "YachShare".into(),
+        node_configuration: serde_json::json!({}),
+    };
+    let entries = vec![
+        SequenceDefinition::Stage {
+            stage: StageDefinition {
+                name: None,
+                child: ChildSource::Referenced {
+                    flow_id: FlowId(Uuid::new_v4()),
+                },
+                gate: GatePolicySelection::UserOpen,
+                permission_set_ids: Vec::new(),
+            },
+        },
+        SequenceDefinition::Publication {
+            child: ChildSource::Pinned {
+                definition: single_node(
+                    FlowId(Uuid::new_v4()),
+                    "YachShare",
+                    serde_json::json!({}),
+                    RuntimeConstraints::default(),
+                    false,
+                ),
+                provenance: None,
+            },
+            name: None,
+        },
+    ];
+    let mut wrong = pin.clone();
+    wrong.node_configuration = serde_json::json!({"changed": true});
+    assert!(matches!(
+        actor
+            .create_ticket(
+                "project".into(),
+                "title".into(),
+                entries.clone(),
+                Some(wrong),
+                None,
+                None
+            )
+            .await,
+        Err(TicketError::PublicationPinMismatch)
+    ));
+    let ticket = actor
+        .create_ticket("project".into(), "title".into(), entries, Some(pin.clone()), None, None)
+        .await
+        .unwrap();
+    let database = open_local_db(directory.path()).await.unwrap();
+    let connection = connect_database(&database).await.unwrap();
+    let flow = FlowId(Uuid::new_v4());
+    let execution = FlowExecutionId(Uuid::new_v4());
+    connection
+        .execute(
+            "UPDATE tickets SET current_stage = 2 WHERE id = ?1",
+            (ticket.id.0.as_str(),),
+        )
+        .await
+        .unwrap();
+    let finished = serde_json::to_string(&EntryStatus::Finished {
+        outcome: FinishedStage::Completed,
+    })
+    .unwrap();
+    connection
+        .execute(
+            "UPDATE ticket_stages SET status = ?1 WHERE ticket_id = ?2 AND stage_number = 1",
+            (finished, ticket.id.0.as_str()),
+        )
+        .await
+        .unwrap();
+    connection
+        .execute(
+            "UPDATE ticket_stages SET child_flow_id = ?1 WHERE ticket_id = ?2 AND stage_number = 2",
+            (flow.to_string(), ticket.id.0.as_str()),
+        )
+        .await
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO ticket_stage_launches (ticket_id, stage_number, flow_id, execution_id) VALUES (?1, 2, ?2, ?3)",
+            (ticket.id.0.as_str(), flow.to_string(), execution.to_string()),
+        )
+        .await
+        .unwrap();
+    let context = actor
+        .read_publication_context(flow, execution)
+        .await
+        .unwrap();
+    assert_eq!(context.publication_pin, Some(pin));
 }

@@ -19,8 +19,8 @@ use super::launch::{LaunchRecovery, adopt_child, recover_child, stage_delegation
 use super::messages::TicketBroadcast;
 use super::storage_error::TicketStorageError;
 use super::types::{
-    CloseReason, EntryStatus, FinishedStage, LaunchFailure, SequenceDefinition, StageIdentity, Ticket, TicketEntry,
-    TicketError, TicketId, TicketState,
+    ChildSource, CloseReason, EntryStatus, FinishedStage, LaunchFailure, SequenceDefinition, StageIdentity, Ticket,
+    TicketEntry, TicketError, TicketId, TicketState,
 };
 
 const CLAIM_SETTLE: &str = include_str!("queries/claim_settle.sql");
@@ -35,6 +35,7 @@ const CLAIM_CANCEL_SETTLE: &str = include_str!("queries/claim_cancel_settle.sql"
 const CLOSE_CANCELLED: &str = include_str!("queries/close_cancelled.sql");
 const CANCEL_UNSTARTED_ENTRIES: &str = include_str!("queries/cancel_unstarted_entries.sql");
 const FINISH_STAGE: &str = include_str!("queries/finish_stage.sql");
+const FINISH_CONVERSATION_STAGE: &str = include_str!("queries/finish_conversation_stage.sql");
 const COMPLETE_SETTLE: &str = include_str!("queries/complete_settle.sql");
 /// Basis recorded when cancellation discards an execution that no gate had accepted.
 const CANCELLATION_BASIS: &str = "cancellation";
@@ -608,6 +609,50 @@ pub(super) async fn close_unstarted_cancellation(
     Ok(closed)
 }
 
+/// Close a running conversation without touching its ticket-owned session.
+async fn cancel_conversation(config_dir: &Path, ticket: &Ticket, request_id: Uuid) -> Result<bool, TicketError> {
+    let database = open_local_db(config_dir).await?;
+    let mut connection = connect_database(&database).await?;
+    let transaction = connection.transaction().await?;
+    let stage = i64::from(ticket.current_stage);
+    let cancelling = serde_json::to_string(&TicketState::Cancelling { request_id })?;
+    let closed = serde_json::to_string(&TicketState::Closed {
+        reason: CloseReason::Cancelled,
+    })?;
+    let finished = serde_json::to_string(&EntryStatus::Finished {
+        outcome: FinishedStage::Declined,
+    })?;
+    let never_started = serde_json::to_string(&EntryStatus::NeverStartedCancelled)?;
+    if transaction
+        .execute(
+            CLOSE_CANCELLED,
+            (ticket.id.0.as_str(), cancelling.as_str(), closed.as_str()),
+        )
+        .await?
+        != 1
+    {
+        return Ok(false);
+    }
+    if transaction
+        .execute(
+            FINISH_CONVERSATION_STAGE,
+            (ticket.id.0.as_str(), stage, finished.as_str()),
+        )
+        .await?
+        != 1
+    {
+        return Ok(false);
+    }
+    transaction
+        .execute(
+            CANCEL_UNSTARTED_ENTRIES,
+            (ticket.id.0.as_str(), never_started.as_str(), stage),
+        )
+        .await?;
+    transaction.commit().await?;
+    Ok(true)
+}
+
 /// Settles a cancelling ticket whose current stage has no execution. It closes, adopts, or waits; it never advances.
 /// A recorded child is recovered by its unique flow before any absence is claimed.
 pub(super) async fn cancel_unstarted(
@@ -628,6 +673,16 @@ pub(super) async fn cancel_unstarted(
         return Ok(false);
     };
     if entry.execution_id.is_some() {
+        return Ok(false);
+    }
+    if entry.status == EntryStatus::Running && matches!(entry.definition.child(), ChildSource::Conversation { .. }) {
+        if cancel_conversation(config_dir, ticket, request_id).await? {
+            let _ = broadcasts
+                .send(TicketBroadcast::TicketChanged {
+                    ticket_id: ticket.id.clone(),
+                })
+                .await;
+        }
         return Ok(false);
     }
     let Some(flow_id) = entry.child_flow_id else {
@@ -1049,6 +1104,7 @@ mod tests {
             id: TicketId("ticket-1".to_owned()),
             project_id: ProjectId("project-1".to_owned()),
             title: "ticket".to_owned(),
+            work_instruction: None,
             state: TicketState::Active,
             current_stage: 1,
             entries: vec![entry.clone()],

@@ -114,11 +114,7 @@ impl KeyboardShortcuts {
             return;
         }
         if escape {
-            self.stop_recording();
-            if let Some(draft) = self.draft.as_mut() {
-                draft.invalid = !valid_sequence(&draft.keystrokes);
-            }
-            cx.notify();
+            self.finish_recording(cx);
             return;
         }
         if let Some(draft) = self.draft.as_mut() {
@@ -136,6 +132,14 @@ impl KeyboardShortcuts {
         }
         self.save_failure = None;
         self.save_response_unavailable = false;
+        cx.notify();
+    }
+
+    fn finish_recording(&mut self, cx: &mut Context<Self>) {
+        self.stop_recording();
+        if let Some(draft) = self.draft.as_mut() {
+            draft.invalid = !valid_sequence(&draft.keystrokes);
+        }
         cx.notify();
     }
 
@@ -547,7 +551,13 @@ fn render_recording_controls(
         .on_click({
             let weak = weak.clone();
             move |_, window, cx| {
-                let _ = weak.update(cx, |this, cx| this.start_recording(window, cx));
+                let _ = weak.update(cx, |this, cx| {
+                    if this.recording {
+                        this.finish_recording(cx);
+                    } else {
+                        this.start_recording(window, cx);
+                    }
+                });
             }
         });
     let clear = Button::new("binding-clear")

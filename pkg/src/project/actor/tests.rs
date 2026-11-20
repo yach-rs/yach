@@ -1,7 +1,7 @@
 use std::any::TypeId;
 use std::time::Duration;
 
-use aves::auth::Jwt;
+use aves::auth::{Jwt, QualifiedOperation};
 use aves::bus::BusRpcContext;
 use aves::config::{ConfigDomain, ConfigRequest, ConfigRequestPayload, ConfigResponse};
 use aves::flow::{
@@ -23,8 +23,2070 @@ use uuid::Uuid;
 use super::Actor;
 use crate::project::ProjectBroadcast;
 use crate::project::handle::notify_scheduled_projects;
+use crate::project::messages::PROJECT_REQUEST_PAYLOAD_OPERATIONS;
 use crate::project::{ProjectDomain, ProjectRequest, ProjectRequestPayload};
 use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
+
+#[derive(serde::Serialize)]
+enum MockPendingTransaction<'a> {
+    MachineUnbound(&'a aves::coordination::SignedBody<aves::coordination::MachineUnbound>),
+    MemberAuthorityUpdated(&'a aves::coordination::SignedBody<aves::coordination::MemberAuthorityUpdated>),
+}
+
+fn mock_event_id(transaction: MockPendingTransaction<'_>) -> aves::coordination::CoordinationEventId {
+    use sha2::Digest;
+    aves::coordination::CoordinationEventId::from_bytes(
+        sha2::Sha256::digest(serde_json::to_vec(&transaction).unwrap()).into(),
+    )
+}
+
+#[tokio::test]
+async fn authority_submission_persists_exact_signed_event_for_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let source_domain = aves::coordination::DomainId([31; 32]);
+    let target_domain = aves::coordination::DomainId([32; 32]);
+    let member = aves::coordination::UserId([33; 32]);
+    let source = serde_json::to_vec(&vec![aves::coordination::SourceProof::MachineUnbound(
+        aves::coordination::SignedBody {
+            body: aves::coordination::MachineUnbound {
+                user: member,
+                machine: aves::coordination::MachineId([34; 32]),
+                effective_at: 10,
+                compromised_from: None,
+            },
+            signer: aves::coordination::PublicKey([35; 32]),
+            sig: [36; 64],
+        },
+    )])
+    .unwrap();
+    let source_domain = serde_json::to_string(&source_domain).unwrap();
+    let target_domain = serde_json::to_string(&target_domain).unwrap();
+    let member = serde_json::to_string(&member).unwrap();
+    let source_id = super::authority_set_id(&source);
+    let database = open_local_db(dir.path()).await.unwrap();
+    let connection = connect_database(&database).await.unwrap();
+    connection
+        .execute(
+            super::AUTHORITY_SUBMISSION_PREPARE_SQL,
+            (
+                "member_authority_updated",
+                source_domain.as_str(),
+                member.as_str(),
+                source.as_slice(),
+                source_id.as_str(),
+                target_domain.as_str(),
+            ),
+        )
+        .await
+        .unwrap();
+    let event = serde_json::to_string(&aves::coordination::CoordinationEventId::from_bytes([37; 32])).unwrap();
+    let exact = b"exact signed transaction";
+    connection
+        .execute(
+            super::AUTHORITY_SUBMISSION_SIGNED_SQL,
+            (
+                exact.as_slice(),
+                event.as_str(),
+                "member_authority_updated",
+                source_domain.as_str(),
+                member.as_str(),
+                source_id.as_str(),
+                target_domain.as_str(),
+            ),
+        )
+        .await
+        .unwrap();
+    let mut rows = connection
+        .query(super::AUTHORITY_SUBMISSION_RECOVERY_SQL, ())
+        .await
+        .unwrap();
+    let row = rows.next().await.unwrap().unwrap();
+    assert_eq!(row.get::<Vec<u8>>(3).unwrap(), source);
+    assert_eq!(row.get::<String>(4).unwrap(), source_id);
+    assert_eq!(row.get::<String>(5).unwrap(), target_domain);
+    assert_eq!(row.get::<Vec<u8>>(6).unwrap(), exact);
+    assert_eq!(row.get::<String>(7).unwrap(), event);
+    drop(rows);
+    connection
+        .execute(
+            super::AUTHORITY_SUBMISSION_STATUS_SQL,
+            (
+                "committed",
+                "member_authority_updated",
+                source_domain.as_str(),
+                member.as_str(),
+                source_id.as_str(),
+                target_domain.as_str(),
+            ),
+        )
+        .await
+        .unwrap();
+    let mut rows = connection
+        .query(super::AUTHORITY_SUBMISSION_RECOVERY_SQL, ())
+        .await
+        .unwrap();
+    assert!(rows.next().await.unwrap().is_none());
+    drop(rows);
+    connection
+        .execute(
+            super::AUTHORITY_SUBMISSION_STATUS_SQL,
+            (
+                "pending",
+                "member_authority_updated",
+                source_domain.as_str(),
+                member.as_str(),
+                source_id.as_str(),
+                target_domain.as_str(),
+            ),
+        )
+        .await
+        .unwrap();
+    let mut rows = connection
+        .query(super::AUTHORITY_SUBMISSION_RECOVERY_SQL, ())
+        .await
+        .unwrap();
+    assert!(rows.next().await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn unbinding_persists_personal_and_each_collective_event_before_submit() {
+    use crate::user::{PersonalChainState, UserDomain, UserRequest, UserRequestPayload, UserResponse};
+    use aves::auth::Jwt;
+    use aves::bus::BusRpcContext;
+    use aves::coordination::messages::{
+        CoordinationRequest, CoordinationRequestPayload, CoordinationResponse, SubmissionStatus,
+    };
+    use aves::coordination::{
+        CoordinationDomain, CoordinationEventId, DomainId, MachineBound, MachineId, MemberAuthority, PublicKey,
+        SignedBody, SourceProof, UserId,
+    };
+    use aves::utils::test_support::MockBus;
+    async fn assert_saved(
+        config: &std::path::Path,
+        kind: &str,
+        source_domain: &str,
+        user: &str,
+        proof_set: &[u8],
+        target_domain: &str,
+        bytes: &[u8],
+        event_id: CoordinationEventId,
+    ) {
+        let database = open_local_db(config).await.unwrap();
+        let connection = connect_database(&database).await.unwrap();
+        let source_id = super::authority_set_id(proof_set);
+        let mut rows = connection
+            .query(
+                super::AUTHORITY_SUBMISSION_READ_SQL,
+                (kind, source_domain, user, source_id.as_str(), target_domain),
+            )
+            .await
+            .unwrap();
+        let row = rows.next().await.unwrap().unwrap();
+        assert_eq!(row.get::<Vec<u8>>(0).unwrap(), proof_set);
+        assert_eq!(row.get::<Option<Vec<u8>>>(1).unwrap().as_deref(), Some(bytes));
+        let expected_event = super::coordination_id_hex(event_id.as_bytes());
+        assert_eq!(
+            row.get::<Option<String>>(2).unwrap().as_deref(),
+            Some(expected_event.as_str())
+        );
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    apply_all_migrations(directory.path()).await.unwrap();
+    let database = open_local_db(directory.path()).await.unwrap();
+    let connection = connect_database(&database).await.unwrap();
+    let source = DomainId([41; 32]);
+    let member = UserId([42; 32]);
+    let relay_key = PublicKey([43; 32]);
+    let collective_domains = [DomainId([44; 32]), DomainId([45; 32])];
+    for project_id in ["one", "two"] {
+        connection
+            .execute(
+                "INSERT INTO projects (id, name, created_at) VALUES (?1, ?1, 1)",
+                (project_id,),
+            )
+            .await
+            .unwrap();
+    }
+    for (index, domain) in collective_domains.iter().enumerate() {
+        let domain = serde_json::to_string(domain).unwrap();
+        let project_id = if index == 0 { "one" } else { "two" };
+        connection.execute(
+            "INSERT INTO project_collective_bindings (project_id, collective_domain_id, owner_user_id, genesis_fingerprint, enabled_state) VALUES (?, ?, ?, 'fixture', 'enabled')",
+            (project_id, domain.as_str(), "owner"),
+        ).await.unwrap();
+    }
+    drop(connection);
+    let unbinding = SignedBody {
+        body: aves::coordination::MachineUnbound {
+            user: member,
+            machine: MachineId([46; 32]),
+            effective_at: 100,
+            compromised_from: None,
+        },
+        signer: PublicKey([47; 32]),
+        sig: [48; 64],
+    };
+    let proofs = vec![SourceProof::MachineUnbound(unbinding.clone())];
+    let source_set = serde_json::to_vec(&proofs).unwrap();
+    let personal_bytes = serde_json::to_vec(&unbinding).unwrap();
+    let source_text = serde_json::to_string(&source).unwrap();
+    let user_text = serde_json::to_string(&member).unwrap();
+    struct RelaySigner {
+        member: UserId,
+        source: DomainId,
+        proofs: Vec<SourceProof>,
+        collective_domains: [DomainId; 2],
+        relay_key: PublicKey,
+    }
+    #[async_trait::async_trait]
+    impl aves::coordination::CoordinationSigningService for RelaySigner {
+        async fn sign_machine_record(
+            &self,
+            input: aves::coordination::messages::SignMachineRecordInput,
+        ) -> Result<aves::coordination::messages::SignedMachineRecordOutput, aves::coordination::CoordinationError>
+        {
+            let domain = input.domain;
+            let aves::coordination::SignableMachineRecord::MemberAuthorityUpdated(body) = input.record else {
+                panic!("expected authority relay")
+            };
+            assert!(self.collective_domains.contains(&domain));
+            assert_eq!(body.member, self.member);
+            assert_eq!(body.source_domain, self.source);
+            assert_eq!(body.previous_revision, 8);
+            assert_eq!(body.new_revision, 9);
+            assert_eq!(body.proofs, self.proofs);
+            let signed = SignedBody {
+                body,
+                signer: self.relay_key,
+                sig: [49; 64],
+            };
+            let event_id = mock_event_id(MockPendingTransaction::MemberAuthorityUpdated(&signed));
+            Ok(aves::coordination::messages::SignedMachineRecordOutput {
+                signed_bytes: serde_json::to_vec(&signed).unwrap(),
+                event_id,
+            })
+        }
+    }
+    let signer: std::sync::Arc<dyn aves::coordination::CoordinationSigningService> = std::sync::Arc::new(RelaySigner {
+        member,
+        source,
+        proofs: proofs.clone(),
+        collective_domains,
+        relay_key,
+    });
+    let (sender, mut bus) = MockBus::new(16);
+    let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-authority".to_owned()));
+    let config = directory.path().to_path_buf();
+    let responder = tokio::spawn(async move {
+        use std::collections::HashSet;
+        let mut submitted = HashSet::new();
+        let mut relayed_domains = HashSet::new();
+        let mut resolved_count = 0;
+        let mut personal_submissions = 0;
+        let mut collective_submissions = 0;
+        while resolved_count < 3 {
+            let envelope = bus.recv_request().await.unwrap();
+            if envelope.test_target() == TypeId::of::<UserDomain>() {
+                let request = envelope.test_downcast::<UserRequest>().ok().unwrap();
+                assert!(matches!(request.payload, UserRequestPayload::ReadPersonalChainState));
+                request
+                    .reply_to
+                    .send(Ok(UserResponse::PersonalChainStateRead {
+                        // Built through serde: `PersonalChainRole` is private to the user module.
+                        state: serde_json::from_value::<PersonalChainState>(
+                            json!({ "Hosted": { "domain": source, "role": "Creator" } }),
+                        )
+                        .unwrap(),
+                    }))
+                    .unwrap();
+                continue;
+            }
+            assert_eq!(envelope.test_target(), TypeId::of::<CoordinationDomain>());
+            let request = envelope
+                .test_downcast::<CoordinationRequest>()
+                .ok()
+                .unwrap();
+            match request.payload {
+                CoordinationRequestPayload::GetMemberAuthority {
+                    domain,
+                    member: requested,
+                } => {
+                    assert_eq!(requested, member);
+                    request
+                        .reply_to
+                        .send(Ok(CoordinationResponse::MemberAuthority {
+                            authority: Some(MemberAuthority {
+                                root: unbinding.signer,
+                                certified_machines: vec![MachineBound {
+                                    user: member,
+                                    machine: MachineId(relay_key.0),
+                                    machine_key: relay_key,
+                                    sonya_key: relay_key,
+                                    enc_key: aves::coordination::EncKey(relay_key.0),
+                                    enc_epoch: 0,
+                                }],
+                                proof_revision: 8,
+                                history: Vec::new(),
+                            }),
+                        }))
+                        .unwrap();
+                    assert!(collective_domains.contains(&domain));
+                }
+                CoordinationRequestPayload::GetSubmissionStatus { domain, event_id } => {
+                    let is_submitted = submitted.contains(&event_id);
+                    let status = if is_submitted {
+                        SubmissionStatus::Pending
+                    } else {
+                        SubmissionStatus::Absent
+                    };
+                    if is_submitted {
+                        resolved_count += 1;
+                    }
+                    request
+                        .reply_to
+                        .send(Ok(CoordinationResponse::SubmissionStatus { status }))
+                        .unwrap();
+                    assert!(domain == source || collective_domains.contains(&domain));
+                }
+                CoordinationRequestPayload::UnbindMachine { domain, record } => {
+                    assert_eq!(domain, source);
+                    assert_eq!(record, unbinding);
+                    let event = mock_event_id(MockPendingTransaction::MachineUnbound(&record));
+                    assert_saved(
+                        &config,
+                        "personal_machine_unbound",
+                        &source_text,
+                        &user_text,
+                        &serde_json::to_vec(&vec![SourceProof::MachineUnbound(record.clone())]).unwrap(),
+                        &source_text,
+                        &personal_bytes,
+                        event,
+                    )
+                    .await;
+                    submitted.insert(event);
+                    personal_submissions += 1;
+                    request
+                        .reply_to
+                        .send(Ok(CoordinationResponse::TransactionSubmitted { event_id: event }))
+                        .unwrap();
+                }
+                CoordinationRequestPayload::SubmitMemberAuthorityUpdated { domain, record } => {
+                    let bytes = serde_json::to_vec(&record).unwrap();
+                    let event = mock_event_id(MockPendingTransaction::MemberAuthorityUpdated(&record));
+                    let target = serde_json::to_string(&domain).unwrap();
+                    assert_saved(
+                        &config,
+                        "member_authority_updated",
+                        &source_text,
+                        &user_text,
+                        &source_set,
+                        &target,
+                        &bytes,
+                        event,
+                    )
+                    .await;
+                    relayed_domains.insert(domain);
+                    submitted.insert(event);
+                    collective_submissions += 1;
+                    request
+                        .reply_to
+                        .send(Ok(CoordinationResponse::TransactionSubmitted { event_id: event }))
+                        .unwrap();
+                }
+                payload => panic!("unexpected authority request: {payload:?}"),
+            }
+        }
+        assert_eq!(personal_submissions, 1);
+        assert_eq!(collective_submissions, 2);
+        assert_eq!(relayed_domains, collective_domains.into_iter().collect());
+    });
+    super::submit_member_authority_proofs(
+        directory.path(),
+        &context,
+        Some(ServiceReader::from_published_test_service(signer)),
+        source,
+        member,
+        proofs,
+    )
+    .await
+    .unwrap();
+    responder.await.unwrap();
+}
+
+#[tokio::test]
+async fn authority_recovery_resubmits_only_absent_saved_events_without_resigning() {
+    use aves::auth::Jwt;
+    use aves::bus::BusRpcContext;
+    use aves::coordination::messages::{
+        CoordinationRequest, CoordinationRequestPayload, CoordinationResponse, SubmissionStatus,
+    };
+    use aves::coordination::{
+        CoordinationDomain, DomainId, MachineId, MemberAuthorityUpdated, PublicKey, SignedBody, SourceProof, UserId,
+    };
+    use aves::utils::test_support::MockBus;
+    let directory = tempfile::tempdir().unwrap();
+    apply_all_migrations(directory.path()).await.unwrap();
+    let source = DomainId([51; 32]);
+    let member = UserId([52; 32]);
+    let relay_key = PublicKey([53; 32]);
+    let proof = SourceProof::MachineUnbound(SignedBody {
+        body: aves::coordination::MachineUnbound {
+            user: member,
+            machine: MachineId([54; 32]),
+            effective_at: 100,
+            compromised_from: None,
+        },
+        signer: PublicKey([55; 32]),
+        sig: [56; 64],
+    });
+    let source_set = serde_json::to_vec(&vec![proof]).unwrap();
+    let source_id = super::authority_set_id(&source_set);
+    let source_text = serde_json::to_string(&source).unwrap();
+    let member_text = serde_json::to_string(&member).unwrap();
+    let domains = [DomainId([57; 32]), DomainId([58; 32])];
+    let mut saved = Vec::new();
+    let database = open_local_db(directory.path()).await.unwrap();
+    let connection = connect_database(&database).await.unwrap();
+    for (index, domain) in domains.into_iter().enumerate() {
+        let body = MemberAuthorityUpdated {
+            domain,
+            member,
+            source_domain: source,
+            previous_revision: 3,
+            new_revision: 4,
+            proofs: serde_json::from_slice(&source_set).unwrap(),
+        };
+        let signed = SignedBody {
+            body,
+            signer: relay_key,
+            sig: [59; 64],
+        };
+        let bytes = serde_json::to_vec(&signed).unwrap();
+        let event = mock_event_id(MockPendingTransaction::MemberAuthorityUpdated(&signed));
+        let event_text = super::coordination_id_hex(event.as_bytes());
+        let target = serde_json::to_string(&domain).unwrap();
+        connection
+            .execute(
+                super::AUTHORITY_SUBMISSION_PREPARE_SQL,
+                (
+                    "member_authority_updated",
+                    source_text.as_str(),
+                    member_text.as_str(),
+                    source_set.as_slice(),
+                    source_id.as_str(),
+                    target.as_str(),
+                ),
+            )
+            .await
+            .unwrap();
+        connection
+            .execute(
+                super::AUTHORITY_SUBMISSION_SIGNED_SQL,
+                (
+                    bytes.as_slice(),
+                    event_text.as_str(),
+                    "member_authority_updated",
+                    source_text.as_str(),
+                    member_text.as_str(),
+                    source_id.as_str(),
+                    target.as_str(),
+                ),
+            )
+            .await
+            .unwrap();
+        if index == 0 {
+            connection
+                .execute(
+                    super::AUTHORITY_SUBMISSION_STATUS_SQL,
+                    (
+                        "pending",
+                        "member_authority_updated",
+                        source_text.as_str(),
+                        member_text.as_str(),
+                        source_id.as_str(),
+                        target.as_str(),
+                    ),
+                )
+                .await
+                .unwrap();
+        }
+        saved.push((domain, bytes, event));
+    }
+    drop(connection);
+
+    let (sender, mut bus) = MockBus::new(8);
+    let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-recovery".to_owned()));
+    let proof_source = source_text.clone();
+    let proof_user = member_text.clone();
+    let source_set_for_check = source_set.clone();
+    let database_path = directory.path().to_path_buf();
+    let saved_for_mock = saved.clone();
+    let absent_event = saved[1].2;
+    let responder = tokio::spawn(async move {
+        use std::collections::HashSet;
+        let mut submitted = HashSet::new();
+        let mut final_statuses = 0;
+        let mut submit_count = 0;
+        while final_statuses < 1 || submit_count < 1 {
+            let envelope = bus.recv_request().await.unwrap();
+            assert_eq!(envelope.test_target(), TypeId::of::<CoordinationDomain>());
+            let request = envelope
+                .test_downcast::<CoordinationRequest>()
+                .ok()
+                .unwrap();
+            match request.payload {
+                CoordinationRequestPayload::GetSubmissionStatus { domain, event_id } => {
+                    let known = saved_for_mock
+                        .iter()
+                        .find(|(candidate, _, candidate_event)| *candidate == domain && *candidate_event == event_id)
+                        .unwrap();
+                    let absent_row = known.2 == absent_event;
+                    let status = if submitted.contains(&event_id) || !absent_row {
+                        SubmissionStatus::Pending
+                    } else {
+                        SubmissionStatus::Absent
+                    };
+                    if submitted.contains(&event_id) {
+                        final_statuses += 1;
+                    }
+                    request
+                        .reply_to
+                        .send(Ok(CoordinationResponse::SubmissionStatus { status }))
+                        .unwrap();
+                }
+                CoordinationRequestPayload::SubmitMemberAuthorityUpdated { domain, record } => {
+                    let (_, bytes, event) = saved_for_mock
+                        .iter()
+                        .find(|(candidate, _, _)| *candidate == domain)
+                        .unwrap();
+                    assert_eq!(serde_json::to_vec(&record).unwrap(), *bytes);
+                    assert_eq!(
+                        mock_event_id(MockPendingTransaction::MemberAuthorityUpdated(&record)),
+                        *event
+                    );
+                    let target = serde_json::to_string(&domain).unwrap();
+                    let database = open_local_db(&database_path).await.unwrap();
+                    let connection = connect_database(&database).await.unwrap();
+                    let source_id = super::authority_set_id(&source_set_for_check);
+                    let mut rows = connection
+                        .query(
+                            super::AUTHORITY_SUBMISSION_READ_SQL,
+                            (
+                                "member_authority_updated",
+                                proof_source.as_str(),
+                                proof_user.as_str(),
+                                source_id.as_str(),
+                                target.as_str(),
+                            ),
+                        )
+                        .await
+                        .unwrap();
+                    let row = rows.next().await.unwrap().unwrap();
+                    assert_eq!(
+                        row.get::<Option<Vec<u8>>>(1).unwrap().as_deref(),
+                        Some(bytes.as_slice())
+                    );
+                    assert_eq!(
+                        row.get::<Option<String>>(2).unwrap().unwrap(),
+                        super::coordination_id_hex(event.as_bytes())
+                    );
+                    submitted.insert(*event);
+                    submit_count += 1;
+                    request
+                        .reply_to
+                        .send(Ok(CoordinationResponse::TransactionSubmitted { event_id: *event }))
+                        .unwrap();
+                }
+                CoordinationRequestPayload::SignMachineRecord { .. } => panic!("recovery must not sign again"),
+                payload => panic!("unexpected recovery request: {payload:?}"),
+            }
+        }
+    });
+    let result = super::Actor::recover_authority_submissions(directory.path().to_path_buf(), context, None, None).await;
+    assert!(result.is_err());
+    responder.await.unwrap();
+    assert_eq!(saved.len(), 2);
+}
+
+#[tokio::test]
+async fn staged_rotation_proof_is_relayed_to_every_local_collective() {
+    use crate::enclave::certificates::{Anchor, RotationBundle, RotationLink};
+    use crate::user::{PersonalChainState, UserDomain, UserRequest, UserRequestPayload, UserResponse};
+    use aves::auth::Jwt;
+    use aves::bus::BusRpcContext;
+    use aves::coordination::messages::{
+        CoordinationRequest, CoordinationRequestPayload, CoordinationResponse, SubmissionStatus,
+    };
+    use aves::coordination::{
+        CoordinationDomain, DomainId, MachineBound, MachineId, MemberAuthority, PublicKey, SignedBody, SourceProof,
+        UserId, UserRootRotated,
+    };
+    use aves::utils::test_support::MockBus;
+    let directory = tempfile::tempdir().unwrap();
+    apply_all_migrations(directory.path()).await.unwrap();
+    let source = DomainId([61; 32]);
+    let member = UserId([62; 32]);
+    let old = PublicKey([63; 32]);
+    let new = PublicKey([64; 32]);
+    let relay_key = PublicKey([65; 32]);
+    let root_proof = SignedBody {
+        body: UserRootRotated {
+            user: member,
+            previous_root: old,
+            new_root: new,
+            effective_at: 100,
+        },
+        signer: old,
+        sig: [66; 64],
+    };
+    let bundle = RotationBundle {
+        link: SignedBody {
+            body: RotationLink {
+                old_public_key: old,
+                new_public_key: new,
+                domain: source,
+            },
+            signer: old,
+            sig: [67; 64],
+        },
+        anchor: Anchor {
+            public_key: new,
+            domain: source,
+        },
+        bindings: Vec::new(),
+        unbindings: Vec::new(),
+        root_rotated_proof: Some(serde_json::to_vec(&root_proof).unwrap()),
+    };
+    let (proof_user, proofs) = crate::project::rotation_delivery::rotation_authority_proofs_for_test(&bundle)
+        .unwrap()
+        .unwrap();
+    assert_eq!(proof_user, member);
+    assert!(matches!(proofs.as_slice(), [SourceProof::UserRootRotated(_)]));
+    let source_set = serde_json::to_vec(&proofs).unwrap();
+    let source_id = super::authority_set_id(&source_set);
+    let source_text = serde_json::to_string(&source).unwrap();
+    let member_text = serde_json::to_string(&member).unwrap();
+    let domains = [DomainId([68; 32]), DomainId([69; 32])];
+    let database = open_local_db(directory.path()).await.unwrap();
+    let connection = connect_database(&database).await.unwrap();
+    for project_id in ["rotation-one", "rotation-two"] {
+        connection
+            .execute(
+                "INSERT INTO projects (id, name, created_at) VALUES (?1, ?1, 1)",
+                (project_id,),
+            )
+            .await
+            .unwrap();
+    }
+    for (index, domain) in domains.iter().enumerate() {
+        connection.execute(
+            "INSERT INTO project_collective_bindings (project_id, collective_domain_id, owner_user_id, genesis_fingerprint, enabled_state) VALUES (?, ?, ?, 'fixture', 'enabled')",
+            (if index == 0 { "rotation-one" } else { "rotation-two" }, serde_json::to_string(domain).unwrap(), "owner"),
+        ).await.unwrap();
+    }
+    drop(connection);
+    let (sender, mut bus) = MockBus::new(16);
+    let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-rotation".to_owned()));
+    let config = directory.path().to_path_buf();
+    let proofs_for_mock = proofs.clone();
+    let domains_for_mock = domains;
+    struct RelaySigner {
+        member: UserId,
+        source: DomainId,
+        proofs: Vec<SourceProof>,
+        relay_key: PublicKey,
+    }
+    #[async_trait::async_trait]
+    impl aves::coordination::CoordinationSigningService for RelaySigner {
+        async fn sign_machine_record(
+            &self,
+            input: aves::coordination::messages::SignMachineRecordInput,
+        ) -> Result<aves::coordination::messages::SignedMachineRecordOutput, aves::coordination::CoordinationError>
+        {
+            let aves::coordination::SignableMachineRecord::MemberAuthorityUpdated(body) = input.record else {
+                panic!("expected root-proof relay")
+            };
+            assert_eq!(body.member, self.member);
+            assert_eq!(body.source_domain, self.source);
+            assert_eq!(body.previous_revision, 11);
+            assert_eq!(body.new_revision, 12);
+            assert_eq!(body.proofs, self.proofs);
+            let signed = SignedBody {
+                body,
+                signer: self.relay_key,
+                sig: [70; 64],
+            };
+            let event_id = mock_event_id(MockPendingTransaction::MemberAuthorityUpdated(&signed));
+            Ok(aves::coordination::messages::SignedMachineRecordOutput {
+                signed_bytes: serde_json::to_vec(&signed).unwrap(),
+                event_id,
+            })
+        }
+    }
+    let signer: std::sync::Arc<dyn aves::coordination::CoordinationSigningService> = std::sync::Arc::new(RelaySigner {
+        member,
+        source,
+        proofs: proofs.clone(),
+        relay_key,
+    });
+    let responder = tokio::spawn(async move {
+        use std::collections::HashSet;
+        let mut submitted = HashSet::new();
+        let mut relayed = HashSet::new();
+        let mut final_statuses = 0;
+        while final_statuses < 2 {
+            let envelope = bus.recv_request().await.unwrap();
+            if envelope.test_target() == TypeId::of::<UserDomain>() {
+                let request = envelope.test_downcast::<UserRequest>().ok().unwrap();
+                assert!(matches!(request.payload, UserRequestPayload::ReadPersonalChainState));
+                request
+                    .reply_to
+                    .send(Ok(UserResponse::PersonalChainStateRead {
+                        state: PersonalChainState::Initializing,
+                    }))
+                    .unwrap();
+                continue;
+            }
+            assert_eq!(envelope.test_target(), TypeId::of::<CoordinationDomain>());
+            let request = envelope
+                .test_downcast::<CoordinationRequest>()
+                .ok()
+                .unwrap();
+            match request.payload {
+                CoordinationRequestPayload::GetMemberAuthority {
+                    domain,
+                    member: requested,
+                } => {
+                    assert_eq!(requested, member);
+                    assert!(domains_for_mock.contains(&domain));
+                    request
+                        .reply_to
+                        .send(Ok(CoordinationResponse::MemberAuthority {
+                            authority: Some(MemberAuthority {
+                                root: old,
+                                certified_machines: vec![MachineBound {
+                                    user: member,
+                                    machine: MachineId(relay_key.0),
+                                    machine_key: relay_key,
+                                    sonya_key: relay_key,
+                                    enc_key: aves::coordination::EncKey(relay_key.0),
+                                    enc_epoch: 0,
+                                }],
+                                proof_revision: 11,
+                                history: Vec::new(),
+                            }),
+                        }))
+                        .unwrap();
+                }
+                CoordinationRequestPayload::GetSubmissionStatus { event_id, .. } => {
+                    let status = if submitted.contains(&event_id) {
+                        SubmissionStatus::Pending
+                    } else {
+                        SubmissionStatus::Absent
+                    };
+                    if submitted.contains(&event_id) {
+                        final_statuses += 1;
+                    }
+                    request
+                        .reply_to
+                        .send(Ok(CoordinationResponse::SubmissionStatus { status }))
+                        .unwrap();
+                }
+                CoordinationRequestPayload::SubmitMemberAuthorityUpdated { domain, record } => {
+                    assert!(domains_for_mock.contains(&domain));
+                    assert_eq!(record.body.proofs, proofs_for_mock);
+                    let event = mock_event_id(MockPendingTransaction::MemberAuthorityUpdated(&record));
+                    let target = serde_json::to_string(&domain).unwrap();
+                    let database = open_local_db(&config).await.unwrap();
+                    let connection = connect_database(&database).await.unwrap();
+                    let mut rows = connection
+                        .query(
+                            super::AUTHORITY_SUBMISSION_READ_SQL,
+                            (
+                                "member_authority_updated",
+                                source_text.as_str(),
+                                member_text.as_str(),
+                                source_id.as_str(),
+                                target.as_str(),
+                            ),
+                        )
+                        .await
+                        .unwrap();
+                    let row = rows.next().await.unwrap().unwrap();
+                    assert_eq!(row.get::<Vec<u8>>(0).unwrap(), source_set);
+                    let expected_bytes = serde_json::to_vec(&record).unwrap();
+                    assert_eq!(
+                        row.get::<Option<Vec<u8>>>(1).unwrap().as_deref(),
+                        Some(expected_bytes.as_slice())
+                    );
+                    assert_eq!(
+                        row.get::<Option<String>>(2).unwrap().unwrap(),
+                        super::coordination_id_hex(event.as_bytes())
+                    );
+                    relayed.insert(domain);
+                    submitted.insert(event);
+                    request
+                        .reply_to
+                        .send(Ok(CoordinationResponse::TransactionSubmitted { event_id: event }))
+                        .unwrap();
+                }
+                payload => panic!("unexpected rotation authority request: {payload:?}"),
+            }
+        }
+        assert_eq!(relayed, domains_for_mock.into_iter().collect());
+    });
+    super::submit_member_authority_proofs(
+        directory.path(),
+        &context,
+        Some(ServiceReader::from_published_test_service(signer)),
+        source,
+        member,
+        proofs,
+    )
+    .await
+    .unwrap();
+    responder.await.unwrap();
+}
+
+#[test]
+fn approved_sharing_operations_adds_only_shared_record_descriptors() {
+    let descriptor = |name| {
+        QualifiedOperation(
+            PROJECT_REQUEST_PAYLOAD_OPERATIONS
+                .iter()
+                .find(|descriptor| descriptor.operation == name)
+                .unwrap()
+                .qualified_operation
+                .to_owned(),
+        )
+    };
+    let bootstrap = [
+        descriptor("readSharingIdentity"),
+        descriptor("createProject"),
+        descriptor("respondToSharingInvitation"),
+    ];
+    let approved = super::approved_sharing_operations(&bootstrap);
+    for name in ["listSharedStories", "openSharedStory", "readSharedRecipientEnvelope"] {
+        assert!(approved.contains(&descriptor(name)));
+    }
+    assert_eq!(approved.len(), 4);
+    assert!(!approved.contains(&descriptor("respondToSharingInvitation")));
+    assert!(!approved.contains(&descriptor("createProject")));
+    assert!(approved.contains(&descriptor("readSharingIdentity")));
+    let bootstrap = super::sharing_bootstrap_operations().unwrap();
+    assert_eq!(bootstrap.len(), 5);
+    assert!(!bootstrap.contains(&descriptor("respondToSharingInvitation")));
+}
+
+#[test]
+fn sharing_identity_proof_serializes_no_profile_or_bundle() {
+    use aves::coordination::{EncKey, MachineBound, MachineId, PublicKey, SignedBody, UserId};
+    let key = PublicKey([1; 32]);
+    let proof = crate::project::types::SharingIdentityProof {
+        source_domain: aves::coordination::DomainId([5; 32]),
+        certificate: SignedBody {
+            body: MachineBound {
+                user: UserId([2; 32]),
+                machine: MachineId([3; 32]),
+                machine_key: key,
+                sonya_key: key,
+                enc_key: EncKey([4; 32]),
+                enc_epoch: 0,
+            },
+            signer: key,
+            sig: [0; 64],
+        },
+    };
+    let value = serde_json::to_value(proof).unwrap();
+    assert_eq!(value.as_object().unwrap().len(), 2);
+    assert!(value.get("certificate").is_some());
+    assert!(value.get("sourceDomain").is_some());
+    assert!(value.get("profile").is_none());
+    assert!(value.get("bundle").is_none());
+}
+
+#[test]
+fn sharing_receipt_retries_only_absent_submissions() {
+    use aves::coordination::Height;
+    use aves::coordination::messages::{SubmissionRejectionReason as Rejection, SubmissionStatus};
+    assert!(super::sharing_submission_is_absent(&SubmissionStatus::Absent));
+    assert!(!super::sharing_submission_is_absent(&SubmissionStatus::Pending));
+    assert!(!super::sharing_submission_is_absent(&SubmissionStatus::Committed {
+        height: Height(1)
+    }));
+    assert!(!super::sharing_submission_is_absent(&SubmissionStatus::Rejected {
+        reason: Rejection::InvalidPayload,
+        height: Height(1),
+    }));
+}
+
+#[tokio::test]
+async fn owner_approval_commits_then_widens_grants_before_delivery_and_denial_skips_grants() {
+    use std::sync::{Arc, Mutex};
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let grant_events = events.clone();
+    let delivery_events = events.clone();
+    events.lock().unwrap().push("committed");
+    let height = super::finish_committed_decision(
+        aves::coordination::messages::SubmissionStatus::Committed {
+            height: aves::coordination::Height(4),
+        },
+        true,
+        || async move {
+            grant_events.lock().unwrap().push("grants");
+            Ok(())
+        },
+        || async move {
+            delivery_events.lock().unwrap().push("deliver");
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(height, 4);
+    assert_eq!(&*events.lock().unwrap(), &["committed", "grants", "deliver"]);
+
+    events.lock().unwrap().clear();
+    let delivery_events = events.clone();
+    events.lock().unwrap().push("committed");
+    super::finish_committed_decision(
+        aves::coordination::messages::SubmissionStatus::Committed {
+            height: aves::coordination::Height(5),
+        },
+        false,
+        || async { Err(crate::project::ProjectError::SharingPending) },
+        || async move {
+            delivery_events.lock().unwrap().push("deliver");
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(&*events.lock().unwrap(), &["committed", "deliver"]);
+
+    events.lock().unwrap().clear();
+    let events_for_grants = events.clone();
+    let events_for_delivery = events.clone();
+    assert!(
+        super::finish_committed_decision(
+            aves::coordination::messages::SubmissionStatus::Pending,
+            true,
+            || async move {
+                events_for_grants.lock().unwrap().push("grants");
+                Ok(())
+            },
+            || async move {
+                events_for_delivery.lock().unwrap().push("deliver");
+                Ok(())
+            },
+        )
+        .await
+        .is_err()
+    );
+    assert!(events.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn owner_removal_revokes_only_after_commit_and_waits_for_auth_ack() {
+    use aves::coordination::Height;
+    use aves::coordination::messages::SubmissionStatus;
+    use std::sync::{Arc, Mutex};
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let pending_events = events.clone();
+    assert!(
+        super::finish_member_removal(SubmissionStatus::Pending, || async move {
+            pending_events.lock().unwrap().push("revoke");
+            Ok(())
+        })
+        .await
+        .is_err()
+    );
+    assert!(events.lock().unwrap().is_empty());
+
+    let revoke_events = events.clone();
+    let height = super::finish_member_removal(SubmissionStatus::Committed { height: Height(9) }, || async move {
+        revoke_events.lock().unwrap().push("auth-ack");
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(height, 9);
+    assert_eq!(&*events.lock().unwrap(), &["auth-ack"]);
+}
+
+#[test]
+fn sharing_acceptance_binds_the_authenticated_sender() {
+    use crate::project::domain::authorize_project_request;
+    use crate::project::types::SharingAcceptanceEvidence;
+    use aves::auth::{AuthProjection, MachineIssuerId};
+    use aves::coordination::{
+        Acceptance, DomainId, EncKey, InvitationId, MachineBound, MachineId, MemberIdentityProof, PublicKey,
+        SignedBody, UserId,
+    };
+
+    let owner_key = iroh::SecretKey::from_bytes(&[1; 32]).public();
+    let other_key = iroh::SecretKey::from_bytes(&[2; 32]).public();
+    let issuer = MachineIssuerId::from(owner_key);
+    let other = MachineIssuerId::from(other_key);
+    let projection = AuthProjection::new(issuer.clone(), "fixture".into(), Vec::new());
+    let id = DomainId([0; 32]);
+    let user = UserId([3; 32]);
+    let source_certificate = SignedBody {
+        body: MachineBound {
+            user,
+            machine: MachineId([4; 32]),
+            machine_key: PublicKey(*other_key.as_bytes()),
+            sonya_key: PublicKey([5; 32]),
+            enc_key: EncKey([6; 32]),
+            enc_epoch: 0,
+        },
+        signer: PublicKey([7; 32]),
+        sig: [0; 64],
+    };
+    let acceptance = SharingAcceptanceEvidence {
+        acceptance: SignedBody {
+            body: Acceptance {
+                domain: id,
+                invitation: InvitationId([8; 32]),
+                revision: 0,
+                proof: MemberIdentityProof {
+                    source_domain: id,
+                    certificate: source_certificate,
+                },
+            },
+            signer: PublicKey(*other_key.as_bytes()),
+            sig: [0; 64],
+        },
+    };
+    let payload = ProjectRequestPayload::SubmitSharingAcceptance {
+        requester: other.clone(),
+        acceptance,
+    };
+    assert!(matches!(
+        authorize_project_request(&payload, &projection),
+        Err(crate::project::ProjectError::PeerIdentityMismatch)
+    ));
+}
+
+#[test]
+fn sharing_response_requires_current_same_user_machine_authority() {
+    use crate::enclave::certificates::{Anchor, PairingBundle, PairingProfile};
+    use aves::auth::MachineIssuerId;
+    use aves::coordination::{EncKey, MachineBound, MachineId, MachineUnbound, PublicKey, SignedBody, UserId};
+
+    let user = UserId([1; 32]);
+    let root = PublicKey([2; 32]);
+    let machine_key = iroh::SecretKey::from_bytes(&[3; 32]).public();
+    let issuer = MachineIssuerId::from(machine_key);
+    let local = MachineIssuerId::from(iroh::SecretKey::from_bytes(&[4; 32]).public());
+    let bound = SignedBody {
+        body: MachineBound {
+            user,
+            machine: MachineId([5; 32]),
+            machine_key: PublicKey(*machine_key.as_bytes()),
+            sonya_key: root,
+            enc_key: EncKey([6; 32]),
+            enc_epoch: 0,
+        },
+        signer: root,
+        sig: [0; 64],
+    };
+    let bundle = |unbindings| PairingBundle {
+        user_id: user,
+        anchor: Anchor {
+            public_key: root,
+            domain: aves::coordination::DomainId([7; 32]),
+        },
+        bindings: vec![bound.clone()],
+        unbindings,
+        profile: PairingProfile::default(),
+        creator_descriptor: None,
+    };
+    assert!(!super::sharing_issuer_is_authorized(
+        &bundle(Vec::new()),
+        user,
+        root,
+        &MachineIssuerId::from(iroh::SecretKey::from_bytes(&[8; 32]).public()),
+        &local,
+    ));
+    assert!(super::sharing_issuer_is_authorized(
+        &bundle(Vec::new()),
+        user,
+        root,
+        &issuer,
+        &local
+    ));
+    let revoked = SignedBody {
+        body: MachineUnbound {
+            user,
+            machine: MachineId([5; 32]),
+            effective_at: 1,
+            compromised_from: None,
+        },
+        signer: root,
+        sig: [0; 64],
+    };
+    assert!(!super::sharing_issuer_is_authorized(
+        &bundle(vec![revoked]),
+        user,
+        root,
+        &issuer,
+        &local
+    ));
+}
+
+#[tokio::test]
+async fn shared_record_reader_rejects_non_members_from_committed_membership() {
+    use aves::coordination::messages::{CoordinationRequest, CoordinationRequestPayload};
+    use aves::coordination::{CoordinationDomain, CoordinationResponse, DomainId, ScopedPublicationKey, UserId};
+    let (sender, mut bus) = MockBus::new(8);
+    let responder = tokio::spawn(async move {
+        let envelope = bus.recv_request().await.unwrap();
+        assert_eq!(envelope.test_target(), TypeId::of::<CoordinationDomain>());
+        let request = envelope
+            .test_downcast::<CoordinationRequest>()
+            .ok()
+            .unwrap();
+        assert!(matches!(
+            request.payload,
+            CoordinationRequestPayload::ListMembers { .. }
+        ));
+        request
+            .reply_to
+            .send(Ok(CoordinationResponse::Members { records: Vec::new() }))
+            .unwrap();
+        let request = bus
+            .recv_request()
+            .await
+            .unwrap()
+            .test_downcast::<CoordinationRequest>()
+            .ok()
+            .unwrap();
+        assert!(matches!(
+            request.payload,
+            CoordinationRequestPayload::GetPublication { .. }
+        ));
+        request
+            .reply_to
+            .send(Ok(CoordinationResponse::Publication { record: None }))
+            .unwrap();
+    });
+    let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned()));
+    let key = ScopedPublicationKey {
+        domain: DomainId([1; 32]),
+        origin_owner_user: UserId([2; 32]),
+        source_project_id: [3; 16],
+        source_ticket_id: [4; 16],
+        operation_id: [5; 16],
+    };
+    let requester = aves::auth::MachineIssuerId::from(iroh::SecretKey::from_bytes(&[6; 32]).public());
+    assert!(matches!(
+        crate::project::remote_records::authorize_shared_record_reader(&context, key.domain, key, &requester).await,
+        Err(crate::project::ProjectError::SharedRecordNotAuthorized),
+    ));
+    responder.await.unwrap();
+}
+
+#[tokio::test]
+async fn project_sharing_defaults_to_disabled_without_a_binding() {
+    let directory = TempDir::new().unwrap();
+    apply_all_migrations(directory.path()).await.unwrap();
+    let work = super::SharingWork {
+        config_dir: directory.path().to_path_buf(),
+        context: BusRpcContext::unavailable(),
+        signer: None,
+    };
+    assert!(matches!(
+        work.run("project", false, None, None).await.unwrap(),
+        super::ProjectSharingState::Disabled
+    ));
+}
+
+#[tokio::test]
+async fn collective_binding_is_durable_and_retry_cannot_replace_domain() {
+    use aves::coordination::{DomainId, GenesisFingerprint, UserId};
+    let directory = TempDir::new().unwrap();
+    apply_all_migrations(directory.path()).await.unwrap();
+    let database = open_local_db(directory.path()).await.unwrap();
+    let connection = connect_database(&database).await.unwrap();
+    connection
+        .execute(super::CREATE_PROJECT_SQL, ("project", "Project", 1_i64))
+        .await
+        .unwrap();
+    let domain = serde_json::to_string(&DomainId([1; 32])).unwrap();
+    let owner = serde_json::to_string(&UserId([2; 32])).unwrap();
+    let fingerprint = serde_json::to_string(&GenesisFingerprint([3; 32])).unwrap();
+    connection
+        .execute(
+            super::INSERT_COLLECTIVE_BINDING_SQL,
+            ("project", domain, owner.clone(), fingerprint.clone()),
+        )
+        .await
+        .unwrap();
+    let work = super::SharingWork {
+        config_dir: directory.path().to_path_buf(),
+        context: BusRpcContext::unavailable(),
+        signer: None,
+    };
+    let stored = work.binding("project").await.unwrap().unwrap();
+    assert_eq!(stored.domain, DomainId([1; 32]));
+    assert_eq!(stored.state, "enabling");
+    let replacement = serde_json::to_string(&DomainId([9; 32])).unwrap();
+    connection
+        .execute(
+            super::INSERT_COLLECTIVE_BINDING_SQL,
+            ("project", replacement, owner, fingerprint),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        work.binding("project").await.unwrap().unwrap().domain,
+        DomainId([1; 32])
+    );
+}
+
+struct SharingSigner;
+
+#[async_trait::async_trait]
+impl crate::enclave::EnclaveRootSigningService for SharingSigner {
+    async fn sign_root_record(
+        &self,
+        input: crate::enclave::SignRootRecordInput,
+    ) -> Result<crate::enclave::RootRecordSignedOutput, crate::enclave::EnclaveError> {
+        use crate::enclave::RootRecord;
+        use aves::coordination::SignedBody;
+        let signed_bytes = match input.record {
+            RootRecord::CollectiveGenesis(body) => {
+                let signer = body.owner_root;
+                serde_json::to_vec(&SignedBody {
+                    body,
+                    signer,
+                    sig: [42; 64],
+                })
+                .unwrap()
+            }
+            RootRecord::OwnerRegistration(body) => {
+                let signer = body.root;
+                serde_json::to_vec(&SignedBody {
+                    body,
+                    signer,
+                    sig: [42; 64],
+                })
+                .unwrap()
+            }
+            RootRecord::CollectiveUserRegistered(body) => {
+                let signer = body.root_key;
+                serde_json::to_vec(&SignedBody {
+                    body,
+                    signer,
+                    sig: [42; 64],
+                })
+                .unwrap()
+            }
+            RootRecord::CollectiveMachineBound(body) => serde_json::to_vec(&SignedBody {
+                body,
+                signer: aves::coordination::PublicKey([7; 32]),
+                sig: [42; 64],
+            })
+            .unwrap(),
+            _ => panic!("unexpected signing request"),
+        };
+        Ok(crate::enclave::RootRecordSignedOutput { signed_bytes })
+    }
+}
+
+struct SharingMachineSigner;
+
+#[async_trait::async_trait]
+impl aves::coordination::CoordinationSigningService for SharingMachineSigner {
+    async fn sign_machine_record(
+        &self,
+        input: aves::coordination::messages::SignMachineRecordInput,
+    ) -> Result<aves::coordination::messages::SignedMachineRecordOutput, aves::coordination::CoordinationError> {
+        let aves::coordination::SignableMachineRecord::MachineRegistered(body) = input.record else {
+            panic!("unexpected record")
+        };
+        let signer = body.machine_key;
+        Ok(aves::coordination::messages::SignedMachineRecordOutput {
+            signed_bytes: serde_json::to_vec(&aves::coordination::SignedBody {
+                body,
+                signer,
+                sig: [2; 64],
+            })
+            .unwrap(),
+            event_id: aves::coordination::CoordinationEventId::from_bytes([9; 32]),
+        })
+    }
+}
+
+/// Drives the actual Project sharing worker against typed bus and signer mocks.
+#[tokio::test]
+async fn sharing_persists_before_genesis_reuses_domain_and_waits_for_commit() {
+    use crate::user::{UserDomain, UserPublicIdentity, UserRequest, UserRequestPayload, UserResponse};
+    use aves::coordination::messages::{
+        CoordinationRequest, CoordinationRequestPayload, CoordinationResponse, SubmissionStatus,
+    };
+    use aves::coordination::{ChainRecord, CoordinationDomain, DomainId, Height, UserId};
+    use aves::machine::{MachineInventory, MachineRecord, MachineStatus, OnlineState, PeerAvailability};
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicU8, Ordering},
+    };
+
+    let directory = TempDir::new().unwrap();
+    apply_all_migrations(directory.path()).await.unwrap();
+    let database = open_local_db(directory.path()).await.unwrap();
+    connect_database(&database)
+        .await
+        .unwrap()
+        .execute(super::CREATE_PROJECT_SQL, ("project", "Project", 1_i64))
+        .await
+        .unwrap();
+    let (sender, mut bus) = MockBus::new(16);
+    let status = Arc::new(AtomicU8::new(0));
+    let root = Arc::new(AtomicU8::new(7));
+    let domains = Arc::new(Mutex::new(Vec::<DomainId>::new()));
+    let committed = Arc::new(Mutex::new(Vec::new()));
+    let submissions = Arc::new(Mutex::new(Vec::new()));
+    let config = directory.path().to_path_buf();
+    let bus_status = status.clone();
+    let bus_root = root.clone();
+    let observed = domains.clone();
+    let bus_committed = committed.clone();
+    let bus_submissions = submissions.clone();
+    let responder = tokio::spawn(async move {
+        while let Some(envelope) = bus.recv_request().await {
+            if envelope.test_target() == TypeId::of::<UserDomain>() {
+                let request = envelope.test_downcast::<UserRequest>().ok().unwrap();
+                assert!(matches!(request.payload, UserRequestPayload::GetUserPublicIdentity));
+                let machine = aves::auth::MachineIssuerId::from(iroh::SecretKey::from_bytes(&[3; 32]).public());
+                let identity = UserPublicIdentity {
+                    user_id: Some(UserId([1; 32])),
+                    sonya_project_id: None,
+                    display_name: None,
+                    avatar_letter: None,
+                    earned_bills: Vec::new(),
+                    local_root_public_key: Some([bus_root.load(Ordering::SeqCst); 32]),
+                    machine: MachineStatus {
+                        inventory: MachineInventory {
+                            local: MachineRecord {
+                                machine_key: machine.to_string(),
+                                name: "test".into(),
+                            },
+                        },
+                        transport_identity: machine,
+                        peers: PeerAvailability {
+                            admitted_remote_machines: Vec::new(),
+                            online: OnlineState::Unavailable,
+                        },
+                    },
+                };
+                request
+                    .reply_to
+                    .send(Ok(UserResponse::UserPublicIdentityRead { identity }))
+                    .unwrap();
+            } else {
+                assert_eq!(envelope.test_target(), TypeId::of::<CoordinationDomain>());
+                let request = envelope
+                    .test_downcast::<CoordinationRequest>()
+                    .ok()
+                    .unwrap();
+                let response = match request.payload {
+                    CoordinationRequestPayload::Genesis { domain, genesis } => {
+                        let db = open_local_db(&config).await.unwrap();
+                        let connection = connect_database(&db).await.unwrap();
+                        let mut rows = connection
+                            .query(super::READ_COLLECTIVE_BINDING_SQL, ("project",))
+                            .await
+                            .unwrap();
+                        let row = rows
+                            .next()
+                            .await
+                            .unwrap()
+                            .expect("binding must precede genesis");
+                        assert_eq!(
+                            serde_json::from_str::<DomainId>(&row.get::<String>(0).unwrap()).unwrap(),
+                            domain
+                        );
+                        assert_eq!(row.get::<String>(3).unwrap(), "enabling");
+                        assert_eq!(genesis.body.domain, domain);
+                        observed.lock().unwrap().push(domain);
+                        CoordinationResponse::Chain {
+                            record: ChainRecord {
+                                domain,
+                                height: Height(0),
+                            },
+                        }
+                    }
+                    CoordinationRequestPayload::StartServer { .. } => CoordinationResponse::ServerStarted,
+                    CoordinationRequestPayload::GetSubmissionStatus { event_id, .. } => {
+                        let status = match bus_status.load(Ordering::SeqCst) {
+                            0 => SubmissionStatus::Absent,
+                            1 => SubmissionStatus::Pending,
+                            _ if bus_committed.lock().unwrap().contains(&event_id) => {
+                                SubmissionStatus::Committed { height: Height(1) }
+                            }
+                            _ => SubmissionStatus::Absent,
+                        };
+                        CoordinationResponse::SubmissionStatus { status }
+                    }
+                    CoordinationRequestPayload::RegisterCollectiveOwner { record, .. } => {
+                        let bytes =
+                            serde_json::to_vec(&super::SharingRegistrationEvent::OwnerRegistration(&record)).unwrap();
+                        let event_id = aves::coordination::CoordinationEventId::from_bytes(
+                            super::SharingWork::digest(&bytes).unwrap(),
+                        );
+                        bus_committed.lock().unwrap().push(event_id);
+                        CoordinationResponse::TransactionSubmitted { event_id }
+                    }
+                    CoordinationRequestPayload::RegisterUser { domain, record } => {
+                        assert_eq!(domain, observed.lock().unwrap()[0]);
+                        let bytes =
+                            serde_json::to_vec(&super::SharingRegistrationEvent::UserRegistered(&record)).unwrap();
+                        let event_id = aves::coordination::CoordinationEventId::from_bytes(
+                            super::SharingWork::digest(&bytes).unwrap(),
+                        );
+                        bus_submissions.lock().unwrap().push("user");
+                        bus_committed.lock().unwrap().push(event_id);
+                        CoordinationResponse::TransactionSubmitted { event_id }
+                    }
+                    CoordinationRequestPayload::RegisterMachine { domain, .. } => {
+                        assert_eq!(domain, observed.lock().unwrap()[0]);
+                        let event_id = aves::coordination::CoordinationEventId::from_bytes([9; 32]);
+                        bus_submissions.lock().unwrap().push("machine");
+                        bus_committed.lock().unwrap().push(event_id);
+                        CoordinationResponse::TransactionSubmitted { event_id }
+                    }
+                    CoordinationRequestPayload::BindMachine { domain, record } => {
+                        assert_eq!(domain, observed.lock().unwrap()[0]);
+                        let bytes =
+                            serde_json::to_vec(&super::SharingRegistrationEvent::MachineBound(&record)).unwrap();
+                        let event_id = aves::coordination::CoordinationEventId::from_bytes(
+                            super::SharingWork::digest(&bytes).unwrap(),
+                        );
+                        bus_submissions.lock().unwrap().push("binding");
+                        bus_committed.lock().unwrap().push(event_id);
+                        CoordinationResponse::TransactionSubmitted { event_id }
+                    }
+                    CoordinationRequestPayload::ListMembers { .. } => {
+                        CoordinationResponse::Members { records: Vec::new() }
+                    }
+                    _ => panic!("unexpected coordination request"),
+                };
+                request.reply_to.send(Ok(response)).unwrap();
+            }
+        }
+    });
+    let work = super::SharingWork {
+        config_dir: directory.path().to_path_buf(),
+        context: BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned())),
+        signer: Some(Arc::new(SharingSigner)),
+    };
+
+    assert!(matches!(
+        work.run("project", true, None, None).await.unwrap(),
+        super::ProjectSharingState::Enabling
+    ));
+    let first = work.binding("project").await.unwrap().unwrap().domain;
+    status.store(1, Ordering::SeqCst);
+    assert!(matches!(
+        work.run("project", true, None, None).await.unwrap(),
+        super::ProjectSharingState::Enabling
+    ));
+    assert_eq!(work.binding("project").await.unwrap().unwrap().state, "enabling");
+    assert_eq!(&*domains.lock().unwrap(), &[first, first]);
+
+    root.store(8, Ordering::SeqCst);
+    assert!(matches!(
+        work.run("project", true, None, None).await,
+        Err(super::ProjectError::SharingGenesisInputsChanged)
+    ));
+    assert_eq!(&*domains.lock().unwrap(), &[first, first]);
+    assert_eq!(work.binding("project").await.unwrap().unwrap().domain, first);
+
+    root.store(7, Ordering::SeqCst);
+    status.store(2, Ordering::SeqCst);
+    let enclave = crate::enclave::personal_chain_test_service(
+        crate::enclave::RootStatus::Locked { public_key: [7; 32] },
+        crate::enclave::certificates::CreatorDescriptorState::None,
+        crate::enclave::certificates::PairingBundle {
+            user_id: UserId([1; 32]),
+            anchor: crate::enclave::certificates::Anchor {
+                public_key: aves::coordination::PublicKey([7; 32]),
+                domain: DomainId([4; 32]),
+            },
+            bindings: vec![],
+            unbindings: vec![],
+            profile: Default::default(),
+            creator_descriptor: None,
+        },
+        aves::coordination::PublicKey([6; 32]),
+    );
+    let machine_signer = Arc::new(SharingMachineSigner);
+    for _ in 0..3 {
+        assert!(matches!(
+            work.run("project", false, Some(machine_signer.clone()), Some(enclave.clone()))
+                .await
+                .unwrap(),
+            super::ProjectSharingState::Enabling
+        ));
+    }
+    assert!(
+        matches!(work.run("project", false, Some(machine_signer.clone()), Some(enclave.clone())).await.unwrap(), super::ProjectSharingState::Enabled { domain, .. } if domain == first)
+    );
+    assert!(
+        matches!(work.run("project", true, Some(machine_signer), Some(enclave)).await.unwrap(), super::ProjectSharingState::Enabled { domain, .. } if domain == first)
+    );
+    assert_eq!(&*submissions.lock().unwrap(), &["user", "machine", "binding"]);
+    assert_eq!(work.binding("project").await.unwrap().unwrap().state, "enabled");
+    assert_eq!(&*domains.lock().unwrap(), &[first, first, first, first, first, first]);
+    responder.abort();
+}
+
+struct PairingAuth {
+    config_dir: std::path::PathBuf,
+    sharing_grants: Option<
+        std::sync::Arc<
+            std::sync::Mutex<
+                Vec<(
+                    aves::auth::MachineIssuerId,
+                    aves::auth::RelationshipKey,
+                    Option<aves::auth::PeerGrants>,
+                )>,
+            >,
+        >,
+    >,
+}
+
+#[async_trait::async_trait]
+impl aves::auth::AuthSudoService for PairingAuth {
+    async fn read_peer_grants(
+        &self,
+        _: aves::auth::messages::ReadPeerGrantsInput,
+    ) -> Result<aves::auth::messages::PeerGrantsOutput, aves::auth::AvesAuthError> {
+        Ok(aves::auth::messages::PeerGrantsOutput {
+            effective: aves::auth::PeerGrants::default(),
+            relationships: Default::default(),
+        })
+    }
+    async fn set_peer_relationship(
+        &self,
+        input: aves::auth::messages::SetPeerRelationshipInput,
+    ) -> Result<aves::auth::messages::SuccessOutput, aves::auth::AvesAuthError> {
+        if let Some(grants) = &self.sharing_grants {
+            grants
+                .lock()
+                .unwrap()
+                .push((input.peer, input.relationship, input.grants));
+            return Ok(aves::auth::messages::SuccessOutput {});
+        }
+        let db = open_local_db(&self.config_dir).await.unwrap();
+        let connection = connect_database(&db).await.unwrap();
+        let mut rows = connection
+            .query(
+                super::super::machine_ops::READ_PAIRING_INTENT_SQL,
+                (input.peer.to_string(),),
+            )
+            .await
+            .unwrap();
+        let row = rows.next().await.unwrap().unwrap();
+        if input.relationship.0 == "sharing_bootstrap" {
+            // Sharing confirmations must stay non-candidate; assert the stored state.
+            assert_eq!(row.get::<String>(0).unwrap(), "sharing");
+            assert_eq!(row.get::<i64>(1).unwrap(), 0);
+            return Ok(aves::auth::messages::SuccessOutput {});
+        }
+        assert_eq!(row.get::<i64>(1).unwrap(), 1);
+        assert_eq!(row.get::<String>(2).unwrap(), "candidate");
+        assert_eq!(input.relationship.0, "same_user");
+        assert_eq!(input.grants, Some(aves::auth::PeerGrants::full()));
+        Ok(aves::auth::messages::SuccessOutput {})
+    }
+    async fn pair_peer(
+        &self,
+        _: aves::auth::messages::PairPeerInput,
+    ) -> Result<aves::auth::messages::SuccessOutput, aves::auth::AvesAuthError> {
+        panic!("confirmed peer must not be reconfirmed")
+    }
+    async fn issue_jwt(
+        &self,
+        _: aves::auth::messages::IssueJwtInput,
+    ) -> Result<aves::auth::messages::DelegatedJwtIssuedOutput, aves::auth::AvesAuthError> {
+        unreachable!()
+    }
+    async fn issue_root_jwt(
+        &self,
+        _: aves::auth::messages::IssueRootJwtInput,
+    ) -> Result<aves::auth::messages::JwtIssuedOutput, aves::auth::AvesAuthError> {
+        unreachable!()
+    }
+    async fn issue_peer_jwt(
+        &self,
+        _: aves::auth::messages::IssuePeerJwtInput,
+    ) -> Result<aves::auth::messages::PeerJwtIssuedOutput, aves::auth::AvesAuthError> {
+        unreachable!()
+    }
+    async fn verify_jwt(
+        &self,
+        _: aves::auth::messages::VerifyJwtInput,
+    ) -> Result<aves::auth::messages::VerifiedOutput, aves::auth::AvesAuthError> {
+        unreachable!()
+    }
+    async fn revoke_jti(
+        &self,
+        _: aves::auth::messages::RevokeJtiInput,
+    ) -> Result<aves::auth::messages::SuccessOutput, aves::auth::AvesAuthError> {
+        unreachable!()
+    }
+    async fn revoke_peer(
+        &self,
+        _: aves::auth::messages::RevokePeerInput,
+    ) -> Result<aves::auth::messages::SuccessOutput, aves::auth::AvesAuthError> {
+        unreachable!()
+    }
+    async fn list_peers(
+        &self,
+        _: aves::auth::messages::ListPeersInput,
+    ) -> Result<aves::auth::messages::PeersOutput, aves::auth::AvesAuthError> {
+        unreachable!()
+    }
+    async fn list_pairing_candidates(
+        &self,
+        _: aves::auth::messages::ListPairingCandidatesInput,
+    ) -> Result<aves::auth::messages::PairingCandidatesOutput, aves::auth::AvesAuthError> {
+        unreachable!()
+    }
+    async fn create_invitation(
+        &self,
+        _: aves::auth::messages::CreateInvitationInput,
+    ) -> Result<aves::auth::messages::InvitationOutput, aves::auth::AvesAuthError> {
+        unreachable!()
+    }
+    async fn first_contact(
+        &self,
+        _: aves::auth::messages::FirstContactInput,
+    ) -> Result<aves::auth::messages::FirstContactedOutput, aves::auth::AvesAuthError> {
+        unreachable!()
+    }
+}
+
+fn pairing_actor(temp: &TempDir) -> Actor {
+    let (sender, _bus) = MockBus::new(4);
+    let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned()));
+    let (_, requests) = mpsc::channel(4);
+    let (broadcasts, _) = mpsc::channel(4);
+    let auth: std::sync::Arc<dyn aves::auth::AuthSudoService> = std::sync::Arc::new(PairingAuth {
+        config_dir: temp.path().to_path_buf(),
+        sharing_grants: None,
+    });
+    Actor::new(
+        temp.path().to_path_buf(),
+        fixture_settings(),
+        requests,
+        broadcasts,
+        ServiceReader::from_published_test_service(crate::ticket::unavailable_test_service()),
+        context,
+    )
+    .with_auth(ServiceReader::from_published_test_service(auth))
+}
+
+async fn seed_sharing_decision(
+    temp: &TempDir,
+    approved: bool,
+) -> (
+    aves::coordination::SharingNoticeKey,
+    aves::auth::MachineIssuerId,
+    aves::coordination::PublicKey,
+) {
+    use aves::coordination::{
+        AUTHORITY_RULES_VERSION, ChainKind, DomainId, EncKey, GenesisDescriptor, Invitation, InvitationId,
+        MachineBound, MachineId, MemberIdentityProof, MembershipDecision, PublicKey, RecordHash, SignedBody, UserId,
+    };
+
+    let domain = DomainId([31; 32]);
+    let invitation_id = InvitationId([32; 32]);
+    let owner_user = UserId([33; 32]);
+    let target_user = UserId([34; 32]);
+    let owner_root = PublicKey([35; 32]);
+    let owner_secret = iroh::SecretKey::from_bytes(&[36; 32]);
+    let owner_machine = PublicKey(*owner_secret.public().as_bytes());
+    let target_root = PublicKey([37; 32]);
+    let proof = MemberIdentityProof {
+        source_domain: DomainId([38; 32]),
+        certificate: SignedBody {
+            body: MachineBound {
+                user: target_user,
+                machine: MachineId([39; 32]),
+                machine_key: PublicKey([40; 32]),
+                sonya_key: target_root,
+                enc_key: EncKey([41; 32]),
+                enc_epoch: 0,
+            },
+            signer: target_root,
+            sig: [42; 64],
+        },
+    };
+    let descriptor = SignedBody {
+        body: GenesisDescriptor {
+            domain,
+            kind: ChainKind::Collective,
+            owner_user,
+            owner_root,
+            creator_machine: owner_machine,
+            initial_roster: vec![(owner_machine, 1)],
+            rules_version: AUTHORITY_RULES_VERSION,
+        },
+        signer: owner_root,
+        sig: [43; 64],
+    };
+    let fingerprint = aves::coordination::GenesisFingerprint(
+        super::SharingWork::digest(&serde_json::to_vec(&descriptor).unwrap()).unwrap(),
+    );
+    let invitation = SignedBody {
+        body: Invitation {
+            domain,
+            invitation: invitation_id,
+            revision: 1,
+            target_user,
+            target_root,
+            proof: proof.clone(),
+        },
+        signer: owner_root,
+        sig: [44; 64],
+    };
+    let decision = SignedBody {
+        body: MembershipDecision {
+            domain,
+            invitation: invitation_id,
+            revision: 1,
+            approved,
+            member: target_user,
+            root: target_root,
+            proof: proof.clone(),
+        },
+        signer: owner_root,
+        sig: [45; 64],
+    };
+    let peer = aves::auth::MachineIssuerId::from(owner_secret.public());
+    let db = open_local_db(temp.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    connection
+        .execute(
+            super::INSERT_SHARING_INVITATION_SQL,
+            (
+                serde_json::to_string(&domain).unwrap(),
+                serde_json::to_string(&invitation_id).unwrap(),
+                serde_json::to_string(&target_user).unwrap(),
+                peer.to_string(),
+                serde_json::to_vec(&proof).unwrap(),
+                serde_json::to_vec(&invitation).unwrap(),
+                serde_json::to_vec(&descriptor).unwrap(),
+                serde_json::to_string(&fingerprint).unwrap(),
+                serde_json::to_string(&RecordHash([46; 32])).unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+    connection
+        .execute(
+            super::SET_SHARING_DECISION_SQL,
+            (
+                serde_json::to_vec(&decision).unwrap(),
+                serde_json::to_string(&domain).unwrap(),
+                serde_json::to_string(&invitation_id).unwrap(),
+                serde_json::to_string(&target_user).unwrap(),
+                serde_json::to_vec(&decision).unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+    (
+        aves::coordination::SharingNoticeKey {
+            collective_domain: domain,
+            invitation: invitation_id,
+            target_user,
+        },
+        peer,
+        owner_machine,
+    )
+}
+
+fn join_responder(
+    mut bus: MockBus,
+    count: usize,
+    expected_owner: aves::coordination::PublicKey,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        use aves::coordination::messages::{CoordinationRequest, CoordinationRequestPayload, CoordinationResponse};
+        use aves::coordination::{CoordinationDomain, Height};
+        for _ in 0..count {
+            let envelope = bus.recv_request().await.unwrap();
+            assert_eq!(envelope.test_target(), TypeId::of::<CoordinationDomain>());
+            let request = envelope
+                .test_downcast::<CoordinationRequest>()
+                .ok()
+                .unwrap();
+            let domain = match request.payload {
+                CoordinationRequestPayload::JoinChain {
+                    descriptor,
+                    expected_snapshot_hash,
+                    participants,
+                } => {
+                    assert_eq!(descriptor.body.creator_machine, expected_owner);
+                    assert_eq!(expected_snapshot_hash, Some(aves::coordination::RecordHash([46; 32])));
+                    assert_eq!(participants, vec![expected_owner]);
+                    descriptor.body.domain
+                }
+                payload => panic!("unexpected coordination request: {payload:?}"),
+            };
+            request
+                .reply_to
+                .send(Ok(CoordinationResponse::Chain {
+                    record: aves::coordination::ChainRecord {
+                        domain,
+                        height: Height(0),
+                    },
+                }))
+                .unwrap();
+        }
+    })
+}
+
+#[tokio::test]
+async fn recipient_approval_persists_binding_grants_peer_and_joins() {
+    let temp = TempDir::new().unwrap();
+    apply_all_migrations(temp.path()).await.unwrap();
+    let (key, peer, owner_machine) = seed_sharing_decision(&temp, true).await;
+    let (sender, bus) = MockBus::new(4);
+    let join = join_responder(bus, 1, owner_machine);
+    let grants = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let auth: std::sync::Arc<dyn aves::auth::AuthSudoService> = std::sync::Arc::new(PairingAuth {
+        config_dir: temp.path().to_path_buf(),
+        sharing_grants: Some(grants.clone()),
+    });
+    let (broadcasts, _) = mpsc::channel(4);
+    Actor::apply_recipient_approval(
+        temp.path().to_path_buf(),
+        BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned())),
+        Some(auth),
+        super::sharing_bootstrap_operations(),
+        broadcasts,
+        peer,
+        key,
+    )
+    .await
+    .unwrap();
+    join.await.unwrap();
+    let connection = connect_database(&open_local_db(temp.path()).await.unwrap())
+        .await
+        .unwrap();
+    let mut rows = connection
+        .query("SELECT count(*) FROM project_collective_bindings", ())
+        .await
+        .unwrap();
+    assert_eq!(rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(), 1);
+    let grant_rows = grants.lock().unwrap();
+    assert_eq!(grant_rows.len(), 1);
+    assert_eq!(
+        grant_rows[0].1.0,
+        "sharing:".to_owned() + super::coordination_id_hex(&key.collective_domain.0).as_str()
+    );
+    let granted = grant_rows[0].2.as_ref().unwrap();
+    assert_eq!(granted.protocols.len(), 3);
+    let aves::auth::OperationGrants::Only(operations) = &granted.operations else {
+        panic!("sharing grants must be narrow")
+    };
+    let response_operation = PROJECT_REQUEST_PAYLOAD_OPERATIONS
+        .iter()
+        .find(|operation| operation.operation == "respondToSharingInvitation")
+        .unwrap();
+    assert!(!operations.contains(&QualifiedOperation(response_operation.qualified_operation.to_owned())));
+}
+
+#[tokio::test]
+async fn repeating_recipient_approval_does_not_create_another_binding_or_project() {
+    let temp = TempDir::new().unwrap();
+    apply_all_migrations(temp.path()).await.unwrap();
+    let (key, peer, owner_machine) = seed_sharing_decision(&temp, true).await;
+    let (sender, bus) = MockBus::new(4);
+    let join = join_responder(bus, 2, owner_machine);
+    let grants = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let auth: std::sync::Arc<dyn aves::auth::AuthSudoService> = std::sync::Arc::new(PairingAuth {
+        config_dir: temp.path().to_path_buf(),
+        sharing_grants: Some(grants.clone()),
+    });
+    let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned()));
+    let (broadcasts, _) = mpsc::channel(4);
+    for _ in 0..2 {
+        Actor::apply_recipient_approval(
+            temp.path().to_path_buf(),
+            context.clone(),
+            Some(auth.clone()),
+            super::sharing_bootstrap_operations(),
+            broadcasts.clone(),
+            peer.clone(),
+            key,
+        )
+        .await
+        .unwrap();
+    }
+    join.await.unwrap();
+    let connection = connect_database(&open_local_db(temp.path()).await.unwrap())
+        .await
+        .unwrap();
+    let mut rows = connection
+        .query("SELECT count(*) FROM project_collective_bindings", ())
+        .await
+        .unwrap();
+    assert_eq!(rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(), 1);
+    let mut rows = connection
+        .query("SELECT count(*) FROM projects", ())
+        .await
+        .unwrap();
+    assert_eq!(rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(), 1);
+    assert_eq!(grants.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn tampered_recipient_bootstrap_fingerprint_is_refused_without_binding() {
+    let temp = TempDir::new().unwrap();
+    apply_all_migrations(temp.path()).await.unwrap();
+    let (key, peer, _) = seed_sharing_decision(&temp, true).await;
+    let connection = connect_database(&open_local_db(temp.path()).await.unwrap())
+        .await
+        .unwrap();
+    connection.execute(
+        "UPDATE project_sharing_invitations SET genesis_fingerprint = ? WHERE collective_domain_id = ? AND invitation_id = ? AND target_user_id = ?",
+        (
+            serde_json::to_string(&aves::coordination::GenesisFingerprint([99; 32])).unwrap(),
+            serde_json::to_string(&key.collective_domain).unwrap(),
+            serde_json::to_string(&key.invitation).unwrap(),
+            serde_json::to_string(&key.target_user).unwrap(),
+        ),
+    ).await.unwrap();
+    let (sender, _) = MockBus::new(2);
+    let (broadcasts, _) = mpsc::channel(2);
+    let result = Actor::apply_recipient_approval(
+        temp.path().to_path_buf(),
+        BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned())),
+        None,
+        super::sharing_bootstrap_operations(),
+        broadcasts,
+        peer,
+        key,
+    )
+    .await;
+    assert!(matches!(
+        result,
+        Err(crate::project::ProjectError::SharingHandshakeUnauthorized)
+    ));
+    let mut rows = connection
+        .query("SELECT count(*) FROM project_collective_bindings", ())
+        .await
+        .unwrap();
+    assert_eq!(rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(), 0);
+}
+
+#[tokio::test]
+async fn denied_recipient_decision_never_widens_grants_or_binds_project() {
+    let temp = TempDir::new().unwrap();
+    apply_all_migrations(temp.path()).await.unwrap();
+    let (key, peer, _) = seed_sharing_decision(&temp, false).await;
+    let grants = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let auth: std::sync::Arc<dyn aves::auth::AuthSudoService> = std::sync::Arc::new(PairingAuth {
+        config_dir: temp.path().to_path_buf(),
+        sharing_grants: Some(grants.clone()),
+    });
+    let (sender, _) = MockBus::new(2);
+    let (broadcasts, _) = mpsc::channel(2);
+    let result = Actor::apply_recipient_approval(
+        temp.path().to_path_buf(),
+        BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned())),
+        Some(auth),
+        super::sharing_bootstrap_operations(),
+        broadcasts,
+        peer,
+        key,
+    )
+    .await;
+    assert!(matches!(
+        result,
+        Err(crate::project::ProjectError::SharingHandshakeUnauthorized)
+    ));
+    assert!(grants.lock().unwrap().is_empty());
+    let connection = connect_database(&open_local_db(temp.path()).await.unwrap())
+        .await
+        .unwrap();
+    let mut rows = connection
+        .query("SELECT count(*) FROM project_collective_bindings", ())
+        .await
+        .unwrap();
+    assert_eq!(rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(), 0);
+}
+
+#[tokio::test]
+async fn sharing_confirmation_never_creates_adoption_candidate() {
+    let temp = TempDir::new().unwrap();
+    apply_all_migrations(temp.path()).await.unwrap();
+    let actor = pairing_actor(&temp);
+    let peer = aves::auth::MachineIssuerId::from(iroh::SecretKey::from_bytes(&[3; 32]).public());
+    actor
+        .confirm_connection(peer.clone(), crate::project::ConnectionIntent::Sharing)
+        .await
+        .unwrap();
+    let db = open_local_db(temp.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    let mut rows = connection
+        .query(super::super::machine_ops::READ_PAIRING_INTENT_SQL, (peer.to_string(),))
+        .await
+        .unwrap();
+    let row = rows.next().await.unwrap().unwrap();
+    assert_eq!(row.get::<String>(0).unwrap(), "sharing");
+    assert_eq!(row.get::<i64>(1).unwrap(), 0);
+}
+
+#[tokio::test]
+async fn pairing_bundle_rejects_non_candidate_before_certification() {
+    let temp = TempDir::new().unwrap();
+    apply_all_migrations(temp.path()).await.unwrap();
+    let actor = pairing_actor(&temp);
+    let key = iroh::SecretKey::from_bytes(&[4; 32]).public();
+    let peer = aves::auth::MachineIssuerId::from(key);
+    actor
+        .confirm_connection(peer.clone(), crate::project::ConnectionIntent::Sharing)
+        .await
+        .unwrap();
+    let public = aves::coordination::PublicKey(*key.as_bytes());
+    assert!(matches!(
+        actor
+            .read_pairing_bundle(peer, public, public, public)
+            .await,
+        Err(crate::project::ProjectError::PeerIdentityMismatch)
+    ));
+}
+
+#[tokio::test]
+async fn same_user_promotion_records_candidate_before_success() {
+    let temp = TempDir::new().unwrap();
+    apply_all_migrations(temp.path()).await.unwrap();
+    let actor = pairing_actor(&temp);
+    let peer = aves::auth::MachineIssuerId::from(iroh::SecretKey::from_bytes(&[5; 32]).public());
+    actor
+        .confirm_connection(peer.clone(), crate::project::ConnectionIntent::SameUser)
+        .await
+        .unwrap();
+    let db = open_local_db(temp.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    let mut rows = connection
+        .query(super::super::machine_ops::READ_PAIRING_INTENT_SQL, (peer.to_string(),))
+        .await
+        .unwrap();
+    let row = rows.next().await.unwrap().unwrap();
+    assert_eq!(row.get::<i64>(1).unwrap(), 1);
+    assert_eq!(row.get::<String>(2).unwrap(), "complete");
+}
 
 #[test]
 fn publication_context_request_is_privileged() {
@@ -35,6 +2097,351 @@ fn publication_context_request_is_privileged() {
         project_id: crate::ticket::ProjectId("project-1".into()),
     };
     assert!(serde_json::to_string(&request).is_err());
+}
+
+#[test]
+fn publication_records_request_is_privileged() {
+    let request = ProjectRequestPayload::ReadPublicationRecords {
+        flow_id: FlowId(Uuid::nil()),
+        execution_id: aves::flow::FlowExecutionId(Uuid::nil()),
+        execution_root: "/execution".into(),
+        project_id: crate::ticket::ProjectId("project-1".into()),
+    };
+    assert!(serde_json::to_string(&request).is_err());
+}
+
+#[test]
+fn publication_snapshot_absent_evidence_is_unattested_and_empty_is_not_ready() {
+    use crate::project::records::{PublicationAttestation, publication_attestation, require_publication_records};
+    assert!(matches!(
+        publication_attestation(None, None, None),
+        PublicationAttestation::Unattested
+    ));
+    assert!(matches!(
+        require_publication_records(&[], &Default::default()),
+        Err(crate::project::ProjectError::PublicationSnapshotNotReady)
+    ));
+}
+
+#[tokio::test]
+async fn publication_record_candidates_are_ordered_and_scoped() {
+    let temp = TempDir::new().unwrap();
+    apply_all_migrations(temp.path()).await.unwrap();
+    let db = open_local_db(temp.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    for (execution, flow, stage, ticket) in [
+        ("b", "b", 2_i64, "ticket"),
+        ("c", "a", 1, "ticket"),
+        ("a", "a", 1, "ticket"),
+        ("d", "a", 1, "other"),
+    ] {
+        connection.execute("INSERT INTO job_records (execution_id, flow_id, record_location, landing_marker, landing_phase, captured_project_id, captured_ticket_id, captured_stage_number) VALUES (?1, ?2, '', 1, 'done', 'project', ?3, ?4)", (execution, flow, ticket, stage)).await.unwrap();
+    }
+    let mut rows = connection
+        .query(
+            super::super::records::PUBLICATION_SNAPSHOT_RECORDS,
+            ("project", "ticket", 3_i64),
+        )
+        .await
+        .unwrap();
+    let mut executions = Vec::new();
+    while let Some(row) = rows.next().await.unwrap() {
+        executions.push(row.get::<String>(1).unwrap());
+    }
+    assert_eq!(executions, ["a", "c", "b"]);
+}
+
+#[tokio::test]
+async fn publication_report_lookup_uses_raw_root_hex() {
+    use crate::project::records::{
+        PUBLICATION_SNAPSHOT_ATTESTATION, PublicationAttestation, publication_attestation, publication_record_root_key,
+    };
+    let temp = TempDir::new().unwrap();
+    apply_all_migrations(temp.path()).await.unwrap();
+    let db = open_local_db(temp.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    let descriptor_root = aves::machine::ContentRoot::Raw(blake3::hash(b"").into());
+    let root = publication_record_root_key(descriptor_root).unwrap();
+    connection.execute("INSERT INTO job_record_verification_reports (execution_id, record_root, source_domain_id, signed_bytes, event_id, report_reference, source_proof_reference) VALUES (?1, ?2, 'source', ?3, 'event', ?4, ?5)", ("execution", "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262", vec![1_u8], vec![2_u8], vec![3_u8])).await.unwrap();
+    let mut rows = connection
+        .query(PUBLICATION_SNAPSHOT_ATTESTATION, ("execution", root))
+        .await
+        .unwrap();
+    let row = rows.next().await.unwrap().unwrap();
+    assert!(
+        matches!(publication_attestation(row.get(0).unwrap(), row.get(1).unwrap(), row.get(2).unwrap()),
+        PublicationAttestation::Attested { report_reference: Some(report), source_proof_reference: Some(proof), signed_bytes: Some(signed) }
+            if report == [2] && proof == [3] && signed == [1])
+    );
+}
+
+#[tokio::test]
+async fn publication_records_read_returns_unattested_then_attested() {
+    use crate::enclave::certificates::{CreatorDescriptor, CreatorDescriptorState};
+    use crate::project::records::PublicationAttestation;
+    use crate::project::workspace::{
+        HandedOverProjectRoot, PublishedRecord, RootStore, WorkspaceCancelMode, WorkspaceIntent, WorkspaceIntentSource,
+        WorkspaceOwner, WorkspaceOwnerKind,
+    };
+    use crate::ticket::{
+        ProjectId, Ticket, TicketDomain, TicketId, TicketRequest, TicketRequestPayload, TicketResponse, TicketState,
+    };
+    use arrow::array::{ArrayRef, StringArray};
+    use arrow::datatypes::{DataType, Field, Metadata, Schema};
+    use arrow::record_batch::RecordBatch;
+    use aves::coordination::{
+        ChainKind, DomainId, GenesisDescriptor, GenesisFingerprint, PublicKey, SignedBody, UserId,
+    };
+    use aves::flow::FlowExecutionId;
+    use aves::machine::messages::{MachineRequest, MachineRequestPayload, MachineResponse};
+    use aves::machine::{ContentEnvelope, ContentHash, ContentRoot, MachineDomain};
+    use parquet::arrow::ArrowWriter;
+    use std::sync::Arc;
+
+    let temp = TempDir::new().unwrap();
+    apply_all_migrations(temp.path()).await.unwrap();
+    let root = temp.path().join("repository");
+    let mount = temp.path().join("execution");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&mount).unwrap();
+    gix::init(&root).unwrap();
+    let root = std::fs::canonicalize(root).unwrap();
+    let mount = std::fs::canonicalize(mount).unwrap();
+    let project_id = ProjectId("project-1".into());
+    let ticket_id = TicketId("ticket-1".into());
+    let publication_flow = FlowId(Uuid::new_v4());
+    let publication_execution = FlowExecutionId(Uuid::new_v4());
+    let flow = FlowId(Uuid::new_v4());
+    let execution = FlowExecutionId(Uuid::new_v4());
+    let db = open_local_db(temp.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    connection
+        .execute(
+            "INSERT INTO projects (id, name, created_at) VALUES ('project-1', 'Project', 1)",
+            (),
+        )
+        .await
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO project_local_bindings (project_id, root_path) VALUES ('project-1', ?1)",
+            (root.to_str().unwrap(),),
+        )
+        .await
+        .unwrap();
+    WorkspaceIntent::save(
+        temp.path(),
+        WorkspaceIntent {
+            flow_id: publication_flow,
+            project_id: Some(project_id.clone()),
+            source: WorkspaceIntentSource::Project {
+                root: HandedOverProjectRoot::new(&root).unwrap(),
+            },
+            scope: None,
+            agent_identity: None,
+            team: None,
+            cancel_mode: WorkspaceCancelMode::Discard,
+            owner: Some(WorkspaceOwner {
+                kind: WorkspaceOwnerKind::Publication,
+                reference: publication_flow.to_string(),
+            }),
+            controller: None,
+            review_parent: None,
+        },
+    )
+    .await
+    .unwrap();
+    let root_record = RootStore::record(
+        publication_flow,
+        publication_execution,
+        &root,
+        &mount,
+        None,
+        "commit".into(),
+        false,
+    )
+    .unwrap();
+    RootStore::new(temp.path())
+        .save(&root_record)
+        .await
+        .unwrap();
+
+    let ciphertext = b"fixture ciphertext".to_vec();
+    let hash = blake3::hash(&ciphertext);
+    let machine = aves::auth::MachineIssuerId::from(iroh::SecretKey::from_bytes(&[7; 32]).public());
+    let descriptor = PublishedRecord {
+        root: ContentRoot::Raw(hash.into()),
+        execution_id: execution,
+        format_version: 6,
+        envelopes: vec![ContentEnvelope {
+            signer: machine.clone(),
+            recipient: machine,
+            ciphertext_hash: ContentHash(hash.into()),
+            encapsulated_key: [1; 32],
+            wrapped_key: vec![2],
+            signature: [3; 64],
+        }],
+    };
+    connection.execute("INSERT INTO job_records (execution_id, flow_id, record_location, landing_marker, landing_phase, landing_decision, discard_retention_deadline, publication_descriptor_json, captured_project_id, captured_ticket_id, captured_stage_number) VALUES (?1, ?2, '', 1, 'done', 'discarded', ?3, ?4, 'project-1', 'ticket-1', 1)", (execution.to_string(), flow.to_string(), i64::MAX, serde_json::to_string(&descriptor).unwrap())).await.unwrap();
+
+    let values = [
+        ("schema_version", "6".to_owned()),
+        ("flow_id", flow.to_string()),
+        ("execution_id", execution.to_string()),
+        ("project_id", "project-1".into()),
+        ("ticket_id", "ticket-1".into()),
+        ("stage_number", "1".into()),
+        ("outcome", "Aborted".into()),
+    ];
+    let schema = Arc::new(Schema::new_with_metadata(
+        values
+            .iter()
+            .map(|(name, _)| Field::new(*name, DataType::Utf8, false))
+            .collect::<Vec<_>>(),
+        Metadata::from([("yach.job_record.schema_version".to_string(), "6".to_string())]),
+    ));
+    let columns: Vec<ArrayRef> = values
+        .iter()
+        .map(|(_, value)| Arc::new(StringArray::from(vec![value.as_str()])) as ArrayRef)
+        .collect();
+    let batch = RecordBatch::try_new(schema.clone(), columns).unwrap();
+    let parquet_path = temp.path().join("fixture.parquet");
+    let mut writer = ArrowWriter::try_new(std::fs::File::create(&parquet_path).unwrap(), schema, None).unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+    let plaintext = std::fs::read(parquet_path).unwrap();
+
+    let owner = UserId([5; 32]);
+    let key = PublicKey([6; 32]);
+    let signed = SignedBody {
+        body: GenesisDescriptor {
+            domain: DomainId([4; 32]),
+            kind: ChainKind::Personal,
+            owner_user: owner,
+            owner_root: key,
+            creator_machine: key,
+            initial_roster: vec![(key, 1)],
+            rules_version: 1,
+        },
+        signer: key,
+        sig: [0; 64],
+    };
+    let enclave = crate::enclave::descriptor_test_service(CreatorDescriptorState::Created {
+        descriptor: CreatorDescriptor {
+            signed_bytes: serde_json::to_vec(&signed).unwrap(),
+            fingerprint: GenesisFingerprint([0; 32]),
+        },
+    });
+    let (tickets, mut ticket_requests) = crate::ticket::test_service_channel();
+    let ticket_context =
+        json!({ "ticket_id": ticket_id.clone(), "project_id": project_id.clone(), "publication_pin": null });
+    tokio::spawn(async move {
+        while let Some(request) = ticket_requests.recv().await {
+            assert!(matches!(
+                request.payload,
+                TicketRequestPayload::ReadPublicationContext { .. }
+            ));
+            let _ = request
+                .reply_to
+                .send(Ok(TicketResponse::PublicationContextRead {
+                    context: serde_json::from_value(ticket_context.clone()).unwrap(),
+                }));
+        }
+    });
+    let ticket = Ticket {
+        id: ticket_id,
+        project_id: project_id.clone(),
+        title: "Ticket".into(),
+        work_instruction: None,
+        state: TicketState::Active,
+        current_stage: 2,
+        entries: Vec::new(),
+    };
+    let (sender, mut bus) = MockBus::new(8);
+    let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test".into()));
+    let (_, requests) = mpsc::channel(4);
+    let (broadcasts, _) = mpsc::channel(4);
+    let mut actor = Actor::new(
+        temp.path().to_path_buf(),
+        fixture_settings(),
+        requests,
+        broadcasts,
+        ServiceReader::from_published_test_service(tickets),
+        context,
+    )
+    .with_enclave(ServiceReader::from_published_test_service(enclave));
+
+    for with_report in [false, true] {
+        if with_report {
+            connection.execute("INSERT INTO job_record_verification_reports (execution_id, record_root, source_domain_id, signed_bytes, event_id, report_reference, source_proof_reference) VALUES (?1, ?2, 'source', ?3, 'event', ?4, ?5)", (execution.to_string(), hash.to_hex().to_string(), vec![1_u8], vec![2_u8], vec![3_u8])).await.unwrap();
+        }
+        let (reply, result) = oneshot::channel();
+        let mut captures = JoinSet::new();
+        let mut reads = JoinSet::new();
+        let mut attaches = JoinSet::new();
+        actor
+            .handle_message(
+                ProjectRequest {
+                    payload: ProjectRequestPayload::ReadPublicationRecords {
+                        flow_id: publication_flow,
+                        execution_id: publication_execution,
+                        execution_root: mount.clone(),
+                        project_id: project_id.clone(),
+                    },
+                    reply_to: reply,
+                },
+                &mut captures,
+                &mut reads,
+                &mut attaches,
+            )
+            .await;
+        let request = bus
+            .expect_request::<TicketDomain, TicketRequest>(Duration::from_secs(5))
+            .await;
+        assert!(matches!(request.payload, TicketRequestPayload::GetTicket { .. }));
+        request
+            .reply_to
+            .send(Ok(TicketResponse::TicketFound { ticket: ticket.clone() }))
+            .unwrap();
+        let request = bus
+            .expect_request::<MachineDomain, MachineRequest>(Duration::from_secs(5))
+            .await;
+        assert!(matches!(request.payload, MachineRequestPayload::ReadContent { .. }));
+        request
+            .reply_to
+            .send(Ok(MachineResponse::ContentBytes {
+                bytes: ciphertext.clone(),
+            }))
+            .unwrap();
+        let request = bus
+            .expect_request::<MachineDomain, MachineRequest>(Duration::from_secs(5))
+            .await;
+        assert!(matches!(request.payload, MachineRequestPayload::DecryptContent { .. }));
+        request
+            .reply_to
+            .send(Ok(MachineResponse::ContentDecrypted {
+                plaintext: plaintext.clone(),
+            }))
+            .unwrap();
+        let response = result.await.unwrap().unwrap();
+        let crate::project::ProjectResponse::PublicationRecordsRead { snapshot } = response else {
+            panic!("unexpected response")
+        };
+        assert_eq!(snapshot.origin_owner_user, owner);
+        assert_eq!(snapshot.records.len(), 1);
+        if with_report {
+            assert!(
+                matches!(&snapshot.records[0].attestation, PublicationAttestation::Attested {
+                report_reference: Some(report), source_proof_reference: Some(proof), signed_bytes: Some(signed)
+            } if report == &[2] && proof == &[3] && signed == &[1])
+            );
+        } else {
+            assert!(matches!(
+                &snapshot.records[0].attestation,
+                PublicationAttestation::Unattested
+            ));
+        }
+    }
 }
 
 #[tokio::test]
@@ -288,6 +2695,11 @@ fn delegated_control_rejects_a_different_authenticated_controller() {
             controller: controller.clone(),
             delegation_id: id,
             decision: LandingOutcome::Accepted,
+            disposition: crate::project::messages::DelegatedDisposition::Accepted {
+                blob_uri: ["iroh-blob://", &"00".repeat(32)].concat(),
+                blob_hash: aves::coordination::BlobHash([0; 32]),
+                schema_version: 1,
+            },
         },
     ] {
         assert!(matches!(
@@ -338,6 +2750,7 @@ fn shared_project_serialization_omits_machine_local_binding() {
         name: "Project".into(),
         local_binding: Some(crate::project::types::ProjectLocalBinding {
             root: Some("/private/root".into()),
+            logo: None,
         }),
         created_at: 1,
         machine_kind: crate::project::ProjectMachineKind::UserRepository,
@@ -401,7 +2814,135 @@ fn fixture_settings() -> UserSettings {
         .unwrap();
     let mut config = StackedConfig::with_defaults();
     config.add_layer(user);
-    UserSettings::from_config(config).unwrap()
+    UserSettings::from_config_and_home_dir(config, None).unwrap()
+}
+
+struct MemberMachineSigner(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+#[async_trait::async_trait]
+impl aves::coordination::CoordinationSigningService for MemberMachineSigner {
+    async fn sign_machine_record(
+        &self,
+        input: aves::coordination::messages::SignMachineRecordInput,
+    ) -> Result<aves::coordination::messages::SignedMachineRecordOutput, aves::coordination::CoordinationError> {
+        use aves::coordination::{CoordinationEventId, SignableMachineRecord, SignedBody};
+        let SignableMachineRecord::MachineSelfRegistration(body) = input.record else {
+            panic!("unexpected machine record")
+        };
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let signer = body.machine_key;
+        Ok(aves::coordination::messages::SignedMachineRecordOutput {
+            signed_bytes: serde_json::to_vec(&SignedBody {
+                body,
+                signer,
+                sig: [4; 64],
+            })
+            .unwrap(),
+            event_id: CoordinationEventId::from_bytes([5; 32]),
+        })
+    }
+}
+
+#[tokio::test]
+async fn rootless_member_machine_registration_uses_machine_signing_only() {
+    use aves::coordination::{DomainId, MachineId, MemberMachineSelfRegistration, PublicKey, UserId};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let signer: Arc<dyn aves::coordination::CoordinationSigningService> = Arc::new(MemberMachineSigner(calls.clone()));
+    let work = super::MemberWork {
+        config_dir: std::path::PathBuf::new(),
+        context: BusRpcContext::unavailable(),
+        machine_signer: Some(ServiceReader::from_published_test_service(signer)),
+        root_signer: None,
+        enclave: None,
+        auth: None,
+        sharing_bootstrap_descriptors: None,
+    };
+    let key = PublicKey([6; 32]);
+    let registration = MemberMachineSelfRegistration {
+        domain: DomainId([1; 32]),
+        member: UserId([2; 32]),
+        machine: MachineId(key.0),
+        machine_key: key,
+        revision: 1,
+    };
+    let signed = work
+        .sign_machine_registration(registration.domain, registration)
+        .await
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(work.root_signer.is_none());
+    assert_eq!(signed.signer, key);
+}
+
+#[test]
+fn rejected_split_keeps_the_previous_committed_roster_values() {
+    use aves::coordination::messages::{SubmissionRejectionReason, SubmissionStatus};
+    use aves::coordination::{
+        EffectiveValidator, Height, MachineId, MemberPowerRecord, MemberValidatorSplitRecord, PublicKey, UserId,
+        ValidatorSplitPart,
+    };
+    let member = UserId([8; 32]);
+    let machine = MachineId(PublicKey([7; 32]).0);
+    let other_machine = PublicKey([9; 32]);
+    let status = super::MemberWork::split_submission_status(SubmissionStatus::Rejected {
+        reason: SubmissionRejectionReason::InvalidPayload,
+        height: Height(5),
+    });
+    let participation = super::MemberWork::participation_from_committed(
+        Some(MemberPowerRecord {
+            member,
+            revision: 3,
+            total: 12,
+        }),
+        Some(MemberValidatorSplitRecord {
+            member,
+            revision: 2,
+            splits: vec![ValidatorSplitPart { machine, parts: 4 }],
+        }),
+        status,
+        member,
+        vec![
+            EffectiveValidator {
+                machine_key: PublicKey(machine.0),
+                voting_power: 12,
+                member,
+            },
+            EffectiveValidator {
+                machine_key: other_machine,
+                voting_power: 7,
+                member: UserId([3; 32]),
+            },
+        ],
+        None,
+    );
+    assert_eq!(
+        participation.status,
+        crate::project::types::MemberParticipationStatus::Rejected
+    );
+    assert_eq!(participation.total_power, 12);
+    assert_eq!(participation.my_split, vec![(machine, 4)]);
+    assert_eq!(participation.effective_weights, vec![(machine, 12)]);
+    assert_eq!(participation.halted, None);
+}
+
+#[test]
+fn halted_roster_is_reported_separately_from_effective_weights() {
+    use aves::coordination::{ChainHalted, UserId};
+    let participation = super::MemberWork::participation_from_committed(
+        None,
+        None,
+        crate::project::types::MemberParticipationStatus::Committed,
+        UserId([8; 32]),
+        Vec::new(),
+        Some(ChainHalted::NoEligibleValidators),
+    );
+    assert!(participation.effective_weights.is_empty());
+    assert_eq!(participation.halted, Some(ChainHalted::NoEligibleValidators));
+    assert!(participation.halted_message.is_some());
 }
 
 #[tokio::test]
@@ -641,6 +3182,7 @@ async fn pack_request_checks_grant_and_wants_before_project_binding() {
         workspace_mappings: Vec::new(),
     };
     let manifest = DelegationManifest {
+        purpose: Default::default(),
         project_id: "missing-project".into(),
         controller: other.clone(),
         executor: recipient.clone(),
@@ -649,6 +3191,7 @@ async fn pack_request_checks_grant_and_wants_before_project_binding() {
         definition,
         interactive_launch: None,
         interactive_subject: None,
+        context: None,
         session_name: None,
         transfer_grants: vec![TransferGrant {
             transfer_id,

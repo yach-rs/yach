@@ -26,9 +26,16 @@ Owns the Publishing bus domain: the pusher node kinds a ticket's final publicati
 - **Grants are checked at operation start**, independently of profile selection. A deleted credential leaves a missing reference, never a fallback identity.
 - **Configured is not authenticated.** Provider facts describe configuration only; they never prove that a push will authenticate.
 
+## YachShare provider contracts
+
+- Durable intent state goes through `IntentStore`. A provider never writes intent rows directly, and the generic worker never branches on a provider name.
+- Recovery uses the provider's `reconcile` and `reconcile_coverage` hooks. The defaults are `Uncertain` and `Complete`; only a provider with a real status source overrides them.
+- Signed bytes are persisted before submission. A retry resubmits stored bytes and never re-signs.
+- Success is reported only after the chain reports `Committed`.
+
 ## Tests
 
-`cargo test publishing::actor::tests`. The domain's actor tests live in `actor/tests.rs`; provider and operations unit tests live with their own modules. Use trait mocks, never concrete provider fixtures.
+Test path: `publishing::actor::tests`, run through the [root](../../../AGENTS.md) Makefile gate. The domain's actor tests live in `actor/tests.rs`; provider and operations unit tests live with their own modules. Use trait mocks, never concrete provider fixtures.
 
 ## Adjudicated gaps
 

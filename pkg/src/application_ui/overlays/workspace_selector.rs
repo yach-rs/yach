@@ -31,68 +31,98 @@ const CAPTION_HEIGHT: f32 = 24.0;
 const CORNER: f32 = 18.0;
 
 const MONITOR_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg>"#;
+// Lucide message-circle, supplied by gpui-kit-assets but not in its default icon set.
+const CHAT_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719"/></svg>"#;
 const BOT_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>"#;
 const TERMINAL_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/></svg>"#;
 const WRENCH_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>"#;
-/// The workspace the pendant offers; Workshop is shown but not yet available.
+const USER_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M12 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10Zm0 2c-5.33 0-9 2.69-9 6v2h18v-2c0-3.31-3.67-6-9-6Z"/></svg>"#;
+const REPORTS_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3v17h17"/><path d="M8 16v-4M12 16V7M16 16v-6M20 16V5"/></svg>"#;
+/// The workspaces offered by the pendant.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum WorkspaceChoice {
     Machine,
+    Chat,
     Agents,
+    Myself,
     Terminal,
     Workshop,
+    Reports,
 }
 
 impl WorkspaceChoice {
-    const ALL: [Self; 4] = [Self::Machine, Self::Agents, Self::Terminal, Self::Workshop];
+    const ALL: [Self; 7] = [
+        Self::Machine,
+        Self::Chat,
+        Self::Terminal,
+        Self::Agents,
+        Self::Workshop,
+        Self::Reports,
+        Self::Myself,
+    ];
 
     fn id(self) -> &'static str {
         match self {
             Self::Machine => "workspace-machine",
+            Self::Chat => "workspace-chat",
             Self::Agents => "workspace-agents",
+            Self::Myself => "workspace-myself",
             Self::Terminal => "workspace-terminal",
             Self::Workshop => "workspace-workshop",
+            Self::Reports => "workspace-reports",
         }
     }
 
     fn name(self) -> &'static str {
         match self {
             Self::Machine => labels::MACHINE,
+            Self::Chat => labels::CHAT,
             Self::Agents => labels::AGENTS,
+            Self::Myself => labels::MYSELF,
             Self::Terminal => labels::TERMINAL,
             Self::Workshop => labels::WORKSHOP,
+            Self::Reports => labels::REPORTS,
         }
     }
 
     fn description(self) -> &'static str {
         match self {
             Self::Machine => labels::MACHINE_DESCRIPTION,
+            Self::Chat => labels::CHAT_DESCRIPTION,
             Self::Agents => labels::AGENTS_DESCRIPTION,
+            Self::Myself => labels::MYSELF_DESCRIPTION,
             Self::Terminal => labels::TERMINAL_DESCRIPTION,
             Self::Workshop => labels::WORKSHOP_DESCRIPTION,
+            Self::Reports => labels::REPORTS_DESCRIPTION,
         }
     }
 
     fn accessibility_label(self) -> &'static str {
         match self {
             Self::Machine => labels::SELECT_MACHINE,
+            Self::Chat => labels::SELECT_CHAT,
             Self::Agents => labels::SELECT_AGENTS,
+            Self::Myself => labels::SELECT_MYSELF,
             Self::Terminal => labels::SELECT_TERMINAL,
             Self::Workshop => labels::SELECT_WORKSHOP,
+            Self::Reports => labels::SELECT_REPORTS,
         }
     }
 
     fn icon(self) -> Icon {
         Icon::default().data(match self {
             Self::Machine => MONITOR_ICON,
+            Self::Chat => CHAT_ICON,
             Self::Agents => BOT_ICON,
+            Self::Myself => USER_ICON,
             Self::Terminal => TERMINAL_ICON,
             Self::Workshop => WRENCH_ICON,
+            Self::Reports => REPORTS_ICON,
         })
     }
 
-    fn available(self) -> bool {
-        !matches!(self, Self::Workshop)
+    fn available(self, workshop_visible: bool) -> bool {
+        !matches!(self, Self::Workshop) || workshop_visible
     }
 }
 
@@ -128,6 +158,7 @@ pub(crate) struct WorkspaceSelectorOverlay {
     focus_handle: FocusHandle,
     focus_observers: Vec<Subscription>,
     focus_observers_registered: bool,
+    workshop_visible: bool,
 }
 
 impl WorkspaceSelectorOverlay {
@@ -142,6 +173,7 @@ impl WorkspaceSelectorOverlay {
             focus_handle: cx.focus_handle(),
             focus_observers: Vec::new(),
             focus_observers_registered: false,
+            workshop_visible: false,
         }
     }
 
@@ -150,6 +182,11 @@ impl WorkspaceSelectorOverlay {
             self.selected = selected;
             cx.notify();
         }
+    }
+
+    pub(crate) fn set_workshop_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.workshop_visible = visible;
+        cx.notify();
     }
 
     pub(crate) fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
@@ -281,8 +318,8 @@ impl Render for WorkspaceSelectorOverlay {
 }
 
 impl WorkspaceSelectorOverlay {
-    fn select(choice: WorkspaceChoice, cx: &mut Context<Self>) {
-        if choice.available() {
+    fn select(&self, choice: WorkspaceChoice, cx: &mut Context<Self>) {
+        if choice.available(self.workshop_visible) {
             cx.emit(WorkspaceSelectorEvent::Selected(choice));
         }
     }
@@ -310,11 +347,11 @@ impl WorkspaceSelectorOverlay {
             .text_size(px(12.0))
             .text_color(text_color)
             .when(selected, |cell| cell.bg(active))
-            .when(!choice.available(), |cell| cell.opacity(0.4))
-            .when(choice.available() && !selected, |cell| {
+            .when(!choice.available(self.workshop_visible), |cell| cell.opacity(0.4))
+            .when(choice.available(self.workshop_visible) && !selected, |cell| {
                 cell.cursor_pointer().hover(move |cell| cell.bg(hover))
             })
-            .on_click(cx.listener(move |_, _, _, cx| Self::select(choice, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.select(choice, cx)))
             .child(choice.icon().with_size(px(16.0)).text_color(icon_color))
             .child(choice.name())
     }
@@ -326,11 +363,11 @@ impl WorkspaceSelectorOverlay {
             .icon(choice.icon())
             .accessibility_label(choice.accessibility_label())
             .selected(selected)
-            .disabled(!choice.available())
+            .disabled(!choice.available(self.workshop_visible))
             .w(px(COMPACT_CELL.0))
             .h(px(COMPACT_CELL.1))
             .rounded(px(12.0))
-            .on_click(cx.listener(move |_, _, _, cx| Self::select(choice, cx)));
+            .on_click(cx.listener(move |this, _, _, cx| this.select(choice, cx)));
         if selected { button.primary() } else { button.ghost() }
     }
 

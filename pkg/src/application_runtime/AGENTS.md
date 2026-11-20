@@ -21,7 +21,7 @@ Owns CLI parsing/commands, configuration registration, logging, instance ownersh
 - Install stdout tracing once before backend startup for all modes. Preserve INFO/verbose DEBUG and relevant dependency filters; do not add a second logger.
 - Use the shared `utils/error.rs::YachError` and typed conversions, not a new infrastructure-wide error enum.
 - All Yach-authored display text and formatted diagnostics outside tracing use [application_ui/labels](../application_ui/labels/AGENTS.md), including native activation failures. Keep machine names, socket paths, protocol identifiers, and configuration keys stable and non-translatable. Only the text catalog may be imported from shared UI here.
-- Canonical validation: `direnv exec . make zedy` (runs fmt, check, lint, test, build). Use individual `cargo` targets for faster iteration during development.
+- Validation gate: `direnv exec . make zedy` (runs fmt, check, lint, test, build). Use Makefile targets only, never bare `cargo` commands; see the [root rules](../../../AGENTS.md).
 
 ## CLI
 

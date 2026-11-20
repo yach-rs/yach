@@ -2,7 +2,7 @@
 title: Project Domain
 description: Bus domain owning user-handed-over Git projects, offline JSON-Schema slots, two-layer canvas scripts and the workspace intent, roots, checkpoints and Parquet landing records that back commit-back.
 type: architecture
-updated: 2026-11-17
+updated: 2026-11-20
 references:
   - pkg/src/project/domain.rs
   - pkg/src/project/handle.rs
@@ -30,6 +30,9 @@ references:
   - pkg/src/project/workspace/intent.rs
   - pkg/src/project/workspace/AGENTS.md
   - pkg/migrations/0067_gate_quorum.sql
+  - pkg/migrations/0072_project_logo.sql
+  - pkg/src/project/local_binding.rs
+  - pkg/src/project/canvas_context.rs
 ---
 
 Project is the Yach bus domain for a user-handed-over Git repository and the per-project metadata that flows, gates and canvases read. It owns the project record, the offline JSON-Schema slot catalogue, the permission-set catalogue, the two-layer canvas script store (global defaults and project overrides), and the workspace intent, root, checkpoint and Parquet landing artefacts that feed commit-back.
@@ -76,6 +79,21 @@ A reviewer — an agent review flow or Sonya reconciliation — works in the sta
 
 For a stage that ran on another machine, `PrepareStageReviewWorkspace` resolves the delegation by execution id and requires the fetched result to be `done`. It then validates the frozen terminal evidence — flow id, execution id, and every lifecycle correlation must match the requested stage run — and imports the result commit as **objects only, without publishing a ref**: into the bound project when it has a local root (`GitCommit` intent source), otherwise into the transfer store (`TransferCommit`). The delegation's existing columns carry the local materialization phase (`absent` → `prepared` → `ready`) and the ready root id; the result effect stays `pending`/`done` and is not repurposed. A `ready` root is reused exactly as it is, so reviewer edits are never reset.
 
+## Project logo and read checks
+
+**Logo.** The logo is a machine-local fact stored in `project_local_bindings.logo_path` (migration `0072`). The privileged `setProjectLogo { project_id, logo_path }` resolves the one explicitly chosen absolute file, including symlinks and paths outside the project. It accepts static PNG, JPEG, GIF and WebP, reusing Profile's bounded regular-file read and image normalization to write a PNG in the configuration directory before storing that path. The resolved file is opened without following a replacement symlink. Profile itself remains limited to PNG and JPEG. Refusal leaves the previous selection intact; `None` clears it. The native single-file chooser does not scan directories, and cancel makes no change.
+
+**Load.** The masthead (`dashboard_ui/masthead.rs`) reads the config-owned copy through `confined_logo` on refresh; it never rereads the selected source. Existing paths under the bound project root remain readable without importing or scanning them. The confined walk refuses symlinks, requires a regular file, caps bytes, and decodes one bounded frame. Missing, unsafe or undecodable images fall back to the monogram.
+
+**`readProjectChecks { project_id }`** returns `ProjectChecksRead { readiness, pushers, branch, comparison_base }`, assembled in `canvas_context.rs`. Each check is derived from its own source, not from the canvas context's hard-coded values:
+
+- **Project root, comparison base, machine:** local-root validation, the persisted base, and a successful `readMachineStatus`.
+- **Network:** `Available` only when the Machine peer input exists, the native peer connectivity gate is on, and the published transport carries a gossip handle. This shows only that this machine's transport is up. It never implies peer reachability or internet access.
+- **Pusher:** from the project's linked publishing profiles. `Unavailable` when the read fails, a profile is unavailable, or its facts do not match. `NotChosen` only when the read succeeded and no profile is linked. Otherwise `Available`. This is configuration only; credentials are not checked.
+- **Branch:** `checked_out_branch`, read only when the root is available. The comparison base is returned separately and is never shown as the branch.
+
+**Handler layout.** `project/actor.rs` holds the actor loop and the request router. Operation bodies are `impl Actor` methods in sibling files, for example `local_binding.rs` (logo) and `canvas_context.rs` (read checks).
+
 ## Terminal does not mean landed
 
 `ReadStageLanding` returns `ProjectLandingState::Landed { landing }`, `NotLanded { reason }`, or `Unavailable`. The `reason` is `Option<String>`; it is populated only when the read path knows why the state is not `Landed` and is `None` when the read path cannot say. A Flow reaching a terminal status does not produce a `Landed` state — `landing` runs after the durable terminal snapshot, writes the Parquet record, and archives the workspace. The archive is physically created before or alongside the Parquet record; the durable `Landed` record and index row are required before commit-back will serve it, even if the archive directory already exists on disk. `CommitBackStage` rejects any execution whose state is not `Landed` with `CommitBackReleased`. Ticket must distinguish "Flow finished" from "evidence is durable and replayable" through this call; the two are not the same event.
@@ -104,3 +122,4 @@ The project's change map joins gate evidence to its landings by **exact matching
 - [App-owned checkpoints](../concepts/app-owned-checkpoints.md) — why Flow stores no checkpoint of its own when an intent exists.
 - [Job records](../concepts/job-records.md) — the Parquet v6 record Project lands for each archived execution.
 - [Permission sets](../concepts/permission-sets.md) — project-local capability definitions.
+- [Project sharing](project-sharing.md) — collective binding, shared stories and received-story pins.

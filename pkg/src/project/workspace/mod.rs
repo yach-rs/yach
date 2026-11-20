@@ -12,25 +12,32 @@ mod agent_repository;
 mod caches;
 pub(crate) mod codeowners;
 mod commit_back;
+mod execution_effects;
+mod git_link;
 mod git_reads;
 mod hook;
+mod hook_landing;
+mod hook_release;
 mod intent;
 mod jj;
 mod landing;
+mod landing_record;
+mod landing_worker;
 mod publish;
 mod recipient;
 pub(super) use publish::PublishedRecord;
 mod record;
 mod retention;
 mod roots;
-pub(super) use agent_repository::ensure_sonya_repository;
+pub(super) use agent_repository::ensure_agent_repository;
 #[cfg(test)]
 pub(crate) use commit_back::WorkspaceService;
 pub(crate) use commit_back::commit_back;
 pub use git_reads::{ProjectDirtyCount, ProjectGitHistory, ProjectHistoryEvidence, ProjectRefComparison};
 pub(crate) use git_reads::{checked_out_branch, compare_ref, read_dirty_count, read_history, supported_root};
 pub(crate) use hook::git_head;
-pub(crate) use hook::{ExecutionLandingRequest, YachWorkspaceHook, run_landing_worker_with_results};
+pub(crate) use hook::{YachWorkspaceHook, canonical_execution_blob_uri};
+pub(crate) use hook_landing::ExecutionLandingRequest;
 pub(crate) use intent::WorkspaceAgentIdentity;
 pub(crate) use intent::{
     HandedOverProjectRoot, ReviewParent, WorkspaceCancelMode, WorkspaceIntent, WorkspaceIntentSource, WorkspaceOwner,
@@ -39,8 +46,10 @@ pub(crate) use intent::{
 use jj::{archive_landing, checkpoint as checkpoint_jj, discard_workspace, takeoff as takeoff_jj};
 pub(in crate::project) use landing::begin as begin_landing;
 pub(in crate::project) use landing::record_first_terminal_evidence;
+pub(crate) use landing_worker::run_landing_worker_with_results;
 pub(crate) use recipient::issue_record_recipient;
 pub use record::RecordColumns;
+pub(super) use record::RecordReadContext;
 pub(crate) use record::read_columns;
 pub(crate) use record::{AgentIdentity, JobRecord, JobRecordStore, NodeCorrelation, WorkIdentity};
 pub(crate) use retention::sweep_expired_records;
@@ -102,6 +111,9 @@ pub enum WorkspaceError {
     /// A jj-lib operation failed while constructing a local execution workspace.
     #[error("{}", labels::JJ_FAILED)]
     Jj(#[source] Box<dyn StdError + Send + Sync>),
+    /// A linked execution worktree could not be registered, indexed or removed.
+    #[error("{}", labels::GIT_LINK_FAILED)]
+    GitLink(#[source] Box<dyn StdError + Send + Sync>),
     /// Accessing a workspace path failed.
     #[error("{}", labels::JJ_IO_FAILED)]
     JjIo {
@@ -130,6 +142,9 @@ pub enum WorkspaceError {
     /// A frozen publication descriptor is unreadable or structurally invalid.
     #[error("{}", labels::JOB_RECORD_DESCRIPTOR_INVALID)]
     JobRecordDescriptorInvalid,
+    /// A delegated landing disposition conflicts with its already-signed effect.
+    #[error("{}", labels::DELEGATED_DISPOSITION_CONFLICT)]
+    DelegatedDispositionConflict,
     /// A frozen publication descriptor names another execution or format version.
     #[error("{}", labels::JOB_RECORD_DESCRIPTOR_MISMATCH)]
     JobRecordDescriptorMismatch,
@@ -252,9 +267,11 @@ impl WorkspaceError {
             Self::RootRecordNotFound => "root_record_not_found",
             Self::RootGitCommitKeyInvalid => "root_git_commit_key_invalid",
             Self::Jj(_) => "jj",
+            Self::GitLink(_) => "git_link",
             Self::JjIo { .. } => "jj_io",
             Self::JobRecord(_) => "job_record",
             Self::JobRecordExecutionMismatch => "job_record_execution_mismatch",
+            Self::DelegatedDispositionConflict => "delegated_disposition_conflict",
             Self::JobRecordIncompleteMarker => "job_record_incomplete_marker",
             Self::JobRecordNonterminal => "job_record_nonterminal",
             Self::JobRecordWorker(_) => "job_record_worker",

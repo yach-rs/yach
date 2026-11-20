@@ -4,25 +4,28 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use aves::bus::BusRpcContext;
-use aves::flow::{FlowExecutionId, FlowId};
+use aves::flow::{FlowExecutionId, FlowId, GetFlowInput, dispatch_get_flow};
 use aves::runtime::ServiceReader;
 use aves::utils::database::connect_database;
 use corv::{DiscussSessionId, DiscussStreamingService};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::task::{JoinError, JoinSet};
 use uuid::Uuid;
 
-use crate::application_ui::labels::session_names;
-use crate::gate::{GatePolicySelection, GateSudoService};
-use crate::project::{GetProjectInput, ProjectError, ProjectSudoService, dispatch_get_project};
+use crate::gate::{GateSudoService, StageRunBasis};
+use crate::project::{
+    EnsureMode, EnsureSonyaScopeSessionInput, GetProjectInput, ProjectError, ProjectSudoService, SonyaScope,
+    dispatch_ensure_sonya_scope_session, dispatch_get_project,
+};
 use crate::utils::database::open_local_db;
 
 use super::capabilities::CapabilityStore;
 use super::completion::SequenceEvent;
+use super::compose::{graph_contains_pin, validate_instruction_definitions};
 use super::domain::TicketSudoService;
 use super::engine::{LANDING_RETRY_DELAY, SequenceResult, SequenceWork, StageRun, SudoEffects};
 use super::handle::ServiceReaders;
-use super::interactive_node::reconcile_sonya;
+use super::interactive_node::{reconcile_sonya, resolve_sonya_provider, stage_sonya_provider};
 use super::launch::MissingChild;
 use super::messages::{
     LaunchCurrentStageInput, ReconcileSequencesInput, TicketBroadcast, TicketRequest, TicketRequestPayload,
@@ -32,13 +35,13 @@ use super::reconcile::Services as ReconcileServices;
 use super::review::{self, MessagingRequest, RetryRequest};
 use super::session::SessionStore;
 use super::types::{
-    ChildSource, EntryStatus, FinishedStage, InteractiveConfig, ProjectId, PublicationContext, SequenceDefinition,
-    StageDefinition, StageIdentity, Ticket, TicketEntry, TicketError, TicketId, TicketShapeError, TicketState,
+    ChildSource, EntryStatus, FinishedStage, ProjectId, PublicationContext, PublicationPin, SequenceDefinition,
+    StageIdentity, StageLaunch, Ticket, TicketEntry, TicketError, TicketId, TicketShapeError, TicketState,
 };
 use super::{approve, capture, engine, launch, messages, placement, reconcile, settle, shape, values};
 
 type Reply = oneshot::Sender<Result<TicketResponse, TicketError>>;
-type LaunchResult = Result<(StageIdentity, FlowId, FlowExecutionId), TicketError>;
+type LaunchResult = Result<(StageIdentity, StageLaunch), TicketError>;
 type LaunchCompletion = (TicketId, Option<StageIdentity>, Reply, LaunchResult);
 pub(super) type ShapeCompletion = (TicketId, Reply, Result<(), TicketError>);
 type ValidationCompletion = (TicketRequest, Result<(), ProjectError>);
@@ -92,6 +95,7 @@ pub(super) enum OperationCompletion {
 }
 
 const CREATE_TICKET: &str = include_str!("queries/create_ticket.sql");
+const PUBLICATION_PIN: &str = include_str!("queries/publication_pin.sql");
 const TICKET_BY_CREATION_KEY: &str = include_str!("queries/ticket_by_creation_key.sql");
 const INSERT_SHAPE_HISTORY: &str = include_str!("queries/insert_shape_history.sql");
 const CREATE_STAGE: &str = include_str!("queries/create_stage.sql");
@@ -116,6 +120,8 @@ pub(super) struct Actor {
     sequence_events: mpsc::Receiver<SequenceEvent>,
     ready_sessions: HashSet<DiscussSessionId>,
     messaging_requests: Arc<tokio::sync::Mutex<()>>,
+    pub(super) instruction_delivery: Arc<Mutex<()>>,
+    pub(super) interactive_start: Arc<Mutex<()>>,
 }
 
 impl Actor {
@@ -142,6 +148,8 @@ impl Actor {
             sequence_events,
             ready_sessions: HashSet::new(),
             messaging_requests: Arc::new(tokio::sync::Mutex::new(())),
+            instruction_delivery: Arc::new(tokio::sync::Mutex::new(())),
+            interactive_start: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -160,6 +168,14 @@ impl Actor {
                 }
                 TicketRequestPayload::CancelTicket { .. } => {
                     self.answer_cancel(request, &work.launching).await;
+                    return;
+                }
+                TicketRequestPayload::ApproveStage {
+                    run: StageRunBasis::Conversation,
+                    ..
+                } => {
+                    self.start_conversation_approval(request, &mut work.operations)
+                        .await;
                     return;
                 }
                 TicketRequestPayload::LaunchCurrentStage { .. } | TicketRequestPayload::RecoverMissingStage { .. } => {
@@ -195,6 +211,11 @@ impl Actor {
                     self.start_placement(request, &mut work.operations, &work.launching);
                     return;
                 }
+                TicketRequestPayload::StartInteractiveSession { .. }
+                | TicketRequestPayload::TickInteractiveSession { .. } => {
+                    self.start_interactive_operation(request, &mut work.operations);
+                    return;
+                }
                 TicketRequestPayload::CreateTicket { .. } | TicketRequestPayload::CreateJustDoIt { .. } => {
                     self.start_validation(request, &mut work.operations);
                     return;
@@ -214,7 +235,42 @@ impl Actor {
                 _ => {}
             }
         }
+        let provider = match &request.payload {
+            TicketRequestPayload::CreateJustDoIt { provider, .. } => Some(provider.clone()),
+            TicketRequestPayload::CreateTicket { entries, .. } => entries.first().and_then(stage_sonya_provider),
+            _ => None,
+        };
         let result = self.answer_message(request.payload).await;
+        if let Ok(TicketResponse::TicketCreated { ticket } | TicketResponse::JustDoItCreated { ticket }) = &result {
+            let ticket_id = ticket.id.clone();
+            let project_id = ticket.project_id.clone();
+            let context = self.bus_context.clone();
+            work.operations.spawn(async move {
+                let provider = resolve_sonya_provider(&context, &project_id, provider).await;
+                if let Ok(Some(provider)) = provider {
+                    if let Err(error) = dispatch_ensure_sonya_scope_session(
+                        &context,
+                        EnsureSonyaScopeSessionInput {
+                            scope: SonyaScope::Ticket {
+                                ticket_id: ticket_id.clone(),
+                            },
+                            mode: EnsureMode::Reserve,
+                            provider,
+                            tooling: Default::default(),
+                        },
+                    )
+                    .await
+                    {
+                        tracing::warn!(%error, ticket_id = %ticket_id.0, "Failed to reserve ticket Sonya session");
+                    }
+                } else {
+                    tracing::warn!(ticket_id = %ticket_id.0, ?provider, "Unable to resolve ticket Sonya provider");
+                }
+                let _ = request.reply_to.send(result);
+                OperationCompletion::Complete
+            });
+            return;
+        }
         let _ = request.reply_to.send(result);
     }
 
@@ -225,8 +281,20 @@ impl Actor {
                     project_id,
                     title,
                     entries,
+                    publication_pin,
+                    creation_key,
+                    work_instruction,
                 } => {
-                    let ticket = self.create_ticket(project_id, title, entries).await?;
+                    let ticket = self
+                        .create_ticket(
+                            project_id,
+                            title,
+                            entries,
+                            publication_pin,
+                            creation_key,
+                            work_instruction,
+                        )
+                        .await?;
                     Ok(TicketResponse::TicketCreated { ticket })
                 }
                 TicketRequestPayload::CreateJustDoIt {
@@ -234,9 +302,10 @@ impl Actor {
                     title,
                     provider,
                     creation_key,
+                    work_instruction,
                 } => {
                     let ticket = self
-                        .create_just_do_it(project_id, title, provider, creation_key)
+                        .create_just_do_it(project_id, title, provider, creation_key, work_instruction)
                         .await?;
                     Ok(TicketResponse::JustDoItCreated { ticket })
                 }
@@ -277,11 +346,11 @@ impl Actor {
                 TicketRequestPayload::ApproveStage {
                     ticket_id,
                     stage_number,
-                    execution_id,
+                    run,
                 } => {
                     let ticket = self.get_ticket(&ticket_id).await?;
                     let gate = self.gate.get().ok_or(TicketError::NotFound)?;
-                    approve::approve(&self.config_dir, gate.as_ref(), &ticket, stage_number, execution_id).await?;
+                    approve::approve(&self.config_dir, gate.as_ref(), &ticket, stage_number, run).await?;
                     Ok(TicketResponse::StageApproved)
                 }
                 TicketRequestPayload::UpsertTicketValue { .. } => unreachable!(),
@@ -289,6 +358,19 @@ impl Actor {
                 TicketRequestPayload::RequestMessagingApproval { .. } => unreachable!(),
                 TicketRequestPayload::ListTickets { project_id } => Ok(TicketResponse::TicketsListed {
                     tickets: self.tickets_for_project(project_id.as_deref()).await?,
+                }),
+                TicketRequestPayload::SetTicketOrder {
+                    project_id,
+                    group,
+                    ticket_ids,
+                } => {
+                    let ticket_ids = self
+                        .set_ticket_order(&project_id, group, ticket_ids)
+                        .await?;
+                    Ok(TicketResponse::TicketOrderSet { ticket_ids })
+                }
+                TicketRequestPayload::ListTicketOrder { project_id } => Ok(TicketResponse::TicketOrderListed {
+                    orders: self.list_ticket_order(&project_id).await?,
                 }),
                 TicketRequestPayload::ListProjectTicketIds { project_id } => {
                     Ok(TicketResponse::ProjectTicketIdsListed {
@@ -327,18 +409,7 @@ impl Actor {
                 TicketRequestPayload::GetJoinOutcome { session_id } => Ok(TicketResponse::JoinOutcomeFound {
                     outcome: self.sessions().join_outcome(session_id).await?,
                 }),
-                TicketRequestPayload::StartInteractiveSession {
-                    stage,
-                    flow_id,
-                    execution_id,
-                    config,
-                    execution_root,
-                } => {
-                    let session_id = self
-                        .start_interactive_session(stage, flow_id, execution_id, config, execution_root)
-                        .await?;
-                    Ok(TicketResponse::InteractiveSessionStarted { session_id })
-                }
+                TicketRequestPayload::StartInteractiveSession { .. } => unreachable!(),
                 TicketRequestPayload::ListPermissionSets => Ok(TicketResponse::PermissionSetsListed {
                     permission_sets: self.capabilities().list_permission_sets().await?,
                 }),
@@ -375,19 +446,20 @@ impl Actor {
                 | TicketRequestPayload::SetCapabilityAssignment { .. }
                 | TicketRequestPayload::ResolveCapabilityAssignment { .. }
                 | TicketRequestPayload::AttachProjectCapabilities { .. } => unreachable!(),
-                TicketRequestPayload::TickInteractiveSession { flow_id, execution_id } => {
-                    Ok(TicketResponse::InteractiveSessionTicked {
-                        decision: self.tick_interactive_session(flow_id, execution_id).await?,
-                    })
-                }
+                TicketRequestPayload::TickInteractiveSession { .. } => unreachable!(),
                 TicketRequestPayload::CancelInteractiveSession { flow_id, execution_id } => {
-                    self.cancel_interactive_session(flow_id, execution_id)
+                    self.interactive_services()
+                        .cancel_interactive_session(flow_id, execution_id)
                         .await?;
                     Ok(TicketResponse::InteractiveSessionCancelled)
                 }
                 TicketRequestPayload::RecordInteractiveFailure { session_id, error } => {
                     self.ready_sessions.remove(&session_id);
-                    if let Err(error) = self.record_interactive_failure(session_id, error).await {
+                    if let Err(error) = self
+                        .interactive_services()
+                        .record_interactive_failure(session_id, error)
+                        .await
+                    {
                         self.interactive_failure_recording_failed = true;
                         return Err(error);
                     }
@@ -399,7 +471,10 @@ impl Actor {
                 }
                 TicketRequestPayload::GetInteractiveSessionRoot { session_id } => {
                     Ok(TicketResponse::InteractiveSessionRootFound {
-                        execution_root: self.interactive_session_root(session_id).await?,
+                        execution_root: self
+                            .interactive_services()
+                            .interactive_session_root(session_id)
+                            .await?,
                     })
                 }
             }
@@ -425,48 +500,35 @@ impl Actor {
         project_id: String,
         title: String,
         definitions: Vec<SequenceDefinition>,
-    ) -> Result<Ticket, TicketError> {
-        self.create_ticket_inner(project_id, title, definitions, false, None)
-            .await
-    }
-
-    /// Create the single interactive stage and approval gate for a just-do-it ticket.
-    async fn create_just_do_it(
-        &self,
-        project_id: String,
-        title: String,
-        provider: String,
+        publication_pin: Option<PublicationPin>,
         creation_key: Option<String>,
+        work_instruction: Option<String>,
     ) -> Result<Ticket, TicketError> {
-        let stage = StageDefinition {
-            name: Some(session_names::PERFORM.to_owned()),
-            child: ChildSource::Interactive {
-                config: InteractiveConfig {
-                    provider,
-                    subject: None,
-                    tooling: Default::default(),
-                },
-            },
-            gate: GatePolicySelection::UserOpen,
-            permission_set_ids: Vec::new(),
-        };
+        if definitions
+            .iter()
+            .any(|definition| matches!(definition.child(), ChildSource::Conversation { .. }))
+        {
+            return Err(TicketError::ConversationShapeCreationNotAllowed);
+        }
         self.create_ticket_inner(
             project_id,
             title,
-            vec![SequenceDefinition::Stage { stage }],
-            true,
-            creation_key,
+            definitions,
+            false,
+            publication_pin,
+            (creation_key, work_instruction),
         )
         .await
     }
 
-    async fn create_ticket_inner(
+    pub(super) async fn create_ticket_inner(
         &self,
         project_id: String,
         title: String,
         definitions: Vec<SequenceDefinition>,
         just_do_it: bool,
-        creation_key: Option<String>,
+        publication_pin: Option<PublicationPin>,
+        (creation_key, work_instruction): (Option<String>, Option<String>),
     ) -> Result<Ticket, TicketError> {
         if title.trim().is_empty() {
             return Err(TicketError::TitleRequired);
@@ -477,6 +539,27 @@ impl Actor {
         for (index, definition) in definitions.iter().enumerate() {
             if matches!(definition, SequenceDefinition::Publication { .. }) && index + 1 != definitions.len() {
                 return Err(TicketError::PublicationPositionInvalid);
+            }
+        }
+        if work_instruction.is_some() {
+            validate_instruction_definitions(&definitions, just_do_it)?;
+        }
+        if let Some(pin) = &publication_pin {
+            let Some(SequenceDefinition::Publication { child, .. }) = definitions.last() else {
+                return Err(TicketError::PublicationPinMismatch);
+            };
+            let definition = match child {
+                ChildSource::Pinned { definition, .. } => definition.clone(),
+                ChildSource::Referenced { flow_id } => {
+                    dispatch_get_flow(&self.bus_context, GetFlowInput { flow_id: *flow_id })
+                        .await
+                        .map_err(super::storage_error::TicketStorageError::from)?
+                        .flow
+                }
+                _ => return Err(TicketError::PublicationPinMismatch),
+            };
+            if !graph_contains_pin(&definition, pin) {
+                return Err(TicketError::PublicationPinMismatch);
             }
         }
         shape::validate_policies(&self.bus_context, &project_id, &definitions).await?;
@@ -503,6 +586,7 @@ impl Actor {
             id: TicketId(Uuid::new_v4().to_string()),
             project_id: ProjectId(project_id),
             title,
+            work_instruction,
             state: TicketState::Active,
             current_stage: 1,
             entries,
@@ -519,7 +603,13 @@ impl Actor {
         .map_err(shape_error)?;
         written?;
         let result = self
-            .insert_ticket(&ticket, &path, just_do_it, creation_key.as_deref())
+            .insert_ticket(
+                &ticket,
+                &path,
+                just_do_it,
+                creation_key.as_deref(),
+                publication_pin.as_ref(),
+            )
             .await;
         if !matches!(&result, Ok(None)) {
             let _ = fs::remove_file(&path);
@@ -543,11 +633,13 @@ impl Actor {
         path: &Path,
         just_do_it: bool,
         creation_key: Option<&str>,
+        publication_pin: Option<&PublicationPin>,
     ) -> Result<Option<TicketId>, TicketError> {
         let database = open_local_db(&self.config_dir).await?;
         let mut connection = connect_database(&database).await?;
         let transaction = connection.transaction().await?;
         let state = serde_json::to_string(&ticket.state)?;
+        let publication_pin = publication_pin.map(serde_json::to_string).transpose()?;
         let path = path.to_str().ok_or(TicketError::StageNumberInvalid)?;
         let inserted = transaction
             .execute(
@@ -560,6 +652,8 @@ impl Actor {
                     i64::from(ticket.current_stage),
                     path,
                     creation_key,
+                    publication_pin,
+                    ticket.work_instruction.as_deref(),
                 ),
             )
             .await?;
@@ -645,8 +739,16 @@ impl Actor {
         let ticket_id = TicketId(row.get(0)?);
         let stage_number = u32::try_from(row.get::<i64>(1)?).map_err(|_| TicketError::StageNumberInvalid)?;
         let adopted: Option<String> = row.get(2)?;
+        drop(rows);
         let ticket = self.get_ticket(&ticket_id).await?;
-        Self::validate_publication_context(ticket, stage_number, flow_id, execution_id, adopted.as_deref())
+        let mut context =
+            Self::validate_publication_context(ticket, stage_number, flow_id, execution_id, adopted.as_deref())?;
+        let mut pins = connection
+            .query(PUBLICATION_PIN, (ticket_id.0.as_str(),))
+            .await?;
+        let pin: Option<String> = pins.next().await?.ok_or(TicketError::NotFound)?.get(0)?;
+        context.publication_pin = pin.map(|json| serde_json::from_str(&json)).transpose()?;
+        Ok(context)
     }
 
     /// Checks the durable ticket projection against the launch correlation.
@@ -689,7 +791,44 @@ impl Actor {
         Ok(PublicationContext {
             ticket_id: ticket.id,
             project_id: ticket.project_id,
+            publication_pin: None,
         })
+    }
+
+    /// Run conversation approval outside the mailbox and wake sequence processing.
+    async fn start_conversation_approval(&self, request: TicketRequest, operations: &mut JoinSet<OperationCompletion>) {
+        let TicketRequestPayload::ApproveStage {
+            ticket_id,
+            stage_number,
+            run,
+        } = request.payload
+        else {
+            unreachable!()
+        };
+        let ticket = self.get_ticket(&ticket_id).await;
+        let gate = self.gate.get();
+        let config_dir = self.config_dir.clone();
+        let sender = self.sequence_sender.clone();
+        operations.spawn(async move {
+            let result = async {
+                let ticket = ticket?;
+                let gate = gate.ok_or(TicketError::NotFound)?;
+                approve::approve(&config_dir, gate.as_ref(), &ticket, stage_number, run).await?;
+                Ok(TicketResponse::StageApproved)
+            }
+            .await;
+            let succeeded = result.is_ok();
+            let _ = request.reply_to.send(result);
+            if succeeded {
+                let _ = sender
+                    .send(SequenceEvent::Decision {
+                        ticket_id: ticket_id.0,
+                        stage_number,
+                    })
+                    .await;
+            }
+            OperationCompletion::Complete
+        });
     }
 
     /// Answers a cancel request; launch-busy is decided before any durable cancel write.
@@ -787,14 +926,17 @@ impl Actor {
             stage_number: ticket.current_stage,
         });
         let project = self.project.get();
+        let gate = self.gate.get();
+        let discuss = self.discuss.clone();
         let service = self.service.clone();
         let context = self.bus_context.clone();
         let config_dir = self.config_dir.clone();
         let sender = self.sequence_sender.clone();
         let broadcasts = self.broadcasts.clone();
         operations.spawn(async move {
-            let result = match (ticket, project) {
-                (Ok(ticket), Some(project)) => match recovery {
+            let discuss = discuss.get();
+            let result = match (ticket, project, gate) {
+                (Ok(ticket), Some(project), Some(gate)) => match recovery {
                     Some((stage_number, flow_id, execution_id)) => {
                         let stage = StageIdentity {
                             ticket_id: ticket_id.clone(),
@@ -803,7 +945,7 @@ impl Actor {
                         launch::recover_missing(
                             &config_dir,
                             &context,
-                            project,
+                            (project, gate, discuss),
                             service,
                             sender,
                             broadcasts,
@@ -816,10 +958,21 @@ impl Actor {
                         )
                         .await
                     }
-                    None => launch::launch_current(&config_dir, &context, project, service, ticket, broadcasts).await,
+                    None => {
+                        launch::launch_current(
+                            &config_dir,
+                            &context,
+                            (project, gate, discuss),
+                            service,
+                            ticket,
+                            broadcasts,
+                        )
+                        .await
+                    }
                 },
-                (Err(error), _) => Err(error),
-                (_, None) => Err(TicketError::ProjectNotFound),
+                (Err(error), _, _) => Err(error),
+                (_, None, _) => Err(TicketError::ProjectNotFound),
+                (_, _, None) => Err(TicketError::NotFound),
             };
             (ticket_id, stage, request.reply_to, result)
         });
@@ -1061,8 +1214,13 @@ impl Actor {
         if let Some(Ok((ticket_id, stage, reply, result))) = completed {
             launching.remove(&ticket_id);
             let result = match result {
-                Ok((stage, flow_id, execution_id)) => {
-                    let adopted = launch::adopt_child(&self.config_dir, &stage, flow_id, execution_id).await;
+                Ok((stage, launch)) => {
+                    let adopted = match &launch {
+                        StageLaunch::Execution { flow_id, execution_id } => {
+                            launch::adopt_child(&self.config_dir, &stage, *flow_id, *execution_id).await
+                        }
+                        StageLaunch::Conversation { .. } => Ok(()),
+                    };
                     if adopted.is_ok() {
                         let _ = self
                             .broadcasts
@@ -1082,7 +1240,7 @@ impl Actor {
                                 .await;
                         });
                     }
-                    adopted.map(|()| TicketResponse::StageLaunched { flow_id, execution_id })
+                    adopted.map(|()| TicketResponse::StageLaunched { launch })
                 }
                 Err(error) if matches!(&error, TicketError::ProjectValidation(source) if matches!(source.as_ref(), crate::project::ProjectError::RemoteUnavailable)) => {
                     Err(error)
@@ -1344,6 +1502,31 @@ impl Actor {
                         });
                     }
                     (ticket_id, result.map(|_| false))
+                });
+            }
+            (None, Some(gate), _) if matches!(event, SequenceEvent::Decision { .. } | SequenceEvent::LandingRetry { .. })
+                && entry.is_some_and(|entry| matches!(&entry.definition, SequenceDefinition::Stage { stage } if matches!(stage.child, ChildSource::Conversation { .. }))
+                    && entry.child_flow_id.is_none() && entry.execution_id.is_none()) => {
+                let config_dir = self.config_dir.clone();
+                let context = self.bus_context.clone();
+                let broadcasts = self.broadcasts.clone();
+                let sender = self.sequence_sender.clone();
+                let stage_number = ticket.current_stage;
+                work.operations.spawn(async move {
+                    let result = engine::process_conversation(&config_dir, &context, gate.as_ref(), &ticket, &broadcasts).await;
+                    if matches!(result, Ok(true))
+                        && let Err(error) = messages::dispatch_launch_current_stage(&context, LaunchCurrentStageInput { ticket_id: ticket_id.clone() }).await
+                    {
+                        tracing::error!(%error, "Next ticket stage launch failed");
+                    }
+                    if result.is_err() {
+                        let retry_id = ticket_id.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(LANDING_RETRY_DELAY).await;
+                            let _ = sender.send(SequenceEvent::LandingRetry { ticket_id: retry_id.0, stage_number }).await;
+                        });
+                    }
+                    (ticket_id, result)
                 });
             }
             _ => {

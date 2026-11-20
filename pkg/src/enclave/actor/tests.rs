@@ -1,9 +1,11 @@
 use std::{any::Any, collections::HashMap, sync::Arc};
 
+use aves::BroadcastAdapter;
 use aves::auth::Jwt;
 use aves::auth::MachineIssuerId;
 use aves::bus::BusRpcContext;
 use aves::coordination::{DomainId, EncKey, MachineBound, MachineId, MachineUnbound, PublicKey, SignedBody, UserId};
+use aves::coordination::{OwnerRegistration, RegisteredTransaction};
 use aves::machine::MachineDomain;
 use aves::machine::messages::{MachineRequest, MachineRequestPayload, MachineResponse};
 use aves::machine::types::{MachineInventory, MachineRecord, MachineStatus, OnlineState, PeerAvailability};
@@ -20,18 +22,20 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::utils::events::YachBroadcast;
+
 use super::super::cryptography::{EncryptedKeyBlob, decrypt_root_seed};
 use super::super::fido::{Enrollment, FidoCredentialMetadata};
 use super::super::types::RootMechanismKind;
 use super::super::{
     keystore::{MechanismPhase, MechanismState, ROOT_SEED_USER, ROOT_STATE_USER, RootKeyring},
-    messages::{EnclaveRequestPayload, EnclaveResponse},
+    messages::{EnclaveRequestPayload, EnclaveResponse, PersonalBootstrap, RootRecord},
     types::{
         EnclaveError, MACHINE_BOUND_PURPOSE, MACHINE_UNBOUND_PURPOSE, ROOT_SEED_LEN, RootHolder, RootInconsistency,
         RootMechanism, RootMetadata, RootStatus, RotationAction, RotationDecision, SecretString,
     },
 };
-use super::{Actor, publishes_root_state};
+use super::{Actor, root_state_broadcast};
 
 /// Keyring namespace literal; pinned here so a changed production constant fails the tests.
 const NAMESPACE: &str = "yach.enclave";
@@ -249,14 +253,14 @@ fn store() -> Arc<CredentialStore> {
 }
 
 /// Builds an actor over `store`. The broadcast receiver is returned so sends never observe a closed channel.
-fn actor(store: &Arc<CredentialStore>) -> (Actor, mpsc::Receiver<EnclaveResponse>) {
+fn actor(store: &Arc<CredentialStore>) -> (Actor, tokio::sync::broadcast::Receiver<YachBroadcast>) {
     let (_sender, requests) = mpsc::channel(1);
-    let (broadcasts, retained) = mpsc::channel(1);
+    let (broadcasts, retained) = tokio::sync::broadcast::channel(1);
     let actor = Actor::new(
         RootKeyring::with_store(Some(Arc::clone(store))),
         closed_context(),
         requests,
-        broadcasts,
+        BroadcastAdapter::new(broadcasts),
     );
     (actor, retained)
 }
@@ -2851,6 +2855,7 @@ async fn rotation_recovers_after_each_durable_step() {
                     new_public_key,
                     new_ids: new.clone(),
                     old_ids: old_ids.clone(),
+                    root_rotated_proof: None,
                 },
                 mechanisms: old.clone(),
             })
@@ -2923,6 +2928,155 @@ async fn rotation_recovers_after_each_durable_step() {
         assert!(raw(&store, "certificate-anchor-v1-pending").is_none());
         assert!(raw(&store, "machine-certificates-v1-pending").is_none());
     }
+}
+
+#[tokio::test]
+async fn rotation_proof_is_signed_by_old_root_and_survives_reload() {
+    use aves::coordination::UserRootRotated;
+    let store = store();
+    let (mut original, _) = actor(&store);
+    let (old, id) = create_wrapped(&mut original, "old password").await;
+    let anchor = original.keyring.certificate_anchor().unwrap().unwrap();
+    let user = UserId([17; 32]);
+    let descriptor = signed_genesis(&original, PublicKey([2; 32]), user);
+    original
+        .keyring
+        .record_creator_descriptor(&descriptor, true)
+        .unwrap();
+    let status = original
+        .rotate_root(vec![RotationDecision {
+            mechanism_id: id,
+            action: RotationAction::UpdatePassword(secret("new password")),
+        }])
+        .await
+        .unwrap();
+    let RootStatus::Unlocked { public_key: new } = status else {
+        panic!("expected unlocked root")
+    };
+    let bytes = original
+        .keyring
+        .rotation_bundle()
+        .unwrap()
+        .unwrap()
+        .root_rotated_proof
+        .unwrap();
+    let proof: SignedBody<UserRootRotated> = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(proof.signer, PublicKey(old));
+    assert_eq!(proof.body.user, user);
+    assert_eq!(proof.body.previous_root, PublicKey(old));
+    assert_eq!(proof.body.new_root, PublicKey(new));
+    assert!(verifies(&proof, UserRootRotated::PURPOSE, anchor.domain));
+    let (mut reloaded, _) = actor(&store);
+    reloaded
+        .handle_message(EnclaveRequestPayload::LoadRoot)
+        .await
+        .unwrap();
+    assert_eq!(
+        reloaded
+            .keyring
+            .rotation_bundle()
+            .unwrap()
+            .unwrap()
+            .root_rotated_proof,
+        Some(bytes)
+    );
+}
+
+#[tokio::test]
+async fn rotation_without_descriptor_has_no_root_proof() {
+    let store = store();
+    let (mut original, _) = actor(&store);
+    let (_, id) = create_wrapped(&mut original, "old password").await;
+    original
+        .rotate_root(vec![RotationDecision {
+            mechanism_id: id,
+            action: RotationAction::UpdatePassword(secret("new password")),
+        }])
+        .await
+        .unwrap();
+    assert!(
+        original
+            .keyring
+            .rotation_bundle()
+            .unwrap()
+            .unwrap()
+            .root_rotated_proof
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn interrupted_rotation_promotes_the_journaled_proof_unchanged() {
+    use aves::coordination::UserRootRotated;
+    let store = store();
+    let (mut original, _) = actor(&store);
+    let (old, old_id) = create_wrapped(&mut original, "old password").await;
+    let old_key = original.unlocked_signing_key().unwrap().clone();
+    let anchor = original.keyring.certificate_anchor().unwrap().unwrap();
+    let user = UserId([17; 32]);
+    let descriptor = signed_genesis(&original, PublicKey([2; 32]), user);
+    original
+        .keyring
+        .record_creator_descriptor(&descriptor, true)
+        .unwrap();
+    let new_key = SigningKey::from_bytes(&[42; ROOT_SEED_LEN]);
+    let new = new_key.verifying_key().to_bytes();
+    let bytes = Actor::sign_root_body(
+        &old_key,
+        anchor.domain,
+        UserRootRotated {
+            user,
+            previous_root: PublicKey(old),
+            new_root: PublicKey(new),
+            effective_at: 42,
+        },
+    )
+    .unwrap();
+    let old_mechanisms = original.keyring.read_mechanisms().unwrap();
+    let mut replacement = old_mechanisms[0].clone();
+    replacement.id = Uuid::new_v4();
+    original
+        .keyring
+        .write_mechanism_state(&MechanismState {
+            phase: MechanismPhase::Rotating {
+                old_public_key: old,
+                new_public_key: new,
+                new_ids: vec![replacement.clone()],
+                old_ids: vec![old_id],
+                root_rotated_proof: Some(bytes.clone()),
+            },
+            mechanisms: old_mechanisms,
+        })
+        .unwrap();
+    let blob =
+        super::super::cryptography::encrypt_root_seed(&Zeroizing::new([42; ROOT_SEED_LEN]), b"new password").unwrap();
+    original
+        .keyring
+        .write_wrapped_seed(replacement.id, &blob)
+        .unwrap();
+    original
+        .keyring
+        .stage_rotated_certificates(&old_key, &new_key)
+        .unwrap();
+    put(
+        &store,
+        ROOT_STATE_USER,
+        &metadata_bytes(1, RootHolder::WrappedLocked, new),
+    );
+    let (mut reloaded, _) = actor(&store);
+    reloaded
+        .handle_message(EnclaveRequestPayload::LoadRoot)
+        .await
+        .unwrap();
+    assert_eq!(
+        reloaded
+            .keyring
+            .rotation_bundle()
+            .unwrap()
+            .unwrap()
+            .root_rotated_proof,
+        Some(bytes)
+    );
 }
 
 #[tokio::test]
@@ -3142,6 +3296,266 @@ fn machine_binding() -> MachineBound {
         enc_key: EncKey([5u8; 32]),
         enc_epoch: 1,
     }
+}
+
+fn root_registration(domain: DomainId, root: PublicKey) -> RootRecord {
+    RootRecord::OwnerRegistration(OwnerRegistration {
+        domain,
+        owner: UserId([1; 32]),
+        root,
+        revision: 1,
+    })
+}
+
+fn signed_genesis(actor: &Actor, creator: PublicKey, user: UserId) -> Vec<u8> {
+    let anchor = actor.keyring.certificate_anchor().unwrap().unwrap();
+    let body = aves::coordination::GenesisDescriptor {
+        domain: anchor.domain,
+        kind: aves::coordination::ChainKind::Personal,
+        owner_user: user,
+        owner_root: anchor.public_key,
+        creator_machine: creator,
+        initial_roster: vec![(creator, 1)],
+        rules_version: aves::coordination::AUTHORITY_RULES_VERSION,
+    };
+    actor
+        .sign_root_record(
+            anchor.domain,
+            RootRecord::PersonalBootstrap(PersonalBootstrap::GenesisDescriptor(body)),
+        )
+        .unwrap()
+}
+
+#[tokio::test]
+async fn mint_uses_privileged_owner_input_without_user_domain_read() {
+    use super::super::certificates::CreatorDescriptorState;
+    let store = store();
+    let (mut actor, _) = actor(&store);
+    create(&mut actor).await;
+    let (context, responder) = responding_context(Vec::new());
+    actor.bus_context = context;
+    let creator = PublicKey(
+        gix::ObjectId::from_hex(FIXTURE_MACHINE_KEY.as_bytes())
+            .unwrap()
+            .as_bytes()
+            .try_into()
+            .unwrap(),
+    );
+    let owner_user = UserId([17; 32]);
+    let EnclaveResponse::CreatorDescriptorStateRead {
+        state: CreatorDescriptorState::Created { descriptor },
+    } = actor
+        .handle_message(EnclaveRequestPayload::MintPersonalDescriptor {
+            creator_machine: creator,
+            owner_user,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected created descriptor")
+    };
+    responder.await.unwrap();
+    let signed: SignedBody<aves::coordination::GenesisDescriptor> =
+        serde_json::from_slice(&descriptor.signed_bytes).unwrap();
+    assert_eq!(signed.body.owner_user, owner_user);
+    let error = actor
+        .handle_message(EnclaveRequestPayload::SelectPersonalCreator {
+            creator_machine: creator,
+            owner_user: UserId([18; 32]),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(error, EnclaveError::CreatorOwnerMismatch));
+}
+
+#[tokio::test]
+async fn creator_descriptor_retry_is_idempotent_and_conflict_is_durable() {
+    use super::super::certificates::CreatorDescriptorState;
+    let store = store();
+    let (mut actor, _) = actor(&store);
+    create(&mut actor).await;
+    let first = signed_genesis(&actor, PublicKey([2; 32]), UserId([1; 32]));
+    let other = signed_genesis(&actor, PublicKey([3; 32]), UserId([1; 32]));
+    let created = actor
+        .keyring
+        .record_creator_descriptor(&first, true)
+        .unwrap();
+    assert!(matches!(created, CreatorDescriptorState::Created { .. }));
+    assert_eq!(
+        actor
+            .keyring
+            .record_creator_descriptor(&first, false)
+            .unwrap(),
+        created
+    );
+    let conflict = actor
+        .keyring
+        .record_creator_descriptor(&other, false)
+        .unwrap();
+    assert!(matches!(conflict, CreatorDescriptorState::Conflict { .. }));
+    assert_eq!(actor.keyring.creator_descriptor_state().unwrap(), conflict);
+    assert_eq!(
+        actor
+            .keyring
+            .record_creator_descriptor(&first, false)
+            .unwrap(),
+        conflict
+    );
+}
+
+#[tokio::test]
+async fn pairing_history_carries_only_a_pinned_descriptor() {
+    use super::super::certificates::CreatorDescriptorState;
+    let store = store();
+    let (mut actor, _) = actor(&store);
+    create(&mut actor).await;
+    let user = UserId([1; 32]);
+    assert!(
+        actor
+            .keyring
+            .certificate_history(user)
+            .unwrap()
+            .creator_descriptor
+            .is_none()
+    );
+    let signed = signed_genesis(&actor, PublicKey([2; 32]), user);
+    assert!(matches!(
+        actor
+            .keyring
+            .record_creator_descriptor(&signed, true)
+            .unwrap(),
+        CreatorDescriptorState::Created { .. }
+    ));
+    assert_eq!(
+        actor
+            .keyring
+            .certificate_history(user)
+            .unwrap()
+            .creator_descriptor,
+        Some(signed)
+    );
+}
+
+#[tokio::test]
+async fn typed_root_signing_enforces_custody_and_domains() {
+    let store = store();
+    let (mut actor, _receiver) = actor(&store);
+    let public_key = create(&mut actor).await;
+    let anchor = actor.keyring.certificate_anchor().unwrap().unwrap();
+    let collective = DomainId([42; 32]);
+    assert!(matches!(
+        actor.sign_root_record(collective, root_registration(collective, PublicKey(public_key))),
+        Err(EnclaveError::RootSigningPlaintext)
+    ));
+    let binding = || RootRecord::PersonalBootstrap(PersonalBootstrap::MachineBound(machine_binding()));
+    assert!(matches!(
+        actor.sign_root_record(collective, binding()),
+        Err(EnclaveError::CertificateAnchorMismatch)
+    ));
+    let first = actor.sign_root_record(anchor.domain, binding()).unwrap();
+    let second = actor.sign_root_record(anchor.domain, binding()).unwrap();
+    assert_eq!(first, second);
+    let signed: SignedBody<MachineBound> = serde_json::from_slice(&first).unwrap();
+    assert!(verifies(&signed, MachineBound::PURPOSE, anchor.domain));
+}
+
+#[tokio::test]
+async fn typed_root_signing_refuses_locked_mismatched_root_and_cross_domain() {
+    let store = store();
+    let (mut actor, _receiver) = actor(&store);
+    let (public_key, _) = create_wrapped(&mut actor, "secret").await;
+    let anchor = actor.keyring.certificate_anchor().unwrap().unwrap();
+    let collective = DomainId([42; 32]);
+    let signed = actor
+        .sign_root_record(collective, root_registration(collective, PublicKey(public_key)))
+        .unwrap();
+    let signed: SignedBody<OwnerRegistration> = serde_json::from_slice(&signed).unwrap();
+    assert!(verifies(&signed, OwnerRegistration::PURPOSE, collective));
+    assert!(matches!(
+        actor.sign_root_record(collective, root_registration(collective, PublicKey([9; 32]))),
+        Err(EnclaveError::CertificateAnchorMismatch)
+    ));
+    assert!(matches!(
+        actor.sign_root_record(anchor.domain, root_registration(anchor.domain, PublicKey(public_key))),
+        Err(EnclaveError::CertificateAnchorMismatch)
+    ));
+    assert!(matches!(
+        actor.sign_root_record(collective, root_registration(anchor.domain, PublicKey(public_key))),
+        Err(EnclaveError::CertificateAnchorMismatch)
+    ));
+    actor
+        .handle_message(EnclaveRequestPayload::LockRoot)
+        .await
+        .unwrap();
+    assert!(matches!(
+        actor.sign_root_record(collective, root_registration(collective, PublicKey(public_key))),
+        Err(EnclaveError::RootSigningLocked)
+    ));
+}
+
+#[tokio::test]
+async fn collective_genesis_signing_checks_anchor_domain_kind_and_root() {
+    use aves::coordination::{AUTHORITY_RULES_VERSION, ChainKind, GenesisDescriptor};
+    let store = store();
+    let (mut actor, _) = actor(&store);
+    let (public_key, _) = create_wrapped(&mut actor, "secret").await;
+    let anchor = actor.keyring.certificate_anchor().unwrap().unwrap();
+    let domain = DomainId([42; 32]);
+    let body = GenesisDescriptor {
+        domain,
+        kind: ChainKind::Collective,
+        owner_user: UserId([1; 32]),
+        owner_root: PublicKey(public_key),
+        creator_machine: PublicKey([2; 32]),
+        initial_roster: vec![(PublicKey([2; 32]), 1)],
+        rules_version: AUTHORITY_RULES_VERSION,
+    };
+    let bytes = actor
+        .sign_root_record(domain, RootRecord::CollectiveGenesis(body.clone()))
+        .unwrap();
+    let signed: SignedBody<GenesisDescriptor> = serde_json::from_slice(&bytes).unwrap();
+    assert!(verifies(&signed, GenesisDescriptor::PURPOSE, domain));
+    assert!(matches!(
+        actor.sign_root_record(anchor.domain, RootRecord::CollectiveGenesis(body.clone())),
+        Err(EnclaveError::CertificateAnchorMismatch)
+    ));
+    let mut wrong = body.clone();
+    wrong.owner_root = PublicKey([9; 32]);
+    assert!(matches!(
+        actor.sign_root_record(domain, RootRecord::CollectiveGenesis(wrong)),
+        Err(EnclaveError::CertificateAnchorMismatch)
+    ));
+    let mut wrong = body;
+    wrong.kind = ChainKind::Personal;
+    assert!(matches!(
+        actor.sign_root_record(domain, RootRecord::CollectiveGenesis(wrong)),
+        Err(EnclaveError::CertificateAnchorMismatch)
+    ));
+}
+
+#[tokio::test]
+async fn typed_root_signing_refuses_rootless_and_pending_custody() {
+    let store = store();
+    let (mut actor, _receiver) = actor(&store);
+    let domain = DomainId([42; 32]);
+    let binding = || RootRecord::PersonalBootstrap(PersonalBootstrap::MachineBound(machine_binding()));
+    assert!(matches!(
+        actor.sign_root_record(domain, binding()),
+        Err(EnclaveError::RootNotFound)
+    ));
+    let (_, id) = create_wrapped(&mut actor, "password").await;
+    let mechanisms = actor.keyring.read_mechanisms().unwrap();
+    actor
+        .keyring
+        .write_mechanism_state(&MechanismState {
+            phase: MechanismPhase::Removing { mechanism_id: id },
+            mechanisms,
+        })
+        .unwrap();
+    assert!(matches!(
+        actor.sign_root_record(domain, binding()),
+        Err(EnclaveError::RootSigningTransitionPending)
+    ));
 }
 
 fn machine_unbinding() -> MachineUnbound {
@@ -3586,5 +4000,5 @@ fn certification_responses_do_not_publish_root_state() {
         },
     };
 
-    assert!(!publishes_root_state(&response));
+    assert!(root_state_broadcast(&response).is_none());
 }

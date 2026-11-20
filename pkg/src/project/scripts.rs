@@ -18,6 +18,8 @@ use crate::utils::database::open_local_db;
 const WRITE_SCRIPTS: &str = include_str!("queries/write_canvas_scripts.sql");
 const READ_SCRIPTS: &str = include_str!("queries/read_canvas_scripts.sql");
 
+pub(super) type TicketCanvasCapture = (Ticket, BTreeMap<String, Value>);
+
 /// Scripts for one tab; a missing flyover uses its page script.
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -390,7 +392,7 @@ impl Actor {
         &self,
         project_id: Option<String>,
         scripts: ProjectCanvasScripts,
-        capture: Option<(Ticket, BTreeMap<String, Value>)>,
+        capture: Option<TicketCanvasCapture>,
         project_context: Option<ProjectCanvasContext>,
     ) -> Result<ProjectResponse, ProjectError> {
         scripts.upgrade()?;

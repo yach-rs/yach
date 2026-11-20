@@ -126,13 +126,30 @@ pub(crate) struct ContinueSettings {
 }
 
 /// Terminal launch and typography preferences; unset typography follows the application theme.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct TerminalSettings {
     pub(crate) shell: String,
     pub(crate) initial_command: String,
     pub(crate) font_family: Option<String>,
     pub(crate) font_size: Option<u16>,
+    pub(crate) show_status_bar: bool,
+    pub(crate) allow_menu_flyover: bool,
+    pub(crate) allow_my_day_flyover: bool,
+}
+
+impl Default for TerminalSettings {
+    fn default() -> Self {
+        Self {
+            shell: String::new(),
+            initial_command: String::new(),
+            font_family: None,
+            font_size: None,
+            show_status_bar: true,
+            allow_menu_flyover: true,
+            allow_my_day_flyover: true,
+        }
+    }
 }
 
 pub(crate) async fn load_continue_settings(context: &BusRpcContext) -> Result<ContinueSettings, ConfigError> {
@@ -347,6 +364,7 @@ pub(crate) enum Workspace {
     Chat,
     Project,
     Ticket,
+    Workshop,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -413,6 +431,7 @@ pub(crate) enum LastView {
     Ticket(TicketId),
     /// The application-wide Terminal workspace.
     Terminal,
+    Workshop,
 }
 
 /// Where the shell was; unreadable values reset rather than block startup.
@@ -859,9 +878,26 @@ mod tests {
     use super::{
         AssistantColorization, AssistantLineBreaks, AssistantReadingSettings, AssistantTextAlignment,
         AssistantTypography, BindingOverride, DesktopSettings, KeybindingOverridesSettings, LastView, ProjectId,
-        ShellStateSettings, TicketId, Workspace, load_assistant_reading_with, publish_registered_change,
-        reset_legacy_keybinding_settings, save_assistant_reading_with, update_keybinding_settings,
+        ShellStateSettings, TerminalSettings, TicketId, Workspace, load_assistant_reading_with,
+        publish_registered_change, reset_legacy_keybinding_settings, save_assistant_reading_with,
+        update_keybinding_settings,
     };
+
+    #[test]
+    fn terminal_chrome_defaults_and_round_trips() {
+        let settings: TerminalSettings = serde_json::from_str("{\"shell\":\"sh\"}").unwrap();
+        assert!(settings.show_status_bar);
+        assert!(settings.allow_menu_flyover);
+        assert!(settings.allow_my_day_flyover);
+        let disabled = TerminalSettings {
+            show_status_bar: false,
+            allow_menu_flyover: false,
+            allow_my_day_flyover: false,
+            ..settings
+        };
+        let restored: TerminalSettings = serde_json::from_value(serde_json::to_value(&disabled).unwrap()).unwrap();
+        assert_eq!(restored, disabled);
+    }
 
     #[test]
     fn notifications_default_to_enabled() {

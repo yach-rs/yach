@@ -285,8 +285,6 @@ pub(crate) struct ChatPage {
     bridge: DiscussBridge,
     runtime: Handle,
     bus: BusRpcContext,
-    /// Yach's configuration folder, for linking Sonya's project chats to their project; absent when embedded.
-    config_dir: Option<PathBuf>,
     providers: ProviderLoad,
     providers_generation: u64,
     provider_action_generation: u64,
@@ -339,12 +337,14 @@ pub(crate) struct ChatPage {
     option_selects: Vec<OptionSelect>,
     rename_in_flight: bool,
     action_error: Option<Arc<BridgeError>>,
+    workspace_open_error: Option<String>,
     histories_generation: u64,
     sessions_generation: u64,
     options_generation: u64,
     options_session_id: Option<DiscussSessionId>,
     options: ConfigOptionsLoad,
     surface: SessionSurface,
+    workshop_domains: Option<crate::application_ui::shell::services::DomainServices>,
     _bridge_watch: Task<()>,
 }
 
@@ -386,6 +386,15 @@ impl ChatPage {
     /// The session shown, or the one still loading after a request to open it.
     pub(crate) fn current_session(&self) -> Option<DiscussSessionId> {
         self.session_id.or(self.requested_session)
+    }
+
+    pub(crate) fn workspace_open_generation(&self) -> u64 {
+        self.provider_action_generation
+    }
+
+    pub(crate) fn set_workspace_open_error(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+        self.workspace_open_error = error;
+        cx.notify();
     }
 
     /// Icon buttons opening the standard project and ticket flyovers; hover names the project or ticket.
@@ -440,8 +449,10 @@ impl ChatPage {
         let runtime = self.runtime.clone();
         let settings = self.surface.assistant_reading.clone();
         let model_menu: AnyView = self.model_menu.clone().into();
+        let workshop_domains = self.workshop_domains.clone();
         let view = cx.new(|cx| {
             let mut composer = Composer::new(id, bridge, runtime, commands, settings, window, cx);
+            composer.set_workshop_domains(workshop_domains);
             composer.set_leading(model_menu);
             composer
         });
@@ -1000,7 +1011,6 @@ impl Render for ChatPage {
             .flex()
             .flex_col()
             .gap_4()
-            .p(gpui::px(48.0))
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(header);
@@ -1016,6 +1026,11 @@ impl Render for ChatPage {
             page = page
                 .child(labels::SESSION_ACTION_FAILED)
                 .child(error.to_string());
+        }
+        if let Some(error) = &self.workspace_open_error {
+            page = page
+                .child(labels::SESSION_ACTION_FAILED)
+                .child(error.clone());
         }
         if self.provider_save_failed {
             page = page.child(crate::application_ui::labels::just_do_it::PROVIDER_SAVE_FAILED);

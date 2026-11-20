@@ -96,7 +96,7 @@ pub enum ProjectCanvasCredentialState {
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectCanvasPusherUnavailable {
-    ProjectChainUnavailable,
+    SharingNotEnabled,
 }
 
 /// A failed or inconsistent Publishing read is distinct from an empty inventory.

@@ -91,6 +91,11 @@ impl ApplicationSettings {
         }
     }
 
+    /// Reveal the existing identity and machines section.
+    pub(crate) fn show_machines(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.jump_to(Area::Identity, None, window, cx);
+    }
+
     fn toggle_section(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
         let index = area.index();
         self.expanded[index] = !self.expanded[index];
@@ -260,7 +265,7 @@ impl Render for ApplicationSettings {
                     .max_w(px(1000.0))
                     .flex()
                     .flex_col()
-                    .p(px(48.0))
+                    .p(px(crate::application_ui::theme::PAGE_GUTTER))
                     .child(
                         div()
                             .flex()

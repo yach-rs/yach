@@ -12,7 +12,7 @@ pub(crate) const EDIT_BINDING: &str = "Edit binding";
 pub(crate) const KEYSTROKE: &str = "Keystroke";
 pub(crate) const RECORD_KEYSTROKE: &str = "Press a key or key sequence";
 pub(crate) const RECORDING_INSTRUCTIONS: &str =
-    "Select the field to record. Press a combination or a sequence; Escape stops recording.";
+    "Select the field to record. Press a combination or a sequence; select it again or press Escape to finish.";
 pub(crate) const RECORDING: &str = "Recording…";
 pub(crate) const SAVE: &str = "Save";
 pub(crate) const RETRY: &str = "Retry";

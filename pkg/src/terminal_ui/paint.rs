@@ -32,6 +32,8 @@ pub(super) fn paint(view: &mut TerminalView, bounds: Bounds<Pixels>, window: &mu
     let (columns, rows) = grid_dimensions(bounds, view.cell);
     resize_grid(view, bounds, columns, rows);
     window.paint_quad(fill(bounds, terminal_paint(style.background)));
+    view.grid_origin = bounds.origin + grid_offset(bounds, view.cell, columns, rows, view.menu_frame, view.status_bar);
+    let grid_bounds = Bounds::new(view.grid_origin, bounds.size);
 
     let focused = view.focus.is_focused(window);
     let mut grid = view.session.grid().lock();
@@ -48,7 +50,7 @@ pub(super) fn paint(view: &mut TerminalView, bounds: Bounds<Pixels>, window: &mu
         rows,
         columns,
         focused,
-        bounds,
+        bounds: grid_bounds,
         cell: view.cell,
         style: &style,
         base_font: &base_font,
@@ -119,6 +121,68 @@ fn grid_dimensions(bounds: Bounds<Pixels>, cell: Size<Pixels>) -> (usize, usize)
         .floor()
         .clamp(1.0, 1000.0) as usize;
     (columns, rows)
+}
+
+/// Places whole cells within the canvas without changing the PTY dimensions.
+fn grid_offset(
+    bounds: Bounds<Pixels>,
+    cell: Size<Pixels>,
+    columns: usize,
+    rows: usize,
+    menu_frame: bool,
+    status_bar: bool,
+) -> Point<Pixels> {
+    let horizontal = (bounds.size.width - cell.width * columns).max(px(0.0));
+    let vertical = (bounds.size.height - cell.height * rows).max(px(0.0));
+    if menu_frame {
+        point(horizontal / 2.0, vertical / 2.0)
+    } else if status_bar {
+        point(px(0.0), vertical)
+    } else {
+        point(px(0.0), px(0.0))
+    }
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use gpui::{Bounds, point, px, size};
+
+    use super::{grid_dimensions, grid_offset};
+
+    #[test]
+    fn bottom_anchors_without_menu_and_centers_with_menu() {
+        let bounds = Bounds::new(point(px(20.0), px(30.0)), size(px(105.0), px(67.0)));
+        let cell = size(px(10.0), px(20.0));
+        let (columns, rows) = grid_dimensions(bounds, cell);
+        assert_eq!((columns, rows), (10, 3));
+        assert_eq!(
+            grid_offset(bounds, cell, columns, rows, false, true),
+            point(px(0.0), px(7.0))
+        );
+        assert_eq!(
+            grid_offset(bounds, cell, columns, rows, true, false),
+            point(px(2.5), px(3.5))
+        );
+        assert_eq!(
+            grid_offset(bounds, cell, columns, rows, true, true),
+            point(px(2.5), px(3.5))
+        );
+        assert_eq!(
+            grid_offset(bounds, cell, columns, rows, false, false),
+            point(px(0.0), px(0.0))
+        );
+    }
+
+    #[test]
+    fn undersized_canvas_does_not_produce_negative_offsets() {
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(5.0), px(5.0)));
+        let cell = size(px(10.0), px(20.0));
+        let (columns, rows) = grid_dimensions(bounds, cell);
+        assert_eq!(
+            grid_offset(bounds, cell, columns, rows, true, true),
+            point(px(0.0), px(0.0))
+        );
+    }
 }
 
 fn resize_grid(view: &TerminalView, bounds: Bounds<Pixels>, columns: usize, rows: usize) {

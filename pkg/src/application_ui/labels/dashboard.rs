@@ -1,35 +1,10 @@
-pub(crate) const TITLE: &str = "Delivery pathways";
-pub(crate) const SUBTITLE: &str = "Parallel deliveries across all projects.";
+use chrono::{Local, TimeZone as _};
+
 pub(crate) const WORKSPACE_DASHBOARD: &str = "Dashboard";
-pub(crate) const EMPTY: &str = "No tickets yet.";
-pub(crate) const LOCATION_UNAVAILABLE: &str = "Work location could not be loaded.";
-pub(crate) const NAVIGATOR_COMMAND: &str = "Project navigator";
-pub(crate) const CLOSE_NAVIGATOR: &str = "Close project navigator";
-pub(crate) const NAVIGATOR_TITLE: &str = "Projects";
-pub(crate) const REORDER_DELIVERY: &str = "Reorder ticket; focus and use Up or Down.";
-pub(crate) const PROGRESS: &str = "Completed stages";
-pub(crate) const INSPECT_WORK: &str = "Look into it";
-pub(crate) const INSPECT_WORK_LINK: &str = "Inspect work →";
-pub(crate) const LEGEND_COMPLETE: &str = "Completed";
-pub(crate) const LEGEND_CURRENT: &str = "Current";
-pub(crate) const LEGEND_UPCOMING: &str = "Upcoming";
-pub(crate) const LEGEND_HUMAN: &str = "Decision";
 pub(crate) const COMMANDS_SHORTCUT: &str = "Commands ⌘K";
-pub(crate) const ADD_PROJECT: &str = "Add new project";
 pub(crate) const ADD_PROJECT_PROMPT: &str = "Choose a project folder";
 pub(crate) const ADD_PROJECT_FAILED: &str = "Unable to add that folder as a project.";
-pub(crate) const OVERALL_WORK: &str = "Overall work";
-pub(crate) const FOOTER_NOTE: &str = "Pathways show delivery state, not elapsed time.";
-pub(crate) const PUBLICATION: &str = "Publication";
-pub(crate) const TASKS_LOADING: &str = "Loading projects and tasks…";
 pub(crate) const PROJECTS_FAILED: &str = "Projects could not be loaded.";
-pub(crate) const PROJECTS_EMPTY: &str = "No projects yet.";
-pub(crate) const TASKS_FAILED: &str = "Tasks could not be loaded.";
-pub(crate) const TASKS_EMPTY: &str = "No scheduled tasks.";
-pub(crate) const TASK_SUCCEEDED: &str = "Succeeded";
-pub(crate) const TASK_FAILED: &str = "Failed";
-pub(crate) const TASK_ABORTED: &str = "Aborted";
-pub(crate) const TASK_NO_RESULT: &str = "No result yet";
 pub(crate) const TASK_NO_NEXT_RUN: &str = "Not scheduled";
 pub(crate) const TASK_NEXT_RUN_UNAVAILABLE: &str = "Unavailable";
 
@@ -45,17 +20,179 @@ pub(crate) fn task_next_run(next: &str) -> String {
     format!("Next run: {next}")
 }
 
-pub(crate) fn stage_progress(completed: usize, total: usize) -> String {
-    format!("{completed} / {total} stages completed")
+// Project and agent selector.
+pub(crate) const SELECTOR_ADD_PROJECT: &str = "Add a project";
+pub(crate) const OPEN_PROJECT: &str = "Open project";
+pub(crate) const OPEN_AGENT: &str = "Open agent";
+pub(crate) const WORKSHOP: &str = "Workshop";
+
+// Masthead figures and check names.
+pub(crate) const CHECKS_ON_THIS_MACHINE: &str = "Checks on this machine";
+pub(crate) const PUBLISHES_TO: &str = "Publishes to";
+pub(crate) const NEXT_TASK: &str = "Next task";
+pub(crate) const CHECK_PROJECT_ROOT: &str = "project root";
+pub(crate) const CHECK_COMPARISON_BASE: &str = "comparison base";
+pub(crate) const CHECK_MACHINE: &str = "machine";
+pub(crate) const CHECK_NETWORK: &str = "local peer transport";
+pub(crate) const CHECK_NO_PUBLISHER: &str = "no publisher";
+pub(crate) const CHECK_PUBLISHER_UNAVAILABLE: &str = "publisher unavailable";
+pub(crate) const NOWHERE_YET: &str = "Nowhere yet";
+pub(crate) const NONE: &str = "None";
+pub(crate) const NO_BRANCH: &str = "No branch";
+pub(crate) const FIGURE_UNAVAILABLE: &str = "Unavailable";
+pub(crate) const COMPARISON_BASE_UNAVAILABLE: &str = "No comparison base is recorded.";
+pub(crate) const COMPARISON_BASE_MISSING: &str = "The recorded base branch no longer exists.";
+pub(crate) const COMPARISON_UNBORN: &str = "The current branch has no commits yet.";
+pub(crate) const COMPARISON_MISSING_REF: &str = "Your copy has no stage ref yet.";
+pub(crate) const COMPARISON_TRUNCATED: &str = "Comparison is too large to count exactly.";
+
+/// Shortens local and remote branch refs for display without changing their identities.
+pub(crate) fn short_ref(reference: &str) -> &str {
+    reference
+        .strip_prefix("refs/heads/")
+        .or_else(|| reference.strip_prefix("refs/remotes/"))
+        .unwrap_or(reference)
 }
 
-pub(crate) fn delivery_counts(deliveries: usize, projects: usize) -> String {
-    let deliveries_noun = if deliveries == 1 { "delivery" } else { "deliveries" };
-    let projects_noun = if projects == 1 { "project" } else { "projects" };
-    format!("{deliveries} {deliveries_noun} · {projects} {projects_noun}")
+/// Names the configured comparison base, not the checked-out branch.
+pub(crate) fn ahead_of(base: &str) -> String {
+    format!("Ahead of {base}")
 }
 
-pub(crate) fn progress_percentage(completed: usize, total: usize) -> String {
-    let percentage = (completed * 100).checked_div(total).unwrap_or(0);
-    format!("{percentage}%")
+/// Summarizes the five local project checks.
+pub(crate) fn checks_pass(count: usize) -> String {
+    format!("{count} of 5 pass")
+}
+
+/// Summarizes checks while naming a failing check.
+pub(crate) fn checks_failing(count: usize, check: &str) -> String {
+    format!("{count} of 5 · {check}")
+}
+
+/// Joins publisher profile names without changing their identities.
+pub(crate) fn publisher_list(names: &[&str]) -> String {
+    names.join(", ")
+}
+
+/// Formats the count ahead of the comparison base.
+pub(crate) fn change_count(count: usize) -> String {
+    let noun = if count == 1 { "change" } else { "changes" };
+    format!("{count} {noun}")
+}
+
+/// Separates the masthead path and branch from the Choose a logo action.
+pub(crate) const INLINE_SEPARATOR: &str = " · ";
+
+/// Abbreviates a path under the supplied home directory for display only.
+pub(crate) fn path_and_branch(path: &str, home: Option<&str>, branch: &str) -> String {
+    let display_path = home
+        .filter(|home| !home.is_empty())
+        .and_then(|home| {
+            let suffix = path.strip_prefix(home)?;
+            if suffix.is_empty() || suffix.starts_with('/') || suffix.starts_with('\\') {
+                Some(format!("~{suffix}"))
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| path.to_owned());
+    format!("{display_path}{INLINE_SEPARATOR}{branch}")
+}
+
+/// Formats the next firing in local time, or an honest unavailable state.
+pub(crate) fn next_task_time(epoch_ms: i64) -> String {
+    Local
+        .timestamp_millis_opt(epoch_ms)
+        .single()
+        .map(|at| at.format("%a %-d, %H:%M").to_string())
+        .unwrap_or_else(|| FIGURE_UNAVAILABLE.to_owned())
+}
+
+// Project logo chooser.
+pub(crate) const CHOOSE_LOGO: &str = "Choose a logo";
+pub(crate) const LOGO_REFUSED: &str = "That image could not be used as this project's logo. Choose a static PNG, JPEG, GIF or WebP up to 16 MiB (64 MiB decoded).";
+
+// Ticket groups and actions.
+pub(crate) const NEEDS_YOU: &str = "Needs you";
+pub(crate) const IN_FLIGHT: &str = "In flight";
+pub(crate) const RECENTLY_LANDED: &str = "Recently landed";
+pub(crate) const LAST_SEVEN_DAYS: &str = "Last 7 days";
+pub(crate) const NEEDS_YOU_EMPTY: &str = "Nothing needs you right now.";
+pub(crate) const IN_FLIGHT_EMPTY: &str = "No tickets in flight.";
+pub(crate) const RECENTLY_LANDED_EMPTY: &str = "No tickets landed in the last 7 days.";
+pub(crate) const APPROVE: &str = "Approve";
+pub(crate) const APPROVE_FAILED: &str = "Couldn't approve. Try again or open the ticket.";
+pub(crate) const GIVE_DIRECTION: &str = "Give direction";
+pub(crate) const INSPECT: &str = "Inspect";
+pub(crate) const OPEN_CHAT: &str = "Open chat";
+pub(crate) const START: &str = "Start";
+pub(crate) const START_FAILED: &str = "Couldn't start this stage. Open the ticket for details.";
+pub(crate) const OPEN_TICKET: &str = "Open ticket";
+pub(crate) const DRAG_TO_REORDER: &str = "Drag to reorder";
+pub(crate) const ORDER_WRITE_FAILED: &str = "Ticket order could not be saved.";
+
+// Landing axis and rows.
+pub(crate) const TODAY: &str = "Today";
+pub(crate) const LANDING_TIME_UNAVAILABLE: &str = "Landing time unavailable";
+
+/// Formats a landing timestamp in local time.
+pub(crate) fn landing_time(epoch_ms: i64) -> String {
+    Local
+        .timestamp_millis_opt(epoch_ms)
+        .single()
+        .map(|at| at.format("%a %-d, %H:%M").to_string())
+        .unwrap_or_else(|| LANDING_TIME_UNAVAILABLE.to_owned())
+}
+
+/// Formats a seven-day axis tick in local time.
+pub(crate) fn landing_axis_day(epoch_ms: i64) -> String {
+    Local
+        .timestamp_millis_opt(epoch_ms)
+        .single()
+        .map(|at| at.format("%a %-d").to_string())
+        .unwrap_or_else(|| LANDING_TIME_UNAVAILABLE.to_owned())
+}
+
+// Build box and flow picker.
+pub(crate) const CHOOSE_FLOW: &str = "Choose a flow";
+pub(crate) const JUST_DO_IT: &str = "Just do it";
+pub(crate) const LAUNCHING: &str = "Launching…";
+pub(crate) const LAUNCH_FAILED: &str = "Work could not be launched. Your text is still here.";
+pub(crate) const FLOW_INELIGIBLE: &str = "This flow cannot take the work instruction.";
+pub(crate) const FLOWS_LOADING: &str = "Loading flows…";
+pub(crate) const FLOWS_FAILED: &str = "Flows could not be loaded.";
+pub(crate) const FLOWS_NONE_ELIGIBLE: &str = "No flows linked to this project can take the work instruction.";
+pub(crate) const FLOWS_EMPTY: &str = "No flows linked to this project yet.";
+
+/// Describes the selected project's one-session start.
+pub(crate) fn build_placeholder(project: &str) -> String {
+    format!("Describe the work for {project}. One session, then one gate you approve.")
+}
+
+/// Derives a display title from the first line, limited to 72 characters.
+pub(crate) fn short_title(instruction: &str) -> String {
+    let first = instruction.trim().lines().next().unwrap_or_default().trim();
+    if first.chars().count() <= 72 {
+        first.to_owned()
+    } else {
+        let prefix: String = first.chars().take(71).collect();
+        format!("{}…", prefix.trim_end())
+    }
+}
+
+// Accessible state names for dashboard marks.
+pub(crate) const STATE_UPCOMING: &str = "Upcoming";
+pub(crate) const STATE_CURRENT: &str = "Current";
+pub(crate) const STATE_WAITING: &str = "Waiting";
+pub(crate) const STATE_APPROVAL: &str = "Approval due";
+pub(crate) const STATE_DECISION: &str = "Decision";
+pub(crate) const STATE_FAILED: &str = "Failed";
+pub(crate) const STATE_WARNING: &str = "Warning";
+pub(crate) const STATE_UNAVAILABLE: &str = "Unavailable";
+pub(crate) const STATE_COMPLETED: &str = "Completed";
+pub(crate) const STATE_CANCELLED: &str = "Cancelled";
+
+/// Names a mark without using display text as an identity.
+pub(crate) fn mark_accessible_name(project: &str, ticket: &str, stage: &str, state: &str) -> String {
+    format!("{project} · {ticket} · {stage} · {state}")
 }

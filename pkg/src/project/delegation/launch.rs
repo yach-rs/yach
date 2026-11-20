@@ -18,7 +18,9 @@ use gix::ObjectId;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{DelegationError, DelegationManifest, DelegationPhase, DelegationTerminalEvidence, advance, read};
+use super::{
+    DelegationError, DelegationManifest, DelegationPhase, DelegationPurpose, DelegationTerminalEvidence, advance, read,
+};
 use crate::application_ui::labels::project as labels;
 use crate::project::ProjectError;
 use crate::project::transfer::{
@@ -36,6 +38,8 @@ const TERMINAL_CHECKPOINT: &str = include_str!("queries/terminal_checkpoint.sql"
 const RESULT_FREEZE: &str = include_str!("queries/result_freeze_terminal.sql");
 const RESULT_PUBLISH: &str = include_str!("queries/result_publish.sql");
 const RESULT_READ: &str = include_str!("queries/read.sql");
+const TRIAL_TERMINAL: &str = include_str!("queries/trial_terminal.sql");
+const TRIAL_FINISH: &str = include_str!("queries/trial_finish.sql");
 
 /// Failures while preparing the receiver's locally owned Git store.
 #[derive(Debug, thiserror::Error)]
@@ -90,6 +94,14 @@ pub(crate) async fn validate_manifest(
     if manifest.definition.flow_id != manifest.flow_id || manifest.definition.revision <= 0 {
         return Err(ReceiverPreparationError::Definition);
     }
+    if matches!(manifest.purpose, DelegationPurpose::WorkshopTrial { .. })
+        && (manifest.interactive_launch.is_some()
+            || manifest.interactive_subject.is_some()
+            || manifest.session_name.is_some()
+            || manifest.context.is_some())
+    {
+        return Err(ReceiverPreparationError::Invalid);
+    }
     manifest
         .definition
         .graph
@@ -99,6 +111,25 @@ pub(crate) async fn validate_manifest(
         manifest.interactive_launch.as_ref(),
         manifest.interactive_subject.as_ref(),
     )?;
+    if let Some(delegated) = &manifest.context
+        && (!matches!(&manifest.interactive_subject, Some(CapabilitySubject::Team(base)) if *base == delegated.leader_base)
+            || delegated.skills.is_empty()
+            || delegated.skills.iter().any(|skill| {
+                Uuid::parse_str(&skill.work_item_id).is_err()
+                    || skill.revision <= 0
+                    || skill.payload.payload_version != crate::workshop::ROOM_PAYLOAD_VERSION
+                    || skill.skill_id
+                        != [
+                            "workshop-context-",
+                            &skill.work_item_id,
+                            "-r",
+                            &skill.revision.to_string(),
+                        ]
+                        .concat()
+            }))
+    {
+        return Err(ReceiverPreparationError::Invalid);
+    }
     let settings = dispatch_get_config_section(
         context,
         GetConfigSectionInput {
@@ -388,9 +419,15 @@ pub(crate) async fn prepare_workspace_intent(
         agent_identity: None,
         team: None,
         cancel_mode: WorkspaceCancelMode::Discard,
-        owner: Some(WorkspaceOwner {
-            kind: WorkspaceOwnerKind::TicketStage,
-            reference: record.manifest.flow_id.to_string(),
+        owner: Some(match record.manifest.purpose {
+            DelegationPurpose::Stage => WorkspaceOwner {
+                kind: WorkspaceOwnerKind::TicketStage,
+                reference: record.manifest.flow_id.to_string(),
+            },
+            DelegationPurpose::WorkshopTrial { trial_id } => WorkspaceOwner {
+                kind: WorkspaceOwnerKind::WorkshopTrial,
+                reference: trial_id.to_string(),
+            },
         }),
         controller: Some(record.manifest.controller.to_string()),
         review_parent: None,
@@ -437,6 +474,56 @@ where
         .await
         .map_err(|_| ProjectError::TaskDataInvalid)?
         .ok_or(ProjectError::NotFound)?;
+    if matches!(record.manifest.purpose, DelegationPurpose::WorkshopTrial { .. }) {
+        if record.phase == DelegationPhase::Finished {
+            return record
+                .trial_terminal
+                .map(|_| ())
+                .ok_or(ProjectError::TaskDataInvalid);
+        }
+        if record.phase != DelegationPhase::Running {
+            return Err(ProjectError::TaskDataInvalid);
+        }
+        let execution = record
+            .execution_id
+            .ok_or(ProjectError::StartOutcomeUnknown)?;
+        let database = open_local_db(config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let mut rows = connection
+            .query(TRIAL_TERMINAL, (execution.to_string(),))
+            .await?;
+        let row = rows
+            .next()
+            .await?
+            .ok_or(ProjectError::StartOutcomeUnknown)?;
+        let terminal = DelegationTerminalEvidence {
+            flow_id: record.manifest.flow_id,
+            execution_id: execution,
+            status: serde_json::from_str(&row.get::<String>(1)?)?,
+            correlations: serde_json::from_str(&row.get::<String>(2)?)?,
+        };
+        if row.get::<String>(0)? != terminal.flow_id.to_string()
+            || !terminal.matches(record.manifest.flow_id, execution)
+        {
+            return Err(ProjectError::TaskDataInvalid);
+        }
+        drop(rows);
+        if connection
+            .execute(
+                TRIAL_FINISH,
+                (
+                    id.to_string(),
+                    serde_json::to_string(&execution)?,
+                    serde_json::to_string(&terminal)?,
+                ),
+            )
+            .await?
+            != 1
+        {
+            return Err(ProjectError::TaskDataInvalid);
+        }
+        return Ok(());
+    }
     if matches!(record.phase, DelegationPhase::Finished | DelegationPhase::Landed) {
         return if record.result.is_some() {
             Ok(())
@@ -554,6 +641,7 @@ mod tests {
         }}});
         (
             DelegationManifest {
+                purpose: Default::default(),
                 project_id: "project".into(),
                 controller: MachineIssuerId::from(controller),
                 executor: executor.clone(),
@@ -571,6 +659,7 @@ mod tests {
                 },
                 interactive_launch: None,
                 interactive_subject: None,
+                context: None,
                 session_name: None,
                 transfer_grants: vec![TransferGrant {
                     transfer_id: Uuid::from_u128(3),
@@ -580,6 +669,43 @@ mod tests {
             },
             ContentPeer(controller),
         )
+    }
+
+    #[test]
+    fn delegated_context_manifest_round_trips_and_defaults_when_absent() {
+        use crate::project::delegation::{DelegatedContext, DelegatedContextSkill};
+        use crate::workshop::ContextPayload;
+        let (mut manifest, _) = fixture();
+        let empty_roundtrip: DelegationManifest =
+            serde_json::from_str(&serde_json::to_string(&manifest).unwrap()).unwrap();
+        assert_eq!(manifest, empty_roundtrip);
+        let mut legacy = serde_json::to_value(&manifest).unwrap();
+        legacy.as_object_mut().unwrap().remove("context");
+        assert!(
+            serde_json::from_value::<DelegationManifest>(legacy)
+                .unwrap()
+                .context
+                .is_none()
+        );
+        manifest.context = Some(DelegatedContext {
+            leader_base: "leader".into(),
+            skills: vec![DelegatedContextSkill {
+                work_item_id: Uuid::from_u128(9).to_string(),
+                revision: 1,
+                skill_id: "skill".into(),
+                payload: ContextPayload {
+                    payload_version: 1,
+                    instructions: "instructions".into(),
+                    guidance: vec![],
+                    knowledge_ids: vec![],
+                },
+            }],
+        });
+        let roundtrip: DelegationManifest = serde_json::from_str(&serde_json::to_string(&manifest).unwrap()).unwrap();
+        assert_eq!(manifest, roundtrip);
+        let mut changed = roundtrip;
+        changed.context = None;
+        assert_ne!(manifest, changed);
     }
 
     #[test]
@@ -660,6 +786,63 @@ mod tests {
         ));
     }
 
+    // --- terrain trial (subtask 06) ---
+    #[tokio::test]
+    async fn trial_freezes_terminal_without_publishing_a_pack() {
+        use crate::project::delegation::{DelegationPhase, DelegationPurpose, advance, create};
+        use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
+        use aves::flow::{FlowExecutionId, FlowExecutionStatus};
+        use aves::utils::database::connect_database;
+
+        let dir = tempfile::tempdir().unwrap();
+        apply_all_migrations(dir.path()).await.unwrap();
+        let (mut manifest, _) = fixture();
+        manifest.purpose = DelegationPurpose::WorkshopTrial {
+            trial_id: Uuid::new_v4(),
+        };
+        let id = Uuid::new_v4();
+        let execution = FlowExecutionId(Uuid::new_v4());
+        create(dir.path(), id, &manifest).await.unwrap();
+        advance(
+            dir.path(),
+            id,
+            DelegationPhase::Prepared,
+            DelegationPhase::StartAttempted,
+            None,
+        )
+        .await
+        .unwrap();
+        advance(
+            dir.path(),
+            id,
+            DelegationPhase::StartAttempted,
+            DelegationPhase::Running,
+            Some(execution),
+        )
+        .await
+        .unwrap();
+        let database = open_local_db(dir.path()).await.unwrap();
+        let connection = connect_database(&database).await.unwrap();
+        connection.execute("INSERT INTO workspace_finished_evidence (execution_id, flow_id, status_json, correlations_json) VALUES (?1, ?2, ?3, ?4)",
+            (execution.to_string(), manifest.flow_id.to_string(), "\"succeeded\"", "[]")).await.unwrap();
+        super::publish_terminal_with(dir.path(), id, |_, _, _| async move {
+            panic!("trial must not publish a pack")
+        })
+        .await
+        .unwrap();
+        let record = crate::project::delegation::control::read(dir.path(), &manifest.controller, id)
+            .await
+            .unwrap();
+        assert_eq!(record.phase, DelegationPhase::Finished);
+        assert!(record.result.is_none());
+        let terminal = record.trial_terminal.unwrap();
+        assert_eq!(terminal.flow_id, manifest.flow_id);
+        assert_eq!(terminal.execution_id, execution);
+        assert_eq!(terminal.status, FlowExecutionStatus::Succeeded);
+        assert!(terminal.correlations.is_empty());
+        assert!(!dir.path().join("transfer").exists());
+    }
+
     #[tokio::test]
     async fn failed_producer_retries_same_transfer_and_finishes() {
         use crate::project::ProjectError;
@@ -738,6 +921,7 @@ mod tests {
         .unwrap();
         let record = read(dir.path(), id).await.unwrap().unwrap();
         assert_eq!(record.phase, DelegationPhase::Finished);
+        assert!(record.trial_terminal.is_none());
         assert_eq!(record.result.unwrap().transfer_id, original);
         assert!(terminal_pending(dir.path()).await.unwrap().is_empty());
     }

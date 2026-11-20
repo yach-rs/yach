@@ -6,8 +6,12 @@ use crate::application_ui::commands::{
     BACK_TO_PROJECT_ID, COMMANDS, Command, CommandContext, CommandScope, MenuPlacement, MenuSection, MenuSubsection,
     install_handler,
 };
+use crate::application_ui::labels::my_day as my_day_labels;
+use crate::application_ui::labels::profile as profile_labels;
+use crate::application_ui::labels::reports as reports_labels;
 use crate::application_ui::labels::switcher as switcher_labels;
 use crate::application_ui::labels::{chat as labels, palette as palette_labels, tickets_commands as ticket_labels};
+use crate::application_ui::overlays::coordinator::Overlay;
 use crate::application_ui::overlays::workspace_selector::WorkspaceChoice;
 use crate::application_ui::shell::YachUserInterface;
 
@@ -62,9 +66,19 @@ impl Command for OpenProjectFlyover {
 #[distributed_slice(COMMANDS)]
 static SHOW_MACHINE: &dyn Command = &ShowMachine;
 #[distributed_slice(COMMANDS)]
+static SHOW_CHAT: &dyn Command = &ShowChat;
+#[distributed_slice(COMMANDS)]
 static SHOW_AGENTS: &dyn Command = &ShowAgents;
 #[distributed_slice(COMMANDS)]
 static SHOW_TERMINAL: &dyn Command = &ShowTerminal;
+#[distributed_slice(COMMANDS)]
+static SHOW_MYSELF: &dyn Command = &ShowMyself;
+#[distributed_slice(COMMANDS)]
+static SHOW_REPORTS: &dyn Command = &ShowReports;
+#[distributed_slice(COMMANDS)]
+static SHOW_WORKSHOP: &dyn Command = &ShowWorkshop;
+#[distributed_slice(COMMANDS)]
+static TOGGLE_MY_DAY: &dyn Command = &ToggleMyDay;
 
 #[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
 #[action(namespace = yach, no_json)]
@@ -102,6 +116,40 @@ impl Command for ShowMachine {
 
 #[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
 #[action(namespace = yach, no_json)]
+struct ShowChat;
+
+impl Command for ShowChat {
+    fn id(&self) -> &'static str {
+        "yach.show-chat"
+    }
+    fn label(&self) -> &'static str {
+        switcher_labels::SELECT_CHAT
+    }
+    fn scope(&self) -> CommandScope {
+        CommandScope::Global
+    }
+    fn default_shortcut(&self) -> Option<&'static str> {
+        Some("ctrl-2")
+    }
+    fn menu(&self) -> Option<MenuPlacement> {
+        None
+    }
+    fn execute(
+        &self,
+        shell: &mut YachUserInterface,
+        _: CommandContext,
+        _: &mut Window,
+        cx: &mut Context<YachUserInterface>,
+    ) {
+        shell.select_chat(cx);
+    }
+    fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
+        install_handler::<Self>(root, cx)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
+#[action(namespace = yach, no_json)]
 struct ShowAgents;
 
 impl Command for ShowAgents {
@@ -115,7 +163,7 @@ impl Command for ShowAgents {
         CommandScope::Global
     }
     fn default_shortcut(&self) -> Option<&'static str> {
-        Some("ctrl-2")
+        Some("ctrl-4")
     }
     fn menu(&self) -> Option<MenuPlacement> {
         None
@@ -162,6 +210,152 @@ impl Command for ShowTerminal {
         cx: &mut Context<YachUserInterface>,
     ) {
         shell.select_terminal(cx);
+    }
+    fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
+        install_handler::<Self>(root, cx)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
+#[action(namespace = yach, no_json)]
+struct ShowMyself;
+
+impl Command for ShowMyself {
+    fn id(&self) -> &'static str {
+        "yach.show-myself"
+    }
+    fn label(&self) -> &'static str {
+        profile_labels::OPEN_MY_PROFILE
+    }
+    fn scope(&self) -> CommandScope {
+        CommandScope::Global
+    }
+    fn default_shortcut(&self) -> Option<&'static str> {
+        Some("ctrl-7")
+    }
+    fn menu(&self) -> Option<MenuPlacement> {
+        None
+    }
+    fn execute(
+        &self,
+        shell: &mut YachUserInterface,
+        _: CommandContext,
+        window: &mut Window,
+        cx: &mut Context<YachUserInterface>,
+    ) {
+        shell.select_myself(window, cx);
+    }
+    fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
+        install_handler::<Self>(root, cx)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
+#[action(namespace = yach, no_json)]
+struct ShowWorkshop;
+
+impl Command for ShowWorkshop {
+    fn id(&self) -> &'static str {
+        "yach.show-workshop"
+    }
+    fn label(&self) -> &'static str {
+        switcher_labels::SELECT_WORKSHOP
+    }
+    fn scope(&self) -> CommandScope {
+        CommandScope::Global
+    }
+    fn default_shortcut(&self) -> Option<&'static str> {
+        Some("ctrl-5")
+    }
+    fn menu(&self) -> Option<MenuPlacement> {
+        None
+    }
+    fn execute(
+        &self,
+        shell: &mut YachUserInterface,
+        _: CommandContext,
+        _: &mut Window,
+        cx: &mut Context<YachUserInterface>,
+    ) {
+        if shell
+            .user_state
+            .as_ref()
+            .is_some_and(crate::user::UserState::workshop_visible)
+        {
+            shell.open_workshop(None, cx);
+        }
+    }
+    fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
+        install_handler::<Self>(root, cx)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
+#[action(namespace = yach, no_json)]
+struct ShowReports;
+
+impl Command for ShowReports {
+    fn id(&self) -> &'static str {
+        "yach.show-reports"
+    }
+    fn label(&self) -> &'static str {
+        reports_labels::SHOW_REPORTS_LABEL
+    }
+    fn scope(&self) -> CommandScope {
+        CommandScope::Global
+    }
+    fn default_shortcut(&self) -> Option<&'static str> {
+        Some("ctrl-6")
+    }
+    fn menu(&self) -> Option<MenuPlacement> {
+        Some(MenuPlacement {
+            section: MenuSection::View,
+            subsection: Some(MenuSubsection::Commands),
+            order: 1,
+        })
+    }
+    fn execute(
+        &self,
+        shell: &mut YachUserInterface,
+        _: CommandContext,
+        _: &mut Window,
+        cx: &mut Context<YachUserInterface>,
+    ) {
+        shell.select_reports(cx);
+    }
+    fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
+        install_handler::<Self>(root, cx)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
+#[action(namespace = yach, no_json)]
+struct ToggleMyDay;
+
+impl Command for ToggleMyDay {
+    fn id(&self) -> &'static str {
+        "yach.toggle-my-day"
+    }
+    fn label(&self) -> &'static str {
+        my_day_labels::TOGGLE
+    }
+    fn scope(&self) -> CommandScope {
+        CommandScope::Global
+    }
+    fn default_shortcut(&self) -> Option<&'static str> {
+        Some("secondary-j")
+    }
+    fn menu(&self) -> Option<MenuPlacement> {
+        None
+    }
+    fn execute(
+        &self,
+        shell: &mut YachUserInterface,
+        _: CommandContext,
+        window: &mut Window,
+        cx: &mut Context<YachUserInterface>,
+    ) {
+        shell.toggle_overlay(Overlay::MyDay, window, cx);
     }
     fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
         install_handler::<Self>(root, cx)

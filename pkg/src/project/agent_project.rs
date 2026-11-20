@@ -6,7 +6,7 @@ use crate::application_ui::labels::project as labels;
 use crate::utils::database::open_local_db;
 
 use super::types::{Project, ProjectError, ProjectLocalBinding, ProjectMachineKind, created_at, project_id};
-use super::workspace::{checked_out_branch, ensure_sonya_repository};
+use super::workspace::{checked_out_branch, ensure_agent_repository};
 
 const ENSURE_AGENT_PROJECT_SQL: &str = include_str!("queries/ensure_agent_project.sql");
 const GET_AGENT_PROJECT_SQL: &str = include_str!("queries/get_agent_project.sql");
@@ -15,7 +15,15 @@ const UPSERT_LOCAL_BINDING_SQL: &str = include_str!("queries/upsert_local_bindin
 
 /// Ensures Sonya's local project and returns its durable identity for onboarding.
 pub(crate) async fn ensure_sonya_project(config_dir: &Path) -> Result<Project, ProjectError> {
-    let root = ensure_sonya_repository(config_dir).await?;
+    ensure_agent_project(config_dir, "sonya", labels::SONYA_PROJECT_NAME).await
+}
+
+pub(crate) async fn ensure_agent_project(
+    config_dir: &Path,
+    directory_name: &str,
+    display_name: &str,
+) -> Result<Project, ProjectError> {
+    let root = ensure_agent_repository(config_dir, directory_name).await?;
     let path = root.to_str().ok_or(ProjectError::InvalidRootEncoding)?;
     let branch = checked_out_branch(root.clone()).await?;
     let database = open_local_db(config_dir).await?;
@@ -27,10 +35,7 @@ pub(crate) async fn ensure_sonya_project(config_dir: &Path) -> Result<Project, P
         drop(rows);
         let id = project_id();
         transaction
-            .execute(
-                ENSURE_AGENT_PROJECT_SQL,
-                (id.as_str(), labels::SONYA_PROJECT_NAME, created_at()?),
-            )
+            .execute(ENSURE_AGENT_PROJECT_SQL, (id.as_str(), display_name, created_at()?))
             .await?;
         transaction
             .execute(UPSERT_LOCAL_BINDING_SQL, (id.as_str(), path))
@@ -46,6 +51,7 @@ pub(crate) async fn ensure_sonya_project(config_dir: &Path) -> Result<Project, P
         name: row.get(1)?,
         local_binding: Some(ProjectLocalBinding {
             root: row.get::<Option<String>>(2)?.map(Into::into),
+            logo: row.get::<Option<String>>(5)?.map(Into::into),
         }),
         created_at: row.get(3)?,
         machine_kind: ProjectMachineKind::from_db(&row.get::<String>(4)?)?,

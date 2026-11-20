@@ -4,6 +4,10 @@ use std::future::Future;
 use std::path::Path;
 
 use aves::auth::MachineIssuerId;
+use aves::bus::BusRpcContext;
+use aves::coordination::CoordinationSigningService;
+use aves::coordination::{SignedBody, SourceProof, UserRootRotated};
+use aves::runtime::ServiceReader;
 use aves::utils::database::connect_database;
 use serde_json::Value;
 
@@ -92,19 +96,95 @@ pub(crate) async fn mark_delivered(config: &Path, rotation_id: &str, peer: &str)
 }
 
 /// Attempts each persisted delivery independently; failures remain pending.
-pub(crate) async fn retry_pending(config: &Path, peer: Option<&DelegationPeer>) -> Result<(), ProjectError> {
-    retry_with(config, |target, payload| async move {
-        let Some(peer) = peer else { return false };
-        let Ok(target) = target.parse::<MachineIssuerId>() else {
-            return false;
-        };
-        let Ok(input) = serde_json::from_str::<Value>(&payload) else {
-            return false;
-        };
-        let result: Result<Value, _> = peer.call(target, "applyRotatedCertificates", input).await;
-        result.is_ok()
+pub(crate) async fn retry_pending(
+    config: &Path,
+    bus: &BusRpcContext,
+    machine_signing: &ServiceReader<dyn CoordinationSigningService>,
+    peer: Option<&DelegationPeer>,
+) -> Result<(), ProjectError> {
+    let machine_signing = machine_signing.clone();
+    retry_with(config, |target, payload| {
+        let bus = bus.clone();
+        let machine_signing = machine_signing.clone();
+        async move {
+            let bundle: RotationBundle = match serde_json::from_str(&payload) {
+                Ok(bundle) => bundle,
+                Err(_) => return false,
+            };
+            let authority = match rotation_authority_proofs(&bundle) {
+                Ok(authority) => authority,
+                Err(_) => return false,
+            };
+            if let Some((user, proofs)) = authority
+                && super::actor::submit_member_authority_proofs(
+                    config,
+                    &bus,
+                    Some(machine_signing),
+                    bundle.anchor.domain,
+                    user,
+                    proofs,
+                )
+                .await
+                .is_err()
+            {
+                return false;
+            }
+            let Some(peer) = peer else { return false };
+            let Ok(target) = target.parse::<MachineIssuerId>() else {
+                return false;
+            };
+            let Ok(input) = serde_json::from_str::<Value>(&payload) else {
+                return false;
+            };
+            let result: Result<Value, _> = peer.call(target, "applyRotatedCertificates", input).await;
+            result.is_ok()
+        }
     })
     .await
+}
+
+fn rotation_authority_proofs(
+    bundle: &RotationBundle,
+) -> Result<Option<(aves::coordination::UserId, Vec<SourceProof>)>, serde_json::Error> {
+    let mut proofs = bundle
+        .bindings
+        .iter()
+        .cloned()
+        .map(SourceProof::MachineBound)
+        .collect::<Vec<_>>();
+    proofs.extend(
+        bundle
+            .unbindings
+            .iter()
+            .cloned()
+            .map(SourceProof::MachineUnbound),
+    );
+    if let Some(root_bytes) = bundle.root_rotated_proof.as_deref() {
+        proofs.push(SourceProof::UserRootRotated(serde_json::from_slice::<
+            SignedBody<UserRootRotated>,
+        >(root_bytes)?));
+    }
+    let user = bundle
+        .bindings
+        .first()
+        .map(|proof| proof.body.user)
+        .or_else(|| bundle.unbindings.first().map(|proof| proof.body.user))
+        .or_else(|| {
+            proofs.iter().find_map(|proof| match proof {
+                SourceProof::UserRootRotated(root) => Some(root.body.user),
+                _ => None,
+            })
+        });
+    Ok(user
+        .filter(|_| !proofs.is_empty())
+        .map(|user| (user, proofs)))
+}
+
+#[cfg(test)]
+pub(super) fn rotation_authority_proofs_for_test(
+    bundle: &RotationBundle,
+) -> Result<Option<(aves::coordination::UserId, Vec<SourceProof>)>, serde_json::Error> {
+    rotation_authority_proofs(bundle)
 }
 
 async fn retry_with<F, Fut>(config: &Path, mut deliver: F) -> Result<(), ProjectError>
@@ -122,10 +202,54 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{enqueue, enqueue_bundle, pending, retry_with};
+    use super::{enqueue, enqueue_bundle, pending, retry_with, rotation_authority_proofs};
     use crate::enclave::certificates::{Anchor, RotationBundle, RotationLink};
     use crate::utils::migrations::apply_all_migrations;
-    use aves::coordination::{DomainId, PublicKey, SignedBody};
+    use aves::coordination::{DomainId, PublicKey, SignedBody, UserId, UserRootRotated};
+
+    #[test]
+    fn staged_root_rotation_proof_is_included_in_the_relay_batch() {
+        let domain = DomainId([1; 32]);
+        let old = PublicKey([2; 32]);
+        let new = PublicKey([3; 32]);
+        let user = UserId([4; 32]);
+        let bundle = RotationBundle {
+            link: SignedBody {
+                body: RotationLink {
+                    old_public_key: old,
+                    new_public_key: new,
+                    domain,
+                },
+                signer: old,
+                sig: [5; 64],
+            },
+            anchor: Anchor {
+                public_key: new,
+                domain,
+            },
+            bindings: Vec::new(),
+            unbindings: Vec::new(),
+            root_rotated_proof: Some(
+                serde_json::to_vec(&SignedBody {
+                    body: UserRootRotated {
+                        user,
+                        previous_root: old,
+                        new_root: new,
+                        effective_at: 10,
+                    },
+                    signer: old,
+                    sig: [6; 64],
+                })
+                .unwrap(),
+            ),
+        };
+        let (resolved_user, proofs) = rotation_authority_proofs(&bundle).unwrap().unwrap();
+        assert_eq!(resolved_user, user);
+        assert!(matches!(
+            proofs.as_slice(),
+            [aves::coordination::SourceProof::UserRootRotated(_)]
+        ));
+    }
 
     #[tokio::test]
     async fn offline_delivery_is_retained_until_acknowledged() {
@@ -165,6 +289,7 @@ mod tests {
             },
             bindings: Vec::new(),
             unbindings: Vec::new(),
+            root_rotated_proof: None,
         };
         let peers = vec!["first".to_owned(), "second".to_owned()];
         enqueue_bundle(dir.path(), &bundle, &peers).await.unwrap();

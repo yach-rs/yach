@@ -5,7 +5,7 @@ use std::path::Path;
 
 use aves::auth::MachineIssuerId;
 use aves::bus::BusRpcContext;
-use aves::coordination::{MachineUnbound, SignedBody};
+use aves::coordination::{CoordinationSigningService, MachineUnbound, SignedBody};
 use aves::runtime::ServiceReader;
 use aves::utils::database::connect_database;
 use serde::{Deserialize, Serialize};
@@ -39,6 +39,7 @@ pub struct RemovalStatus {
 #[derive(Clone)]
 pub(crate) struct RemovalWorker {
     pub(crate) enclave: ServiceReader<dyn EnclaveManagementService>,
+    pub(crate) machine_signing: ServiceReader<dyn CoordinationSigningService>,
     pub(crate) peer: Option<DelegationPeer>,
     pub(crate) broadcasts: mpsc::Sender<ProjectBroadcast>,
 }
@@ -92,6 +93,7 @@ pub(crate) async fn recover(
     config: &Path,
     bus: &BusRpcContext,
     enclave: &ServiceReader<dyn EnclaveManagementService>,
+    machine_signing: &ServiceReader<dyn CoordinationSigningService>,
     peer: Option<&DelegationPeer>,
     broadcasts: &mpsc::Sender<ProjectBroadcast>,
 ) -> Result<(), ProjectError> {
@@ -133,6 +135,11 @@ pub(crate) async fn recover(
             })
             .await?
         };
+        let service = enclave.get().ok_or(ProjectError::MachineUnbindingFailed)?;
+        let anchor = service
+            .read_certificate_anchor(ReadCertificateAnchorInput {})
+            .await
+            .map_err(|_| ProjectError::MachineUnbindingFailed)?;
         if applied == 0 {
             dispatch_apply_machine_unbinding(
                 bus,
@@ -144,6 +151,15 @@ pub(crate) async fn recover(
             .map_err(|_| ProjectError::MachineUnbindingFailed)?;
             connection.execute(APPLIED, (machine.as_str(),)).await?;
         }
+        super::actor::submit_member_authority_proofs(
+            config,
+            bus,
+            Some(machine_signing.clone()),
+            anchor.domain,
+            signed.body.user,
+            vec![aves::coordination::SourceProof::MachineUnbound(signed.clone())],
+        )
+        .await?;
         deliver_pending(config, &machine, broadcasts, |target| {
             let signed = signed.clone();
             async move {

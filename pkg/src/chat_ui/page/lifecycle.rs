@@ -1,20 +1,22 @@
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
     sync::Arc,
 };
 
 use aves::bus::BusRpcContext;
 use corv::{
-    DiscussError, DiscussSessionId, DiscussSessionInfo, DiscussSessionSetup, GetConfigOptionsInput, ListProvidersInput,
+    DiscussSessionId, DiscussSessionInfo, DiscussSessionSetup, GetConfigOptionsInput, ListProvidersInput,
     ListSessionsInput, LoadSessionInput, NewSessionInput, RemoveSessionInput, RenameSessionInput, SetConfigOptionInput,
     dispatch_get_config_options, dispatch_list_providers, dispatch_list_sessions, dispatch_load_session,
-    dispatch_remove_session, dispatch_rename_session, dispatch_set_config_option, send_new_session,
+    dispatch_remove_session, dispatch_rename_session, dispatch_set_config_option,
 };
 use gpui::{AppContext as _, Context, VisualContext as _, Window};
 use tokio::{runtime::Handle, sync::watch};
 
-use crate::project::project_sonya_sessions;
+use crate::project::{
+    ListProjectsInput, ListSonyaScopeSessionsInput, SonyaScope, dispatch_list_projects,
+    dispatch_list_sonya_scope_sessions,
+};
 use crate::ticket::{ListTicketViewsInput, dispatch_list_ticket_views};
 
 use super::{ChatPage, ConfigOptionsLoad, ProviderLoad, SessionListLoad, SessionSurface};
@@ -68,7 +70,6 @@ impl ChatPage {
         runtime: Handle,
         bus: BusRpcContext,
         assistant_reading: watch::Receiver<AssistantReadingSettings>,
-        config_dir: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> Self {
         let bridge_watch = bridge.watch_view_with(cx, |page, cx| page.bridge_changed(cx));
@@ -77,7 +78,6 @@ impl ChatPage {
             bridge,
             runtime,
             bus,
-            config_dir,
             providers: ProviderLoad::Loading,
             providers_generation: 0,
             provider_action_generation: 0,
@@ -121,12 +121,14 @@ impl ChatPage {
             option_selects: Vec::new(),
             rename_in_flight: false,
             action_error: None,
+            workspace_open_error: None,
             histories_generation: 0,
             sessions_generation: 0,
             options_generation: 0,
             options_session_id: None,
             options: ConfigOptionsLoad::default(),
             surface,
+            workshop_domains: None,
             _bridge_watch: bridge_watch,
         };
         page.load_providers(cx);
@@ -149,14 +151,18 @@ impl ChatPage {
             domains.runtime.clone(),
             domains.requests.clone(),
             assistant_reading,
-            None,
             cx,
         );
+        page.workshop_domains = Some(domains.clone());
         page.embedded_session = Some(session_id);
         page.embedded_read_only = read_only;
         page.ensure_composer(session_id, window, cx)
             .update(cx, |composer, cx| composer.set_read_only(read_only, cx));
         page
+    }
+
+    pub(crate) fn set_workshop_domains(&mut self, domains: DomainServices) {
+        self.workshop_domains = Some(domains);
     }
 
     /// Opens a never-prompted session with `line`, sent once the saved history proves it empty.
@@ -296,14 +302,10 @@ impl ChatPage {
         self.sessions = SessionListLoad::Loading;
         let bus = self.bus.clone();
         let runtime = self.runtime.clone();
-        let config_dir = self.config_dir.clone();
         let task = runtime.spawn(async move {
             let sessions = dispatch_list_sessions(&bus, ListSessionsInput {}).await;
-            // Sonya's project chats belong to their project; a failed read only leaves them unlinked.
-            let projects = match config_dir {
-                Some(dir) => project_sonya_sessions(&dir).await.ok(),
-                None => None,
-            };
+            let associations = dispatch_list_sonya_scope_sessions(&bus, ListSonyaScopeSessionsInput {}).await;
+            let projects = dispatch_list_projects(&bus, ListProjectsInput {}).await;
             // Ticket views name each stage's session; a failed read only leaves sessions unlinked.
             let tickets = dispatch_list_ticket_views(&bus, ListTicketViewsInput { project_id: None }).await;
             let image_dirs = load_provider_image_dirs(&bus).await;
@@ -311,11 +313,12 @@ impl ChatPage {
                 sessions,
                 tickets.ok().map(|output| output.tickets),
                 image_dirs.ok(),
-                projects,
+                associations.ok().map(|output| output.sessions),
+                projects.ok().map(|output| output.projects),
             )
         });
         cx.spawn(async move |weak, app| {
-            if let Ok((result, tickets, image_dirs, projects)) = task.await {
+            if let Ok((result, tickets, image_dirs, associations, projects)) = task.await {
                 let _ = weak.update(app, |this, cx| {
                     if this.sessions_generation != generation {
                         return;
@@ -324,12 +327,19 @@ impl ChatPage {
                         this.image_dirs = image_dirs;
                     }
                     if let Some(tickets) = tickets {
-                        this.session_links = super::header::session_links(tickets);
+                        this.session_links =
+                            super::header::session_links(tickets, associations.as_deref().unwrap_or_default());
                     }
-                    if let Some(projects) = projects {
-                        this.project_links = projects
+                    if let (Some(associations), Some(projects)) = (associations, projects) {
+                        this.project_links = associations
                             .into_iter()
-                            .map(|(session, project, name)| (session, (project, name)))
+                            .filter_map(|association| match association.scope {
+                                SonyaScope::Project { project_id } => projects
+                                    .iter()
+                                    .find(|project| project.id == project_id.0)
+                                    .map(|project| (association.session_id, (project_id, project.name.clone()))),
+                                SonyaScope::Application | SonyaScope::Ticket { .. } => None,
+                            })
                             .collect();
                     }
                     this.sessions = match result {
@@ -358,6 +368,7 @@ impl ChatPage {
 
     /// Navigate to an existing provider session without creating a new one.
     pub(crate) fn open_existing_session(&mut self, id: DiscussSessionId, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace_open_error = None;
         self.requested_session_missing = false;
         self.ensure_composer(id, window, cx);
         if let Some(session) = self.session_info(id).cloned() {
@@ -392,23 +403,23 @@ impl ChatPage {
         let runtime = self.runtime.clone();
         let mut window = self.composer_window.clone();
         let task = runtime.spawn(async move {
-            dispatch_new_session_request(
-                &bridge,
-                &bus,
-                NewSessionInput {
-                    launch_config: None,
-                    discuss_session_id: session_id,
-                    agent_key: provider_name.clone(),
-                    session_name: Some(labels::DEFAULT_SESSION_NAME.to_owned()),
-                    session_cwd: None,
-                    application_mcp_enabled: None,
-                    setup: Some(DiscussSessionSetup::Provider {
-                        config_overrides: Default::default(),
-                    }),
-                },
-            )
-            .await
-            .map(|output| (output, provider_name, bus))
+            bridge
+                .dispatch_new_session_request(
+                    &bus,
+                    NewSessionInput {
+                        launch_config: None,
+                        discuss_session_id: session_id,
+                        agent_key: provider_name.clone(),
+                        session_name: Some(labels::DEFAULT_SESSION_NAME.to_owned()),
+                        session_cwd: None,
+                        application_mcp_enabled: None,
+                        setup: Some(DiscussSessionSetup::Provider {
+                            config_overrides: Default::default(),
+                        }),
+                    },
+                )
+                .await
+                .map(|output| (output, provider_name, bus))
         });
         cx.spawn(async move |weak, app| {
             let result = task.await.unwrap_or_else(|error| {
@@ -462,6 +473,7 @@ impl ChatPage {
         if self.launching {
             return;
         }
+        self.workspace_open_error = None;
         self.composer_window = Some(window.to_async(cx));
         self.navigation_away_from_current_session(cx);
         self.session_before_new_session = self.session_id;
@@ -500,6 +512,7 @@ impl ChatPage {
 
     pub(super) fn select_session(&mut self, session: DiscussSessionInfo, cx: &mut Context<Self>) {
         let id = session.discuss_session_id;
+        self.workspace_open_error = None;
         let saved_session = session.clone();
         let read_only = self.embedded_read_only;
         if self.session_id == Some(id) {
@@ -532,7 +545,9 @@ impl ChatPage {
                     let (generation, recovery_error) = if read_only || harness {
                         (None, None)
                     } else {
-                        reconnect_saved_session(&bridge, &bus, id, &saved_session).await
+                        bridge
+                            .reconnect_saved_session(&bus, id, &saved_session)
+                            .await
                     };
                     Ok((output, generation, recovery_error, harness))
                 }
@@ -840,89 +855,6 @@ impl ChatPage {
         self.session_id = None;
         self.select_session(session, cx);
     }
-}
-
-async fn reconnect_saved_session(
-    bridge: &DiscussBridge,
-    bus: &BusRpcContext,
-    id: DiscussSessionId,
-    saved: &DiscussSessionInfo,
-) -> (Option<u64>, Option<Arc<BridgeError>>) {
-    if saved.acp_session_id.as_deref().is_none_or(str::is_empty) {
-        return (None, None);
-    }
-    let snapshot = match bridge.snapshot() {
-        Ok(snapshot) => snapshot,
-        Err(error) => return (None, Some(Arc::new(error))),
-    };
-    if snapshot
-        .sessions
-        .iter()
-        .any(|session| session.id == id && !session.is_inspector && session.accepting_stream())
-    {
-        return (None, None);
-    }
-    let should_reconnect = match bridge.prepare_reconnect(id) {
-        Ok(should_reconnect) => should_reconnect,
-        Err(error) => return (None, Some(Arc::new(error))),
-    };
-    if !should_reconnect {
-        return (None, None);
-    }
-    let generation = bridge
-        .snapshot()
-        .ok()
-        .and_then(|snapshot| {
-            snapshot
-                .sessions
-                .into_iter()
-                .find(|session| session.id == id)
-        })
-        .map(|session| session.connection_generation);
-    let session_cwd = match bridge.ticket_session_root(id).await {
-        Ok(root) => root,
-        Err(error) => return (generation, Some(Arc::new(error))),
-    };
-    let result = dispatch_new_session_request(
-        bridge,
-        bus,
-        NewSessionInput {
-            launch_config: None,
-            discuss_session_id: id,
-            agent_key: saved.agent_name.clone(),
-            session_name: Some(saved.session_name.clone()),
-            session_cwd,
-            application_mcp_enabled: None,
-            setup: None,
-        },
-    )
-    .await;
-    match result {
-        Ok(_) => (generation, None),
-        Err(error) => (generation, Some(Arc::new(error))),
-    }
-}
-
-async fn dispatch_new_session_request(
-    bridge: &DiscussBridge,
-    bus: &BusRpcContext,
-    input: NewSessionInput,
-) -> Result<(), BridgeError> {
-    let session_id = input.discuss_session_id;
-    let result = async {
-        let jwt = bus.jwt().map_err(DiscussError::from)?;
-        let sender = bus.bus_sender().map_err(DiscussError::from)?;
-        send_new_session(jwt, &sender, input)
-            .await
-            .map_err(DiscussError::from)?;
-        Ok::<(), DiscussError>(())
-    }
-    .await
-    .map_err(BridgeError::from);
-    if let Err(error) = &result {
-        let _ = bridge.record_command_failure(session_id, error);
-    }
-    result
 }
 
 #[cfg(test)]

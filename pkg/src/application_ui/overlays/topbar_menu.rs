@@ -96,6 +96,9 @@ impl RegisteredCommand for ToggleBirdMenu {
         window: &mut Window,
         cx: &mut Context<YachUserInterface>,
     ) {
+        if !shell.overlay_allowed(Overlay::TopbarMenu) {
+            return;
+        }
         if shell.current_overlay(cx).is_some() {
             shell.dismiss_overlay(cx);
         } else {

@@ -1,3 +1,4 @@
+use gpui::prelude::FluentBuilder as _;
 use gpui::{App, Context, IntoElement, ParentElement as _, Styled as _, div, px};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, button::ButtonVariants as _};
 
@@ -77,6 +78,7 @@ pub(super) fn toolbar(
     cx: &mut Context<TicketPage>,
     project_name: Option<String>,
     ticket_title: Option<String>,
+    workshop_visible: bool,
 ) -> impl IntoElement + use<> {
     let name = project_name.unwrap_or_else(|| labels::PROJECT.to_string());
     let context = div()
@@ -102,9 +104,13 @@ pub(super) fn toolbar(
         .child(context)
         .child(div().flex_1())
         .child(
-            Button::new("ticket-workshop-pending")
+            Button::new("ticket-workshop")
                 .label(labels::WORKSHOP)
-                .disabled(true),
+                .disabled(!workshop_visible)
+                .when(!workshop_visible, |button| {
+                    button.tooltip(crate::application_ui::labels::workshop::WORKSHOP_LOCKED)
+                })
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(TicketPageEvent::OpenWorkshop { room: None }))),
         )
         .child(
             Button::new("ticket-start")

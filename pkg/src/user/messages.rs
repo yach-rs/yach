@@ -1,11 +1,15 @@
 use aves::bus::BusRpcContext;
-use aves::coordination::UserId;
+use aves::coordination::{MachineId, UserId};
 use corv::DiscussSessionId;
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use tokio::sync::oneshot;
 
 use super::domain::UserDomain;
-use super::types::{BillNumber, UserError, UserPublicIdentity, UserState, ViewKey};
+use super::types::{
+    BillNumber, DayBriefingMoved, DayBriefingWaiting, PersonalChainState, UserError, UserPublicIdentity, UserState,
+    ViewKey, WorkshopRoom,
+};
 use crate::ticket::ProjectId;
 
 /// Request routed to the profile-owning actor.
@@ -18,6 +22,15 @@ pub struct UserRequest {
 #[aves::bus_requests(marker = UserDomain, context = BusRpcContext, root_error = UserError, domain_error = UserError)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum UserRequestPayload {
+    #[operation(name = "readPersonalChainState", kind = "query", response = PersonalChainStateReadOutput, response_variant = "PersonalChainStateRead")]
+    ReadPersonalChainState,
+    #[operation(name = "setPersonalValidators", kind = "mutation", response = PersonalValidatorsSetOutput, response_variant = "PersonalValidatorsSet")]
+    SetPersonalValidators {
+        machines: Vec<(MachineId, u32)>,
+        total: u64,
+    },
+    #[operation(name = "readPersonalValidators", kind = "query", response = PersonalValidatorsReadOutput, response_variant = "PersonalValidatorsRead")]
+    ReadPersonalValidators,
     #[operation(name = "getUserState", kind = "query", response = UserStateReadOutput, response_variant = "UserStateRead")]
     GetUserState,
     #[operation(name = "getUserPublicIdentity", kind = "query", response = UserPublicIdentityReadOutput, response_variant = "UserPublicIdentityRead")]
@@ -29,6 +42,14 @@ pub enum UserRequestPayload {
     },
     #[operation(name = "grantUnlock", kind = "mutation", response = UserStateChangedOutput, response_variant = "UserStateChanged")]
     GrantUnlock { bill: BillNumber, reason: String },
+    #[operation(name = "saveDayBriefing", kind = "mutation", response = DayBriefingSavedOutput, response_variant = "DayBriefingSaved")]
+    SaveDayBriefing {
+        greeting: String,
+        waiting: Vec<DayBriefingWaiting>,
+        waiting_note: String,
+        moved: Vec<DayBriefingMoved>,
+        handled: String,
+    },
     #[operation(name = "grantEverything", kind = "mutation", response = UserStateChangedOutput, response_variant = "UserStateChanged")]
     GrantEverything { reason: String },
     #[operation(name = "recordProviderConnected", kind = "mutation", response = UserStateChangedOutput, response_variant = "UserStateChanged")]
@@ -65,6 +86,15 @@ pub enum UserRequestPayload {
         user_id: UserId,
         sonya_project_id: Option<ProjectId>,
     },
+    #[privileged(reason = "Room Bills are awarded only from verified Workshop evidence")]
+    #[serde(skip)]
+    AwardRoomBill { room: WorkshopRoom, reason: String },
+    #[privileged(reason = "Profile pictures are machine-local user choices")]
+    #[serde(skip)]
+    ReadLocalAvatar,
+    #[privileged(reason = "Only a local user may choose a profile picture")]
+    #[serde(skip)]
+    SetLocalAvatar { path: PathBuf },
 }
 
 #[expect(
@@ -72,25 +102,32 @@ pub enum UserRequestPayload {
     reason = "Aves-generated protocol diagnostics use format!"
 )]
 mod responses {
-    use super::{UserPublicIdentity, UserState};
+    use super::{PersonalChainState, UserPublicIdentity, UserState};
+    use crate::user::types::{PersonalValidatorRoster, PersonalValidatorUpdate};
     use serde::{Deserialize, Serialize};
 
     /// Responses from the User actor.
     #[aves::bus_responses]
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub enum UserResponse {
+        PersonalChainStateRead { state: PersonalChainState },
+        PersonalValidatorsSet { update: PersonalValidatorUpdate },
+        PersonalValidatorsRead { roster: PersonalValidatorRoster },
         UserStateRead { state: UserState },
         UserPublicIdentityRead { identity: UserPublicIdentity },
         UserStateChanged { state: UserState },
+        DayBriefingSaved { state: UserState },
         CelebrationShown,
         ViewVisited,
         IdentityAdopted,
+        LocalAvatarRead { png: Option<Vec<u8>> },
     }
 }
 
 pub use responses::{
-    CelebrationShownOutput, IdentityAdoptedOutput, UserPublicIdentityReadOutput, UserResponse, UserStateChangedOutput,
-    UserStateReadOutput, ViewVisitedOutput,
+    CelebrationShownOutput, DayBriefingSavedOutput, IdentityAdoptedOutput, LocalAvatarReadOutput,
+    PersonalChainStateReadOutput, PersonalValidatorsReadOutput, PersonalValidatorsSetOutput,
+    UserPublicIdentityReadOutput, UserResponse, UserStateChangedOutput, UserStateReadOutput, ViewVisitedOutput,
 };
 
 /// An unlock committed to durable user state.

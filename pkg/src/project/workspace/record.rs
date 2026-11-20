@@ -10,6 +10,7 @@ use arrow::array::{Array as _, ArrayRef, BooleanArray, StringArray};
 use arrow::datatypes::{Field, Metadata, Schema};
 use arrow::record_batch::RecordBatch;
 use aves::bus::BusRpcContext;
+use aves::coordination::{CoordinationEventId, DomainId};
 use aves::flow::{FlowExecutionId, FlowExecutionStatus, FlowId, FlowNodeId, NodeExecutionId};
 use aves::machine::messages::{DecryptContentInput, ReadContentInput, dispatch_decrypt_content, dispatch_read_content};
 use aves::machine::{ContentHash, ContentRoot, EncryptedContent};
@@ -37,6 +38,100 @@ pub(super) const DESCRIPTOR_FORMAT_VERSION: u32 = 6;
 const RELEASE_STATE_SQL: &str = include_str!("queries/job_record_release_state.sql");
 const FREEZE_RESULT_SQL: &str = include_str!("queries/job_record_freeze_result.sql");
 const RELEASE_DISCARD_INPUTS_SQL: &str = include_str!("queries/job_record_release_discard_inputs.sql");
+const PUBLICATION_SNAPSHOT_RECORD_SQL: &str = include_str!("../queries/publication_snapshot_record.sql");
+const EXECUTION_EFFECT_INSERT_SQL: &str = include_str!("queries/execution_effect_insert.sql");
+const EXECUTION_EFFECT_GET_SQL: &str = include_str!("queries/execution_effect_get.sql");
+const EXECUTION_EFFECT_PENDING_SQL: &str = include_str!("queries/execution_effect_pending.sql");
+const EXECUTION_EFFECT_UPDATE_STATE_SQL: &str = include_str!("queries/execution_effect_update_state.sql");
+const VERIFICATION_REPORT_GET_SQL: &str = include_str!("queries/verification_report_get.sql");
+const VERIFICATION_REPORT_INSERT_SQL: &str = include_str!("queries/verification_report_insert.sql");
+const VERIFICATION_REPORT_LIST_SQL: &str = include_str!("queries/verification_report_list.sql");
+const EXECUTION_EFFECT_COMPLETE_SIGNING_SQL: &str = include_str!("queries/execution_effect_complete_signing.sql");
+
+/// The immutable lifecycle event recorded for one Flow execution.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ExecutionEffectKind {
+    Created,
+    Landed,
+    Cancelled,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ExecutionEffectSubmissionState {
+    PendingSigning,
+    AwaitingExecutorSigning,
+    PendingSubmission,
+    PendingCommit,
+    Committed,
+    Rejected,
+}
+
+impl ExecutionEffectSubmissionState {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::PendingSigning => "pending_signing",
+            Self::AwaitingExecutorSigning => "awaiting_executor_signing",
+            Self::PendingSubmission => "pending_submission",
+            Self::PendingCommit => "pending_commit",
+            Self::Committed => "committed",
+            Self::Rejected => "rejected",
+        }
+    }
+
+    fn from_str(value: &str) -> Result<Self, WorkspaceError> {
+        match value {
+            "pending_signing" => Ok(Self::PendingSigning),
+            "awaiting_executor_signing" => Ok(Self::AwaitingExecutorSigning),
+            "pending_submission" => Ok(Self::PendingSubmission),
+            "pending_commit" => Ok(Self::PendingCommit),
+            "committed" => Ok(Self::Committed),
+            "rejected" => Ok(Self::Rejected),
+            _ => Err(WorkspaceError::JobRecordDescriptorInvalid),
+        }
+    }
+}
+
+impl ExecutionEffectKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Created => "created",
+            Self::Landed => "landed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    fn from_str(value: &str) -> Result<Self, WorkspaceError> {
+        match value {
+            "created" => Ok(Self::Created),
+            "landed" => Ok(Self::Landed),
+            "cancelled" => Ok(Self::Cancelled),
+            _ => Err(WorkspaceError::JobRecordDescriptorInvalid),
+        }
+    }
+}
+
+/// Durable signed bytes and submission progress for one execution-chain effect.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ExecutionChainEffect {
+    pub(crate) execution_id: FlowExecutionId,
+    pub(crate) kind: ExecutionEffectKind,
+    pub(crate) domain: DomainId,
+    pub(crate) signed_bytes: Option<Vec<u8>>,
+    pub(crate) event_id: Option<CoordinationEventId>,
+    pub(crate) submission_state: ExecutionEffectSubmissionState,
+}
+
+/// A machine-signed report retained against one immutable Parquet root.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct VerificationReportRecord {
+    pub(crate) execution_id: FlowExecutionId,
+    pub(crate) record_root: String,
+    pub(crate) source_domain: DomainId,
+    pub(crate) signed_bytes: Vec<u8>,
+    pub(crate) event_id: CoordinationEventId,
+    pub(crate) report_reference: Vec<u8>,
+    pub(crate) source_proof_reference: Vec<u8>,
+}
 
 /// Landing data is absent with a reason rather than fabricated on capture failure.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -116,6 +211,24 @@ pub(crate) struct RecordDescriptor {
     retention_deadline: Option<i64>,
 }
 
+/// Selects the attempt's retention authority for an encrypted record read.
+#[derive(Clone, Copy)]
+pub(in crate::project) enum RecordReadContext {
+    /// The original attempt's discard deadline applies.
+    Attempt,
+    /// A committed publication is retained independently from the source attempt deadline.
+    RetainedPublication,
+}
+
+impl RecordReadContext {
+    fn ensure_retained(self, deadline: Option<i64>) -> Result<(), WorkspaceError> {
+        match self {
+            Self::Attempt => ensure_not_expired(deadline),
+            Self::RetainedPublication => Ok(()),
+        }
+    }
+}
+
 /// Writes immutable job files and their completion marker in the local workspace database.
 pub(crate) struct JobRecordStore {
     config_dir: PathBuf,
@@ -186,12 +299,396 @@ impl JobRecordStore {
         }
     }
 
-    /// Reads a remotely fetched publication through the same identity and expiry checks as a local record.
-    pub(crate) async fn read_remote_columns(
+    /// Stores the exact signed report and its source proof before submission.
+    pub(crate) async fn persist_verification_report(
+        &self,
+        report: &VerificationReportRecord,
+    ) -> Result<(), WorkspaceError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let execution = report.execution_id.to_string();
+        let domain = serde_json::to_string(&report.source_domain).map_err(record_error)?;
+        let event = serde_json::to_string(&report.event_id).map_err(record_error)?;
+        connection
+            .execute(
+                VERIFICATION_REPORT_INSERT_SQL,
+                (
+                    execution.as_str(),
+                    report.record_root.as_str(),
+                    domain.as_str(),
+                    report.signed_bytes.as_slice(),
+                    event.as_str(),
+                    report.report_reference.as_slice(),
+                    report.source_proof_reference.as_slice(),
+                ),
+            )
+            .await
+            .map_err(record_error)?;
+        let stored = self
+            .read_verification_report(report.execution_id, &report.record_root)
+            .await?
+            .ok_or(WorkspaceError::JobRecordDescriptorInvalid)?;
+        if stored != *report {
+            return Err(WorkspaceError::JobRecordExecutionMismatch);
+        }
+        Ok(())
+    }
+
+    /// Loads the immutable report for one execution and exact ciphertext root.
+    pub(crate) async fn read_verification_report(
+        &self,
+        execution_id: FlowExecutionId,
+        record_root: &str,
+    ) -> Result<Option<VerificationReportRecord>, WorkspaceError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let execution = execution_id.to_string();
+        let mut rows = connection
+            .query(VERIFICATION_REPORT_GET_SQL, (execution.as_str(), record_root))
+            .await
+            .map_err(record_error)?;
+        let Some(row) = rows.next().await.map_err(record_error)? else {
+            return Ok(None);
+        };
+        let source_domain: String = row.get(0).map_err(record_error)?;
+        let signed_bytes: Option<Vec<u8>> = row.get(1).map_err(record_error)?;
+        let event: Option<String> = row.get(2).map_err(record_error)?;
+        let report_reference: Option<Vec<u8>> = row.get(3).map_err(record_error)?;
+        let source_proof_reference: Option<Vec<u8>> = row.get(4).map_err(record_error)?;
+        let (Some(signed_bytes), Some(event), Some(report_reference), Some(source_proof_reference)) =
+            (signed_bytes, event, report_reference, source_proof_reference)
+        else {
+            return Err(WorkspaceError::JobRecordDescriptorInvalid);
+        };
+        Ok(Some(VerificationReportRecord {
+            execution_id,
+            record_root: record_root.to_owned(),
+            source_domain: serde_json::from_str(&source_domain).map_err(record_error)?,
+            signed_bytes,
+            event_id: serde_json::from_str(&event).map_err(record_error)?,
+            report_reference,
+            source_proof_reference,
+        }))
+    }
+
+    /// Lists persisted reports so startup can reconcile submissions after interruption.
+    pub(crate) async fn verification_reports(&self) -> Result<Vec<VerificationReportRecord>, WorkspaceError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let mut rows = connection
+            .query(VERIFICATION_REPORT_LIST_SQL, ())
+            .await
+            .map_err(record_error)?;
+        let mut reports = Vec::new();
+        while let Some(row) = rows.next().await.map_err(record_error)? {
+            let execution = row.get::<String>(0).map_err(record_error)?;
+            let execution_id = FlowExecutionId(uuid::Uuid::parse_str(&execution).map_err(record_error)?);
+            let record_root: String = row.get(1).map_err(record_error)?;
+            let source_domain: String = row.get(2).map_err(record_error)?;
+            let signed_bytes: Option<Vec<u8>> = row.get(3).map_err(record_error)?;
+            let event: Option<String> = row.get(4).map_err(record_error)?;
+            let report_reference: Option<Vec<u8>> = row.get(5).map_err(record_error)?;
+            let source_proof_reference: Option<Vec<u8>> = row.get(6).map_err(record_error)?;
+            let (Some(signed_bytes), Some(event), Some(report_reference), Some(source_proof_reference)) =
+                (signed_bytes, event, report_reference, source_proof_reference)
+            else {
+                return Err(WorkspaceError::JobRecordDescriptorInvalid);
+            };
+            reports.push(VerificationReportRecord {
+                execution_id,
+                record_root,
+                source_domain: serde_json::from_str(&source_domain).map_err(record_error)?,
+                signed_bytes,
+                event_id: serde_json::from_str(&event).map_err(record_error)?,
+                report_reference,
+                source_proof_reference,
+            });
+        }
+        Ok(reports)
+    }
+
+    /// Persists one immutable signed effect before its submission is attempted.
+    pub(crate) async fn persist_execution_effect(&self, effect: &ExecutionChainEffect) -> Result<(), WorkspaceError> {
+        if effect.signed_bytes.is_some() != effect.event_id.is_some()
+            || (matches!(
+                effect.submission_state,
+                ExecutionEffectSubmissionState::PendingSigning
+                    | ExecutionEffectSubmissionState::AwaitingExecutorSigning
+            ) && effect.signed_bytes.is_some())
+            || (!matches!(
+                effect.submission_state,
+                ExecutionEffectSubmissionState::PendingSigning
+                    | ExecutionEffectSubmissionState::AwaitingExecutorSigning
+            ) && effect.signed_bytes.is_none())
+        {
+            return Err(WorkspaceError::JobRecordDescriptorInvalid);
+        }
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let execution_id = effect.execution_id.to_string();
+        let kind = effect.kind.as_str();
+        let domain = serde_json::to_string(&effect.domain).map_err(record_error)?;
+        let event = serde_json::to_string(&effect.event_id).map_err(record_error)?;
+        connection
+            .execute(
+                EXECUTION_EFFECT_INSERT_SQL,
+                (
+                    execution_id.as_str(),
+                    kind,
+                    domain.as_str(),
+                    effect.signed_bytes.as_deref(),
+                    effect.event_id.map(|_| event.as_str()),
+                    effect.submission_state.as_str(),
+                ),
+            )
+            .await
+            .map_err(record_error)?;
+        let stored = self
+            .read_execution_effect(effect.execution_id, effect.kind)
+            .await?
+            .ok_or(WorkspaceError::JobRecordDescriptorInvalid)?;
+        if stored.domain != effect.domain
+            || stored.signed_bytes != effect.signed_bytes
+            || stored.event_id != effect.event_id
+            || stored.submission_state != effect.submission_state
+        {
+            return Err(WorkspaceError::JobRecordExecutionMismatch);
+        }
+        Ok(())
+    }
+
+    /// Completes signing exactly once for a durable pending-signing effect.
+    pub(crate) async fn complete_execution_effect_signing(
+        &self,
+        effect: &ExecutionChainEffect,
+    ) -> Result<(), WorkspaceError> {
+        let (Some(signed_bytes), Some(event_id)) = (&effect.signed_bytes, effect.event_id) else {
+            return Err(WorkspaceError::JobRecordDescriptorInvalid);
+        };
+        let database = open_local_db(&self.config_dir).await?;
+        let changed = connect_database(&database)
+            .await?
+            .execute(
+                EXECUTION_EFFECT_COMPLETE_SIGNING_SQL,
+                (
+                    effect.execution_id.to_string(),
+                    effect.kind.as_str(),
+                    signed_bytes.as_slice(),
+                    serde_json::to_string(&event_id).map_err(record_error)?,
+                    ExecutionEffectSubmissionState::PendingSigning.as_str(),
+                    effect.submission_state.as_str(),
+                ),
+            )
+            .await
+            .map_err(record_error)?;
+        if changed != 1 {
+            let stored = self
+                .read_execution_effect(effect.execution_id, effect.kind)
+                .await?
+                .ok_or(WorkspaceError::JobRecordDescriptorInvalid)?;
+            if stored.domain != effect.domain
+                || stored.signed_bytes != effect.signed_bytes
+                || stored.event_id != effect.event_id
+            {
+                return Err(WorkspaceError::JobRecordExecutionMismatch);
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads one execution's immutable chain effect.
+    pub(crate) async fn read_execution_effect(
+        &self,
+        execution_id: FlowExecutionId,
+        kind: ExecutionEffectKind,
+    ) -> Result<Option<ExecutionChainEffect>, WorkspaceError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let execution = execution_id.to_string();
+        let mut rows = connection
+            .query(EXECUTION_EFFECT_GET_SQL, (execution.as_str(), kind.as_str()))
+            .await
+            .map_err(record_error)?;
+        let Some(row) = rows.next().await.map_err(record_error)? else {
+            return Ok(None);
+        };
+        let domain: String = row.get(0).map_err(record_error)?;
+        let signed_bytes: Option<Vec<u8>> = row.get(1).map_err(record_error)?;
+        let event: Option<String> = row.get(2).map_err(record_error)?;
+        let submission_state: String = row.get(3).map_err(record_error)?;
+        let submission_state = ExecutionEffectSubmissionState::from_str(&submission_state)?;
+        let domain = serde_json::from_str(&domain).map_err(record_error)?;
+        let event_id = event
+            .map(|value| serde_json::from_str(&value))
+            .transpose()
+            .map_err(record_error)?;
+        if signed_bytes.is_some() != event_id.is_some()
+            || (matches!(
+                submission_state,
+                ExecutionEffectSubmissionState::PendingSigning
+                    | ExecutionEffectSubmissionState::AwaitingExecutorSigning
+            ) && signed_bytes.is_some())
+            || (!matches!(
+                submission_state,
+                ExecutionEffectSubmissionState::PendingSigning
+                    | ExecutionEffectSubmissionState::AwaitingExecutorSigning
+            ) && signed_bytes.is_none())
+        {
+            return Err(WorkspaceError::JobRecordDescriptorInvalid);
+        }
+        Ok(Some(ExecutionChainEffect {
+            execution_id,
+            kind,
+            domain,
+            signed_bytes,
+            event_id,
+            submission_state,
+        }))
+    }
+
+    /// Returns signed effects needing submission-status reconciliation.
+    pub(crate) async fn pending_execution_effects(&self) -> Result<Vec<ExecutionChainEffect>, WorkspaceError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let mut rows = connection
+            .query(EXECUTION_EFFECT_PENDING_SQL, ())
+            .await
+            .map_err(record_error)?;
+        let mut effects = Vec::new();
+        while let Some(row) = rows.next().await.map_err(record_error)? {
+            let execution: String = row.get(0).map_err(record_error)?;
+            let execution_id = FlowExecutionId(uuid::Uuid::parse_str(&execution).map_err(record_error)?);
+            let kind: String = row.get(1).map_err(record_error)?;
+            let domain: String = row.get(2).map_err(record_error)?;
+            let signed_bytes: Option<Vec<u8>> = row.get(3).map_err(record_error)?;
+            let event: Option<String> = row.get(4).map_err(record_error)?;
+            let submission_state: String = row.get(5).map_err(record_error)?;
+            let submission_state = ExecutionEffectSubmissionState::from_str(&submission_state)?;
+            let event_id = event
+                .map(|value| serde_json::from_str(&value))
+                .transpose()
+                .map_err(record_error)?;
+            let domain = serde_json::from_str(&domain).map_err(record_error)?;
+            let kind = ExecutionEffectKind::from_str(&kind)?;
+            if signed_bytes.is_some() != event_id.is_some()
+                || (matches!(
+                    submission_state,
+                    ExecutionEffectSubmissionState::PendingSigning
+                        | ExecutionEffectSubmissionState::AwaitingExecutorSigning
+                ) && signed_bytes.is_some())
+                || (!matches!(
+                    submission_state,
+                    ExecutionEffectSubmissionState::PendingSigning
+                        | ExecutionEffectSubmissionState::AwaitingExecutorSigning
+                ) && signed_bytes.is_none())
+            {
+                return Err(WorkspaceError::JobRecordDescriptorInvalid);
+            }
+            effects.push(ExecutionChainEffect {
+                execution_id,
+                kind,
+                domain,
+                signed_bytes,
+                event_id,
+                submission_state,
+            });
+        }
+        Ok(effects)
+    }
+
+    /// Records the latest durable disposition after a status query or submit attempt.
+    pub(crate) async fn set_execution_effect_state(
+        &self,
+        execution_id: FlowExecutionId,
+        kind: ExecutionEffectKind,
+        state: ExecutionEffectSubmissionState,
+    ) -> Result<(), WorkspaceError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let changed = connect_database(&database)
+            .await?
+            .execute(
+                EXECUTION_EFFECT_UPDATE_STATE_SQL,
+                (execution_id.to_string(), kind.as_str(), state.as_str()),
+            )
+            .await
+            .map_err(record_error)?;
+        if changed != 1 {
+            return Err(WorkspaceError::JobRecordDescriptorInvalid);
+        }
+        Ok(())
+    }
+
+    /// Returns only a completed, retained frozen record and its publication descriptor.
+    pub(in crate::project) async fn published_snapshot(
+        &self,
+        flow_id: FlowId,
+        execution_id: FlowExecutionId,
+        project_id: &str,
+        ticket_id: &str,
+        stage_number: u32,
+    ) -> Result<Option<(Option<JobRecord>, PublishedRecord, Option<i64>)>, WorkspaceError> {
+        let Some(descriptor) = self.read_descriptor(flow_id, execution_id).await? else {
+            return Ok(None);
+        };
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let mut rows = connection
+            .query(
+                PUBLICATION_SNAPSHOT_RECORD_SQL,
+                (flow_id.to_string(), execution_id.to_string()),
+            )
+            .await
+            .map_err(record_error)?;
+        let Some(row) = rows.next().await.map_err(record_error)? else {
+            return Ok(None);
+        };
+        let json = row.get::<Option<String>>(0).map_err(record_error)?;
+        let decision: Option<String> = row.get(1).map_err(record_error)?;
+        match (decision.as_deref(), descriptor.retention_deadline) {
+            (Some("accepted"), None) | (Some("discarded"), Some(_)) => {}
+            _ => return Err(WorkspaceError::LandingIncomplete),
+        }
+        let record: Option<JobRecord> = json
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(record_error)?;
+        if let Some(record) = &record {
+            if record.flow_id != flow_id
+                || record.execution_id != execution_id
+                || !is_terminal(&record.outcome)
+                || !matches!(&record.capture, LandingCapture::Captured {
+                    project_id: Some(project), ticket_id: Some(ticket), stage_number: Some(stage), ..
+                } if project == project_id && ticket == ticket_id && *stage == stage_number)
+            {
+                return Err(WorkspaceError::JobRecordExecutionMismatch);
+            }
+        } else if decision.as_deref() != Some("discarded") {
+            return Ok(None);
+        }
+        let ContentRoot::Raw(hash) = descriptor.published.root else {
+            return Err(WorkspaceError::JobRecordDescriptorInvalid);
+        };
+        if descriptor.published.envelopes.is_empty()
+            || descriptor
+                .published
+                .envelopes
+                .iter()
+                .any(|envelope| envelope.ciphertext_hash.0 != hash)
+        {
+            return Err(WorkspaceError::JobRecordDescriptorMismatch);
+        }
+        ensure_not_expired(descriptor.retention_deadline)?;
+        Ok(Some((record, descriptor.published, descriptor.retention_deadline)))
+    }
+
+    /// Reads a remotely fetched publication with its selected retention authority.
+    pub(in crate::project) async fn read_remote_columns(
         &self,
         context: &BusRpcContext,
         published: PublishedRecord,
         retention_deadline: Option<i64>,
+        read_context: RecordReadContext,
         flow_id: FlowId,
         execution_id: FlowExecutionId,
     ) -> Result<RecordColumns, WorkspaceError> {
@@ -204,6 +701,7 @@ impl JobRecordStore {
                 published,
                 retention_deadline,
             },
+            read_context,
             flow_id,
             execution_id,
         )
@@ -219,7 +717,7 @@ impl JobRecordStore {
     ) -> Result<Option<RecordColumns>, WorkspaceError> {
         match self.read_descriptor(flow_id, execution_id).await? {
             Some(descriptor) => self
-                .read_encrypted_columns(context, &descriptor, flow_id, execution_id)
+                .read_encrypted_columns(context, &descriptor, RecordReadContext::Attempt, flow_id, execution_id)
                 .await
                 .map(Some),
             None => self.read_local_columns(flow_id, execution_id).await,
@@ -269,10 +767,11 @@ impl JobRecordStore {
         &self,
         context: &BusRpcContext,
         descriptor: &RecordDescriptor,
+        read_context: RecordReadContext,
         flow_id: FlowId,
         execution_id: FlowExecutionId,
     ) -> Result<RecordColumns, WorkspaceError> {
-        ensure_not_expired(descriptor.retention_deadline)?;
+        read_context.ensure_retained(descriptor.retention_deadline)?;
         let ContentRoot::Raw(hash) = descriptor.published.root else {
             return Err(WorkspaceError::JobRecordDescriptorInvalid);
         };
@@ -309,7 +808,7 @@ impl JobRecordStore {
             if columns.schema_version.as_deref() != Some(version.to_string().as_str()) {
                 return Err(WorkspaceError::JobRecordDescriptorMismatch);
             }
-            ensure_not_expired(retention_deadline)?;
+            read_context.ensure_retained(retention_deadline)?;
             Ok(columns)
         })
         .await
@@ -955,20 +1454,202 @@ mod tests {
 
     use aves::auth::Jwt;
     use aves::bus::BusRpcContext;
+    use aves::coordination::{
+        BlobHash, CoordinationEventId, CoordinationExecutionId, CoordinationFlowId, DomainId, MachineId, SignedBody,
+        UserId, VerificationReport,
+    };
     use aves::flow::{FlowExecutionId, FlowExecutionStatus, FlowId};
+    use aves::machine::ContentRoot;
     use aves::utils::test_support::MockBus;
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
     use tempfile::TempDir;
     use uuid::Uuid;
 
     use super::{
-        CaptureAbsentReason, JobRecord, JobRecordStore, LandingCapture, RecordColumns, WorkIdentity,
+        CaptureAbsentReason, ExecutionChainEffect, ExecutionEffectKind, ExecutionEffectSubmissionState, JobRecord,
+        JobRecordStore, LandingCapture, RecordColumns, RecordReadContext, VerificationReportRecord, WorkIdentity,
         read_scratch_columns, validate_record_identity,
     };
     use crate::project::workspace::WorkspaceError;
     use crate::project::workspace::landing;
+    use crate::project::workspace::publish::PublishedRecord;
     use crate::project::workspace::roots::{RootAssemblyRecord, RootKind};
     use crate::utils::migrations::apply_all_migrations;
+
+    #[tokio::test]
+    async fn execution_effect_signature_is_durable_and_immutable() {
+        let temp = TempDir::new().unwrap();
+        apply_all_migrations(temp.path()).await.unwrap();
+        let execution_id = FlowExecutionId(Uuid::new_v4());
+        let effect = ExecutionChainEffect {
+            execution_id,
+            kind: ExecutionEffectKind::Created,
+            domain: DomainId([1; 32]),
+            signed_bytes: Some(vec![9, 8, 7]),
+            event_id: Some(CoordinationEventId::from_bytes([2; 32])),
+            submission_state: ExecutionEffectSubmissionState::PendingSubmission,
+        };
+        let store = JobRecordStore::new(temp.path());
+        store.persist_execution_effect(&effect).await.unwrap();
+        assert_eq!(
+            store
+                .read_execution_effect(execution_id, ExecutionEffectKind::Created)
+                .await
+                .unwrap(),
+            Some(effect.clone())
+        );
+        let mut changed = effect.clone();
+        changed.signed_bytes = Some(vec![1, 2, 3]);
+        assert!(matches!(
+            store.persist_execution_effect(&changed).await,
+            Err(WorkspaceError::JobRecordExecutionMismatch)
+        ));
+        assert_eq!(store.pending_execution_effects().await.unwrap(), vec![effect]);
+    }
+
+    #[tokio::test]
+    async fn pending_signing_effect_stores_anchor_domain_then_completes_once() {
+        let temp = TempDir::new().unwrap();
+        apply_all_migrations(temp.path()).await.unwrap();
+        let execution_id = FlowExecutionId(Uuid::new_v4());
+        let mut effect = ExecutionChainEffect {
+            execution_id,
+            kind: ExecutionEffectKind::Created,
+            domain: DomainId([6; 32]),
+            signed_bytes: None,
+            event_id: None,
+            submission_state: ExecutionEffectSubmissionState::PendingSigning,
+        };
+        let store = JobRecordStore::new(temp.path());
+        store.persist_execution_effect(&effect).await.unwrap();
+        assert_eq!(store.pending_execution_effects().await.unwrap(), vec![effect.clone()]);
+
+        effect.signed_bytes = Some(vec![4, 5, 6]);
+        effect.event_id = Some(CoordinationEventId::from_bytes([7; 32]));
+        effect.submission_state = ExecutionEffectSubmissionState::PendingSubmission;
+        store
+            .complete_execution_effect_signing(&effect)
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .read_execution_effect(execution_id, effect.kind)
+                .await
+                .unwrap(),
+            Some(effect.clone())
+        );
+
+        effect.signed_bytes = Some(vec![8, 9]);
+        assert!(matches!(
+            store.complete_execution_effect_signing(&effect).await,
+            Err(WorkspaceError::JobRecordExecutionMismatch)
+        ));
+    }
+
+    #[tokio::test]
+    async fn verification_report_is_optional_and_bound_to_raw_root() {
+        let temp = TempDir::new().unwrap();
+        apply_all_migrations(temp.path()).await.unwrap();
+        let execution_id = FlowExecutionId(Uuid::new_v4());
+        let store = JobRecordStore::new(temp.path());
+        assert!(
+            store
+                .read_verification_report(execution_id, &blake3::hash(b"root").to_hex().to_string())
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        let root = blake3::hash(b"captured parquet root");
+        let record_root = root.to_hex().to_string();
+        let body = VerificationReport {
+            domain: DomainId([3; 32]),
+            user: UserId([5; 32]),
+            work_id: "work".to_owned(),
+            flow_id: CoordinationFlowId(FlowId(Uuid::new_v4())),
+            execution_id: CoordinationExecutionId(execution_id),
+            revision: 0,
+            work_state_id: "commit".to_owned(),
+            parquet_root: BlobHash(*root.as_bytes()),
+            reporting_machine: MachineId([6; 32]),
+            agent_correlation: None,
+            node_correlation: None,
+            check_ref: None,
+            environment_ref: None,
+            policy_ref: None,
+        };
+        let signed_bytes = serde_json::to_vec(&SignedBody {
+            body: body.clone(),
+            signer: aves::coordination::PublicKey([7; 32]),
+            sig: [8; 64],
+        })
+        .unwrap();
+        let report = VerificationReportRecord {
+            execution_id,
+            record_root: record_root.clone(),
+            source_domain: DomainId([3; 32]),
+            signed_bytes: signed_bytes.clone(),
+            event_id: CoordinationEventId::from_bytes([4; 32]),
+            report_reference: signed_bytes,
+            source_proof_reference: b"machine-bound".to_vec(),
+        };
+        store.persist_verification_report(&report).await.unwrap();
+        assert_eq!(
+            store
+                .read_verification_report(execution_id, &record_root)
+                .await
+                .unwrap(),
+            Some(report)
+        );
+        assert_eq!(record_root, root.to_hex().to_string());
+        let signed: SignedBody<VerificationReport> = serde_json::from_slice(
+            &store
+                .read_verification_report(execution_id, &record_root)
+                .await
+                .unwrap()
+                .unwrap()
+                .signed_bytes,
+        )
+        .unwrap();
+        assert_eq!(signed.body.parquet_root, BlobHash(*root.as_bytes()));
+        assert_eq!(
+            (
+                signed.body.check_ref,
+                signed.body.environment_ref,
+                signed.body.policy_ref
+            ),
+            (None, None, None)
+        );
+    }
+
+    #[tokio::test]
+    async fn remote_attempt_read_rejects_expired_record() {
+        let temp = TempDir::new().unwrap();
+        let flow = FlowId(Uuid::new_v4());
+        let execution = FlowExecutionId(Uuid::new_v4());
+        let descriptor = PublishedRecord {
+            root: ContentRoot::Raw(blake3::hash(b"expected ciphertext").into()),
+            execution_id: execution,
+            format_version: 6,
+            envelopes: Vec::new(),
+        };
+        let (sender, _bus) = MockBus::new(4);
+        let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("reader-test".into()));
+        let store = JobRecordStore::new(temp.path());
+        assert!(matches!(
+            store
+                .read_remote_columns(
+                    &context,
+                    descriptor,
+                    Some(0),
+                    RecordReadContext::Attempt,
+                    flow,
+                    execution
+                )
+                .await,
+            Err(WorkspaceError::RecordExpired)
+        ));
+    }
 
     #[test]
     fn malformed_plaintext_leaves_no_named_scratch_file() {

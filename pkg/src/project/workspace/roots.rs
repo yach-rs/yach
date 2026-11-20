@@ -23,7 +23,7 @@ impl YachWorkspaceHook {
             .review_parent
             .as_ref()
             .ok_or(WorkspaceError::RootRecordNotFound)?;
-        let original = WorkspaceIntent::load(&self.config_dir, parent.flow_id)
+        let original = WorkspaceIntent::load(self.config_dir(), parent.flow_id)
             .await?
             .ok_or(WorkspaceError::RootRecordNotFound)?;
         if original.is_gate_review()
@@ -34,7 +34,7 @@ impl YachWorkspaceHook {
         {
             return Err(WorkspaceError::RootRecordNotFound);
         }
-        let root = RootStore::new(&self.config_dir)
+        let root = RootStore::new(self.config_dir())
             .load(&parent.root_id)
             .await?;
         if root.root_id != parent.root_id || root.flow_id != parent.flow_id || root.execution_id != parent.execution_id

@@ -6,6 +6,9 @@ use std::time::Duration;
 
 use aves::auth::MachineIssuerId;
 use aves::bus::BusRpcContext;
+use aves::coordination::{
+    CoordinationExecutionId, ExecutionCancelled, ExecutionLanded, RecordHash, SignableMachineRecord,
+};
 use aves::flow::{FlowExecutionId, FlowId};
 use aves::machine::ContentPeer;
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
@@ -16,8 +19,12 @@ use uuid::Uuid;
 use super::client::{DelegationClientError, DelegationPeer};
 use super::{DelegationPhase, DelegationRecord, DelegationResult, read, read_terminal_evidence};
 use crate::project::ProjectError;
-use crate::project::messages::{AcknowledgeDelegationResultInput, ReadDelegationInput};
+use crate::project::messages::{
+    AcknowledgeDelegationResultInput, DelegatedDisposition, DelegatedStageLandedOutput, LandDelegationInput,
+    LandingOutcome, ReadDelegationInput,
+};
 use crate::project::transfer::{FetchPackRequest, fetch_from_peer};
+use crate::project::workspace::{WorkspaceError, YachWorkspaceHook};
 use crate::utils::database::open_local_db;
 
 #[cfg(test)]
@@ -32,6 +39,121 @@ const ACK_LOCAL: &str = include_str!("queries/result_acknowledge_local.sql");
 /// Read-only review is unavailable until a remote checkpoint operation exists.
 pub(crate) enum ReviewSnapshot {
     Unavailable,
+}
+
+pub(in crate::project) struct LandedDispositionWork<'a> {
+    pub(in crate::project) peer: Option<&'a DelegationPeer>,
+    pub(in crate::project) executor: MachineIssuerId,
+    pub(in crate::project) controller: MachineIssuerId,
+    pub(in crate::project) delegation_id: Uuid,
+    pub(in crate::project) execution_id: FlowExecutionId,
+    pub(in crate::project) decision: LandingOutcome,
+    pub(in crate::project) disposition: DelegatedDisposition,
+    pub(in crate::project) hook: Option<&'a YachWorkspaceHook>,
+}
+
+/// Forwards the controller's frozen disposition and persists the executor's returned signature.
+pub(in crate::project) async fn forward_landed_disposition(
+    work: LandedDispositionWork<'_>,
+) -> Result<DelegatedStageLandedOutput, ProjectError> {
+    let LandedDispositionWork {
+        peer,
+        executor,
+        controller,
+        delegation_id,
+        execution_id,
+        decision,
+        disposition,
+        hook,
+    } = work;
+    let hook = hook.ok_or(ProjectError::RemoteUnavailable)?;
+    let decision_matches_disposition = matches!(
+        (&disposition, decision),
+        (DelegatedDisposition::Accepted { .. }, LandingOutcome::Accepted)
+            | (DelegatedDisposition::Cancelled { .. }, LandingOutcome::Discarded)
+    );
+    if !decision_matches_disposition {
+        return Err(ProjectError::TaskDataInvalid);
+    }
+    let record = delegated_machine_record(execution_id, disposition.clone())?;
+    let Some(peer) = peer else {
+        hook.record_executor_signing_pending(execution_id, decision)
+            .await?;
+        return Err(ProjectError::RemoteUnavailable);
+    };
+    let output = match peer
+        .land_delegation(
+            executor,
+            LandDelegationInput {
+                controller,
+                delegation_id,
+                decision,
+                disposition,
+            },
+        )
+        .await
+    {
+        Ok(output) if output.signed_effect.is_some() => output,
+        Ok(_) => {
+            hook.record_executor_signing_pending(execution_id, decision)
+                .await?;
+            return Err(ProjectError::RemoteUnavailable);
+        }
+        Err(DelegationClientError::RemoteUnavailable | DelegationClientError::Remote(_)) => {
+            hook.record_executor_signing_pending(execution_id, decision)
+                .await?;
+            return Err(ProjectError::RemoteUnavailable);
+        }
+        Err(error) => return Err(ProjectError::DelegationResult(Box::new(error))),
+    };
+    hook.accept_executor_signed_effect(
+        execution_id,
+        record,
+        output
+            .signed_effect
+            .clone()
+            .ok_or(ProjectError::TaskDataInvalid)?,
+    )
+    .await?;
+    Ok(output)
+}
+
+pub(in crate::project) fn delegated_machine_record(
+    execution_id: FlowExecutionId,
+    disposition: DelegatedDisposition,
+) -> Result<SignableMachineRecord, WorkspaceError> {
+    match disposition {
+        DelegatedDisposition::Accepted {
+            blob_uri,
+            blob_hash,
+            schema_version,
+        } => {
+            if blob_uri != crate::project::workspace::canonical_execution_blob_uri(&blob_hash.0) {
+                return Err(WorkspaceError::JobRecordDescriptorInvalid);
+            }
+            Ok(SignableMachineRecord::ExecutionLanded(ExecutionLanded {
+                execution_id: CoordinationExecutionId(execution_id),
+                blob_uri,
+                blob_hash,
+                decoding_schema_version: schema_version,
+            }))
+        }
+        DelegatedDisposition::Cancelled {
+            retained_hash,
+            discard_after,
+            expires_at,
+        } => {
+            if expires_at < discard_after {
+                return Err(WorkspaceError::JobRecordDescriptorInvalid);
+            }
+            Ok(SignableMachineRecord::ExecutionCancelled(ExecutionCancelled {
+                execution_id: CoordinationExecutionId(execution_id),
+                record_hash: RecordHash(retained_hash.0),
+                discarded_at: discard_after,
+                expires_at,
+            }))
+        }
+    }
 }
 
 /// Verify the controller can read the remote delegation without implying a snapshot exists.
@@ -501,6 +623,7 @@ mod tests {
             "configuration": {}, "inputs": [], "outputs": []
         }}});
         let manifest = DelegationManifest {
+            purpose: Default::default(),
             project_id: "project".into(),
             controller: controller.clone(),
             executor,
@@ -508,6 +631,7 @@ mod tests {
             base_commit: "a".repeat(40),
             interactive_launch: None,
             interactive_subject: None,
+            context: None,
             session_name: None,
             transfer_grants: vec![],
             definition: FlowDefinition {

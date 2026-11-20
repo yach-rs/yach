@@ -8,7 +8,7 @@ use crate::ticket::ProjectId;
 use crate::utils::database::open_local_db;
 
 use super::actor::Actor;
-use super::providers::{self, FactInputs};
+use super::providers::{self, FactInputs, QueryContext};
 use super::types::{
     ConfigurationFacts, CredentialGrant, CredentialSummary, Materialized, Profile, ProviderInfo, PublishingError,
 };
@@ -178,9 +178,13 @@ impl Actor {
                     .map(|grant| grant.0)
                     .collect(),
             };
+            let context = QueryContext {
+                project_id: Some(project.clone()),
+                bus: self.bus.clone(),
+            };
             for profile in &profiles {
                 let descriptor = providers::provider(&profile.provider).ok_or(PublishingError::ProviderUnknown)?;
-                let (credential, unavailable) = descriptor.facts(&profile.settings, &inputs);
+                let (credential, unavailable) = descriptor.facts(&profile.settings, &inputs, &context).await;
                 facts.push(ConfigurationFacts {
                     profile_id: profile.id,
                     provider: profile.provider.clone(),

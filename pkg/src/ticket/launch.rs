@@ -10,32 +10,42 @@ use aves::flow::{
     dispatch_list_active_executions, dispatch_list_terminal_executions, dispatch_start,
 };
 use aves::utils::database::connect_database;
+use corv::DiscussStreamingService;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::storage_error::TicketStorageError;
+use crate::gate::GateSudoService;
 use crate::project::delegation;
 use crate::project::workspace::{
     HandedOverProjectRoot, WorkspaceAgentIdentity, WorkspaceCancelMode, WorkspaceIntentSource, WorkspaceOwner,
     WorkspaceOwnerKind,
 };
 use crate::project::{
-    GetProjectInput, LaunchDelegatedStageInput, ProjectError, ProjectLandingState, ProjectSudoService,
-    ProjectWorkspaceIntent, ReadStageLandingInput, SaveWorkspaceIntentInput, dispatch_get_project,
+    EnsureMode, EnsureSonyaScopeSessionInput, GetProjectInput, LaunchDelegatedStageInput, ProjectError,
+    ProjectLandingState, ProjectSudoService, ProjectWorkspaceIntent, ReadStageLandingInput, SaveWorkspaceIntentInput,
+    SonyaScope, dispatch_ensure_sonya_scope_session, dispatch_get_project,
 };
 use crate::utils::database::open_local_db;
 
 use super::capabilities::{CapabilityStore, CapabilitySubject};
-use super::compose::{ChildNames, compose_child};
+use super::compose::{ChildNames, compose_child_with_instruction};
 use super::domain::TicketSudoService;
 use super::interactive_node::project_name;
 use super::messages::{AttachProjectCapabilitiesInput, TicketBroadcast};
 use super::placement::{committed_base, read_placement};
-use super::session_tooling::compose;
+use super::session_tooling::{compose, compose_project_chat_tooling};
+use super::shape::read_ticket;
 use super::types::{
-    ChildSource, EntryStatus, FinishedStage, LaunchFailure, ProjectId, SequenceDefinition, StageIdentity, Ticket,
-    TicketEntry, TicketError, TicketState,
+    ChildSource, EntryStatus, FinishedStage, LaunchFailure, ProjectId, SequenceDefinition, StageIdentity, StageLaunch,
+    Ticket, TicketEntry, TicketError, TicketState,
 };
+
+type LaunchServices = (
+    Arc<dyn ProjectSudoService>,
+    Arc<dyn GateSudoService>,
+    Option<Arc<dyn DiscussStreamingService>>,
+);
 
 const CLAIM_STAGE_LAUNCH: &str = include_str!("queries/claim_stage_launch.sql");
 const CLAIM_REMOTE_STAGE_LAUNCH: &str = include_str!("queries/claim_remote_stage_launch.sql");
@@ -44,6 +54,7 @@ const SET_STAGE_DELEGATION: &str = include_str!("queries/set_stage_delegation.sq
 const GET_REOPEN_SOURCE: &str = include_str!("queries/get_reopen_source.sql");
 const INSERT_STAGE_LAUNCH: &str = include_str!("queries/insert_stage_launch.sql");
 const ADOPT_STAGE_EXECUTION: &str = include_str!("queries/adopt_stage_execution.sql");
+const MARK_CONVERSATION_RUNNING: &str = include_str!("queries/mark_conversation_running.sql");
 const ADOPT_LAUNCH_EXECUTION: &str = include_str!("queries/adopt_launch_execution.sql");
 const RECORD_LAUNCH_FAILURE: &str = include_str!("queries/record_launch_failure.sql");
 const RESET_MISSING_STAGE: &str = include_str!("queries/reset_missing_stage.sql");
@@ -216,7 +227,17 @@ async fn prepare_child(
                 step: &step,
                 session: &session_name,
             };
-            let flow = compose_child(context, source, names, flow_id, &stage, &store, &project_id).await?;
+            let ticket = read_ticket(config_dir, &stage.ticket_id, &Default::default()).await?;
+            let flow = compose_child_with_instruction(
+                context,
+                source,
+                names,
+                flow_id,
+                &stage,
+                &store,
+                (&project_id, ticket.work_instruction.as_deref()),
+            )
+            .await?;
             dispatch_create_flow(context, CreateFlowInput { flow })
                 .await
                 .map_err(TicketStorageError::from)?;
@@ -245,7 +266,10 @@ fn workspace_intent(
             provider: config.provider.clone(),
             agent: config.agent.clone(),
         }),
-        _ => None,
+        ChildSource::Interactive { .. }
+        | ChildSource::Conversation { .. }
+        | ChildSource::Referenced { .. }
+        | ChildSource::Pinned { .. } => None,
     };
     // Only an explicitly selected Team subject on an interactive stage installs Team assets at takeoff.
     let team = match source {
@@ -256,7 +280,10 @@ fn workspace_intent(
             }),
             _ => None,
         },
-        _ => None,
+        ChildSource::Agent { .. }
+        | ChildSource::Conversation { .. }
+        | ChildSource::Referenced { .. }
+        | ChildSource::Pinned { .. } => None,
     };
     ProjectWorkspaceIntent {
         flow_id,
@@ -404,12 +431,12 @@ pub(super) struct MissingChild {
 pub(super) async fn recover_missing(
     config_dir: &Path,
     context: &BusRpcContext,
-    project: Arc<dyn ProjectSudoService>,
+    (project, gate, discuss): LaunchServices,
     service: Arc<dyn TicketSudoService>,
     sender: mpsc::Sender<super::completion::SequenceEvent>,
     broadcasts: mpsc::Sender<TicketBroadcast>,
     missing: MissingChild,
-) -> Result<(StageIdentity, FlowId, FlowExecutionId), TicketError> {
+) -> Result<(StageIdentity, StageLaunch), TicketError> {
     let MissingChild {
         mut ticket,
         stage,
@@ -435,14 +462,14 @@ pub(super) async fn recover_missing(
             if detail.execution.execution_id != execution_id {
                 return Err(TicketError::LaunchAmbiguous);
             }
-            return Ok((stage, flow_id, execution_id));
+            return Ok((stage, StageLaunch::Execution { flow_id, execution_id }));
         }
         LaunchRecovery::Terminal(detail) => {
             if detail.execution.execution_id != execution_id {
                 return Err(TicketError::LaunchAmbiguous);
             }
             super::completion::record_snapshot(config_dir, &sender, detail.execution, true).await?;
-            return Ok((stage, flow_id, execution_id));
+            return Ok((stage, StageLaunch::Execution { flow_id, execution_id }));
         }
         LaunchRecovery::Absent => {}
     }
@@ -490,7 +517,15 @@ pub(super) async fn recover_missing(
     entry.execution_id = None;
     entry.session_id = None;
     entry.session_state = None;
-    launch_current(config_dir, context, project, service, ticket, broadcasts).await
+    launch_current(
+        config_dir,
+        context,
+        (project, gate, discuss),
+        service,
+        ticket,
+        broadcasts,
+    )
+    .await
 }
 
 /// Claim and dispatch the frozen remote stage.
@@ -503,6 +538,15 @@ async fn launch_remote(
     entry: &TicketEntry,
     placement: (MachineIssuerId, Option<String>),
 ) -> Result<(StageIdentity, FlowId, FlowExecutionId), TicketError> {
+    if matches!(&entry.definition, SequenceDefinition::Stage { stage } if matches!(stage.child, ChildSource::Conversation { .. }))
+    {
+        return Err(TicketError::ConversationPlacementLocalOnly);
+    }
+    if ticket.work_instruction.is_some()
+        && matches!(&entry.definition, SequenceDefinition::Stage { stage } if matches!(stage.child, ChildSource::Interactive { .. }))
+    {
+        return Err(TicketError::InteractiveInstructionLocalOnly);
+    }
     let stage = StageIdentity {
         ticket_id: ticket.id.clone(),
         stage_number: entry.stage_number,
@@ -571,7 +615,16 @@ async fn launch_remote(
                     step: &step,
                     session: &session_name,
                 };
-                let flow = compose_child(context, child, names, flow_id, &stage, &store, &ticket.project_id.0).await?;
+                let flow = compose_child_with_instruction(
+                    context,
+                    child,
+                    names,
+                    flow_id,
+                    &stage,
+                    &store,
+                    (&ticket.project_id.0, ticket.work_instruction.as_deref()),
+                )
+                .await?;
                 dispatch_create_flow(context, CreateFlowInput { flow: flow.clone() })
                     .await
                     .map_err(TicketStorageError::from)?;
@@ -663,11 +716,11 @@ async fn launch_remote(
 pub(super) async fn launch_current(
     config_dir: &Path,
     context: &BusRpcContext,
-    project_service: Arc<dyn ProjectSudoService>,
+    (project_service, gate, discuss): LaunchServices,
     tickets: Arc<dyn TicketSudoService>,
     ticket: Ticket,
     broadcasts: mpsc::Sender<TicketBroadcast>,
-) -> Result<(StageIdentity, FlowId, FlowExecutionId), TicketError> {
+) -> Result<(StageIdentity, StageLaunch), TicketError> {
     if ticket.state != TicketState::Active {
         return Err(TicketError::StageNumberInvalid);
     }
@@ -687,11 +740,84 @@ pub(super) async fn launch_current(
         ticket_id: ticket.id.clone(),
         stage_number: entry.stage_number,
     };
+    if let SequenceDefinition::Stage { stage: definition } = &entry.definition
+        && let ChildSource::Conversation { config } = &definition.child
+    {
+        if !matches!(entry.status, EntryStatus::Upcoming | EntryStatus::Running)
+            || entry.child_flow_id.is_some()
+            || entry.execution_id.is_some()
+        {
+            return Err(TicketError::StageNumberInvalid);
+        }
+        let (placement, _) = read_placement(config_dir, &ticket.id, entry.stage_number).await?;
+        if placement.is_some() {
+            return Err(TicketError::ConversationPlacementLocalOnly);
+        }
+        let tooling = compose_project_chat_tooling(
+            config_dir,
+            context,
+            &ticket.project_id.0,
+            config.subject.as_ref(),
+            &config.tooling,
+        )
+        .await?
+        .unwrap_or_default();
+        let ensured = dispatch_ensure_sonya_scope_session(
+            context,
+            EnsureSonyaScopeSessionInput {
+                scope: SonyaScope::Ticket {
+                    ticket_id: ticket.id.clone(),
+                },
+                mode: EnsureMode::Launch,
+                provider: config.provider.clone(),
+                tooling,
+            },
+        )
+        .await
+        .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?;
+        if !ensured.deferred && ticket.work_instruction.is_some() {
+            if let Some(discuss) = discuss.as_deref() {
+                if let Err(error) = super::interactive_node::deliver_conversation_instruction(
+                    context,
+                    discuss,
+                    config_dir,
+                    &ticket.id,
+                    ensured.session_id,
+                )
+                .await
+                {
+                    tracing::warn!(%error, "Conversation instruction delivery failed");
+                }
+            } else {
+                tracing::warn!("Conversation instruction delivery deferred: discuss service unavailable");
+            }
+        }
+        super::approve::ensure_conversation_gate(gate.as_ref(), &ticket, entry).await?;
+        let database = open_local_db(config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let definition = serde_json::to_string(&entry.definition)?;
+        if connection
+            .execute(
+                MARK_CONVERSATION_RUNNING,
+                (ticket.id.0.as_str(), i64::from(entry.stage_number), definition.as_str()),
+            )
+            .await?
+            != 1
+        {
+            return Err(TicketError::StageNumberInvalid);
+        }
+        return Ok((
+            stage,
+            StageLaunch::Conversation {
+                session_id: ensured.session_id,
+            },
+        ));
+    }
     if let (Some(flow_id), Some(execution_id)) = (entry.child_flow_id, entry.execution_id) {
         if entry.status != EntryStatus::Running {
             return Err(TicketError::StageNumberInvalid);
         }
-        return Ok((stage, flow_id, execution_id));
+        return Ok((stage, StageLaunch::Execution { flow_id, execution_id }));
     }
     if entry.status != EntryStatus::Upcoming {
         return Err(TicketError::StageNumberInvalid);
@@ -707,12 +833,19 @@ pub(super) async fn launch_current(
             entry,
             (executor, base_commit),
         )
-        .await;
+        .await
+        .map(|(stage, flow_id, execution_id)| (stage, StageLaunch::Execution { flow_id, execution_id }));
     }
     if let Some(flow_id) = entry.child_flow_id {
         match recover_child(context, flow_id).await? {
             LaunchRecovery::Active(detail) | LaunchRecovery::Terminal(detail) => {
-                return Ok((stage, flow_id, detail.execution.execution_id));
+                return Ok((
+                    stage,
+                    StageLaunch::Execution {
+                        flow_id,
+                        execution_id: detail.execution.execution_id,
+                    },
+                ));
             }
             LaunchRecovery::Absent => {}
         }
@@ -732,13 +865,36 @@ pub(super) async fn launch_current(
         None
     };
     drop(rows);
+    let previous_conversation = if reopen_source.is_none() && entry.stage_number > 1 {
+        let previous = ticket
+            .entries
+            .iter()
+            .find(|previous| previous.stage_number == entry.stage_number - 1)
+            .ok_or(TicketError::LandingRequired)?;
+        if matches!(&previous.definition, SequenceDefinition::Stage { stage } if matches!(stage.child, ChildSource::Conversation { .. }))
+        {
+            if !matches!(
+                previous.status,
+                EntryStatus::Finished {
+                    outcome: FinishedStage::Completed | FinishedStage::OverrideSettled
+                }
+            ) {
+                return Err(TicketError::LandingRequired);
+            }
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
     let workspace_source = if let Some((root, commit_id)) = reopen_source {
         WorkspaceIntentSource::GitCommit {
             root: HandedOverProjectRoot::new(Path::new(&root))
                 .map_err(|error| TicketError::ProjectValidation(Box::new(error.into())))?,
             commit_id,
         }
-    } else if entry.stage_number == 1 {
+    } else if entry.stage_number == 1 || previous_conversation {
         let project = dispatch_get_project(
             context,
             GetProjectInput {
@@ -802,7 +958,7 @@ pub(super) async fn launch_current(
     )
     .await?;
     let execution_id = start_child(context, flow_id).await?;
-    Ok((stage, flow_id, execution_id))
+    Ok((stage, StageLaunch::Execution { flow_id, execution_id }))
 }
 
 /// A manifest has one interactive configuration; reject graphs that need more than one.

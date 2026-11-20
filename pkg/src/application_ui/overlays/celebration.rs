@@ -4,10 +4,10 @@ use std::path::PathBuf;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, Context, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    Styled as _, Window, div, img, px,
+    App, Context, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
+    Render, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img, px,
 };
-use gpui_kit::component::{ActiveTheme as _, button::ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, IconName, button::ButtonVariants as _};
 
 use crate::application_ui::{components::Button, labels::celebration as labels, theme};
 use crate::user::BillNumber;
@@ -51,47 +51,138 @@ impl Celebration {
 }
 
 impl Render for Celebration {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let width = window.viewport_size().width.as_f32();
+        let stacked = width < 800.0 || window.viewport_size().height.as_f32() < 550.0;
+        let art_size = if stacked {
+            (width - 2.0 * theme::PAGE_GUTTER).clamp(1.0, 420.0)
+        } else {
+            (width * 0.42).clamp(1.0, 500.0)
+        };
+        let artwork = div()
+            .w(px(art_size))
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_3()
+            .border_1()
+            .border_color(cx.theme().border)
+            .p_3()
+            .child(
+                img(self.art.clone())
+                    .w_full()
+                    .h(px((art_size - 24.0).max(1.0)))
+                    .object_fit(ObjectFit::Contain),
+            )
+            .child(
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(labels::bill_number(self.number)),
+            );
+        let details = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .size(px(32.0))
+                            .rounded_full()
+                            .bg(cx.theme().accent)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(labels::SONYA_AVATAR),
+                    )
+                    .child(labels::SONYA),
+            )
+            .child(theme::page_heading(if self.number == BillNumber::Bill01 {
+                labels::WELCOME
+            } else {
+                labels::EARNED
+            }))
+            .child(div().child(self.reason.clone()))
+            .when(self.turns_on_now, |content| content.child(labels::NOW_TURNS_ON))
+            .child(
+                div()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .pt_4()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(labels::unlocked(self.number)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_3()
+                    .child(
+                        Button::new("celebration-sonya")
+                            .label(labels::RETURN_TO_SONYA)
+                            .primary()
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(CelebrationEvent::ReturnToSonya))),
+                    )
+                    .child(
+                        Button::new("celebration-open")
+                            .label(labels::open(self.number))
+                            .ghost()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.emit(CelebrationEvent::OpenUnlockedView(this.number));
+                            })),
+                    ),
+            );
         div()
             .absolute()
             .size_full()
             .top_0()
             .left_0()
             .bg(cx.theme().background)
+            .p(px(theme::PAGE_GUTTER))
             .track_focus(&self.focus)
             .flex()
-            .items_center()
-            .justify_center()
+            .flex_col()
             .child(
                 div()
                     .flex()
-                    .flex_col()
                     .items_center()
-                    .gap_4()
-                    .p_6()
-                    .child(img(self.art.clone()).max_w(px(400.0)).max_h(px(320.0)))
-                    .child(theme::page_heading(labels::bill_number(self.number)))
-                    .child(div().max_w(px(480.0)).child(self.reason.clone()))
-                    .when(self.turns_on_now, |content| content.child(labels::NOW_TURNS_ON))
-                    .child(
-                        Button::new("celebration-open")
-                            .label(labels::OPEN_UNLOCKED_VIEW)
-                            .primary()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.emit(CelebrationEvent::OpenUnlockedView(this.number));
-                            })),
-                    )
-                    .child(
-                        Button::new("celebration-sonya")
-                            .label(labels::RETURN_TO_SONYA)
-                            .ghost()
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(CelebrationEvent::ReturnToSonya))),
-                    )
+                    .py_2()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(div().text_color(cx.theme().primary).child(labels::YACH))
+                    .child(div().flex_1())
                     .child(
                         Button::new("celebration-dismiss")
-                            .label(labels::DISMISS)
+                            .icon(IconName::Close)
+                            .accessibility_label(labels::DISMISS)
                             .ghost()
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(CelebrationEvent::Dismiss))),
+                    ),
+            )
+            .child(
+                div()
+                    .id("celebration-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(
+                        div().w_full().flex().justify_center().child(
+                            div()
+                                .w_full()
+                                .max_w(px(1100.0))
+                                .flex()
+                                .when(stacked, |body| body.flex_col())
+                                .items_start()
+                                .gap_6()
+                                .child(artwork)
+                                .child(details),
+                        ),
                     ),
             )
     }

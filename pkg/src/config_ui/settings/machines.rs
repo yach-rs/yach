@@ -19,7 +19,7 @@ use aves::machine::messages::{
     ReadMachineStatusInput, RenameMachineInput, dispatch_read_machine_status, dispatch_rename_machine,
 };
 use aves::machine::{MachineStatus, OnlineState};
-use aves::messages::{CreateInvitationInput, FirstContactInput, ListPairingCandidatesInput, PairPeerInput};
+use aves::messages::{CreateInvitationInput, FirstContactInput, ListPairingCandidatesInput};
 
 use super::identity::IdentityArea;
 use super::types::{action, hint};
@@ -28,8 +28,8 @@ use crate::application_ui::theme::{mono_text, ticket_heading};
 use crate::application_ui::{components::Button, labels::machines as labels};
 use crate::enclave::{EnclaveManagementService, ReadRootStateInput, RootStatus};
 use crate::project::{
-    ListMachineRemovalsInput, ProjectBroadcast, ProjectSudoService, RemovalStatus, StagePairingAdoptionInput,
-    StartMachineRemovalInput,
+    ConfirmConnectionInput, ConnectionIntent, ListMachineRemovalsInput, ProjectBroadcast, ProjectSudoService,
+    RemovalStatus, StagePairingAdoptionInput, StartMachineRemovalInput,
 };
 use crate::utils::events::YachBroadcast;
 
@@ -49,6 +49,11 @@ enum PairState {
     RestartRequired,
     AdoptionFailed {
         peer: MachineIssuerId,
+        error: String,
+    },
+    ConfirmationFailed {
+        peer: MachineIssuerId,
+        require_root: bool,
         error: String,
     },
     Failed(String),
@@ -286,7 +291,6 @@ impl MachinesView {
 
     fn trust(&mut self, peer: MachineIssuerId, require_root: bool, cx: &mut Context<Self>) {
         let enclave = Arc::clone(&self.enclave);
-        let auth = Arc::clone(&self.auth);
         let project = Arc::clone(&self.project);
         self.run_pair(
             async move {
@@ -300,9 +304,19 @@ impl MachinesView {
                 {
                     return Err(labels::ACCEPT_ROOT_REQUIRED.to_owned());
                 }
-                auth.pair_peer(PairPeerInput { peer: peer.clone() })
+                if let Err(error) = project
+                    .confirm_connection(ConfirmConnectionInput {
+                        peer: peer.clone(),
+                        intent: ConnectionIntent::SameUser,
+                    })
                     .await
-                    .map_err(|e| e.to_string())?;
+                {
+                    return Ok(PairState::ConfirmationFailed {
+                        peer,
+                        require_root,
+                        error: error.to_string(),
+                    });
+                }
                 if require_root {
                     Ok(PairState::Complete)
                 } else {
@@ -602,6 +616,7 @@ impl MachinesView {
             .flex()
             .flex_col()
             .gap(px(8.0))
+            .child(hint(labels::SAME_USER_PAIRING_INTENT, cx))
             .child(hint(labels::PLAINTEXT_ROOT_GUIDANCE, cx))
             .when(!self.invite_allowed, |panel| {
                 panel.child(hint(labels::INVITE_ROOT_REQUIRED, cx))
@@ -653,6 +668,20 @@ impl MachinesView {
                         .text()
                         .label(labels::RETRY)
                         .on_click(cx.listener(move |this, _, _, cx| this.retry_adoption(peer.clone(), cx))),
+                )
+            }
+            PairState::ConfirmationFailed {
+                peer,
+                require_root,
+                error,
+            } => {
+                let peer = peer.clone();
+                let require_root = *require_root;
+                panel.child(error.clone()).child(
+                    Button::new("settings-machines-retry-confirmation")
+                        .text()
+                        .label(labels::RETRY)
+                        .on_click(cx.listener(move |this, _, _, cx| this.trust(peer.clone(), require_root, cx))),
                 )
             }
             PairState::Invitation { invitation, .. } => panel

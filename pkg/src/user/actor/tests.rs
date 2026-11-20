@@ -9,8 +9,558 @@ use super::Actor;
 use crate::enclave::RootStatus;
 use crate::ticket::ProjectId;
 use crate::user::messages::{UserRequestPayload, UserResponse};
-use crate::user::types::{Bill, BillNumber, FirstTouch, UserError, UserPublicIdentity, UserState, ViewKey};
+use crate::user::types::{
+    Bill, BillNumber, FirstTouch, PersonalChainRole, UserError, UserPublicIdentity, UserState, ViewKey, WorkshopRoom,
+};
 use crate::utils::migrations::apply_all_migrations;
+
+struct PersonalRootSigner;
+
+#[async_trait::async_trait]
+impl crate::enclave::EnclaveRootSigningService for PersonalRootSigner {
+    async fn sign_root_record(
+        &self,
+        input: crate::enclave::SignRootRecordInput,
+    ) -> Result<crate::enclave::RootRecordSignedOutput, crate::enclave::EnclaveError> {
+        use crate::enclave::{PersonalBootstrap, RootRecord};
+        use aves::coordination::{PublicKey, SignedBody};
+        let bytes = match input.record {
+            RootRecord::PersonalBootstrap(PersonalBootstrap::UserRegistered(body)) => serde_json::to_vec(&SignedBody {
+                body,
+                signer: PublicKey([7; 32]),
+                sig: [1; 64],
+            })
+            .unwrap(),
+            RootRecord::PersonalBootstrap(PersonalBootstrap::MachineBound(body)) => serde_json::to_vec(&SignedBody {
+                body,
+                signer: PublicKey([7; 32]),
+                sig: [1; 64],
+            })
+            .unwrap(),
+            RootRecord::MemberPowerChanged(body) => serde_json::to_vec(&SignedBody {
+                body,
+                signer: PublicKey([7; 32]),
+                sig: [1; 64],
+            })
+            .unwrap(),
+            RootRecord::MemberValidatorSplitChanged(body) => serde_json::to_vec(&SignedBody {
+                body,
+                signer: PublicKey([7; 32]),
+                sig: [1; 64],
+            })
+            .unwrap(),
+            _ => panic!("unexpected root record"),
+        };
+        Ok(crate::enclave::RootRecordSignedOutput { signed_bytes: bytes })
+    }
+}
+
+struct PersonalMachineSigner;
+
+#[async_trait::async_trait]
+impl aves::coordination::CoordinationSigningService for PersonalMachineSigner {
+    async fn sign_machine_record(
+        &self,
+        input: aves::coordination::messages::SignMachineRecordInput,
+    ) -> Result<aves::coordination::messages::SignedMachineRecordOutput, aves::coordination::CoordinationError> {
+        use aves::coordination::{CoordinationEventId, SignableMachineRecord, SignedBody};
+        let SignableMachineRecord::MachineRegistered(body) = input.record else {
+            panic!("unexpected machine record")
+        };
+        let signer = body.machine_key;
+        Ok(aves::coordination::messages::SignedMachineRecordOutput {
+            signed_bytes: serde_json::to_vec(&SignedBody {
+                body,
+                signer,
+                sig: [2; 64],
+            })
+            .unwrap(),
+            event_id: CoordinationEventId::from_bytes([9; 32]),
+        })
+    }
+}
+
+fn personal_fixture() -> (
+    crate::enclave::certificates::CreatorDescriptor,
+    crate::enclave::certificates::PairingBundle,
+    aves::machine::MachineStatus,
+) {
+    use crate::enclave::certificates::{Anchor, CreatorDescriptor, PairingBundle, PairingProfile};
+    use aves::coordination::{
+        AUTHORITY_RULES_VERSION, ChainKind, DomainId, GenesisDescriptor, GenesisFingerprint, PublicKey, SignedBody,
+    };
+    let transport = aves::auth::MachineIssuerId::from(iroh::SecretKey::from_bytes(&[3; 32]).public());
+    let key = gix::ObjectId::from_hex(transport.to_string().as_bytes()).unwrap();
+    let machine = PublicKey(key.as_bytes().try_into().unwrap());
+    let domain = DomainId([4; 32]);
+    let root = PublicKey([7; 32]);
+    let user = UserId([8; 32]);
+    let body = GenesisDescriptor {
+        domain,
+        kind: ChainKind::Personal,
+        owner_user: user,
+        owner_root: root,
+        creator_machine: machine,
+        initial_roster: vec![(machine, 1)],
+        rules_version: AUTHORITY_RULES_VERSION,
+    };
+    let descriptor = CreatorDescriptor {
+        signed_bytes: serde_json::to_vec(&SignedBody {
+            body,
+            signer: root,
+            sig: [1; 64],
+        })
+        .unwrap(),
+        fingerprint: GenesisFingerprint([5; 32]),
+    };
+    let bundle = PairingBundle {
+        user_id: user,
+        anchor: Anchor {
+            public_key: root,
+            domain,
+        },
+        bindings: vec![],
+        unbindings: vec![],
+        profile: PairingProfile::default(),
+        creator_descriptor: Some(descriptor.signed_bytes.clone()),
+    };
+    let status = MachineStatus {
+        inventory: MachineInventory {
+            local: MachineRecord {
+                machine_key: transport.to_string(),
+                name: "fixture".into(),
+            },
+        },
+        transport_identity: transport,
+        peers: PeerAvailability {
+            admitted_remote_machines: vec![],
+            online: OnlineState::Unavailable,
+        },
+    };
+    (descriptor, bundle, status)
+}
+
+fn personal_work(
+    path: &std::path::Path,
+    context: aves::bus::BusRpcContext,
+    root: RootStatus,
+    descriptor: crate::enclave::certificates::CreatorDescriptorState,
+) -> super::PersonalChainWork {
+    use crate::enclave::{EnclaveManagementService, EnclaveRootSigningService};
+    use aves::runtime::ServiceReader;
+    use std::sync::Arc;
+    let (_, bundle, _) = personal_fixture();
+    let enclave: Arc<dyn EnclaveManagementService> =
+        crate::enclave::personal_chain_test_service(root, descriptor, bundle, aves::coordination::PublicKey([6; 32]));
+    let root_signer: Arc<dyn EnclaveRootSigningService> = Arc::new(PersonalRootSigner);
+    let machine_signer: Arc<dyn aves::coordination::CoordinationSigningService> = Arc::new(PersonalMachineSigner);
+    let (state, _) = tokio::sync::watch::channel(crate::user::PersonalChainState::Initializing);
+    super::PersonalChainWork {
+        config_dir: path.to_path_buf(),
+        context,
+        enclave: ServiceReader::from_published_test_service(enclave),
+        root_signing: ServiceReader::from_published_test_service(root_signer),
+        machine_signing: ServiceReader::from_published_test_service(machine_signer),
+        state,
+        sonya: None,
+    }
+}
+
+#[tokio::test]
+async fn personal_chain_locked_without_descriptor_waits_for_unlock() {
+    let dir = tempdir().unwrap();
+    let work = personal_work(
+        dir.path(),
+        aves::bus::BusRpcContext::unavailable(),
+        RootStatus::Locked { public_key: [7; 32] },
+        crate::enclave::certificates::CreatorDescriptorState::None,
+    );
+    assert_eq!(
+        work.initialize().await,
+        crate::user::PersonalChainState::Pending {
+            reason: crate::user::PersonalChainPendingReason::RootLocked
+        }
+    );
+}
+
+#[tokio::test]
+async fn personal_chain_conflict_stops_host() {
+    use crate::enclave::certificates::CreatorDescriptorState;
+    use aves::auth::Jwt;
+    use aves::bus::BusRpcContext;
+    use aves::coordination::messages::{CoordinationRequest, CoordinationRequestPayload, CoordinationResponse};
+    use aves::utils::test_support::MockBus;
+    let dir = tempdir().unwrap();
+    let (descriptor, _, _) = personal_fixture();
+    let (sender, mut bus) = MockBus::new(4);
+    let server = tokio::spawn(async move {
+        let envelope = bus.recv_request().await.unwrap();
+        let request = envelope
+            .test_downcast::<CoordinationRequest>()
+            .ok()
+            .unwrap();
+        assert!(
+            matches!(request.payload, CoordinationRequestPayload::StopServer { domain } if domain == aves::coordination::DomainId([4; 32]))
+        );
+        request
+            .reply_to
+            .send(Ok(CoordinationResponse::ServerStopped))
+            .unwrap();
+    });
+    let work = personal_work(
+        dir.path(),
+        BusRpcContext::authenticated(sender, Jwt::from_opaque("test".into())),
+        RootStatus::Unlocked { public_key: [7; 32] },
+        CreatorDescriptorState::Conflict {
+            existing: descriptor.clone(),
+            observed: descriptor,
+        },
+    );
+    assert_eq!(work.initialize().await, crate::user::PersonalChainState::Conflict);
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn personal_chain_creator_genesis_precedes_registration_and_binding() {
+    use crate::enclave::certificates::CreatorDescriptorState;
+    use aves::auth::Jwt;
+    use aves::bus::BusRpcContext;
+    use aves::coordination::messages::{
+        CoordinationRequest, CoordinationRequestPayload, CoordinationResponse, SubmissionStatus,
+    };
+    use aves::coordination::{
+        ChainRecord, CoordinationDomain, CoordinationEventId, DomainId, Height, MachineRecord as ChainMachine,
+    };
+    use aves::machine::{
+        MachineDomain,
+        messages::{MachineRequest, MachineRequestPayload, MachineResponse},
+    };
+    use aves::utils::{database::connect_database, test_support::MockBus};
+    use std::any::TypeId;
+    use std::collections::HashSet;
+    use std::sync::{Arc, Mutex};
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let db = crate::utils::database::open_local_db(dir.path())
+        .await
+        .unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    let user = UserState {
+        public_id: Some(UserId([8; 32])),
+        ..UserState::default()
+    };
+    connection
+        .execute(super::WRITE_SQL, (serde_json::to_string(&user).unwrap(),))
+        .await
+        .unwrap();
+    let (descriptor, _, machine) = personal_fixture();
+    let (sender, mut bus) = MockBus::new(16);
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let events = observed.clone();
+    let server = tokio::spawn(async move {
+        let mut committed = HashSet::new();
+        while let Some(envelope) = bus.recv_request().await {
+            if envelope.test_target() == TypeId::of::<MachineDomain>() {
+                let request = envelope.test_downcast::<MachineRequest>().ok().unwrap();
+                assert!(matches!(request.payload, MachineRequestPayload::ReadMachineStatus {}));
+                request
+                    .reply_to
+                    .send(Ok(MachineResponse::MachineStatus {
+                        status: machine.clone(),
+                    }))
+                    .unwrap();
+                continue;
+            }
+            assert_eq!(envelope.test_target(), TypeId::of::<CoordinationDomain>());
+            let request = envelope
+                .test_downcast::<CoordinationRequest>()
+                .ok()
+                .unwrap();
+            let response = match request.payload {
+                CoordinationRequestPayload::Genesis { domain, .. } => {
+                    events.lock().unwrap().push("genesis");
+                    CoordinationResponse::Chain {
+                        record: ChainRecord {
+                            domain,
+                            height: Height(0),
+                        },
+                    }
+                }
+                CoordinationRequestPayload::StartServer { .. } => CoordinationResponse::ServerStarted,
+                CoordinationRequestPayload::GetSubmissionStatus { event_id, .. } => {
+                    CoordinationResponse::SubmissionStatus {
+                        status: if committed.contains(&event_id) {
+                            SubmissionStatus::Committed { height: Height(1) }
+                        } else {
+                            SubmissionStatus::Absent
+                        },
+                    }
+                }
+                CoordinationRequestPayload::RegisterMachine { .. } => {
+                    events.lock().unwrap().push("machine");
+                    let event_id = CoordinationEventId::from_bytes([9; 32]);
+                    committed.insert(event_id);
+                    CoordinationResponse::TransactionSubmitted { event_id }
+                }
+                CoordinationRequestPayload::RegisterUser { record, .. } => {
+                    events.lock().unwrap().push("user");
+                    let event_id = super::event_id(&super::PersonalEvent::UserRegistered(&record)).unwrap();
+                    committed.insert(event_id);
+                    CoordinationResponse::TransactionSubmitted { event_id }
+                }
+                CoordinationRequestPayload::GetMachine { machine, .. } => CoordinationResponse::Machine {
+                    record: Some(ChainMachine {
+                        machine,
+                        registrations: vec![],
+                        bindings: vec![],
+                        unbindings: vec![],
+                    }),
+                },
+                CoordinationRequestPayload::BindMachine { record, .. } => {
+                    events.lock().unwrap().push("binding");
+                    let event_id = super::event_id(&super::PersonalEvent::MachineBound(&record)).unwrap();
+                    committed.insert(event_id);
+                    CoordinationResponse::TransactionSubmitted { event_id }
+                }
+                _ => panic!("unexpected coordination request"),
+            };
+            request.reply_to.send(Ok(response)).unwrap();
+        }
+    });
+    let work = personal_work(
+        dir.path(),
+        BusRpcContext::authenticated(sender, Jwt::from_opaque("test".into())),
+        RootStatus::Unlocked { public_key: [7; 32] },
+        CreatorDescriptorState::Created { descriptor },
+    );
+    for _ in 0..3 {
+        assert_eq!(work.initialize().await, crate::user::PersonalChainState::Initializing);
+    }
+    assert_eq!(
+        work.initialize().await,
+        crate::user::PersonalChainState::Hosted {
+            domain: DomainId([4; 32]),
+            role: PersonalChainRole::Creator
+        }
+    );
+    let events = observed.lock().unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| **event != "genesis")
+            .copied()
+            .collect::<Vec<_>>(),
+        vec!["machine", "user", "binding"]
+    );
+    assert_eq!(events.first(), Some(&"genesis"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn personal_chain_without_published_services_is_pending() {
+    let dir = tempdir().unwrap();
+    let (_tx, rx) = mpsc::channel(4);
+    let (broadcast, _events) = mpsc::channel(4);
+    let mut actor = Actor::new(dir.path().to_owned(), rx, broadcast);
+    assert!(actor.spawn_personal_chain().is_none());
+    let response = actor
+        .handle_message(UserRequestPayload::ReadPersonalChainState)
+        .await
+        .unwrap();
+    assert!(matches!(
+        response,
+        UserResponse::PersonalChainStateRead {
+            state: crate::user::PersonalChainState::Pending {
+                reason: crate::user::PersonalChainPendingReason::ServicesUnavailable
+            }
+        }
+    ));
+}
+
+#[tokio::test]
+async fn personal_validator_update_refuses_a_locked_root() {
+    use crate::enclave::certificates::CreatorDescriptorState;
+    use aves::coordination::MachineId;
+
+    let dir = tempdir().unwrap();
+    let work = personal_work(
+        dir.path(),
+        aves::bus::BusRpcContext::unavailable(),
+        RootStatus::Locked { public_key: [7; 32] },
+        CreatorDescriptorState::None,
+    );
+    let (_tx, rx) = mpsc::channel(1);
+    let (broadcast, _events) = mpsc::channel(1);
+    let mut actor = Actor::new(dir.path().to_owned(), rx, broadcast);
+    actor.enclave = Some(work.enclave);
+    actor
+        .chain_state_sender
+        .send_replace(crate::user::PersonalChainState::Hosted {
+            domain: aves::coordination::DomainId([4; 32]),
+            role: PersonalChainRole::Creator,
+        });
+    assert!(matches!(
+        actor
+            .handle_message(UserRequestPayload::SetPersonalValidators {
+                machines: vec![(MachineId([1; 32]), 1)],
+                total: 1
+            })
+            .await,
+        Err(UserError::PersonalValidatorRootLocked)
+    ));
+}
+
+#[tokio::test]
+async fn rejected_personal_validator_submission_is_reported() {
+    use aves::auth::Jwt;
+    use aves::bus::BusRpcContext;
+    use aves::coordination::messages::{
+        CoordinationRequest, CoordinationRequestPayload, CoordinationResponse, SubmissionRejectionReason,
+        SubmissionStatus,
+    };
+    use aves::coordination::{CoordinationEventId, DomainId};
+    use aves::utils::test_support::MockBus;
+
+    let (sender, mut bus) = MockBus::new(1);
+    let server = tokio::spawn(async move {
+        let envelope = bus.recv_request().await.unwrap();
+        let request = envelope
+            .test_downcast::<CoordinationRequest>()
+            .ok()
+            .unwrap();
+        assert!(matches!(
+            request.payload,
+            CoordinationRequestPayload::GetSubmissionStatus { .. }
+        ));
+        request
+            .reply_to
+            .send(Ok(CoordinationResponse::SubmissionStatus {
+                status: SubmissionStatus::Rejected {
+                    reason: SubmissionRejectionReason::InvalidPayload,
+                    height: aves::coordination::Height(2),
+                },
+            }))
+            .unwrap();
+    });
+    let status = super::validator_status(
+        &BusRpcContext::authenticated(sender, Jwt::from_opaque("test".into())),
+        DomainId([4; 32]),
+        CoordinationEventId::from_bytes([2; 32]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, crate::user::PersonalValidatorSubmissionState::Rejected);
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn rejected_validator_update_returns_the_unchanged_committed_roster() {
+    use crate::enclave::certificates::CreatorDescriptorState;
+    use aves::auth::Jwt;
+    use aves::bus::BusRpcContext;
+    use aves::coordination::messages::{
+        CoordinationRequest, CoordinationRequestPayload, CoordinationResponse, SubmissionRejectionReason,
+        SubmissionStatus,
+    };
+    use aves::coordination::{CoordinationDomain, CoordinationEventId, DomainId};
+    use aves::utils::test_support::MockBus;
+
+    let dir = tempdir().unwrap();
+    let (descriptor, _, _) = personal_fixture();
+    let (sender, mut bus) = MockBus::new(8);
+    let server = tokio::spawn(async move {
+        let mut status_requests = 0;
+        while let Some(envelope) = bus.recv_request().await {
+            assert_eq!(envelope.test_target(), std::any::TypeId::of::<CoordinationDomain>());
+            let request = envelope
+                .test_downcast::<CoordinationRequest>()
+                .ok()
+                .unwrap();
+            let response = match request.payload {
+                CoordinationRequestPayload::GetMemberPower { .. } => CoordinationResponse::MemberPower {
+                    power: None,
+                    split: None,
+                },
+                CoordinationRequestPayload::SubmitMemberPowerChanged { .. }
+                | CoordinationRequestPayload::SubmitMemberValidatorSplitChanged { .. } => {
+                    CoordinationResponse::TransactionSubmitted {
+                        event_id: CoordinationEventId::from_bytes([1; 32]),
+                    }
+                }
+                CoordinationRequestPayload::GetSubmissionStatus { .. } => {
+                    status_requests += 1;
+                    CoordinationResponse::SubmissionStatus {
+                        status: SubmissionStatus::Rejected {
+                            reason: SubmissionRejectionReason::InvalidPayload,
+                            height: aves::coordination::Height(2),
+                        },
+                    }
+                }
+                _ => panic!("unexpected coordination request"),
+            };
+            request.reply_to.send(Ok(response)).unwrap();
+            if status_requests == 2 {
+                break;
+            }
+        }
+    });
+    let work = personal_work(
+        dir.path(),
+        BusRpcContext::authenticated(sender, Jwt::from_opaque("test".into())),
+        RootStatus::Unlocked { public_key: [7; 32] },
+        CreatorDescriptorState::Created { descriptor },
+    );
+    let (_tx, rx) = mpsc::channel(1);
+    let (broadcast, _events) = mpsc::channel(1);
+    let mut actor = Actor::new(dir.path().to_owned(), rx, broadcast);
+    actor.context = work.context.clone();
+    actor.enclave = Some(work.enclave);
+    actor.root_signing = Some(work.root_signing);
+    actor
+        .chain_state_sender
+        .send_replace(crate::user::PersonalChainState::Hosted {
+            domain: DomainId([4; 32]),
+            role: PersonalChainRole::Creator,
+        });
+    let response = actor
+        .handle_message(UserRequestPayload::SetPersonalValidators {
+            machines: Vec::new(),
+            total: 3,
+        })
+        .await
+        .unwrap();
+    let UserResponse::PersonalValidatorsSet { update } = response else {
+        panic!("unexpected response")
+    };
+    assert_eq!(update.roster.total, 0);
+    assert!(update.roster.validators.is_empty());
+    assert_eq!(
+        update.power_status,
+        crate::user::PersonalValidatorSubmissionState::Rejected
+    );
+    assert_eq!(
+        update.split_status,
+        crate::user::PersonalValidatorSubmissionState::Rejected
+    );
+    server.await.unwrap();
+}
+
+#[test]
+fn local_avatar_is_normalized_and_invalid_replacement_preserves_it() {
+    let config = tempdir().unwrap();
+    let selection = tempdir().unwrap();
+    let source = selection.path().join("chosen.png");
+    image::RgbaImage::from_pixel(2, 3, image::Rgba([10, 20, 30, 255]))
+        .save(&source)
+        .unwrap();
+    assert!(super::read_local_avatar(config.path()).unwrap().is_none());
+    let saved = super::save_local_avatar(config.path(), &source).unwrap();
+    std::fs::remove_file(&source).unwrap();
+    assert_eq!(super::read_local_avatar(config.path()).unwrap(), Some(saved.clone()));
+    std::fs::write(&source, b"not an image").unwrap();
+    assert!(super::save_local_avatar(config.path(), &source).is_err());
+    assert_eq!(super::read_local_avatar(config.path()).unwrap(), Some(saved));
+}
 
 #[test]
 fn root_public_identity_does_not_confuse_rootless_with_locked() {
@@ -92,6 +642,7 @@ fn public_identity_round_trip_contains_only_owner_public_facts() {
             number: BillNumber::Bill01,
             reason: "private reason".into(),
             earned_at: 123,
+            scene: None,
             celebration_shown: true,
         }],
         first_touch: FirstTouch {
@@ -172,6 +723,127 @@ fn approval_is_unconditional_and_only_marked_override_qualifies() {
     assert!(super::qualifies(DecisionKind::Override, true));
     assert!(!super::qualifies(DecisionKind::Override, false));
     assert!(!super::qualifies(DecisionKind::Decline, true));
+}
+
+#[tokio::test]
+async fn workshop_bill_award_is_privileged_idempotent_and_does_not_unlock_a_view() {
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let (_tx, rx) = mpsc::channel(4);
+    let (broadcast, mut events) = mpsc::channel(32);
+    let mut actor = Actor::new(dir.path().to_owned(), rx, broadcast);
+    let award = UserRequestPayload::AwardRoomBill {
+        room: WorkshopRoom::Stages,
+        reason: "Verified use".into(),
+    };
+    actor.handle_message(award.clone()).await.unwrap();
+    actor.handle_message(award).await.unwrap();
+    assert!(matches!(
+        events.recv().await,
+        Some(crate::user::UserBroadcast::StateChanged)
+    ));
+    assert!(
+        matches!(events.recv().await, Some(crate::user::UserBroadcast::UnlockChanged { views, bills })
+        if views.is_empty() && bills == vec![BillNumber::Bill03Stages])
+    );
+    assert!(events.try_recv().is_err());
+    let UserResponse::UserStateRead { state } = actor
+        .handle_message(UserRequestPayload::GetUserState)
+        .await
+        .unwrap()
+    else {
+        panic!("unexpected response")
+    };
+    assert_eq!(
+        state
+            .bills
+            .iter()
+            .filter(|bill| bill.number == BillNumber::Bill03Stages)
+            .count(),
+        1
+    );
+    assert!(state.unlocked_views.is_empty());
+    assert!(state.room_unlocked(WorkshopRoom::Stages));
+    assert!(!state.room_unlocked(WorkshopRoom::Tasks));
+}
+
+#[tokio::test]
+async fn public_unlocks_reject_room_bills_and_grant_everything_stays_on_onboarding_bills() {
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let (_tx, rx) = mpsc::channel(4);
+    let (broadcast, _events) = mpsc::channel(32);
+    let mut actor = Actor::new(dir.path().to_owned(), rx, broadcast);
+    assert!(matches!(
+        actor
+            .handle_message(UserRequestPayload::GrantUnlock {
+                bill: BillNumber::Bill03Stages,
+                reason: "not allowed".into()
+            })
+            .await,
+        Err(UserError::InvalidInput)
+    ));
+    actor
+        .handle_message(UserRequestPayload::GrantEverything {
+            reason: "Onboarding".into(),
+        })
+        .await
+        .unwrap();
+    let UserResponse::UserStateRead { state } = actor
+        .handle_message(UserRequestPayload::GetUserState)
+        .await
+        .unwrap()
+    else {
+        panic!("unexpected response")
+    };
+    assert!(
+        state
+            .bills
+            .iter()
+            .all(|bill| WorkshopRoom::of_bill(bill.number).is_none())
+    );
+}
+
+#[test]
+fn workshop_visibility_requires_all_three_bill02s() {
+    let mut state = UserState::default();
+    assert!(!state.workshop_visible());
+    for number in [BillNumber::Bill02s, BillNumber::Bill02r] {
+        state.bills.push(Bill {
+            number,
+            reason: "earned".into(),
+            earned_at: 0,
+            scene: None,
+            celebration_shown: true,
+        });
+    }
+    assert!(!state.workshop_visible());
+    state.bills.push(Bill {
+        number: BillNumber::Bill02c,
+        reason: "earned".into(),
+        earned_at: 0,
+        scene: None,
+        celebration_shown: true,
+    });
+    assert!(state.workshop_visible());
+}
+
+#[tokio::test]
+async fn room_bill_award_requires_a_nonempty_reason() {
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let (_tx, rx) = mpsc::channel(4);
+    let (broadcast, _events) = mpsc::channel(32);
+    let mut actor = Actor::new(dir.path().to_owned(), rx, broadcast);
+    assert!(matches!(
+        actor
+            .handle_message(UserRequestPayload::AwardRoomBill {
+                room: WorkshopRoom::Stages,
+                reason: "  ".into()
+            })
+            .await,
+        Err(UserError::InvalidInput)
+    ));
 }
 
 #[tokio::test]

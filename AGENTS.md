@@ -5,7 +5,7 @@ Yach is the loop orchestrator for those who craft code: it helps them guide thei
 ## Product and adaptation boundary
 
 - Yach is a coding product, not the source application's reading/writing or Outlook/Google Reader-like product. Inherited feature names and design studies do not establish Yach requirements.
-- Approved 1002 direction, implemented for the Project, Ticket and Gate bus domains: Project, Ticket and Gate are separate bus domains. The Ticket domain owns a durable ordered sequence of stages; each stage is a fixed (regular Aves child flow, gate) pair, with no upper stage limit, optionally ending in one publication entry that dispatches a regular Aves publish flow without a gate. A stage's gate is a policy selection — a configured quorum of reviewer roles, or a gate the user opens — not a node kind: the ticket is not an Aves Flow and carries no wrapper node kinds; no live Flow-graph editing, rebase or successor orchestration exists. Child flows may themselves contain BTs; the ticket does not. Items and metadata use project-defined JSON Schema slots. Ticket tab bodies are Rhai canvases over built-ins and those slot values. A project's tasks remain scheduled timers bound to one flow, each firing spawning a job; full project behavior belongs to 1004. Personal Work is user-owned. The existing `tasks` table and Aves Tasks domain are implementation facts, not this user-facing task concept. For product identity, planning and PRDs start at [PRODUCT.md](PRODUCT.md); for design start at [DESIGN.md](DESIGN.md). Agreed designs are not implemented UI. Brand assets used by code are symlinks to their design masters; edit the master, not the link.
+- Approved 1002 direction, implemented for the Project, Ticket and Gate bus domains: Project, Ticket and Gate are separate bus domains. The Ticket domain owns a durable ordered sequence of stages; each stage is a fixed (regular Aves child flow, gate) pair, with no upper stage limit, optionally ending in one publication entry that dispatches a regular Aves publish flow without a gate. A stage's gate is a policy selection — a configured quorum of reviewer roles, or a gate the user opens — not a node kind: the ticket is not an Aves Flow and carries no wrapper node kinds; no live Flow-graph editing, rebase or successor orchestration exists. Child flows may themselves contain BTs; the ticket does not. Todos and metadata use project-defined JSON Schema slots. Ticket tab bodies are Rhai canvases over built-ins and those slot values. A project's tasks remain scheduled timers bound to one flow, each firing spawning a job; full project behavior belongs to 1004. Personal Work is user-owned. The existing `tasks` table and Aves Tasks domain are implementation facts, not this user-facing task concept. For product identity, planning and PRDs start at [PRODUCT.md](PRODUCT.md); for design start at [DESIGN.md](DESIGN.md). Agreed designs are not implemented UI. Brand assets used by code are symlinks to their design masters; edit the master, not the link.
 - The first-release roadmap matrix ([PRODUCT.md](PRODUCT.md)) targets every cell against its own stated behavior: OK (5 minutes, unified for every persona), then each persona's Aha (15 minutes) and Oh yeah (1 hour), built in that order. The times are product goals for how long a person gives us, not claims of implemented behavior; detailed acceptance and verification belong to planning.
 - `../aves` owns reusable runtime and harness integration. The author's `~/.config/opencode/skills/lexomis/`, supporting core skills, commands, and agents define the method reviewed in `PRODUCT.md`. Do not modify these external sources without explicit scope.
 - The Cargo package, library, and binary are `yach`. Runtime configuration uses `yach/` as the default directory with `YACH_CONFIG` as the environment override. Use `--config <separate-directory>` for an independent launch; existing source-application installations are not migrated automatically.
@@ -15,9 +15,11 @@ Yach is the loop orchestrator for those who craft code: it helps them guide thei
 
 - Infrastructure and CLI: [runtime](pkg/src/application_runtime/AGENTS.md). Typed delivery: [bridges](pkg/src/bridges/AGENTS.md). Native window/event-loop rules are [below](#native-frontend).
 - [Shared UI](pkg/src/application_ui/AGENTS.md) — shell, overlays, theme, shared components, and labels. The peer [settings owner](pkg/src/config_ui/AGENTS.md) holds every user-facing preference and configuration screen.
-- Peer feature UI modules: [dashboard](pkg/src/dashboard_ui/AGENTS.md) — dashboard and project navigator over Ticket read views, currently under compiler validation; [chat](pkg/src/chat_ui/AGENTS.md) — phase-independent Chat interface over real Corv Discuss primitives. Integration with the shell remains in `application_ui/shell/`.
+- Peer feature UI modules: [dashboard](pkg/src/dashboard_ui/AGENTS.md) — project-led delivery dashboard over Ticket and Project read views (no project navigator); [chat](pkg/src/chat_ui/AGENTS.md) — phase-independent Chat interface over real Corv Discuss primitives; [profile](pkg/src/profile_ui/AGENTS.md) — Myself, root rotation, All Bills and My Day over the user, enclave, machine and project owners. [Workshop](pkg/src/workshop_ui/AGENTS.md) — the personal Work lab page over the Workshop read views and privileged operations. [Reports](docs/engineering/concepts/reports.md) — read-only usage, allowance and velocity reports over Corv and Ticket reads (`pkg/src/reports_ui/`). Integration with the shell remains in `application_ui/shell/`.
 - Project workspace execution, root records, job records, and the direct Aves Flow workspace hook are governed by [workspace rules](pkg/src/project/workspace/AGENTS.md). Ticket owns capabilities, session tracking, join outcomes, completion, and composition in `pkg/src/ticket/`.
+- [Workshop](pkg/src/workshop/AGENTS.md) — personal Work lab: intents, trials, immutable revisions, links and room Bill evidence.
 - [Publishing](pkg/src/publishing/AGENTS.md) — publication pusher nodes, the provider registry, credential grants, and durable publication outcomes.
+- Project sharing: [architecture](docs/engineering/architecture/project-sharing.md), [coordination chains](docs/engineering/architecture/coordination-chains.md), [trust model](docs/engineering/concepts/sharing-trust-model.md). Supporting context only; the owning `AGENTS.md` files above govern.
 - [Application content](pkg/content/AGENTS.md) — personas, skills, and commands.
 - Nearest `AGENTS.md` wins within its scope. Engineering docs support those rules, not override them.
 - `AGENTS.md` files state what a folder holds and the rules for working in it. They may name the key files a rule is about, but never carry inventories or generated lists of files, folders or assets: the filesystem is the list. Point to the owning folder or its `AGENTS.md` instead, so adding or moving a file doesn't mean updating a list.
@@ -37,15 +39,15 @@ Yach is the loop orchestrator for those who craft code: it helps them guide thei
 - Keep documentation links current when moving or removing files.
 - Changes outside this repository require explicit scope approval.
 
-Run commands from the repository root through the development environment. The bare shell toolchain may be incomplete:
+Build, check, lint and test only through the Makefile targets, run from the repository root through the development environment. Never run bare `cargo check`, `cargo clippy`, `cargo test` or `cargo build`, not even as a quick probe: the targets carry the right flags and features, and the bare shell toolchain may be incomplete.
+
+`make zedy` is the one validation gate. Prefer it; nothing counts as validated until it passes.
 
 ```bash
-direnv exec . make zedy  # canonical validation: fmt + check + lint + test + build
-direnv exec . cargo check
-direnv exec . cargo clippy -- -D warnings
-direnv exec . cargo test
-direnv exec . cargo build
+direnv exec . make zedy  # the gate: fmt + check + lint + test + build
 ```
+
+Its single stages exist as targets (`make fmt`, `make check`, `make lint`, `make test`, `make build`) for narrowing down a failure. A passing stage is not a substitute for the full gate.
 
 ## Backend domains
 
@@ -78,7 +80,7 @@ direnv exec . cargo build
 
 - Backend-domain primary files carry no tests: `domain.rs`, `handle.rs`, and `messages.rs` hold none, and `types.rs` tests are rare. Collect a domain's primary-file tests — actor, domain, messages, types, handle, handler — in that domain's `actor/tests.rs`, mounted privately by `#[cfg(test)] mod tests;` at the bottom of `actor.rs`.
 - `actor/tests.rs` is the target convention. The file name and the `#[cfg(test)]` mount must agree; a renamed test file whose mount still names the old module does not compile.
-- The mounted module name gives the per-domain selector: `cargo test <domain>::actor::tests`.
+- The mounted module name gives the per-domain test path: `<domain>::actor::tests`.
 - Non-primary implementation files may keep their own focused unit tests inline, and frontend/UI tests may stay inside the source file they test.
 - Construct the domain actor directly, using a temporary configuration directory where the actor takes one. Do not boot a bus or runtime harness, and keep test-only access at `pub(super)` or below.
 - Investigate a failing test or a mock obstacle before changing anything, and prefer a production-side seam over a test edit. Unchanged relocation is allowed.

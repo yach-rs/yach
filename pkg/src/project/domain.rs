@@ -7,28 +7,39 @@ use crate::utils::events::YachBroadcast;
 
 use super::handle;
 use super::messages::{
+    AcknowledgeDelegatedTrialInput, ConfirmConnectionInput, ConnectionConfirmedOutput,
+    ProjectPrivilegedAcknowledgeDelegatedTrial, ProjectPrivilegedConfirmConnection,
+    ProjectPrivilegedReadDelegatedTrial, ReadDelegatedTrialInput,
+};
+use super::messages::{
     AddProjectCacheInput, BindProjectRootInput, CheckRecordDependencyInput, CommitBackStageInput,
-    CurrentScriptsReadOutput, DelegationForFlowReadOutput, DelegationReviewReadOutput, DelegationUpdatedOutput,
-    HandOffProjectTaskInput, LandExecutionInput, LandingColumnsReadOutput, LandingExecutedOutput,
-    LaunchDelegatedStageInput, ListMachineRemovalsInput, ListProjectCachesInput, ListRotationDeliveriesInput,
-    MachineRemovalStartedOutput, MachineRemovalsListedOutput, PairingAdoptionStagedOutput, ProjectBindingChangedOutput,
-    ProjectBroadcast, ProjectCacheAddedOutput, ProjectCacheRemovedOutput, ProjectCachesListedOutput,
-    ProjectPrivilegedAddProjectCache, ProjectPrivilegedBindProjectRoot, ProjectPrivilegedCheckRecordDependency,
-    ProjectPrivilegedCommitBackStage, ProjectPrivilegedHandOffProjectTask, ProjectPrivilegedLandExecution,
-    ProjectPrivilegedLaunchDelegatedStage, ProjectPrivilegedListMachineRemovals, ProjectPrivilegedListProjectCaches,
-    ProjectPrivilegedListRotationDeliveries, ProjectPrivilegedReadCurrentScripts,
+    CurrentScriptsReadOutput, DelegatedStageLandedOutput, DelegationForFlowReadOutput, DelegationReviewReadOutput,
+    DelegationUpdatedOutput, EnsureResearcherProjectInput, HandOffProjectTaskInput, LandExecutionInput,
+    LandingColumnsReadOutput, LandingExecutedOutput, LaunchDelegatedStageInput, LaunchDelegatedTrialInput,
+    ListMachineRemovalsInput, ListProjectCachesInput, ListRotationDeliveriesInput, MachineRemovalStartedOutput,
+    MachineRemovalsListedOutput, PairingAdoptionStagedOutput, ProjectBindingChangedOutput, ProjectBroadcast,
+    ProjectCacheAddedOutput, ProjectCacheRemovedOutput, ProjectCachesListedOutput, ProjectPrivilegedAddProjectCache,
+    ProjectPrivilegedBindProjectRoot, ProjectPrivilegedCheckRecordDependency, ProjectPrivilegedCommitBackStage,
+    ProjectPrivilegedEnsureResearcherProject, ProjectPrivilegedHandOffProjectTask, ProjectPrivilegedLandExecution,
+    ProjectPrivilegedLaunchDelegatedStage, ProjectPrivilegedLaunchDelegatedTrial, ProjectPrivilegedListMachineRemovals,
+    ProjectPrivilegedListProjectCaches, ProjectPrivilegedListRotationDeliveries, ProjectPrivilegedReadCurrentScripts,
     ProjectPrivilegedReadDelegationForFlow, ProjectPrivilegedReadDelegationReview, ProjectPrivilegedReadLandingColumns,
     ProjectPrivilegedReadStageLanding, ProjectPrivilegedReadWorkLocation, ProjectPrivilegedRemoveProjectCache,
-    ProjectPrivilegedResolveTicketCommit, ProjectPrivilegedSaveWorkspaceIntent,
+    ProjectPrivilegedResolveTicketCommit, ProjectPrivilegedSaveWorkspaceIntent, ProjectPrivilegedSetProjectLogo,
     ProjectPrivilegedSetWorkspaceCancelMode, ProjectPrivilegedStagePairingAdoption,
     ProjectPrivilegedStartMachineRemoval, ProjectPrivilegedUnbindProject, ProjectPrivilegedValidateProjectRoot,
     ProjectRequest, ProjectRequestPayload, ProjectRootValidatedOutput, ProjectSudoServicePrivilegeMapping,
     ProjectTaskHandedOffOutput, ReadCurrentScriptsInput, ReadDelegationForFlowInput, ReadDelegationReviewInput,
     ReadLandingColumnsInput, ReadStageLandingInput, ReadWorkLocationInput, RecordDependencyCheckedOutput,
-    RemoveProjectCacheInput, ResolveTicketCommitInput, RotationDeliveriesListedOutput, SaveWorkspaceIntentInput,
-    SetWorkspaceCancelModeInput, StageCommittedBackOutput, StageLandingReadOutput, StagePairingAdoptionInput,
-    StartMachineRemovalInput, TicketCommitResolvedOutput, UnbindProjectInput, ValidateProjectRootInput,
-    WorkLocationReadOutput, WorkspaceCancelModeSetOutput, WorkspaceIntentSavedOutput,
+    RemoveProjectCacheInput, ResearcherProjectEnsuredOutput, ResolveTicketCommitInput, RotationDeliveriesListedOutput,
+    SaveWorkspaceIntentInput, SetProjectLogoInput, SetWorkspaceCancelModeInput, StageCommittedBackOutput,
+    StageLandingReadOutput, StagePairingAdoptionInput, StartMachineRemovalInput, TicketCommitResolvedOutput,
+    UnbindProjectInput, ValidateProjectRootInput, WorkLocationReadOutput, WorkspaceCancelModeSetOutput,
+    WorkspaceIntentSavedOutput,
+};
+use super::messages::{
+    ApplyTaskRevisionInput, ProjectPrivilegedApplyTaskRevision, ProjectPrivilegedRestoreTaskRevision,
+    RestoreTaskRevisionInput, TaskRevisionAppliedOutput, TaskRevisionRestoredOutput,
 };
 use super::messages::{
     InterruptDelegatedStageInput, LandDelegatedStageInput, ProjectPrivilegedInterruptDelegatedStage,
@@ -38,7 +49,8 @@ use super::messages::{
     PrepareStageReviewWorkspaceInput, ProjectPrivilegedPrepareStageReviewWorkspace, StageReviewWorkspacePreparedOutput,
 };
 use super::messages::{
-    ProjectPrivilegedReadPublicationContext, PublicationContextReadOutput, ReadPublicationContextInput,
+    ProjectPrivilegedReadPublicationContext, ProjectPrivilegedReadPublicationRecords, PublicationContextReadOutput,
+    PublicationRecordsReadOutput, ReadPublicationContextInput, ReadPublicationRecordsInput,
 };
 use super::types::ProjectError;
 
@@ -57,19 +69,28 @@ aves::domain! {
     authorization_hook = authorize_project_request;
 
     pub service ProjectSudoService {
+        ConfirmConnection => ConnectionConfirmed,
+        ApplyTaskRevision => TaskRevisionApplied,
+        RestoreTaskRevision => TaskRevisionRestored,
+        EnsureResearcherProject => ResearcherProjectEnsured,
         ReadPublicationContext => PublicationContextRead,
+        ReadPublicationRecords => PublicationRecordsRead,
         StartMachineRemoval => MachineRemovalStarted,
         ListMachineRemovals => MachineRemovalsListed,
         ListRotationDeliveries => RotationDeliveriesListed,
         HandOffProjectTask => ProjectTaskHandedOff,
         LaunchDelegatedStage => DelegationUpdated,
-        LandDelegatedStage => DelegationUpdated,
+        LaunchDelegatedTrial => DelegationUpdated,
+        ReadDelegatedTrial => DelegationUpdated,
+        AcknowledgeDelegatedTrial => DelegationUpdated,
+        LandDelegatedStage => DelegatedStageLanded,
         InterruptDelegatedStage => DelegationUpdated,
         ReadDelegationReview => DelegationReviewRead,
         ReadDelegationForFlow => DelegationForFlowRead,
         StagePairingAdoption => PairingAdoptionStaged,
         ListProjectCaches => ProjectCachesListed,
         BindProjectRoot => ProjectBindingChanged,
+        SetProjectLogo => ProjectBindingChanged,
         UnbindProject => ProjectBindingChanged,
         AddProjectCache => ProjectCacheAdded,
         RemoveProjectCache => ProjectCacheRemoved,
@@ -130,6 +151,29 @@ pub(super) fn authorize_project_request(
     | ProjectRequestPayload::InterruptDelegation { controller, .. }
     | ProjectRequestPayload::LandDelegation { controller, .. } = payload
         && controller != &projection.issuer
+    {
+        return Err(ProjectError::PeerIdentityMismatch);
+    }
+    if let ProjectRequestPayload::ListSharedStories { requester, .. }
+    | ProjectRequestPayload::OpenSharedStory { requester, .. }
+    | ProjectRequestPayload::ReadSharedRecipientEnvelope { requester, .. } = payload
+        && requester != &projection.issuer
+    {
+        return Err(ProjectError::PeerIdentityMismatch);
+    }
+    if let ProjectRequestPayload::SubmitSharingAcceptance { requester, .. }
+    | ProjectRequestPayload::ReadAddressedSharingStatus { requester, .. } = payload
+        && requester != &projection.issuer
+    {
+        return Err(ProjectError::PeerIdentityMismatch);
+    }
+    if let ProjectRequestPayload::DeliverSharingInvitation { receipt } = payload
+        && receipt.owner_peer_id != projection.issuer
+    {
+        return Err(ProjectError::PeerIdentityMismatch);
+    }
+    if let ProjectRequestPayload::DeliverSharingDecision { owner_peer, .. } = payload
+        && owner_peer != &projection.issuer
     {
         return Err(ProjectError::PeerIdentityMismatch);
     }

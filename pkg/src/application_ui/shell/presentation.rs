@@ -22,6 +22,63 @@ fn step_label(step: LaunchStep) -> &'static str {
 }
 
 impl YachUserInterface {
+    pub(super) fn framed_workspace_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let view = self.workspace_view(cx);
+        if self.first_touch == FirstTouchScreen::Finished {
+            let theme = cx.theme();
+            let menu_frame = self.workspace != Workspace::Terminal || self.terminal_chrome.allow_menu_flyover;
+            let status_bar = self.workspace != Workspace::Terminal || self.terminal_chrome.show_status_bar;
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .when(menu_frame, |frame| {
+                    frame.child(div().w_full().h(px(24.0)).flex_none().bg(theme.background))
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .when(menu_frame, |row| {
+                            row.child(div().w(px(24.0)).h_full().flex_none().bg(theme.background))
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .size_full()
+                                .when(self.workspace != Workspace::Terminal, |content| {
+                                    content.p(px(crate::application_ui::theme::PAGE_GUTTER - 24.0))
+                                })
+                                .child(view),
+                        )
+                        .when(menu_frame, |row| {
+                            row.child(div().w(px(24.0)).h_full().flex_none().bg(theme.background))
+                        }),
+                )
+                .when(status_bar, |frame| {
+                    frame.child(
+                        div()
+                            .w_full()
+                            .h(px(24.0))
+                            .flex_none()
+                            .bg(theme.muted)
+                            .border_t_1()
+                            .border_color(theme.border)
+                            .when_some(self.status_bar.clone(), |slot, bar| slot.child(bar)),
+                    )
+                })
+                .when(menu_frame && !status_bar, |frame| {
+                    frame.child(div().w_full().h(px(24.0)).flex_none().bg(theme.background))
+                })
+                .into_any_element()
+        } else {
+            view
+        }
+    }
+
     /// Launch splash: toolbar mark, the filling yak, the current step and the ruled step strip.
     fn launch_splash(&self, cx: &mut Context<Self>) -> AnyElement {
         let current = self.launch_step;
@@ -47,7 +104,6 @@ impl YachUserInterface {
             .flex()
             .items_center()
             .gap_3()
-            .px(px(48.0))
             .border_b_1()
             .border_color(border)
             .child(svg().data(YACH_MARK).size(px(24.0)).text_color(foreground))
@@ -78,7 +134,6 @@ impl YachUserInterface {
             .flex()
             .items_center()
             .gap(px(20.0))
-            .px(px(48.0))
             .border_t_1()
             .border_color(border)
             .text_xs()
@@ -99,6 +154,7 @@ impl YachUserInterface {
             }));
         div()
             .size_full()
+            .p(px(crate::application_ui::theme::PAGE_GUTTER))
             .flex()
             .flex_col()
             .child(toolbar)
@@ -112,7 +168,7 @@ impl YachUserInterface {
             return match self.first_touch {
                 FirstTouchScreen::Checking => self.launch_splash(cx),
                 FirstTouchScreen::Failed => div()
-                    .p(px(48.0))
+                    .p(px(crate::application_ui::theme::PAGE_GUTTER))
                     .flex()
                     .flex_col()
                     .items_start()
@@ -140,21 +196,24 @@ impl YachUserInterface {
                     .size_full()
                     .when_some(self.provider_screen.clone(), |el, view| el.child(view))
                     .when(self.provider_screen.is_none(), |el| {
-                        el.p(px(48.0)).child(first_touch::PROVIDER_PENDING)
+                        el.p(px(crate::application_ui::theme::PAGE_GUTTER))
+                            .child(first_touch::PROVIDER_PENDING)
                     })
                     .into_any_element(),
                 FirstTouchScreen::Passphrase => div()
                     .size_full()
                     .when_some(self.passphrase_screen.clone(), |el, view| el.child(view))
                     .when(self.passphrase_screen.is_none(), |el| {
-                        el.p(px(48.0)).child(first_touch::PASSPHRASE_PENDING)
+                        el.p(px(crate::application_ui::theme::PAGE_GUTTER))
+                            .child(first_touch::PASSPHRASE_PENDING)
                     })
                     .into_any_element(),
                 FirstTouchScreen::Welcome => div()
                     .size_full()
                     .when_some(self.welcome_screen.clone(), |el, view| el.child(view))
                     .when(self.welcome_screen.is_none(), |el| {
-                        el.p(px(48.0)).child(first_touch::WELCOME_PENDING)
+                        el.p(px(crate::application_ui::theme::PAGE_GUTTER))
+                            .child(first_touch::WELCOME_PENDING)
                     })
                     .into_any_element(),
                 FirstTouchScreen::Finished => unreachable!(),
@@ -184,6 +243,18 @@ impl YachUserInterface {
                 Workspace::Terminal => div()
                     .size_full()
                     .when_some(self.terminal.clone(), |this, page| this.child(page))
+                    .into_any_element(),
+                Workspace::Workshop => div()
+                    .size_full()
+                    .when_some(self.workshop.clone(), |this, page| this.child(page))
+                    .into_any_element(),
+                Workspace::Myself => div()
+                    .size_full()
+                    .when_some(self.myself.clone(), |this, page| this.child(page))
+                    .into_any_element(),
+                Workspace::Reports => div()
+                    .size_full()
+                    .when_some(self.reports.clone(), |this, page| this.child(page))
                     .into_any_element(),
                 Workspace::Welcome => div().into_any_element(),
             })

@@ -1,1 +1,1 @@
-SELECT id, project_id, title, state, current_stage FROM tickets WHERE id = ?1
+SELECT id, project_id, title, state, current_stage, work_instruction FROM tickets WHERE id = ?1

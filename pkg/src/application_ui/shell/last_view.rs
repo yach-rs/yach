@@ -32,8 +32,11 @@ impl YachUserInterface {
     ) -> Option<LastView> {
         match (workspace, context) {
             (Workspace::Welcome, _) => None,
+            (Workspace::Myself, _) => None,
+            (Workspace::Reports, _) => None,
             (Workspace::Chat, _) => Some(LastView::Chat(chat_session)),
             (Workspace::Terminal, _) => Some(LastView::Terminal),
+            (Workspace::Workshop, _) => Some(LastView::Workshop),
             (Workspace::Project, CommandContext::Project(id)) => Some(LastView::Project(id.clone())),
             (Workspace::Ticket, CommandContext::Ticket { ticket_id, .. }) => Some(LastView::Ticket(ticket_id.clone())),
             _ => Some(LastView::Dashboard),
@@ -67,6 +70,12 @@ impl YachUserInterface {
         if matches!(view, LastView::Terminal) {
             if self.workspace == Workspace::Dashboard {
                 self.select_terminal(cx);
+            }
+            return;
+        }
+        if matches!(view, LastView::Workshop) {
+            if self.workspace == Workspace::Dashboard {
+                self.open_workshop(None, cx);
             }
             return;
         }
@@ -116,7 +125,7 @@ async fn find(domains: &DomainServices, view: LastView) -> Found {
             Err(TicketError::NotFound) => Found::Missing,
             Err(_) => Found::Unavailable,
         },
-        LastView::Dashboard | LastView::Chat(_) | LastView::Terminal => Found::Unavailable,
+        LastView::Dashboard | LastView::Chat(_) | LastView::Terminal | LastView::Workshop => Found::Unavailable,
     }
 }
 

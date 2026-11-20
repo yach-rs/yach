@@ -12,13 +12,17 @@ mod dashboard_ui;
 mod enclave;
 mod frontend;
 mod gate;
+mod profile_ui;
 mod project;
 mod publishing;
+mod reports_ui;
 mod terminal_ui;
 mod ticket;
 mod ticket_ui;
 mod user;
 mod utils;
+mod workshop;
+mod workshop_ui;
 
 // re-exports for the binary
 pub use application::run_yach;

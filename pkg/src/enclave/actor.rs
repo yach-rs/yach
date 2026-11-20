@@ -1,7 +1,11 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use aves::BroadcastAdapter;
 use aves::bus::BusRpcContext;
-use aves::coordination::{DomainId, PublicKey, SignedBody};
+use aves::coordination::{
+    AUTHORITY_RULES_VERSION, ChainKind, DomainId, GenesisDescriptor, PublicKey, RegisteredTransaction, SignedBody,
+    UserId, UserRootRotated,
+};
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 use ed25519_dalek::{Signer, SigningKey};
 use serde::Serialize;
@@ -10,18 +14,20 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::application_ui::labels::enclave as labels;
+use crate::utils::events::YachBroadcast;
 
-use super::certificates::Anchor;
+use super::certificates::{Anchor, CreatorDescriptorState};
 use super::cryptography::{CryptoError, EncryptedKeyBlob, check_blob_structure, decrypt_root_seed, encrypt_root_seed};
 use super::fido::{self, Enrollment, FidoError};
 use super::keystore::{MechanismPhase, MechanismState, ROOT_SEED_USER, ROOT_STATE_USER, RootKeyring};
-use super::messages::{EnclaveRequest, EnclaveRequestPayload, EnclaveResponse};
+use super::messages::{
+    EnclaveBroadcast, EnclaveRequest, EnclaveRequestPayload, EnclaveResponse, PersonalBootstrap, RootRecord,
+};
 use super::types::{
     EnclaveError, MACHINE_BOUND_PURPOSE, MACHINE_UNBOUND_PURPOSE, ROOT_SEED_LEN, ROOT_STATE_VERSION, RootHolder,
     RootInconsistency, RootMechanism, RootMechanismKind, RootMetadata, RootStatus, RotationAction, RotationDecision,
     SecretString,
 };
-
 #[path = "credentials.rs"]
 mod credentials;
 
@@ -61,7 +67,7 @@ pub(super) struct Actor {
     bus_context: BusRpcContext,
     state: RootState,
     requests: mpsc::Receiver<EnclaveRequest>,
-    broadcasts: mpsc::Sender<EnclaveResponse>,
+    broadcasts: BroadcastAdapter<EnclaveBroadcast, YachBroadcast>,
 }
 
 impl Actor {
@@ -69,7 +75,7 @@ impl Actor {
         keyring: RootKeyring,
         bus_context: BusRpcContext,
         requests: mpsc::Receiver<EnclaveRequest>,
-        broadcasts: mpsc::Sender<EnclaveResponse>,
+        broadcasts: BroadcastAdapter<EnclaveBroadcast, YachBroadcast>,
     ) -> Self {
         Self {
             keyring,
@@ -84,17 +90,17 @@ impl Actor {
     pub(super) async fn handle_request(&mut self, request: EnclaveRequest) {
         let EnclaveRequest { payload, reply_to } = request;
         let result = self.handle_message(payload).await;
-        let changed = result
-            .as_ref()
-            .ok()
-            .filter(|response| publishes_root_state(response))
-            .cloned();
+        let changed = result.as_ref().ok().and_then(root_state_broadcast);
         let _ = reply_to.send(result);
-        let Some(response) = changed else {
+        let Some(status) = changed else {
             return;
         };
-        if self.broadcasts.send(response).await.is_err() {
-            tracing::warn!("Root state broadcast dropped; the enclave handler is gone");
+        if self
+            .broadcasts
+            .send(EnclaveBroadcast::RootStateChanged { status })
+            .is_err()
+        {
+            tracing::warn!("Root state broadcast dropped; no listener is attached");
         }
     }
 
@@ -104,6 +110,40 @@ impl Actor {
         payload: EnclaveRequestPayload,
     ) -> Result<EnclaveResponse, EnclaveError> {
         match payload {
+            EnclaveRequestPayload::ReadCreatorDescriptorState => {
+                let mut state = self.keyring.creator_descriptor_state()?;
+                if matches!(state, CreatorDescriptorState::None) && self.has_admitted_peers().await? {
+                    state = CreatorDescriptorState::CreatorSelectionRequired;
+                }
+                Ok(EnclaveResponse::CreatorDescriptorStateRead { state })
+            }
+            EnclaveRequestPayload::RecordObservedDescriptor { signed_bytes } => {
+                let state = self
+                    .keyring
+                    .record_creator_descriptor(&signed_bytes, false)?;
+                Ok(EnclaveResponse::CreatorDescriptorStateRead { state })
+            }
+            EnclaveRequestPayload::MintPersonalDescriptor {
+                creator_machine,
+                owner_user,
+            } => {
+                let state = self
+                    .mint_personal_descriptor(creator_machine, owner_user, false)
+                    .await?;
+                Ok(EnclaveResponse::CreatorDescriptorStateRead { state })
+            }
+            EnclaveRequestPayload::SelectPersonalCreator {
+                creator_machine,
+                owner_user,
+            } => {
+                let state = self
+                    .mint_personal_descriptor(creator_machine, owner_user, true)
+                    .await?;
+                Ok(EnclaveResponse::CreatorDescriptorStateRead { state })
+            }
+            EnclaveRequestPayload::SignRootRecord { domain, record } => Ok(EnclaveResponse::RootRecordSigned {
+                signed_bytes: self.sign_root_record(domain, record)?,
+            }),
             EnclaveRequestPayload::CreateCredential {
                 display_name,
                 origin,
@@ -312,6 +352,70 @@ impl Actor {
         }
     }
 
+    /// Signs the immutable personal descriptor only after checking the local creator and peer state.
+    async fn mint_personal_descriptor(
+        &self,
+        creator_machine: PublicKey,
+        owner_user: UserId,
+        explicit: bool,
+    ) -> Result<CreatorDescriptorState, EnclaveError> {
+        let state = self.keyring.creator_descriptor_state()?;
+        if !matches!(
+            state,
+            CreatorDescriptorState::None | CreatorDescriptorState::CreatorSelectionRequired
+        ) {
+            if let CreatorDescriptorState::Created { descriptor } | CreatorDescriptorState::Joined { descriptor } =
+                &state
+            {
+                let signed: SignedBody<GenesisDescriptor> =
+                    serde_json::from_slice(&descriptor.signed_bytes).map_err(EnclaveError::MetadataDecode)?;
+                if signed.body.creator_machine != creator_machine {
+                    return Err(EnclaveError::CreatorMachineMismatch);
+                }
+                if signed.body.owner_user != owner_user {
+                    return Err(EnclaveError::CreatorOwnerMismatch);
+                }
+            }
+            return Ok(state);
+        }
+        let status = dispatch_read_machine_status(&self.bus_context, ReadMachineStatusInput {})
+            .await
+            .map_err(|_| EnclaveError::PeerStatusUnavailable)?
+            .status;
+        let key = gix::ObjectId::from_hex(status.transport_identity.to_string().as_bytes())
+            .map_err(|_| EnclaveError::CreatorMachineMismatch)?;
+        let local = PublicKey(
+            key.as_bytes()
+                .try_into()
+                .map_err(|_| EnclaveError::CreatorMachineMismatch)?,
+        );
+        if !explicit && creator_machine != local {
+            return Err(EnclaveError::CreatorMachineMismatch);
+        }
+        if !explicit && !status.peers.admitted_remote_machines.is_empty() {
+            return Err(EnclaveError::CreatorSelectionRequired);
+        }
+        let anchor = self
+            .keyring
+            .certificate_anchor()?
+            .ok_or(EnclaveError::CertificateAnchorMissing)?;
+        let body = GenesisDescriptor {
+            domain: anchor.domain,
+            kind: ChainKind::Personal,
+            owner_user,
+            owner_root: anchor.public_key,
+            creator_machine,
+            initial_roster: vec![(creator_machine, 1)],
+            rules_version: AUTHORITY_RULES_VERSION,
+        };
+        let bytes = self.sign_root_record(
+            anchor.domain,
+            RootRecord::PersonalBootstrap(PersonalBootstrap::GenesisDescriptor(body)),
+        )?;
+        self.keyring
+            .record_creator_descriptor(&bytes, creator_machine == local)
+    }
+
     /// Creates the machine-local key once; only its public half leaves the enclave.
     fn sonya_public_key(&self) -> Result<PublicKey, EnclaveError> {
         const SONYA_KEY: &str = "sonya-key-v1";
@@ -345,6 +449,112 @@ impl Actor {
             }
             _ => Err(EnclaveError::RootNotUnlocked),
         }
+    }
+
+    /// Signs only the closed record set after checking custody, anchor, domain and embedded signer keys.
+    fn sign_root_record(&self, domain: DomainId, record: RootRecord) -> Result<Vec<u8>, EnclaveError> {
+        let personal = matches!(&record, RootRecord::PersonalBootstrap(_));
+        if self.keyring.read_mechanism_state()?.phase != MechanismPhase::Stable {
+            return Err(EnclaveError::RootSigningTransitionPending);
+        }
+        let durable = self.read_root()?;
+        let key = match (&self.state, durable) {
+            (_, None) => return Err(EnclaveError::RootNotFound),
+            (RootState::Plaintext(held), Some(DurableRoot::Plaintext(stored)))
+                if personal && held.public_key() == stored.public_key() =>
+            {
+                &held.signing_key
+            }
+            (RootState::Unlocked(held), Some(DurableRoot::Wrapped { public_key }))
+                if held.public_key() == public_key =>
+            {
+                &held.signing_key
+            }
+            (RootState::Plaintext(held), Some(DurableRoot::Plaintext(stored)))
+                if held.public_key() == stored.public_key() =>
+            {
+                return Err(EnclaveError::RootSigningPlaintext);
+            }
+            (RootState::Locked { .. } | RootState::Rootless, Some(DurableRoot::Wrapped { .. })) => {
+                return Err(EnclaveError::RootSigningLocked);
+            }
+            _ => return Err(EnclaveError::CertificateAnchorMismatch),
+        };
+        let anchor = self
+            .keyring
+            .certificate_anchor()?
+            .ok_or(EnclaveError::CertificateAnchorMissing)?;
+        if anchor.public_key.0 != key.verifying_key().to_bytes() || (domain == anchor.domain) != personal {
+            return Err(EnclaveError::CertificateAnchorMismatch);
+        }
+        match record {
+            RootRecord::PersonalBootstrap(PersonalBootstrap::UserRegistered(body)) => {
+                if body.root_key != anchor.public_key {
+                    return Err(EnclaveError::CertificateAnchorMismatch);
+                }
+                Self::sign_root_body(key, domain, body)
+            }
+            RootRecord::PersonalBootstrap(PersonalBootstrap::MachineBound(body)) => {
+                Self::sign_root_body(key, domain, body)
+            }
+            RootRecord::PersonalBootstrap(PersonalBootstrap::GenesisDescriptor(body)) => {
+                if body.domain != domain || body.owner_root != anchor.public_key || body.kind != ChainKind::Personal {
+                    return Err(EnclaveError::CertificateAnchorMismatch);
+                }
+                Self::sign_root_body(key, domain, body)
+            }
+            RootRecord::CollectiveGenesis(body) => {
+                if body.domain != domain || body.owner_root != anchor.public_key || body.kind != ChainKind::Collective {
+                    return Err(EnclaveError::CertificateAnchorMismatch);
+                }
+                Self::sign_root_body(key, domain, body)
+            }
+            RootRecord::CollectiveUserRegistered(body) => {
+                if body.root_key != anchor.public_key {
+                    return Err(EnclaveError::CertificateAnchorMismatch);
+                }
+                Self::sign_root_body(key, domain, body)
+            }
+            RootRecord::CollectiveMachineBound(body) => Self::sign_root_body(key, domain, body),
+            RootRecord::OwnerRegistration(body) => {
+                if body.domain != domain || body.root != anchor.public_key {
+                    return Err(EnclaveError::CertificateAnchorMismatch);
+                }
+                Self::sign_root_body(key, domain, body)
+            }
+            RootRecord::Invitation(body) if body.domain == domain => Self::sign_root_body(key, domain, *body),
+            RootRecord::MembershipDecision(body) if body.domain == domain => Self::sign_root_body(key, domain, *body),
+            RootRecord::MemberRemoved(body) if body.domain == domain => Self::sign_root_body(key, domain, body),
+            RootRecord::MemberPowerChanged(body) if body.domain == domain => Self::sign_root_body(key, domain, body),
+            RootRecord::ChainPolicyChanged(body) if body.domain == domain => Self::sign_root_body(key, domain, body),
+            RootRecord::SchemaActivated(body) => Self::sign_root_body(key, domain, body),
+            RootRecord::ShareGrantChanged(body) if body.domain == domain => Self::sign_root_body(key, domain, body),
+            RootRecord::MemberValidatorSplitChanged(body) if body.domain == domain => {
+                Self::sign_root_body(key, domain, body)
+            }
+            RootRecord::MemberMachineCertification(body)
+                if body.domain == domain && body.proof.certificate.signer == anchor.public_key =>
+            {
+                Self::sign_root_body(key, domain, *body)
+            }
+            _ => Err(EnclaveError::CertificateAnchorMismatch),
+        }
+    }
+
+    fn sign_root_body<T: Serialize + RegisteredTransaction>(
+        key: &SigningKey,
+        domain: DomainId,
+        body: T,
+    ) -> Result<Vec<u8>, EnclaveError> {
+        let mut preimage = Vec::from(T::PURPOSE.as_bytes());
+        preimage.extend_from_slice(domain.as_bytes());
+        serde_json::to_writer(&mut preimage, &body).map_err(EnclaveError::CertificationEncode)?;
+        let signed = SignedBody {
+            body,
+            signer: PublicKey(key.verifying_key().to_bytes()),
+            sig: key.sign(&preimage).to_bytes(),
+        };
+        serde_json::to_vec(&signed).map_err(EnclaveError::CertificationEncode)
     }
 
     /// Signs one certification body with the unlocked root. The preimage is the purpose label, then the
@@ -632,11 +842,38 @@ impl Actor {
             replacements.push(replacement);
         }
         let old_ids = old.iter().map(|item| item.id).collect::<Vec<_>>();
+        let root_rotated_proof = match self.keyring.creator_descriptor_state()? {
+            CreatorDescriptorState::Created { descriptor } | CreatorDescriptorState::Joined { descriptor } => {
+                let signed: SignedBody<GenesisDescriptor> =
+                    serde_json::from_slice(&descriptor.signed_bytes).map_err(EnclaveError::MetadataDecode)?;
+                let anchor = self
+                    .keyring
+                    .certificate_anchor()?
+                    .ok_or(EnclaveError::CertificateAnchorMissing)?;
+                if signed.body.domain != anchor.domain || anchor.public_key.0 != old_public_key {
+                    return Err(EnclaveError::CertificateAnchorMismatch);
+                }
+                let effective_at = u64::try_from(now_seconds()?).map_err(|_| EnclaveError::ClockUnavailable)?;
+                Some(Self::sign_root_body(
+                    &old_key,
+                    anchor.domain,
+                    UserRootRotated {
+                        user: signed.body.owner_user,
+                        previous_root: PublicKey(old_public_key),
+                        new_root: PublicKey(new_public_key),
+                        effective_at,
+                    },
+                )?)
+            }
+            CreatorDescriptorState::Conflict { .. } => return Err(EnclaveError::CreatorDescriptorConflict),
+            CreatorDescriptorState::None | CreatorDescriptorState::CreatorSelectionRequired => None,
+        };
         let phase = MechanismPhase::Rotating {
             old_public_key,
             new_public_key,
             new_ids: replacements.clone(),
             old_ids: old_ids.clone(),
+            root_rotated_proof,
         };
         self.keyring
             .write_mechanism_state(&MechanismState { phase, mechanisms: old })?;
@@ -704,6 +941,7 @@ impl Actor {
                 new_public_key,
                 new_ids,
                 old_ids,
+                ..
             } => {
                 let metadata = self.read_metadata()?.ok_or_else(pending_refusal)?;
                 if metadata.holder != RootHolder::WrappedLocked {
@@ -1389,18 +1627,17 @@ fn now_seconds() -> Result<i64, EnclaveError> {
     i64::try_from(seconds).map_err(|_| EnclaveError::ClockUnavailable)
 }
 
-/// Only load, creation, unlock, lock, and added mechanisms change the root status the backend observes.
-fn publishes_root_state(response: &EnclaveResponse) -> bool {
-    matches!(
-        response,
-        EnclaveResponse::RootLoaded { .. }
-            | EnclaveResponse::RootCreated { .. }
-            | EnclaveResponse::RootUnlocked { .. }
-            | EnclaveResponse::RootLocked { .. }
-            | EnclaveResponse::MechanismAdded { .. }
-            | EnclaveResponse::MechanismRemoved { .. }
-            | EnclaveResponse::RootRotated { .. }
-    )
+fn root_state_broadcast(response: &EnclaveResponse) -> Option<RootStatus> {
+    match response {
+        EnclaveResponse::RootLoaded { status }
+        | EnclaveResponse::RootCreated { status }
+        | EnclaveResponse::RootUnlocked { status }
+        | EnclaveResponse::RootLocked { status }
+        | EnclaveResponse::MechanismAdded { status, .. }
+        | EnclaveResponse::MechanismRemoved { status }
+        | EnclaveResponse::RootRotated { status } => Some(*status),
+        _ => None,
+    }
 }
 
 /// Rejects unknown versions and holders this build does not implement.

@@ -9,8 +9,9 @@ use crate::bridges::DiscussBridge;
 use crate::chat_ui::ChatPage;
 
 use crate::project::{
-    CanvasTab, GetProjectInput, ResolveCanvasScriptInput, ResolvedCanvasScript, ScriptSurface, dispatch_get_project,
-    dispatch_resolve_canvas_script, ensure_project_sonya_session,
+    CanvasTab, EnsureMode, EnsureSonyaScopeSessionInput, GetProjectInput, ResolveCanvasScriptInput,
+    ResolvedCanvasScript, ScriptSurface, SonyaScope, dispatch_ensure_sonya_scope_session, dispatch_get_project,
+    dispatch_resolve_canvas_script,
 };
 use crate::ticket::{IsJustDoItStageInput, ListTicketsInput, ProjectId, dispatch_list_tickets};
 use crate::user::{
@@ -19,13 +20,13 @@ use crate::user::{
 use crate::utils::error::YachError;
 use corv::SessionLaunchConfig;
 
-/// Verify persisted onboarding facts and prepare the independent project session.
+/// Verify persisted onboarding facts and the application conversation.
 ///
 /// `Ok(None)` means onboarding is not ready or a superseded attempt was found; `Err` is a
 /// failed read, preparation or persistence that the shell reports for retry.
 pub(super) async fn complete_first_touch(
     domains: &DomainServices,
-    inputs: &super::services::EmbeddedChatInputs,
+    _inputs: &super::services::EmbeddedChatInputs,
 ) -> Result<Option<ProjectId>, YachError> {
     let state = dispatch_get_user_state(&domains.requests, GetUserStateInput {})
         .await?
@@ -103,15 +104,18 @@ pub(super) async fn complete_first_touch(
     if !marked {
         return Ok(None);
     }
-    let session = ensure_project_sonya_session(
-        &inputs.config_dir,
+    let session = dispatch_ensure_sonya_scope_session(
         &domains.requests,
-        &project_id.0,
-        provider,
-        &SessionLaunchConfig::default(),
+        EnsureSonyaScopeSessionInput {
+            scope: SonyaScope::Application,
+            mode: EnsureMode::Launch,
+            provider: provider.to_owned(),
+            tooling: SessionLaunchConfig::default(),
+        },
     )
-    .await?;
-    if session == welcome {
+    .await?
+    .session_id;
+    if session != welcome {
         return Ok(None);
     }
     match dispatch_finish_first_touch(
@@ -158,6 +162,9 @@ impl WelcomeScreen {
 
 impl Render for WelcomeScreen {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().p(px(48.0)).child(self.chat.clone())
+        div()
+            .size_full()
+            .p(px(crate::application_ui::theme::PAGE_GUTTER))
+            .child(self.chat.clone())
     }
 }

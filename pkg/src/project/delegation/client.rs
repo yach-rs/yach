@@ -10,9 +10,9 @@ use serde_json::Value;
 
 use crate::application_ui::labels::project as labels;
 use crate::project::messages::{
-    AcknowledgeDelegationResultInput, DelegateFlowInput, DelegationUpdatedOutput, InterruptDelegationInput,
-    LandDelegationInput, PROJECT_REQUEST_PAYLOAD_OPERATIONS, PairingBundleReadOutput, ReadDelegationInput,
-    ReadPairingBundleInput,
+    AcknowledgeDelegationResultInput, DelegateFlowInput, DelegatedStageLandedOutput, DelegationUpdatedOutput,
+    InterruptDelegationInput, LandDelegationInput, PROJECT_REQUEST_PAYLOAD_OPERATIONS, PairingBundleReadOutput,
+    ReadDelegationInput, ReadPairingBundleInput,
 };
 
 /// Peer services are retained so every call obtains the current transport endpoint.
@@ -152,7 +152,7 @@ impl DelegationPeer {
         &self,
         target: MachineIssuerId,
         input: LandDelegationInput,
-    ) -> Result<DelegationUpdatedOutput, DelegationClientError> {
+    ) -> Result<DelegatedStageLandedOutput, DelegationClientError> {
         self.call(target, "landDelegation", input).await
     }
 }
@@ -160,7 +160,7 @@ impl DelegationPeer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::messages::LandingOutcome;
+    use crate::project::messages::{DelegatedDisposition, LandingOutcome};
     use serde_json::json;
     use uuid::Uuid;
 
@@ -189,10 +189,15 @@ mod tests {
             serde_json::to_value(LandDelegationInput {
                 controller: controller.clone(),
                 delegation_id: id,
-                decision: LandingOutcome::Accepted
+                decision: LandingOutcome::Accepted,
+                disposition: DelegatedDisposition::Accepted {
+                    blob_uri: ["iroh-blob://", &"00".repeat(32)].concat(),
+                    blob_hash: aves::coordination::BlobHash([0; 32]),
+                    schema_version: 1,
+                },
             })
             .unwrap(),
-            json!({"controller": controller, "delegationId": id, "decision": "accepted"})
+            json!({"controller": controller, "delegationId": id, "decision": "accepted", "disposition": {"accepted": {"blobUri": ((["iroh-blob://", &"00".repeat(32)].concat())), "blobHash": (serde_json::to_value(aves::coordination::BlobHash([0; 32])).unwrap()), "schemaVersion": 1}}})
         );
     }
 

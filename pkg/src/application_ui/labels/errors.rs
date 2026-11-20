@@ -7,6 +7,7 @@ pub(crate) const CONFIG_SERVICE_UNAVAILABLE: &str = "Config registration service
 pub(crate) const DISCUSS_SERVICE_UNAVAILABLE: &str = "Discuss streaming service is unavailable";
 pub(crate) const DISCUSS_STATE_UNAVAILABLE: &str = "Discuss view state is unavailable";
 pub(crate) const DISCUSS_SESSION_CAPACITY: &str = "Discuss view capacity is exhausted";
+pub(crate) const SONYA_MOVE_PENDING: &str = "Sonya is finishing work before moving to the project directory";
 pub(crate) const FRONTEND_RPC_UNAVAILABLE: &str = "Yach does not serve a frontend RPC API";
 pub(crate) const INSTANCE_BUSY: &str = "Yach is busy running a machine command";
 

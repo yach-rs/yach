@@ -16,6 +16,7 @@ mod project_view;
 mod review;
 mod sonya_bar;
 mod strip;
+mod ticket_share;
 
 pub(crate) use continue_in::{ContinueIn, WorkLocation};
 pub(crate) use flyover::{TicketFlyover, TicketFlyoverEvent};

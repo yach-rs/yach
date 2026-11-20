@@ -1,38 +1,51 @@
-# Delivery UI — Dashboard and Project Navigator
+# Delivery UI — Dashboard
 
-Owns the retained delivery overview and its on-demand project navigator. The surface reads the real Ticket and Project read models; there is no code-defined ticket inventory behind it.
+Owns the delivery dashboard: a project-led page over the Ticket and Project read models. One page serves both the Machine and Agents collections; the shell selects the collection.
+
+## Collections and layout
+
+- The Machine (`UserRepository`) and Agents (`YachAgent`) collections share one implementation. Branch only where the collection changes behaviour.
+- The build box renders only for the Machine collection. The Agents collection has no add-project or add-agent action.
+- The project navigator and its hamburger route are retired. The selector row is the only project switcher. Do not reintroduce a navigator or a second selection source.
+- Split sections by concern into sibling modules (page, ticket rows, Recently landed, masthead, build box). Share helpers through `pub(super)`.
 
 ## Data
 
-- The dashboard reads `ListTicketViews` for the ticket list and `GetTicketDetail` per ticket, and `ListProjects` plus `ListProjectTasks` per project for the navigator. It keeps no independent copy of ticket state and re-reads on every domain-generation change.
-- A failed project load is an error state with an explicit message, never an empty project list.
-- A ticket is shown only when its project is loaded and matches the dashboard's current machine kind. Do not substitute a guessed location for a ticket whose detail cannot be resolved.
-- The header's orbit is recomputed from the read views on every render; there is no stored progress value and no weighting algorithm.
-- Do not reintroduce a fixture or phase catalogue into this folder. Illustrative data belongs in a test or a QA fixture, not in the shipped surface.
+- Ticket groups and row marks come from `ListTicketViews`. Needs you holds `DecisionDue` tickets only. In flight holds every other `Active` or `Cancelling` ticket, failures included: a failed flow is not by itself a human move.
+- Masthead figures come from `readProjectChecks`, `listProjectTasks` and `compareProjectUserCopy`. The path and name come from the already-loaded project list.
+- The masthead never calls `getProjectCanvasContext`. That read re-reads ticket views, slot values, knowledge and ref comparisons the dashboard does not need.
+- Recently landed comes from `listExecutionRecords`. Landing times are epoch milliseconds from the job record. A completed or published ticket with no accepted landing row shows a "landing time unavailable" label, never a guessed time.
+- A failed read leaves the affected figure at its unavailable label. Never show a stale value as fresh.
+- A failed project load is an explicit error state, never an empty list.
 
-## Selection and reorder
+## Ticket order
 
-- Selection is shared between dashboard and navigator through one shared cell. Either side can set it; the other reflects it on the next render. Do not introduce a second selection source or an Entity-based selection model.
-- Reorder is in-memory and is not persisted across launches. Do not add persistence without explicit scope.
-- Drag-and-drop and keyboard reorder (Up/Down on the grip button) both call the same reorder helpers and produce a single `cx.notify()`.
-- The grip click explicitly focuses the grip's focus handle before any Up/Down keystroke can fire; the click target is the child button, not the focus handle.
+- Order is persisted per group and project: `setTicketOrder` writes a group, `listTicketOrder` reads both. Ordering survives restart and is per machine.
+- Read merges on read, never as a read-modify-write: stored ids first in stored position, then group members absent from the store in view order. Stored ids no longer in the group are ignored.
+- Drag-and-drop and keyboard reorder (Up/Down on the grip) call the same move helpers, then write the group's new order. A failed write shows an inline label and re-reads, so the order returns to the last durable state.
 
-## Events bubble up
+## Masthead and logo
 
-- `DashboardEvent::OpenTicket` routes to the overlay manager, which creates or reuses the flyover entity and focuses it.
-- `DashboardEvent::OpenProject` and `DashboardEvent::MoveHere` route to the shell, which opens the project workspace or dispatches the registered move-here command with the project as its context.
-- `DashboardEvent::StartNewSessionRequested` routes to the shell for real session creation. The navigator has no Just do it; its **Add new project** asks for a folder, creates the project through Project's `createProject`, and reloads the list.
-- `DashboardEvent::OpenCommandPalette` routes to the shell, which toggles the existing shared command palette (no dashboard-local palette or new command identity).
-- The ticket flyover is retained by the overlay manager; the dashboard must not construct or dispose it.
+- The logo tile loads through `confined_logo` in `masthead.rs`: imported images are read from the configuration directory, and existing project-local images remain confined to the project root. A missing, refused, or undecodable image shows the monogram.
+- The choice is stored through the privileged `setProjectLogo` operation.
+- Pusher "no publisher" appears only when no publishing profile is linked. A failed publishing read renders the unavailable label.
 
-## Labels
+## Build box and work instruction
 
-- Dashboard and navigator labels come from `crate::application_ui::labels::dashboard`; the shared UI labels used beside them come from their own catalogs. The dependency direction is feature → catalog, not the reverse: a label module never imports from this folder.
-- Do not mix label catalogs within one surface.
+- Both build-box actions store the full entered text as the work instruction and derive a short title from the first non-blank line. A title is never the instruction, and an empty instruction never launches.
+- Choose a flow lists only linked flows that pass instruction eligibility. Other flows keep their existing launch paths.
+- Just do it keeps its one-session, one-gate behaviour.
+
+## Marks and labels
+
+- Upcoming is purple (`theme.magenta`) on the dashboard only, through a dashboard-local state mapping. `ticket_ui/strip.rs` and every other ticket or project surface keep their current tones. Do not change those surfaces from here.
+- Every mark is solid. Each state is also named in text: tooltip, keyboard focus and accessible name. Known gap: masthead check marks and Recently-landed marks have no tooltip or accessible name yet.
+- Unavailable and waiting marks use the muted theme role, which Tokyo Night resolves to `#a9b1d6`. Do not hard-code the design file's hex values. Raw colours stay behind the appearance owner.
+- All display text and formatting live in `application_ui/labels/dashboard.rs`. Status bar text lives in `application_ui/labels/status_bar.rs`. Do not add feature-local catalogs.
 
 ## Gotchas
 
-- **Rust 2024 empty `+ use<>` on opaque returns**: helpers that return `impl IntoElement + use<>` deliberately prevent the opaque return type from implicitly capturing borrowed `Context` or input lifetimes. Each such helper must own the values it returns. Do not add a universal `use<>` rule; legitimately-borrowed returns must declare appropriate captures in the list.
+- **Rust 2024 empty `+ use<>` on opaque returns**: helpers that return `impl IntoElement + use<>` deliberately prevent the opaque return type from implicitly capturing borrowed `Context` or input lifetimes. Each such helper must own the values it returns. Do not add a universal `use<>` rule.
 - **Native QA**: `debug_bounds` matches the string passed to `.debug_selector(...)`, not an element `id`. Give each hit-tested instance a unique selector.
 
 ## Engineering context lookup

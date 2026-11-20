@@ -121,9 +121,13 @@ pub(super) fn render(
                     );
                 }
                 ReviewPurpose::Agent => {
+                    let Some(execution_id) = progress.execution_id() else {
+                        section = section.child(row);
+                        continue;
+                    };
                     let input = RetryReviewArguments {
                         stage_number,
-                        execution_id: progress.execution_id,
+                        execution_id,
                         member_key: review.member_key.clone(),
                     };
                     row = row.child(
@@ -160,29 +164,23 @@ pub(super) fn render(
     );
     if let Some(reconciliation) = &gate.reconciliation {
         let label = match reconciliation.status {
-            ReconciliationStatus::Reserved => labels::RECONCILIATION_RESERVED,
-            ReconciliationStatus::Launched => labels::REVIEW_LAUNCHED,
-            ReconciliationStatus::Closed => labels::REVIEW_CLOSED,
+            ReconciliationStatus::Ready => labels::RECONCILIATION_READY,
+            ReconciliationStatus::Claimed => labels::RECONCILIATION_CLAIMED,
+            ReconciliationStatus::Sent => labels::RECONCILIATION_SENT,
         };
         section = section.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(label)
-                .child(theme::code_text(reconciliation.session_id.clone()))
-                .child(
-                    Button::new("open-reconciliation")
-                        .label(labels::OPEN_RECONCILIATION)
-                        .ghost()
-                        .disabled(!current)
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(TicketPageEvent::ExecuteCommand(
-                                "ticket.review.open_reconciliation",
-                                context.clone(),
-                            ))
-                        })),
-                ),
+            div().flex().items_center().gap_2().child(label).child(
+                Button::new("open-reconciliation")
+                    .label(labels::OPEN_RECONCILIATION)
+                    .ghost()
+                    .disabled(!current)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(TicketPageEvent::ExecuteCommand(
+                            "ticket.review.open_reconciliation",
+                            context.clone(),
+                        ))
+                    })),
+            ),
         );
     }
     for decision in &gate.history {

@@ -23,20 +23,19 @@ disallowed_methods = "deny"
 disallowed_types = "deny"
 
 [build-dependencies]
-vergen-gitcl = { version = "=10.0.3" }
+vergen-gitcl = { version = "=10.0.4" }
 
 [dev-dependencies]
-aves = { package = "aves", version = "=0.21.0", features = ["test-support"] }
+aves = { package = "aves", version = "=0.22.0", features = ["test-support"] }
 gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
-iroh = { version = "=1.4.1" }
 
 [dependencies]
 # internal: `.cargo/local.toml` patches crates.io to a sibling Aves checkout when present.
-aves = { package = "aves", version = "=0.21.0" }
-corv = { package = "aves-corv", version = "=0.21.0" }
-kea = { package = "aves-kea", version = "=0.21.0" }
-tyto = { package = "aves-tyto", version = "=0.21.0" }
-aves-utils = { git = "https://github.com/aves-rs/aves", tag = "v0.21.0" }
+aves = { package = "aves", version = "=0.22.0" }
+corv = { package = "aves-corv", version = "=0.22.0" }
+kea = { package = "aves-kea", version = "=0.22.0" }
+tyto = { package = "aves-tyto", version = "=0.22.0" }
+aves-utils = { git = "https://github.com/aves-rs/aves", tag = "v0.22.0" }
 
 # external
 agent-client-protocol = { version = "=5.3.0", features = ["process", "schemars", "unstable_mcp_over_acp"] }
@@ -47,6 +46,7 @@ blake3 = { version = "=1.8.7" }
 cap-fs-ext = { version = "=4.0.3" }
 cap-std = { version = "=4.0.3" }
 chrono = { version = "=0.4.45", default-features = false, features = ["clock"] }
+croner = { version = "=4.0.3" }
 chacha20poly1305 = { version = "=0.11.0" }
 clap = { version = "=4.6.8", features = ["derive", "env", "string", "unicode", "wrap_help"] }
 ctap-hid-fido2 = { version = "=3.6.1" }
@@ -66,8 +66,9 @@ gix-pack = { version = "=0.77.0", features = ["generate", "streaming-input"] }
 grit-lib = { version = "=0.5.33", default-features = false, features = ["http-ureq"] }
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 image-webp = { version = "=0.2.4" }
+iroh = { version = "=1.4.1" }
 jsonschema = { version = "=0.61.2", default-features = false }
-jj-lib = { version = "=0.45.1" } # any higher requires rust 1.97.1
+jj-lib = { version = "=0.47.1" } # any higher requires rust 1.97.1
 keyring = { version = "=4.2.0", features = ["v1"] }
 keyring-core = { version = "=1.0.1" }
 linkme = { version = "=0.3.38" }
@@ -86,12 +87,13 @@ turso = { version = "=0.8.3", default-features = false }
 notify-rust = { version = "=4.19.0" }
 base64 = { version = "=0.23.1" }
 parquet = { version = "=60.1.0", features = ["zstd"] }
-regex = { version = "=1.13.1" }
+regex = { version = "=1.13.2" }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls"] }
 rio-vt = { version = "=0.5.32" }
 rhai = { version = "=1.27.0", features = ["internals"] }
 rspc = { version = "=0.4.1", features = ["typescript"] }
 schemars = { version = "=1.2.3", features = ["uuid1"] }
+sha2 = { version = "=0.11.1" }
 specta = { version = "=2.0.0-rc.22", features = ["derive", "serde_json", "uuid"] }
 tray-icon = { version = "=0.26.1", default-features = false, features = ["ksni"] }
 uuid = { version = "=1.29.3", features = ["v4", "serde"] }

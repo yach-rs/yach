@@ -24,6 +24,7 @@ use crate::publishing::PublishingSudoService;
 use crate::ticket::TicketSudoService;
 use crate::user::UserSudoService;
 use crate::utils::events::YachBroadcast;
+use crate::workshop::WorkshopSudoService;
 
 use super::super::overlays::coordinator::{UserInterfaceStatePersistence, UserInterfaceStateWriter};
 
@@ -69,11 +70,13 @@ pub(crate) struct DomainServices {
     pub(crate) ticket: Arc<dyn TicketSudoService>,
     pub(crate) gate: Arc<dyn GateSudoService>,
     pub(crate) user: Arc<dyn UserSudoService>,
+    pub(crate) workshop: Option<Arc<dyn WorkshopSudoService>>,
     /// Root custody service; absent when custody is unavailable.
     pub(crate) enclave: Option<Arc<dyn EnclaveManagementService>>,
     pub(crate) enclave_credentials: Option<Arc<dyn EnclaveCredentialService>>,
     pub(crate) publishing: Option<Arc<dyn PublishingSudoService>>,
     pub(crate) runtime: Handle,
+    pub(crate) config_dir: PathBuf,
     pub(crate) terminal_settings: watch::Receiver<Option<TerminalSettings>>,
     subscribe: Arc<dyn Fn() -> broadcast::Receiver<YachBroadcast> + Send + Sync>,
     generation: watch::Sender<u64>,
@@ -105,10 +108,12 @@ impl DomainServices {
             ticket: crate::ticket::unavailable_test_service(),
             gate: crate::gate::unavailable_test_service(),
             user: crate::user::unavailable_test_service(),
+            workshop: None,
             enclave: Some(crate::enclave::rootless_test_service(&runtime)),
             enclave_credentials: None,
             publishing: None,
             runtime,
+            config_dir: PathBuf::new(),
             terminal_settings: watch::channel(None).1,
             subscribe: Arc::new(move || broadcasts.subscribe()),
             generation,
@@ -164,10 +169,12 @@ impl UserInterfaceInputs {
             ticket: application.ticket_sudo_service(),
             gate: application.gate_sudo_service(),
             user: application.user_sudo_service(),
+            workshop: Some(application.workshop_sudo_service()),
             enclave: Some(application.enclave_management_service()),
             enclave_credentials: Some(application.enclave_credential_service()),
             publishing: Some(application.publishing_sudo_service()),
             runtime: runtime.clone(),
+            config_dir: config_dir.clone(),
             terminal_settings: terminal,
             subscribe: {
                 let application = Arc::clone(&application);

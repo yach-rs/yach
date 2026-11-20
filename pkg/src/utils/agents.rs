@@ -8,7 +8,7 @@ use semver::Version;
 use crate::application_ui::labels::content as labels;
 
 static AGENTS: LazyLock<Vec<AgentDefinition>> = LazyLock::new(|| {
-    vec![AgentDefinition {
+    let mut agents = vec![AgentDefinition {
         id: AgentId::new("chief-of-staff").unwrap(),
         version: Version::new(0, 1, 2),
         role: AgentRole::Leader,
@@ -16,8 +16,75 @@ static AGENTS: LazyLock<Vec<AgentDefinition>> = LazyLock::new(|| {
         job_title: labels::CHIEF_OF_STAFF_JOB_TITLE,
         description: labels::CHIEF_OF_STAFF_DESCRIPTION,
         body: include_str!("../../content/agents/chief-of-staff.md"),
-    }]
+    }];
+    agents.extend(researchers::definitions());
+    agents
 });
+
+mod researchers {
+    use corv::{AgentDefinition, AgentId, AgentRole};
+    use semver::Version;
+
+    use crate::application_ui::labels::workshop as labels;
+
+    pub(super) fn definitions() -> [AgentDefinition; 5] {
+        [
+            researcher(
+                "stage-researcher",
+                labels::STAGE_RESEARCHER_NAME,
+                labels::STAGE_RESEARCHER_TITLE,
+                labels::STAGE_RESEARCHER_DESCRIPTION,
+                include_str!("../../content/agents/stage-researcher.md"),
+            ),
+            researcher(
+                "task-researcher",
+                labels::TASK_RESEARCHER_NAME,
+                labels::TASK_RESEARCHER_TITLE,
+                labels::TASK_RESEARCHER_DESCRIPTION,
+                include_str!("../../content/agents/task-researcher.md"),
+            ),
+            researcher(
+                "publication-researcher",
+                labels::PUBLICATION_RESEARCHER_NAME,
+                labels::PUBLICATION_RESEARCHER_TITLE,
+                labels::PUBLICATION_RESEARCHER_DESCRIPTION,
+                include_str!("../../content/agents/publication-researcher.md"),
+            ),
+            researcher(
+                "context-researcher",
+                labels::CONTEXT_RESEARCHER_NAME,
+                labels::CONTEXT_RESEARCHER_TITLE,
+                labels::CONTEXT_RESEARCHER_DESCRIPTION,
+                include_str!("../../content/agents/context-researcher.md"),
+            ),
+            researcher(
+                "terrain-researcher",
+                labels::TERRAIN_RESEARCHER_NAME,
+                labels::TERRAIN_RESEARCHER_TITLE,
+                labels::TERRAIN_RESEARCHER_DESCRIPTION,
+                include_str!("../../content/agents/terrain-researcher.md"),
+            ),
+        ]
+    }
+
+    fn researcher(
+        id: &'static str,
+        name: &'static str,
+        job_title: &'static str,
+        description: &'static str,
+        body: &'static str,
+    ) -> AgentDefinition {
+        AgentDefinition {
+            id: AgentId::new(id).unwrap(),
+            version: Version::new(0, 1, 0),
+            role: AgentRole::Leader,
+            name,
+            job_title,
+            description,
+            body,
+        }
+    }
+}
 
 static SKILLS: LazyLock<Vec<SkillDefinition>> = LazyLock::new(|| {
     vec![
@@ -43,16 +110,32 @@ static SKILLS: LazyLock<Vec<SkillDefinition>> = LazyLock::new(|| {
 });
 
 static TEAMS: LazyLock<Vec<TeamDefinition>> = LazyLock::new(|| {
-    vec![TeamDefinition {
-        leader: AgentId::new("chief-of-staff").unwrap(),
-        followers: Vec::new(),
-        skills: vec![
-            SkillId::new("canvas-builder").unwrap(),
-            SkillId::new("onboarding").unwrap(),
-        ],
-        version: Version::new(0, 2, 2),
-    }]
+    vec![
+        TeamDefinition {
+            leader: AgentId::new("chief-of-staff").unwrap(),
+            followers: Vec::new(),
+            skills: vec![
+                SkillId::new("canvas-builder").unwrap(),
+                SkillId::new("onboarding").unwrap(),
+            ],
+            version: Version::new(0, 2, 2),
+        },
+        researcher_team("stage-researcher"),
+        researcher_team("task-researcher"),
+        researcher_team("publication-researcher"),
+        researcher_team("context-researcher"),
+        researcher_team("terrain-researcher"),
+    ]
 });
+
+fn researcher_team(id: &'static str) -> TeamDefinition {
+    TeamDefinition {
+        leader: AgentId::new(id).unwrap(),
+        followers: Vec::new(),
+        skills: Vec::new(),
+        version: Version::new(0, 1, 0),
+    }
+}
 
 /// Supplies Yach's embedded content to Corv.
 pub(crate) fn library() -> AssetLibrary {
@@ -67,13 +150,13 @@ mod tests {
     use super::library;
 
     #[test]
-    fn catalog_contains_only_sonyas_consistent_team() {
+    fn catalog_contains_sonya_and_five_single_researcher_teams() {
         let catalog = library();
         let agents: Vec<_> = catalog.agents_for().collect();
         let teams: Vec<_> = catalog.teams_for().collect();
         let skills: Vec<_> = catalog.skills_for().collect();
-        assert_eq!(agents.len(), 1);
-        assert_eq!(teams.len(), 1);
+        assert_eq!(agents.len(), 6);
+        assert_eq!(teams.len(), 6);
         assert_eq!(agents[0].id.as_ref(), "chief-of-staff");
         assert_eq!(agents[0].role, AgentRole::Leader);
         assert_eq!(agents[0].version, Version::new(0, 1, 2));

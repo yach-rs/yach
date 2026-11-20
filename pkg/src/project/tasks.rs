@@ -12,6 +12,7 @@ use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_stat
 use aves::utils::database::connect_database;
 use serde_json::json;
 use tokio::sync::Mutex;
+use turso::Connection;
 use uuid::Uuid;
 
 use super::actor::Actor;
@@ -31,7 +32,208 @@ const LATEST_TASK_JOB_SQL: &str = include_str!("queries/latest_task_job.sql");
 const ADOPT_LOAD: &str = include_str!("queries/adopt_task_load.sql");
 const ADOPT_BEGIN: &str = include_str!("queries/adopt_task_begin.sql");
 const ADOPT_FINISH: &str = include_str!("queries/adopt_task_finish.sql");
-static ADOPT_LOCK: Mutex<()> = Mutex::const_new(());
+const RESERVE_SYSTEM_TASK: &str = include_str!("queries/reserve_system_task.sql");
+const GET_SYSTEM_TASK: &str = include_str!("queries/get_system_task.sql");
+const MARK_SYSTEM_TASK_PROVISIONED: &str = include_str!("queries/mark_system_task_provisioned.sql");
+pub(super) static ADOPT_LOCK: Mutex<()> = Mutex::const_new(());
+static SYSTEM_TASK_LOCK: Mutex<()> = Mutex::const_new(());
+
+pub(super) struct EnsureSystemTaskInput {
+    pub(super) project_id: ProjectId,
+    pub(super) root: HandedOverProjectRoot,
+    pub(super) purpose: &'static str,
+    pub(super) name: &'static str,
+    pub(super) schedule: String,
+    pub(super) definition: FlowDefinition,
+}
+
+pub(super) enum SystemTaskOutcome {
+    Existing,
+    Provisioned,
+}
+
+struct ReservedSystemTask {
+    flow_id: FlowId,
+    trigger_id: Uuid,
+    provision_state: Option<String>,
+}
+
+/// Reserves and repairs a singleton project task without exposing an actor-only path.
+pub(super) async fn ensure_system_task(
+    config_dir: &Path,
+    context: &BusRpcContext,
+    input: EnsureSystemTaskInput,
+) -> Result<SystemTaskOutcome, ProjectError> {
+    let _guard = SYSTEM_TASK_LOCK.lock().await;
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let initial = read_system_task(&connection, &input.project_id, input.purpose).await?;
+    let task = match initial {
+        Some(task) => task,
+        None => {
+            let flow_id = FlowId(Uuid::new_v4());
+            let trigger_id = Uuid::new_v4();
+            let owner = dispatch_read_machine_status(context, ReadMachineStatusInput {})
+                .await
+                .map_err(|_| ProjectError::RemoteUnavailable)?
+                .status
+                .transport_identity
+                .to_string();
+            connection
+                .execute(
+                    RESERVE_SYSTEM_TASK,
+                    (
+                        flow_id.to_string(),
+                        input.project_id.0.as_str(),
+                        input.name,
+                        input.schedule.as_str(),
+                        trigger_id.to_string(),
+                        owner.as_str(),
+                        input.purpose,
+                    ),
+                )
+                .await?;
+            read_system_task(&connection, &input.project_id, input.purpose)
+                .await?
+                .ok_or(ProjectError::TaskDataInvalid)?
+        }
+    };
+    if task.provision_state.as_deref() == Some("provisioned") {
+        return Ok(SystemTaskOutcome::Existing);
+    }
+    let flow = ensure_system_flow(
+        context,
+        config_dir,
+        &input.project_id,
+        task.flow_id,
+        input.name,
+        input.definition,
+    )
+    .await?;
+    let trigger = ensure_system_trigger(context, task.flow_id, task.trigger_id, flow.revision, &input.schedule).await?;
+    WorkspaceIntent::ensure(
+        config_dir,
+        WorkspaceIntent {
+            flow_id: task.flow_id,
+            project_id: Some(input.project_id),
+            source: WorkspaceIntentSource::Project { root: input.root },
+            scope: None,
+            agent_identity: None,
+            team: None,
+            cancel_mode: WorkspaceCancelMode::Discard,
+            owner: Some(WorkspaceOwner {
+                kind: WorkspaceOwnerKind::ProjectTask,
+                reference: task.flow_id.to_string(),
+            }),
+            controller: None,
+            review_parent: None,
+        },
+    )
+    .await?;
+    dispatch_set_enabled(
+        context,
+        SetEnabledInput {
+            flow_id: task.flow_id,
+            enabled: true,
+        },
+    )
+    .await
+    .map_err(|error| ProjectError::Flow(Box::new(error)))?;
+    let mut trigger = trigger;
+    trigger.enabled = true;
+    dispatch_update_flow_trigger(context, UpdateFlowTriggerInput { trigger })
+        .await
+        .map_err(|error| ProjectError::Flow(Box::new(error)))?;
+    connection
+        .execute(MARK_SYSTEM_TASK_PROVISIONED, (task.flow_id.to_string(), input.purpose))
+        .await?;
+    Ok(SystemTaskOutcome::Provisioned)
+}
+
+async fn read_system_task(
+    connection: &Connection,
+    project_id: &ProjectId,
+    purpose: &str,
+) -> Result<Option<ReservedSystemTask>, ProjectError> {
+    let mut rows = connection
+        .query(GET_SYSTEM_TASK, (project_id.0.as_str(), purpose))
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(None);
+    };
+    let flow_id = FlowId(Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| ProjectError::TaskDataInvalid)?);
+    let trigger_id = Uuid::parse_str(&row.get::<String>(1)?).map_err(|_| ProjectError::TaskDataInvalid)?;
+    Ok(Some(ReservedSystemTask {
+        flow_id,
+        trigger_id,
+        provision_state: row.get(3)?,
+    }))
+}
+
+async fn ensure_system_flow(
+    context: &BusRpcContext,
+    config_dir: &Path,
+    project_id: &ProjectId,
+    flow_id: FlowId,
+    name: &str,
+    mut definition: FlowDefinition,
+) -> Result<FlowDefinition, ProjectError> {
+    match dispatch_get_flow(context, GetFlowInput { flow_id }).await {
+        Ok(output) => Ok(output.flow),
+        Err(FlowError::DefinitionNotFound) => {
+            definition.flow_id = flow_id;
+            definition.name = name.to_owned();
+            definition.revision = 1;
+            definition.automatic_enabled = false;
+            let store = CapabilityStore {
+                config_dir: config_dir.to_owned(),
+                bus_requests: context.clone(),
+            };
+            configure_graph_agents(&store, &project_id.0, flow_id, &mut definition.graph).await?;
+            dispatch_create_flow(context, CreateFlowInput { flow: definition })
+                .await
+                .map(|output| output.flow)
+                .map_err(|error| ProjectError::Flow(Box::new(error)))
+        }
+        Err(error) => Err(ProjectError::Flow(Box::new(error))),
+    }
+}
+
+async fn ensure_system_trigger(
+    context: &BusRpcContext,
+    flow_id: FlowId,
+    trigger_id: Uuid,
+    revision: i64,
+    schedule: &str,
+) -> Result<FlowTriggerRecord, ProjectError> {
+    let triggers = dispatch_list_flow_triggers(context, ListFlowTriggersInput { flow_id })
+        .await
+        .map_err(|error| ProjectError::Flow(Box::new(error)))?
+        .triggers;
+    if let Some(trigger) = triggers
+        .into_iter()
+        .find(|trigger| trigger.trigger_id == trigger_id)
+    {
+        return Ok(trigger);
+    }
+    let cron: CronTriggerConfig =
+        serde_json::from_value(json!({ "cron": schedule })).map_err(ProjectError::InvalidTaskCron)?;
+    let trigger = FlowTriggerRecord {
+        trigger_id,
+        flow_id,
+        revision,
+        adapter_kind: "cron".to_owned(),
+        adapter_config: cron.into(),
+        state: json!({}),
+        enabled: false,
+        next_fire_at: None,
+        last_fired_at: None,
+    };
+    dispatch_create_flow_trigger(context, CreateFlowTriggerInput { trigger })
+        .await
+        .map(|output| output.trigger)
+        .map_err(|error| ProjectError::Flow(Box::new(error)))
+}
 
 pub(super) struct Adoption {
     pub(super) task_id: FlowId,
@@ -341,6 +543,8 @@ impl Actor {
                 next_fire_at: trigger.next_fire_at,
                 is_active,
                 last_result,
+                // --- project patch (subtask 13) ---
+                owner_machine: row.get(4)?,
             });
         }
         Ok(ProjectResponse::ProjectTasksListed { tasks })

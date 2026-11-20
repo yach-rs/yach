@@ -1,16 +1,100 @@
 use std::path::Path;
 
+use crate::ticket::CapabilitySubject;
+use crate::user::WorkshopRoom;
+use crate::workshop::{
+    GetLinkedContextTeamInput, ListWorkshopWorkInput, RoomPayload, dispatch_get_linked_context_team,
+    dispatch_list_workshop_work,
+};
+use aves::auth::MachineIssuerId;
+use aves::bus::BusRpcContext;
 use aves::flow::FlowId;
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use super::actor::{Actor, AttachCompletion, land_execution};
-use super::messages::{LandingOutcome, ProjectRequest, ProjectRequestPayload, ProjectResponse};
+use super::messages::{DelegatedDisposition, LandingOutcome, ProjectRequest, ProjectRequestPayload, ProjectResponse};
 use super::types::{HandedOverProjectRoot, ProjectError, StageReviewWorkspace};
 use super::workspace::{HandedOverProjectRoot as WorkspaceHandedOverProjectRoot, RootStore, WorkspaceError};
 
 impl Actor {
+    /// Resolves the frozen grant before loading the project's local binding or accessing its repository.
+    pub(super) async fn fetch_repository_pack(
+        &self,
+        delegation_id: Uuid,
+        transfer_id: Uuid,
+        requester: MachineIssuerId,
+        wants: Vec<String>,
+        haves: Vec<String>,
+    ) -> Result<ProjectResponse, ProjectError> {
+        let grant = super::delegation::read_pack_grant(&self.config_dir, delegation_id, transfer_id, &requester)
+            .await
+            .map_err(|error| match error {
+                super::delegation::DelegationError::Project(source) => source,
+                _ => ProjectError::TaskDataInvalid,
+            })?;
+        if grant.recipient != requester
+            || wants.is_empty()
+            || wants
+                .iter()
+                .any(|want| !grant.authorized_wants.contains(want))
+        {
+            return Err(ProjectError::TaskDataInvalid);
+        }
+        let record = super::delegation::read(&self.config_dir, delegation_id)
+            .await
+            .map_err(|_| ProjectError::TaskDataInvalid)?
+            .ok_or(ProjectError::NotFound)?;
+        if record
+            .result
+            .as_ref()
+            .is_some_and(|result| result.transfer_id == transfer_id)
+        {
+            if wants != grant.authorized_wants || requester != record.manifest.controller || !haves.is_empty() {
+                return Err(ProjectError::TaskDataInvalid);
+            }
+            let pack = super::transfer::publish_pack(
+                &self.config_dir,
+                &self.context,
+                super::transfer::PackSource::TransferStore,
+                super::transfer::PackIdentity {
+                    delegation_id,
+                    transfer_id,
+                    recipient: grant.recipient,
+                    wants,
+                    haves,
+                },
+            )
+            .await
+            .map_err(|error| ProjectError::Transfer(Box::new(error)))?;
+            return Ok(ProjectResponse::RepositoryPackPublished { pack });
+        }
+        let project = self
+            .load_project(&grant.project_id)
+            .await?
+            .ok_or(ProjectError::NotFound)?;
+        let path = project.local_root()?.to_owned();
+        let root = tokio::task::spawn_blocking(move || HandedOverProjectRoot::validate(&path).map(|(root, _)| root))
+            .await
+            .map_err(|error| ProjectError::Transfer(Box::new(super::transfer::TransferError::Worker(error))))??;
+        let pack = super::transfer::publish_pack(
+            &self.config_dir,
+            &self.context,
+            super::transfer::PackSource::HandedOver(&root),
+            super::transfer::PackIdentity {
+                delegation_id,
+                transfer_id,
+                recipient: grant.recipient,
+                wants,
+                haves,
+            },
+        )
+        .await
+        .map_err(|error| ProjectError::Transfer(Box::new(error)))?;
+        Ok(ProjectResponse::RepositoryPackPublished { pack })
+    }
+
     pub(super) async fn spawn_adopt_project_task(
         &self,
         request: ProjectRequest,
@@ -160,6 +244,67 @@ impl Actor {
         });
     }
 
+    pub(super) fn spawn_delegated_trial_control(&self, request: ProjectRequest, reads: &mut JoinSet<()>) {
+        let peer = self.delegation_peer.clone();
+        let config_dir = self.config_dir.clone();
+        reads.spawn(async move {
+            let result = async {
+                let (delegation_id, executor, acknowledge) = match request.payload {
+                    ProjectRequestPayload::ReadDelegatedTrial {
+                        delegation_id,
+                        executor,
+                    } => (delegation_id, executor, false),
+                    ProjectRequestPayload::AcknowledgeDelegatedTrial {
+                        delegation_id,
+                        executor,
+                    } => (delegation_id, executor, true),
+                    _ => unreachable!(),
+                };
+                let local = super::delegation::read(&config_dir, delegation_id)
+                    .await
+                    .map_err(|_| ProjectError::TaskDataInvalid)?
+                    .ok_or(ProjectError::NotFound)?;
+                if local.manifest.executor != executor
+                    || !matches!(
+                        local.manifest.purpose,
+                        super::delegation::DelegationPurpose::WorkshopTrial { .. }
+                    )
+                {
+                    return Err(ProjectError::PeerIdentityMismatch);
+                }
+                let peer = peer.as_ref().ok_or(ProjectError::RemoteUnavailable)?;
+                let output = if acknowledge {
+                    peer.acknowledge_result(
+                        executor,
+                        super::messages::AcknowledgeDelegationResultInput {
+                            controller: local.manifest.controller.clone(),
+                            delegation_id,
+                        },
+                    )
+                    .await
+                } else {
+                    peer.read_delegation(
+                        executor,
+                        super::messages::ReadDelegationInput {
+                            controller: local.manifest.controller.clone(),
+                            delegation_id,
+                        },
+                    )
+                    .await
+                }
+                .map_err(|_| ProjectError::RemoteUnavailable)?;
+                if output.record.manifest != local.manifest
+                    || local.execution_id.is_some() && output.record.execution_id != local.execution_id
+                {
+                    return Err(ProjectError::TaskDataInvalid);
+                }
+                Ok(ProjectResponse::DelegationUpdated { record: output.record })
+            }
+            .await;
+            let _ = request.reply_to.send(result);
+        });
+    }
+
     pub(super) fn spawn_delegated_stage_control(&self, request: ProjectRequest, reads: &mut JoinSet<()>) {
         let peer = self.delegation_peer.clone();
         let config_dir = self.config_dir.clone();
@@ -168,16 +313,17 @@ impl Actor {
         let hook = self.workspace_hook.clone();
         reads.spawn(async move {
             let result = async {
-                let (delegation_id, executor) = match &request.payload {
+                let (delegation_id, executor, disposition) = match &request.payload {
                     ProjectRequestPayload::LandDelegatedStage {
                         delegation_id,
                         executor,
+                        disposition,
                         ..
-                    }
-                    | ProjectRequestPayload::InterruptDelegatedStage {
+                    } => (*delegation_id, executor.clone(), disposition.clone()),
+                    ProjectRequestPayload::InterruptDelegatedStage {
                         delegation_id,
                         executor,
-                    } => (*delegation_id, executor.clone()),
+                    } => (*delegation_id, executor.clone(), None),
                     _ => unreachable!(),
                 };
                 let record = super::delegation::read(&config_dir, delegation_id)
@@ -235,48 +381,88 @@ impl Actor {
                     }
                     drop(guard);
                     land_execution(landing, execution, LandingOutcome::Accepted).await?;
-                    let peer = peer.as_ref().ok_or(ProjectError::RemoteUnavailable)?;
-                    let output = peer
-                        .land_delegation(
+                    let frozen_disposition = hook
+                        .as_deref()
+                        .ok_or(ProjectError::RemoteUnavailable)?
+                        .frozen_delegated_disposition(record.manifest.flow_id, execution, LandingOutcome::Accepted)
+                        .await?;
+                    if disposition
+                        .as_ref()
+                        .is_some_and(|provided| provided != &frozen_disposition)
+                    {
+                        return Err(WorkspaceError::DelegatedDispositionConflict.into());
+                    }
+                    let output = super::delegation::results::forward_landed_disposition(
+                        super::delegation::results::LandedDispositionWork {
+                            peer: peer.as_ref(),
                             executor,
-                            super::messages::LandDelegationInput {
-                                controller: record.manifest.controller,
-                                delegation_id,
-                                decision: LandingOutcome::Discarded,
-                            },
-                        )
-                        .await
-                        .map_err(|_| ProjectError::RemoteUnavailable)?;
-                    return Ok(ProjectResponse::DelegationUpdated { record: output.record });
+                            controller: record.manifest.controller.clone(),
+                            delegation_id,
+                            execution_id: execution,
+                            decision: LandingOutcome::Accepted,
+                            disposition: frozen_disposition,
+                            hook: hook.as_deref(),
+                        },
+                    )
+                    .await?;
+                    return Ok(ProjectResponse::DelegatedStageLanded {
+                        record: output.record,
+                        signed_effect: output.signed_effect,
+                    });
                 }
-                let peer = peer.as_ref().ok_or(ProjectError::RemoteUnavailable)?;
-                let controller = record.manifest.controller;
-                let output = match request.payload {
+                let controller = record.manifest.controller.clone();
+                let response = match request.payload {
                     ProjectRequestPayload::LandDelegatedStage { decision, .. } => {
-                        peer.land_delegation(
-                            executor,
-                            super::messages::LandDelegationInput {
+                        let execution = record
+                            .execution_id
+                            .ok_or(ProjectError::StartOutcomeUnknown)?;
+                        land_execution(landing, execution, decision).await?;
+                        let frozen_disposition = hook
+                            .as_deref()
+                            .ok_or(ProjectError::RemoteUnavailable)?
+                            .frozen_delegated_disposition(record.manifest.flow_id, execution, decision)
+                            .await?;
+                        if disposition
+                            .as_ref()
+                            .is_some_and(|provided| provided != &frozen_disposition)
+                        {
+                            return Err(WorkspaceError::DelegatedDispositionConflict.into());
+                        }
+                        let output = super::delegation::results::forward_landed_disposition(
+                            super::delegation::results::LandedDispositionWork {
+                                peer: peer.as_ref(),
+                                executor,
                                 controller,
                                 delegation_id,
+                                execution_id: execution,
                                 decision,
+                                disposition: frozen_disposition,
+                                hook: hook.as_deref(),
                             },
                         )
-                        .await
+                        .await?;
+                        ProjectResponse::DelegatedStageLanded {
+                            record: output.record,
+                            signed_effect: output.signed_effect,
+                        }
                     }
                     ProjectRequestPayload::InterruptDelegatedStage { .. } => {
-                        peer.interrupt_delegation(
-                            executor,
-                            super::messages::InterruptDelegationInput {
-                                controller,
-                                delegation_id,
-                            },
-                        )
-                        .await
+                        let peer = peer.as_ref().ok_or(ProjectError::RemoteUnavailable)?;
+                        let output = peer
+                            .interrupt_delegation(
+                                executor,
+                                super::messages::InterruptDelegationInput {
+                                    controller,
+                                    delegation_id,
+                                },
+                            )
+                            .await
+                            .map_err(|_| ProjectError::RemoteUnavailable)?;
+                        ProjectResponse::DelegationUpdated { record: output.record }
                     }
                     _ => unreachable!(),
-                }
-                .map_err(|_| ProjectError::RemoteUnavailable)?;
-                Ok(ProjectResponse::DelegationUpdated { record: output.record })
+                };
+                Ok(response)
             }
             .await;
             let _ = request.reply_to.send(result);
@@ -296,18 +482,19 @@ impl Actor {
         let config_dir = self.config_dir.clone();
         let context = self.context.clone();
         let landing = self.landing.clone();
+        let hook = self.workspace_hook.clone();
         reads.spawn(async move {
             let result = async {
                 binding?;
-                let record = match request.payload {
+                let response = match request.payload {
                     ProjectRequestPayload::DelegateFlow {
                         controller,
                         delegation_id,
                         manifest,
                         transfer_id,
                         descriptor,
-                    } => {
-                        super::delegation::control::delegate(
+                    } => ProjectResponse::DelegationUpdated {
+                        record: super::delegation::control::delegate(
                             &config_dir,
                             &context,
                             &controller,
@@ -316,42 +503,109 @@ impl Actor {
                             transfer_id,
                             descriptor,
                         )
-                        .await?
-                    }
+                        .await?,
+                    },
                     ProjectRequestPayload::ReadDelegation {
                         controller,
                         delegation_id,
-                    } => super::delegation::control::read(&config_dir, &controller, delegation_id).await?,
+                    } => ProjectResponse::DelegationUpdated {
+                        record: super::delegation::control::read(&config_dir, &controller, delegation_id).await?,
+                    },
                     ProjectRequestPayload::AcknowledgeDelegationResult {
                         controller,
                         delegation_id,
-                    } => {
-                        super::delegation::control::acknowledge_result(&config_dir, &controller, delegation_id).await?
-                    }
+                    } => ProjectResponse::DelegationUpdated {
+                        record: super::delegation::control::acknowledge_result(
+                            &config_dir,
+                            &controller,
+                            delegation_id,
+                            landing,
+                        )
+                        .await?,
+                    },
                     ProjectRequestPayload::InterruptDelegation {
                         controller,
                         delegation_id,
-                    } => {
-                        super::delegation::control::interrupt(&config_dir, &context, &controller, delegation_id).await?
-                    }
+                    } => ProjectResponse::DelegationUpdated {
+                        record: super::delegation::control::interrupt(
+                            &config_dir,
+                            &context,
+                            &controller,
+                            delegation_id,
+                        )
+                        .await?,
+                    },
                     ProjectRequestPayload::LandDelegation {
                         controller,
                         delegation_id,
                         decision,
+                        disposition,
                     } => {
-                        super::delegation::control::land(
-                            &config_dir,
-                            &context,
-                            landing,
-                            &controller,
-                            delegation_id,
-                            decision,
-                        )
-                        .await?
+                        let disposition_matches_decision = matches!(
+                            (&disposition, decision),
+                            (DelegatedDisposition::Accepted { .. }, LandingOutcome::Accepted)
+                                | (DelegatedDisposition::Cancelled { .. }, LandingOutcome::Discarded)
+                        );
+                        if !disposition_matches_decision {
+                            return Err(ProjectError::TaskDataInvalid);
+                        }
+                        let mut record = super::delegation::read(&config_dir, delegation_id)
+                            .await
+                            .map_err(|error| ProjectError::DelegationJournal(Box::new(error)))?
+                            .ok_or(ProjectError::NotFound)?;
+                        let execution = record
+                            .execution_id
+                            .ok_or(ProjectError::StartOutcomeUnknown)?;
+                        if record.manifest.controller != controller {
+                            return Err(ProjectError::PeerIdentityMismatch);
+                        }
+                        if record.phase == super::delegation::DelegationPhase::Finished {
+                            record = super::delegation::advance(
+                                &config_dir,
+                                delegation_id,
+                                super::delegation::DelegationPhase::Finished,
+                                super::delegation::DelegationPhase::Landed,
+                                Some(execution),
+                            )
+                            .await
+                            .map_err(|error| ProjectError::DelegationJournal(Box::new(error)))?;
+                        } else if record.phase != super::delegation::DelegationPhase::Landed {
+                            return Err(ProjectError::TaskDataInvalid);
+                        }
+                        let terminal = record
+                            .result
+                            .as_ref()
+                            .and_then(|result| result.terminal.as_ref())
+                            .ok_or(ProjectError::TaskDataInvalid)?;
+                        let terminal_matches_disposition = match &disposition {
+                            DelegatedDisposition::Accepted { .. } => {
+                                terminal.status == aves::flow::FlowExecutionStatus::Succeeded
+                            }
+                            DelegatedDisposition::Cancelled { .. } => matches!(
+                                terminal.status,
+                                aves::flow::FlowExecutionStatus::Succeeded
+                                    | aves::flow::FlowExecutionStatus::Failed
+                                    | aves::flow::FlowExecutionStatus::Aborted
+                            ),
+                        };
+                        if terminal.flow_id != record.manifest.flow_id
+                            || terminal.execution_id != execution
+                            || !terminal_matches_disposition
+                        {
+                            return Err(ProjectError::TaskDataInvalid);
+                        }
+                        let machine_record =
+                            super::delegation::results::delegated_machine_record(execution, disposition)?;
+                        let signed_effect = hook
+                            .as_deref()
+                            .ok_or(ProjectError::RemoteUnavailable)?
+                            .sign_executor_disposition(execution, machine_record)
+                            .await?;
+                        ProjectResponse::DelegatedStageLanded { record, signed_effect }
                     }
                     _ => unreachable!(),
                 };
-                Ok(ProjectResponse::DelegationUpdated { record })
+                Ok(response)
             }
             .await;
             let _ = request.reply_to.send(result);
@@ -359,8 +613,10 @@ impl Actor {
     }
 
     pub(super) async fn spawn_launch_delegated_stage(&self, request: ProjectRequest, reads: &mut JoinSet<()>) {
-        let ProjectRequestPayload::LaunchDelegatedStage { project_id, .. } = &request.payload else {
-            unreachable!()
+        let project_id = match &request.payload {
+            ProjectRequestPayload::LaunchDelegatedStage { project_id, .. }
+            | ProjectRequestPayload::LaunchDelegatedTrial { project_id, .. } => project_id,
+            _ => unreachable!(),
         };
         let root = match self.load_project(project_id).await {
             Ok(Some(project)) => project.local_root().map(Path::to_path_buf),
@@ -372,10 +628,8 @@ impl Actor {
         let peer = self.delegation_peer.clone();
         reads.spawn(async move {
             let result = async {
-                let ProjectRequestPayload::LaunchDelegatedStage {
+                let (
                     project_id,
-                    ticket_id: _,
-                    stage: _,
                     executor,
                     flow_id,
                     definition,
@@ -384,9 +638,52 @@ impl Actor {
                     interactive_launch,
                     interactive_subject,
                     session_name,
-                } = request.payload
-                else {
-                    unreachable!()
+                    purpose,
+                ) = match request.payload {
+                    ProjectRequestPayload::LaunchDelegatedStage {
+                        project_id,
+                        executor,
+                        flow_id,
+                        definition,
+                        base_commit,
+                        delegation_id,
+                        interactive_launch,
+                        interactive_subject,
+                        session_name,
+                        ..
+                    } => (
+                        project_id,
+                        executor,
+                        flow_id,
+                        definition,
+                        base_commit,
+                        delegation_id,
+                        interactive_launch,
+                        interactive_subject,
+                        session_name,
+                        super::delegation::DelegationPurpose::Stage,
+                    ),
+                    ProjectRequestPayload::LaunchDelegatedTrial {
+                        project_id,
+                        trial_id,
+                        executor,
+                        flow_id,
+                        definition,
+                        base_commit,
+                        delegation_id,
+                    } => (
+                        project_id,
+                        executor,
+                        flow_id,
+                        definition,
+                        base_commit,
+                        delegation_id,
+                        None,
+                        None,
+                        None,
+                        super::delegation::DelegationPurpose::WorkshopTrial { trial_id },
+                    ),
+                    _ => unreachable!(),
                 };
                 let path = root?;
                 let root =
@@ -403,12 +700,18 @@ impl Actor {
                 let old = super::delegation::read(&config_dir, delegation_id)
                     .await
                     .map_err(|_| ProjectError::TaskDataInvalid)?;
+                let delegated_context = if let Some(record) = &old {
+                    record.manifest.context.clone()
+                } else {
+                    capture_delegated_context(&context, &project_id, interactive_subject.as_ref()).await?
+                };
                 let transfer_id = old
                     .as_ref()
                     .and_then(|record| record.manifest.transfer_grants.first())
                     .map(|grant| grant.transfer_id)
                     .unwrap_or_else(Uuid::new_v4);
                 let manifest = super::delegation::DelegationManifest {
+                    purpose,
                     project_id,
                     controller: controller.clone(),
                     executor: executor.clone(),
@@ -417,6 +720,7 @@ impl Actor {
                     definition,
                     interactive_launch,
                     interactive_subject,
+                    context: delegated_context,
                     session_name,
                     transfer_grants: vec![super::delegation::TransferGrant {
                         transfer_id,
@@ -481,4 +785,59 @@ impl Actor {
             let _ = request.reply_to.send(result);
         });
     }
+}
+
+async fn capture_delegated_context(
+    context: &BusRpcContext,
+    project: &str,
+    subject: Option<&CapabilitySubject>,
+) -> Result<Option<super::delegation::DelegatedContext>, ProjectError> {
+    let Some(CapabilitySubject::Team(leader)) = subject else {
+        return Ok(None);
+    };
+    let team = dispatch_get_linked_context_team(
+        context,
+        GetLinkedContextTeamInput {
+            project_id: project.to_owned(),
+            base_leader_id: leader.clone(),
+        },
+    )
+    .await
+    .map_err(|_| ProjectError::TaskDataInvalid)?
+    .team;
+    let Some(team) = team else { return Ok(None) };
+    let items = dispatch_list_workshop_work(
+        context,
+        ListWorkshopWorkInput {
+            room: Some(WorkshopRoom::Context),
+        },
+    )
+    .await
+    .map_err(|_| ProjectError::TaskDataInvalid)?
+    .items;
+    let mut skills = Vec::with_capacity(team.skills.len());
+    for skill in team.skills {
+        let revision = items
+            .iter()
+            .find(|item| item.id == skill.work_item_id)
+            .and_then(|item| {
+                item.revisions
+                    .iter()
+                    .find(|revision| revision.revision == skill.revision)
+            })
+            .ok_or(ProjectError::TaskDataInvalid)?;
+        let RoomPayload::Context(payload) = revision.payload.clone() else {
+            return Err(ProjectError::TaskDataInvalid);
+        };
+        skills.push(super::delegation::DelegatedContextSkill {
+            work_item_id: skill.work_item_id,
+            revision: skill.revision,
+            skill_id: skill.skill_id,
+            payload,
+        });
+    }
+    Ok(Some(super::delegation::DelegatedContext {
+        leader_base: leader.clone(),
+        skills,
+    }))
 }

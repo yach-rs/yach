@@ -9,6 +9,13 @@ pub const CONFIG_REQUIRED: &str = "User requires a configuration directory";
 pub const SERVICE_FAILED: &str = "User service could not be published";
 pub const FIRST_APPROVAL: &str = "Approved your first ticket";
 
+pub mod personal_validators {
+    pub const ROOT_LOCKED: &str = "Unlock your root to change personal validators.";
+    pub const ROOT_NOT_UNLOCKED: &str = "Personal validators require an unlocked root.";
+    pub const CHAIN_UNAVAILABLE: &str = "The personal validator roster is unavailable.";
+    pub const UPDATE_REJECTED: &str = "The validator change was rejected; the previous roster remains active.";
+}
+
 pub fn unexpected_response(expected: &str, actual: &str) -> String {
     format!("Unexpected user response: expected {expected}, received {actual}")
 }

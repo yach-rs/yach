@@ -16,9 +16,19 @@ Owns the shared shell, its overlay surfaces, appearance, reusable components, an
 - `theme/` owns appearance defaults and changes; load [theme rules](theme/AGENTS.md).
 - `components/` owns the shared Kit import surface and genuinely repeated presentation; load [component rules](components/AGENTS.md).
 - The peer `config_ui/` owns every user-facing preference/configuration screen; load [settings rules](../config_ui/AGENTS.md). There is no separate config page hierarchy.
-- Peer feature UI modules: `dashboard_ui/` (9-fixture dashboard with fixed data across 6 phases) and `chat_ui/` (phase-independent Chat interface). Their `AGENTS.md` files are local authority; integration remains in the shell.
+- Peer feature UI modules: `dashboard_ui/` (project-led dashboard over Ticket and Project reads) `chat_ui/` (phase-independent Chat interface), and `reports_ui/` (read-only Reports; [concept](../../../docs/engineering/concepts/reports.md)). Their `AGENTS.md` files are local authority; integration remains in the shell.
 - `labels/` owns all application-authored display text and formatting, including text consumed by CLI, errors, and feature pages; load [label rules](labels/AGENTS.md). Do not create inline or feature-local label catalogs.
 - Keep feature-specific dialogs and supporting views beside their feature page. Shared UI must not import a feature's private implementation.
+
+## Application chrome
+
+- `framed_workspace_view` in `shell/presentation.rs` wraps finished workspace pages in 24px chrome: a top strip, left and right strips, and the status bar at the bottom. Non-Terminal pages receive a further 24px inset inside that chrome, for 48px total from the inner window edge. Unframed full-page surfaces use the same total gutter; page bodies must not add another outer inset. The launch splash and first-touch screens are unframed.
+- The Settings and Keyboard Shortcuts overlays hide the workspace view, so the frame is not drawn while they are open.
+- The top and side strips carry no controls and no drag handling. Native window decorations are not changed.
+- Terminal chrome: `show_status_bar`, `allow_menu_flyover` and `allow_my_day_flyover` gate the frame only while the Terminal workspace is shown. See the Terminal architecture doc.
+- The status bar (`shell/status_bar.rs`, labels in `labels/status_bar.rs`) reads durable facts only: ticket views, machine status, enclave root state, sessions and subagents, and Sonya sessions. The shared Discuss bridge is a change signal, never a fact source. It counts Machine-project tickets only. A failed read shows that group's unavailable label; the bar never disappears.
+- Status refresh is coalesced: one read in flight. A change arriving during a read sets one dirty flag, and one re-read runs after the completed read is published.
+- Shell test mocks must answer every startup domain read the shell issues, including the status bar's reads. An unanswered read stalls or fails the test for the wrong reason.
 
 ## GPUI conventions
 

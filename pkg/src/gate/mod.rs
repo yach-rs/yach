@@ -16,7 +16,7 @@ pub(crate) use messages::{ListRolesInput, ReadGateProgressInput, dispatch_list_r
 pub use policy::{GateIdentity, GatePolicySelection, RoleScope};
 pub use types::{
     ApprovalBasis, DecisionKind, DecisionSigner, GateDecision, GateError, GateEvaluation, GateOpening, GateProgress,
-    GateVote, OpeningBasis, StageOutcomeEvidence, VoteDecision,
+    GateVote, OpeningBasis, StageOutcomeEvidence, StageRunBasis, VoteDecision,
 };
 
 const INSERT_DECISION_SQL: &str = include_str!("queries/insert_decision.sql");

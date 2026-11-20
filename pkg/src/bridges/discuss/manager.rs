@@ -10,14 +10,19 @@ use tokio::time::timeout;
 use corv::{
     AnswerElicitationInput, AnswerPermissionInput, CancelElicitationInput, CancelSessionInput, CancelTurnInput,
     DiscussBroadcast, DiscussElicitationAnswer, DiscussError, DiscussImageAttachment, DiscussSessionId,
-    DiscussStreamEvent, DiscussStreamingService, DisposeInspectorInput, InspectorBinding, ReserveInspectorInput,
-    SendUserTurnInput, StartInspectorInput,
+    DiscussSessionInfo, DiscussStreamEvent, DiscussStreamingService, DisposeInspectorInput, InspectorBinding,
+    NewSessionInput, ReserveInspectorInput, SendUserTurnInput, SessionLaunchConfig, StartInspectorInput,
+    send_new_session,
 };
 
 use crate::application_ui::labels::discuss as labels;
+use crate::project::{
+    EnsureMode, EnsureSonyaScopeSessionInput, GetSonyaScopeForSessionInput, ListSonyaScopeSessionsInput, ProjectError,
+    dispatch_ensure_sonya_scope_session, dispatch_get_sonya_scope_for_session, dispatch_list_sonya_scope_sessions,
+};
 use crate::ticket::{
-    GetInteractiveSessionRootInput, GetSessionDriverInput, RecordInteractiveFailureInput, SessionDriver, TicketError,
-    TicketStorageError, TicketSudoService, dispatch_get_session_driver,
+    GetInteractiveSessionRootInput, GetSessionDriverInput, RecordInteractiveFailureInput, SessionDriver,
+    TicketSudoService, dispatch_get_session_driver,
 };
 use crate::utils::events::YachBroadcast;
 
@@ -34,6 +39,98 @@ pub struct DiscussBridge {
 }
 
 impl DiscussBridge {
+    /// Restore an existing provider connection without changing its durable session identity.
+    pub(crate) async fn reconnect_saved_session(
+        &self,
+        bus: &BusRpcContext,
+        id: DiscussSessionId,
+        saved: &DiscussSessionInfo,
+    ) -> (Option<u64>, Option<Arc<BridgeError>>) {
+        match self.ensure_sonya_session(bus, id, true).await {
+            Ok(true) => return (None, None),
+            Ok(false) => {}
+            Err(error) => {
+                let _ = self.record_command_failure(id, &error);
+                return (None, Some(Arc::new(error)));
+            }
+        }
+        if saved.acp_session_id.as_deref().is_none_or(str::is_empty) {
+            return (None, None);
+        }
+        let snapshot = match self.snapshot() {
+            Ok(snapshot) => snapshot,
+            Err(error) => return (None, Some(Arc::new(error))),
+        };
+        if snapshot
+            .sessions
+            .iter()
+            .any(|session| session.id == id && !session.is_inspector && session.accepting_stream())
+        {
+            return (None, None);
+        }
+        let should_reconnect = match self.prepare_reconnect(id) {
+            Ok(should_reconnect) => should_reconnect,
+            Err(error) => return (None, Some(Arc::new(error))),
+        };
+        if !should_reconnect {
+            return (None, None);
+        }
+        let generation = self
+            .snapshot()
+            .ok()
+            .and_then(|snapshot| {
+                snapshot
+                    .sessions
+                    .into_iter()
+                    .find(|session| session.id == id)
+            })
+            .map(|session| session.connection_generation);
+        let session_cwd = match self.ticket_session_root(id).await {
+            Ok(root) => root,
+            Err(error) => return (generation, Some(Arc::new(error))),
+        };
+        let result = Self::dispatch_new_session_request(
+            self,
+            bus,
+            NewSessionInput {
+                launch_config: None,
+                discuss_session_id: id,
+                agent_key: saved.agent_name.clone(),
+                session_name: Some(saved.session_name.clone()),
+                session_cwd,
+                application_mcp_enabled: None,
+                setup: None,
+            },
+        )
+        .await;
+        match result {
+            Ok(()) => (generation, None),
+            Err(error) => (generation, Some(Arc::new(error))),
+        }
+    }
+
+    pub(crate) async fn dispatch_new_session_request(
+        &self,
+        bus: &BusRpcContext,
+        input: NewSessionInput,
+    ) -> Result<(), BridgeError> {
+        let session_id = input.discuss_session_id;
+        let result = async {
+            let jwt = bus.jwt().map_err(DiscussError::from)?;
+            let sender = bus.bus_sender().map_err(DiscussError::from)?;
+            send_new_session(jwt, &sender, input)
+                .await
+                .map_err(DiscussError::from)?;
+            Ok::<(), DiscussError>(())
+        }
+        .await
+        .map_err(BridgeError::from);
+        if let Err(error) = &result {
+            let _ = self.record_command_failure(session_id, error);
+        }
+        result
+    }
+
     pub fn new(service: Option<Arc<dyn DiscussStreamingService>>, bus_requests: Option<BusRpcContext>) -> Self {
         let (changed, _) = watch::channel(0);
         Self {
@@ -63,17 +160,46 @@ impl DiscussBridge {
         }
     }
 
-    /// Refuses writes to a closed reconciliation session without blocking ordinary chats.
-    async fn refuse_closed_reconciliation(&self, id: DiscussSessionId) -> Result<(), BridgeError> {
-        if let Some(service) = &self.ticket_service
-            && let Err(error @ TicketError::Session(_)) = service
-                .get_interactive_session_root(GetInteractiveSessionRootInput { session_id: id })
-                .await
-            && matches!(&error, TicketError::Session(cause) if matches!(cause.as_ref(), TicketStorageError::SessionNotFound))
-        {
-            return Err(error.into());
+    /// Ensure an associated conversation is live at its current scope root.
+    async fn ensure_sonya_session(
+        &self,
+        bus: &BusRpcContext,
+        id: DiscussSessionId,
+        opening: bool,
+    ) -> Result<bool, BridgeError> {
+        let Some(scope) = dispatch_get_sonya_scope_for_session(bus, GetSonyaScopeForSessionInput { session_id: id })
+            .await?
+            .scope
+        else {
+            return Ok(false);
+        };
+        if opening {
+            self.prepare_reconnect(id)?;
         }
-        Ok(())
+        let provider = dispatch_list_sonya_scope_sessions(bus, ListSonyaScopeSessionsInput {})
+            .await?
+            .sessions
+            .into_iter()
+            .find(|session| session.session_id == id && session.scope == scope)
+            .ok_or(ProjectError::NotFound)?
+            .provider;
+        let ensured = dispatch_ensure_sonya_scope_session(
+            bus,
+            EnsureSonyaScopeSessionInput {
+                scope,
+                mode: EnsureMode::Launch,
+                provider,
+                tooling: SessionLaunchConfig::default(),
+            },
+        )
+        .await?;
+        if ensured.deferred {
+            return Err(BridgeError::SonyaMovePending);
+        }
+        if ensured.session_id != id {
+            return Err(ProjectError::NotFound.into());
+        }
+        Ok(true)
     }
 
     #[cfg(test)]
@@ -236,7 +362,6 @@ impl DiscussBridge {
         text: String,
         images: Vec<DiscussImageAttachment>,
     ) -> Result<(), BridgeError> {
-        self.refuse_closed_reconciliation(id).await?;
         if let Some(bus_requests) = &self.bus_requests
             && dispatch_get_session_driver(bus_requests, GetSessionDriverInput { session_id: id })
                 .await?
@@ -244,6 +369,17 @@ impl DiscussBridge {
                 == SessionDriver::Harness
         {
             return Err(BridgeError::HarnessDrivenSession);
+        }
+        if self.service.is_none() {
+            let error = BridgeError::ServiceUnavailable;
+            self.record_command_failure(id, &error)?;
+            return Err(error);
+        }
+        if let Some(bus) = &self.bus_requests
+            && let Err(error) = self.ensure_sonya_session(bus, id, false).await
+        {
+            self.record_command_failure(id, &error)?;
+            return Err(error);
         }
         self.call(id, |service| async move {
             service
@@ -297,7 +433,6 @@ impl DiscussBridge {
 
     pub async fn answer_permission(&self, input: AnswerPermissionInput) -> Result<(), BridgeError> {
         let id = input.discuss_session_id;
-        self.refuse_closed_reconciliation(id).await?;
         let request = input.permission_request_id;
         self.call(id, |service| async move { service.answer_permission(input).await })
             .await?;
@@ -306,7 +441,6 @@ impl DiscussBridge {
 
     pub async fn answer_elicitation(&self, input: AnswerElicitationInput) -> Result<(), BridgeError> {
         let id = input.discuss_session_id;
-        self.refuse_closed_reconciliation(id).await?;
         let request = input.elicitation_request_id;
         self.call(id, |service| async move { service.answer_elicitation(input).await })
             .await?;
@@ -316,7 +450,6 @@ impl DiscussBridge {
     /// Maps typed cancellation to Corv's exported typed Cancel answer.
     pub async fn cancel_elicitation(&self, input: CancelElicitationInput) -> Result<(), BridgeError> {
         let id = input.discuss_session_id;
-        self.refuse_closed_reconciliation(id).await?;
         let request = input.elicitation_request_id;
         self.call(id, |service| async move {
             service

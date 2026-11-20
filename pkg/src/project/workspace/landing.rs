@@ -5,6 +5,7 @@
 use std::error::Error as StdError;
 use std::path::Path;
 
+use aves::coordination::DomainId;
 use aves::flow::{FlowExecutionId, FlowExecutionStatus, FlowId, LifecycleCorrelation};
 use aves::utils::database::connect_database;
 use jj_lib::backend::{ChangeId, CommitId};
@@ -14,7 +15,10 @@ use serde::{Deserialize, Serialize};
 use super::hook::evidence_error;
 use super::jj::JjLanding;
 use super::publish::PublishedRecord;
-use super::record::{JobRecord, LandingCapture};
+use super::record::{
+    ExecutionChainEffect, ExecutionEffectKind, ExecutionEffectSubmissionState, JobRecord, JobRecordStore,
+    LandingCapture,
+};
 use super::{INSERT_FINISHED_EVIDENCE_SQL, LOAD_FINISHED_EVIDENCE_SQL, WorkspaceError};
 use crate::project::LandingOutcome;
 use crate::project::types::created_at;
@@ -178,6 +182,7 @@ pub(super) struct LandingRow {
     pub(super) decision: Option<LandingOutcome>,
     pub(super) identity: Option<String>,
     pub(super) discard_retention_deadline: Option<i64>,
+    pub(super) discarded_at: Option<i64>,
     pub(super) phase: String,
 }
 
@@ -206,6 +211,37 @@ pub(in crate::project) async fn begin(
         return Err(WorkspaceError::JobRecordExecutionMismatch);
     }
     Ok(())
+}
+
+/// Records that the original executor still owes the immutable signed disposition.
+pub(super) async fn pending_executor_signing(
+    config_dir: &Path,
+    execution_id: FlowExecutionId,
+    kind: ExecutionEffectKind,
+    domain: DomainId,
+) -> Result<(), WorkspaceError> {
+    let store = JobRecordStore::new(config_dir);
+    if let Some(existing) = store.read_execution_effect(execution_id, kind).await? {
+        if existing.domain != domain {
+            return Err(WorkspaceError::JobRecordExecutionMismatch);
+        }
+        if existing.signed_bytes.is_some()
+            || existing.submission_state == ExecutionEffectSubmissionState::AwaitingExecutorSigning
+        {
+            return Ok(());
+        }
+        return Err(WorkspaceError::DelegatedDispositionConflict);
+    }
+    store
+        .persist_execution_effect(&ExecutionChainEffect {
+            execution_id,
+            kind,
+            domain,
+            signed_bytes: None,
+            event_id: None,
+            submission_state: ExecutionEffectSubmissionState::AwaitingExecutorSigning,
+        })
+        .await
 }
 
 /// Discard time and deadline, frozen once in the first decision write.
@@ -326,11 +362,13 @@ pub(super) async fn read_row(
     let decision = decision.as_deref().map(decision_from_db).transpose()?;
     let discard_retention_deadline: Option<i64> = row.get(4).map_err(landing_error)?;
     let phase = row.get(5).map_err(landing_error)?;
+    let discarded_at: Option<i64> = row.get(6).map_err(landing_error)?;
     Ok(Some(LandingRow {
         flow_id,
         decision,
         identity,
         discard_retention_deadline,
+        discarded_at,
         phase,
     }))
 }

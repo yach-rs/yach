@@ -9,7 +9,7 @@ use aves::flow::{
     dispatch_create_flow, dispatch_get_flow,
 };
 use aves::utils::database::connect_database;
-use corv::{CancelSessionInput, DiscussSessionId, DiscussStreamingService};
+use corv::DiscussStreamingService;
 use serde::Serialize;
 use serde_json::{Value, json};
 use turso::Connection;
@@ -35,7 +35,7 @@ use super::capabilities::CapabilityStore;
 use super::compose::configure_graph_agents;
 use super::compose::single_node;
 use super::engine::StageRun;
-use super::interactive_node::{GET_RECONCILIATION, RECONCILIATION_LOCK, prepare_review_workspace};
+use super::interactive_node::{GET_RECONCILIATION, prepare_review_workspace};
 use super::launch::{LaunchRecovery, recover_child, start_child};
 use super::read_model::{ReconciliationStatus, ReconciliationView, ReviewPurpose, ReviewStatus, ReviewStatusView};
 use super::storage_error::TicketStorageError;
@@ -65,7 +65,6 @@ static AGENT_REVIEW_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new
 const QUIESCE_REVIEWS: &str = include_str!("queries/quiesce_reviews.sql");
 const QUIESCING_REVIEWS: &str = include_str!("queries/quiescing_reviews.sql");
 const CLOSE_QUIESCING_REVIEW: &str = include_str!("queries/close_quiescing_review.sql");
-const CLOSE_RECONCILIATION: &str = include_str!("queries/close_reconciliation.sql");
 const READ_REVIEW_STATUS: &str = include_str!("queries/read_review_status.sql");
 
 /// Read persisted review attempts and reconciliation without starting any work.
@@ -129,11 +128,10 @@ pub(super) async fn read_status(
     let mut rows = connection.query(GET_RECONCILIATION, key).await?;
     let reconciliation = match rows.next().await? {
         Some(row) => Some(ReconciliationView {
-            session_id: row.get(0)?,
-            status: match row.get::<String>(1)?.as_str() {
-                "reserved" => ReconciliationStatus::Reserved,
-                "launched" => ReconciliationStatus::Launched,
-                "closed" => ReconciliationStatus::Closed,
+            status: match row.get::<String>(0)?.as_str() {
+                "ready" => ReconciliationStatus::Ready,
+                "claimed" => ReconciliationStatus::Claimed,
+                "sent" => ReconciliationStatus::Sent,
                 _ => return Err(TicketError::LaunchAmbiguous),
             },
         }),
@@ -152,13 +150,12 @@ pub(super) enum WritersState {
 pub(super) async fn quiesce_writers(
     config_dir: &Path,
     context: &BusRpcContext,
-    discuss: Option<&dyn DiscussStreamingService>,
+    _discuss: Option<&dyn DiscussStreamingService>,
     ticket: &Ticket,
     run: StageRun,
 ) -> Result<WritersState, TicketError> {
     let _agents = AGENT_REVIEW_LOCK.lock().await;
     let _messaging = MESSAGING_LOCK.lock().await;
-    let _reconciliation = RECONCILIATION_LOCK.lock().await;
     let database = open_local_db(config_dir).await?;
     let connection = connect_database(&database).await?;
     let execution = run.execution_id.to_string();
@@ -198,31 +195,6 @@ pub(super) async fn quiesce_writers(
                     .execute(CLOSE_QUIESCING_REVIEW, (flow_id.to_string(),))
                     .await?;
             }
-        }
-    }
-    let mut rows = connection.query(GET_RECONCILIATION, key).await?;
-    let session = match rows.next().await? {
-        Some(row) if row.get::<String>(1)? != "closed" => Some(row.get::<String>(0)?),
-        _ => None,
-    };
-    drop(rows);
-    if let Some(session) = session {
-        let id: DiscussSessionId = session.parse().map_err(|_| TicketError::LaunchAmbiguous)?;
-        if let Some(discuss) = discuss {
-            match discuss
-                .cancel_session(CancelSessionInput { discuss_session_id: id })
-                .await
-            {
-                Ok(_) => {
-                    connection.execute(CLOSE_RECONCILIATION, key).await?;
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "Reconciliation cancellation left pending");
-                    pending = true;
-                }
-            }
-        } else {
-            pending = true;
         }
     }
     Ok(if pending {
@@ -300,7 +272,7 @@ pub(super) async fn request_messaging(
     .progress;
     if progress
         .as_ref()
-        .is_none_or(|progress| progress.opening.is_some() || progress.execution_id != execution_id)
+        .is_none_or(|progress| progress.opening.is_some() || progress.execution_id() != Some(execution_id))
     {
         return Err(TicketError::MessagingRequestNotAllowed);
     }
@@ -423,7 +395,7 @@ async fn launch_messaging(
     .progress;
     if current
         .as_ref()
-        .is_none_or(|progress| progress.opening.is_some() || progress.execution_id != execution_id)
+        .is_none_or(|progress| progress.opening.is_some() || progress.execution_id() != Some(execution_id))
     {
         connection
             .execute(SET_HUMAN_REVIEW_STATUS, (flow_id.to_string(), "closed"))
@@ -491,7 +463,7 @@ pub(super) async fn retry(
     .progress;
     if progress
         .as_ref()
-        .is_none_or(|progress| progress.opening.is_some() || progress.execution_id != execution_id)
+        .is_none_or(|progress| progress.opening.is_some() || progress.execution_id() != Some(execution_id))
     {
         return Err(TicketError::ReviewRetryNotAllowed);
     }
@@ -779,7 +751,10 @@ pub(super) async fn reconcile_started(
                 .map_err(TicketError::Gate)?
                 .progress;
                 let Some(progress) = progress else { continue };
-                if progress.execution_id.to_string() != execution {
+                if progress
+                    .execution_id()
+                    .is_none_or(|id| id.to_string() != execution)
+                {
                     continue;
                 }
                 if progress.votes.iter().any(|vote| {
@@ -962,7 +937,7 @@ async fn apply_human_result(
     {
         return Ok("answered");
     }
-    if progress.opening.is_some() || progress.execution_id != attempt.execution_id {
+    if progress.opening.is_some() || progress.execution_id() != Some(attempt.execution_id) {
         return Ok("closed");
     }
     match gate
@@ -1005,7 +980,7 @@ pub(super) async fn dispatch_agents(
     else {
         return Ok(());
     };
-    if progress.execution_id != run.execution_id
+    if progress.execution_id() != Some(run.execution_id)
         || progress.opening.is_some()
         || !matches!(progress.selection, GatePolicySelection::Quorum { .. })
         || !matches!(
@@ -1081,7 +1056,7 @@ pub(super) async fn dispatch_agents(
             break;
         };
         if current.opening.is_some()
-            || current.execution_id != run.execution_id
+            || current.execution_id() != Some(run.execution_id)
             || !matches!(
                 current.evaluation,
                 GateEvaluation::WaitingForApproval | GateEvaluation::Blocked
@@ -1235,7 +1210,7 @@ async fn launch_attempt(
     .progress;
     if current.as_ref().is_none_or(|progress| {
         progress.opening.is_some()
-            || progress.execution_id != run.execution_id
+            || progress.execution_id() != Some(run.execution_id)
             || !matches!(
                 progress.evaluation,
                 GateEvaluation::WaitingForApproval | GateEvaluation::Blocked

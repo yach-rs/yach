@@ -168,7 +168,7 @@ impl Render for KeyboardShortcuts {
             .flex()
             .flex_col()
             .bg(cx.theme().background)
-            .p(px(48.0))
+            .p(px(crate::application_ui::theme::PAGE_GUTTER))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "enter"
                     && !event.keystroke.modifiers.modified()

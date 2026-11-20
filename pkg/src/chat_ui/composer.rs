@@ -28,6 +28,7 @@ mod attachments;
 mod commands;
 mod inspector;
 mod queue;
+mod workshop;
 
 use attachments::ComposerImage;
 use commands::slash_completion_query;
@@ -81,6 +82,7 @@ pub(super) struct Composer {
     selected_command: usize,
     command_search_text: String,
     slash_query: Option<String>,
+    workshop: workshop::WorkshopActions,
     /// Images attached to the next message.
     attachments: Vec<ComposerImage>,
     /// Images submitted with queued text, sent with the next dispatched batch.
@@ -165,6 +167,7 @@ impl Composer {
             selected_command: 0,
             command_search_text: String::new(),
             slash_query: None,
+            workshop: workshop::WorkshopActions::default(),
             attachments: Vec::new(),
             queued_images: Vec::new(),
             _input_subscription: input_subscription,
@@ -337,7 +340,7 @@ impl Composer {
         if !self.commands_open && self.slash_query.is_none() {
             return;
         }
-        let count = self.matching_commands(cx).len();
+        let count = self.matching_commands(cx).len() + self.workshop_matching_actions().len();
         if count == 0 {
             return;
         }
@@ -415,7 +418,7 @@ impl Composer {
 }
 
 impl Render for Composer {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let show_commands = self.commands_open || self.slash_query.is_some();
         let composer = cx.weak_entity();
         let on_close = cx.weak_entity();
@@ -533,6 +536,9 @@ impl Render for Composer {
                     .w_full(),
             )
             .child(footer);
+        if self.workshop.open.is_some() {
+            view = view.child(self.render_workshop_actions(window, cx));
+        }
         if self.disconnected {
             view = view.child(
                 div()

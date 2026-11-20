@@ -1,4 +1,4 @@
-use crate::enclave::RootStatus;
+use aves::coordination::InvitationRecord;
 use aves::machine::MachineStatus;
 use corv::SessionLaunchConfig;
 use gpui::{
@@ -15,15 +15,39 @@ use crate::application_ui::{
     commands::CommandContext, components::Button, labels::project_view, shell::services::DomainServices, theme,
 };
 use crate::bridges::DiscussBridge;
+use crate::enclave::RootStatus;
 use crate::project::{
-    CanvasTab, GetProjectInput, ProjectFlyoverSection, ScriptSurface, dispatch_get_project,
-    ensure_project_sonya_session,
+    CanvasTab, EnsureMode, EnsureSonyaScopeSessionInput, GetProjectInput, ListSharingAcceptancesInput,
+    ProjectFlyoverSection, ProjectSharingState, ReadProjectSharingInput, ScriptSurface, SonyaScope,
+    dispatch_ensure_sonya_scope_session, dispatch_get_project, dispatch_list_sharing_acceptances,
+    dispatch_read_project_sharing,
 };
 use crate::ticket::ProjectId;
 use crate::user::{
     GetUserPublicIdentityInput, GetUserStateInput, UserPublicIdentity, dispatch_get_user_public_identity,
     dispatch_get_user_state,
 };
+
+async fn read_sharing_network(
+    domains: DomainServices,
+    project_id: String,
+) -> (Option<ProjectSharingState>, Option<Vec<InvitationRecord>>) {
+    let requests = domains.requests;
+    let sharing = dispatch_read_project_sharing(
+        &requests,
+        ReadProjectSharingInput {
+            project_id: project_id.clone(),
+        },
+    )
+    .await
+    .ok()
+    .map(|output| output.state);
+    let acceptances = dispatch_list_sharing_acceptances(&requests, ListSharingAcceptancesInput { project_id })
+        .await
+        .ok()
+        .map(|output| output.acceptances);
+    (sharing, acceptances)
+}
 
 /// Stable identity reserved for the project flyover command.
 pub(crate) const OPEN_PROJECT_FLYOVER_ID: &str = "yach.open-project-flyover";
@@ -80,6 +104,8 @@ pub(crate) struct ProjectFlyover {
     root: Option<RootStatus>,
     certification: machine_row::CertificationFacts,
     public_identity: Option<UserPublicIdentity>,
+    sharing: Option<ProjectSharingState>,
+    acceptances: Option<Vec<InvitationRecord>>,
     readiness: Entity<ProjectCanvas>,
     changes: Entity<ProjectCanvas>,
     actors: Entity<ProjectCanvas>,
@@ -134,6 +160,8 @@ impl ProjectFlyover {
             root: None,
             certification: machine_row::CertificationFacts::default(),
             public_identity: None,
+            sharing: None,
+            acceptances: None,
             readiness,
             changes,
             actors,
@@ -201,6 +229,7 @@ impl ProjectFlyover {
                 },
             )
             .await;
+            let (sharing, acceptances) = read_sharing_network(domains.clone(), project_id.clone()).await;
             // A failed read clears the previous facts; absence is shown as unavailable, never as offline.
             let (machine, root) = machine_row::read_machine_facts(&domains).await;
             let certification = machine_row::read_certification(&domains).await;
@@ -208,28 +237,42 @@ impl ProjectFlyover {
                 .await
                 .ok()
                 .map(|output| output.identity);
-            let session = if let Some(config_dir) = config_dir {
+            let session = if config_dir.is_some() {
                 if let Some(provider) = dispatch_get_user_state(&requests, GetUserStateInput {})
                     .await
                     .ok()
                     .and_then(|user| user.state.first_touch.selected_provider)
                 {
-                    ensure_project_sonya_session(
-                        &config_dir,
+                    dispatch_ensure_sonya_scope_session(
                         &requests,
-                        &project_id,
-                        &provider,
-                        &SessionLaunchConfig::default(),
+                        EnsureSonyaScopeSessionInput {
+                            scope: SonyaScope::Project {
+                                project_id: ProjectId(project_id),
+                            },
+                            mode: EnsureMode::Launch,
+                            provider,
+                            tooling: SessionLaunchConfig::default(),
+                        },
                     )
                     .await
                     .ok()
+                    .map(|output| output.session_id)
                 } else {
                     None
                 }
             } else {
                 None
             };
-            (project, session, machine, root, certification, public_identity)
+            (
+                project,
+                session,
+                machine,
+                root,
+                certification,
+                public_identity,
+                sharing,
+                acceptances,
+            )
         });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
@@ -238,11 +281,13 @@ impl ProjectFlyover {
                     return;
                 }
                 match result {
-                    Ok((project, session, machine, root, certification, public_identity)) => {
+                    Ok((project, session, machine, root, certification, public_identity, sharing, acceptances)) => {
                         view.machine = machine;
                         view.root = root;
                         view.certification = certification;
                         view.public_identity = public_identity;
+                        view.sharing = sharing;
+                        view.acceptances = acceptances;
                         match project {
                             Ok(output) => {
                                 view.title = Some(output.project.name);
@@ -257,6 +302,8 @@ impl ProjectFlyover {
                         view.root = None;
                         view.certification = machine_row::CertificationFacts::default();
                         view.public_identity = None;
+                        view.sharing = None;
+                        view.acceptances = None;
                         view.failed = true;
                     }
                 }
@@ -274,7 +321,7 @@ impl ProjectFlyover {
             FlyoverSection::Actors => self.actors.clone().into_any_element(),
             FlyoverSection::Tasks => self.tasks.clone().into_any_element(),
             FlyoverSection::Machines => self.machines_body(cx),
-            FlyoverSection::Network => self.network_body(),
+            FlyoverSection::Network => self.network_body(cx),
         }
     }
 
@@ -321,8 +368,66 @@ impl ProjectFlyover {
     }
 
     /// This machine's key and admitted peers; trust is never presented as liveness.
-    fn network_body(&self) -> AnyElement {
-        machine_row::network_rows(self.machine.as_ref(), self.root.as_ref(), &self.certification).into_any_element()
+    fn network_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let context = CommandContext::Project(self.project_id.clone());
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(machine_row::network_rows(
+                self.machine.as_ref(),
+                self.root.as_ref(),
+                &self.certification,
+            ))
+            .child(project_view::ticket_share::NETWORK_SHARING_ACTIVITY)
+            .child(
+                Button::new("flyover-manage-sharing")
+                    .label(project_view::OPEN_TERRAIN_COMMAND)
+                    .text()
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(ProjectFlyoverEvent::ExecuteCommand(
+                            "yach.project.open-terrain",
+                            context.clone(),
+                        ));
+                    })),
+            );
+        match &self.sharing {
+            None => body = body.child(project_view::ticket_share::NETWORK_SHARING_UNAVAILABLE),
+            Some(ProjectSharingState::Disabled) => {
+                body = body.child(project_view::ticket_share::NETWORK_SHARING_DISABLED)
+            }
+            Some(ProjectSharingState::Enabling) => {
+                body = body.child(project_view::ticket_share::NETWORK_SHARING_ENABLING)
+            }
+            Some(ProjectSharingState::Enabled { .. }) => {
+                let Some(acceptances) = &self.acceptances else {
+                    return body
+                        .child(project_view::ticket_share::NETWORK_SHARING_NOT_CHECKED)
+                        .into_any_element();
+                };
+                let mut rows = div().flex().flex_col().gap_2();
+                for record in acceptances {
+                    let status = match (&record.acceptance, &record.decision) {
+                        (_, Some(decision)) if decision.approved => project_view::ticket_share::NETWORK_MEMBER_APPROVED,
+                        (_, Some(_)) => project_view::ticket_share::NETWORK_MEMBER_DECLINED,
+                        (None, None) => project_view::ticket_share::NETWORK_INVITATION_PENDING,
+                        (Some(_), None) => project_view::ticket_share::NETWORK_DECISION_PENDING,
+                    };
+                    rows = rows.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(project_view::key_hex(&record.invitation.target_user.0))
+                            .child(status),
+                    );
+                }
+                if acceptances.is_empty() {
+                    rows = rows.child(project_view::ticket_share::NETWORK_SHARING_EMPTY);
+                }
+                body = body.child(rows);
+            }
+        }
+        body.into_any_element()
     }
 }
 

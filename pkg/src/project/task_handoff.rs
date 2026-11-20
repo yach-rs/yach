@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use super::delegation::client::DelegationPeer;
 use super::types::{ProjectError, created_at};
+use crate::application_ui::labels::my_day as labels;
 use crate::utils::database::open_local_db;
 
 const LOAD: &str = include_str!("queries/task_handoff_load.sql");
@@ -27,7 +28,7 @@ const SENDING: &str = include_str!("queries/task_handoff_sending.sql");
 const FINISH: &str = include_str!("queries/task_handoff_finish.sql");
 const RETRY: &str = include_str!("queries/task_handoff_retry.sql");
 const PENDING: &str = include_str!("queries/task_handoff_pending.sql");
-static HANDOFF_LOCK: Mutex<()> = Mutex::const_new(());
+pub(super) static HANDOFF_LOCK: Mutex<()> = Mutex::const_new(());
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -111,6 +112,10 @@ pub(super) async fn handoff(
     let db = open_local_db(config_dir).await?;
     let connection = connect_database(&db).await?;
     let task = task_id.to_string();
+    let purpose = load_purpose(&connection, project_id, &task).await?;
+    if purpose.as_deref() == Some(labels::MY_DAY_TASK_PURPOSE) {
+        return Err(ProjectError::SystemTaskHandoffUnavailable);
+    }
     let target_text = target.to_string();
     if connection
         .execute(
@@ -210,6 +215,12 @@ async fn load_intent(connection: &turso::Connection, project: &str, id: &str) ->
         payload: row.get(6)?,
     };
     Ok(intent)
+}
+
+async fn load_purpose(connection: &turso::Connection, project: &str, id: &str) -> Result<Option<String>, ProjectError> {
+    let mut rows = connection.query(LOAD, (project, id)).await?;
+    let row = rows.next().await?.ok_or(ProjectError::TaskDataInvalid)?;
+    Ok(row.get(7)?)
 }
 
 async fn transfer<F, Fut>(

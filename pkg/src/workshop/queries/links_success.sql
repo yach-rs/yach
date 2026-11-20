@@ -1,0 +1,1 @@
+UPDATE workshop_links SET last_applied_revision = ?2, applied_at = ?5, pending_revision = NULL, pending_reason = NULL, journal_step = NULL, journal_json = NULL, target_json = ?3, updated_at = ?4 WHERE id = ?1 AND pending_revision = ?2;

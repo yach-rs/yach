@@ -110,6 +110,7 @@ async fn grant_record(
         workspace_mappings: Vec::new(),
     };
     let manifest = DelegationManifest {
+        purpose: Default::default(),
         project_id: "project-1".into(),
         controller: controller.clone(),
         executor: executor.clone(),
@@ -118,6 +119,7 @@ async fn grant_record(
         definition,
         interactive_launch: None,
         interactive_subject: None,
+        context: None,
         session_name: None,
         transfer_grants: Vec::new(),
     };
@@ -611,7 +613,7 @@ async fn project_opens_frozen_archive_without_an_intent_binding_or_live_ticket()
         .unwrap();
     let mut config = StackedConfig::with_defaults();
     config.add_layer(user);
-    let settings = UserSettings::from_config(config).unwrap();
+    let settings = UserSettings::from_config_and_home_dir(config, None).unwrap();
     let (context, mut bus) = fixture.context();
     let (_requests_tx, requests) = mpsc::channel(4);
     let (broadcasts, _broadcasts_rx) = mpsc::channel(4);

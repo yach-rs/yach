@@ -10,10 +10,10 @@ use super::actor::{Actor, run_actor};
 use super::domain::{
     EnclaveCredentialService, EnclaveCredentialServiceImpl, EnclaveDomain, EnclaveGeneratedHandler,
     EnclaveManagementService, EnclaveManagementServiceImpl, EnclavePublishingCredentialsService,
-    EnclavePublishingCredentialsServiceImpl,
+    EnclavePublishingCredentialsServiceImpl, EnclaveRootSigningService, EnclaveRootSigningServiceImpl,
 };
 use super::keystore::RootKeyring;
-use super::messages::{EnclaveBroadcast, EnclaveRequest, EnclaveResponse};
+use super::messages::{EnclaveBroadcast, EnclaveRequest};
 
 /// Registers Enclave's bus marker and starts its single root-custody actor.
 pub(super) async fn new(
@@ -21,20 +21,22 @@ pub(super) async fn new(
     service_publisher: ServicePublisher<dyn EnclaveManagementService>,
     credential_publisher: ServicePublisher<dyn EnclaveCredentialService>,
     publishing_publisher: ServicePublisher<dyn EnclavePublishingCredentialsService>,
+    signing_publisher: ServicePublisher<dyn EnclaveRootSigningService>,
     context: BusRpcContext,
 ) -> EnclaveGeneratedHandler<YachBroadcast, EnclaveBroadcast> {
     let channels = bus.register::<EnclaveDomain, EnclaveRequest, EnclaveBroadcast>();
     let (actor_tasks, actor_tasks_rx) = mpsc::channel::<EnclaveRequest>(DEFAULT_BUFFER_SIZE);
-    let (actor_broadcast_tx, actor_broadcast_rx) = mpsc::channel::<EnclaveResponse>(DEFAULT_BUFFER_SIZE);
+    let broadcasts = channels.broadcasts_tx.clone();
     let (service, service_rx) = EnclaveManagementServiceImpl::channel(DEFAULT_BUFFER_SIZE);
     let (credential_service, credential_rx) = EnclaveCredentialServiceImpl::channel(DEFAULT_BUFFER_SIZE);
     let (publishing_service, publishing_rx) = EnclavePublishingCredentialsServiceImpl::channel(DEFAULT_BUFFER_SIZE);
+    let (signing_service, signing_rx) = EnclaveRootSigningServiceImpl::channel(DEFAULT_BUFFER_SIZE);
 
     tokio::spawn(run_actor(Actor::new(
         RootKeyring::with_store(None),
         context,
         actor_tasks_rx,
-        actor_broadcast_tx,
+        broadcasts,
     )));
     assert!(
         service_publisher.publish(service).is_ok(),
@@ -51,14 +53,19 @@ pub(super) async fn new(
         "{}",
         labels::PUBLISHING_CREDENTIAL_SERVICE_PUBLISH_FAILED
     );
+    assert!(
+        signing_publisher.publish(signing_service).is_ok(),
+        "{}",
+        labels::ROOT_SIGNING_SERVICE_PUBLISH_FAILED
+    );
 
     EnclaveGeneratedHandler::new(
         channels.requests_rx,
         actor_tasks,
         channels.broadcasts_tx,
-        actor_broadcast_rx,
         service_rx,
         credential_rx,
         publishing_rx,
+        signing_rx,
     )
 }

@@ -11,7 +11,7 @@ use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_stat
 use aves::utils::database::connect_database;
 
 use super::messages::{GetTicketInput, dispatch_get_ticket};
-use super::types::{EntryStatus, ProjectId, TicketError, TicketId, TicketState};
+use super::types::{ChildSource, EntryStatus, ProjectId, SequenceDefinition, TicketError, TicketId, TicketState};
 use crate::project::{GetProjectInput, dispatch_get_project};
 use crate::utils::database::open_local_db;
 
@@ -69,6 +69,17 @@ pub(super) async fn set(
             Some(machine)
         }
     };
+    if target.is_some()
+        && matches!(&entry.definition, SequenceDefinition::Stage { stage } if matches!(stage.child, ChildSource::Conversation { .. }))
+    {
+        return Err(TicketError::ConversationPlacementLocalOnly);
+    }
+    if target.is_some()
+        && ticket.work_instruction.is_some()
+        && matches!(&entry.definition, SequenceDefinition::Stage { stage } if matches!(stage.child, ChildSource::Interactive { .. }))
+    {
+        return Err(TicketError::InteractiveInstructionLocalOnly);
+    }
     let known_base = match &target {
         None => None,
         Some(_) => Some(committed_base(context, &ticket.project_id).await?),

@@ -1,3 +1,5 @@
+pub(super) mod sharing;
+
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, div, prelude::*,
 };
@@ -14,11 +16,12 @@ use crate::ticket::{
 
 use super::flows_tab::task_row;
 use super::machine_row::{self, RepoFacts};
-use super::project_view::{ProjectRow, ProjectTab, ProjectView, ProjectViewEvent};
+use super::project_view::{ProjectRow, ProjectView, ProjectViewEvent};
 use super::{ContinueIn, WorkLocation};
 
 impl ProjectView {
     pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.refresh_sharing(cx);
         for canvas in &self.canvases {
             canvas.update(cx, |canvas, cx| canvas.refresh(cx));
         }
@@ -210,12 +213,13 @@ impl ProjectView {
         } else {
             None
         };
-        let machines = machine_row::machine_rows(
+        let machines = machine_row::machine_rows_with_sharing(
             self.machine.as_ref(),
             self.root.as_ref(),
             &self.certification,
             details.as_deref(),
             move_here,
+            &self.member_machine_badges(cx),
             cx,
         );
         let machines = if self.rows.is_none() {
@@ -262,7 +266,12 @@ impl ProjectView {
                 Button::new("terrain-pair-machine")
                     .label(labels::PAIR_ANOTHER_MACHINE)
                     .ghost()
-                    .on_click(cx.listener(|view, _, _, cx| view.open_tab(ProjectTab::Manage, cx))),
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.emit(ProjectViewEvent::ExecuteCommand(
+                            "yach.open-machines-settings",
+                            CommandContext::None,
+                        ));
+                    })),
             )
             .into_any_element()
     }

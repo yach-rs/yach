@@ -2,15 +2,27 @@ use std::path::{Path, PathBuf};
 
 use super::WorkspaceError;
 
-/// Creates or reopens only the application-owned Sonya repository.
-pub(in crate::project) async fn ensure_sonya_repository(config_dir: &Path) -> Result<PathBuf, WorkspaceError> {
+pub(in crate::project) async fn ensure_agent_repository(
+    config_dir: &Path,
+    directory_name: &str,
+) -> Result<PathBuf, WorkspaceError> {
     let config_dir = config_dir.to_owned();
-    tokio::task::spawn_blocking(move || ensure(&config_dir))
+    let directory_name = directory_name.to_owned();
+    tokio::task::spawn_blocking(move || ensure(&config_dir, &directory_name))
         .await
         .map_err(WorkspaceError::JobRecordWorker)?
 }
 
-fn ensure(config_dir: &Path) -> Result<PathBuf, WorkspaceError> {
+fn ensure(config_dir: &Path, directory_name: &str) -> Result<PathBuf, WorkspaceError> {
+    if directory_name.is_empty()
+        || directory_name
+            .chars()
+            .any(|ch| matches!(ch, '/' | '\\' | '.'))
+    {
+        return Err(WorkspaceError::ProjectInvalidDirectory {
+            path: config_dir.to_owned(),
+        });
+    }
     let agents = config_dir.join("agents");
     let path = &agents;
     match std::fs::create_dir(path) {
@@ -31,7 +43,7 @@ fn ensure(config_dir: &Path) -> Result<PathBuf, WorkspaceError> {
             });
         }
     }
-    let lock_path = agents.join(".sonya.lock");
+    let lock_path = agents.join([".", directory_name, ".lock"].concat());
     if let Ok(metadata) = std::fs::symlink_metadata(&lock_path)
         && (!metadata.is_file() || metadata.file_type().is_symlink())
     {
@@ -50,7 +62,7 @@ fn ensure(config_dir: &Path) -> Result<PathBuf, WorkspaceError> {
         path: lock_path,
         source,
     })?;
-    let root = agents.join("sonya");
+    let root = agents.join(directory_name);
     match std::fs::create_dir(&root) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -132,17 +144,17 @@ mod tests {
     #[test]
     fn bootstrap_is_idempotent_and_rejects_corrupt_head() {
         let config = tempfile::tempdir().unwrap();
-        let root = ensure(config.path()).unwrap();
+        let root = ensure(config.path(), "sonya").unwrap();
         let repo = gix::open(&root).unwrap();
         let first = repo.head_id().unwrap().detach();
         let commit = repo.find_commit(first).unwrap();
         assert_eq!(commit.parent_ids().count(), 0);
         drop(commit);
         drop(repo);
-        assert_eq!(ensure(config.path()).unwrap(), root);
+        assert_eq!(ensure(config.path(), "sonya").unwrap(), root);
         assert_eq!(gix::open(&root).unwrap().head_id().unwrap().detach(), first);
         std::fs::write(root.join(".git/HEAD"), b"not a valid reference\n").unwrap();
-        assert!(ensure(config.path()).is_err());
+        assert!(ensure(config.path(), "sonya").is_err());
     }
 
     #[test]
@@ -150,8 +162,8 @@ mod tests {
         let config = tempfile::tempdir().unwrap();
         let path = config.path().to_owned();
         let first_path = path.clone();
-        let first = std::thread::spawn(move || ensure(&first_path).unwrap());
-        let second = std::thread::spawn(move || ensure(&path).unwrap());
+        let first = std::thread::spawn(move || ensure(&first_path, "sonya").unwrap());
+        let second = std::thread::spawn(move || ensure(&path, "sonya").unwrap());
         assert_eq!(first.join().unwrap(), second.join().unwrap());
     }
 }

@@ -1,19 +1,23 @@
 use aves::bus::EventBus;
 use aves::config::ConfigDirectory;
+use aves::coordination::CoordinationSigningService;
 use aves::runtime::{ConstructionFacade, DomainCallbacks, DomainDescriptorFactory, DomainFuture, ServicePublisher};
 use aves::utils::errors::SharedInfraError;
 
 use crate::application_ui::labels::user as labels;
-use crate::enclave::EnclaveManagementService;
+use crate::enclave::{EnclaveManagementService, EnclaveRootSigningService};
 use crate::gate::GateSudoService;
 use crate::ticket::{ProjectId, TicketSudoService};
 use crate::utils::events::YachBroadcast;
 
 use super::handle;
 use super::messages::{
-    AdoptVerifiedIdentityInput, CelebrationShownOutput, IdentityAdoptedOutput, MarkCelebrationShownInput,
-    MarkViewVisitedInput, UserBroadcast, UserPrivilegedAdoptVerifiedIdentity, UserPrivilegedMarkCelebrationShown,
-    UserPrivilegedMarkViewVisited, UserRequest, UserRequestPayload, UserSudoServicePrivilegeMapping, ViewVisitedOutput,
+    AdoptVerifiedIdentityInput, AwardRoomBillInput, CelebrationShownOutput, IdentityAdoptedOutput,
+    LocalAvatarReadOutput, MarkCelebrationShownInput, MarkViewVisitedInput, ReadLocalAvatarInput, SetLocalAvatarInput,
+    UserBroadcast, UserPrivilegedAdoptVerifiedIdentity, UserPrivilegedAwardRoomBill,
+    UserPrivilegedMarkCelebrationShown, UserPrivilegedMarkViewVisited, UserPrivilegedReadLocalAvatar,
+    UserPrivilegedSetLocalAvatar, UserRequest, UserRequestPayload, UserStateChangedOutput,
+    UserSudoServicePrivilegeMapping, ViewVisitedOutput,
 };
 use super::types::UserError;
 
@@ -34,6 +38,9 @@ aves::domain! {
         MarkCelebrationShown => CelebrationShown,
         MarkViewVisited => ViewVisited,
         AdoptVerifiedIdentity => IdentityAdopted,
+        AwardRoomBill => UserStateChanged,
+        ReadLocalAvatar => LocalAvatarRead,
+        SetLocalAvatar => LocalAvatarRead,
     }
     outbound UserBroadcast => UserBroadcast {
         StateChanged => StateChanged,
@@ -68,13 +75,21 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for UserDomain {
             let gate = facade.reader::<dyn GateSudoService>();
             let ticket = facade.reader::<dyn TicketSudoService>();
             let enclave = facade.reader::<dyn EnclaveManagementService>();
+            let root_signing = facade.reader::<dyn EnclaveRootSigningService>();
+            let machine_signing = facade.reader::<dyn CoordinationSigningService>();
             let context = facade.root_context().clone();
             let sonya = facade.input::<LocalSonyaProjectId>().map(|id| id.0.clone());
             let future = handle::new(
                 facade.bus_mut(),
                 config_dir,
                 service,
-                handle::ServiceReaders { gate, ticket, enclave },
+                handle::ServiceReaders {
+                    gate,
+                    ticket,
+                    enclave,
+                    root_signing,
+                    machine_signing,
+                },
                 context,
                 sonya,
             );

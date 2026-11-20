@@ -63,3 +63,4 @@ pub(crate) fn rename_failed(error: &str) -> String {
 pub(crate) fn admitted_count(count: usize) -> String {
     format!("{ADMITTED_PEERS} ({count})")
 }
+pub(crate) const SAME_USER_PAIRING_INTENT: &str = "Pair another machine belonging to you.";

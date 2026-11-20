@@ -2,8 +2,6 @@ use std::io::{Error as IoError, ErrorKind};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 
-use tokio::sync::{broadcast, mpsc};
-
 use aves::auth::AuthSudoService;
 use aves::bus::{
     BusControlError, BusRpcContext, BusSudoService, DomainPublication, EventBus, McpRouteMetadata,
@@ -29,15 +27,16 @@ use corv::{
 use jj_lib::config::{ConfigLayer, ConfigSource, StackedConfig};
 use jj_lib::settings::UserSettings;
 use kea::{KnowledgeDomain, knowledge_operation_descriptors_with_root_error};
+use tokio::sync::{broadcast, mpsc};
 use tyto::{
     MessagingDomain, MessagingRuntimeService, messaging_operation_descriptors_with_root_error,
     messaging_trigger_registry,
 };
 
-use crate::application_ui::labels::gate as gate_labels;
-use crate::application_ui::labels::identity as identity_labels;
-use crate::application_ui::labels::publishing as publishing_labels;
-use crate::application_ui::labels::{credentials as credentials_labels, diagnostics as labels, errors as error_labels};
+use crate::application_ui::labels::{
+    credentials as credentials_labels, diagnostics as labels, errors as error_labels, gate as gate_labels,
+    identity as identity_labels, publishing as publishing_labels,
+};
 use crate::enclave::{EnclaveCredentialService, EnclaveDomain, EnclaveManagementService, LoadRootInput};
 use crate::gate::{GateDomain, GateSudoService, gate_operation_descriptors_with_root_error};
 use crate::project::workspace::YachWorkspaceHook;
@@ -52,6 +51,7 @@ use crate::utils::database::maintain_database;
 use crate::utils::error::{YachError, client_error_details};
 use crate::utils::events::YachBroadcast;
 use crate::utils::migrations::apply_all_migrations;
+use crate::workshop::{WorkshopDomain, WorkshopSudoService, workshop_operation_descriptors_with_root_error};
 
 const APPLICATION_NAME: &str = "yach";
 
@@ -93,6 +93,14 @@ pub(crate) fn knowledge_list_operation() -> Option<&'static RequestOperationDesc
         .iter()
         .find(|operation| operation.operation == "listKnowledge")
 }
+// --- context delivery (subtask 11) ---
+pub(crate) fn discuss_context_operation(
+    name: &str,
+) -> Option<&'static RequestOperationDescriptor<BusRpcContext, YachError>> {
+    DISCUSS_OPERATIONS
+        .iter()
+        .find(|operation| operation.operation == name)
+}
 static MACHINE_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
     LazyLock::new(machine_operation_descriptors_with_root_error::<YachError>);
 static MESSAGING_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
@@ -128,6 +136,8 @@ static TICKET_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext,
     LazyLock::new(ticket_operation_descriptors_with_root_error::<YachError>);
 static USER_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
     LazyLock::new(user_operation_descriptors_with_root_error::<YachError>);
+static WORKSHOP_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
+    LazyLock::new(workshop_operation_descriptors_with_root_error::<YachError>);
 fn domains() -> Vec<DomainDescriptor<EventBus<YachBroadcast>>> {
     vec![
         // aves core domains
@@ -147,6 +157,7 @@ fn domains() -> Vec<DomainDescriptor<EventBus<YachBroadcast>>> {
         DomainDescriptor::for_domain::<UserDomain>("user"),
         DomainDescriptor::for_domain::<EnclaveDomain>("enclave"),
         DomainDescriptor::for_domain::<PublishingDomain>("publishing"),
+        DomainDescriptor::for_domain::<WorkshopDomain>("workshop"),
         // aves flow domain (must be last)
         DomainDescriptor::for_domain::<FlowDomain>("flow"),
     ]
@@ -165,6 +176,7 @@ fn agent_publications() -> Vec<DomainPublication<BusRpcContext, YachError>> {
         ("yach ticket", "ticket", TICKET_OPERATIONS.as_slice()),
         ("yach gate", "gate", GATE_OPERATIONS.as_slice()),
         ("yach publishing", "publishing", PUBLISHING_OPERATIONS.as_slice()),
+        ("yach workshop", "workshop", WORKSHOP_OPERATIONS.as_slice()),
         ("yach user", "user", USER_OPERATIONS.as_slice()),
         ("yach scripts", "scripts", &[]),
     ]
@@ -183,6 +195,8 @@ fn remote_operations() -> Vec<&'static [RequestOperationDescriptor<BusRpcContext
         .map(|domain| {
             if domain.route_slug == "project" {
                 REMOTE_PROJECT_OPERATIONS.as_slice()
+            } else if domain.route_slug == "workshop" {
+                &[]
             } else {
                 domain.operations
             }
@@ -215,7 +229,8 @@ impl YachBackend {
             .expect(labels::DEFAULT_JJ_AUTHOR_EMAIL_VALID);
         let mut jj_config = StackedConfig::with_defaults();
         jj_config.add_layer(jj_user_config);
-        let jj_settings = UserSettings::from_config(jj_config).expect(labels::DEFAULT_JJ_SETTINGS_VALID);
+        let jj_settings =
+            UserSettings::from_config_and_home_dir(jj_config, None).expect(labels::DEFAULT_JJ_SETTINGS_VALID);
         let workspace_hook = Arc::new(YachWorkspaceHook::new(config_path.clone(), jj_settings.clone()));
         let flow_workspace_hook = workspace_hook.clone();
         let workspace_hook_factory: FlowWorkspaceHookFactory = Arc::new(move |_| {
@@ -393,6 +408,14 @@ impl YachBackend {
             .service_reader::<dyn ProjectSudoService>()
             .get()
             .expect(labels::PROJECT_SERVICE_REQUIRED)
+    }
+
+    /// Returns the user-only Workshop service.
+    pub(crate) fn workshop_sudo_service(&self) -> Arc<dyn WorkshopSudoService> {
+        self.runtime
+            .service_reader::<dyn WorkshopSudoService>()
+            .get()
+            .expect(crate::application_ui::labels::workshop::SERVICE_PUBLISH_FAILED)
     }
 
     /// Returns the Ticket service for internal lifecycle events.

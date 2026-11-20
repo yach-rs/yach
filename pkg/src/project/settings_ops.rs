@@ -16,8 +16,28 @@ const LIST_PROJECT_SLOT_VALUES_SQL: &str = include_str!("queries/list_project_sl
 const UPSERT_PROJECT_PERMISSION_SET_SQL: &str = include_str!("queries/upsert_project_permission_set.sql");
 const LIST_PROJECT_PERMISSION_SETS_SQL: &str = include_str!("queries/list_project_permission_sets.sql");
 const FIND_PROJECT_PERMISSION_SET_SQL: &str = include_str!("queries/find_project_permission_set.sql");
+const LIST_SLOT_DEFINITIONS_SQL: &str = include_str!("queries/list_slot_definitions.sql");
 
 impl Actor {
+    pub(super) async fn list_slot_definitions(&self, project_id: String) -> Result<ProjectResponse, ProjectError> {
+        if self.load_project(&project_id).await?.is_none() {
+            return Err(ProjectError::NotFound);
+        }
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let mut rows = connection
+            .query(LIST_SLOT_DEFINITIONS_SQL, (project_id.as_str(),))
+            .await?;
+        let mut definitions = Vec::new();
+        while let Some(row) = rows.next().await? {
+            definitions.push(ProjectSlotDefinition {
+                name: row.get(0)?,
+                schema: serde_json::from_str(&row.get::<String>(1)?)?,
+            });
+        }
+        Ok(ProjectResponse::ProjectSlotDefinitionsListed { definitions })
+    }
+
     pub(super) async fn upsert_slot_definition(
         &self,
         project_id: String,

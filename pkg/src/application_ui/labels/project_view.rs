@@ -14,6 +14,8 @@ pub(crate) const RIVER: &str = "River";
 pub(crate) const CONTEXT: &str = "Context";
 pub(crate) const TERRAIN: &str = "Terrain";
 pub(crate) const MANAGE: &str = "Manage";
+pub(crate) const OPEN_MANAGE_COMMAND: &str = "Open project Manage";
+pub(crate) const OPEN_TERRAIN_COMMAND: &str = "Manage sharing in Terrain";
 pub(crate) const MANAGE_LOADING: &str = "Connecting to Sonya…";
 pub(crate) const MANAGE_FAILED: &str = "Could not connect to Sonya. Try again.";
 pub(crate) const MANAGE_RETRY: &str = "Retry";
@@ -55,8 +57,6 @@ pub(crate) fn public_id(id: &str) -> String {
     format!("Public ID: {id}")
 }
 pub(crate) const NO_ADMITTED_PEERS: &str = "No admitted peers.";
-pub(crate) const REACHABILITY_UNAVAILABLE: &str =
-    "Reachability is unavailable. Trust is recorded; liveness is not reported.";
 
 pub(crate) fn machine_fact(label: &str, value: &str) -> String {
     format!("{label}: {value}")
@@ -94,7 +94,6 @@ pub(crate) const CACHE_REFRESH_FAILED: &str = "Change saved, but the cache list 
 pub(crate) const CACHE_RETRY: &str = "Retry list";
 pub(crate) const CACHE_CLOSE: &str = "Close";
 pub(crate) const HERE: &str = "This machine";
-pub(crate) const LOCAL_LIVENESS_UNAVAILABLE: &str = "Online state: not reported.";
 pub(crate) const SONYA_KEY_UNAVAILABLE: &str = "Sonya key: not reported yet.";
 pub(crate) const CERTIFICATION_UNAVAILABLE: &str = "Machine certification: not reported.";
 pub(crate) const CERTIFIED: &str = "Machine key: certified.";
@@ -228,6 +227,140 @@ pub(crate) fn record_ticket(ticket: &str, stage: Option<u32>) -> String {
 pub(crate) fn record_ticket_project(name: &str, id: &str) -> String {
     format!("Project: {name} · {id}")
 }
+
+pub(crate) mod shared_stories {
+    pub(crate) const TITLE: &str = "Shared stories received";
+    pub(crate) const LOADING: &str = "Loading shared stories…";
+    pub(crate) const EMPTY: &str = "No shared stories are available.";
+    pub(crate) const FAILED: &str = "Shared stories could not be loaded.";
+    pub(crate) const OPEN: &str = "Open story";
+    pub(crate) const NEW_STORY: &str = "New story shared with you";
+    pub(crate) const PENDING: &str = "Download starts when you open this story.";
+    pub(crate) const READY: &str = "Downloaded; available offline.";
+    pub(crate) const UNAVAILABLE: &str = "This story is unavailable from its source right now.";
+    pub(crate) const REVOKED: &str = "If access is revoked, future updates stop; downloaded copies are not recalled.";
+    pub(crate) const UNATTESTED: &str = "Unattested";
+    pub(crate) const SIGNATURE_VALID: &str = "Reported evidence · signature valid; trust in its claims is separate.";
+    pub(crate) const SIGNATURE_INVALID: &str =
+        "Reported evidence · signature invalid; trust in its claims is separate.";
+    pub(crate) fn source(owner: &[u8; 32], project: &str, ticket: &str) -> String {
+        const DIGITS: &[u8; 16] = b"0123456789abcdef";
+        let mut owner_text = String::with_capacity(64);
+        for byte in owner {
+            owner_text.push(char::from(DIGITS[usize::from(*byte >> 4)]));
+            owner_text.push(char::from(DIGITS[usize::from(*byte & 15)]));
+        }
+        format!("Source owner: {owner_text} · project: {project} · ticket: {ticket}")
+    }
+
+    pub(crate) fn height(height: u64) -> String {
+        format!("Publication committed at height {height} · this does not indicate freshness")
+    }
+
+    pub(crate) fn execution(execution: &str, flow: &str) -> String {
+        format!("Execution: {execution} · flow: {flow}")
+    }
+
+    pub(crate) fn publication(operation: &str) -> String {
+        format!("Publication: {operation}")
+    }
+}
+
 pub const MOVE_HERE: &str = "Move here";
 pub const MOVE_HERE_PATH: &str = "Project folder";
 pub const MOVE_HERE_SAVED: &str = "Project folder bound.";
+
+pub(crate) mod terrain_sharing {
+    pub(crate) const TITLE: &str = "Project sharing";
+    pub(crate) const DISABLED: &str = "Sharing is off for this project.";
+    pub(crate) const ENABLING: &str = "Project sharing is being enabled…";
+    pub(crate) const ENABLE: &str = "Enable project sharing";
+    pub(crate) const ENABLE_LOCKED: &str = "Only the project owner can enable sharing.";
+    pub(crate) const FAILED: &str = "Could not load project sharing.";
+    pub(crate) const MEMBERS: &str = "Members";
+    pub(crate) const NO_MEMBERS: &str = "No committed members yet.";
+    pub(crate) const INVITE_MACHINE: &str = "Teammate machine key";
+    pub(crate) const INVITE: &str = "Invite machine";
+    pub(crate) const ACCEPTANCES: &str = "Waiting for your decision";
+    pub(crate) const NO_ACCEPTANCES: &str = "No pending acceptances.";
+    pub(crate) const APPROVE: &str = "Approve";
+    pub(crate) const DENY: &str = "Deny";
+    pub(crate) const REMOVE: &str = "Remove member";
+    pub(crate) const COPIES_WARNING: &str = "Downloaded copies cannot be recalled.";
+    pub(crate) const POWER: &str = "Total validator power";
+    pub(crate) const POWER_INSTRUCTIONS: &str = "Enter a member total here, then save beside that member.";
+    pub(crate) const SAVE_POWER: &str = "Save power";
+    pub(crate) const PROJECT_GRANT: &str = "Share project stories";
+    pub(crate) const TICKET_GRANT: &str = "Share ticket";
+    pub(crate) const GRANTS_NOT_CHECKED: &str = "Grant state not checked.";
+    pub(crate) const TICKETS_NOT_CHECKED: &str = "Ticket grants not checked.";
+    pub(crate) const PARTICIPATION_NOT_CHECKED: &str = "Your collective participation could not be checked.";
+    pub(crate) const REVOKE: &str = "Revoke";
+    pub(crate) const MY_SPLIT: &str = "My machine split";
+    pub(crate) const NO_CERTIFIED_MACHINES: &str = "No committed machines are available for this split.";
+    pub(crate) const MACHINES_NOT_CHECKED: &str = "Certified machines could not be checked; split edits are disabled.";
+    pub(crate) const SAVE_SPLIT: &str = "Save split";
+    pub(crate) const VALIDATOR: &str = "Validator";
+    pub(crate) const SHARING_ONLY: &str = "Sharing only";
+    pub(crate) const HALTED: &str = "New commits paused — history remains available.";
+    pub(crate) const NOT_CHECKED: &str = "Not checked";
+    pub(crate) const WRITE_FAILED: &str = "Could not save project sharing changes.";
+    pub(crate) const INVALID_MACHINE: &str = "Enter a valid paired machine key.";
+    pub(crate) const INVALID_POWER: &str = "Enter a whole number for validator power.";
+    pub(crate) const RULES_VERSION: &str = "Sharing policy version";
+    pub(crate) const OWNER_LOCKED: &str = "Only the project owner can change collective settings.";
+    pub(crate) const SPLIT_HINT: &str = "Enter one comma-separated weight for each listed machine.";
+    pub(crate) const INVALID_SPLIT: &str = "Enter a positive whole-number weight for each machine.";
+    pub(crate) const REGISTER_MACHINE: &str = "Admit this machine";
+    pub(crate) const SPLIT_REJECTED: &str = "The latest machine split was rejected.";
+    pub(crate) const SPLIT_COMMITTED: &str = "This machine split is committed.";
+    pub(crate) const CERTIFICATE_COMMITTED: &str = "This machine is committed to the collective.";
+    pub(crate) const CERTIFICATE_PENDING: &str = "This machine is locally admitted; commitment is pending.";
+    pub(crate) const CERTIFICATE_REJECTED: &str = "This machine's collective admission was rejected.";
+    pub(crate) const SPLIT_PENDING: &str = "This split is locally admitted; commitment is pending.";
+    pub(crate) const LOADING: &str = "Loading project sharing…";
+    pub(crate) const SET_POLICY: &str = "Set current sharing policy";
+}
+
+pub(crate) mod ticket_share {
+    pub(crate) const TITLE: &str = "Share this ticket";
+    pub(crate) const OPEN: &str = "Share";
+    pub(crate) const CLOSE: &str = "Close sharing";
+    pub(crate) const LOADING: &str = "Loading project members…";
+    pub(crate) const FAILED: &str = "Project members could not be checked. Try again.";
+    pub(crate) const RETRY: &str = "Retry";
+    pub(crate) const DISABLED: &str = "Project sharing is off. Enable it in the project's Terrain tab.";
+    pub(crate) const ENABLING: &str = "Project sharing is being enabled. Try again when it is ready.";
+    pub(crate) const MEMBERS: &str = "Committed project members";
+    pub(crate) const NO_MEMBERS: &str = "No other committed members are available.";
+    pub(crate) const GRANT: &str = "Share this ticket";
+    pub(crate) const REVOKE: &str = "Revoke ticket access";
+    pub(crate) const COPIES_WARNING: &str = "Downloaded copies cannot be recalled.";
+    pub(crate) const OWNER_ONLY: &str = "Only the ticket owner can change its grants.";
+    pub(crate) const GRANTS_NOT_CHECKED: &str = "Ticket access could not be checked; grant changes are disabled.";
+    pub(crate) const SAVE_FAILED: &str = "Could not update ticket access.";
+    pub(crate) const GRANT_PENDING: &str = "Grant locally admitted; committed outcome is pending.";
+    pub(crate) const GRANT_COMMITTED: &str = "Ticket access change committed.";
+    pub(crate) const PUBLISH: &str = "Publish";
+    pub(crate) const PUBLISH_PENDING: &str = "Publication launch requested; its outcome is pending.";
+    pub(crate) const OUTCOME_PENDING: &str = "Publication is still pending.";
+    pub(crate) const PUBLISH_COMPLETED: &str = "Publication completed.";
+    pub(crate) const PUBLISH_FAILED: &str = "The publication could not be started.";
+    pub(crate) const PUBLISH_SHARING_REQUIRED: &str = "Enable project sharing before using this publication action.";
+    pub(crate) const NOT_ACTIVE: &str = "This ticket is not active.";
+    pub(crate) const CURRENT_UNAVAILABLE: &str = "The current ticket entry is unavailable.";
+    pub(crate) const NOT_UPCOMING: &str = "The current publication is not upcoming.";
+    pub(crate) const NO_PUBLICATION: &str = "This ticket has no pinned publication.";
+    pub(crate) const PRIOR_WORK_MISSING: &str = "The publication needs earlier ticket work.";
+    pub(crate) const PRIOR_WORK_NOT_LANDED: &str = "Earlier ticket work must land before publication.";
+    pub(crate) const NETWORK_SHARING_UNAVAILABLE: &str = "Sharing membership could not be checked.";
+    pub(crate) const NETWORK_SHARING_DISABLED: &str = "Project sharing is not enabled.";
+    pub(crate) const NETWORK_SHARING_ENABLING: &str = "Project sharing is being enabled.";
+    pub(crate) const NETWORK_SHARING_ACTIVITY: &str = "Committed sharing invitations and decisions";
+    pub(crate) const NETWORK_SHARING_NOT_CHECKED: &str = "Committed invitation state could not be checked.";
+    pub(crate) const NETWORK_SHARING_EMPTY: &str = "No committed invitation or membership decision.";
+    pub(crate) const NETWORK_INVITATION_PENDING: &str = "Invitation awaiting acceptance";
+    pub(crate) const NETWORK_DECISION_PENDING: &str = "Acceptance awaiting the owner's decision";
+    pub(crate) const NETWORK_MEMBER_APPROVED: &str = "Membership approval committed";
+    pub(crate) const NETWORK_MEMBER_DECLINED: &str = "Membership denial committed";
+}

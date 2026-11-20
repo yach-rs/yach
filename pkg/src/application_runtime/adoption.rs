@@ -13,7 +13,7 @@ use tempfile::NamedTempFile;
 
 use crate::application_ui::labels::identity as labels;
 use crate::enclave::AdoptionKeyring;
-use crate::enclave::certificates::{PairingBundle, verify_certificates};
+use crate::enclave::certificates::{PairingBundle, verify_certificates, verify_creator_descriptor};
 use crate::user::{reset_for_adoption, write_adopted_user};
 use crate::utils::error::YachError;
 use crate::utils::migrations::apply_all_migrations;
@@ -60,6 +60,17 @@ pub(crate) fn persist_pairing_bundle(
             io::ErrorKind::InvalidData,
             labels::ADOPTION_BUNDLE_MISMATCH,
         ));
+    }
+    if let Some(bytes) = &bundle.creator_descriptor {
+        verify_creator_descriptor(&bundle.anchor, bytes).map_err(io::Error::other)?;
+        let signed: aves::coordination::SignedBody<aves::coordination::GenesisDescriptor> =
+            serde_json::from_slice(bytes).map_err(io::Error::other)?;
+        if signed.body.owner_user != bundle.user_id {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                labels::ADOPTION_BUNDLE_MISMATCH,
+            ));
+        }
     }
     match fs::symlink_metadata(config_dir.join(MARKER)) {
         Ok(_) => return Err(io::Error::from(io::ErrorKind::AlreadyExists)),
@@ -147,9 +158,21 @@ async fn recover_with_keyring(
             return Err(io::Error::new(io::ErrorKind::InvalidData, labels::ADOPTION_BUNDLE_MISMATCH).into());
         }
         verify_certificates(&bundle.anchor, bundle.user_id, &bundle.bindings, &bundle.unbindings)?;
+        if let Some(bytes) = &bundle.creator_descriptor {
+            verify_creator_descriptor(&bundle.anchor, bytes)?;
+            let signed: aves::coordination::SignedBody<aves::coordination::GenesisDescriptor> =
+                serde_json::from_slice(bytes).map_err(io::Error::other)?;
+            if signed.body.owner_user != bundle.user_id {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, labels::ADOPTION_BUNDLE_MISMATCH).into());
+            }
+        }
         if marker.phase == AdoptionPhase::Staged {
             apply_all_migrations(config_dir).await?;
-            keyring.clear()?;
+            if keyring.check_existing_descriptor(&bundle)? {
+                keyring.clear_root_only()?;
+            } else {
+                keyring.clear()?;
+            }
             reset_for_adoption(config_dir, marker.user_id).await?;
             marker.phase = AdoptionPhase::ResetDone;
             save_phase(config_dir, &marker)?;
@@ -219,6 +242,7 @@ mod tests {
                     earned_at: 123,
                 }],
             },
+            creator_descriptor: None,
         }
     }
 
@@ -234,6 +258,70 @@ mod tests {
         );
         let decoded: PairingBundle = serde_json::from_value(encoded).unwrap();
         assert_eq!(decoded.profile, original.profile);
+    }
+
+    #[test]
+    fn pairing_bundle_accepts_old_and_new_creator_descriptor_fields() {
+        let mut value = serde_json::to_value(bundle()).unwrap();
+        value.as_object_mut().unwrap().remove("creator_descriptor");
+        let old: PairingBundle = serde_json::from_value(value.clone()).unwrap();
+        assert!(old.creator_descriptor.is_none());
+        value["creator_descriptor"] = serde_json::json!([1, 2, 3]);
+        let new: PairingBundle = serde_json::from_value(value).unwrap();
+        assert_eq!(new.creator_descriptor, Some(vec![1, 2, 3]));
+    }
+
+    #[test]
+    fn descriptor_is_not_silently_discarded_during_adoption() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut incoming = bundle();
+        incoming.creator_descriptor = Some(vec![1, 2, 3]);
+        let peer = iroh::SecretKey::generate().public().into();
+        assert!(persist_pairing_bundle(directory.path(), peer, &incoming).is_err());
+        assert!(!directory.path().join(MARKER).exists());
+        assert!(!directory.path().join(BUNDLE).exists());
+    }
+
+    #[test]
+    fn verified_descriptor_is_pinned_during_import() {
+        use crate::enclave::certificates::CreatorDescriptorState;
+        use aves::coordination::{
+            AUTHORITY_RULES_VERSION, ChainKind, GenesisDescriptor, PublicKey, RegisteredTransaction,
+        };
+        let mut incoming = bundle();
+        let key = SigningKey::from_bytes(&[8; 32]);
+        let creator = PublicKey([4; 32]);
+        let body = GenesisDescriptor {
+            domain: incoming.anchor.domain,
+            kind: ChainKind::Personal,
+            owner_user: incoming.user_id,
+            owner_root: incoming.anchor.public_key,
+            creator_machine: creator,
+            initial_roster: vec![(creator, 1)],
+            rules_version: AUTHORITY_RULES_VERSION,
+        };
+        let mut preimage = GenesisDescriptor::PURPOSE.as_bytes().to_vec();
+        preimage.extend_from_slice(incoming.anchor.domain.as_bytes());
+        serde_json::to_writer(&mut preimage, &body).unwrap();
+        let signed = SignedBody {
+            body,
+            signer: incoming.anchor.public_key,
+            sig: key.sign(&preimage).to_bytes(),
+        };
+        incoming.creator_descriptor = Some(serde_json::to_vec(&signed).unwrap());
+        let directory = tempfile::tempdir().unwrap();
+        let peer = iroh::SecretKey::generate().public().into();
+        persist_pairing_bundle(directory.path(), peer, &incoming).unwrap();
+        let store = keyring_core::mock::Store::new().unwrap();
+        let keyring = AdoptionKeyring::isolated(store.clone());
+        keyring.import(&incoming).unwrap();
+        let bytes = store
+            .build("yach.enclave", "personal-creator-descriptor-v1", None)
+            .unwrap()
+            .get_secret()
+            .unwrap();
+        let state: CreatorDescriptorState = serde_json::from_slice(&bytes).unwrap();
+        assert!(matches!(state, CreatorDescriptorState::Joined { .. }));
     }
 
     #[test]

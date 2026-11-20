@@ -14,6 +14,43 @@ use crate::config_ui::ApplicationSettings;
 #[distributed_slice(COMMANDS)]
 static OPEN_SETTINGS: &dyn Command = &OpenSettings;
 
+#[distributed_slice(COMMANDS)]
+static OPEN_MACHINES_SETTINGS: &dyn Command = &OpenMachinesSettings;
+
+#[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
+#[action(namespace = yach, no_json)]
+pub(crate) struct OpenMachinesSettings;
+
+impl Command for OpenMachinesSettings {
+    fn id(&self) -> &'static str {
+        "yach.open-machines-settings"
+    }
+    fn label(&self) -> &'static str {
+        crate::application_ui::labels::workshop::REFINED_OPEN_MACHINES
+    }
+    fn scope(&self) -> CommandScope {
+        CommandScope::Global
+    }
+    fn default_shortcut(&self) -> Option<&'static str> {
+        None
+    }
+    fn menu(&self) -> Option<MenuPlacement> {
+        None
+    }
+    fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
+        install_handler::<OpenMachinesSettings>(root, cx)
+    }
+    fn execute(
+        &self,
+        shell: &mut YachUserInterface,
+        _: CommandContext,
+        window: &mut Window,
+        cx: &mut Context<YachUserInterface>,
+    ) {
+        shell.open_machines_settings(window, cx);
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
 #[action(namespace = yach, no_json)]
 pub(crate) struct OpenSettings;

@@ -1,0 +1,1 @@
+SELECT t.id, t.intent_id, t.payload_json, t.payload_version, t.source_json, t.baseline_json, t.flow_id, t.execution_id, t.status, t.flow_outcome, t.comparison_outcome, t.result_json, t.observed_json, t.projected_json, t.attribution_json, t.created_at, t.updated_at FROM workshop_trials t WHERE t.id = ?1;

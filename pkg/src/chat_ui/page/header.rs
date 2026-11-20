@@ -24,10 +24,11 @@ use crate::{
         theme::ticket_heading,
     },
     chat_ui::view_model::ProblemKind,
+    project::{SonyaScope, SonyaScopeSession},
     ticket::{Ticket, TicketReadView},
 };
 
-/// The project and ticket a saved session works on, when it is one of a ticket's stage sessions.
+/// The project and ticket a saved session works on.
 #[derive(Clone)]
 pub(super) struct SessionLink {
     label: String,
@@ -40,8 +41,11 @@ impl SessionLink {
     }
 }
 
-/// Maps each ticket stage's session to its project and ticket.
-pub(super) fn session_links(views: Vec<TicketReadView>) -> HashMap<DiscussSessionId, SessionLink> {
+/// Maps stage and ticket Sonya sessions to their project and ticket.
+pub(super) fn session_links(
+    views: Vec<TicketReadView>,
+    associations: &[SonyaScopeSession],
+) -> HashMap<DiscussSessionId, SessionLink> {
     let mut links = HashMap::new();
     for view in views {
         let label = labels::session_link(&view.project_name, &view.ticket.title);
@@ -58,6 +62,17 @@ pub(super) fn session_links(views: Vec<TicketReadView>) -> HashMap<DiscussSessio
                     ticket: view.ticket.clone(),
                 },
             );
+        }
+        for association in associations {
+            if matches!(&association.scope, SonyaScope::Ticket { ticket_id } if ticket_id == &view.ticket.id) {
+                links.insert(
+                    association.session_id,
+                    SessionLink {
+                        label: label.clone(),
+                        ticket: view.ticket.clone(),
+                    },
+                );
+            }
         }
     }
     links

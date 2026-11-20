@@ -51,7 +51,10 @@ pub(super) struct TerminalView {
     pub(super) session: TerminalSession,
     pub(super) focus: FocusHandle,
     pub(super) bounds: Bounds<Pixels>,
+    pub(super) grid_origin: Point<Pixels>,
     pub(super) cell: Size<Pixels>,
+    pub(super) menu_frame: bool,
+    pub(super) status_bar: bool,
     selecting: bool,
     scroll_delta: f32,
     mouse_button: Option<u8>,
@@ -106,9 +109,11 @@ impl TerminalView {
             }
         });
 
-        let (font_family, font_size) = {
+        let (font_family, font_size, menu_frame, status_bar) = {
             let current = changes.borrow_and_update();
-            Self::typography(current.as_ref().unwrap_or(&initial), cx)
+            let settings = current.as_ref().unwrap_or(&initial);
+            let (family, size) = Self::typography(settings, cx);
+            (family, size, settings.allow_menu_flyover, settings.show_status_bar)
         };
         let settings_task = cx.spawn(async move |this, cx| {
             while changes.changed().await.is_ok() {
@@ -117,9 +122,21 @@ impl TerminalView {
                     && this
                         .update(cx, |view, cx| {
                             let (family, size) = Self::typography(&settings, cx);
-                            if (view.font_family.as_ref(), view.font_size) != (family.as_ref(), size) {
+                            if (
+                                view.font_family.as_ref(),
+                                view.font_size,
+                                view.menu_frame,
+                                view.status_bar,
+                            ) != (
+                                family.as_ref(),
+                                size,
+                                settings.allow_menu_flyover,
+                                settings.show_status_bar,
+                            ) {
                                 view.font_family = family;
                                 view.font_size = size;
+                                view.menu_frame = settings.allow_menu_flyover;
+                                view.status_bar = settings.show_status_bar;
                                 cx.notify();
                             }
                         })
@@ -134,7 +151,10 @@ impl TerminalView {
             session,
             focus: cx.focus_handle(),
             bounds: Bounds::default(),
+            grid_origin: point(px(0.0), px(0.0)),
             cell: size(px(8.0), px(18.0)),
+            menu_frame,
+            status_bar,
             selecting: false,
             scroll_delta: 0.0,
             mouse_button: None,
@@ -256,8 +276,8 @@ impl TerminalView {
     /// The zero-based viewport cell under a window point, clamped to the grid.
     fn cell_at(&self, point: Point<Pixels>) -> (usize, usize) {
         let grid = self.session.grid().lock();
-        let row = (f32::from(point.y - self.bounds.top()) / f32::from(self.cell.height)).floor() as i32;
-        let column = (f32::from(point.x - self.bounds.left()) / f32::from(self.cell.width)).floor() as i32;
+        let row = (f32::from(point.y - self.grid_origin.y) / f32::from(self.cell.height)).floor() as i32;
+        let column = (f32::from(point.x - self.grid_origin.x) / f32::from(self.cell.width)).floor() as i32;
         (
             column.clamp(0, grid.columns().max(1) as i32 - 1) as usize,
             row.clamp(0, grid.screen_lines().max(1) as i32 - 1) as usize,
@@ -537,7 +557,7 @@ impl EntityInputHandler for TerminalView {
     ) -> Option<Bounds<Pixels>> {
         let cursor = self.session.grid().lock().cursor();
         Some(Bounds::new(
-            self.bounds.origin
+            self.grid_origin
                 + point(
                     self.cell.width * cursor.pos.col.0,
                     self.cell.height * cursor.pos.row.0 as f32,

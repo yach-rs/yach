@@ -2,7 +2,7 @@
 title: User Domain
 description: Per-profile bus domain owning identity, unlocks with Sonya's recorded reasons, first-touch progress, and the durable Bill 01 reader that auto-grants Flows on the first qualifying gate decision.
 type: architecture
-updated: 2026-11-17
+updated: 2026-11-19
 references:
   - pkg/src/user/domain.rs
   - pkg/src/user/handle.rs
@@ -29,8 +29,10 @@ User is the per-profile bus domain. One record, cross-project. Holds the user's 
 - `display_name`, `avatar_letter`, `identity_collected` — captured during first touch through the public `setIdentity` op. `avatar_letter` must be exactly one non-whitespace character; invalid input returns `UserError::InvalidInput`.
 - `unlocked_views: BTreeSet<ViewKey>` — `Now`, `Flows`, `River`, `Context`, `Terrain`. Once unlocked, a view stays unlocked in every project.
 - `visited_views: BTreeSet<ViewKey>` — drives the new-dot indicator on newly unlocked tabs.
-- `bills: Vec<Bill>` — each `Bill { number, reason, earned_at, celebration_shown }`. `BillNumber` is `Bill01 | Bill02s | Bill02r | Bill02c`; `view()` maps each to its primary `ViewKey` (Bill01→Flows, Bill02s→Context, Bill02r→River, Bill02c→Terrain). The `grant` function also inserts `ViewKey::Now` when granting any Bill other than Bill01, so the first Bill 02 unlocks both its primary view and Now. Any non-Bill01 grant also recomputes `identity_collected` from whether `display_name` and `avatar_letter` are both set.
+- `bills: Vec<Bill>` — each `Bill { number, reason, earned_at, scene, celebration_shown }`. `scene: Option<BillScene>` is the retained artwork: `Bill01` is `Welcome`; others are a deterministic blake3 function of `number` and `earned_at` only, assigned on grant. A legacy `None` is normalized to the same value on the next user-state write, and `Bill::scene()` returns the stored value or that deterministic assignment. `BillNumber` has nine variants: `Bill01`, `Bill02s`, `Bill02r`, `Bill02c`, and the five Workshop room Bills `Bill03Stages`, `Bill03Tasks`, `Bill03Publication`, `Bill03Context`, `Bill03Terrain`. `unlock()` maps Bill01→Flows, Bill02s→Context, Bill02r→River, Bill02c→Terrain, and each `Bill03*` to its `WorkshopRoom`. There is no Bill 04 variant. The `grant` function also inserts `ViewKey::Now` when granting any Bill other than Bill01, so the first Bill 02 unlocks both its primary view and Now. Any non-Bill01 grant also recomputes `identity_collected` from whether `display_name` and `avatar_letter` are both set.
 - `first_touch: FirstTouch` — independent facts: `provider_connected`, `existing_profile_observed`, `finished`, `welcome_session_id: Option<DiscussSessionId>`, `selected_provider`, `project_id`. **Configuration is not connection.** A provider entry in the `discuss` Config section is "configured"; only a recorded live welcome session is evidence of "connected".
+
+`day_briefing: Option<DayBriefing>` (`#[serde(default)]`) is the latest-only saved My Day briefing; see [Day briefing](#day-briefing).
 
 `DiscussSessionId` is typed (from `corv`); the persisted form is validated at deserialization, so malformed stored identity surfaces as a typed failure rather than silently counting as incomplete progress.
 
@@ -38,7 +40,7 @@ User is the per-profile bus domain. One record, cross-project. Holds the user's 
 
 `UserSudoService` is generated from `UserRequestPayload`. Two tiers:
 
-- **Public (agent MCP, Sonya's tools):** `getUserState`, `setIdentity`, `grantUnlock { bill, reason }`, `grantEverything { reason }`, `recordProviderConnected`, `recordWelcomeSession`, `selectFirstTouchProvider`, `recordFirstTouchProject`, `recordExistingProfile`, `finishFirstTouch`. The unlock authority is Sonya's — she grants Bills with her reason, and the reason is durably recorded alongside the Bill.
+- **Public (agent MCP, Sonya's tools):** `getUserState`, `setIdentity`, `grantUnlock { bill, reason }`, `grantEverything { reason }`, `recordProviderConnected`, `recordWelcomeSession`, `selectFirstTouchProvider`, `recordFirstTouchProject`, `recordExistingProfile`, `finishFirstTouch`, `saveDayBriefing`. `saveDayBriefing` has no principal check in this domain: any agent session with application MCP enabled, and any authenticated admitted peer, can call it. It writes only the briefing record, with no unlock, gate, or custody authority. The unlock authority is Sonya's — she grants Bills with her reason, and the reason is durably recorded alongside the Bill.
 - **Privileged (`#[privileged]`, `#[serde(skip)]`):** `MarkCelebrationShown`, `MarkViewVisited`. These are application-owned bookkeeping — not an agent action — so they are sudo-only. The shell's celebration overlay and new-dot tracking call these after display.
 
 The F10 reviewer proposal to move the onboarding bookkeeping ops (`recordProviderConnected`, `recordWelcomeSession`, `recordExistingProfile`, `finishFirstTouch`) to privileged was **declined by the user**: these are progress records, not authentication or security boundaries.
@@ -57,9 +59,25 @@ Votes are not decisions. The Gate keeps the user's and the agents' YES/NO **vote
 
 A `no` vote never closes a ticket. It withdraws that reviewer's possible approval, so a rule is only blocked once the remaining possible approvals can no longer reach its threshold — one `no` in a one-of-three rule still leaves two. When the policy as a whole can no longer be satisfied the gate reads as blocked, the ticket holds the stage and the chief of staff is asked to reconcile it. Ending a ticket's remaining work is the user's `CancelTicket` action, not a vote.
 
-When `GetUserState` runs, the actor first runs `qualifying_decision` (before opening the database), then loads state in a transaction; if a qualifying decision exists, it calls the shared `grant` function (a no-op when Flows is already unlocked), writes only if state changed, commits, then sends `UserBroadcast::UnlockChanged { views: [Flows], bills: [Bill01] }`. The broadcast is the shell's single source for enabling tabs and triggering the Bill 01 celebration.
+When `GetUserState` runs, the actor first runs `qualifying_decision` (before opening the database), then loads state in a transaction; if a qualifying decision exists, it calls the shared `grant` function (a no-op when Flows is already unlocked), writes only if state changed, commits, then sends `UserBroadcast::UnlockChanged { views: [Flows], bills: [Bill01] }` only when Bill 01 was newly granted in that call. A state change without a new Bill 01, such as scene normalization, sends `StateChanged` instead. The `UnlockChanged` broadcast is the shell's single source for enabling tabs and triggering the Bill 01 celebration.
 
 **Live + durable.** The broadcast is not durable — a crash between decision and grant could lose the live notification — so the reader runs again on every `GetUserState`. Per source, a missed broadcast or restart does not by itself drop the unlock: each `GetUserState` replays qualifying decisions and grants idempotently (this path has no direct test, see Accepted unresolved). This is Yach-side reconciliation through a new read-only Gate query `ListUnlockCandidates` (added in this work, `pkg/src/gate/queries/unlock_candidates.sql`, paginated by rowid with a fixed limit of 128) and the existing `TicketSudoService::is_just_do_it_stage` reader.
+
+Room Bills (`Bill03*`) are not granted by the views path. They are awarded only by `AwardRoomBill` after Workshop verifies durable evidence; see [Workshop room Bills](../concepts/workshop-room-bills.md).
+
+## Day briefing
+
+`saveDayBriefing` (public mutation) stores `DayBriefing { saved_at, greeting, waiting, waiting_note, moved, handled }` as latest-only state. The input carries no timestamp; the actor stamps `saved_at` in seconds and returns `UserError::Clock` if the clock fails.
+
+Validation (`validate_day_briefing`) returns `UserError::InvalidInput` when:
+
+- `greeting` is outside 1–2,000 characters, or `handled` outside 1–4,000.
+- `waiting_note` exceeds 400 characters, or is non-empty exactly when `waiting` is empty.
+- A waiting row has an empty or oversize summary (1–400), an empty or oversize `project_id` or `ticket_id` (≤128), or `stage_number` 0.
+- A moved row has an empty or oversize summary (1–400) or an empty or oversize `project_id`.
+- There are more than 20 waiting rows or more than 40 moved rows.
+
+Each waiting row binds `ticket_id`, `stage_number`, and `execution_id`, so the overlay can refuse to act on a different stage. A successful save emits `StateChanged`.
 
 ## Broadcasts
 
@@ -108,3 +126,4 @@ The shell reads `GetUserState` at boot (`shell/view.rs`, around lines 694-730) a
 - [Ticket domain](ticket-domain.md) — `IsJustDoItStage` and the durable just-do-it marker.
 - [Ticket canvases](../concepts/ticket-canvases.md) — the unlocked canvas surfaces that appear once views unlock.
 - [Overlay lifecycle](overlay-lifecycle.md) — the celebration overlay coordinated by the existing manager.
+- [Project sharing](project-sharing.md) — personal-chain initialization feeds sharing; see its chains section.

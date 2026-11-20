@@ -2,7 +2,7 @@
 title: Ticket Domain
 description: Bus domain owning the durable ordered ticket sequence, its per-run child Flow identity, stage launch, gate review dispatch, and the settle/landing chain that hands finished work to Project.
 type: architecture
-updated: 2026-11-17
+updated: 2026-11-19
 references:
   - pkg/src/ticket/domain.rs
   - pkg/src/ticket/handle.rs
@@ -29,6 +29,10 @@ references:
   - pkg/src/gate/policy.rs
   - pkg/src/project/stage_review.rs
   - pkg/migrations/0067_gate_quorum.sql
+  - pkg/src/ticket/arrangement.rs
+  - pkg/migrations/0073_ticket_arrangement.sql
+  - pkg/migrations/0074_ticket_work_instruction.sql
+  - pkg/migrations/0075_interactive_instruction_state.sql
 ---
 
 Ticket is the Yach bus domain that owns a **durable ordered sequence of stages**. Each stage is a fixed (child Flow, gate) pair with no upper stage limit; the last entry may be an ungated publication. The ticket itself is **not** an Aves Flow and carries no wrapper node kinds. Aves Flow's runtime executes every stage as a regular child Flow.
@@ -37,7 +41,7 @@ Ticket is the Yach bus domain that owns a **durable ordered sequence of stages**
 
 `TicketDomain` targets `"ticket"`; requests are `TicketRequestPayload` → `TicketResponse`, errors `TicketError`. Outbound broadcasts: `TicketCreated`, `TicketChanged`, `SessionChanged`, `FlowCapabilitiesChanged`, `GlobalCapabilitiesChanged`.
 
-**Public**: `CreateTicket`, `CreateJustDoIt`, `SetUpcomingStages`, `SetStagePlacement`, `RefreshStageBase`, `GetTicket`, `CurrentGateTarget`, `GetTicketRecord`, `ListTickets`, `ListTicketViews`, `GetTicketDetail`, `UpsertTicketValue`, `LaunchCurrentStage`, `RetryReview`, `RequestMessagingApproval`, `GetSessionDriver`, plus permission-set and capability operations.
+**Public**: `CreateTicket`, `CreateJustDoIt`, `SetUpcomingStages`, `SetStagePlacement`, `RefreshStageBase`, `SetTicketOrder`, `ListTicketOrder`, `GetTicket`, `CurrentGateTarget`, `GetTicketRecord`, `ListTickets`, `ListTicketViews`, `GetTicketDetail`, `UpsertTicketValue`, `LaunchCurrentStage`, `RetryReview`, `RequestMessagingApproval`, `GetSessionDriver`, plus permission-set and capability operations.
 
 **Privileged** (`#[serde(skip)]`, `#[privileged(reason = "...")]`): `CancelTicket` and `ApproveStage` (user-only), `CaptureTicketValues`, `CaptureLanding`, `ReadPublicationContext` (publishing verifies the actual publication execution), `RecoverMissingStage`, `ReconcileSequences` (startup), `IsJustDoItStage`, `HandOverSession` / `TakeBackSession` (user-only), `RecordJoinOutcome` / `GetJoinOutcome`, `ListProjectTicketIds`, the Flow-driven `StartInteractiveSession` / `TickInteractiveSession` / `CancelInteractiveSession` / `RecordInteractiveFailure` / `GetInteractiveSessionRoot`, and `AttachProjectCapabilities`.
 
@@ -45,9 +49,9 @@ Ticket is the Yach bus domain that owns a **durable ordered sequence of stages**
 
 ## Sequence shape
 
-`SequenceDefinition` is `Stage { stage: StageDefinition }` or `Publication { child: ChildSource }`. Publications have no gate and must be the final entry. A stage's gate is a **policy selection**, `GatePolicySelection::{UserOpen, Quorum { policy_id }}` — not a node kind and not a two-value rule. `ChildSource` is `Referenced { flow_id }` | `Agent { config }` | `Interactive { config }`.
+`SequenceDefinition` is `Stage { stage: StageDefinition }` or `Publication { child: ChildSource }`. Publications have no gate and must be the final entry. A stage's gate is a **policy selection**, `GatePolicySelection::{UserOpen, Quorum { policy_id }}` — not a node kind and not a two-value rule. `ChildSource` is `Referenced { flow_id }` | `Agent { config }` | `Interactive { config }` | `Pinned { definition, provenance }`. `Pinned` is how a Workshop stage link supplies its child: `compose_child` copies the pinned definition to a fresh child FlowId at revision 1 with `automatic_enabled = false` (`pkg/src/ticket/compose.rs`). See [Workshop links and adoption](../concepts/workshop-links-and-adoption.md). A publication's Workshop pin is stored in `tickets.publication_pin_json` (migration `0071_publication_pins.sql`).
 
-`Ticket` is a plain struct with `id`, `project_id`, `title`, `state` (Active | Cancelling { request_id } | Closed), `current_stage` cursor, and ordered `Vec<TicketEntry>`. Each entry carries `stage_number`, `definition`, `status: EntryStatus` (Upcoming | Running | LaunchFailed | Finished { outcome } | NeverStartedDeclined | NeverStartedCancelled), optional `child_flow_id` and `execution_id`, optional `session_id` and `session_state`, optional `launch_failure`, optional `sequence_state`, optional `reopen_reason`.
+`Ticket` is a plain struct with `id`, `project_id`, `title`, `state` (Active | Cancelling { request_id } | Closed), `current_stage` cursor, ordered `Vec<TicketEntry>`, and optional `work_instruction`. Each entry carries `stage_number`, `definition`, `status: EntryStatus` (Upcoming | Running | LaunchFailed | Finished { outcome } | NeverStartedDeclined | NeverStartedCancelled), optional `child_flow_id` and `execution_id`, optional `session_id` and `session_state`, optional `launch_failure`, optional `sequence_state`, optional `reopen_reason`.
 
 The stage list is replaceable only via `SetUpcomingStages` while stages are unstarted — running and finished stages are frozen. There is no live Flow-graph rebase or successor orchestration. An upcoming stage of an active ticket can be placed on an admitted paired machine; absent placement means local execution. Remote placement records the project's committed base. Placement is frozen once launch is claimed, and changing it is refused during an in-flight launch.
 
@@ -128,9 +132,33 @@ The returned execution is reconciled through Project's `prepare_stage_review_wor
 
 `values::upsert` validates a candidate value against the project's `ProjectSlotDefinition` schema via `validate_slot_value` before writing to `ticket_values`. `capture::landing_capture` returns the ticket's project id and current values keyed by a specific `(flow_id, execution_id)`; multiple rows for the same run produce `LaunchAmbiguous`.
 
+## Ticket arrangement
+
+`ticket_arrangements (project_id, group_key, ticket_id, position)` stores the user's drag order for the `needs_you` and `in_flight` groups. `SetTicketOrder` replaces one group transactionally and returns the stored order. `ListTicketOrder` returns both groups for a project. Both are public user operations, not privileged.
+
+Readers merge on read: stored ids first in stored position, then group members absent from the store in view order. Stored ids no longer in the group are ignored, and the next write for that group prunes them. The order is per machine, in the local `yach.db`.
+
+## Work instruction
+
+- `tickets.work_instruction` (nullable, migration `0074`) is the durable fact. `Ticket.work_instruction` is `#[serde(default)]`, so older shape snapshots decode unchanged. The shape file is never the storage.
+- `CreateTicket` and `CreateJustDoIt` carry the instruction. `CreateTicket` also honours `creation_key` dedupe. An empty instruction never launches.
+- **Eligibility** (`instruction_eligibility` in `compose.rs`) applies to configured-flow children only. Eligible shapes: a root `AgentNode`, or a root `Sequence` whose first entered child, descending through nested `Sequence`s, is an `AgentNode`. Every other shape is `Ineligible`. `Interactive` children are excluded by construction and use the Just do it path.
+- Refusals are typed: `InstructionIneligible` at create and launch, and `InstructionIneligibleAtComposition` when a mutable `Referenced` child fails the re-check.
+- **Compose injection**: `compose_child` writes the instruction into the composed child's blackboard and its `AgentNode` input binding. The authored source flow is never mutated.
+
+**Known gap (review-01 F1, declined by the user):** `SetUpcomingStages` replacements are not re-validated for instruction eligibility. `shape::replace` checks policies only, so an ineligible replacement can run on an instructed ticket. No fix is scheduled.
+
+## Just do it delivery
+
+Just do it runs one `ChildSource::Interactive` session with one gate. Its instruction is delivered as the session's first user turn, not through a graph.
+
+- `ticket_interactive_sessions.instruction_state` (migration `0075`) moves through one compare-and-set claim to `claimed`. Only the claim winner sends the composed first turn through Discuss, once. It is never resent.
+- A read-only reconcile follows. A matching turn completes delivery. Otherwise the state is an explicit unknown that needs manual recovery. A failed read retries the read only, never the send.
+- **Locality**: an instruction-bearing interactive stage refuses remote placement in `setStagePlacement` and remote or delegated launch before any side effect, with `InteractiveInstructionLocalOnly`. Delegated behaviour for other tickets is unchanged.
+
 ## Persistence summary
 
-Durable state lives in the shared Yach database and per-ticket Parquet shape files under `<config_dir>/ticket_shapes/<id>.parquet`. Key tables: `tickets`, `ticket_stages`, `ticket_stage_launches`, `ticket_stage_sequence_state`, `ticket_landing_dispositions`, `ticket_stage_settle`, `ticket_values`, `flow_permission_grants`, `ticket_interactive_sessions`, `ticket_reopen_sources`, `ticket_shape_history`, `session_tracker`, `session_join_outcomes`, `session_handoff_attempts`, `ticket_interrupted_runs`, `ticket_decision_delivery`, `flow_completions`, plus the gate tables `gate_roles`, `gate_role_assignments`, `gate_quorum_policies`, `gate_quorum_policy_rules`, `gate_votes`, `gate_openings`, `gate_instances` and the ticket-side `ticket_review_attempts`, `ticket_reconciliation_sessions`. `read_model.rs` joins these into `TicketReadView`, `TicketDetail`, and `TicketCanvasScripts`; `record_levels.rs` exposes `TicketRecordView`; `shape.rs` owns the Parquet writer and the unstarted-suffix replacement rules.
+Durable state lives in the shared Yach database and per-ticket Parquet shape files under `<config_dir>/ticket_shapes/<id>.parquet`. Key tables: `tickets` (including `work_instruction`), `ticket_arrangements`, `ticket_stages`, `ticket_stage_launches`, `ticket_stage_sequence_state`, `ticket_landing_dispositions`, `ticket_stage_settle`, `ticket_values`, `flow_permission_grants`, `ticket_interactive_sessions`, `ticket_reopen_sources`, `ticket_shape_history`, `session_tracker`, `session_join_outcomes`, `session_handoff_attempts`, `ticket_interrupted_runs`, `ticket_decision_delivery`, `flow_completions`, plus the gate tables `gate_roles`, `gate_role_assignments`, `gate_quorum_policies`, `gate_quorum_policy_rules`, `gate_votes`, `gate_openings`, `gate_instances` and the ticket-side `ticket_review_attempts`, `ticket_reconciliation_sessions`. `read_model.rs` joins these into `TicketReadView`, `TicketDetail`, and `TicketCanvasScripts`; `record_levels.rs` exposes `TicketRecordView`; `shape.rs` owns the Parquet writer and the unstarted-suffix replacement rules.
 
 ## Failure boundary
 

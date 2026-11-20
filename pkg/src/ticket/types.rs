@@ -1,6 +1,6 @@
 use aves::auth::AvesAuthError;
 use aves::bus::DispatchContextError;
-use aves::flow::{FlowError, FlowExecutionId, FlowId};
+use aves::flow::{FlowDefinition, FlowError, FlowExecutionId, FlowId};
 use aves::runtime::GeneratedCallError;
 use aves::utils::database::DatabaseError;
 use corv::DiscussSessionId;
@@ -20,16 +20,69 @@ use crate::project::ProjectError;
 #[serde(transparent)]
 pub struct TicketId(pub String);
 
+/// The durable identity of a launched stage.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum StageLaunch {
+    /// A regular child flow execution.
+    Execution {
+        #[schemars(with = "String")]
+        flow_id: FlowId,
+        execution_id: FlowExecutionId,
+    },
+    /// The ticket-owned Sonya conversation.
+    Conversation { session_id: DiscussSessionId },
+}
+
+/// Dashboard group whose ticket order is independently persisted.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum TicketGroup {
+    /// Tickets requiring the user's attention.
+    NeedsYou,
+    /// Tickets currently in flight.
+    InFlight,
+}
+
+impl TicketGroup {
+    pub(super) fn database_key(self) -> &'static str {
+        match self {
+            Self::NeedsYou => "needs_you",
+            Self::InFlight => "in_flight",
+        }
+    }
+}
+
+/// Stored ticket orders for both dashboard groups in one project.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct TicketOrders {
+    pub needs_you: Vec<TicketId>,
+    pub in_flight: Vec<TicketId>,
+}
+
 /// The project record referenced by a Ticket.
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(transparent)]
 pub struct ProjectId(pub String);
+
+/// Workshop publication configuration captured at ticket creation.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct PublicationPin {
+    pub adoption_id: Uuid,
+    pub work_item_id: Uuid,
+    pub revision: i64,
+    pub destination: String,
+    pub node_kind: String,
+    pub node_configuration: serde_json::Value,
+}
 
 /// The ticket and project authorized for a publication execution.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 pub struct PublicationContext {
     pub ticket_id: TicketId,
     pub project_id: ProjectId,
+    #[serde(default)]
+    pub publication_pin: Option<PublicationPin>,
 }
 
 /// Configuration for the existing non-interactive agent actor.
@@ -60,7 +113,16 @@ pub struct InteractiveConfig {
     pub tooling: corv::SessionLaunchConfig,
 }
 
-/// A regular Flow source, either referenced or composed at launch.
+/// The accepted Workshop revision from which a child was captured.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkshopProvenance {
+    pub adoption_id: Uuid,
+    pub work_item_id: Uuid,
+    pub revision: i64,
+}
+
+/// A stage's Flow source or execution-free conversation.
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ChildSource {
@@ -68,10 +130,20 @@ pub enum ChildSource {
         #[schemars(with = "String")]
         flow_id: FlowId,
     },
+    /// An immutable full child definition captured from accepted Workshop Work; never re-resolved.
+    Pinned {
+        definition: FlowDefinition,
+        #[serde(default)]
+        provenance: Option<WorkshopProvenance>,
+    },
     Agent {
         config: AgentConfig,
     },
     Interactive {
+        config: InteractiveConfig,
+    },
+    /// A ticket-owned conversation that never launches a child Flow.
+    Conversation {
         config: InteractiveConfig,
     },
 }
@@ -211,6 +283,27 @@ pub enum InteractiveSessionState {
     Ready,
 }
 
+/// Durable delivery status for an interactive session's work instruction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum InstructionState {
+    Ready,
+    Claimed,
+    Sent,
+    Unknown,
+}
+
+impl InstructionState {
+    pub(super) fn database_key(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::Claimed => "claimed",
+            Self::Sent => "sent",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 /// Persisted, non-stringly classification of a failed launch attempt.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -310,6 +403,9 @@ pub struct Ticket {
     pub id: TicketId,
     pub project_id: ProjectId,
     pub title: String,
+    /// The full work instruction supplied when the ticket was created.
+    #[serde(default)]
+    pub work_instruction: Option<String>,
     pub state: TicketState,
     pub current_stage: u32,
     pub entries: Vec<TicketEntry>,
@@ -373,6 +469,12 @@ pub enum TicketShapeError {
 /// Failures validating or persisting a ticket and its immutable shape.
 #[derive(Debug, Error, specta::Type)]
 pub enum TicketError {
+    /// A ticket order cannot contain the same ticket more than once.
+    #[error("{}", labels::DUPLICATE_TICKET_ORDER)]
+    DuplicateTicketOrder,
+    /// A ticket order exceeds the range of stored positions.
+    #[error("{}", labels::TICKET_ORDER_TOO_LARGE)]
+    TicketOrderTooLarge,
     /// The flow is not the current final publication.
     #[error("{}", labels::NOT_PUBLICATION)]
     NotPublication,
@@ -410,6 +512,27 @@ pub enum TicketError {
     StageRequired,
     #[error("{}", labels::PUBLICATION_POSITION_INVALID)]
     PublicationPositionInvalid,
+    /// The publication child does not match the pin.
+    #[error("{}", labels::PUBLICATION_PIN_MISMATCH)]
+    PublicationPinMismatch,
+    /// A stage cannot safely receive the supplied work instruction.
+    #[error("{}", labels::INSTRUCTION_INELIGIBLE)]
+    InstructionIneligible,
+    /// A referenced stage became ineligible before composition.
+    #[error("{}", labels::INSTRUCTION_INELIGIBLE_AT_COMPOSITION)]
+    InstructionIneligibleAtComposition,
+    /// A conversation cannot be composed as a child Flow.
+    #[error("{}", labels::CONVERSATION_NOT_FLOW)]
+    ConversationNotFlow,
+    /// The shape editor cannot create or alter conversation stages.
+    #[error("{}", labels::CONVERSATION_SHAPE_CREATION_NOT_ALLOWED)]
+    ConversationShapeCreationNotAllowed,
+    /// A conversation stage has no execution to place on another machine.
+    #[error("{}", labels::CONVERSATION_PLACEMENT_LOCAL_ONLY)]
+    ConversationPlacementLocalOnly,
+    /// An instruction-bearing interactive stage cannot run on another machine.
+    #[error("{}", labels::INTERACTIVE_INSTRUCTION_LOCAL_ONLY)]
+    InteractiveInstructionLocalOnly,
     #[error("{}", labels::TITLE_REQUIRED)]
     TitleRequired,
     #[error("{}", labels::NOT_FOUND)]
@@ -459,6 +582,9 @@ pub enum TicketError {
     /// Approval requires terminal evidence for the exact child execution.
     #[error("{}", labels::WORK_NOT_FINISHED)]
     WorkNotFinished,
+    /// The requested approval does not identify the current stage's work.
+    #[error("{}", labels::APPROVAL_RUN_MISMATCH)]
+    ApprovalRunMismatch,
     /// A different landing decision was already settled for this execution.
     #[error("{}", labels::LANDING_DISPOSITION_CONFLICT)]
     LandingDispositionConflict,
@@ -508,6 +634,8 @@ impl rspc::Error for TicketError {
 impl TicketError {
     pub(crate) fn rpc_code(&self) -> &'static str {
         match self {
+            Self::DuplicateTicketOrder => "duplicate_ticket_order",
+            Self::TicketOrderTooLarge => "ticket_order_too_large",
             Self::NotPublication => "not_publication",
             Self::PublicationExecutionMismatch => "publication_execution_mismatch",
             Self::PublicationPreviousUnsettled => "publication_previous_unsettled",
@@ -517,6 +645,13 @@ impl TicketError {
             }
             Self::StageRequired => "stage_required",
             Self::PublicationPositionInvalid => "publication_position_invalid",
+            Self::PublicationPinMismatch => "publication_pin_mismatch",
+            Self::InstructionIneligible => "instruction_ineligible",
+            Self::InstructionIneligibleAtComposition => "instruction_ineligible_at_composition",
+            Self::ConversationNotFlow => "conversation_not_flow",
+            Self::ConversationShapeCreationNotAllowed => "conversation_shape_creation_not_allowed",
+            Self::ConversationPlacementLocalOnly => "conversation_placement_local_only",
+            Self::InteractiveInstructionLocalOnly => "interactive_instruction_local_only",
             Self::TitleRequired => "title_required",
             Self::NotFound => "ticket_not_found",
             Self::ProjectNotFound => "project_not_found",
@@ -534,6 +669,7 @@ impl TicketError {
             Self::LaunchBusy => "launch_busy",
             Self::LandingRequired => "landing_required",
             Self::WorkNotFinished => "work_not_finished",
+            Self::ApprovalRunMismatch => "approval_run_mismatch",
             Self::LandingDispositionConflict => "landing_disposition_conflict",
             Self::RemoteExecutionUnavailable => "remote_execution_unavailable",
             Self::PlacementMachineUnknown => "placement_machine_unknown",

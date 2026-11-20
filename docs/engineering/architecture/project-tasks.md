@@ -2,7 +2,7 @@
 title: Project Tasks
 description: Scheduled Aves cron flows linked to a project, with standing workspace intents, the attach sequence that orders intent-before-enablement, and the read view that joins scheduler cursors and Parquet landings.
 type: architecture
-updated: 2026-11-16
+updated: 2026-11-19
 references:
   - pkg/src/project/tasks.rs
   - pkg/src/project/actor.rs
@@ -11,6 +11,9 @@ references:
   - pkg/src/project/queries/list_project_tasks.sql
   - pkg/src/project/queries/latest_task_job.sql
   - pkg/migrations/0029_project_tasks.sql
+  - pkg/migrations/0068_system_task_purpose.sql
+  - pkg/src/project/my_day_task.rs
+  - pkg/src/project/task_handoff.rs
   - pkg/src/project/workspace/intent.rs
   - pkg/src/project/workspace/hook.rs
   - pkg/src/ticket/capabilities.rs
@@ -32,7 +35,9 @@ CREATE TABLE project_tasks (
 );
 ```
 
-The `flow_id` primary key matches the Aves Flow identity; `trigger_id` is the cron trigger row. Applied through the centralized ordered queue in `pkg/src/utils/migrations.rs`.
+The `flow_id` primary key matches the Aves Flow identity; `trigger_id` is the cron trigger row.
+
+Migration `0068_system_task_purpose.sql` adds nullable `purpose` and `provision_state` columns and a partial unique index on `(project_id, purpose) WHERE purpose IS NOT NULL`. Ordinary rows keep a NULL purpose and are unaffected. The My Day briefing task is the only system purpose; `provision_state = 'provisioned'` marks a finished system provisioning. Applied through the centralized ordered queue in `pkg/src/utils/migrations.rs`.
 
 ## Attach sequence
 
@@ -48,11 +53,17 @@ The `flow_id` primary key matches the Aves Flow identity; `trigger_id` is the cr
 
 Because the trigger is not created until step 3 and not enabled until step 7, the intent is guaranteed on disk before any firing — Yach-side sequencing, no Aves seam. A Flow enabled without its trigger enabled would never auto-fire.
 
+## System task handoff
+
+`HandOffProjectTask` refuses a row with the My Day purpose and returns `ProjectError::SystemTaskHandoffUnavailable`. That task is machine-local, so its schedule and provisioning cannot travel. Each machine provisions its own through `project/my_day_task.rs`. Ordinary rows hand off as before.
+
 ## Standing workspace intent
 
 `WorkspaceIntent` is keyed by `FlowId`. The intent is saved once at attach time with `source: WorkspaceIntentSource::Project { root }`. Each firing calls `takeoff_inner` (in `pkg/src/project/workspace/hook.rs`), which reads the standing intent and calls `git_head(root)` to resolve the parent commit **at takeoff** (per firing, not at attach). This means each firing takes off from the project's current commit, with no per-firing write to the intent record itself. The workspace hook then checkpoints and lands each firing through the Parquet job-record path unchanged.
 
 `takeoff_inner` broadcasts `ProjectBroadcast::ProjectChanged { project_id }` after materializing the intent's caches (hook.rs:253-260), so project task Running state refreshes when a run begins — not only at landing. This is the F8 fix applied in execution-03.
+
+Workshop task revisions apply through `ApplyTaskRevision` and `RestoreTaskRevision` (`pkg/src/project/task_revision.rs`). The trigger is disabled, the flow is updated and enabled, and the trigger is re-enabled at the new revision; a stale expected revision changes nothing. See [Workshop links and adoption](../concepts/workshop-links-and-adoption.md).
 
 ## Read view
 
@@ -63,6 +74,8 @@ Because the trigger is not created until step 3 and not enabled until step 7, th
 - `latest_task_job.sql` against the indexed Parquet landing — `ProjectTaskResult { outcome: ProjectTaskOutcome, execution_id: FlowExecutionId, landed_at: i64 }`. The `outcome` field is an enum (`Succeeded`, `Failed`, `Aborted`) read from the Parquet record's `outcome` column.
 
 The view is built on every read; no caching or projection state is retained in the actor.
+
+`queries/list_project_tasks.sql` lists a row only when `purpose IS NULL OR provision_state = 'provisioned'`. A pending system task stays hidden until its prerequisites are durable. Ordinary rows are listed as before, so a broken ordinary row still reaches the existing error path.
 
 ## Capability composition
 

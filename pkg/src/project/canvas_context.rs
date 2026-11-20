@@ -1,8 +1,15 @@
+use std::path::Path;
+
+use aves::flow::{FlowExecutionId, FlowId};
+use aves::machine::MachinePeerService;
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 use aves::runtime::ServiceReader;
+use aves::utils::database::connect_database;
 use tokio::task::JoinSet;
 
+use crate::application_ui::labels::ticket as ticket_labels;
 use crate::enclave::RootStatus;
+use crate::gate::{DecisionKind, GateSudoService, ListDecisionsInput};
 use crate::publishing::{
     ConfigurationFacts, CredentialFact, ListProfilesInput, ProfilesListedOutput, UnavailableReason,
     dispatch_list_profiles,
@@ -11,6 +18,7 @@ use crate::ticket::{
     GetTicketDetailInput, ListTicketViewsInput, ProjectId, dispatch_get_ticket_detail, dispatch_list_ticket_views,
 };
 use crate::user::{GetUserStateInput, dispatch_get_user_state};
+use crate::utils::database::open_local_db;
 
 use super::actor::Actor;
 use super::canvas::{
@@ -25,14 +33,315 @@ use super::messages::{
     ListProjectSlotValuesInput, ListProjectTasksInput, ProjectRequest, ProjectResponse,
     dispatch_list_project_slot_values, dispatch_list_project_tasks,
 };
-use super::types::{HandedOverProjectRoot, ProjectError};
+use super::types::{
+    HandedOverProjectRoot, Project, ProjectChecksRead, ProjectError, ProjectLandingState, ProjectTicketCommit,
+};
 use super::workspace::codeowners::{Owner, OwnershipRead, read_areas};
 use super::workspace::{
-    HandedOverProjectRoot as WorkspaceHandedOverProjectRoot, WorkspaceError, compare_ref, read_dirty_count,
-    read_history,
+    COMMIT_BACK_JOB_GET_SQL, HandedOverProjectRoot as WorkspaceHandedOverProjectRoot, JobRecordStore,
+    ProjectGitHistory, ProjectHistoryEvidence, RootStore, WorkspaceError, checked_out_branch, compare_ref, git_head,
+    read_dirty_count, read_history, supported_root,
 };
 
+const GET_COMPARISON_BASE_SQL: &str = include_str!("queries/get_comparison_base.sql");
+const INSERT_COMPARISON_BASE_SQL: &str = include_str!("queries/insert_comparison_base.sql");
+
 impl Actor {
+    pub(super) async fn resolve_ticket_commit(
+        &self,
+        project_id: String,
+        expected_commit: Option<String>,
+    ) -> Result<ProjectResponse, ProjectError> {
+        let project = self
+            .load_project(&project_id)
+            .await?
+            .ok_or(ProjectError::NotFound)?;
+        let root_path = project
+            .local_root()?
+            .to_str()
+            .ok_or(ProjectError::InvalidRootEncoding)?
+            .to_owned();
+        let commit = tokio::task::spawn_blocking(move || -> Result<_, ProjectError> {
+            let (root, _) = HandedOverProjectRoot::validate(Path::new(&root_path))?;
+            let repo = gix::open(root.path()).map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
+            let (commit_id, reason) = match expected_commit {
+                Some(commit_id) => (commit_id, ticket_labels::REOPEN_GIT_SOURCE),
+                None => (
+                    git_head(root.path()).ok_or(WorkspaceError::ProjectNotGit)?,
+                    ticket_labels::REOPEN_PROJECT_HEAD,
+                ),
+            };
+            let id =
+                gix::ObjectId::from_hex(commit_id.as_bytes()).map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
+            repo.find_commit(id)
+                .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
+            Ok(ProjectTicketCommit {
+                root_path,
+                commit_id,
+                reason: reason.to_owned(),
+            })
+        })
+        .await
+        .map_err(WorkspaceError::JobRecordWorker)??;
+        Ok(ProjectResponse::TicketCommitResolved { commit })
+    }
+
+    pub(super) async fn comparison_base(&self, project: &Project) -> Result<(Option<String>, String), ProjectError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let mut rows = connection
+            .query(GET_COMPARISON_BASE_SQL, (project.id.as_str(),))
+            .await?;
+        if let Some(row) = rows.next().await? {
+            return Ok((row.get(0)?, row.get(1)?));
+        }
+        let branch = checked_out_branch(project.local_root()?.to_path_buf()).await?;
+        connection
+            .execute(
+                INSERT_COMPARISON_BASE_SQL,
+                (project.id.as_str(), branch.as_deref(), "adopted_on_read"),
+            )
+            .await?;
+        let mut rows = connection
+            .query(GET_COMPARISON_BASE_SQL, (project.id.as_str(),))
+            .await?;
+        let row = rows.next().await?.ok_or(ProjectError::NotFound)?;
+        Ok((row.get(0)?, row.get(1)?))
+    }
+
+    /// Associate execution-specific gate evidence with matching Project landing records.
+    pub(super) async fn join_history_evidence(
+        config_dir: &Path,
+        gate: Option<std::sync::Arc<dyn GateSudoService>>,
+        project: &Project,
+        history: &mut ProjectGitHistory,
+    ) {
+        let Some(gate) = gate else { return };
+        for landing in &mut history.landings {
+            let Ok(output) = gate
+                .list_decisions(ListDecisionsInput {
+                    ticket_id: landing.ticket_id.clone(),
+                    stage_number: landing.stage_number,
+                })
+                .await
+            else {
+                continue;
+            };
+            if let Some(opening) = output.opening
+                && let Some(execution_id) = opening.execution_id
+                && opening.ticket_id == landing.ticket_id
+                && opening.stage_number == landing.stage_number
+                && Self::landing_matches(config_dir, project, execution_id, &landing.commit_id).await
+            {
+                landing.evidence = ProjectHistoryEvidence::MatchedOpening {
+                    opening,
+                    counted_votes: output.counted_votes,
+                };
+                continue;
+            }
+            if output.decisions.is_empty() {
+                landing.evidence = ProjectHistoryEvidence::NoDecision;
+                continue;
+            }
+            for decision in output.decisions.into_iter().rev().take(256) {
+                let Some(basis) = decision.basis.as_ref() else { continue };
+                if decision.kind != DecisionKind::Approval
+                    || basis.ticket_id != landing.ticket_id
+                    || basis.stage_number != landing.stage_number
+                {
+                    continue;
+                }
+                if Self::landing_matches(config_dir, project, basis.execution_id, &landing.commit_id).await {
+                    landing.evidence = ProjectHistoryEvidence::MatchedApproval { decision };
+                    break;
+                }
+            }
+        }
+    }
+
+    async fn landing_matches(config_dir: &Path, project: &Project, execution: FlowExecutionId, commit: &str) -> bool {
+        let result = async {
+            let database = open_local_db(config_dir).await?;
+            let connection = connect_database(&database).await?;
+            let mut rows = connection.query(COMMIT_BACK_JOB_GET_SQL, (execution.to_string(),)).await?;
+            let Some(row) = rows.next().await? else { return Ok::<_, ProjectError>(false) };
+            let flow = FlowId(uuid::Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| ProjectError::NotFound)?);
+            drop(rows);
+            let Some(root) = RootStore::new(config_dir).load_execution(flow, execution).await? else { return Ok(false) };
+            if project.local_root().ok() != Some(root.project_root.as_path()) { return Ok(false); }
+            let state = JobRecordStore::new(config_dir).read_landing(flow, execution).await?;
+            Ok(matches!(state, ProjectLandingState::Landed { landing } if landing.work.as_ref().is_some_and(|work| work.state == commit)))
+        }.await;
+        result.unwrap_or(false)
+    }
+
+    pub(super) async fn compare_project_ticket_ref(
+        &self,
+        project_id: String,
+        name: String,
+    ) -> Result<ProjectResponse, ProjectError> {
+        let project = self
+            .load_project(&project_id)
+            .await?
+            .ok_or(ProjectError::NotFound)?;
+        let (base, _) = self.comparison_base(&project).await?;
+        let comparison = compare_ref(project.local_root()?.to_path_buf(), base, Some(name)).await?;
+        Ok(ProjectResponse::ProjectTicketRefCompared { comparison })
+    }
+
+    pub(super) async fn read_project_dirty_count(&self, project_id: String) -> Result<ProjectResponse, ProjectError> {
+        let project = self
+            .load_project(&project_id)
+            .await?
+            .ok_or(ProjectError::NotFound)?;
+        let count = read_dirty_count(project.local_root()?.to_path_buf()).await?;
+        Ok(ProjectResponse::ProjectDirtyCountRead { count })
+    }
+
+    pub(super) async fn compare_project_user_copy(&self, project_id: String) -> Result<ProjectResponse, ProjectError> {
+        let project = self
+            .load_project(&project_id)
+            .await?
+            .ok_or(ProjectError::NotFound)?;
+        let (base, _) = self.comparison_base(&project).await?;
+        let comparison = compare_ref(project.local_root()?.to_path_buf(), base, None).await?;
+        Ok(ProjectResponse::ProjectUserCopyCompared { comparison })
+    }
+
+    /// Read only the local facts needed by the dashboard, outside the actor mailbox.
+    pub(super) async fn handle_project_checks(
+        &self,
+        request: ProjectRequest,
+        project_id: String,
+        reads: &mut JoinSet<()>,
+    ) {
+        let prepared = match self.load_project(&project_id).await {
+            Ok(Some(project)) => {
+                let base = self.comparison_base(&project).await;
+                Ok((project, base))
+            }
+            Ok(None) => Err(ProjectError::NotFound),
+            Err(error) => Err(error),
+        };
+        let context = self.context.clone();
+        let machine_peer = self.machine_peer.clone();
+        reads.spawn(async move {
+            let result = async {
+                let (project, base) = prepared?;
+                let comparison_base = base.as_ref().ok().and_then(|(name, _)| name.clone());
+                let root = project.local_root().ok().map(Path::to_path_buf);
+                let root_for_checks = root.clone();
+                let git_checks = tokio::task::spawn_blocking(move || {
+                    let Some(root) = root_for_checks else {
+                        return (
+                            ProjectCanvasAvailability::NotChosen,
+                            ProjectCanvasAvailability::Unavailable,
+                        );
+                    };
+                    if HandedOverProjectRoot::validate(&root).is_err() {
+                        return (
+                            ProjectCanvasAvailability::Invalid,
+                            ProjectCanvasAvailability::Unavailable,
+                        );
+                    }
+                    let base = match base {
+                        Ok((None, _)) => ProjectCanvasAvailability::NotChosen,
+                        Ok((Some(base), _)) => {
+                            let present = supported_root(&root)
+                                && gix::open::Options::isolated()
+                                    .open(root)
+                                    .ok()
+                                    .and_then(|repo| {
+                                        repo.to_thread_local()
+                                            .try_find_reference(base.as_str())
+                                            .ok()
+                                            .flatten()
+                                            .and_then(|reference| reference.try_id().map(|id| id.detach()))
+                                    })
+                                    .is_some();
+                            if present {
+                                ProjectCanvasAvailability::Available
+                            } else {
+                                ProjectCanvasAvailability::Unavailable
+                            }
+                        }
+                        Err(_) => ProjectCanvasAvailability::Unavailable,
+                    };
+                    (ProjectCanvasAvailability::Available, base)
+                })
+                .await
+                .unwrap_or((
+                    ProjectCanvasAvailability::Unavailable,
+                    ProjectCanvasAvailability::Unavailable,
+                ));
+                let branch = match (root, &git_checks.0) {
+                    (Some(root), ProjectCanvasAvailability::Available) => checked_out_branch(root).await.ok().flatten(),
+                    _ => None,
+                };
+                let machine = if dispatch_read_machine_status(&context, ReadMachineStatusInput {})
+                    .await
+                    .is_ok()
+                {
+                    ProjectCanvasAvailability::Available
+                } else {
+                    ProjectCanvasAvailability::Unavailable
+                };
+                let network = if let Some(peer) = machine_peer {
+                    if peer.connectivity.is_enabled()
+                        && peer.transport().await.1.is_some()
+                        && peer.connectivity.is_enabled()
+                    {
+                        ProjectCanvasAvailability::Available
+                    } else {
+                        ProjectCanvasAvailability::Unavailable
+                    }
+                } else {
+                    ProjectCanvasAvailability::Unavailable
+                };
+                let pushers = pusher_facts(
+                    dispatch_list_profiles(
+                        &context,
+                        ListProfilesInput {
+                            project_id: Some(ProjectId(project_id)),
+                        },
+                    )
+                    .await
+                    .ok(),
+                );
+                let pusher = if !matches!(&pushers.status, ProjectCanvasAvailability::Available)
+                    || pushers
+                        .profiles
+                        .iter()
+                        .any(|profile| profile.unavailable.is_some())
+                {
+                    ProjectCanvasAvailability::Unavailable
+                } else if pushers.profiles.is_empty() {
+                    ProjectCanvasAvailability::NotChosen
+                } else {
+                    ProjectCanvasAvailability::Available
+                };
+                let readiness = ProjectCanvasReadiness {
+                    project_root: git_checks.0,
+                    comparison_base: git_checks.1,
+                    machine,
+                    network,
+                    pusher,
+                    pushers: pushers.clone(),
+                };
+                Ok(ProjectResponse::ProjectChecksRead {
+                    checks: ProjectChecksRead {
+                        readiness,
+                        pushers,
+                        branch,
+                        comparison_base,
+                    },
+                })
+            }
+            .await;
+            let _ = request.reply_to.send(result);
+        });
+    }
+
     /// Assemble canvas facts in the existing off-actor read task.
     pub(super) async fn handle_project_canvas_context(
         &self,
@@ -274,7 +583,7 @@ impl Actor {
     }
 }
 
-fn pusher_facts(output: Option<ProfilesListedOutput>) -> ProjectCanvasPushers {
+pub(super) fn pusher_facts(output: Option<ProfilesListedOutput>) -> ProjectCanvasPushers {
     let unavailable = || ProjectCanvasPushers {
         status: ProjectCanvasAvailability::Unavailable,
         profiles: Vec::new(),
@@ -321,7 +630,7 @@ fn pusher_fact(name: String, fact: ConfigurationFacts) -> ProjectCanvasPusher {
         granted,
         origin_matches,
         unavailable: fact.unavailable.map(|reason| match reason {
-            UnavailableReason::ProjectChainUnavailable => ProjectCanvasPusherUnavailable::ProjectChainUnavailable,
+            UnavailableReason::SharingNotEnabled => ProjectCanvasPusherUnavailable::SharingNotEnabled,
         }),
     }
 }
@@ -345,7 +654,7 @@ mod tests {
                 {"profile_id": "00000000-0000-0000-0000-000000000003", "provider": "git", "credential": {"Present": {"granted": true, "origin_matches": false}}, "unavailable": null},
                 {"profile_id": "00000000-0000-0000-0000-000000000001", "provider": "git", "credential": {"Present": {"granted": true, "origin_matches": true}}, "unavailable": null},
                 {"profile_id": "00000000-0000-0000-0000-000000000002", "provider": "git", "credential": {"Present": {"granted": false, "origin_matches": true}}, "unavailable": null},
-                {"profile_id": "00000000-0000-0000-0000-000000000004", "provider": "yach_share", "credential": "NotRequired", "unavailable": "ProjectChainUnavailable"},
+                {"profile_id": "00000000-0000-0000-0000-000000000004", "provider": "yach_share", "credential": "NotRequired", "unavailable": "SharingNotEnabled"},
                 {"profile_id": "00000000-0000-0000-0000-000000000005", "provider": "git", "credential": "Missing", "unavailable": null}
             ]
         })).unwrap();
@@ -356,7 +665,7 @@ mod tests {
                 {"name": "Ready", "provider": "git", "credential": "present", "granted": true, "origin_matches": true, "unavailable": null},
                 {"name": "Ungranted", "provider": "git", "credential": "present", "granted": false, "origin_matches": true, "unavailable": null},
                 {"name": "Mismatch", "provider": "git", "credential": "present", "granted": true, "origin_matches": false, "unavailable": null},
-                {"name": "Share", "provider": "yach_share", "credential": "not_required", "granted": null, "origin_matches": null, "unavailable": "project_chain_unavailable"},
+                {"name": "Share", "provider": "yach_share", "credential": "not_required", "granted": null, "origin_matches": null, "unavailable": "sharing_not_enabled"},
                 {"name": "Missing", "provider": "git", "credential": "missing", "granted": null, "origin_matches": null, "unavailable": null}
             ]})
         );

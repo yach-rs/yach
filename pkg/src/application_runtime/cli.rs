@@ -16,12 +16,12 @@ use zeroize::Zeroizing;
 
 use aves::auth::{AuthSudoService, PairingInvitation};
 use aves::bus::SetPeerConnectivityInput;
-use aves::messages::{CreateInvitationInput, FirstContactInput, ListPairingCandidatesInput, PairPeerInput};
+use aves::messages::{CreateInvitationInput, FirstContactInput, ListPairingCandidatesInput};
 
 use crate::application_ui::labels::cli as labels;
 use crate::backend::YachBackend;
 use crate::enclave::{EnclaveError, ReadRootStateInput, RootMechanismKind, RootStatus, SecretString, UnlockRootInput};
-use crate::project::{ProjectSudoService, StagePairingAdoptionInput};
+use crate::project::{ConfirmConnectionInput, ConnectionIntent, ProjectSudoService, StagePairingAdoptionInput};
 #[cfg(feature = "qa")]
 use crate::qa::{ABOUT as QA_ABOUT, QaCommand};
 
@@ -181,7 +181,7 @@ pub(crate) async fn run_cmd(command: MachinesCommand, app: Arc<YachBackend>) -> 
         .await?;
     let auth = app.auth_sudo_service();
     match command {
-        MachinesCommand::Invite => invite(auth).await,
+        MachinesCommand::Invite => invite(auth, app.project_sudo_service()).await,
         MachinesCommand::Accept { invitation } => accept(invitation, auth, app.project_sudo_service()).await,
     }
 }
@@ -201,7 +201,7 @@ fn version_info() -> String {
     labels::version(pkg_version, sha, describe)
 }
 
-async fn invite(auth: Arc<dyn AuthSudoService>) -> Result<(), YachError> {
+async fn invite(auth: Arc<dyn AuthSudoService>, project: Arc<dyn ProjectSudoService>) -> Result<(), YachError> {
     let existing = auth
         .list_pairing_candidates(ListPairingCandidatesInput {})
         .await?
@@ -228,7 +228,12 @@ async fn invite(auth: Arc<dyn AuthSudoService>) -> Result<(), YachError> {
     };
     println!("{}", labels::authenticated_machine(candidate.clone()));
     if confirm(labels::TRUST_MACHINE).await? {
-        auth.pair_peer(PairPeerInput { peer: candidate }).await?;
+        project
+            .confirm_connection(ConfirmConnectionInput {
+                peer: candidate,
+                intent: ConnectionIntent::SameUser,
+            })
+            .await?;
         println!("{}", labels::TRUSTED_LOCALLY);
     }
     Ok(())
@@ -246,7 +251,12 @@ async fn accept(
         .peer;
     println!("{}", labels::authenticated_machine(peer.clone()));
     if confirm(labels::TRUST_MACHINE).await? {
-        auth.pair_peer(PairPeerInput { peer: peer.clone() }).await?;
+        project
+            .confirm_connection(ConfirmConnectionInput {
+                peer: peer.clone(),
+                intent: ConnectionIntent::SameUser,
+            })
+            .await?;
         project
             .stage_pairing_adoption(StagePairingAdoptionInput { source_machine: peer })
             .await?;

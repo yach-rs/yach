@@ -14,4 +14,4 @@ pub(crate) const RETRY_REVIEW: &str = "Retry review";
 pub(crate) const REQUEST_MESSAGING: &str = "Request messaging approval";
 pub(crate) const OPEN_RECONCILIATION: &str = "Open reconciliation";
 pub(crate) const REVIEW_INPUT_REQUIRED: &str = "Select a reviewer or provide the messaging request details.";
-pub(crate) const RECONCILIATION_UNAVAILABLE: &str = "The reconciliation session is unavailable.";
+pub(crate) const RECONCILIATION_UNAVAILABLE: &str = "The ticket's Sonya conversation is unavailable.";

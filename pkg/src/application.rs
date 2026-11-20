@@ -19,6 +19,7 @@ use crate::application_ui::labels::diagnostics;
 use crate::backend::{YachBackend, YachHarnessPlug, YachStartOptions};
 use crate::bridges::Bridges;
 use crate::frontend::{WindowRunOptions, run_yach_window};
+use crate::project::ensure_my_day_task;
 use crate::utils::error::YachError;
 
 pub struct YachApplication {
@@ -80,6 +81,14 @@ impl YachApplication {
             return Err(YachError::ConfigServiceUnavailable);
         };
         let credential_supply = credential_supply.unwrap_or(CredentialSupplyState::Unavailable);
+
+        let task_config_dir = data_dir.clone();
+        let task_context = app.harness_connection().bus_requests.clone();
+        executor.spawn(async move {
+            if let Err(error) = ensure_my_day_task(&task_config_dir, &task_context).await {
+                tracing::error!(?error, "My Day task provisioning failed");
+            }
+        });
 
         let app = Arc::new(app);
         let bridges = Bridges::new(Arc::clone(&app), &executor, notifications.clone(), discuss_stream_rx);

@@ -51,7 +51,7 @@ The terminal stack is Yach-owned code. It depends on `rio-vt` `=0.5.32` from cra
 
 1. The user selects Terminal: `ShowTerminal` (Ctrl-3), the workspace switcher, or restore at launch.
 2. `YachUserInterface::select_terminal` (`shell/view.rs`) refuses until first touch is finished. It creates the `TerminalPage` once and keeps it in `terminal`. It then calls `show()` and selects the Terminal workspace.
-3. `TerminalPage::new` sets `Starting`. It loads the `terminal` section on the Tokio runtime and awaits the result on the GPUI foreground. The page renders a blank surface with 48px padding on all four sides while it waits. It has no toolbar, tabs, title, or status line of its own.
+3. `TerminalPage::new` sets `Starting`. It loads the `terminal` section on the Tokio runtime and awaits the result on the GPUI foreground. The page renders a blank surface while it waits. It has no gutter of its own. It has no toolbar, tabs, title, or status line of its own.
 4. `start_session` calls `resolve_launch` with `HostOs::current()` and the `SHELL` variable, then the home directory. A missing home directory becomes `HomeUnavailable`.
 5. `TerminalSession::spawn` creates the PTY and the Rio machine with an 80×24 grid and 10,000 lines of scrollback. The child gets `TERM=xterm-256color` and `COLORTERM=truecolor`.
 6. Success creates a `TerminalView`, subscribes to its `Exited` event, and sets `Running`. Failure sets `Failed(TerminalError)`.
@@ -104,6 +104,15 @@ Not present in this module: mouse reporting to applications, alternate-screen sc
 - `select_workspace` clears the command context for Terminal and sets `refocus_workspace`. In `render`, the workspace handle is focused first. The terminal page is then focused only when Terminal is shown, no overlay is open, and the window has no focus or focus is on the workspace handle. The page itself does not schedule focus.
 - `select_terminal` subscribes `cx.observe(page)` so the shell re-renders when the page changes, for example when an async start reaches Running. The page stores no deferred focus request; focus comes only from the `render` guard above.
 - The terminal does not change overlay state. It sends only the selector choice to the overlay host.
+
+## Window chrome
+
+Three `terminal` settings control chrome. All default to `true`: `show_status_bar`, `allow_menu_flyover`, and `allow_my_day_flyover` (`application_runtime/config.rs`, edited in Settings → Terminal).
+
+- On the Terminal workspace, the shell frame (`shell/presentation.rs`) draws its top and side strips only while `allow_menu_flyover` is on, and the status bar only while `show_status_bar` is on. Other finished workspaces always get the full frame.
+- With both of those off, the Terminal shows zero chrome.
+- The palette and the workspace switcher are never blocked. `allow_menu_flyover` gates the topbar menu overlay; `allow_my_day_flyover` gates the My Day overlay (`shell/view.rs`).
+- Grid placement (`paint.rs`): the grid is bottom-anchored when the menu flyover is off and centred otherwise. With both first settings off, the remainder stays at the bottom by user decision.
 
 ## Persistence and restore
 

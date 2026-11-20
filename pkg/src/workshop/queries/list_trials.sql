@@ -1,0 +1,1 @@
+SELECT id, intent_id, payload_json, payload_version, source_json, baseline_json, flow_id, execution_id, status, flow_outcome, comparison_outcome, result_json, observed_json, projected_json, attribution_json, created_at, updated_at FROM workshop_trials WHERE (?1 IS NULL OR intent_id = ?2) ORDER BY created_at, id;

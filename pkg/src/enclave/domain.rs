@@ -4,6 +4,7 @@ use aves::utils::errors::SharedInfraError;
 
 use crate::utils::events::YachBroadcast;
 
+use super::RootRecordSignedOutput;
 use super::handle;
 use super::messages::{
     AcceptRotationInput, AddFidoMechanismInput, AddPasswordMechanismInput, AdoptCertificateAnchorInput,
@@ -16,7 +17,7 @@ use super::messages::{
     EnclavePrivilegedReadRotationBundle, EnclavePrivilegedReadSonyaPublicKey, EnclavePrivilegedRemoveMechanism,
     EnclavePrivilegedRotateRoot, EnclavePrivilegedSignMachineBinding, EnclavePrivilegedSignMachineUnbinding,
     EnclavePrivilegedUnlockFidoRoot, EnclavePrivilegedUnlockRoot, EnclaveRequest, EnclaveRequestPayload,
-    EnclaveResponse, EnclaveSudoServicePrivilegeMapping, ImportMachineCertificatesInput, LoadRootInput, LockRootInput,
+    EnclaveSudoServicePrivilegeMapping, ImportMachineCertificatesInput, LoadRootInput, LockRootInput,
     MachineBindingReadOutput, MachineBindingSignedOutput, MachineCertificatesImportedOutput,
     MachineUnbindingSignedOutput, MechanismAddedOutput, MechanismRemovedOutput, ReadCertificateAnchorInput,
     ReadCertificateHistoryInput, ReadCertifiedMachinesInput, ReadMachineBindingInput, ReadRootStateInput,
@@ -34,6 +35,13 @@ use super::messages::{
     PublishingCredentialResolvedOutput, PublishingCredentialsListedOutput, RenameCredentialInput,
     ReplaceCredentialInput, ResolvePublishingCredentialInput,
 };
+use super::messages::{
+    CreatorDescriptorStateReadOutput, EnclavePrivilegedMintPersonalDescriptor,
+    EnclavePrivilegedReadCreatorDescriptorState, EnclavePrivilegedRecordObservedDescriptor,
+    EnclavePrivilegedSelectPersonalCreator, MintPersonalDescriptorInput, ReadCreatorDescriptorStateInput,
+    RecordObservedDescriptorInput, SelectPersonalCreatorInput,
+};
+use super::messages::{EnclavePrivilegedSignRootRecord, SignRootRecordInput};
 use super::types::EnclaveError;
 
 /// Marker for Yach's enclave root-custody domain.
@@ -49,6 +57,10 @@ aves::domain! {
     target = "enclave";
 
     pub service EnclaveManagementService {
+        MintPersonalDescriptor => CreatorDescriptorStateRead,
+        SelectPersonalCreator => CreatorDescriptorStateRead,
+        RecordObservedDescriptor => CreatorDescriptorStateRead,
+        ReadCreatorDescriptorState => CreatorDescriptorStateRead,
         LoadRoot => RootLoaded,
         ReadRootState => RootStateRead,
         CreateRoot => RootCreated,
@@ -85,15 +97,10 @@ aves::domain! {
         ResolvePublishingCredential => PublishingCredentialResolved,
     }
 
-    outbound EnclaveResponse => EnclaveBroadcast {
-        RootLoaded { status } => RootStateChanged { status },
-        RootCreated { status } => RootStateChanged { status },
-        RootUnlocked { status } => RootStateChanged { status },
-        RootLocked { status } => RootStateChanged { status },
-        MechanismAdded { status, .. } => RootStateChanged { status },
-        MechanismRemoved { status } => RootStateChanged { status },
-        RootRotated { status } => RootStateChanged { status },
+    pub service EnclaveRootSigningService {
+        SignRootRecord => RootRecordSigned,
     }
+
 }
 
 pub(super) use __Enclave_generated_routing::EnclaveGeneratedHandler;
@@ -110,8 +117,9 @@ where
             let service: ServicePublisher<dyn EnclaveManagementService> = facade.publisher();
             let credentials: ServicePublisher<dyn EnclaveCredentialService> = facade.publisher();
             let publishing: ServicePublisher<dyn EnclavePublishingCredentialsService> = facade.publisher();
+            let signing: ServicePublisher<dyn EnclaveRootSigningService> = facade.publisher();
             let context = facade.root_context().clone();
-            let future = handle::new(facade.bus_mut(), service, credentials, publishing, context);
+            let future = handle::new(facade.bus_mut(), service, credentials, publishing, signing, context);
             Box::pin(async move {
                 let handler = future.await;
                 tokio::spawn(async move { handler.run().await });

@@ -17,8 +17,8 @@ use uuid::Uuid;
 
 use super::launch::{fetch_launch_parent, prepare_workspace_intent, validate_manifest};
 use super::{
-    DelegationError, DelegationManifest, DelegationPhase, DelegationRecord, adopt_terminal, advance, create,
-    read as read_record,
+    DelegationError, DelegationManifest, DelegationPhase, DelegationPurpose, DelegationRecord, adopt_terminal, advance,
+    create, read as read_record,
 };
 use crate::project::messages::LandingOutcome;
 use crate::project::transfer::PublishedRepositoryPack;
@@ -59,9 +59,16 @@ pub(in crate::project) async fn acknowledge_result(
     config_dir: &Path,
     controller: &MachineIssuerId,
     id: Uuid,
+    landing: Option<mpsc::Sender<ExecutionLandingRequest>>,
 ) -> Result<DelegationRecord, ProjectError> {
     let record = read(config_dir, controller, id).await?;
-    if record.result.is_none() || !matches!(record.phase, DelegationPhase::Finished | DelegationPhase::Landed) {
+    let trial = matches!(record.manifest.purpose, DelegationPurpose::WorkshopTrial { .. });
+    if (if trial {
+        record.trial_terminal.is_none()
+    } else {
+        record.result.is_none()
+    }) || !matches!(record.phase, DelegationPhase::Finished | DelegationPhase::Landed)
+    {
         return Err(ProjectError::TaskDataInvalid);
     }
     let database = open_local_db(config_dir).await?;
@@ -72,6 +79,16 @@ pub(in crate::project) async fn acknowledge_result(
         != 1
     {
         return Err(ProjectError::TaskDataInvalid);
+    }
+    if trial {
+        land_execution(
+            landing,
+            record
+                .execution_id
+                .ok_or(ProjectError::StartOutcomeUnknown)?,
+            LandingOutcome::Discarded,
+        )
+        .await?;
     }
     Ok(record)
 }
@@ -268,49 +285,6 @@ pub(in crate::project) async fn interrupt(
         dispatch_abort(context, AbortInput { execution_id })
             .await
             .map_err(|error| ProjectError::Flow(Box::new(error)))?;
-    }
-    Ok(record)
-}
-
-/// Land only after Flow's durable terminal listing confirms the adopted execution.
-pub(in crate::project) async fn land(
-    config_dir: &Path,
-    context: &BusRpcContext,
-    sender: Option<mpsc::Sender<ExecutionLandingRequest>>,
-    controller: &MachineIssuerId,
-    id: Uuid,
-    decision: LandingOutcome,
-) -> Result<DelegationRecord, ProjectError> {
-    let mut record = read(config_dir, controller, id).await?;
-    let execution_id = record
-        .execution_id
-        .ok_or(ProjectError::StartOutcomeUnknown)?;
-    if record.phase == DelegationPhase::Running {
-        let terminal = dispatch_list_terminal_executions(context, ListTerminalExecutionsInput {})
-            .await
-            .map_err(|error| ProjectError::Flow(Box::new(error)))?;
-        if !terminal
-            .executions
-            .iter()
-            .any(|snapshot| snapshot.flow_id == record.manifest.flow_id && snapshot.execution_id == execution_id)
-        {
-            return Err(ProjectError::TaskDataInvalid);
-        }
-        return Err(ProjectError::StartOutcomeUnknown);
-    }
-    if matches!(record.phase, DelegationPhase::Finished | DelegationPhase::Landed) {
-        land_execution(sender, execution_id, decision).await?;
-        if record.phase == DelegationPhase::Finished {
-            record = advance(
-                config_dir,
-                id,
-                DelegationPhase::Finished,
-                DelegationPhase::Landed,
-                Some(execution_id),
-            )
-            .await
-            .map_err(journal_error)?;
-        }
     }
     Ok(record)
 }

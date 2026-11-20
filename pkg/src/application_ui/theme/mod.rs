@@ -3,6 +3,9 @@ mod fonts;
 mod terminal;
 mod themes;
 
+/// Total inset from the inner window edge for full-page content.
+pub(crate) const PAGE_GUTTER: f32 = 48.0;
+
 pub(crate) use apply::{init, workspace_switcher_style};
 pub(crate) use fonts::{
     PAIRINGS as TYPOGRAPHY_PAIRINGS, TypographyPairing, active_pairing as active_typography, available_families,

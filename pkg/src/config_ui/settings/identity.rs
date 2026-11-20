@@ -24,15 +24,15 @@ use uuid::Uuid;
 use aves::auth::AuthSudoService;
 use aves::bus::{BusRpcContext, BusSudoService};
 
-use crate::application_ui::components::Button;
+use crate::application_ui::components::{Button, RotationChanged, RotationDecisions};
 use crate::application_ui::labels::identity as labels;
 use crate::application_ui::labels::settings as settings_labels;
 use crate::application_ui::theme::{mono_text, ticket_heading};
 use crate::enclave::{
     AddFidoMechanismInput, AddPasswordMechanismInput, EnclaveManagementService, LockRootInput,
     ReadCertifiedMachinesInput, ReadRootStateInput, ReadSonyaPublicKeyInput, RemoveMechanismInput, RootMechanism,
-    RootMechanismKind, RootStatus, RotateRootInput, RotationAction, RotationDecision, SecretString,
-    UnlockFidoRootInput, UnlockRootInput,
+    RootMechanismKind, RootStatus, RotateRootInput, RotationDecision, SecretString, UnlockFidoRootInput,
+    UnlockRootInput,
 };
 use crate::gate::GateSudoService;
 use crate::project::{ListRotationDeliveriesInput, ProjectSudoService};
@@ -512,17 +512,14 @@ impl IdentityArea {
         {
             return;
         }
-        let rows = snapshot
-            .mechanisms
-            .iter()
-            .map(|mechanism| RotationRow {
-                mechanism: mechanism.clone(),
-                input: cx.new(|cx| InputState::new(window, cx).masked(true)),
-                remove: false,
-            })
-            .collect();
+        let decisions = cx.new(|cx| RotationDecisions::new(snapshot.mechanisms.clone(), window, cx));
         let parent = cx.entity();
-        let dialog = cx.new(|_| RotationDialog { parent, rows });
+        let decisions_subscription = cx.subscribe(&decisions, |_, _, _: &RotationChanged, cx| cx.notify());
+        let dialog = cx.new(|_| RotationDialog {
+            parent,
+            decisions,
+            _decisions_subscription: decisions_subscription,
+        });
         window.open_dialog(cx, move |dialog_box, _, _| {
             dialog_box
                 .title(labels::ROTATE)
@@ -731,48 +728,22 @@ impl IdentityArea {
     }
 }
 
-struct RotationRow {
-    mechanism: RootMechanism,
-    input: Entity<InputState>,
-    remove: bool,
-}
-
 struct RotationDialog {
     parent: Entity<IdentityArea>,
-    rows: Vec<RotationRow>,
+    decisions: Entity<RotationDecisions>,
+    _decisions_subscription: gpui::Subscription,
 }
 
 impl RotationDialog {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for row in &self.rows {
-            drop(SecretString(take_text(&row.input, window, cx)));
-        }
+        self.decisions.update(cx, |body, cx| body.clear(window, cx));
         window.close_dialog(cx);
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let decisions = self
-            .rows
-            .iter()
-            .map(|row| {
-                let value = take_text(&row.input, window, cx);
-                let action = if row.remove {
-                    drop(SecretString(value));
-                    RotationAction::Remove
-                } else {
-                    match row.mechanism.kind {
-                        RootMechanismKind::Password => RotationAction::UpdatePassword(SecretString(value)),
-                        RootMechanismKind::Fido2 => RotationAction::UpdateFido {
-                            pin: optional_secret(value),
-                        },
-                    }
-                };
-                RotationDecision {
-                    mechanism_id: row.mechanism.id,
-                    action,
-                }
-            })
-            .collect();
+            .decisions
+            .update(cx, |body, cx| body.take_decisions(window, cx));
         self.parent
             .update(cx, |parent, cx| parent.rotate(decisions, cx));
         window.close_dialog(cx);
@@ -781,44 +752,12 @@ impl RotationDialog {
 
 impl Render for RotationDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut body = div()
+        let body = div()
             .flex()
             .flex_col()
             .gap(px(12.0))
-            .child(labels::ROTATE_EXPLANATION);
-        for (index, row) in self.rows.iter().enumerate() {
-            let mut item = div()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(row.mechanism.label.clone());
-            if !row.remove {
-                item = item
-                    .child(match row.mechanism.kind {
-                        RootMechanismKind::Password => labels::PASSPHRASE,
-                        RootMechanismKind::Fido2 => labels::FIDO_PIN,
-                    })
-                    .child(Input::new(&row.input));
-            }
-            item = item.child(action(
-                Button::new(("rotation-choice", index))
-                    .text()
-                    .label(if row.remove {
-                        labels::ROTATE_UPDATE
-                    } else {
-                        labels::ROTATE_REMOVE
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let row = &mut this.rows[index];
-                        row.remove = !row.remove;
-                        if row.remove {
-                            drop(SecretString(take_text(&row.input, window, cx)));
-                        }
-                        cx.notify();
-                    })),
-            ));
-            body = body.child(item);
-        }
+            .child(labels::ROTATE_EXPLANATION)
+            .child(self.decisions.clone());
         body.child(
             div()
                 .flex()
@@ -835,7 +774,7 @@ impl Render for RotationDialog {
                     Button::new("rotation-confirm")
                         .primary()
                         .label(labels::ROTATE_CONFIRM)
-                        .disabled(self.rows.iter().all(|row| row.remove))
+                        .disabled(self.decisions.read(cx).has_zero_retained())
                         .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                 ),
         )

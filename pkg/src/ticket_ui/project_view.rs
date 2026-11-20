@@ -30,12 +30,19 @@ use crate::enclave::RootStatus;
 use crate::project::caches::{CacheMapping, CacheMode};
 use crate::project::canvas::{CanvasSelection, CanvasSelectionKind, CanvasSession, CanvasSurface};
 use crate::project::{
-    AddProjectCacheInput, CanvasTab, ExecutionDisposition, ListExecutionRecordsInput, ListProjectCachesInput,
-    OpenExecutionRecordInput, Project, ProjectExecutionRecord, ProjectTaskView, RecordColumns, RemoveProjectCacheInput,
-    ScriptSurface, dispatch_list_execution_records, dispatch_open_execution_record, ensure_project_sonya_session,
+    AddProjectCacheInput, CanvasTab, EnsureMode, EnsureSonyaScopeSessionInput, ExecutionDisposition,
+    ListExecutionRecordsInput, ListProjectCachesInput, OpenExecutionRecordInput, Project, ProjectExecutionRecord,
+    ProjectTaskView, RecordColumns, RemoveProjectCacheInput, ScriptSurface, SonyaScope,
+    dispatch_ensure_sonya_scope_session, dispatch_list_execution_records, dispatch_open_execution_record,
 };
 use crate::ticket::{ProjectId, TicketDetail, TicketId, TicketReadView};
 use crate::user::{GetUserStateInput, MarkViewVisitedInput, UserState, ViewKey, dispatch_get_user_state};
+use crate::workshop_ui::{ProjectEntry, ProjectEntryEvent, RefinedContext, RefinedTerrain};
+
+#[path = "project_body.rs"]
+mod project_body;
+#[path = "project_view/shared_stories.rs"]
+mod shared_stories;
 
 struct ArchivedCanvasHost;
 
@@ -70,6 +77,8 @@ pub(crate) enum ProjectViewEvent {
     OpenTicket(TicketId),
     ExecuteCommand(&'static str, CommandContext),
     ShowEverything(ProjectId),
+    OpenWorkshop { room: Option<crate::user::WorkshopRoom> },
+    CallWorkshopResearcher { room: crate::user::WorkshopRoom },
 }
 
 /// The retained frame's selected body, ready for the native and canvas hosts.
@@ -125,6 +134,8 @@ pub(crate) struct ProjectView {
     records_generation: u64,
     records_unavailable_peers: Vec<aves::auth::MachineIssuerId>,
     records_truncated: bool,
+    shared_stories: shared_stories::State,
+    pub(super) sharing: Entity<super::project_terrain::sharing::View>,
     pub(super) machine: Option<MachineStatus>,
     pub(super) root: Option<RootStatus>,
     pub(super) certification: machine_row::CertificationFacts,
@@ -151,12 +162,25 @@ pub(crate) struct ProjectView {
     _canvas_events: Vec<Subscription>,
     cache_editor: Option<Entity<CacheEditor>>,
     cache_events: Option<Subscription>,
+    workshop_entry: Entity<ProjectEntry>,
+    refined_context: Entity<RefinedContext>,
+    refined_terrain: Entity<RefinedTerrain>,
+    _workshop_entry_events: Subscription,
     _watch: Task<()>,
+    _sharing_watch: Task<()>,
 }
 
 impl EventEmitter<ProjectViewEvent> for ProjectView {}
 
 impl ProjectView {
+    pub(super) fn refresh_sharing(&mut self, cx: &mut Context<Self>) {
+        self.sharing.update(cx, |sharing, cx| sharing.refresh(cx));
+    }
+
+    pub(super) fn member_machine_badges(&self, cx: &mut Context<Self>) -> Vec<(String, bool)> {
+        self.sharing.read(cx).member_machine_badges()
+    }
+
     pub(crate) fn new(
         project_id: ProjectId,
         domains: DomainServices,
@@ -166,6 +190,27 @@ impl ProjectView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut updates = domains.generation();
+        let mut sharing_events = domains.subscribe();
+        let watched_project = project_id.0.clone();
+        let sharing_watch = cx.spawn(async move |weak, cx| {
+            loop {
+                let refresh = match sharing_events.recv().await {
+                    Ok(crate::utils::events::YachBroadcast::Project(
+                        crate::project::ProjectBroadcast::ProjectChanged { project_id },
+                    )) => project_id == watched_project,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    Ok(_) => false,
+                };
+                if refresh
+                    && weak
+                        .update(cx, |view: &mut Self, cx| view.refresh_shared_stories_if_visible(cx))
+                        .is_err()
+                {
+                    break;
+                }
+            }
+        });
         let watch = cx.spawn(async move |weak, cx| {
             while updates.changed().await.is_ok() {
                 if weak
@@ -197,6 +242,16 @@ impl ProjectView {
         let sonya_bar = chat_inputs
             .as_ref()
             .map(|inputs| cx.new(|cx| SonyaBar::new(inputs.bridge.clone(), domains.runtime.clone(), window, cx)));
+        let workshop_entry = cx.new(|cx| ProjectEntry::new(project_id.0.clone(), domains.clone(), cx));
+        let refined_context = cx.new(|cx| RefinedContext::new(project_id.0.clone(), domains.clone(), cx));
+        let refined_terrain = cx.new(|cx| RefinedTerrain::new(project_id.0.clone(), domains.clone(), cx));
+        let sharing =
+            cx.new(|cx| super::project_terrain::sharing::View::new(project_id.clone(), domains.clone(), window, cx));
+        let workshop_entry_events = cx.subscribe(&workshop_entry, |_, _, event, cx| match event {
+            ProjectEntryEvent::CallResearcher { room } => {
+                cx.emit(ProjectViewEvent::CallWorkshopResearcher { room: *room })
+            }
+        });
         let mut view = Self {
             project_id,
             domains,
@@ -209,6 +264,8 @@ impl ProjectView {
             records_generation: 0,
             records_unavailable_peers: Vec::new(),
             records_truncated: false,
+            shared_stories: shared_stories::State::default(),
+            sharing,
             machine: None,
             root: None,
             certification: machine_row::CertificationFacts::default(),
@@ -235,7 +292,12 @@ impl ProjectView {
             _canvas_events: canvas_events,
             cache_editor: None,
             cache_events: None,
+            workshop_entry,
+            refined_context,
+            refined_terrain,
+            _workshop_entry_events: workshop_entry_events,
             _watch: watch,
+            _sharing_watch: sharing_watch,
         };
         view.refresh(cx);
         if let Some(provider) = provider {
@@ -262,15 +324,16 @@ impl ProjectView {
         self.manage_failed = false;
         let domains = self.domains.clone();
         let requests = domains.requests.clone();
-        let project_id = self.project_id.0.clone();
-        let config_dir = inputs.config_dir.clone();
+        let project_id = self.project_id.clone();
         let task = domains.runtime.spawn(async move {
-            ensure_project_sonya_session(
-                &config_dir,
+            dispatch_ensure_sonya_scope_session(
                 &requests,
-                &project_id,
-                &provider,
-                &SessionLaunchConfig::default(),
+                EnsureSonyaScopeSessionInput {
+                    scope: SonyaScope::Project { project_id },
+                    mode: EnsureMode::Launch,
+                    provider,
+                    tooling: SessionLaunchConfig::default(),
+                },
             )
             .await
         });
@@ -284,7 +347,8 @@ impl ProjectView {
                 }
                 view.manage_loading = false;
                 match result {
-                    Ok(Ok(id)) => {
+                    Ok(Ok(output)) => {
+                        let id = output.session_id;
                         if let Some(bar) = &view.sonya_bar {
                             bar.update(cx, |bar, cx| bar.bind(Some(id), cx));
                         }
@@ -417,6 +481,7 @@ impl ProjectView {
 
     /// Open execution records without changing or starting a ticket.
     pub(crate) fn open_records(&mut self, cx: &mut Context<Self>) {
+        self.load_shared_stories(cx);
         self.records_generation = self.records_generation.wrapping_add(1);
         let generation = self.records_generation;
         self.records = Some(RecordsView::Loading);
@@ -687,7 +752,20 @@ impl ProjectView {
             .child(
                 Button::new("project-workshop")
                     .label(labels::WORKSHOP)
-                    .disabled(true),
+                    .disabled(
+                        !self
+                            .user
+                            .as_ref()
+                            .is_some_and(crate::user::UserState::workshop_visible),
+                    )
+                    .when(
+                        !self
+                            .user
+                            .as_ref()
+                            .is_some_and(crate::user::UserState::workshop_visible),
+                        |button| button.tooltip(crate::application_ui::labels::workshop::WORKSHOP_LOCKED),
+                    )
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ProjectViewEvent::OpenWorkshop { room: None }))),
             )
             .child(
                 Button::new("project-just-do-it")
@@ -915,7 +993,17 @@ impl ProjectView {
         } else {
             body = body.child(labels::LOADING);
         }
-        body
+        self.workshop_entry.update(cx, |entry, cx| {
+            entry.set_context(
+                self.project
+                    .as_ref()
+                    .map(|project| project.name.clone())
+                    .unwrap_or_default(),
+                self.user.clone(),
+                cx,
+            )
+        });
+        body.child(self.workshop_entry.clone())
     }
 
     fn records_body(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1029,6 +1117,7 @@ impl ProjectView {
             }
             RecordsView::OpenFailed(_, error) => body = body.child(labels::RECORDS_OPEN_FAILED).child(error.clone()),
         }
+        body = body.child(self.shared_stories_body(cx));
         let in_record = matches!(
             state,
             RecordsView::Opening(_) | RecordsView::Open(_, _, _) | RecordsView::OpenFailed(_, _)
@@ -1051,6 +1140,7 @@ impl ProjectView {
                         ) => Some(RecordsView::List(records)),
                         _ => None,
                     };
+                    view.back_to_shared_stories();
                     cx.notify();
                 })),
         );
@@ -1090,7 +1180,6 @@ impl ProjectView {
             .flex()
             .flex_col()
             .gap_4()
-            .p(px(48.0))
             .child(
                 Button::new("archived-back-to-records")
                     .label(labels::RECORDS_LIST)
@@ -1121,63 +1210,6 @@ impl ProjectView {
             )
             .into_any_element()
     }
-
-    fn selected_body(&self, body: AnyElement, cx: &mut Context<Self>) -> AnyElement {
-        if self.records.is_some() {
-            return self.records_body(cx);
-        }
-        match self.tab {
-            ProjectTab::Flows => body,
-            // Terrain is native, not a canvas: it never reads or renders a canvas body.
-            ProjectTab::Terrain => self.terrain_body(cx),
-            ProjectTab::Now | ProjectTab::River | ProjectTab::Context => {
-                let index = match self.tab {
-                    ProjectTab::Now => 0,
-                    ProjectTab::River => 1,
-                    _ => 2,
-                };
-                let mut panel = div()
-                    .id("project-canvas-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(self.canvases[index].clone());
-                if let Some(rows) = &self.rows
-                    && rows.len() == 1
-                    && rows[0].location.is_some()
-                    && let Some(control) = self.controls.get(&rows[0].view.ticket.id)
-                {
-                    panel = panel.child(control.clone());
-                }
-                panel.into_any_element()
-            }
-            ProjectTab::Manage => {
-                let panel = div().flex_1().min_h_0();
-                let panel = if let Some(chat) = &self.manage_chat {
-                    panel.child(chat.clone())
-                } else if self.manage_loading {
-                    panel.child(labels::MANAGE_LOADING)
-                } else if self.user_failed {
-                    panel.child(labels::USER_LOAD_FAILED)
-                } else if self.user.is_none() {
-                    panel.child(labels::MANAGE_LOADING)
-                } else if self.manage_failed {
-                    panel.child(labels::MANAGE_FAILED).child(
-                        Button::new("retry-project-sonya")
-                            .label(labels::MANAGE_RETRY)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                if let Some(provider) = view.manage_provider.clone() {
-                                    view.bind_manage_provider(provider, cx);
-                                }
-                            })),
-                    )
-                } else {
-                    panel.child(labels::MANAGE_PROVIDER_REQUIRED)
-                };
-                panel.into_any_element()
-            }
-        }
-    }
 }
 
 impl Render for ProjectView {
@@ -1190,7 +1222,6 @@ impl Render for ProjectView {
                 .size_full()
                 .flex()
                 .flex_col()
-                .p(px(48.0))
                 .child(self.records_body(cx))
                 .into_any_element();
         }
@@ -1199,12 +1230,24 @@ impl Render for ProjectView {
         let tabs = self.tabs(cx);
         let body = self.flows_body(cx).into_any_element();
         let selected = self.selected_body(body, cx);
+        let selected = if self.tab == ProjectTab::Terrain {
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(selected)
+                .child(self.sharing.clone())
+                .into_any_element()
+        } else {
+            selected
+        };
         div()
             .size_full()
             .flex()
             .flex_col()
             .gap(px(28.0))
-            .p(px(48.0))
             .child(toolbar)
             .child(frame::title_tabs(
                 self.project

@@ -385,6 +385,11 @@ pub(crate) async fn read(config_dir: &Path, delegation_id: Uuid) -> Result<Optio
             return Err(DelegationError::Conflict);
         }
     }
+    let trial_terminal = if matches!(manifest.purpose, super::DelegationPurpose::WorkshopTrial { .. }) {
+        terminal.clone()
+    } else {
+        None
+    };
     let result = match (commit, transfer, descriptor) {
         (None, None, None) => None,
         (Some(commit), Some(transfer), Some(descriptor)) => Some(DelegationResult {
@@ -410,6 +415,7 @@ pub(crate) async fn read(config_dir: &Path, delegation_id: Uuid) -> Result<Optio
         execution_id,
         record_read_revoked: revoked == 1,
         result,
+        trial_terminal,
     }))
 }
 
@@ -705,6 +711,7 @@ mod tests {
             "configuration": {}, "inputs": [], "outputs": []
         }}});
         DelegationManifest {
+            purpose: Default::default(),
             project_id: "project".into(),
             controller: MachineIssuerId::from(iroh::SecretKey::from_bytes(&[1; 32]).public()),
             executor: MachineIssuerId::from(iroh::SecretKey::from_bytes(&[2; 32]).public()),
@@ -722,6 +729,7 @@ mod tests {
             },
             interactive_launch: None,
             interactive_subject: None,
+            context: None,
             session_name: None,
             transfer_grants: vec![TransferGrant {
                 transfer_id: Uuid::from_u128(3),

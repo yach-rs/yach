@@ -24,6 +24,7 @@ pub(crate) const GATE_INVALID_POLICY_INPUT: &str = "The policy ID and approval t
 pub(crate) const GATE_HUMAN_ROLE_NAME: &str = "Human";
 pub(crate) const GATE_UNKNOWN_POLICY: &str = "The gate policy does not exist.";
 pub(crate) const GATE_SCOPE_MISMATCH: &str = "The gate policy scope does not match.";
+pub(crate) const GATE_CONVERSATION_QUORUM: &str = "A conversation stage cannot use a quorum gate.";
 pub(crate) const GATE_IDENTITY_UNRESOLVED: &str = "The gate reviewer identity could not be resolved.";
 pub(crate) const GATE_IDENTITY_RESOLUTION_FAILED: &str = "Could not resolve the gate reviewer identity.";
 pub(crate) const GATE_IDENTITY_SERVICE_UNAVAILABLE: &str = "The gate reviewer identity service is unavailable.";

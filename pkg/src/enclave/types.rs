@@ -223,6 +223,27 @@ impl RootInconsistency {
 /// Typed root custody failure. Keyring failures keep their SDK source; no secret is carried.
 #[derive(Debug, Error, specta::Type)]
 pub enum EnclaveError {
+    /// The requested owner differs from the pinned descriptor.
+    #[error("{}", labels::CREATOR_OWNER_MISMATCH)]
+    CreatorOwnerMismatch,
+    /// Paired installations require an explicit owner choice.
+    #[error("{}", labels::CREATOR_SELECTION_REQUIRED)]
+    CreatorSelectionRequired,
+    /// Automatic creation may name only the local machine.
+    #[error("{}", labels::CREATOR_MACHINE_MISMATCH)]
+    CreatorMachineMismatch,
+    /// Conflicting root-authorized personal genesis descriptors require owner intervention.
+    #[error("{}", labels::CREATOR_DESCRIPTOR_CONFLICT)]
+    CreatorDescriptorConflict,
+    /// A locked root cannot sign coordination records.
+    #[error("{}", labels::ROOT_SIGNING_LOCKED)]
+    RootSigningLocked,
+    /// Plaintext custody permits only personal bootstrap.
+    #[error("{}", labels::ROOT_SIGNING_PLAINTEXT)]
+    RootSigningPlaintext,
+    /// Root transitions cannot authorize signatures.
+    #[error("{}", labels::ROOT_SIGNING_PENDING)]
+    RootSigningTransitionPending,
     /// The root must be unlocked before credential use.
     #[error("{}", labels::CREDENTIAL_LOCKED)]
     CredentialLocked,
@@ -396,6 +417,13 @@ impl EnclaveError {
     /// Stable client-facing error code for root custody failures.
     pub(crate) fn rpc_code(&self) -> &'static str {
         match self {
+            Self::CreatorOwnerMismatch => "enclave_creator_owner_mismatch",
+            Self::CreatorSelectionRequired => "enclave_creator_selection_required",
+            Self::CreatorMachineMismatch => "enclave_creator_machine_mismatch",
+            Self::CreatorDescriptorConflict => "enclave_creator_descriptor_conflict",
+            Self::RootSigningLocked => "enclave_root_signing_locked",
+            Self::RootSigningPlaintext => "enclave_root_signing_plaintext",
+            Self::RootSigningTransitionPending => "enclave_root_signing_transition_pending",
             Self::CredentialLocked => "enclave_credential_locked",
             Self::CredentialRootless => "enclave_credential_rootless",
             Self::CredentialPlaintext => "enclave_credential_plaintext",

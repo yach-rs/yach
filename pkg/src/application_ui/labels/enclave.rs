@@ -37,6 +37,10 @@ pub(crate) const ROOT_COMPENSATION_FAILED: &str =
 pub(crate) const ROOT_CHANNEL_SEND: &str = "The enclave channel could not send the request.";
 pub(crate) const ROOT_CHANNEL_RECEIVE: &str = "The enclave channel did not return a response.";
 pub(crate) const ROOT_SERVICE_PUBLISH_FAILED: &str = "The enclave management service could not be published.";
+pub(crate) const ROOT_SIGNING_SERVICE_PUBLISH_FAILED: &str = "The enclave root signing service could not be published.";
+pub(crate) const ROOT_SIGNING_LOCKED: &str = "Unlock the root to sign this record.";
+pub(crate) const ROOT_SIGNING_PLAINTEXT: &str = "Protect the root before signing collective records.";
+pub(crate) const ROOT_SIGNING_PENDING: &str = "Complete the root transition before signing records.";
 pub(crate) const CREDENTIAL_SERVICE_PUBLISH_FAILED: &str = "The enclave credential service could not be published.";
 pub(crate) const PUBLISHING_CREDENTIAL_SERVICE_PUBLISH_FAILED: &str =
     "The publishing credential service could not be published.";
@@ -91,3 +95,10 @@ pub(crate) const FIDO_OUTPUT_MISSING: &str = "The security key did not return th
 pub(crate) const FIDO_OUTPUT_ECHOED_SALT: &str =
     "The security key returned the salt instead of a derived secret; the unlock was refused.";
 pub(crate) const FIDO_BLOCKING_TASK: &str = "The security key task stopped before it finished.";
+/// The requested owner conflicts with the pinned personal chain.
+pub(crate) const CREATOR_OWNER_MISMATCH: &str = "The personal chain owner does not match the pinned descriptor.";
+/// Automatic genesis is blocked until an owner chooses a creator.
+pub(crate) const CREATOR_SELECTION_REQUIRED: &str = "Choose the personal chain creator before initialization.";
+/// Only the selected local machine can mint automatically.
+pub(crate) const CREATOR_MACHINE_MISMATCH: &str = "The requested creator is not this machine.";
+pub(crate) const CREATOR_DESCRIPTOR_CONFLICT: &str = "Conflicting personal chain descriptors were observed.";

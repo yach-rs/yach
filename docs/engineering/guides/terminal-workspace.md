@@ -97,6 +97,18 @@ Keys go to the shell, except:
 
 **Keyboard Shortcuts path:** open the command palette and choose "Toggle Keyboard Shortcuts", or use the Shortcuts menu section. Labels: "Keyboard Shortcuts" (title), "Shortcuts" (menu). The editor is `pkg/src/config_ui/shortcuts/editor.rs`.
 
+## Window chrome
+
+Three checkboxes in **Settings → Terminal** control the window chrome on Terminal. All are on by default.
+
+| Setting | Key | When off |
+|---|---|---|
+| Show status bar | `show_status_bar` | The bottom status bar is hidden on Terminal |
+| Allow menu flyover | `allow_menu_flyover` | The window's top and side frame strips are hidden on Terminal, and the topbar menu cannot open |
+| Allow My Day flyover | `allow_my_day_flyover` | My Day cannot open |
+
+With the first two off, Terminal shows no chrome. The command palette and the workspace switcher still open. The shell grid sits at the bottom of the page when the menu flyover is off, and is centred otherwise. With both of those off, the leftover space stays at the bottom by design.
+
 ## Colors and font
 
 The terminal reads the Kit theme on every paint, including background, foreground, the ANSI palette, and the monospace family and size. Change them in **Settings → Appearance** ("Appearance"); the terminal has no color setting of its own. Programs can set palette entries with OSC; those overrides take precedence over the theme for that entry.

@@ -1,7 +1,11 @@
 use aves::auth::MachineIssuerId;
 use aves::bus::BusRpcContext;
-use aves::coordination::{MachineBound, MachineId, MachineUnbound, PublicKey, SignedBody};
+use aves::coordination::{
+    BlobHash, CoordinationEventId, DomainId, InvitationId, InvitationRecord, MachineBound, MachineId, MachineUnbound,
+    PublicKey, ScopedPublicationKey, ShareScope, SharingNoticeKey, SignedBody, UserId,
+};
 use aves::flow::{FlowDefinition, FlowExecutionId, FlowId, FlowTimestamp};
+use corv::{DiscussSessionId, SessionLaunchConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -12,18 +16,24 @@ use super::caches::{CacheMapping, CacheMode};
 use super::canvas::ProjectCanvasContext;
 use super::delegation::DelegationManifest;
 use super::domain::ProjectDomain;
+use super::records::{SharedStory, SharedStoryDescriptor};
 use super::scripts::{CanvasTab, ProjectCanvasScripts, ResolvedCanvasScript, ScriptSurface};
+use super::shared_records::{ReceivedStory, ReceivedStoryNotice, ReceivedStoryRecord};
+use super::sonya_session::{EnsureMode, SonyaScope};
 use super::transfer::PublishedRepositoryPack;
 use super::types::{
-    Project, ProjectCommitBack, ProjectError, ProjectLandingState, ProjectMachineKind, ProjectPermissionSet,
-    ProjectRecordDependency, ProjectSlotDefinition, ProjectTaskView, ProjectTicketCommit, ProjectWorkspaceIntent,
-    PublicationProjectContext, StageReviewWorkspace,
+    MemberMachineCertificationState, Project, ProjectChecksRead, ProjectCommitBack, ProjectError, ProjectLandingState,
+    ProjectMachineKind, ProjectMyCollectiveParticipation, ProjectPermissionSet, ProjectRecordDependency,
+    ProjectSharingState, ProjectSlotDefinition, ProjectTaskView, ProjectTicketCommit, ProjectWorkspaceIntent,
+    PublicationProjectContext, SharingAcceptanceEvidence, SharingDecisionEvidence, SharingIdentityProof,
+    SharingInvitationReceipt, SharingInvitationResponse, SharingReceipt, StageReviewWorkspace,
 };
 use crate::enclave::certificates::{Anchor, RotationLink};
 use crate::project::workspace::{
     ProjectDirtyCount, ProjectGitHistory, ProjectRefComparison, RecordColumns, WorkspaceCancelMode,
 };
 use crate::ticket::{ProjectId, TicketId};
+use crate::user::WorkshopRoom;
 
 /// Project actor request routed over the application bus.
 pub struct ProjectRequest {
@@ -39,6 +49,46 @@ pub enum LandingOutcome {
     Discarded,
 }
 
+/// Frozen execution disposition forwarded to the original executor for signing.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum DelegatedDisposition {
+    Accepted {
+        blob_uri: String,
+        blob_hash: BlobHash,
+        schema_version: u32,
+    },
+    Cancelled {
+        retained_hash: BlobHash,
+        discard_after: u64,
+        expires_at: u64,
+    },
+}
+
+/// Exact signed machine effect returned by the original executor.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SignedEffect {
+    pub signed_bytes: Vec<u8>,
+    pub event_id: CoordinationEventId,
+}
+
+/// The relationship explicitly selected for an authenticated machine.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum ConnectionIntent {
+    SameUser,
+    Sharing,
+}
+
+/// A persisted association between a scope and Sonya's conversation.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SonyaScopeSession {
+    pub scope: SonyaScope,
+    pub provider: String,
+    pub session_id: DiscussSessionId,
+}
+
 /// Public project operations and an internal validation operation.
 #[aves::bus_requests(
     marker = ProjectDomain,
@@ -48,6 +98,145 @@ pub enum LandingOutcome {
 )]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ProjectRequestPayload {
+    /// Reserve or launch the scope's conversation; the provider is pinned on creation.
+    #[operation(name = "ensureSonyaScopeSession", kind = "mutation", response = SonyaScopeSessionEnsuredOutput, response_variant = "SonyaScopeSessionEnsured")]
+    EnsureSonyaScopeSession {
+        scope: SonyaScope,
+        mode: EnsureMode,
+        provider: String,
+        tooling: SessionLaunchConfig,
+    },
+    /// List all current scope associations.
+    #[operation(name = "listSonyaScopeSessions", kind = "query", response = SonyaScopeSessionsListedOutput, response_variant = "SonyaScopeSessionsListed")]
+    ListSonyaScopeSessions {},
+    /// Find the owning scope for a conversation, if associated.
+    #[operation(name = "getSonyaScopeForSession", kind = "query", response = SonyaScopeForSessionFoundOutput, response_variant = "SonyaScopeForSessionFound")]
+    GetSonyaScopeForSession { session_id: DiscussSessionId },
+    #[operation(name = "enableProjectSharing", kind = "mutation", response = ProjectSharingReadOutput, response_variant = "ProjectSharingRead")]
+    EnableProjectSharing { project_id: String },
+    #[operation(name = "readProjectSharing", kind = "query", response = ProjectSharingReadOutput, response_variant = "ProjectSharingRead")]
+    ReadProjectSharing { project_id: String },
+    #[operation(name = "inviteSharingMember", kind = "mutation", response = SharingMemberInvitedOutput, response_variant = "SharingMemberInvited")]
+    InviteSharingMember {
+        project_id: String,
+        expected_peer: MachineIssuerId,
+    },
+    #[operation(name = "listSharingAcceptances", kind = "query", response = SharingAcceptancesListedOutput, response_variant = "SharingAcceptancesListed")]
+    ListSharingAcceptances { project_id: String },
+    #[operation(name = "decideSharingMember", kind = "mutation", response = SharingMemberDecisionOutput, response_variant = "SharingMemberDecision")]
+    DecideSharingMember {
+        project_id: String,
+        invitation_id: InvitationId,
+        target_user: UserId,
+        approve: bool,
+    },
+    #[operation(name = "removeSharingMember", kind = "mutation", response = SharingMemberRemovedOutput, response_variant = "SharingMemberRemoved")]
+    RemoveSharingMember { project_id: String, member: UserId },
+    #[operation(name = "setMemberPower", kind = "mutation", response = SharingMemberPowerSetOutput, response_variant = "SharingMemberPowerSet")]
+    SetMemberPower {
+        project_id: String,
+        member: UserId,
+        total: u64,
+    },
+    #[operation(name = "setChainPolicy", kind = "mutation", response = SharingChainPolicySetOutput, response_variant = "SharingChainPolicySet")]
+    SetChainPolicy { project_id: String, rules_version: u32 },
+    #[operation(name = "registerMemberMachine", kind = "mutation", response = MemberMachineRegisteredOutput, response_variant = "MemberMachineRegistered")]
+    RegisterMemberMachine { project_id: String },
+    #[operation(name = "setMyValidatorSplit", kind = "mutation", response = MyValidatorSplitSetOutput, response_variant = "MyValidatorSplitSet")]
+    SetMyValidatorSplit {
+        project_id: String,
+        parts: Vec<(MachineId, u32)>,
+    },
+    #[operation(name = "readMyCollectiveParticipation", kind = "query", response = MyCollectiveParticipationReadOutput, response_variant = "MyCollectiveParticipationRead")]
+    ReadMyCollectiveParticipation { project_id: String },
+    #[operation(name = "setShareGrant", kind = "mutation", response = ShareGrantSetOutput, response_variant = "ShareGrantSet")]
+    SetShareGrant {
+        project_id: String,
+        recipient: UserId,
+        scope: ShareScope,
+        revoke: bool,
+    },
+    #[operation(name = "listSharedStories", kind = "query", response = SharedStoriesListedOutput, response_variant = "SharedStoriesListed")]
+    ListSharedStories {
+        collective_domain: DomainId,
+        requester: MachineIssuerId,
+    },
+    #[operation(name = "openSharedStory", kind = "query", response = SharedStoryOpenedOutput, response_variant = "SharedStoryOpened")]
+    OpenSharedStory {
+        requester: MachineIssuerId,
+        key: ScopedPublicationKey,
+    },
+    #[operation(name = "readSharedRecipientEnvelope", kind = "query", response = SharedRecipientEnvelopeReadOutput, response_variant = "SharedRecipientEnvelopeRead")]
+    ReadSharedRecipientEnvelope {
+        requester: MachineIssuerId,
+        key: ScopedPublicationKey,
+        record_root: BlobHash,
+    },
+    #[operation(name = "listReceivedStories", kind = "query", response = ReceivedStoriesListedOutput, response_variant = "ReceivedStoriesListed")]
+    ListReceivedStories { project_id: String },
+    #[operation(name = "listReceivedStoryNotices", kind = "query", response = ReceivedStoryNoticesListedOutput, response_variant = "ReceivedStoryNoticesListed")]
+    ListReceivedStoryNotices,
+    #[operation(name = "dismissReceivedStoryNotice", kind = "mutation", response = ReceivedStoryNoticeDismissedOutput, response_variant = "ReceivedStoryNoticeDismissed")]
+    DismissReceivedStoryNotice {
+        key: ScopedPublicationKey,
+        execution_id: FlowExecutionId,
+    },
+    #[operation(name = "openReceivedStory", kind = "query", response = ReceivedStoryOpenedOutput, response_variant = "ReceivedStoryOpened")]
+    OpenReceivedStory {
+        key: ScopedPublicationKey,
+        execution_id: FlowExecutionId,
+    },
+    #[operation(name = "deleteReceivedStory", kind = "mutation", response = ReceivedStoryDeletedOutput, response_variant = "ReceivedStoryDeleted")]
+    DeleteReceivedStory {
+        key: ScopedPublicationKey,
+        execution_id: FlowExecutionId,
+    },
+    #[operation(name = "readSharingIdentity", kind = "query", response = SharingIdentityReadOutput, response_variant = "SharingIdentityRead")]
+    ReadSharingIdentity,
+    #[operation(name = "deliverSharingInvitation", kind = "mutation", response = SharingInvitationDeliveredOutput, response_variant = "SharingInvitationDelivered")]
+    DeliverSharingInvitation { receipt: SharingInvitationReceipt },
+    #[operation(name = "deliverSharingDecision", kind = "mutation", response = SharingDecisionDeliveredOutput, response_variant = "SharingDecisionDelivered")]
+    DeliverSharingDecision {
+        owner_peer: MachineIssuerId,
+        decision: SharingDecisionEvidence,
+    },
+    #[operation(name = "submitSharingAcceptance", kind = "mutation", response = SharingAcceptanceSubmittedOutput, response_variant = "SharingAcceptanceSubmitted")]
+    SubmitSharingAcceptance {
+        requester: MachineIssuerId,
+        acceptance: SharingAcceptanceEvidence,
+    },
+    #[operation(name = "readAddressedSharingStatus", kind = "query", response = AddressedSharingStatusReadOutput, response_variant = "AddressedSharingStatusRead")]
+    ReadAddressedSharingStatus {
+        requester: MachineIssuerId,
+        domain: DomainId,
+        target_user: UserId,
+        invitation_id: InvitationId,
+    },
+    #[operation(name = "respondToSharingInvitation", kind = "mutation", response = SharingInvitationRespondedOutput, response_variant = "SharingInvitationResponded")]
+    RespondToSharingInvitation {
+        notice_key: SharingNoticeKey,
+        expected_revision: i64,
+        response: SharingInvitationResponse,
+    },
+    #[operation(name = "listSharingReceipts", kind = "query", response = SharingReceiptsListedOutput, response_variant = "SharingReceiptsListed")]
+    ListSharingReceipts {},
+    /// Authenticated caller attribution added by Project's request adapter, never by the client.
+    #[serde(skip)]
+    AttributedSharingResponse {
+        issuer: MachineIssuerId,
+        notice_key: SharingNoticeKey,
+        expected_revision: i64,
+        response: SharingInvitationResponse,
+    },
+    #[privileged(reason = "Only local user actions may select and confirm a pairing relationship")]
+    #[serde(skip)]
+    ConfirmConnection {
+        peer: MachineIssuerId,
+        intent: ConnectionIntent,
+    },
+    #[privileged(reason = "Only the Workshop domain may provision its application-owned researcher projects")]
+    #[serde(skip)]
+    EnsureResearcherProject { room: WorkshopRoom },
     #[operation(name = "readPairingBundle", kind = "mutation", response = PairingBundleReadOutput, response_variant = "PairingBundleRead")]
     ReadPairingBundle {
         requester: MachineIssuerId,
@@ -90,6 +279,12 @@ pub enum ProjectRequestPayload {
     BindProjectRoot {
         project_id: String,
         root_path: Option<PathBuf>,
+    },
+    #[privileged(reason = "Only the user may choose the project's logo on this machine")]
+    #[serde(skip)]
+    SetProjectLogo {
+        project_id: String,
+        logo_path: Option<PathBuf>,
     },
     #[privileged(reason = "Only the user may remove a machine-local project binding")]
     #[serde(skip)]
@@ -148,12 +343,37 @@ pub enum ProjectRequestPayload {
         /// `project | ticket | step` name for the executor's interactive session.
         session_name: Option<String>,
     },
+    #[privileged(reason = "Workshop dispatches a disposable trial")]
+    #[serde(skip)]
+    LaunchDelegatedTrial {
+        project_id: String,
+        trial_id: Uuid,
+        executor: MachineIssuerId,
+        flow_id: FlowId,
+        definition: FlowDefinition,
+        base_commit: String,
+        delegation_id: Uuid,
+    },
+    #[privileged(reason = "Workshop reads its delegated trial")]
+    #[serde(skip)]
+    ReadDelegatedTrial {
+        delegation_id: Uuid,
+        executor: MachineIssuerId,
+    },
+    #[privileged(reason = "Workshop acknowledges its delegated trial")]
+    #[serde(skip)]
+    AcknowledgeDelegatedTrial {
+        delegation_id: Uuid,
+        executor: MachineIssuerId,
+    },
     #[privileged(reason = "Ticket hands a landing decision to the delegated executor")]
     #[serde(skip)]
     LandDelegatedStage {
         delegation_id: Uuid,
         executor: MachineIssuerId,
         decision: LandingOutcome,
+        #[serde(default)]
+        disposition: Option<DelegatedDisposition>,
     },
     #[privileged(reason = "Ticket interrupts its delegated stage")]
     #[serde(skip)]
@@ -182,11 +402,12 @@ pub enum ProjectRequestPayload {
         controller: MachineIssuerId,
         delegation_id: Uuid,
     },
-    #[operation(name = "landDelegation", kind = "mutation", response = DelegationUpdatedOutput, response_variant = "DelegationUpdated")]
+    #[operation(name = "landDelegation", kind = "mutation", response = DelegatedStageLandedOutput, response_variant = "DelegatedStageLanded")]
     LandDelegation {
         controller: MachineIssuerId,
         delegation_id: Uuid,
         decision: LandingOutcome,
+        disposition: DelegatedDisposition,
     },
     #[operation(
         name = "listProjectTickets",
@@ -216,6 +437,23 @@ pub enum ProjectRequestPayload {
         name: String,
         schedule: String,
         definition: FlowDefinition,
+    },
+    #[privileged(reason = "Only an approved Workshop link may revise a project task")]
+    #[serde(skip)]
+    ApplyTaskRevision {
+        project_id: String,
+        task_flow_id: FlowId,
+        expected_revision: i64,
+        definition: FlowDefinition,
+        schedule: String,
+    },
+    #[privileged(reason = "Only an approved Workshop link may restore a project task")]
+    #[serde(skip)]
+    RestoreTaskRevision {
+        project_id: String,
+        task_flow_id: FlowId,
+        revision: i64,
+        schedule: String,
     },
     #[operation(name = "adoptProjectTask", kind = "mutation", response = TaskAdoptedOutput, response_variant = "TaskAdopted")]
     AdoptProjectTask {
@@ -262,6 +500,8 @@ pub enum ProjectRequestPayload {
     ReadProjectGitHistory { project_id: String },
     #[operation(name = "getProjectCanvasContext", kind = "query", response = ProjectCanvasContextFoundOutput, response_variant = "ProjectCanvasContextFound")]
     GetProjectCanvasContext { project_id: String },
+    #[operation(name = "readProjectChecks", kind = "query", response = ProjectChecksReadOutput, response_variant = "ProjectChecksRead")]
+    ReadProjectChecks { project_id: String },
     #[operation(name = "compareProjectTicketRef", kind = "query", response = ProjectTicketRefComparedOutput, response_variant = "ProjectTicketRefCompared")]
     CompareProjectTicketRef { project_id: String, name: String },
     #[operation(name = "readProjectDirtyCount", kind = "query", response = ProjectDirtyCountReadOutput, response_variant = "ProjectDirtyCountRead")]
@@ -370,6 +610,14 @@ pub enum ProjectRequestPayload {
         execution_root: PathBuf,
         project_id: ProjectId,
     },
+    #[privileged(reason = "Publishing reads frozen local source records")]
+    #[serde(skip)]
+    ReadPublicationRecords {
+        flow_id: FlowId,
+        execution_id: FlowExecutionId,
+        execution_root: PathBuf,
+        project_id: ProjectId,
+    },
     #[privileged(reason = "Ticket resolves a stage workspace and its project remote")]
     #[serde(skip)]
     ReadWorkLocation {
@@ -410,14 +658,19 @@ pub enum ProjectRequestPayload {
 mod responses {
     use super::super::delegation::DelegationRecord;
     use super::super::records::DelegatedExecutionRecord;
-    use super::super::records::ProjectExecutionRecord;
+    use super::super::records::{ProjectExecutionRecord, PublicationSnapshot};
     use super::super::removal::RemovalStatus;
+    use super::SignedEffect;
     use super::{
-        CacheMapping, MachineIssuerId, Project, ProjectCanvasContext, ProjectCanvasScripts, ProjectCommitBack,
-        ProjectDirtyCount, ProjectGitHistory, ProjectLandingState, ProjectPermissionSet, ProjectRecordDependency,
-        ProjectRefComparison, ProjectSlotDefinition, ProjectTaskView, ProjectTicketCommit, PublicationProjectContext,
-        RecordColumns, ResolvedCanvasScript, StageReviewWorkspace,
+        CacheMapping, InvitationRecord, MachineIssuerId, MemberMachineCertificationState, Project,
+        ProjectCanvasContext, ProjectCanvasScripts, ProjectChecksRead, ProjectCommitBack, ProjectDirtyCount,
+        ProjectGitHistory, ProjectLandingState, ProjectMyCollectiveParticipation, ProjectPermissionSet,
+        ProjectRecordDependency, ProjectRefComparison, ProjectSharingState, ProjectSlotDefinition, ProjectTaskView,
+        ProjectTicketCommit, PublicationProjectContext, ReceivedStory, ReceivedStoryNotice, ReceivedStoryRecord,
+        RecordColumns, ResolvedCanvasScript, SharedStory, SharedStoryDescriptor, SharingIdentityProof, SharingReceipt,
+        StageReviewWorkspace,
     };
+    use super::{DiscussSessionId, SonyaScope, SonyaScopeSession};
     use crate::enclave::certificates::PairingBundle;
     use crate::project::transfer::PublishedRepositoryPack;
     use crate::ticket::TicketDetail;
@@ -432,8 +685,97 @@ mod responses {
     #[aves::bus_responses]
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub enum ProjectResponse {
+        SonyaScopeSessionEnsured {
+            session_id: DiscussSessionId,
+            provider: String,
+            deferred: bool,
+        },
+        SonyaScopeSessionsListed {
+            sessions: Vec<SonyaScopeSession>,
+        },
+        SonyaScopeForSessionFound {
+            scope: Option<SonyaScope>,
+        },
+        ProjectSharingRead {
+            state: ProjectSharingState,
+        },
+        SharingMemberInvited {
+            invitation: InvitationRecord,
+        },
+        SharingAcceptancesListed {
+            acceptances: Vec<InvitationRecord>,
+        },
+        SharingMemberDecision {
+            committed_height: u64,
+        },
+        SharingMemberRemoved {
+            committed_height: u64,
+            copies_notice: String,
+        },
+        SharingMemberPowerSet {
+            committed_height: u64,
+        },
+        SharingChainPolicySet {
+            committed_height: u64,
+        },
+        MemberMachineRegistered {
+            certification: MemberMachineCertificationState,
+        },
+        MyValidatorSplitSet {
+            state: ProjectMyCollectiveParticipation,
+        },
+        MyCollectiveParticipationRead {
+            state: ProjectMyCollectiveParticipation,
+        },
+        ShareGrantSet {
+            committed_height: Option<u64>,
+        },
+        SharedStoriesListed {
+            stories: Vec<SharedStory>,
+        },
+        SharedStoryOpened {
+            story: SharedStoryDescriptor,
+        },
+        SharedRecipientEnvelopeRead {
+            envelope_reference: Vec<u8>,
+            envelope_digest: Vec<u8>,
+            envelope_bytes: Vec<u8>,
+        },
+        ReceivedStoriesListed {
+            stories: Vec<ReceivedStory>,
+        },
+        ReceivedStoryNoticesListed {
+            notices: Vec<ReceivedStoryNotice>,
+        },
+        ReceivedStoryNoticeDismissed,
+        ReceivedStoryOpened {
+            record: ReceivedStoryRecord,
+        },
+        ReceivedStoryDeleted,
+        SharingIdentityRead {
+            proof: SharingIdentityProof,
+        },
+        SharingInvitationDelivered,
+        SharingDecisionDelivered,
+        SharingAcceptanceSubmitted,
+        AddressedSharingStatusRead {
+            status: Option<InvitationRecord>,
+        },
+        SharingInvitationResponded {
+            revision: i64,
+        },
+        SharingReceiptsListed {
+            receipts: Vec<SharingReceipt>,
+        },
+        ConnectionConfirmed,
+        ResearcherProjectEnsured {
+            project: Project,
+        },
         PublicationContextRead {
             context: PublicationProjectContext,
+        },
+        PublicationRecordsRead {
+            snapshot: PublicationSnapshot,
         },
         MachineRemovalStarted,
         MachineRemovalsListed {
@@ -472,6 +814,10 @@ mod responses {
         DelegationUpdated {
             record: DelegationRecord,
         },
+        DelegatedStageLanded {
+            record: DelegationRecord,
+            signed_effect: Option<SignedEffect>,
+        },
         DelegationReviewRead {
             available: bool,
         },
@@ -490,6 +836,11 @@ mod responses {
         },
         ProjectCacheRemoved,
         TaskAdopted,
+        TaskRevisionApplied {
+            applied_revision: i64,
+            trigger_id: Uuid,
+        },
+        TaskRevisionRestored,
         ProjectTaskAttached {
             flow_id: FlowId,
             trigger_id: Uuid,
@@ -520,6 +871,9 @@ mod responses {
         },
         ProjectCanvasContextFound {
             context: ProjectCanvasContext,
+        },
+        ProjectChecksRead {
+            checks: ProjectChecksRead,
         },
         ProjectTicketRefCompared {
             comparison: ProjectRefComparison,
@@ -591,22 +945,32 @@ mod responses {
 }
 
 pub use responses::{
-    CanvasScriptResolvedOutput, CurrentScriptsReadOutput, DelegatedExecutionRecordOpenedOutput,
-    DelegatedExecutionRecordsListedOutput, DelegationForFlowReadOutput, DelegationReviewReadOutput,
-    DelegationUpdatedOutput, ExecutionRecordOpenedOutput, ExecutionRecordsListedOutput,
-    GlobalCanvasScriptsUploadedOutput, KnownProjectRegisteredOutput, LandingColumnsReadOutput, LandingExecutedOutput,
-    MachineRemovalStartedOutput, MachineRemovalsListedOutput, MachineUnbindingAppliedOutput,
-    PairingAdoptionStagedOutput, PairingBundleReadOutput, ProjectBindingChangedOutput, ProjectCacheAddedOutput,
-    ProjectCacheRemovedOutput, ProjectCachesListedOutput, ProjectCanvasContextFoundOutput,
-    ProjectCanvasScriptsUploadedOutput, ProjectCreatedOutput, ProjectDirtyCountReadOutput, ProjectFoundOutput,
-    ProjectGitHistoryReadOutput, ProjectPermissionSetDefinedOutput, ProjectPermissionSetsListedOutput,
-    ProjectRenamedOutput, ProjectResponse, ProjectRootValidatedOutput, ProjectSlotDefinitionUpsertedOutput,
-    ProjectSlotDefinitionsListedOutput, ProjectSlotValueUpsertedOutput, ProjectSlotValuesListedOutput,
-    ProjectTaskAttachedOutput, ProjectTaskHandedOffOutput, ProjectTasksListedOutput, ProjectTicketRefComparedOutput,
-    ProjectTicketsListedOutput, ProjectUserCopyComparedOutput, ProjectsListedOutput, PublicationContextReadOutput,
-    RecordDependencyCheckedOutput, RepositoryPackPublishedOutput, RotatedCertificatesAppliedOutput,
-    RotationDeliveriesListedOutput, StageCommittedBackOutput, StageLandingReadOutput,
-    StageReviewWorkspacePreparedOutput, TaskAdoptedOutput, TicketCanvasScriptsUploadedOutput,
+    AddressedSharingStatusReadOutput, CanvasScriptResolvedOutput, ConnectionConfirmedOutput, CurrentScriptsReadOutput,
+    DelegatedExecutionRecordOpenedOutput, DelegatedExecutionRecordsListedOutput, DelegatedStageLandedOutput,
+    DelegationForFlowReadOutput, DelegationReviewReadOutput, DelegationUpdatedOutput, ExecutionRecordOpenedOutput,
+    ExecutionRecordsListedOutput, GlobalCanvasScriptsUploadedOutput, KnownProjectRegisteredOutput,
+    LandingColumnsReadOutput, LandingExecutedOutput, MachineRemovalStartedOutput, MachineRemovalsListedOutput,
+    MachineUnbindingAppliedOutput, MemberMachineRegisteredOutput, MyCollectiveParticipationReadOutput,
+    MyValidatorSplitSetOutput, PairingAdoptionStagedOutput, PairingBundleReadOutput, ProjectBindingChangedOutput,
+    ProjectCacheAddedOutput, ProjectCacheRemovedOutput, ProjectCachesListedOutput, ProjectCanvasContextFoundOutput,
+    ProjectCanvasScriptsUploadedOutput, ProjectChecksReadOutput, ProjectCreatedOutput, ProjectDirtyCountReadOutput,
+    ProjectFoundOutput, ProjectGitHistoryReadOutput, ProjectPermissionSetDefinedOutput,
+    ProjectPermissionSetsListedOutput, ProjectRenamedOutput, ProjectResponse, ProjectRootValidatedOutput,
+    ProjectSharingReadOutput, ProjectSlotDefinitionUpsertedOutput, ProjectSlotDefinitionsListedOutput,
+    ProjectSlotValueUpsertedOutput, ProjectSlotValuesListedOutput, ProjectTaskAttachedOutput,
+    ProjectTaskHandedOffOutput, ProjectTasksListedOutput, ProjectTicketRefComparedOutput, ProjectTicketsListedOutput,
+    ProjectUserCopyComparedOutput, ProjectsListedOutput, PublicationContextReadOutput, PublicationRecordsReadOutput,
+    ReceivedStoriesListedOutput, ReceivedStoryDeletedOutput, ReceivedStoryNoticeDismissedOutput,
+    ReceivedStoryNoticesListedOutput, ReceivedStoryOpenedOutput, RecordDependencyCheckedOutput,
+    RepositoryPackPublishedOutput, ResearcherProjectEnsuredOutput, RotatedCertificatesAppliedOutput,
+    RotationDeliveriesListedOutput, ShareGrantSetOutput, SharedRecipientEnvelopeReadOutput, SharedStoriesListedOutput,
+    SharedStoryOpenedOutput, SharingAcceptanceSubmittedOutput, SharingAcceptancesListedOutput,
+    SharingChainPolicySetOutput, SharingDecisionDeliveredOutput, SharingIdentityReadOutput,
+    SharingInvitationDeliveredOutput, SharingInvitationRespondedOutput, SharingMemberDecisionOutput,
+    SharingMemberInvitedOutput, SharingMemberPowerSetOutput, SharingMemberRemovedOutput, SharingReceiptsListedOutput,
+    SonyaScopeForSessionFoundOutput, SonyaScopeSessionEnsuredOutput, SonyaScopeSessionsListedOutput,
+    StageCommittedBackOutput, StageLandingReadOutput, StageReviewWorkspacePreparedOutput, TaskAdoptedOutput,
+    TaskRevisionAppliedOutput, TaskRevisionRestoredOutput, TicketCanvasScriptsUploadedOutput,
     TicketCommitResolvedOutput, WorkLocationReadOutput, WorkspaceCancelModeSetOutput, WorkspaceIntentSavedOutput,
 };
 

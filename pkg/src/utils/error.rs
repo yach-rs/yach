@@ -37,6 +37,7 @@ use crate::publishing::PublishingError;
 use crate::qa::QaError;
 use crate::ticket::{TicketError, TicketStorageError};
 use crate::user::UserError;
+use crate::workshop::WorkshopError;
 
 /// Typed failures from Yach's application and composed domains.
 #[derive(Debug, Error)]
@@ -110,6 +111,9 @@ pub enum YachError {
     /// A User operation failed.
     #[error(transparent)]
     User(#[from] UserError),
+    /// A Workshop operation failed.
+    #[error(transparent)]
+    Workshop(#[from] WorkshopError),
     /// An enclave root-custody operation failed.
     #[error(transparent)]
     Enclave(#[from] EnclaveError),
@@ -179,6 +183,7 @@ pub(crate) fn client_error_details(error: &YachError) -> Value {
         YachError::Publishing(error) => ("publishing", error.rpc_code()),
         YachError::Ticket(error) => ("ticket", error.rpc_code()),
         YachError::User(error) => ("user", error.rpc_code()),
+        YachError::Workshop(error) => ("workshop", error.rpc_code()),
         YachError::Enclave(error) => ("enclave", error.rpc_code()),
         YachError::DuplicateCommandId(_) => ("yach", "duplicate_command_id"),
         YachError::Tray(_) => ("yach", "tray"),

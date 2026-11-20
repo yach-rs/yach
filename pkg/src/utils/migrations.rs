@@ -4,7 +4,7 @@ use aves::utils::database::{DatabaseError, Migration, MigrationRunner};
 
 use super::database::open_local_db;
 
-const MIGRATIONS: [Migration; 58] = [
+const MIGRATIONS: [Migration; 77] = [
     Migration {
         version: 1,
         name: "tasks",
@@ -295,6 +295,101 @@ const MIGRATIONS: [Migration; 58] = [
         name: "gate_quorum",
         sql: include_str!("../../migrations/0067_gate_quorum.sql"),
     },
+    Migration {
+        version: 68,
+        name: "system_task_purpose",
+        sql: include_str!("../../migrations/0068_system_task_purpose.sql"),
+    },
+    Migration {
+        version: 69,
+        name: "workshop",
+        sql: include_str!("../../migrations/0069_workshop.sql"),
+    },
+    Migration {
+        version: 70,
+        name: "researcher_sessions",
+        sql: include_str!("../../migrations/0070_researcher_sessions.sql"),
+    },
+    Migration {
+        version: 71,
+        name: "publication_pins",
+        sql: include_str!("../../migrations/0071_publication_pins.sql"),
+    },
+    Migration {
+        version: 72,
+        name: "project_logo",
+        sql: include_str!("../../migrations/0072_project_logo.sql"),
+    },
+    Migration {
+        version: 73,
+        name: "ticket_arrangement",
+        sql: include_str!("../../migrations/0073_ticket_arrangement.sql"),
+    },
+    Migration {
+        version: 74,
+        name: "ticket_work_instruction",
+        sql: include_str!("../../migrations/0074_ticket_work_instruction.sql"),
+    },
+    Migration {
+        version: 75,
+        name: "interactive_instruction_state",
+        sql: include_str!("../../migrations/0075_interactive_instruction_state.sql"),
+    },
+    Migration {
+        version: 76,
+        name: "sharing_pairing",
+        sql: include_str!("../../migrations/0076_sharing_pairing.sql"),
+    },
+    Migration {
+        version: 77,
+        name: "project_collective_bindings",
+        sql: include_str!("../../migrations/0077_project_collective_bindings.sql"),
+    },
+    Migration {
+        version: 78,
+        name: "sharing_invitations",
+        sql: include_str!("../../migrations/0078_sharing_invitations.sql"),
+    },
+    Migration {
+        version: 79,
+        name: "received_stories",
+        sql: include_str!("../../migrations/0079_received_stories.sql"),
+    },
+    Migration {
+        version: 80,
+        name: "execution_chain_effects",
+        sql: include_str!("../../migrations/0080_execution_chain_effects.sql"),
+    },
+    Migration {
+        version: 81,
+        name: "publishing_shared_intents",
+        sql: include_str!("../../migrations/0081_publishing_shared_intents.sql"),
+    },
+    Migration {
+        version: 82,
+        name: "authority_submissions",
+        sql: include_str!("../../migrations/0082_authority_submissions.sql"),
+    },
+    Migration {
+        version: 83,
+        name: "received_story_notices",
+        sql: include_str!("../../migrations/0083_received_story_notices.sql"),
+    },
+    Migration {
+        version: 84,
+        name: "gate_instances_conversation",
+        sql: include_str!("../../migrations/0084_gate_instances_conversation.sql"),
+    },
+    Migration {
+        version: 85,
+        name: "sonya_scope_sessions",
+        sql: include_str!("../../migrations/0085_sonya_scope_sessions.sql"),
+    },
+    Migration {
+        version: 86,
+        name: "ticket_reconciliation_briefs",
+        sql: include_str!("../../migrations/0086_ticket_reconciliation_briefs.sql"),
+    },
 ];
 
 pub(crate) async fn apply_all_migrations(config_dir: &Path) -> Result<(), DatabaseError> {
@@ -404,6 +499,25 @@ mod tests {
             (65, "gate_decision_signers"),
             (66, "publishing"),
             (67, "gate_quorum"),
+            (68, "system_task_purpose"),
+            (69, "workshop"),
+            (70, "researcher_sessions"),
+            (71, "publication_pins"),
+            (72, "project_logo"),
+            (73, "ticket_arrangement"),
+            (74, "ticket_work_instruction"),
+            (75, "interactive_instruction_state"),
+            (76, "sharing_pairing"),
+            (77, "project_collective_bindings"),
+            (78, "sharing_invitations"),
+            (79, "received_stories"),
+            (80, "execution_chain_effects"),
+            (81, "publishing_shared_intents"),
+            (82, "authority_submissions"),
+            (83, "received_story_notices"),
+            (84, "gate_instances_conversation"),
+            (85, "sonya_scope_sessions"),
+            (86, "ticket_reconciliation_briefs"),
         ];
         for (expected_version, expected_name) in expected {
             let version = versions.next().await.unwrap().unwrap();

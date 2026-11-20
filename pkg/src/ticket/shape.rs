@@ -243,8 +243,15 @@ pub(super) async fn replace(
                 {
                     return Err(TicketError::StageFrozen);
                 }
-                if preserve_reopen && entry.stage_number == from_stage {
-                    let new_definition = serde_json::to_string(&ticket.entries[retained].definition)?;
+                let replacement = ticket
+                    .entries
+                    .iter()
+                    .find(|item| item.stage_number == entry.stage_number);
+                let retain_conversation =
+                    replacement.is_some_and(|item| matches!(item.definition.child(), ChildSource::Conversation { .. }));
+                if (preserve_reopen && entry.stage_number == from_stage) || retain_conversation {
+                    let new_definition =
+                        serde_json::to_string(&replacement.ok_or(TicketError::StageFrozen)?.definition)?;
                     if transaction
                         .execute(
                             REPLACE_REOPEN_STAGE,
@@ -282,6 +289,9 @@ pub(super) async fn replace(
         }
         let insert_start = retained + usize::from(preserve_reopen);
         for entry in &ticket.entries[insert_start..] {
+            if matches!(entry.definition.child(), ChildSource::Conversation { .. }) {
+                continue;
+            }
             transaction
                 .execute(
                     CREATE_STAGE,
@@ -375,6 +385,27 @@ fn validate_replacement(
     if from_stage == 0 || from_stage > next {
         return Err(TicketError::StageNumberInvalid);
     }
+    for (index, definition) in definitions.iter().enumerate() {
+        if matches!(definition.child(), ChildSource::Conversation { .. }) {
+            let offset = u32::try_from(index).map_err(|_| TicketError::StageNumberInvalid)?;
+            let stage_number = from_stage
+                .checked_add(offset)
+                .ok_or(TicketError::StageNumberInvalid)?;
+            let existing = original
+                .entries
+                .iter()
+                .find(|entry| entry.stage_number == stage_number);
+            if closed
+                || !matches!(definition, SequenceDefinition::Stage { .. })
+                || match existing {
+                    Some(entry) => serde_json::to_value(&entry.definition)? != serde_json::to_value(definition)?,
+                    None => true,
+                }
+            {
+                return Err(TicketError::ConversationShapeCreationNotAllowed);
+            }
+        }
+    }
     if !closed && i64::from(from_stage) < active_start {
         return Err(TicketError::StageFrozen);
     }
@@ -423,6 +454,7 @@ pub(super) async fn read_ticket(
     let title = row.get(2)?;
     let state = serde_json::from_str(&row.get::<String>(3)?)?;
     let current_stage = u32::try_from(row.get::<i64>(4)?).map_err(|_| TicketError::StageNumberInvalid)?;
+    let work_instruction = row.get(5)?;
     let mut rows = connection.query(LIST_STAGES, (id.0.as_str(),)).await?;
     let mut entries = Vec::new();
     while let Some(row) = rows.next().await? {
@@ -479,6 +511,7 @@ pub(super) async fn read_ticket(
         id: id.clone(),
         project_id,
         title,
+        work_instruction,
         state,
         current_stage,
         entries,

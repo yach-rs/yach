@@ -64,7 +64,7 @@ Interfaces use these words; engineering terms such as "BT", "behavior tree", "la
 | **Gate** | The second half of a flow's pair; it does no work. It opens when the user opens it, or when the reviewers of a configured quorum vote yes once the flow finished; the user may also overrule it at any time. A "no" counts against the quorum — it withdraws that reviewer's possible approval — and only a policy that can no longer be satisfied holds the stage for the chief of staff to reconcile; it never closes the ticket by itself. |
 | **Publication** | The ticket's optional last node, conventionally `publish`: it sends approved work out (pull request, push, release) with the pusher. No gate after it. |
 | **Actor** | Who acts inside a flow: an interactive harness session, an agent, a script. Sessions are actors, never peer nodes. |
-| **Item** | A unit of a ticket's plan (never "task"). |
+| **Todo** | A unit of tracked work, attached to a ticket, one of its flows or a node in a flow; its fields follow the project's todo schema (never "task" or "item"). |
 | **Task** | A project's scheduled upkeep: a schedule bound to one flow, never a gate. Each firing spawns a job that succeeds or fails. Drawn as one pill with a clock icon. |
 | **Sonya** | The chief of staff: one supervising agent across all of Yach. Quick steer always addresses her. |
 | **Work** | The user's personal lab of processes, skills, tools and defaults, linked or templated per project. |
@@ -79,10 +79,12 @@ A ticket is a straight line of one or more stages, each a fixed (flow, gate) pai
 
 ### Delivery dashboard
 
-- **Parallel delivery pathways** across all projects, reorderable, with a ticket flyover. The hamburger reveals the on-demand project navigator; no permanent sidebar and no favored project.
-- **Global orbit** at the top: completed stages out of all stages across tickets in flight. Each row uses the aligned straight track; a legend names completed, current, upcoming and decision states. No global application top bar.
-- **Unboxed status**: current fact, supporting wait or reason, quiet inspection action; a distinct visible action only when a person's move is due.
-- **Agent activity**: Working | Idle | Waiting, distinguishing the primary agent, subagents and the overall session. Activity is not completion or a request for intervention.
+- **Project-led.** A selector row of 32px project buttons leads, each with one solid dot per ticket in flight, coloured by state. The selected project's masthead follows: logo tile (monogram when none is set), name, path and branch, then four figures — **Checks on this machine** (five marks, "N of 5 pass" naming any failing check), **Publishes to**, **Next task** and **Ahead of <base>**. "Readiness" is not used as a word, and the page never says "Ready to ship".
+- **Tickets in three groups.** **Needs you** and **In flight** are draggable rows, reorderable within their group and kept across restarts; each row ends with **Open ticket**. **Recently landed** sits beneath them on a seven-day axis with one green mark per real landing.
+- **Build box (Machine only).** One inset box docked above the status bar. **Choose a flow** and **Just do it** both keep the full entered text as the work instruction. The Agents workspace has no build box.
+- **Unboxed status**: current fact, supporting wait or reason, quiet inspection action; a distinct visible action only when a person's move is due. A click on a row opens the ticket flyover.
+- **Application chrome**: 24px on all four edges. The bottom status bar uses 12px text: stage cells with their legend, then **Agents**, **Machines** and **Identity** groups. There is no global orbit, no legend at the top and no hamburger navigator.
+- **Agents workspace**: the same page with agents as the selector entries and no build box.
 - Not dashboard directions: kanban (including phase bands), tables or accordion indexes, generic tiles, activity timelines.
 
 ### Project flyover
@@ -149,7 +151,7 @@ Shown while Yach starts and during first-touch checks; never a blank or flush-le
 | Warning | Finished with a non-blocking issue | orange `#ff9e64` | small triangle |
 | Waiting | On work, capacity or a queue; not on you | muted `#565f89` | hollow point + reason |
 | Unavailable | Machine offline, peer unreachable | muted | dashed outline |
-| Upcoming | Not started | outline | hollow point |
+| Upcoming | Not started | purple `#bb9af7` on the dashboard | solid dot |
 
 Blue also marks selection and primary actions. Records (overrides, passed-with-failures) take no hue: a signature glyph plus the signer in normal text. Flows are segments (pills), gates are points (diamonds). Green only ever means passed; yellow never means warning or running.
 
@@ -173,7 +175,7 @@ Five complete typography sets; default is **Lora / Nunito / Source Code Pro**.
 ### Layout and spacing
 
 - **No global top bar.** Pages use a page-local toolbar (back to Dashboard, title, breadcrumb, then right-aligned actions such as Workshop, Just do it, Commands ⌘K).
-- Comfortable spacing: 48px page padding, 28px between sections, 24px between side-by-side fields.
+- Comfortable spacing: 48px total page gutter from the inner window edge, including the 24px chrome and status bar where present; 28px between sections, 24px between side-by-side fields. Terminal geometry is independent.
 - Flyovers are full viewport height; accordion sections have one open at a time with one-line summaries when collapsed.
 
 ### Surfaces and shapes

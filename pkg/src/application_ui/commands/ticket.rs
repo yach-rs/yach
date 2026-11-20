@@ -5,14 +5,16 @@ use gpui::{Context, Div, Window};
 use linkme::distributed_slice;
 
 use crate::application_runtime::Workspace;
+use crate::application_ui::labels::project_view::ticket_share as share_labels;
 use crate::application_ui::labels::tickets_commands as labels;
 use crate::application_ui::shell::{YachUserInterface, services::DomainServices};
-use crate::gate::{CastUserVoteInput, OverrideGateInput, VoteDecision};
+use crate::gate::{CastUserVoteInput, OverrideGateInput, StageRunBasis, VoteDecision};
+use crate::project::{ListSonyaScopeSessionsInput, SonyaScope, dispatch_list_sonya_scope_sessions};
 use crate::ticket::{
-    ApprovalBehavior, ApproveStageInput, CurrentGateTargetInput, EntryStatus, GetTicketDetailInput, ProjectId,
-    RequestMessagingApprovalInput, RetryReviewInput, SequenceDefinition, TicketDetail, TicketId, TicketState,
-    dispatch_current_gate_target, dispatch_get_ticket_detail, dispatch_request_messaging_approval,
-    dispatch_retry_review,
+    ApprovalBehavior, ApproveStageInput, ChildSource, CurrentGateTargetInput, EntryStatus, GetTicketDetailInput,
+    ProjectId, RequestMessagingApprovalInput, RetryReviewInput, SequenceDefinition, TicketDetail, TicketEntry,
+    TicketId, TicketState, dispatch_current_gate_target, dispatch_get_ticket_detail,
+    dispatch_request_messaging_approval, dispatch_retry_review,
 };
 use crate::ticket_ui::begin_messaging_review;
 
@@ -24,6 +26,7 @@ pub(crate) const APPROVE_ID: &str = "yach.ticket.approve";
 pub(crate) const MOVE_TO_ID: &str = "yach.ticket.move-to";
 pub(crate) const DECLINE_ID: &str = "yach.ticket.decline";
 pub(crate) const OVERRIDE_ID: &str = "yach.ticket.override";
+pub(crate) const SHARE_ID: &str = "yach.ticket.share";
 
 /// Prepared from an authoritative detail read, never from a rendering-time query.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -34,6 +37,20 @@ pub(crate) struct GateControls {
     pub(crate) approval_behavior: Option<ApprovalBehavior>,
     pub(crate) override_enabled: bool,
     pub(crate) decline_explanation: &'static str,
+    pub(crate) decline_enabled: bool,
+}
+
+pub(crate) fn stage_run(entry: &TicketEntry) -> Option<StageRunBasis> {
+    match &entry.definition {
+        SequenceDefinition::Stage { stage } if matches!(stage.child, ChildSource::Conversation { .. }) => {
+            Some(StageRunBasis::Conversation)
+        }
+        SequenceDefinition::Stage { .. } => Some(StageRunBasis::Execution {
+            flow_id: entry.child_flow_id?,
+            execution_id: entry.execution_id?,
+        }),
+        SequenceDefinition::Publication { .. } => None,
+    }
 }
 
 pub(crate) fn gate_controls(detail: &TicketDetail) -> GateControls {
@@ -61,7 +78,11 @@ pub(crate) fn gate_controls(detail: &TicketDetail) -> GateControls {
     let ready = ready_gate || behavior == Some(ApprovalBehavior::Override);
     let approve_enabled = active
         && ready
-        && stage.is_some_and(|entry| entry.status == EntryStatus::Running && entry.execution_id.is_some());
+        && stage.is_some_and(|entry| match stage_run(entry) {
+            Some(StageRunBasis::Conversation) => matches!(entry.status, EntryStatus::Upcoming | EntryStatus::Running),
+            Some(StageRunBasis::Execution { .. }) => entry.status == EntryStatus::Running,
+            None => false,
+        });
     GateControls {
         stage_number: ticket.current_stage,
         approve_enabled,
@@ -72,7 +93,12 @@ pub(crate) fn gate_controls(detail: &TicketDetail) -> GateControls {
         }),
         approval_behavior: behavior,
         override_enabled: active,
-        decline_explanation: labels::DECLINE_EXPLANATION,
+        decline_explanation: if stage.is_some_and(|entry| entry.execution_id.is_some()) {
+            labels::DECLINE_EXPLANATION
+        } else {
+            labels::UNAVAILABLE
+        },
+        decline_enabled: active && stage.is_some_and(|entry| entry.execution_id.is_some()),
     }
 }
 
@@ -139,14 +165,14 @@ async fn decide(
             if !controls.approve_enabled {
                 return Err(controls.approve_reason.unwrap_or(labels::UNAVAILABLE));
             }
-            let execution_id = stage.execution_id.ok_or(labels::WORK_NOT_FINISHED)?;
+            let run = stage_run(stage).ok_or(labels::WORK_NOT_FINISHED)?;
             // Ticket owns the completion check and maps marked Just do it stages to override.
             domains
                 .ticket
                 .approve_stage(ApproveStageInput {
                     ticket_id,
                     stage_number: stage.stage_number,
-                    execution_id,
+                    run,
                 })
                 .await
                 .map_err(|_| labels::DECISION_FAILED)?;
@@ -157,7 +183,7 @@ async fn decide(
                 .cast_user_vote(CastUserVoteInput {
                     ticket_id: ticket_id.0,
                     stage_number: stage.stage_number,
-                    execution_id: stage.execution_id.ok_or(labels::WORK_NOT_FINISHED)?,
+                    execution_id: stage.execution_id.ok_or(labels::UNAVAILABLE)?,
                     decision: VoteDecision::No,
                     reason: None,
                 })
@@ -228,6 +254,9 @@ macro_rules! gate_command {
                     && match context {
                         CommandContext::Ticket { gate_controls, .. } if $id == APPROVE_ID => {
                             gate_controls.is_some_and(|controls| controls.approve_enabled)
+                        }
+                        CommandContext::Ticket { gate_controls, .. } if $id == DECLINE_ID => {
+                            gate_controls.is_some_and(|controls| controls.decline_enabled)
                         }
                         CommandContext::Ticket { .. } => true,
                         _ => false,
@@ -322,6 +351,49 @@ gate_command!(
     OVERRIDE,
     Override
 );
+
+#[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
+#[action(namespace = yach, no_json)]
+struct ShareTicket;
+
+#[distributed_slice(COMMANDS)]
+static SHARE_TICKET: &dyn Command = &ShareTicket;
+
+impl Command for ShareTicket {
+    fn id(&self) -> &'static str {
+        SHARE_ID
+    }
+    fn label(&self) -> &'static str {
+        share_labels::OPEN
+    }
+    fn scope(&self) -> CommandScope {
+        CommandScope::Ticket
+    }
+    fn default_shortcut(&self) -> Option<&'static str> {
+        None
+    }
+    fn menu(&self) -> Option<MenuPlacement> {
+        Some(MenuPlacement {
+            section: MenuSection::Tools,
+            subsection: Some(MenuSubsection::Commands),
+            order: 40,
+        })
+    }
+    fn execute(
+        &self,
+        shell: &mut YachUserInterface,
+        context: CommandContext,
+        _: &mut Window,
+        cx: &mut Context<YachUserInterface>,
+    ) {
+        if let CommandContext::Ticket { ticket_id, .. } = context {
+            shell.open_ticket_share(&ticket_id, cx);
+        }
+    }
+    fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
+        install_handler::<Self>(root, cx)
+    }
+}
 
 /// An explicit reviewer and the execution whose review should be retried.
 #[derive(Clone, Debug, PartialEq)]
@@ -525,24 +597,15 @@ impl OpenReconciliationCommand {
         let active_ticket = ticket_id.clone();
         let runtime = domains.runtime.clone();
         let task = runtime.spawn(async move {
-            let detail = dispatch_get_ticket_detail(&domains.requests, GetTicketDetailInput { ticket_id })
+            dispatch_list_sonya_scope_sessions(&domains.requests, ListSonyaScopeSessionsInput {})
                 .await
-                .map_err(|_| labels::LOAD_FAILED)?
-                .detail;
-            let index = detail
-                .view
-                .ticket
-                .entries
-                .iter()
-                .position(|entry| entry.stage_number == detail.view.ticket.current_stage)
-                .ok_or(labels::RECONCILIATION_UNAVAILABLE)?;
-            detail
-                .view
-                .gates
-                .get(index)
-                .and_then(Option::as_ref)
-                .and_then(|gate| gate.reconciliation.as_ref())
-                .and_then(|session| session.session_id.parse::<corv::DiscussSessionId>().ok())
+                .map_err(|_| labels::RECONCILIATION_UNAVAILABLE)?
+                .sessions
+                .into_iter()
+                .find(
+                    |session| matches!(&session.scope, SonyaScope::Ticket { ticket_id: owner } if owner == &ticket_id),
+                )
+                .map(|session| session.session_id)
                 .ok_or(labels::RECONCILIATION_UNAVAILABLE)
         });
         cx.spawn(async move |shell, cx| {

@@ -7,7 +7,6 @@ pub(crate) const PROFILE_NAME_TAKEN: &str = "Publishing profile name is already 
 pub(crate) const PROVIDER_UNKNOWN: &str = "Publishing provider is unknown";
 pub(crate) const YACH_SHARE: &str = "Yach Share";
 pub(crate) const GIT_HTTPS_PUSH: &str = "Git HTTPS Push";
-pub(crate) const PROJECT_CHAIN_UNAVAILABLE: &str = "project chain unavailable";
 pub(crate) const SETTINGS_INVALID: &str = "Publishing settings are invalid";
 pub(crate) const ASSIGNMENT_MISSING: &str = "Publishing profile is not assigned to the project";
 pub(crate) const GRANT_MISSING: &str = "Publishing credential grant is missing";
@@ -78,3 +77,7 @@ pub(crate) const PUSH_AUTH_DENIED: &str = "Git HTTPS authentication was denied."
 pub(crate) const INVALID_IDENTIFIER: &str = "A stored publishing identifier is invalid.";
 pub(crate) const INVALID_OPERATION_STATUS: &str = "A stored publishing operation status is invalid.";
 pub(crate) const OPERATION_RECORD_MISSING: &str = "The existing publishing operation record is missing.";
+pub(crate) mod shared_envelope {
+    pub(crate) const CONFLICT: &str = "The shared publication intent conflicts with existing state.";
+    pub(crate) const INVALID_PHASE: &str = "The shared publication intent phase is invalid.";
+}

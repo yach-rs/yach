@@ -12,7 +12,141 @@ use crate::application_ui::labels::ticket as labels;
 use super::capabilities::{CapabilityStore, CapabilitySubject};
 use super::interactive_node::INTERACTIVE_STAGE_IDENTITY_INPUT;
 use super::session_tooling::configure_agent_node;
-use super::types::{ChildSource, StageIdentity, TicketError};
+use super::types::{AgentConfig, ChildSource, PublicationPin, SequenceDefinition, StageIdentity, TicketError};
+
+/// Blackboard key reserved for delivery of a ticket's work instruction.
+pub(crate) const WORK_INSTRUCTION_KEY: &str = "work_instruction";
+
+/// Whether a configured flow can receive a work instruction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum InstructionEligibility {
+    /// Every successful path enters an agent and the reserved key is free.
+    Eligible,
+    /// The flow cannot safely receive the instruction.
+    Ineligible(IneligibleReason),
+}
+
+/// Why a configured flow cannot receive a work instruction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum IneligibleReason {
+    /// The first execution path is not a sequence leading to an agent.
+    UnsupportedShape,
+    /// An authored default or binding already claims the reserved key.
+    ReservedKeyClaimed,
+}
+
+/// Check whether composition can safely deliver an instruction to an agent.
+pub(crate) fn instruction_eligibility(definition: &FlowDefinition) -> InstructionEligibility {
+    let mut first = &definition.graph.root;
+    loop {
+        match first {
+            GraphNode::Sequence { children } => match children.first() {
+                Some(child) => first = child,
+                None => return InstructionEligibility::Ineligible(IneligibleReason::UnsupportedShape),
+            },
+            GraphNode::Leaf { node } if is_agent_node(node) => break,
+            _ => return InstructionEligibility::Ineligible(IneligibleReason::UnsupportedShape),
+        }
+    }
+    let mut claimed = definition
+        .blackboard_defaults
+        .get(WORK_INSTRUCTION_KEY)
+        .is_some();
+    definition.graph.root.for_each_leaf(&mut |node| {
+        claimed |= node
+            .inputs
+            .iter()
+            .chain(&node.outputs)
+            .any(|binding| binding.name == WORK_INSTRUCTION_KEY || binding.key == WORK_INSTRUCTION_KEY);
+    });
+    if claimed {
+        InstructionEligibility::Ineligible(IneligibleReason::ReservedKeyClaimed)
+    } else {
+        InstructionEligibility::Eligible
+    }
+}
+
+/// Validate the definitions that can receive a work instruction.
+pub(super) fn validate_instruction_definitions(
+    definitions: &[SequenceDefinition],
+    just_do_it: bool,
+) -> Result<(), TicketError> {
+    if !just_do_it {
+        for definition in definitions {
+            let SequenceDefinition::Stage { stage } = definition else {
+                continue;
+            };
+            let generated;
+            let flow = match &stage.child {
+                ChildSource::Pinned { definition, .. } => definition,
+                ChildSource::Agent { config } => {
+                    generated = agent_child_definition(FlowId(Uuid::nil()), config, "")?;
+                    &generated
+                }
+                ChildSource::Referenced { .. } => continue,
+                ChildSource::Interactive { .. } | ChildSource::Conversation { .. } => {
+                    return Err(TicketError::InstructionIneligible);
+                }
+            };
+            if matches!(instruction_eligibility(flow), InstructionEligibility::Ineligible(_)) {
+                return Err(TicketError::InstructionIneligible);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Find a publication pin in a flow definition's graph.
+pub(super) fn graph_contains_pin(definition: &FlowDefinition, pin: &PublicationPin) -> bool {
+    let mut nodes = vec![&definition.graph.root];
+    let mut matched = false;
+    while let Some(node) = nodes.pop() {
+        match node {
+            GraphNode::Leaf { node } => {
+                matched |= node.node_kind.as_str() == pin.node_kind && node.configuration == pin.node_configuration;
+            }
+            GraphNode::AlwaysSucceed { child } => nodes.push(child),
+            GraphNode::Sequence { children }
+            | GraphNode::Selector { children }
+            | GraphNode::Fallback { children }
+            | GraphNode::Parallel { children, .. } => nodes.extend(children),
+        }
+    }
+    matched
+}
+
+fn is_agent_node(node: &FlowNode) -> bool {
+    node.node_kind == NodeKind::parse("AgentNode").expect(labels::AGENT_NODE_KIND_VALID)
+}
+
+/// Build the same configured agent definition used by composition and create validation.
+pub(super) fn agent_child_definition(
+    flow_id: FlowId,
+    config: &AgentConfig,
+    session_name: &str,
+) -> Result<FlowDefinition, TicketError> {
+    let node = AgentNodeConfig {
+        session_name: Some(session_name.to_owned()),
+        provider_name: config.provider.clone(),
+        agent_name: config.agent.clone(),
+        prompt: config.prompt.clone(),
+        max_turns: config.max_turns,
+        max_tool_calls: config.max_tool_calls,
+        max_duration_secs: config.timeout_seconds,
+        config_overrides: Default::default(),
+        launch_config: None,
+        application_mcp_enabled: config.sluice_mcp_enabled,
+        workspace: None,
+    };
+    super::review::agent_flow(
+        flow_id,
+        node,
+        RuntimeConstraints {
+            max_ticks: config.max_ticks,
+            max_duration_ms: config.max_duration_ms,
+        },
+    )
+}
 
 /// The names a composed stage run carries.
 pub(super) struct ChildNames<'a> {
@@ -23,6 +157,7 @@ pub(super) struct ChildNames<'a> {
 }
 
 /// Prepare the immutable definition for a unique stage run, without creating it.
+#[cfg(test)]
 pub(super) async fn compose_child(
     context: &BusRpcContext,
     source: &ChildSource,
@@ -32,41 +167,49 @@ pub(super) async fn compose_child(
     store: &CapabilityStore,
     project_id: &str,
 ) -> Result<FlowDefinition, TicketError> {
+    compose_child_with_instruction(context, source, names, flow_id, stage, store, (project_id, None)).await
+}
+
+/// Prepare a child flow with the ticket's optional work instruction.
+pub(super) async fn compose_child_with_instruction(
+    context: &BusRpcContext,
+    source: &ChildSource,
+    names: ChildNames<'_>,
+    flow_id: FlowId,
+    stage: &StageIdentity,
+    store: &CapabilityStore,
+    (project_id, work_instruction): (&str, Option<&str>),
+) -> Result<FlowDefinition, TicketError> {
     let identity = serde_json::to_value(stage)?;
+    let work_instruction = if matches!(source, ChildSource::Interactive { .. }) {
+        None
+    } else {
+        work_instruction
+    };
     let mut flow = match source {
         ChildSource::Referenced { flow_id: source_id } => {
             let mut flow = dispatch_get_flow(context, GetFlowInput { flow_id: *source_id })
                 .await
                 .map_err(TicketStorageError::from)?
                 .flow;
+            if work_instruction.is_some()
+                && matches!(instruction_eligibility(&flow), InstructionEligibility::Ineligible(_))
+            {
+                return Err(TicketError::InstructionIneligibleAtComposition);
+            }
             flow.flow_id = flow_id;
             flow.revision = 1;
             flow.automatic_enabled = false;
             flow
         }
-        ChildSource::Agent { config } => {
-            let node = AgentNodeConfig {
-                session_name: Some(names.session.to_owned()),
-                provider_name: config.provider.clone(),
-                agent_name: config.agent.clone(),
-                prompt: config.prompt.clone(),
-                max_turns: config.max_turns,
-                max_tool_calls: config.max_tool_calls,
-                max_duration_secs: config.timeout_seconds,
-                config_overrides: Default::default(),
-                launch_config: None,
-                application_mcp_enabled: config.sluice_mcp_enabled,
-                workspace: None,
-            };
-            super::review::agent_flow(
-                flow_id,
-                node,
-                RuntimeConstraints {
-                    max_ticks: config.max_ticks,
-                    max_duration_ms: config.max_duration_ms,
-                },
-            )?
+        ChildSource::Pinned { definition, .. } => {
+            let mut flow = definition.clone();
+            flow.flow_id = flow_id;
+            flow.revision = 1;
+            flow.automatic_enabled = false;
+            flow
         }
+        ChildSource::Agent { config } => agent_child_definition(flow_id, config, names.session)?,
         ChildSource::Interactive { config } => single_node(
             flow_id,
             "YachInteractiveSession",
@@ -74,14 +217,19 @@ pub(super) async fn compose_child(
             RuntimeConstraints::default(),
             true,
         ),
+        ChildSource::Conversation { .. } => return Err(TicketError::ConversationNotFlow),
     };
     let defaults = flow
         .blackboard_defaults
         .as_object_mut()
         .ok_or_else(|| TicketError::Shape(Box::new(std::io::Error::other(labels::STORED_DATA_INVALID).into())))?;
     defaults.insert(INTERACTIVE_STAGE_IDENTITY_INPUT.to_owned(), identity);
+    if let Some(instruction) = work_instruction {
+        defaults.insert(WORK_INSTRUCTION_KEY.to_owned(), Value::String(instruction.to_owned()));
+    }
     names.step.clone_into(&mut flow.name);
-    configure_graph_agents(store, project_id, flow_id, &mut flow.graph).await?;
+    configure_graph_agents_with_instruction(store, project_id, flow_id, &mut flow.graph, work_instruction.is_some())
+        .await?;
     Ok(flow)
 }
 
@@ -92,6 +240,16 @@ pub(crate) async fn configure_graph_agents(
     flow_id: FlowId,
     ast: &mut FlowGraphAst,
 ) -> Result<(), TicketError> {
+    configure_graph_agents_with_instruction(store, project_id, flow_id, ast, false).await
+}
+
+async fn configure_graph_agents_with_instruction(
+    store: &CapabilityStore,
+    project_id: &str,
+    flow_id: FlowId,
+    ast: &mut FlowGraphAst,
+    inject_instruction: bool,
+) -> Result<(), TicketError> {
     let mut pending = vec![&mut ast.root];
     while let Some(graph) = pending.pop() {
         match graph {
@@ -100,9 +258,13 @@ pub(crate) async fn configure_graph_agents(
             | GraphNode::Selector { children }
             | GraphNode::Fallback { children }
             | GraphNode::Parallel { children, .. } => pending.extend(children),
-            GraphNode::Leaf { node }
-                if node.node_kind == NodeKind::parse("AgentNode").expect(labels::AGENT_NODE_KIND_VALID) =>
-            {
+            GraphNode::Leaf { node } if is_agent_node(node) => {
+                if inject_instruction {
+                    node.inputs.push(BlackboardBinding {
+                        name: WORK_INSTRUCTION_KEY.to_owned(),
+                        key: WORK_INSTRUCTION_KEY.to_owned(),
+                    });
+                }
                 let mut config: AgentNodeConfig = serde_json::from_value(node.configuration.clone())?;
                 let tooling = config
                     .launch_config

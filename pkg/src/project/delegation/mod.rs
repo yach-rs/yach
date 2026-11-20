@@ -32,9 +32,37 @@ pub struct TransferGrant {
     pub authorized_wants: Vec<String>,
 }
 
+/// The owner and result policy of delegated work.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub enum DelegationPurpose {
+    /// A ticket stage, including the legacy manifest behavior.
+    #[default]
+    Stage,
+    /// A disposable Workshop trial.
+    WorkshopTrial { trial_id: Uuid },
+}
+
+/// An immutable Context revision sent to a delegated stage.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct DelegatedContextSkill {
+    pub work_item_id: String,
+    pub revision: i64,
+    pub skill_id: String,
+    pub payload: crate::workshop::ContextPayload,
+}
+
+/// Context to materialize locally before starting the delegated session.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct DelegatedContext {
+    pub leader_base: String,
+    pub skills: Vec<DelegatedContextSkill>,
+}
+
 /// Frozen identity and prerequisites for exactly one delegated launch.
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 pub struct DelegationManifest {
+    #[serde(default)]
+    pub purpose: DelegationPurpose,
     pub project_id: String,
     pub controller: MachineIssuerId,
     pub executor: MachineIssuerId,
@@ -45,6 +73,8 @@ pub struct DelegationManifest {
     pub interactive_launch: Option<corv::SessionLaunchConfig>,
     #[serde(default)]
     pub interactive_subject: Option<crate::ticket::CapabilitySubject>,
+    #[serde(default)]
+    pub context: Option<DelegatedContext>,
     /// Display name for the executor's interactive session; not part of the launch identity.
     #[serde(default)]
     pub session_name: Option<String>,
@@ -53,13 +83,15 @@ pub struct DelegationManifest {
 
 impl PartialEq for DelegationManifest {
     fn eq(&self, other: &Self) -> bool {
-        self.project_id == other.project_id
+        self.purpose == other.purpose
+            && self.project_id == other.project_id
             && self.controller == other.controller
             && self.executor == other.executor
             && self.flow_id == other.flow_id
             && self.base_commit == other.base_commit
             && self.definition == other.definition
             && self.interactive_subject == other.interactive_subject
+            && self.context == other.context
             && serde_json::to_value(&self.interactive_launch).ok()
                 == serde_json::to_value(&other.interactive_launch).ok()
             && self.transfer_grants == other.transfer_grants
@@ -125,6 +157,9 @@ pub struct DelegationRecord {
     /// Result metadata is absent until the executor has published the result pack.
     #[serde(default)]
     pub result: Option<DelegationResult>,
+    /// Terminal evidence for a disposable Workshop trial, without a result pack.
+    #[serde(default)]
+    pub trial_terminal: Option<DelegationTerminalEvidence>,
 }
 
 /// Immutable result pack identity, supplied by the executor after publication.

@@ -2,6 +2,7 @@
 
 use std::{path::PathBuf, rc::Rc};
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _,
     Pixels, Point, Render, Subscription, Task, WeakFocusHandle, Window, div, prelude::Styled as _,
@@ -20,11 +21,16 @@ use super::topbar_menu::{MenuConfiguration, MenuEvent, ShortcutResolver, TopbarM
 use super::workspace_selector::{WorkspaceChoice, WorkspaceSelectorEvent, WorkspaceSelectorOverlay};
 use crate::application_runtime::AssistantReadingSettings;
 use crate::application_runtime::Workspace as BindingWorkspace;
+use crate::application_ui::components::bill_art_path;
 use crate::bridges::DiscussBridge;
+use crate::profile_ui::{AllBills, AllBillsEvent, MyDay, MyDayEvent};
 use crate::ticket::{ProjectId, Ticket, TicketId};
 use crate::ticket_ui::{ProjectFlyover, ProjectFlyoverEvent, TicketFlyover, TicketFlyoverEvent, TicketPageEvent};
-use crate::user::{Bill, BillNumber};
+use crate::user::{Bill, BillNumber, WorkshopRoom};
 use tokio::sync::watch;
+
+/// Reveal zone: pointer within 2 px of the left edge, centered in the middle third.
+const MY_DAY_REVEAL_EDGE_PX: f32 = 2.0;
 
 /// Application effects requested by an overlay after its own interaction completes.
 pub(crate) enum HostEvent {
@@ -34,7 +40,10 @@ pub(crate) enum HostEvent {
     OpenTicket(Ticket),
     OpenProjectFlyover(ProjectId),
     OpenProjectManage(ProjectId),
+    OpenProjectTerrain(ProjectId),
     OpenSession(corv::DiscussSessionId),
+    OpenRecentChat(corv::DiscussSessionId, u64, u64),
+    OpenWorkshop(Option<WorkshopRoom>),
     CelebrationPresented(BillNumber),
     CelebrationOpen(BillNumber),
     CelebrationSonya,
@@ -48,15 +57,22 @@ pub(crate) struct OverlayManager {
     workspace: BindingWorkspace,
     context: CommandContext,
     settings: ApplicationSettingsOverlay,
+    settings_machines_pending: bool,
     shortcuts: KeyboardShortcutsOverlay,
     palette: Option<Entity<CommandPaletteOverlay>>,
     menu: Option<Entity<TopbarMenuOverlay>>,
     selector: Option<Entity<WorkspaceSelectorOverlay>>,
     selector_events: Option<Subscription>,
     selector_choice: WorkspaceChoice,
+    workshop_visible: bool,
     ticket_flyover: Option<Entity<TicketFlyover>>,
     project_flyover: Option<Entity<ProjectFlyover>>,
     project_flyover_events: Option<Subscription>,
+    all_bills: Option<Entity<AllBills>>,
+    all_bills_events: Option<Subscription>,
+    my_day: Option<Entity<MyDay>>,
+    my_day_events: Option<Subscription>,
+    refreshed_surface: Option<(Overlay, u64)>,
     selected_project: Option<ProjectId>,
     pending_project: Option<ProjectId>,
     celebration: Option<Entity<Celebration>>,
@@ -78,11 +94,18 @@ pub(crate) struct OverlayManager {
     settings_presented: bool,
     dismissal_pending: bool,
     menu_revealed: bool,
+    menu_allowed: bool,
+    my_day_allowed: bool,
 }
 
 impl EventEmitter<HostEvent> for OverlayManager {}
 
 impl OverlayManager {
+    pub(crate) fn show_machines_in_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_machines_pending = true;
+        cx.notify();
+    }
+
     pub(crate) fn new(
         surfaces: std::rc::Rc<dyn UserInterfaceSurfaces>,
         workspace: BindingWorkspace,
@@ -99,15 +122,22 @@ impl OverlayManager {
             workspace,
             context: CommandContext::None,
             settings: ApplicationSettingsOverlay::default(),
+            settings_machines_pending: false,
             shortcuts: KeyboardShortcutsOverlay::default(),
             palette: None,
             menu: None,
             selector: None,
             selector_events: None,
             selector_choice: WorkspaceChoice::Machine,
+            workshop_visible: false,
             ticket_flyover: None,
             project_flyover: None,
             project_flyover_events: None,
+            all_bills: None,
+            all_bills_events: None,
+            my_day: None,
+            my_day_events: None,
+            refreshed_surface: None,
             selected_project: None,
             pending_project: None,
             celebration: None,
@@ -129,6 +159,8 @@ impl OverlayManager {
             settings_presented: false,
             dismissal_pending: false,
             menu_revealed: false,
+            menu_allowed: true,
+            my_day_allowed: true,
         }
     }
 
@@ -144,28 +176,7 @@ impl OverlayManager {
         if self.coordinator.has_overlay() {
             return;
         }
-        let scenes = [
-            "bill-cache.png",
-            "bill-cleanup.png",
-            "bill-debugging.png",
-            "bill-dependency.png",
-            "bill-friday.png",
-            "bill-localhost.png",
-            "bill-meeting.png",
-            "bill-prototype.png",
-            "bill-rebase.png",
-            "bill-review.png",
-            "bill-standup.png",
-            "bill-tests.png",
-        ];
-        let scene = if bill.number == BillNumber::Bill01 {
-            "bill-welcome.png"
-        } else {
-            scenes[usize::from(uuid::Uuid::new_v4().as_bytes()[0]) % scenes.len()]
-        };
-        let art = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("pkg/logos/bill")
-            .join(scene);
+        let art = bill_art_path(bill.scene());
         let number = bill.number;
         let surface = cx.new(|cx| Celebration::new(number, bill.reason, art, turns_on_now, cx));
         self.celebration_events = Some(cx.subscribe(&surface, |host, _, event, cx| {
@@ -187,11 +198,21 @@ impl OverlayManager {
     }
 
     pub(crate) fn open(&mut self, overlay: Overlay, window: &Window, cx: &App) {
+        if !self.inputs_available(overlay) {
+            return;
+        }
         self.prepare_surface(overlay);
         self.coordinator.open(overlay, window, cx);
     }
 
+    pub(crate) fn open_all_bills(&mut self, window: &Window, cx: &App) {
+        self.open(Overlay::AllBills, window, cx);
+    }
+
     pub(crate) fn open_unfocused(&mut self, overlay: Overlay) {
+        if !self.inputs_available(overlay) {
+            return;
+        }
         self.prepare_surface(overlay);
         self.coordinator.open_unfocused(overlay);
     }
@@ -200,8 +221,20 @@ impl OverlayManager {
         if self.coordinator.current() == Some(overlay) {
             self.request_dismiss();
         } else {
+            if !self.inputs_available(overlay) {
+                return;
+            }
             self.prepare_surface(overlay);
             self.coordinator.toggle(overlay, window, cx);
+        }
+    }
+
+    fn inputs_available(&self, overlay: Overlay) -> bool {
+        match overlay {
+            Overlay::AllBills => self.ticket_inputs.is_some(),
+            Overlay::TopbarMenu => self.menu_allowed,
+            Overlay::MyDay => self.my_day_allowed && self.ticket_inputs.is_some() && self.ticket_config_dir.is_some(),
+            _ => true,
         }
     }
 
@@ -227,6 +260,20 @@ impl OverlayManager {
         self.coordinator.open(Overlay::TicketFlyover, window, cx);
     }
 
+    pub(crate) fn open_ticket_share(&mut self, ticket: &TicketId, cx: &mut Context<Self>) -> bool {
+        if self.coordinator.current() != Some(Overlay::TicketFlyover) {
+            return false;
+        }
+        let Some(flyover) = &self.ticket_flyover else {
+            return false;
+        };
+        if flyover.read(cx).ticket_id() != ticket {
+            return false;
+        }
+        flyover.update(cx, |flyover, cx| flyover.open_share_panel(ticket, cx));
+        true
+    }
+
     pub(crate) fn open_project_flyover(&mut self, project: ProjectId, window: &Window, cx: &App) {
         self.selected_project = Some(project);
         self.prepare_surface(Overlay::ProjectFlyover);
@@ -235,6 +282,23 @@ impl OverlayManager {
 
     pub(crate) fn set_workspace(&mut self, workspace: BindingWorkspace) {
         self.workspace = workspace;
+    }
+
+    pub(crate) fn set_terminal_flyovers(&mut self, menu: bool, my_day: bool, cx: &mut Context<Self>) {
+        if self.menu_allowed == menu && self.my_day_allowed == my_day {
+            return;
+        }
+        self.menu_allowed = menu;
+        self.my_day_allowed = my_day;
+        if !menu {
+            self.menu_revealed = false;
+        }
+        if self.coordinator.current().is_some_and(|overlay| {
+            matches!(overlay, Overlay::TopbarMenu) && !menu || matches!(overlay, Overlay::MyDay) && !my_day
+        }) {
+            self.request_dismiss();
+        }
+        cx.notify();
     }
 
     pub(crate) fn set_command_context(&mut self, context: CommandContext, cx: &mut Context<Self>) {
@@ -248,6 +312,15 @@ impl OverlayManager {
 
     pub(crate) fn update_pointer(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let allowed = self.coordinator.proximity_reveals_allowed();
+        let height = window.viewport_size().height;
+        if allowed
+            && position.x <= gpui::px(MY_DAY_REVEAL_EDGE_PX)
+            && position.y >= height / 3.0
+            && position.y <= height * (2.0 / 3.0)
+            && self.inputs_available(Overlay::MyDay)
+        {
+            self.open_unfocused(Overlay::MyDay);
+        }
         let menu = self
             .menu
             .get_or_insert_with(|| cx.new(|cx| TopbarMenuOverlay::new(window, cx)))
@@ -274,7 +347,7 @@ impl OverlayManager {
             }));
         }
         menu.update(cx, |menu, cx| {
-            menu.pointer_moved(position, window, cx, allowed);
+            menu.pointer_moved(position, window, cx, allowed && self.menu_allowed);
         });
         let selector = self.configure_selector(cx);
         let allowed = self.coordinator.proximity_reveals_allowed()
@@ -288,6 +361,13 @@ impl OverlayManager {
         self.selector_choice = choice;
         if let Some(selector) = &self.selector {
             selector.update(cx, |selector, cx| selector.set_selected(choice, cx));
+        }
+    }
+
+    pub(crate) fn set_workshop_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.workshop_visible = visible;
+        if let Some(selector) = &self.selector {
+            selector.update(cx, |selector, cx| selector.set_workshop_visible(visible, cx));
         }
     }
 
@@ -323,6 +403,7 @@ impl OverlayManager {
         let visible = self.coordinator.current() == Some(Overlay::WorkspaceSelector);
         selector.update(cx, |selector, cx| {
             selector.set_selected(self.selector_choice, cx);
+            selector.set_workshop_visible(self.workshop_visible, cx);
             selector.set_visible(visible, cx);
         });
         selector
@@ -399,6 +480,16 @@ impl OverlayManager {
                     surface.update(cx, |surface, cx| surface.focus(window, cx));
                 }
             }
+            Some(Overlay::AllBills) => {
+                if let Some(surface) = &self.all_bills {
+                    surface.update(cx, |surface, cx| surface.focus(window, cx));
+                }
+            }
+            Some(Overlay::MyDay) => {
+                if let Some(surface) = &self.my_day {
+                    surface.update(cx, |surface, cx| surface.focus(window, cx));
+                }
+            }
             Some(Overlay::Celebration) => {
                 if let Some(surface) = &self.celebration {
                     surface.update(cx, |surface, cx| surface.focus(window, cx));
@@ -446,6 +537,9 @@ impl OverlayManager {
         if overlay == Overlay::TicketFlyover && self.selected_ticket.is_none() {
             return None;
         }
+        if !self.inputs_available(overlay) {
+            return None;
+        }
         let close = {
             let host = cx.weak_entity();
             Box::new(move |_window: &mut Window, app: &mut App| {
@@ -459,6 +553,10 @@ impl OverlayManager {
             Overlay::ApplicationSettings => {
                 let factory = self.surfaces.clone();
                 let surface = self.settings.surface(|| factory.settings(cx, close));
+                if self.settings_machines_pending {
+                    self.settings_machines_pending = false;
+                    surface.update(cx, |settings, cx| settings.show_machines(window, cx));
+                }
                 div()
                     .size_full()
                     .debug_selector(|| "settings-sheet".to_owned())
@@ -555,6 +653,10 @@ impl OverlayManager {
                             TicketFlyoverEvent::Page(TicketPageEvent::OpenProject(id)) => {
                                 host.pending_project = Some(id.clone());
                             }
+                            TicketFlyoverEvent::Page(TicketPageEvent::OpenWorkshop { room }) => {
+                                host.pending_ticket_event = Some(HostEvent::OpenWorkshop(*room));
+                                host.request_dismiss();
+                            }
                             TicketFlyoverEvent::Page(TicketPageEvent::Dashboard | TicketPageEvent::Commands) => {
                                 host.request_dismiss()
                             }
@@ -597,6 +699,61 @@ impl OverlayManager {
                         }
                         cx.notify();
                     }));
+                }
+                surface.into_any_element()
+            }
+            Overlay::AllBills => {
+                let (domains, _, _) = self.ticket_inputs.clone()?;
+                let created = self.all_bills.is_none();
+                let surface = self
+                    .all_bills
+                    .get_or_insert_with(|| cx.new(|cx| AllBills::new(domains, window, cx)))
+                    .clone();
+                if self.all_bills_events.is_none() {
+                    self.all_bills_events = Some(cx.subscribe(&surface, |host, _, event, cx| {
+                        if matches!(event, AllBillsEvent::DismissRequested) {
+                            host.request_dismiss();
+                        }
+                        cx.notify();
+                    }));
+                }
+                if created {
+                    self.refreshed_surface = Some((overlay, self.coordinator.generation()));
+                } else if self.refreshed_surface != Some((overlay, self.coordinator.generation())) {
+                    surface.update(cx, |surface, cx| surface.refresh(cx));
+                    self.refreshed_surface = Some((overlay, self.coordinator.generation()));
+                }
+                surface.into_any_element()
+            }
+            Overlay::MyDay => {
+                let (domains, bridge, _) = self.ticket_inputs.clone()?;
+                let config_dir = self.ticket_config_dir.clone()?;
+                let created = self.my_day.is_none();
+                let surface = self
+                    .my_day
+                    .get_or_insert_with(|| cx.new(|cx| MyDay::new(domains, bridge, config_dir, window, cx)))
+                    .clone();
+                if self.my_day_events.is_none() {
+                    self.my_day_events = Some(cx.subscribe(&surface, |host, _, event, cx| {
+                        match event {
+                            MyDayEvent::DismissRequested => host.request_dismiss(),
+                            MyDayEvent::OpenTicket(ticket) => {
+                                host.pending_ticket_event = Some(HostEvent::OpenTicket(ticket.clone()));
+                                host.request_dismiss();
+                            }
+                            MyDayEvent::OpenProjectFlyover(project) => {
+                                host.pending_ticket_event = Some(HostEvent::OpenProjectFlyover(project.clone()));
+                                host.request_dismiss();
+                            }
+                        }
+                        cx.notify();
+                    }));
+                }
+                if created {
+                    self.refreshed_surface = Some((overlay, self.coordinator.generation()));
+                } else if self.refreshed_surface != Some((overlay, self.coordinator.generation())) {
+                    surface.update(cx, |surface, cx| surface.refresh(cx));
+                    self.refreshed_surface = Some((overlay, self.coordinator.generation()));
                 }
                 surface.into_any_element()
             }
@@ -705,7 +862,7 @@ impl Render for OverlayManager {
             .size_full()
             .on_key_down(cx.listener(Self::handle_key_down))
             .children(rendered)
-            .child(menu)
+            .when(self.menu_allowed, |element| element.child(menu))
             .child(selector)
     }
 }

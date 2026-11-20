@@ -10,6 +10,7 @@ use super::provider_screen::{ProviderChoice, ProviderScreen, ProviderSelected, c
 use super::view::{FirstTouchScreen, LaunchStep, YachUserInterface};
 use super::workspace::Workspace;
 use crate::application_ui::labels::first_touch as first_touch_labels;
+use crate::project::ensure_my_day_task;
 use crate::utils::error::YachError;
 
 impl YachUserInterface {
@@ -242,13 +243,17 @@ impl YachUserInterface {
         self.launch_step = LaunchStep::Sonya;
         let task = domains.runtime.spawn(async move {
             crate::project::bootstrap_nudges(&inputs.config_dir, &domains.requests, &provider).await?;
-            let id = crate::project::ensure_welcome_session(
-                &inputs.config_dir,
+            let id = crate::project::dispatch_ensure_sonya_scope_session(
                 &domains.requests,
-                &provider,
-                &corv::SessionLaunchConfig::default(),
+                crate::project::EnsureSonyaScopeSessionInput {
+                    scope: crate::project::SonyaScope::Application,
+                    mode: crate::project::EnsureMode::Launch,
+                    provider: provider.clone(),
+                    tooling: corv::SessionLaunchConfig::default(),
+                },
             )
-            .await?;
+            .await?
+            .session_id;
             crate::user::dispatch_record_welcome_session(
                 &domains.requests,
                 crate::user::RecordWelcomeSessionInput {
@@ -418,6 +423,29 @@ impl YachUserInterface {
                         shell.first_touch_error = None;
                         shell.pending_first_touch_project = Some(project);
                         shell.first_touch = FirstTouchScreen::Finished;
+                        if let (Some(domains), Some(inputs)) = (
+                            shell.runtime_services.domains.clone(),
+                            shell.project_chat_inputs.clone(),
+                        ) {
+                            let config_dir = inputs.config_dir;
+                            let requests = domains.requests.clone();
+                            let task = domains
+                                .runtime
+                                .spawn(async move { ensure_my_day_task(&config_dir, &requests).await });
+                            cx.spawn(async move |shell, cx| match task.await {
+                                Ok(Ok(true)) => {
+                                    let _ = shell.update(cx, |shell, _| {
+                                        if let Some(domains) = &shell.runtime_services.domains {
+                                            domains.invalidate();
+                                        }
+                                    });
+                                }
+                                Ok(Ok(false)) => {}
+                                Ok(Err(error)) => tracing::error!(?error, "My Day task provisioning failed"),
+                                Err(error) => tracing::error!(?error, "My Day task provisioning task failed"),
+                            })
+                            .detach();
+                        }
                     }
                     Ok(Ok(None)) => {
                         shell.first_touch_error = None;

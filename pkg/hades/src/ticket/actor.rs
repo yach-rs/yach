@@ -1606,6 +1606,14 @@ impl Actor {
         if !self.ready_sessions.insert(session_id) {
             return;
         }
+        // A reconnect ends a recorded failure; the phase carries on as before.
+        if let Err(error) = self
+            .interactive_services()
+            .clear_interactive_failure(session_id)
+            .await
+        {
+            tracing::warn!(%error, %session_id, "Could not clear the reconnected session's failure");
+        }
         let _ = self
             .broadcasts
             .send(TicketBroadcast::SessionChanged { session_id })

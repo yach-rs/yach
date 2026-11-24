@@ -53,6 +53,8 @@ pub enum CurrentFactText {
     LandingLost,
     LaunchFailed,
     LandingPending,
+    /// The current phase's interactive session failed; reconnecting it carries the phase on.
+    SessionDisconnected,
 }
 
 /// Stable identity of a built-in permission set.

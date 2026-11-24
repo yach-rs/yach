@@ -15,6 +15,7 @@ pub(crate) fn current_fact(text: hades::ticket::CurrentFactText, uncertain: bool
         CurrentFactText::LandingLost => FACT_LANDING_LOST,
         CurrentFactText::LaunchFailed => FACT_LAUNCH_FAILED,
         CurrentFactText::LandingPending => FACT_LANDING_PENDING,
+        CurrentFactText::SessionDisconnected => FACT_SESSION_DISCONNECTED,
     };
     if uncertain {
         instruction_uncertain_fact(text)
@@ -84,6 +85,7 @@ pub(crate) const FACT_LANDING_LOST: &str =
     "This phase's work was lost and can't land. Archive the ticket to put it away.";
 pub(crate) const FACT_LAUNCH_FAILED: &str = "This phase couldn't start.";
 pub(crate) const FACT_LANDING_PENDING: &str = "This phase's work hasn't landed yet; Yach keeps retrying.";
+pub(crate) const FACT_SESSION_DISCONNECTED: &str = "This phase's session disconnected. Reconnect it to carry on.";
 pub(crate) const FACT_WORK_FAILED: &str = "This phase's work failed.";
 pub(crate) const FACT_SETTLING: &str = "The declined work is settling.";
 pub(crate) const FACT_CANCELLING: &str = "Cancellation is pending while running work settles.";

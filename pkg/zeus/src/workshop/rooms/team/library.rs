@@ -8,8 +8,8 @@ use gpui::{
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, div, rems,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, button::ButtonVariants as _, popover::Popover,
-    scroll::ScrollableElement as _,
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, button::ButtonVariants as _,
+    popover::Popover, scroll::ScrollableElement as _,
 };
 use serde::Deserialize;
 use serde_json::{from_value, json};
@@ -103,121 +103,245 @@ fn team_picker(
                 cx.notify();
             });
         })
-        .trigger(Button::new("team-picker").label(label).outline().disabled(choices.is_empty()))
+        .trigger(
+            Button::new("team-picker")
+                .label(label)
+                .outline()
+                .disabled(choices.is_empty()),
+        )
         .overlay_closable(true)
         .content(move |_, _, _| {
             let mut menu = div().flex().flex_col();
             for (index, (value, label, selected)) in choices.iter().enumerate() {
                 let (value, target, pick) = (value.clone(), target.clone(), pick.clone());
-                menu = menu.child(Button::new(("team-picker-option", index))
-                    .w_full().ghost().selected(*selected)
-                    .child(div().w_full().text_left().child(label.clone()))
-                    .on_click(move |_, _, cx| {
-                        let _ = target.update(cx, |page, cx| {
-                            page.team.teams.menu = None;
-                            pick(page, value.clone(), cx);
-                            cx.notify();
-                        });
-                    }));
+                menu = menu.child(
+                    Button::new(("team-picker-option", index))
+                        .w_full()
+                        .ghost()
+                        .selected(*selected)
+                        .child(div().w_full().text_left().child(label.clone()))
+                        .on_click(move |_, _, cx| {
+                            let _ = target.update(cx, |page, cx| {
+                                page.team.teams.menu = None;
+                                pick(page, value.clone(), cx);
+                                cx.notify();
+                            });
+                        }),
+                );
             }
-            div().id("team-picker-options").max_h(rems(20.0)).w(rems(21.0))
-                .child(menu).overflow_y_scrollbar().into_any_element()
+            div()
+                .id("team-picker-options")
+                .max_h(rems(20.0))
+                .w(rems(21.0))
+                .child(menu)
+                .overflow_y_scrollbar()
+                .into_any_element()
         })
 }
 
 fn render_teams(header: Div, page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div {
     let state = &page.team.teams;
-    let header = header.child(Button::new("team-create").label(labels::TEAM_NEW_GROUP).outline()
-        .disabled(state.busy).on_click(cx.listener(|page, _, _, cx| {
-            page.team.teams.draft = Some(TeamDraft::default());
-            page.team.teams.selected = None;
-            page.team.teams.error = None;
-            cx.notify();
-        })));
+    let header = header.child(
+        Button::new("team-create")
+            .label(labels::TEAM_NEW_GROUP)
+            .outline()
+            .disabled(state.busy)
+            .on_click(cx.listener(|page, _, _, cx| {
+                page.team.teams.draft = Some(TeamDraft::default());
+                page.team.teams.selected = None;
+                page.team.teams.error = None;
+                cx.notify();
+            })),
+    );
     let mut rail = div().flex().flex_col();
     for (index, team) in state.entries.iter().enumerate() {
         let id = team.leader_id.clone();
         let name = team.name.as_ref().unwrap_or(&id).clone();
-        let meta = team.provider_name.as_deref().map(labels::team_provider)
+        let meta = team
+            .provider_name
+            .as_deref()
+            .map(labels::team_provider)
             .unwrap_or_else(|| labels::TEAM_NOT_INSTALLED.to_owned());
-        rail = rail.child(library_row(("team-group", index), div().child(name).into_any_element(), meta,
-            state.selected.as_ref() == Some(&id) && state.draft.is_none(), cx)
+        rail = rail.child(
+            library_row(
+                ("team-group", index),
+                div().child(name).into_any_element(),
+                meta,
+                state.selected.as_ref() == Some(&id) && state.draft.is_none(),
+                cx,
+            )
             .on_click(cx.listener(move |page, _, _, cx| {
                 if !page.team.teams.busy {
                     page.team.teams.selected = Some(id.clone());
                     page.team.teams.draft = None;
                     page.refresh_teams(cx);
                 }
-            })));
+            })),
+        );
     }
     let mut detail = div().flex().flex_col().gap_2().p_3();
     if state.busy {
         detail = detail.child(labels::TEAM_LOADING);
     }
     if let Some(error) = state.error {
-        detail = detail.child(div().text_color(cx.theme().danger).child(error))
-            .child(Button::new("team-group-retry").label(labels::TEAM_RETRY)
-                .on_click(cx.listener(|page, _, _, cx| page.refresh_teams(cx))));
+        detail = detail
+            .child(div().text_color(cx.theme().danger).child(error))
+            .child(
+                Button::new("team-group-retry")
+                    .label(labels::TEAM_RETRY)
+                    .on_click(cx.listener(|page, _, _, cx| page.refresh_teams(cx))),
+            );
     }
     if !state.busy {
         detail = detail.child(if let Some(draft) = &state.draft {
             render_team_draft(page, draft, cx)
-        } else if let Some(team) = state.entries.iter().find(|entry| Some(&entry.leader_id) == state.selected.as_ref()) {
+        } else if let Some(team) = state
+            .entries
+            .iter()
+            .find(|entry| Some(&entry.leader_id) == state.selected.as_ref())
+        {
             render_team_group(page, team, cx)
         } else {
             div().child(labels::TEAM_SELECT)
         });
     }
-    div().flex().flex_col().h_full().min_h_0().gap_3().child(header).child(
-        div().flex().flex_1().min_h_0().w_full().border_1().border_color(cx.theme().border)
-            .child(library_rail("team-groups-scroll".into(), rail, cx))
-            .child(div().id("team-group-detail").flex_1().min_w_0().min_h_0()
-                .child(detail).overflow_y_scrollbar()),
-    )
+    div()
+        .flex()
+        .flex_col()
+        .h_full()
+        .min_h_0()
+        .gap_3()
+        .child(header)
+        .child(
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .border_1()
+                .border_color(cx.theme().border)
+                .child(library_rail("team-groups-scroll".into(), rail, cx))
+                .child(
+                    div()
+                        .id("team-group-detail")
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .child(detail)
+                        .overflow_y_scrollbar(),
+                ),
+        )
 }
 
 fn render_team_group(page: &WorkshopPage, team: &TeamEntry, cx: &mut Context<WorkshopPage>) -> Div {
-    let mut view = div().flex().flex_col().gap_3()
-        .child(theme::section_heading(team.name.as_ref().unwrap_or(&team.leader_id).clone()));
+    let mut view = div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(theme::section_heading(
+            team.name.as_ref().unwrap_or(&team.leader_id).clone(),
+        ));
     let provider = team.provider_name.as_deref();
     let active_menu = page.team.teams.menu.as_deref();
-    let provider_label = provider.map(labels::team_provider).unwrap_or_else(|| labels::TEAM_NOT_INSTALLED.to_owned());
-    let mut installation = div().flex().items_center().gap_2().child(labels::TEAM_INSTALLATION);
+    let provider_label = provider
+        .map(labels::team_provider)
+        .unwrap_or_else(|| labels::TEAM_NOT_INSTALLED.to_owned());
+    let mut installation = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(labels::TEAM_INSTALLATION);
     if team.definition_available {
-        let providers = page.team.builtin.providers.iter()
+        let providers = page
+            .team
+            .builtin
+            .providers
+            .iter()
             .filter(|name| provider != Some(name.as_str()))
-            .map(|name| (name.clone(), labels::team_provider(name), false)).collect();
-        installation = installation.child(team_picker("team-installation-provider".to_owned(), provider_label, providers, active_menu, cx,
-            |page, provider, cx| page.save_team_installation(provider, None, cx)));
+            .map(|name| (name.clone(), labels::team_provider(name), false))
+            .collect();
+        installation = installation.child(team_picker(
+            "team-installation-provider".to_owned(),
+            provider_label,
+            providers,
+            active_menu,
+            cx,
+            |page, provider, cx| page.save_team_installation(provider, None, cx),
+        ));
     } else {
         installation = installation.child(provider_label);
     }
     if provider.is_some() {
         let leader = team.leader_id.clone();
-        installation = installation.child(Button::new("team-uninstall").label(labels::TEAM_UNINSTALL).outline()
-            .on_click(cx.listener(move |page, _, _, cx| {
-                page.team_action(Some(("uninstallTeam", json!({"leaderId":leader}))), cx);
-            })));
+        installation = installation.child(
+            Button::new("team-uninstall")
+                .label(labels::TEAM_UNINSTALL)
+                .outline()
+                .on_click(cx.listener(move |page, _, _, cx| {
+                    page.team_action(Some(("uninstallTeam", json!({"leaderId":leader}))), cx);
+                })),
+        );
     }
     view = view.child(installation);
-    let option = provider.and_then(|provider| page.team.teams.model_options.get(provider)).and_then(Option::as_ref);
+    let option = provider
+        .and_then(|provider| page.team.teams.model_options.get(provider))
+        .and_then(Option::as_ref);
     for member in team.members.as_deref().unwrap_or_default() {
-        let role = if member.agent_id == team.leader_id { labels::TEAM_LEADER } else { labels::TEAM_SUBAGENT };
-        let mut row = div().flex().items_center().justify_between().gap_2().py_2()
-            .border_t_1().border_color(cx.theme().border)
-            .child(div().child(member.name.clone()).child(div().text_xs().text_color(cx.theme().muted_foreground).child(role)));
+        let role = if member.agent_id == team.leader_id {
+            labels::TEAM_LEADER
+        } else {
+            labels::TEAM_SUBAGENT
+        };
+        let mut row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .py_2()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(
+                div().child(member.name.clone()).child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(role),
+                ),
+            );
         if let (Some(provider), Some(option)) = (provider, option) {
-            let value = team.member_overrides.as_ref().and_then(|values| values.get(&member.agent_id))
+            let value = team
+                .member_overrides
+                .as_ref()
+                .and_then(|values| values.get(&member.agent_id))
                 .and_then(|settings| settings.get(&option.id));
-            let label = value.map(|value| option.options.iter().find(|choice| &choice.value == value)
-                .map_or_else(|| value.clone(), |choice| choice.label.clone()))
+            let label = value
+                .map(|value| {
+                    option
+                        .options
+                        .iter()
+                        .find(|choice| &choice.value == value)
+                        .map_or_else(|| value.clone(), |choice| choice.label.clone())
+                })
                 .unwrap_or_else(|| labels::TEAM_MODEL_DEFAULT.to_owned());
             let choices = std::iter::once((String::new(), labels::TEAM_MODEL_DEFAULT.to_owned(), value.is_none()))
-                .chain(option.options.iter().map(|choice| (choice.value.clone(), choice.label.clone(), value == Some(&choice.value))))
+                .chain(
+                    option
+                        .options
+                        .iter()
+                        .map(|choice| (choice.value.clone(), choice.label.clone(), value == Some(&choice.value))),
+                )
                 .collect();
             let (provider, member, option) = (provider.to_owned(), member.agent_id.clone(), option.id.clone());
-            row = row.child(team_picker(["team-model-", &member].concat(), label, choices, active_menu, cx,
-                move |page, value, cx| page.save_team_installation(provider.clone(), Some((member.clone(), option.clone(), value)), cx)));
+            row = row.child(team_picker(
+                ["team-model-", &member].concat(),
+                label,
+                choices,
+                active_menu,
+                cx,
+                move |page, value, cx| {
+                    page.save_team_installation(provider.clone(), Some((member.clone(), option.clone(), value)), cx)
+                },
+            ));
         }
         view = view.child(row);
     }
@@ -229,13 +353,46 @@ fn render_team_group(page: &WorkshopPage, team: &TeamEntry, cx: &mut Context<Wor
 
 fn render_team_draft(page: &WorkshopPage, draft: &TeamDraft, cx: &mut Context<WorkshopPage>) -> Div {
     let active_menu = page.team.teams.menu.as_deref();
-    let leader = page.team.agents.iter().find(|agent| Some(&agent.id) == draft.leader.as_ref());
+    let leader = page
+        .team
+        .agents
+        .iter()
+        .find(|agent| Some(&agent.id) == draft.leader.as_ref());
     let agents = page.team.agents.iter();
-    let leaders = agents.clone().filter(|agent| !page.team.teams.entries.iter().any(|team| team.leader_id == agent.id))
-        .map(|agent| (agent.id.clone(), agent.name.clone(), Some(&agent.id) == draft.leader.as_ref())).collect();
-    let followers = agents.filter(|agent| Some(&agent.id) != draft.leader.as_ref())
-        .map(|agent| (agent.id.clone(), agent.name.clone(), draft.followers.contains(&agent.id))).collect();
-    let skills = page.team.skills.iter().map(|skill| (skill.id.clone(), skill.name.clone(), draft.skills.contains(&skill.id))).collect();
+    let leaders = agents
+        .clone()
+        .filter(|agent| {
+            !page
+                .team
+                .teams
+                .entries
+                .iter()
+                .any(|team| team.leader_id == agent.id)
+        })
+        .map(|agent| {
+            (
+                agent.id.clone(),
+                agent.name.clone(),
+                Some(&agent.id) == draft.leader.as_ref(),
+            )
+        })
+        .collect();
+    let followers = agents
+        .filter(|agent| Some(&agent.id) != draft.leader.as_ref())
+        .map(|agent| {
+            (
+                agent.id.clone(),
+                agent.name.clone(),
+                draft.followers.contains(&agent.id),
+            )
+        })
+        .collect();
+    let skills = page
+        .team
+        .skills
+        .iter()
+        .map(|skill| (skill.id.clone(), skill.name.clone(), draft.skills.contains(&skill.id)))
+        .collect();
     div().flex().flex_col().gap_3().child(theme::section_heading(labels::TEAM_NEW_GROUP))
         .child(div().flex().gap_2().child(labels::TEAM_LEADER).child(team_picker("team-draft-leader".to_owned(),
             leader.map_or_else(|| labels::TEAM_CHOOSE_LEADER.to_owned(), |agent| agent.name.clone()), leaders, active_menu, cx,
@@ -245,12 +402,10 @@ fn render_team_draft(page: &WorkshopPage, draft: &TeamDraft, cx: &mut Context<Wo
             })))
         .child(div().flex().gap_2().child(team_picker("team-draft-followers".to_owned(),
             labels::team_count(labels::TEAM_SUBAGENTS, draft.followers.len()), followers, active_menu, cx,
-            |page, id, _| if let Some(draft) = &mut page.team.teams.draft {
-                if !draft.followers.remove(&id) { draft.followers.insert(id); }
-            })).child(team_picker("team-draft-skills".to_owned(),
+            |page, id, _| if let Some(draft) = &mut page.team.teams.draft && !draft.followers.remove(&id) { draft.followers.insert(id); }
+            )).child(team_picker("team-draft-skills".to_owned(),
             labels::team_count(labels::TEAM_SKILLS, draft.skills.len()), skills, active_menu, cx,
-            |page, id, _| if let Some(draft) = &mut page.team.teams.draft {
-                if !draft.skills.remove(&id) { draft.skills.insert(id); }
+            |page, id, _| if let Some(draft) = &mut page.team.teams.draft && !draft.skills.remove(&id) { draft.skills.insert(id);
             })))
         .child(div().flex().gap_2()
             .child(Button::new("team-draft-cancel").label(labels::TEAM_CANCEL).outline()
@@ -266,10 +421,13 @@ fn render_team_draft(page: &WorkshopPage, draft: &TeamDraft, cx: &mut Context<Wo
 }
 
 async fn team_models(context: BusRpcContext, provider: &str) -> Result<Option<DiscussConfigOption>, TeamError> {
-    let output: ProviderConfiguration = from_value(
-        dispatch(context, "getProviderConfig", json!({"providerName": provider})).await?,
-    )?;
-    Ok(output.config.options.into_iter().find(|option| option.category == "model"))
+    let output: ProviderConfiguration =
+        from_value(dispatch(context, "getProviderConfig", json!({"providerName": provider})).await?)?;
+    Ok(output
+        .config
+        .options
+        .into_iter()
+        .find(|option| option.category == "model"))
 }
 
 impl WorkshopPage {
@@ -293,12 +451,17 @@ impl WorkshopPage {
             let requests = domains.requests;
             let warning = if let Some((name, input)) = operation {
                 let reply = dispatch(requests.clone(), name, input).await?;
-                reply.get("warnings").and_then(serde_json::Value::as_array).is_some_and(|rows| !rows.is_empty())
+                reply
+                    .get("warnings")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|rows| !rows.is_empty())
             } else {
                 false
             };
             let catalog: TeamsCatalog = from_value(dispatch(requests.clone(), "listTeamCatalog", json!({})).await?)?;
-            let models = if let Some(provider) = catalog.entries.iter()
+            let models = if let Some(provider) = catalog
+                .entries
+                .iter()
                 .find(|entry| Some(&entry.leader_id) == selected.as_ref())
                 .and_then(|entry| entry.provider_name.clone())
             {
@@ -322,7 +485,9 @@ impl WorkshopPage {
                         }
                         if let Some((provider, result)) = models {
                             match result {
-                                Ok(option) => { state.model_options.insert(provider, option); }
+                                Ok(option) => {
+                                    state.model_options.insert(provider, option);
+                                }
                                 Err(error) => {
                                     state.model_options.remove(&provider);
                                     state.error = Some(labels::TEAM_MODELS_UNAVAILABLE);
@@ -331,7 +496,10 @@ impl WorkshopPage {
                             }
                         }
                         if state.draft.as_ref().and_then(|draft| draft.leader.as_ref()) == state.selected.as_ref()
-                            && state.entries.iter().any(|entry| Some(&entry.leader_id) == state.selected.as_ref())
+                            && state
+                                .entries
+                                .iter()
+                                .any(|entry| Some(&entry.leader_id) == state.selected.as_ref())
                         {
                             state.draft = None;
                         }
@@ -347,13 +515,23 @@ impl WorkshopPage {
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
         cx.notify();
     }
 
-    fn save_team_installation(&mut self, provider: String, model: Option<(String, String, String)>, cx: &mut Context<Self>) {
+    fn save_team_installation(
+        &mut self,
+        provider: String,
+        model: Option<(String, String, String)>,
+        cx: &mut Context<Self>,
+    ) {
         let state = &self.team.teams;
-        let Some(team) = state.entries.iter().find(|team| Some(&team.leader_id) == state.selected.as_ref()) else {
+        let Some(team) = state
+            .entries
+            .iter()
+            .find(|team| Some(&team.leader_id) == state.selected.as_ref())
+        else {
             return;
         };
         let mut overrides = if team.provider_name.as_ref() == Some(&provider) {
@@ -370,7 +548,11 @@ impl WorkshopPage {
             }
             overrides.retain(|_, values| !values.is_empty());
         }
-        let operation = if team.provider_name.is_some() { "editTeam" } else { "installTeam" };
+        let operation = if team.provider_name.is_some() {
+            "editTeam"
+        } else {
+            "installTeam"
+        };
         let input = json!({"leaderId":team.leader_id,"providerName":provider,"memberOverrides":overrides,"themeColor":team.theme_color});
         self.team_action(Some((operation, input)), cx);
     }
@@ -623,7 +805,12 @@ impl TeamState {
 pub(super) fn render(segment: TeamSegment, page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div {
     let mut tabs = div().flex().items_center();
     for (id, label, count, choice) in [
-        ("team-teams", labels::TEAM_TEAMS, page.team.teams.entries.len(), TeamSegment::Teams),
+        (
+            "team-teams",
+            labels::TEAM_TEAMS,
+            page.team.teams.entries.len(),
+            TeamSegment::Teams,
+        ),
         (
             "team-agents",
             labels::TEAM_AGENTS,

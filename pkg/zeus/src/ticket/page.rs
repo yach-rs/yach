@@ -615,13 +615,18 @@ impl TicketPage {
     fn refresh_todos(&mut self, cx: &mut Context<Self>) {
         self.todo_generation = self.todo_generation.wrapping_add(1);
         let generation = self.todo_generation;
+        // The todos follow the selected phase, falling back to the current one.
+        let shown = self.selected.as_ref().map(|selected| selected.stage_number);
         let stage = self.detail.as_ref().and_then(|detail| {
             let ticket = &detail.view.ticket;
+            let shown = shown
+                .and_then(|number| u32::try_from(number).ok())
+                .unwrap_or(ticket.current_stage);
             ticket
                 .entries
                 .iter()
                 .find(|entry| {
-                    entry.stage_number == ticket.current_stage
+                    entry.stage_number == shown
                         && matches!(entry.definition, hades::ticket::SequenceDefinition::Stage { .. })
                 })
                 .map(|entry| entry.stage_number)
@@ -780,7 +785,12 @@ impl TicketPage {
 
     pub(crate) fn select(&mut self, selected: Option<CanvasSelection>, cx: &mut Context<Self>) {
         self.stage_rename = None;
+        let changed_stage = self.selected.as_ref().map(|s| s.stage_number) != selected.as_ref().map(|s| s.stage_number);
         self.selected = selected;
+        if changed_stage {
+            self.todos.set(None);
+            self.refresh_todos(cx);
+        }
         self.sync_canvas(cx);
         cx.notify();
     }

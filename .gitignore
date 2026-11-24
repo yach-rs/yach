@@ -94,6 +94,10 @@ out/
 .mine/
 
 # agent stuff
+.agents/skills/*
+!.agents/skills/context-management
+!.agents/skills/product-design
+!.agents/skills/qa-application
 .opencode/
 .opencode
 opencode.jsonc

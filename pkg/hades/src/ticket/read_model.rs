@@ -1286,10 +1286,19 @@ pub(super) async fn read(
                 && !matches!(entry.definition.child(), ChildSource::Conversation { .. })
         })
         .and_then(|entry| entry.session_id)
-        && super::interactive_node::interactive_instruction_state(config_dir, session_id).await?
-            == Some(InstructionState::Unknown)
     {
-        current_fact.instruction_uncertain = true;
+        if super::interactive_node::interactive_instruction_state(config_dir, session_id).await?
+            == Some(InstructionState::Unknown)
+        {
+            current_fact.instruction_uncertain = true;
+        }
+        // A dropped session is the user's move while the phase is otherwise just working.
+        if current_fact.text == CurrentFactText::Working
+            && super::interactive_node::interactive_session_failed(config_dir, session_id).await?
+        {
+            current_fact.kind = CurrentFactKind::DecisionDue;
+            current_fact.text = CurrentFactText::SessionDisconnected;
+        }
     }
     Ok(TicketReadView {
         ticket,

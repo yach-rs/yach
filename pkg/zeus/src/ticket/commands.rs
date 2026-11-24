@@ -14,8 +14,8 @@ use crate::ticket::begin_messaging_review;
 use hades::gate::{CastUserVoteInput, GatePolicySelection, OverrideGateInput, StageRunBasis, VoteDecision};
 use hades::project::{ListSonyaScopeSessionsInput, SonyaScope, dispatch_list_sonya_scope_sessions};
 use hades::ticket::{
-    ApprovalBehavior, ApproveStageInput, ArchiveTicketInput, CancelTicketInput, ChildSource, CurrentGateTargetInput, EntryStatus,
-    GetTicketDetailInput, GetTicketInput, InteractiveConfig, ListTicketSessionsInput, ProjectId,
+    ApprovalBehavior, ApproveStageInput, ArchiveTicketInput, CancelTicketInput, ChildSource, CurrentGateTargetInput,
+    EntryStatus, GetTicketDetailInput, GetTicketInput, InteractiveConfig, ListTicketSessionsInput, ProjectId,
     RequestMessagingApprovalInput, RetryReviewInput, SequenceDefinition, SetUpcomingStagesInput, StageDefinition,
     TicketDetail, TicketEntry, TicketId, TicketState, UpcomingStageEntry, dispatch_current_gate_target,
     dispatch_get_ticket, dispatch_get_ticket_detail, dispatch_list_ticket_sessions,
@@ -604,9 +604,12 @@ fn cancel(shell: &mut YachUserInterface, ticket_id: TicketId, cx: &mut Context<Y
     let Some(domains) = shell.domain_services().cloned() else {
         return;
     };
-    let task = domains
-        .runtime
-        .spawn(async move { domains.ticket.cancel_ticket(CancelTicketInput { ticket_id }).await });
+    let task = domains.runtime.spawn(async move {
+        domains
+            .ticket
+            .cancel_ticket(CancelTicketInput { ticket_id })
+            .await
+    });
     cx.spawn(async move |shell, cx| {
         let result = task.await;
         let _ = shell.update(cx, |shell, cx| {

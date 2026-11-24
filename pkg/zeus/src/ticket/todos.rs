@@ -5,7 +5,7 @@ use gpui::{
     AnyElement, App, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{ActiveTheme as _, tooltip::Tooltip};
 
 use crate::application::theme;
 use crate::components::marks;
@@ -71,7 +71,8 @@ impl TodoGraph {
             .selected
             .and_then(|id| stage.todos.iter().find(|todo| todo.id == id))
             .map(|todo| detail(stage, todo, vertical, cx));
-        let mut body = div().flex().gap_4();
+        // Side by side, the graph takes the room left and scrolls; the details keep a fixed, wrapping column.
+        let mut body = div().w_full().flex().gap_4();
         if vertical {
             body = body.flex_col();
         }
@@ -111,6 +112,7 @@ impl TodoGraph {
 
 const NODE_WIDTH: f32 = 200.0;
 const NODE_HEIGHT: f32 = 56.0;
+const DETAIL_WIDTH: f32 = 480.0;
 
 /// Lay nodes out on a fixed grid so connector endpoints follow the cards.
 fn graph(
@@ -218,6 +220,7 @@ fn graph(
     }
     div()
         .id("todo-graph-scroll")
+        .when(!vertical, |scroll| scroll.flex_1())
         .min_w_0()
         .overflow_x_scroll()
         .child(graph)
@@ -267,12 +270,15 @@ fn layering(stage: &StageTodos) -> (Vec<usize>, Vec<bool>) {
 fn node(todo: &StageTodo, selected: Option<TodoId>, on_select: OnSelectTodo, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
     let id = todo.id;
+    let title = todo.title.clone();
     div()
         .id(id.0.to_string())
         .cursor_pointer()
         .w(px(NODE_WIDTH))
         .h(px(NODE_HEIGHT))
+        .overflow_hidden()
         .p_2()
+        .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
         .border_1()
         .border_color(if selected == Some(id) { theme.blue } else { theme.border })
         .rounded(px(4.0))
@@ -280,9 +286,14 @@ fn node(todo: &StageTodo, selected: Option<TodoId>, on_select: OnSelectTodo, cx:
         .child(
             div()
                 .flex()
+                .min_w_0()
                 .gap_1()
-                .child(progress_text(todo.progress, cx).child(labels::progress_mark(todo.progress)))
-                .child(todo.title.clone()),
+                .child(
+                    progress_text(todo.progress, cx)
+                        .flex_none()
+                        .child(labels::progress_mark(todo.progress)),
+                )
+                .child(div().min_w_0().truncate().child(todo.title.clone())),
         )
         .child(
             progress_text(todo.progress, cx)
@@ -303,9 +314,10 @@ fn detail(stage: &StageTodos, todo: &StageTodo, vertical: bool, cx: &App) -> Div
         .flex_col()
         .gap_2()
         .p_3()
+        .min_w_0()
         .border_color(theme.border)
         .when(vertical, |pane| pane.border_t_1())
-        .when(!vertical, |pane| pane.border_l_1())
+        .when(!vertical, |pane| pane.flex_none().w(px(DETAIL_WIDTH)).border_l_1())
         .child(theme::section_heading(todo.title.clone()))
         .child(progress_text(todo.progress, cx).child(labels::progress_label(todo.progress)))
         .child(div().w_full().h(px(1.0)).bg(theme.border));

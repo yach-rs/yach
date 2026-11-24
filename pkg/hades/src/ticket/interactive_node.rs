@@ -57,6 +57,9 @@ const INSERT_INTERACTIVE_SESSION: &str = include_str!("queries/insert_interactiv
 const INTERACTIVE_SESSION_BY_FLOW: &str = include_str!("queries/interactive_session_by_flow.sql");
 const INTERACTIVE_FLOW_TICKET_STATE: &str = include_str!("queries/interactive_flow_ticket_state.sql");
 const RECORD_INTERACTIVE_FAILURE: &str = include_str!("queries/record_interactive_failure.sql");
+const CLEAR_INTERACTIVE_FAILURE: &str = include_str!("queries/clear_interactive_failure.sql");
+const CLEAR_DELEGATED_SESSION_FAILURE: &str = include_str!("queries/clear_delegated_session_failure.sql");
+const INTERACTIVE_SESSION_FAILED: &str = include_str!("queries/interactive_session_failed.sql");
 const INTERACTIVE_SESSION_ROOT: &str = include_str!("queries/interactive_session_root.sql");
 const DELEGATED_SESSION_INSERT: &str = include_str!("queries/delegated_session_insert.sql");
 const DELEGATED_SESSION_GET: &str = include_str!("queries/delegated_session_get.sql");
@@ -1043,6 +1046,19 @@ impl InteractiveServices {
         Ok(())
     }
 
+    /// Clears a recorded failure once its session is ready again.
+    pub(super) async fn clear_interactive_failure(&self, session_id: DiscussSessionId) -> Result<(), TicketError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        connection
+            .execute(CLEAR_INTERACTIVE_FAILURE, (session_id.to_string(),))
+            .await?;
+        connection
+            .execute(CLEAR_DELEGATED_SESSION_FAILURE, (session_id.to_string(),))
+            .await?;
+        Ok(())
+    }
+
     pub(super) async fn interactive_session_root(
         &self,
         session_id: DiscussSessionId,
@@ -1405,16 +1421,15 @@ impl InteractiveServices {
             }
             return delegated_tick(&self.config_dir, id, flow_id, execution_id).await;
         }
-        let (ticket_id, stage_number, session_id, failure) = self.interactive_session(flow_id, execution_id).await?;
+        // A recorded session failure leaves the phase running: the session can be reconnected, and the
+        // ticket shows it as disconnected until it is.
+        let (ticket_id, stage_number, session_id, _) = self.interactive_session(flow_id, execution_id).await?;
         let ticket = shape::read_ticket(&self.config_dir, &TicketId(ticket_id.clone()), &Default::default()).await?;
         if ticket.state != TicketState::Active || super::archive::hidden(&self.config_dir, &ticket.id).await? {
             return Err(TicketError::StageFrozen);
         }
         self.reconcile_interactive_instruction(&ticket_id, session_id)
             .await?;
-        if let Some(error) = failure {
-            return Err(shape_error(error));
-        }
         let gate = self.gate.get().ok_or(TicketError::NotFound)?;
         let decisions = gate
             .list_decisions(ListDecisionsInput {
@@ -1481,6 +1496,19 @@ impl InteractiveServices {
             tracing::warn!(%session_id, "Interactive session cancellation service unavailable");
         }
     }
+}
+
+/// Whether a local interactive session's last recorded state is a failure not yet cleared by a reconnect.
+pub(super) async fn interactive_session_failed(
+    config_dir: &Path,
+    session_id: DiscussSessionId,
+) -> Result<bool, TicketError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let mut rows = connection
+        .query(INTERACTIVE_SESSION_FAILED, (session_id.to_string(),))
+        .await?;
+    Ok(rows.next().await?.is_some())
 }
 
 /// Read the durable instruction state for one local interactive session.
@@ -1607,10 +1635,8 @@ async fn delegated_tick(
     flow: FlowId,
     execution: FlowExecutionId,
 ) -> Result<Option<DecisionKind>, TicketError> {
-    let (_, _, failure) = read_delegated_session(config_dir, id, flow, execution).await?;
-    if let Some(error) = failure {
-        return Err(shape_error(error));
-    }
+    // As for local sessions, a failed delegated session waits to be reconnected rather than failing the phase.
+    read_delegated_session(config_dir, id, flow, execution).await?;
     Ok(None)
 }
 

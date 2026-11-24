@@ -49,8 +49,8 @@ use {
     crate::chat::view_model::TranscriptProjection, crate::chat::view_model::TurnIdentity,
     crate::commands::CommandContext, crate::components::Button, crate::components::Destination,
     crate::components::layout::info_bar, crate::components::layout::page_header,
-    crate::components::marks::compact_track_window,
-    crate::components::nav_button, crate::components::project_store::ProjectStore, crate::labels::chat as labels,
+    crate::components::marks::compact_track_window, crate::components::nav_button,
+    crate::components::project_store::ProjectStore, crate::labels::chat as labels,
     crate::labels::tickets_commands as command_labels, crate::labels::tickets_ui as ticket_labels,
     crate::project::flyover::ProjectFlyover, crate::project::flyover::ProjectFlyoverEvent,
     crate::settings::store::AssistantReadingSettings, crate::ticket::TicketFlyover, crate::ticket::TicketFlyoverEvent,
@@ -927,7 +927,13 @@ impl ChatPage {
     fn render_stage_overview(&self, link: &header::SessionLink, cx: &mut Context<Self>) -> AnyElement {
         let view = link.view();
         let rule = || div().flex_none().w(px(1.0)).h_full().bg(cx.theme().border);
-        let mut overview = div().h_full().flex().flex_none().items_center().gap_3().child(rule());
+        let mut overview = div()
+            .h_full()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_3()
+            .child(rule());
         if let Some(here) = link.here() {
             overview = overview.child(compact_track_window(view, here, cx));
         }
@@ -971,26 +977,24 @@ impl ChatPage {
             let ticket = view.ticket.id.clone();
             let number = entry.stage_number;
             let name = stage.name.clone().unwrap_or_default();
-            overview = overview
-                .child(rule())
-                .child(
-                    Button::new("chat-todos-rail")
-                        .outline()
-                        .small()
-                        .label(crate::labels::todo::RAIL_BUTTON)
-                        .selected(self.surface.todos.contains_key(&session))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.surface.todos.remove(&session).is_none() {
-                                this.clear_sidebar_for_panel(cx);
-                                if let Some(domains) = this.workshop_domains.clone() {
-                                    let rail =
-                                        cx.new(|cx| TodosRail::new(ticket.clone(), number, name.clone(), domains, cx));
-                                    this.surface.todos.insert(session, rail);
-                                }
+            overview = overview.child(rule()).child(
+                Button::new("chat-todos-rail")
+                    .outline()
+                    .small()
+                    .label(crate::labels::todo::RAIL_BUTTON)
+                    .selected(self.surface.todos.contains_key(&session))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.surface.todos.remove(&session).is_none() {
+                            this.clear_sidebar_for_panel(cx);
+                            if let Some(domains) = this.workshop_domains.clone() {
+                                let rail =
+                                    cx.new(|cx| TodosRail::new(ticket.clone(), number, name.clone(), domains, cx));
+                                this.surface.todos.insert(session, rail);
                             }
-                            cx.notify();
-                        })),
-                );
+                        }
+                        cx.notify();
+                    })),
+            );
         }
         overview.into_any_element()
     }

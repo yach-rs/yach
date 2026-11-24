@@ -519,8 +519,7 @@ impl ChatPage {
         let limitations = self.render_launch_limitations(id, cx);
         let border = cx.theme().border;
         let menu_trigger = Button::new("chat-session-more")
-            .ghost()
-            .small()
+            .outline()
             .icon(IconName::Ellipsis)
             .accessibility_label(labels::SESSION_MENU)
             .tooltip(labels::SESSION_MENU);

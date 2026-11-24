@@ -54,13 +54,22 @@ pub enum TicketRequestPayload {
         work_instruction: Option<String>,
     },
     #[operation(name = "createJustDoIt", kind = "mutation", response = JustDoItCreatedOutput, response_variant = "JustDoItCreated")]
+    /// Create a ticket from the built-in Just do it phase set, with the typed text as its work instruction.
     CreateJustDoIt {
         project_id: String,
         title: String,
-        provider: String,
         #[serde(default)]
         creation_key: Option<String>,
         #[serde(default)]
+        work_instruction: Option<String>,
+    },
+    /// A Just do it creation after its phases were read from the built-in set, off the mailbox.
+    #[serde(skip)]
+    CreateResolvedJustDoIt {
+        project_id: String,
+        title: String,
+        entries: Vec<SequenceDefinition>,
+        creation_key: Option<String>,
         work_instruction: Option<String>,
     },
     #[operation(name = "setUpcomingStages", kind = "mutation", response = UpcomingStagesSetOutput, response_variant = "UpcomingStagesSet")]

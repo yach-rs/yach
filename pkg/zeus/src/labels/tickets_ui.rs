@@ -33,7 +33,6 @@ pub(crate) fn changes_stage_line(name: &str, status: &str) -> String {
     format!("{name} · {status}")
 }
 pub(crate) const CONTEXT: &str = "Context";
-pub(crate) const MANAGE: &str = "Manage";
 pub(crate) const UPCOMING_STAGES: &str = "Upcoming phases";
 pub(crate) const UPCOMING_NONE: &str = "No phases after the current one.";
 pub(crate) const UPCOMING_ADD: &str = "Add a phase";
@@ -53,6 +52,8 @@ pub(crate) const NO_TICKET: &str = "Open a ticket to see its work.";
 pub(crate) const PUBLICATION: &str = "Publication";
 pub(crate) const OLDER_RECORD: &str = "Older record";
 pub(crate) const GIT_ONLY: &str = "Git only, record not loaded";
+pub(crate) const FULL_RECORD_UNAVAILABLE: &str = "Full ticket record unavailable";
+pub(crate) const SHOWING_GIT_ONLY: &str = "Showing Git information only.";
 pub(crate) const CAPTURE_UNAVAILABLE: &str = "This record's captured layout is unavailable.";
 pub(crate) const ACTIVE: &str = "● Working";
 pub(crate) const WAITING: &str = "○ Waiting";
@@ -131,7 +132,6 @@ pub(crate) fn review_rule(role: &str, yes: u64, required: u64, eligible: u64, re
 pub(crate) fn review_identity(provider: &str, agent: &str) -> String {
     format!("{provider} · {agent}")
 }
-pub(crate) const READ_ONLY: &str = "This ticket's history is read-only.";
 pub(crate) const TODO_PENDING_MARK: &str = "○";
 pub(crate) const TODO_CLAIMED_MARK: &str = "●";
 pub(crate) const TODO_REVIEW_MARK: &str = "◆";

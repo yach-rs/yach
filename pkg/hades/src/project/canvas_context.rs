@@ -5,6 +5,7 @@ use aves::machine::MachinePeerService;
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 use aves::runtime::ServiceReader;
 use aves::utils::database::connect_database;
+use futures_util::future::try_join4;
 use tokio::task::JoinSet;
 
 use crate::enclave::RootStatus;
@@ -14,8 +15,7 @@ use crate::publishing::{
     dispatch_list_profiles,
 };
 use crate::ticket::{
-    GetTicketDetailInput, ListTicketViewsInput, ProjectId, ReopenReason, ReopenSource, dispatch_get_ticket_detail,
-    dispatch_list_ticket_views,
+    ListTicketViewsInput, ProjectId, ReopenReason, ReopenSource, dispatch_list_ticket_views,
 };
 use crate::user::{GetUserStateInput, dispatch_get_user_state};
 use crate::utils::database::open_local_db;
@@ -47,15 +47,30 @@ const GET_COMPARISON_BASE_SQL: &str = include_str!("queries/get_comparison_base.
 const INSERT_COMPARISON_BASE_SQL: &str = include_str!("queries/insert_comparison_base.sql");
 
 impl Actor {
-    pub(super) async fn resolve_ticket_commit(
+    /// Loads the project on the mailbox, then checks the commit in the off-actor read set, so ticket reads never
+    /// queue behind other Project work while git opens the repository.
+    pub(super) async fn handle_resolve_ticket_commit(
         &self,
+        request: ProjectRequest,
         project_id: String,
         expected_commit: Option<String>,
+        reads: &mut JoinSet<()>,
+    ) {
+        let project = self.load_project(&project_id).await;
+        reads.spawn(async move {
+            let result = async {
+                let project = project?.ok_or(ProjectError::NotFound)?;
+                Self::resolve_ticket_commit(project, expected_commit).await
+            }
+            .await;
+            let _ = request.reply_to.send(result);
+        });
+    }
+
+    async fn resolve_ticket_commit(
+        project: Project,
+        expected_commit: Option<String>,
     ) -> Result<ProjectResponse, ProjectError> {
-        let project = self
-            .load_project(&project_id)
-            .await?
-            .ok_or(ProjectError::NotFound)?;
         let root_path = project
             .local_root()?
             .to_str()
@@ -368,23 +383,39 @@ impl Actor {
             let result = async {
                 let (project, (base, provenance)) = prepared?;
                 let id = project.id.clone();
-                let tickets = dispatch_list_ticket_views(
-                    &context,
-                    ListTicketViewsInput {
-                        project_id: Some(id.clone()),
-                    },
-                )
-                .await?
-                .tickets;
-                let tasks = dispatch_list_project_tasks(&context, ListProjectTasksInput { project_id: id.clone() })
-                    .await?
-                    .tasks;
-                let fields =
-                    dispatch_list_project_slot_values(&context, ListProjectSlotValuesInput { project_id: id.clone() })
-                        .await?
-                        .values;
                 let root = project.local_root()?.to_path_buf();
-                let mut history = read_history(root.clone(), base.clone(), provenance).await?;
+                // Independent reads run together; the ticket list dominates and no longer waits on the rest.
+                let (tickets, tasks, fields, mut history) = try_join4(
+                    async {
+                        Ok::<_, ProjectError>(
+                            dispatch_list_ticket_views(
+                                &context,
+                                ListTicketViewsInput {
+                                    project_id: Some(id.clone()),
+                                },
+                            )
+                            .await?
+                            .tickets,
+                        )
+                    },
+                    async {
+                        Ok(dispatch_list_project_tasks(&context, ListProjectTasksInput { project_id: id.clone() })
+                            .await?
+                            .tasks)
+                    },
+                    async {
+                        Ok(
+                            dispatch_list_project_slot_values(
+                                &context,
+                                ListProjectSlotValuesInput { project_id: id.clone() },
+                            )
+                            .await?
+                            .values,
+                        )
+                    },
+                    async { Ok(read_history(root.clone(), base.clone(), provenance).await?) },
+                )
+                .await?;
                 Self::join_history_evidence(&config_dir, gate, &project, &mut history).await;
                 let user_copy = compare_ref(root.clone(), base.clone(), None).await?;
                 let dirty_count = read_dirty_count(root.clone()).await?;
@@ -454,32 +485,20 @@ impl Actor {
                     network: readiness.network.clone(),
                     pusher: readiness.pusher.clone(),
                 });
-                let mut stage_placements = Some(Vec::new());
-                for ticket in &tickets {
-                    let detail = dispatch_get_ticket_detail(
-                        &context,
-                        GetTicketDetailInput {
-                            ticket_id: ticket.ticket.id.clone(),
-                        },
-                    )
-                    .await
-                    .ok()
-                    .and_then(|output| output.detail.stages);
-                    match (stage_placements.as_mut(), detail) {
-                        (Some(placements), Some(stages)) => {
-                            placements.extend(stages.into_iter().map(|stage| ProjectCanvasStagePlacement {
+                // Placements come with the ticket views already read; no detail read per ticket.
+                let stage_placements = Some(
+                    tickets
+                        .iter()
+                        .flat_map(|ticket| {
+                            ticket.placements.iter().map(|placement| ProjectCanvasStagePlacement {
                                 ticket_id: ticket.ticket.id.0.clone(),
-                                stage_number: stage.stage_number,
-                                machine_key: stage.placement_machine.map(|machine| machine.to_string()),
-                                known_base_commit: stage.known_base_commit,
-                            }))
-                        }
-                        _ => {
-                            stage_placements = None;
-                            break;
-                        }
-                    }
-                }
+                                stage_number: placement.stage_number,
+                                machine_key: placement.machine.as_ref().map(ToString::to_string),
+                                known_base_commit: placement.known_base_commit.clone(),
+                            })
+                        })
+                        .collect(),
+                );
                 let user = dispatch_get_user_state(&context, GetUserStateInput {})
                     .await
                     .ok()

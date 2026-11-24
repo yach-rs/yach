@@ -763,7 +763,7 @@ impl ChatPage {
         let bridge = self.bridge.clone();
         let reading = self.surface.reading_receiver.clone();
         let panel = cx.new(|cx| {
-            let mut panel = TicketFlyover::new(ticket, domains, bridge, reading, None, window, cx);
+            let mut panel = TicketFlyover::new(ticket, domains, bridge, reading, window, cx);
             panel.dock(cx);
             panel
         });

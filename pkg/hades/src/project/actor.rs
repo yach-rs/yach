@@ -4801,18 +4801,8 @@ impl Actor {
                 self.read_work_location(project_id, flow_id, execution_id)
                     .await
             }
-            ProjectRequestPayload::ResolveTicketCommit {
-                project_id,
-                expected_commit,
-            } => {
-                self.resolve_ticket_commit(project_id, expected_commit)
-                    .await
-            }
-            ProjectRequestPayload::ReadLandingColumns { flow_id, execution_id } => {
-                let columns = JobRecordStore::new(&self.config_dir)
-                    .read_columns(&self.context, flow_id, execution_id)
-                    .await?;
-                Ok(ProjectResponse::LandingColumnsRead { columns })
+            ProjectRequestPayload::ResolveTicketCommit { .. } | ProjectRequestPayload::ReadLandingColumns { .. } => {
+                unreachable!()
             }
             ProjectRequestPayload::ReadCurrentScripts { project_id } => self.read_current_scripts(project_id).await,
             ProjectRequestPayload::CheckRecordDependency {
@@ -5436,6 +5426,27 @@ impl Actor {
             let project_id = project_id.clone();
             self.handle_project_canvas_context(request, project_id, reads)
                 .await;
+        } else if let ProjectRequestPayload::ResolveTicketCommit {
+            project_id,
+            expected_commit,
+        } = &request.payload
+        {
+            let (project_id, expected_commit) = (project_id.clone(), expected_commit.clone());
+            self.handle_resolve_ticket_commit(request, project_id, expected_commit, reads)
+                .await;
+        } else if let ProjectRequestPayload::ReadLandingColumns { flow_id, execution_id } = &request.payload {
+            // Decoding a landing record is a file read; keep it off the mailbox like the other reads.
+            let (flow_id, execution_id) = (*flow_id, *execution_id);
+            let store = JobRecordStore::new(&self.config_dir);
+            let context = self.context.clone();
+            reads.spawn(async move {
+                let result = store
+                    .read_columns(&context, flow_id, execution_id)
+                    .await
+                    .map(|columns| ProjectResponse::LandingColumnsRead { columns })
+                    .map_err(ProjectError::from);
+                let _ = request.reply_to.send(result);
+            });
         } else if let ProjectRequestPayload::ReadProjectChecks { project_id } = &request.payload {
             let project_id = project_id.clone();
             self.handle_project_checks(request, project_id, reads).await;

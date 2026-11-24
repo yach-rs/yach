@@ -8,7 +8,7 @@ use gif::{ColorOutput, DecodeOptions, MemoryLimit};
 use image::{ImageFormat, ImageReader, Limits, codecs::png::PngDecoder};
 use image_webp::WebPDecoder;
 
-use crate::ticket::{ListProjectTicketIdsInput, ProjectId, TicketId};
+use crate::ticket::ProjectId;
 use crate::utils::database::open_local_db;
 
 use super::actor::Actor;
@@ -232,37 +232,12 @@ impl Actor {
     fn drive_sonya_binding_change(&self, project_id: String) {
         let config_dir = self.config_dir.clone();
         let context = self.context.clone();
-        let tickets = self.tickets.clone();
         tokio::spawn(async move {
             let project_scope = SonyaScope::Project {
                 project_id: ProjectId(project_id.clone()),
             };
             if let Err(error) = ensure_existing_scope(&config_dir, &context, project_scope).await {
                 tracing::warn!(%project_id, %error, "Failed to update project Sonya working directory");
-            }
-            let Some(service) = tickets.get() else {
-                tracing::warn!(%project_id, "Ticket service unavailable for Sonya working directory update");
-                return;
-            };
-            let ticket_ids = match service
-                .list_project_ticket_ids(ListProjectTicketIdsInput {
-                    project_id: project_id.clone(),
-                })
-                .await
-            {
-                Ok(output) => output.ticket_ids,
-                Err(error) => {
-                    tracing::warn!(%project_id, %error, "Failed to list tickets for Sonya working directory update");
-                    return;
-                }
-            };
-            for ticket_id in ticket_ids {
-                let scope = SonyaScope::Ticket {
-                    ticket_id: TicketId(ticket_id.clone()),
-                };
-                if let Err(error) = ensure_existing_scope(&config_dir, &context, scope).await {
-                    tracing::warn!(%project_id, %ticket_id, %error, "Failed to update ticket Sonya working directory");
-                }
             }
         });
     }
@@ -314,9 +289,8 @@ async fn ensure_existing_scope(
     context: &BusRpcContext,
     scope: SonyaScope,
 ) -> Result<(), ProjectError> {
-    let (kind, project_id, ticket_id) = match &scope {
+    let (kind, project_id, ticket_id): (&str, Option<&str>, Option<&str>) = match &scope {
         SonyaScope::Project { project_id } => ("project", Some(project_id.0.as_str()), None),
-        SonyaScope::Ticket { ticket_id } => ("ticket", None, Some(ticket_id.0.as_str())),
         SonyaScope::Application => return Ok(()),
     };
     let database = open_local_db(config_dir).await?;

@@ -13,11 +13,13 @@ use tokio::sync::{Mutex, OnceCell};
 use turso::transaction::TransactionBehavior;
 use turso::{Connection, Row};
 
+use crate::gate::GatePolicySelection;
 use crate::ticket::{
-    CapabilityStore, CapabilitySubject, CreateJustDoItInput, EntryStatus, GetTicketInput, LaunchCurrentStageInput,
-    ProjectId, TicketError, TicketId, TicketState, compose_project_chat_tooling, dispatch_create_just_do_it,
-    dispatch_get_ticket, dispatch_launch_current_stage,
+    CapabilityStore, CapabilitySubject, ChildSource, CreateTicketInput, EntryStatus, InteractiveConfig,
+    LaunchCurrentStageInput, ProjectId, SequenceDefinition, StageDefinition, StageWorkspace, TicketError, TicketId,
+    compose_project_chat_tooling, dispatch_create_ticket, dispatch_launch_current_stage,
 };
+use crate::todo::StageTodoSetup;
 use crate::utils::{database::open_local_db, error::YachError};
 
 use super::messages::SonyaScopeSession;
@@ -81,7 +83,6 @@ static SCOPE_ENSURES: Mutex<Vec<Weak<PendingScopeEnsure>>> = Mutex::const_new(Ve
 pub enum SonyaScope {
     Application,
     Project { project_id: ProjectId },
-    Ticket { ticket_id: TicketId },
 }
 
 /// Reserve an association or also start its provider session.
@@ -123,7 +124,6 @@ struct PendingScopeEnsure {
 /// Reserve and optionally launch the scope's pinned Sonya conversation.
 /// An absent Corv anchor launches under the same ID, whether reserved or removed.
 pub(crate) async fn ensure_scope_session(spec: ScopeSessionSpec<'_>) -> Result<ScopeSession, YachError> {
-    require_active_ticket(spec.context, &spec.scope).await?;
     let Ok(tooling) = serde_json::to_value(spec.tooling) else {
         return ensure_scope_session_once(spec).await;
     };
@@ -163,11 +163,9 @@ pub(crate) async fn ensure_scope_session(spec: ScopeSessionSpec<'_>) -> Result<S
 
 async fn ensure_scope_session_once(spec: ScopeSessionSpec<'_>) -> Result<ScopeSession, YachError> {
     let _guard = START_LOCK.lock().await;
-    require_active_ticket(spec.context, &spec.scope).await?;
-    let (kind, project_key, ticket_key) = match &spec.scope {
+    let (kind, project_key, ticket_key): (&str, Option<&str>, Option<&str>) = match &spec.scope {
         SonyaScope::Application => ("application", None, None),
         SonyaScope::Project { project_id } => ("project", Some(project_id.0.as_str()), None),
-        SonyaScope::Ticket { ticket_id } => ("ticket", None, Some(ticket_id.0.as_str())),
     };
     let database = open_local_db(spec.config_dir).await?;
     let mut connection = connect_database(&database).await?;
@@ -240,7 +238,6 @@ async fn ensure_scope_session_once(spec: ScopeSessionSpec<'_>) -> Result<ScopeSe
         root.map(PathBuf::from).unwrap_or(fallback_root)
     };
     let discuss = spec.discuss.ok_or(ProjectError::SonyaServiceUnavailable)?;
-    require_active_ticket(spec.context, &spec.scope).await?;
     match discuss
         .ensure_attached_session(EnsureAttachedSessionInput {
             discuss_session_id: id,
@@ -263,7 +260,6 @@ async fn ensure_scope_session_once(spec: ScopeSessionSpec<'_>) -> Result<ScopeSe
     );
     let configured = launch.is_some();
     let name = Some(agent_session_name(AgentSessionName::Sonya.stable_name(), &project_name));
-    require_active_ticket(spec.context, &spec.scope).await?;
     match start_agent_team(
         spec.context,
         &result.provider,
@@ -277,7 +273,6 @@ async fn ensure_scope_session_once(spec: ScopeSessionSpec<'_>) -> Result<ScopeSe
     {
         Ok(()) => {}
         Err(error) if configured && launch_config_unsupported(&error) => {
-            require_active_ticket(spec.context, &spec.scope).await?;
             start_agent_team(spec.context, &result.provider, id, LEADER, name, None, Some(cwd)).await?;
         }
         Err(error) => return Err(error.into()),
@@ -285,22 +280,6 @@ async fn ensure_scope_session_once(spec: ScopeSessionSpec<'_>) -> Result<ScopeSe
     Ok(result)
 }
 
-async fn require_active_ticket(context: &BusRpcContext, scope: &SonyaScope) -> Result<(), YachError> {
-    if let SonyaScope::Ticket { ticket_id } = scope {
-        let ticket = dispatch_get_ticket(
-            context,
-            GetTicketInput {
-                ticket_id: ticket_id.clone(),
-            },
-        )
-        .await?
-        .ticket;
-        if ticket.state != TicketState::Active {
-            return Err(ProjectError::TicketNotActive.into());
-        }
-    }
-    Ok(())
-}
 
 async fn read_scope_association(
     connection: &Connection,
@@ -330,13 +309,29 @@ pub async fn bootstrap_nudges(
     ];
     let mut tickets = Vec::with_capacity(nudges.len());
     let mut welcome = None;
+    // One interactive session with Sonya in her own folder, then a gate the user opens.
+    let stage = StageDefinition {
+        name: None,
+        child: ChildSource::Interactive {
+            config: InteractiveConfig {
+                provider: provider.to_owned(),
+                subject: Some(CapabilitySubject::Agent(LEADER.to_owned())),
+                tooling: SessionLaunchConfig::default(),
+            },
+        },
+        gate: GatePolicySelection::UserOpen,
+        permission_set_ids: Vec::new(),
+        todo: StageTodoSetup::Unconfigured,
+        workspace: StageWorkspace::User,
+    };
     for (key, title) in nudges {
-        let created = dispatch_create_just_do_it(
+        let created = dispatch_create_ticket(
             context,
-            CreateJustDoItInput {
+            CreateTicketInput {
                 project_id: project.id.clone(),
                 title: title.stable_name().to_owned(),
-                provider: provider.to_owned(),
+                entries: vec![SequenceDefinition::Stage { stage: stage.clone() }],
+                publication_pin: None,
                 creation_key: Some(key.to_owned()),
                 work_instruction: None,
             },
@@ -640,9 +635,6 @@ fn decode_scope(row: &Row) -> Result<SonyaScope, ProjectError> {
         ("application", None, None) => Ok(SonyaScope::Application),
         ("project", Some(project_id), None) => Ok(SonyaScope::Project {
             project_id: ProjectId(project_id),
-        }),
-        ("ticket", None, Some(ticket_id)) => Ok(SonyaScope::Ticket {
-            ticket_id: TicketId(ticket_id),
         }),
         _ => Err(ProjectError::TaskDataInvalid),
     }

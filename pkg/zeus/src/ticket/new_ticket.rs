@@ -29,7 +29,7 @@ use {crate::project::page::ProjectView, crate::project::page::ProjectViewEvent};
 
 /// What the dialog asks its host to do; the host closes the dialog.
 pub(crate) enum NewTicketEvent {
-    Created(TicketId),
+    Created(TicketId, bool),
     OpenWorkshop,
     Cancel,
 }
@@ -198,11 +198,18 @@ pub(crate) fn open(project_id: ProjectId, domains: DomainServices, window: &mut 
     if window.has_active_dialog(cx) {
         return;
     }
-    let body = cx.new(|cx| NewTicket::new(project_id, domains, window, cx));
-    cx.subscribe_in(&body, window, |_, _, event: &NewTicketEvent, window, cx| {
+    let body = cx.new(|cx| NewTicket::new(project_id.clone(), domains.clone(), window, cx));
+    cx.subscribe_in(&body, window, move |_, _, event: &NewTicketEvent, window, cx| {
         window.close_dialog(cx);
         match event {
-            NewTicketEvent::Created(id) => cx.emit(ProjectViewEvent::OpenTicketPage(id.clone())),
+            NewTicketEvent::Created(id, needs_approval) => {
+                cx.emit(ProjectViewEvent::OpenTicketPage(id.clone()));
+                if *needs_approval {
+                    crate::project::workspace_setup::open(
+                        window, cx, domains.clone(), project_id.clone(), Some(id.clone()),
+                    );
+                }
+            }
             NewTicketEvent::OpenWorkshop => cx.emit(ProjectViewEvent::OpenWorkshop {
                 room: Some(WorkshopRoom::Stages),
             }),
@@ -357,24 +364,25 @@ impl NewTicket {
             .await?
             .ticket;
             // The ticket exists once created; a failed first launch shows on the ticket itself.
-            if let Err(error) = dispatch_launch_current_stage(
+            let launch = dispatch_launch_current_stage(
                 &requests,
                 LaunchCurrentStageInput {
                     ticket_id: ticket.id.clone(),
                 },
             )
-            .await
-            {
+            .await;
+            let needs_approval = matches!(&launch, Err(hades::ticket::TicketError::SetupNotApproved));
+            if let Err(error) = launch && !needs_approval {
                 tracing::warn!(ticket_id = %ticket.id.0, %error, "New ticket's first stage did not launch");
             }
-            Ok::<_, hades::ticket::TicketError>(ticket.id)
+            Ok::<_, hades::ticket::TicketError>((ticket.id, needs_approval))
         });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |dialog, cx| {
                 dialog.busy = false;
                 match result {
-                    Ok(Ok(id)) => cx.emit(NewTicketEvent::Created(id)),
+                    Ok(Ok((id, needs_approval))) => cx.emit(NewTicketEvent::Created(id, needs_approval)),
                     Ok(Err(error)) => dialog.error = Some(error.to_string()),
                     Err(_) => dialog.error = Some(labels::FAILED.to_owned()),
                 }

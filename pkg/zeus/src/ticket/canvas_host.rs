@@ -220,8 +220,8 @@ fn script(
 ) -> Result<Option<(String, String)>, ()> {
     let (canvas_tab, id) = match tab {
         Tab::Context => (CanvasTab::Context, "context.page"),
-        // Changes is native and Manage is the ticket's Sonya conversation; neither is a canvas.
-        Tab::Flows | Tab::Manage => return Ok(None),
+        // Changes is native, not a canvas.
+        Tab::Flows => return Ok(None),
     };
     let source = match detail.canvas_scripts(selected) {
         TicketCanvasScripts::Current(scripts) => scripts

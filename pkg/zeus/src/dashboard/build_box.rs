@@ -46,7 +46,7 @@ pub(crate) enum BuildBoxEvent {
 enum LaunchResult {
     ChooseProvider,
     Failed(String, bool),
-    Created(TicketId, Option<String>, bool),
+    Created(TicketId, Option<String>, bool, bool),
 }
 
 #[derive(Clone)]
@@ -152,6 +152,7 @@ impl BuildBox {
         self.flow_open = false;
         self.error = None;
         let requests = domains.requests.clone();
+        let approval_domains = domains.clone();
         let project_id = project.clone();
         let submission_title = title.clone();
         let submission_instruction = instruction.clone();
@@ -183,11 +184,14 @@ impl BuildBox {
                         completion,
                     });
                 }
-                Ok(LaunchResult::Created(ticket, error, saved)) => {
+                Ok(LaunchResult::Created(ticket, error, saved, needs_approval)) => {
                     cx.emit(BuildBoxEvent::OpenTicket {
-                        ticket,
+                        ticket: ticket.clone(),
                         launch_failed: error.is_some(),
                     });
+                    if needs_approval {
+                        crate::project::workspace_setup::open(window, cx, approval_domains, project, Some(ticket));
+                    }
                     if !saved {
                         cx.emit(BuildBoxEvent::ProviderSaveFailed);
                     }
@@ -362,7 +366,6 @@ async fn launch(
             CreateJustDoItInput {
                 project_id: project.0,
                 title,
-                provider: provider.clone(),
                 creation_key: Some(key),
                 work_instruction: Some(instruction),
             },
@@ -373,14 +376,15 @@ async fn launch(
             Err(error) => return create_failure(error),
         }
     };
-    let error = dispatch_launch_current_stage(
+    let result = dispatch_launch_current_stage(
         requests,
         LaunchCurrentStageInput {
             ticket_id: ticket.id.clone(),
         },
     )
-    .await
-    .err()
+    .await;
+    let needs_approval = matches!(&result, Err(TicketError::SetupNotApproved));
+    let error = result.err().filter(|_| !needs_approval)
     .map(|error| {
         if matches!(
             error,
@@ -395,7 +399,7 @@ async fn launch(
         Some(provider) if error.is_none() => save_last_chat_provider(requests, &provider).await.is_ok(),
         _ => true,
     };
-    LaunchResult::Created(ticket.id, error, saved)
+    LaunchResult::Created(ticket.id, error, saved, needs_approval)
 }
 
 impl Render for BuildBox {

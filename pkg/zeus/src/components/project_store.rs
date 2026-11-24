@@ -8,7 +8,7 @@ use gpui::{App, AppContext as _, Context, Entity, Global, Task};
 use crate::application::shell::services::DomainServices;
 use crate::components::masthead::Masthead;
 use hades::project::Project;
-use hermes::{ProjectList, SharedProjects};
+use hermes::{CanvasContext, ProjectList, SharedProjects};
 
 /// Every surface reads projects and their identity blocks from here instead of listing them itself.
 pub(crate) struct ProjectStore {
@@ -17,6 +17,7 @@ pub(crate) struct ProjectStore {
     projects: Option<ProjectList>,
     identities: HashMap<String, Entity<Masthead>>,
     _watch: Option<Task<()>>,
+    _context_watch: Option<Task<()>>,
 }
 
 struct InstalledProjectStore(Entity<ProjectStore>);
@@ -53,6 +54,17 @@ impl ProjectStore {
                 }
             })
         });
+        // Canvas contexts live in Hermes; a change only tells observers to read them again.
+        let context_watch = shared.as_ref().map(|shared| {
+            let mut changes = shared.subscribe_context_changes();
+            cx.spawn(async move |weak, cx| {
+                while changes.changed().await.is_ok() {
+                    if weak.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            })
+        });
         let projects = if shared.is_none() { Some(Err(())) } else { None };
         Self {
             domains,
@@ -60,6 +72,7 @@ impl ProjectStore {
             projects,
             identities: HashMap::new(),
             _watch: watch,
+            _context_watch: context_watch,
         }
     }
 
@@ -114,6 +127,12 @@ impl ProjectStore {
             .ok()?
             .iter()
             .find(|project| project.id == id)
+    }
+
+    /// A project's shared canvas context; `None` until its first read finishes. Asking starts that read, and the
+    /// store notifies its observers whenever a context changes.
+    pub(crate) fn canvas_context(&self, id: &str) -> Option<CanvasContext> {
+        self.shared.as_ref()?.canvas_context(id)
     }
 
     /// The shared identity block for a loaded project.

@@ -13,8 +13,11 @@ use super::capabilities::{CapabilityStore, CapabilitySubject};
 use super::interactive_node::INTERACTIVE_STAGE_IDENTITY_INPUT;
 use super::session_tooling::configure_agent_node;
 use super::types::{
-    AgentConfig, ChildSource, PublicationPin, SequenceDefinition, StageIdentity, TicketError, WorkshopProvenance,
+    AgentConfig, ChildSource, InteractiveConfig, PublicationPin, SequenceDefinition, StageIdentity, TicketError, WorkshopProvenance,
 };
+
+/// The Flow node kind of an interactive session.
+const INTERACTIVE_NODE_KIND: &str = "YachInteractiveSession";
 
 /// Blackboard key reserved for delivery of a ticket's work instruction.
 pub(crate) const WORK_INSTRUCTION_KEY: &str = "work_instruction";
@@ -46,7 +49,8 @@ pub fn instruction_eligibility(definition: &FlowDefinition) -> InstructionEligib
                 Some(child) => first = child,
                 None => return InstructionEligibility::Ineligible(IneligibleReason::UnsupportedShape),
             },
-            GraphNode::Leaf { node } if is_agent_node(node) => break,
+            // An interactive session receives the instruction as its first message.
+            GraphNode::Leaf { node } if is_agent_node(node) || node.node_kind.as_str() == INTERACTIVE_NODE_KIND => break,
             _ => return InstructionEligibility::Ineligible(IneligibleReason::UnsupportedShape),
         }
     }
@@ -69,30 +73,23 @@ pub fn instruction_eligibility(definition: &FlowDefinition) -> InstructionEligib
 }
 
 /// Validate the definitions that can receive a work instruction.
-pub(super) fn validate_instruction_definitions(
-    definitions: &[SequenceDefinition],
-    just_do_it: bool,
-) -> Result<(), TicketError> {
-    if !just_do_it {
-        for definition in definitions {
-            let SequenceDefinition::Stage { stage } = definition else {
-                continue;
-            };
-            let generated;
-            let flow = match &stage.child {
-                ChildSource::Pinned { definition, .. } => definition,
-                ChildSource::Agent { config } => {
-                    generated = agent_child_definition(FlowId(Uuid::nil()), config, "")?;
-                    &generated
-                }
-                ChildSource::Referenced { .. } => continue,
-                ChildSource::Interactive { .. } | ChildSource::Conversation { .. } => {
-                    return Err(TicketError::InstructionIneligible);
-                }
-            };
-            if matches!(instruction_eligibility(flow), InstructionEligibility::Ineligible(_)) {
-                return Err(TicketError::InstructionIneligible);
+pub(super) fn validate_instruction_definitions(definitions: &[SequenceDefinition]) -> Result<(), TicketError> {
+    for definition in definitions {
+        let SequenceDefinition::Stage { stage } = definition else {
+            continue;
+        };
+        let generated;
+        let flow = match &stage.child {
+            ChildSource::Pinned { definition, .. } => definition,
+            ChildSource::Agent { config } => {
+                generated = agent_child_definition(FlowId(Uuid::nil()), config, "")?;
+                &generated
             }
+            // The session itself delivers the instruction as its first message.
+            ChildSource::Referenced { .. } | ChildSource::Interactive { .. } => continue,
+        };
+        if matches!(instruction_eligibility(flow), InstructionEligibility::Ineligible(_)) {
+            return Err(TicketError::InstructionIneligible);
         }
     }
     Ok(())
@@ -214,12 +211,11 @@ pub(super) async fn compose_child_with_instruction(
         ChildSource::Agent { config } => agent_child_definition(flow_id, config, names.session)?,
         ChildSource::Interactive { config } => single_node(
             flow_id,
-            "YachInteractiveSession",
+            INTERACTIVE_NODE_KIND,
             serde_json::to_value(config)?,
             RuntimeConstraints::default(),
             true,
         ),
-        ChildSource::Conversation { .. } => return Err(TicketError::ConversationNotFlow),
     };
     let defaults = flow
         .blackboard_defaults
@@ -308,6 +304,19 @@ pub fn publication_child(pin: &PublicationPin) -> Result<ChildSource, TicketErro
             revision: pin.revision,
         }),
     })
+}
+
+/// The child flow of an interactive-session stage: one session node running the given configuration.
+pub fn interactive_child(name: &str, config: &InteractiveConfig) -> Result<FlowDefinition, TicketError> {
+    let mut flow = single_node(
+        FlowId(Uuid::new_v4()),
+        INTERACTIVE_NODE_KIND,
+        serde_json::to_value(config)?,
+        RuntimeConstraints::default(),
+        true,
+    );
+    name.clone_into(&mut flow.name);
+    Ok(flow)
 }
 
 pub fn single_node(

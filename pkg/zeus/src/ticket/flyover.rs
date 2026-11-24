@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+
 
 use gpui::StatefulInteractiveElement;
 use gpui::{
@@ -39,12 +39,11 @@ impl TicketFlyover {
         domains: DomainServices,
         bridge: DiscussBridge,
         reading: watch::Receiver<AssistantReadingSettings>,
-        config_dir: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let page = cx.new(|cx| {
-            let mut page = TicketPage::new(ticket_id.clone(), domains, bridge, reading, config_dir, window, cx);
+            let mut page = TicketPage::new(ticket_id.clone(), domains, bridge, reading, window, cx);
             page.set_flyover(cx);
             page
         });

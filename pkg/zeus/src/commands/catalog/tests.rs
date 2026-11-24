@@ -93,6 +93,10 @@ static NO_MENU: MockCommand = MockCommand {
 
 #[test]
 fn compiled_catalog_contains_unique_stable_ids() {
+    let ids = COMMANDS
+        .iter()
+        .map(|command| command.id())
+        .collect::<Vec<_>>();
     for id in [
         "yach.start-new-session",
         "yach.just-do-it",

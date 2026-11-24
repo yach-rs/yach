@@ -9,9 +9,14 @@ use uuid::Uuid;
 use super::actor::Actor;
 use super::messages::WorkshopResponse;
 use super::types::{
-    Attribution, LinkMode, LinkRow, ROOM_PAYLOAD_VERSION, RoomPayload, StageDraftRow, StagePayload, WorkItemState,
-    WorkshopError, WorkshopRoom,
+    Attribution, LinkMode, LinkRow, LinkedStageSet, ROOM_PAYLOAD_VERSION, RoomPayload, StageDraftRow, StagePayload,
+    StageStep, WorkItemState, WorkshopError, WorkshopRoom,
 };
+use crate::gate::GatePolicySelection;
+use crate::ticket::{ChildSource, InteractiveConfig, StageDefinition, StageWorkspace, interactive_child};
+use crate::todo::StageTodoSetup;
+use crate::user::{GetUserStateInput, dispatch_get_user_state};
+use aves::flow::GraphNode;
 use crate::utils::database::open_local_db;
 
 const INSERT_DRAFT: &str = include_str!("queries/insert_stage_draft.sql");
@@ -31,7 +36,88 @@ const CURRENT_REVISION: &str = include_str!("queries/current_stage_revision.sql"
 const LINKS_PENDING: &str = include_str!("queries/item_links_pending.sql");
 const DETACH_LINKS: &str = include_str!("queries/detach_item_links.sql");
 
+/// The stable identity of the built-in Just do it phase set.
+pub(crate) const JUST_DO_IT_SET: Uuid = Uuid::from_u128(0x7961_6368_6a75_7374_646f_6974_0000_0001);
+
 impl Actor {
+    /// The built-in Just do it set, pinned for a ticket: created on first read with the chosen harness, and moved
+    /// to `provider` as its next revision when one is given and differs.
+    pub(super) async fn just_do_it_set(&self, provider: Option<String>) -> Result<LinkedStageSet, WorkshopError> {
+        let item = JUST_DO_IT_SET.to_string();
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let mut rows = connection.query(CURRENT_REVISION, (item.as_str(),)).await?;
+        let current = match rows.next().await? {
+            Some(row) => Some(RoomPayload::decode(&row.get::<String>(0)?)?),
+            None => None,
+        };
+        drop(rows);
+        let (mut payload, existing) = match current {
+            Some(RoomPayload::Stages(payload)) => (payload, true),
+            Some(_) => return Err(WorkshopError::InvalidInput),
+            None => {
+                let provider = match &provider {
+                    Some(provider) => provider.clone(),
+                    None => dispatch_get_user_state(&self.bus_context, GetUserStateInput {})
+                        .await
+                        .map_err(|_| WorkshopError::JustDoItProviderUnknown)?
+                        .state
+                        .first_touch
+                        .selected_provider
+                        .ok_or(WorkshopError::JustDoItProviderUnknown)?,
+                };
+                (just_do_it_payload(&provider)?, false)
+            }
+        };
+        if !existing {
+            let now = Utc::now().timestamp();
+            let json = serde_json::to_string(&RoomPayload::Stages(payload.clone()))?;
+            connection
+                .execute(INSERT_ITEM, (item.as_str(), WorkshopRoom::Stages.as_str(), now))
+                .await?;
+            connection
+                .execute(
+                    INSERT_REVISION,
+                    (
+                        Uuid::new_v4().to_string(),
+                        item.as_str(),
+                        1_i64,
+                        json,
+                        i64::from(ROOM_PAYLOAD_VERSION),
+                        None::<String>,
+                        now,
+                    ),
+                )
+                .await?;
+            let _ = self.broadcasts.send(WorkshopResponse::WorkChanged).await;
+        } else if let Some(provider) = provider
+            && just_do_it_provider(&payload).as_deref() != Some(provider.as_str())
+        {
+            payload = just_do_it_payload(&provider)?;
+            self.save_stage_set(None, Some(JUST_DO_IT_SET), payload.clone(), None)
+                .await?;
+        }
+        Ok(LinkedStageSet {
+            work_item_id: item,
+            revision: 0,
+            name: payload.name,
+            stages: payload
+                .stages
+                .into_iter()
+                .map(|stage| StageDefinition {
+                    name: stage.name,
+                    child: ChildSource::Pinned {
+                        definition: stage.child,
+                        provenance: None,
+                    },
+                    gate: stage.gate,
+                    permission_set_ids: stage.permission_set_ids,
+                    todo: stage.todo,
+                    workspace: stage.workspace,
+                })
+                .collect(),
+        })
+    }
     /// Create or update an open draft; a ready draft must carry complete shapes.
     pub(super) async fn propose_stage_draft(
         &self,
@@ -134,6 +220,9 @@ impl Actor {
 
     /// Take a saved set out of the library into an open draft of its current revision, detaching its links.
     pub(super) async fn move_stage_set_to_drafts(&self, work_item_id: Uuid) -> Result<StageDraftRow, WorkshopError> {
+        if work_item_id == JUST_DO_IT_SET {
+            return Err(WorkshopError::BuiltInSet);
+        }
         let item = work_item_id.to_string();
         let database = open_local_db(&self.config_dir).await?;
         let mut connection = connect_database(&database).await?;
@@ -192,6 +281,9 @@ impl Actor {
         from: WorkItemState,
         to: WorkItemState,
     ) -> Result<(), WorkshopError> {
+        if work_item_id == JUST_DO_IT_SET {
+            return Err(WorkshopError::BuiltInSet);
+        }
         let item = work_item_id.to_string();
         let database = open_local_db(&self.config_dir).await?;
         let mut connection = connect_database(&database).await?;
@@ -338,3 +430,35 @@ impl Actor {
         }
     }
 }
+
+/// One interactive session on the harness's default agent, in the project folder, then a gate the user opens.
+fn just_do_it_payload(provider: &str) -> Result<StagePayload, WorkshopError> {
+    let config = InteractiveConfig {
+        provider: provider.to_owned(),
+        subject: None,
+        tooling: Default::default(),
+    };
+    let child = interactive_child(JUST_DO_IT_NAME, &config).map_err(|_| WorkshopError::InvalidInput)?;
+    Ok(StagePayload {
+        payload_version: ROOM_PAYLOAD_VERSION,
+        name: JUST_DO_IT_NAME.to_owned(),
+        stages: vec![StageStep {
+            name: Some(JUST_DO_IT_NAME.to_owned()),
+            child,
+            gate: GatePolicySelection::UserOpen,
+            permission_set_ids: Vec::new(),
+            todo: StageTodoSetup::Unconfigured,
+            workspace: StageWorkspace::User,
+        }],
+    })
+}
+
+/// The harness the set's interactive phase runs on, if it still has one.
+fn just_do_it_provider(payload: &StagePayload) -> Option<String> {
+    let stage = payload.stages.first()?;
+    let GraphNode::Leaf { node } = &stage.child.graph.root else { return None };
+    node.configuration.get("provider")?.as_str().map(str::to_owned)
+}
+
+/// The built-in set's stored name; a stable value, not display text.
+const JUST_DO_IT_NAME: &str = "Just do it";

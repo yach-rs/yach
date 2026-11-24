@@ -491,96 +491,6 @@ async fn launch_failed_retry_retains_todo_identities() {
     );
 }
 
-#[tokio::test]
-async fn retained_conversation_keeps_todo_identities_and_rejects_changed_definition() {
-    use crate::ticket::types::{ChildSource, InteractiveConfig, SequenceDefinition, TicketError};
-
-    let directory = tempdir().unwrap();
-    apply_all_migrations(directory.path()).await.unwrap();
-    let db = open_local_db(directory.path()).await.unwrap();
-    let connection = connect_database(&db).await.unwrap();
-    seed_todo_catalog(&connection, true).await;
-    let actor = todo_test_actor(directory.path());
-    let ticket = actor
-        .create_ticket(
-            "project-1".into(),
-            "ticket".into(),
-            vec![todo_stage("one")],
-            None,
-            None,
-            None,
-        )
-        .await
-        .unwrap();
-    let mut definition = ticket.entries[0].definition.clone();
-    let SequenceDefinition::Stage { stage } = &mut definition else {
-        unreachable!()
-    };
-    stage.child = ChildSource::Conversation {
-        config: InteractiveConfig {
-            provider: "test".into(),
-            subject: None,
-            tooling: Default::default(),
-        },
-    };
-    connection
-        .execute(
-            "UPDATE ticket_stages SET definition = ?1 WHERE ticket_id = ?2 AND stage_number = 1",
-            (serde_json::to_string(&definition).unwrap(), ticket.id.0.as_str()),
-        )
-        .await
-        .unwrap();
-    let plans = todo_rows(&connection, "SELECT plan_id FROM todo_stage_plans ORDER BY plan_id").await;
-    let todos = todo_rows(&connection, "SELECT id FROM todo_todos ORDER BY id").await;
-    let dependencies = todo_rows(
-        &connection,
-        "SELECT todo_id || ':' || depends_on FROM todo_dependencies ORDER BY todo_id, depends_on",
-    )
-    .await;
-    replace_todo_shape(&actor, &ticket.id, vec![(Some(1), definition.clone())], Some(1))
-        .await
-        .unwrap();
-    assert_eq!(
-        plans,
-        todo_rows(&connection, "SELECT plan_id FROM todo_stage_plans ORDER BY plan_id").await
-    );
-    assert_eq!(
-        todos,
-        todo_rows(&connection, "SELECT id FROM todo_todos ORDER BY id").await
-    );
-    assert_eq!(
-        dependencies,
-        todo_rows(
-            &connection,
-            "SELECT todo_id || ':' || depends_on FROM todo_dependencies ORDER BY todo_id, depends_on"
-        )
-        .await
-    );
-    let SequenceDefinition::Stage { stage } = &mut definition else {
-        unreachable!()
-    };
-    stage.name = Some("changed".into());
-    assert!(matches!(
-        replace_todo_shape(&actor, &ticket.id, vec![(Some(1), definition)], Some(2)).await,
-        Err(TicketError::ConversationShapeCreationNotAllowed)
-    ));
-    assert_eq!(
-        plans,
-        todo_rows(&connection, "SELECT plan_id FROM todo_stage_plans ORDER BY plan_id").await
-    );
-    assert_eq!(
-        todos,
-        todo_rows(&connection, "SELECT id FROM todo_todos ORDER BY id").await
-    );
-    assert_eq!(
-        dependencies,
-        todo_rows(
-            &connection,
-            "SELECT todo_id || ':' || depends_on FROM todo_dependencies ORDER BY todo_id, depends_on"
-        )
-        .await
-    );
-}
 
 #[tokio::test]
 async fn origin_existing_only_on_another_ticket_is_rejected_atomically() {
@@ -938,22 +848,21 @@ fn just_do_it_creation_round_trips_on_the_public_bus() {
     let request = TicketRequestPayload::CreateJustDoIt {
         project_id: "project".to_owned(),
         title: "First ticket".to_owned(),
-        provider: "provider".to_owned(),
         creation_key: None,
         work_instruction: None,
     };
     let encoded = serde_json::to_string(&request).unwrap();
     let decoded: TicketRequestPayload = serde_json::from_str(&encoded).unwrap();
     assert!(
-        matches!(decoded, TicketRequestPayload::CreateJustDoIt { project_id, title, provider, creation_key: None, work_instruction: None }
-        if project_id == "project" && title == "First ticket" && provider == "provider")
+        matches!(decoded, TicketRequestPayload::CreateJustDoIt { project_id, title, creation_key: None, work_instruction: None }
+        if project_id == "project" && title == "First ticket")
     );
 }
 
 #[test]
 fn just_do_it_creation_accepts_an_omitted_creation_key() {
     let decoded: TicketRequestPayload =
-        serde_json::from_str(r#"{"CreateJustDoIt":{"project_id":"project","title":"Ticket","provider":"provider"}}"#)
+        serde_json::from_str(r#"{"CreateJustDoIt":{"project_id":"project","title":"Ticket"}}"#)
             .unwrap();
     assert!(matches!(
         decoded,
@@ -970,7 +879,10 @@ fn launch_remains_public_and_approval_remains_privileged() {
     let approval = TicketRequestPayload::ApproveStage {
         ticket_id: TicketId("ticket".to_owned()),
         stage_number: 1,
-        run: crate::gate::StageRunBasis::Conversation,
+        run: crate::gate::StageRunBasis::Execution {
+            flow_id: aves::flow::FlowId(Uuid::nil()),
+            execution_id: aves::flow::FlowExecutionId(Uuid::nil()),
+        },
     };
     assert!(serde_json::to_string(&approval).is_err());
 }

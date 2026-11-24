@@ -7,4 +7,4 @@ mod projects;
 
 pub use discuss::{DiscussBridge, SessionIssue, SessionPhase, SessionRevision, SessionSnapshot};
 pub use errors::BridgeError;
-pub use projects::{ProjectList, SharedProjects};
+pub use projects::{CanvasContext, ProjectList, SharedProjects};

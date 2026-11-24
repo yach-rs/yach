@@ -13,12 +13,12 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::task::{JoinError, JoinSet};
 use uuid::Uuid;
 
-use crate::gate::{GateError, GateSudoService, StageRunBasis};
+use crate::gate::{GateError, GateSudoService};
 use crate::project::{
-    EnsureMode, EnsureSonyaScopeSessionInput, GetProjectInput, ProjectError, ProjectSudoService, SonyaScope,
-    dispatch_ensure_sonya_scope_session, dispatch_get_project,
+    GetProjectInput, ProjectError, ProjectSudoService, dispatch_get_project,
 };
 use crate::todo::attach_stage_todos;
+use crate::workshop::{GetJustDoItSetInput, dispatch_get_just_do_it_set};
 use crate::utils::database::open_local_db;
 
 use super::capabilities::CapabilityStore;
@@ -27,7 +27,7 @@ use super::compose::{graph_contains_pin, validate_instruction_definitions};
 use super::domain::TicketSudoService;
 use super::engine::{LANDING_RETRY_DELAY, SequenceResult, SequenceWork, StageRun, SudoEffects};
 use super::handle::ServiceReaders;
-use super::interactive_node::{reconcile_sonya, resolve_sonya_provider, stage_sonya_provider};
+use super::interactive_node::reconcile_sonya;
 use super::launch::MissingChild;
 use super::messages::{
     LaunchCurrentStageInput, ReconcileSequencesInput, TicketBroadcast, TicketRequest, TicketRequestPayload,
@@ -213,16 +213,6 @@ impl Actor {
                     }
                     return;
                 }
-                TicketRequestPayload::ApproveStage {
-                    run: StageRunBasis::Conversation,
-                    ticket_id,
-                    ..
-                } => {
-                    work.track_ticket(ticket_id.clone());
-                    self.start_conversation_approval(request, &mut work.operations)
-                        .await;
-                    return;
-                }
                 TicketRequestPayload::LaunchCurrentStage { .. } | TicketRequestPayload::RecoverMissingStage { .. } => {
                     self.start_launch(request, &mut work.launches, &mut work.launching)
                         .await;
@@ -300,42 +290,7 @@ impl Actor {
                 _ => {}
             }
         }
-        let provider = match &request.payload {
-            TicketRequestPayload::CreateJustDoIt { provider, .. } => Some(provider.clone()),
-            TicketRequestPayload::CreateTicket { entries, .. } => entries.first().and_then(stage_sonya_provider),
-            _ => None,
-        };
         let result = self.answer_message(request.payload).await;
-        if let Ok(TicketResponse::TicketCreated { ticket } | TicketResponse::JustDoItCreated { ticket }) = &result {
-            let ticket_id = ticket.id.clone();
-            let project_id = ticket.project_id.clone();
-            let context = self.bus_context.clone();
-            work.operations.spawn(async move {
-                let provider = resolve_sonya_provider(&context, &project_id, provider).await;
-                if let Ok(Some(provider)) = provider {
-                    if let Err(error) = dispatch_ensure_sonya_scope_session(
-                        &context,
-                        EnsureSonyaScopeSessionInput {
-                            scope: SonyaScope::Ticket {
-                                ticket_id: ticket_id.clone(),
-                            },
-                            mode: EnsureMode::Reserve,
-                            provider,
-                            tooling: Default::default(),
-                        },
-                    )
-                    .await
-                    {
-                        tracing::warn!(%error, ticket_id = %ticket_id.0, "Failed to reserve ticket Sonya session");
-                    }
-                } else {
-                    tracing::warn!(ticket_id = %ticket_id.0, ?provider, "Unable to resolve ticket Sonya provider");
-                }
-                let _ = request.reply_to.send(result);
-                OperationCompletion::Complete
-            });
-            return;
-        }
         let _ = request.reply_to.send(result);
     }
 
@@ -362,18 +317,19 @@ impl Actor {
                         .await?;
                     Ok(TicketResponse::TicketCreated { ticket })
                 }
-                TicketRequestPayload::CreateJustDoIt {
+                TicketRequestPayload::CreateResolvedJustDoIt {
                     project_id,
                     title,
-                    provider,
+                    entries,
                     creation_key,
                     work_instruction,
                 } => {
                     let ticket = self
-                        .create_just_do_it(project_id, title, provider, creation_key, work_instruction)
+                        .create_ticket_inner(project_id, title, entries, true, None, (creation_key, work_instruction))
                         .await?;
                     Ok(TicketResponse::JustDoItCreated { ticket })
                 }
+                TicketRequestPayload::CreateJustDoIt { .. } => unreachable!(),
                 TicketRequestPayload::GetTicket { ticket_id } => Ok(TicketResponse::TicketFound {
                     ticket: self.get_ticket(&ticket_id).await?,
                 }),
@@ -630,12 +586,6 @@ impl Actor {
         creation_key: Option<String>,
         work_instruction: Option<String>,
     ) -> Result<Ticket, TicketError> {
-        if definitions
-            .iter()
-            .any(|definition| matches!(definition.child(), ChildSource::Conversation { .. }))
-        {
-            return Err(TicketError::ConversationShapeCreationNotAllowed);
-        }
         self.create_ticket_inner(
             project_id,
             title,
@@ -668,7 +618,7 @@ impl Actor {
             }
         }
         if work_instruction.is_some() {
-            validate_instruction_definitions(&definitions, just_do_it)?;
+            validate_instruction_definitions(&definitions)?;
         }
         if let Some(pin) = &publication_pin {
             let Some(SequenceDefinition::Publication { child, .. }) = definitions.last() else {
@@ -955,42 +905,6 @@ impl Actor {
             project_id: ticket.project_id,
             publication_pin: None,
         })
-    }
-
-    /// Run conversation approval outside the mailbox and wake sequence processing.
-    async fn start_conversation_approval(&self, request: TicketRequest, operations: &mut JoinSet<OperationCompletion>) {
-        let TicketRequestPayload::ApproveStage {
-            ticket_id,
-            stage_number,
-            run,
-        } = request.payload
-        else {
-            unreachable!()
-        };
-        let ticket = self.get_ticket(&ticket_id).await;
-        let gate = self.gate.get();
-        let config_dir = self.config_dir.clone();
-        let sender = self.sequence_sender.clone();
-        operations.spawn(async move {
-            let result = async {
-                let ticket = ticket?;
-                let gate = gate.ok_or(TicketError::NotFound)?;
-                approve::approve(&config_dir, gate.as_ref(), &ticket, stage_number, run).await?;
-                Ok(TicketResponse::StageApproved)
-            }
-            .await;
-            let succeeded = result.is_ok();
-            let _ = request.reply_to.send(result);
-            if succeeded {
-                let _ = sender
-                    .send(SequenceEvent::Decision {
-                        ticket_id: ticket_id.0.clone(),
-                        stage_number,
-                    })
-                    .await;
-            }
-            OperationCompletion::Ticket(ticket_id)
-        });
     }
 
     /// Answers a cancel request; launch-busy is decided before any durable cancel write.
@@ -1466,6 +1380,31 @@ impl Actor {
         };
         let context = self.bus_context.clone();
         operations.spawn(async move {
+            let mut request = request;
+            // A Just do it ticket takes its phases from the built-in set, read here off the mailbox.
+            if let TicketRequestPayload::CreateJustDoIt {
+                project_id,
+                title,
+                creation_key,
+                work_instruction,
+            } = &request.payload
+            {
+                let set = match dispatch_get_just_do_it_set(&context, GetJustDoItSetInput {}).await {
+                    Ok(output) => output.set,
+                    Err(error) => {
+                        tracing::warn!(%error, "The Just do it phase set could not be read");
+                        let _ = request.reply_to.send(Err(TicketError::JustDoItSetUnavailable));
+                        return OperationCompletion::Complete;
+                    }
+                };
+                request.payload = TicketRequestPayload::CreateResolvedJustDoIt {
+                    project_id: project_id.clone(),
+                    title: title.clone(),
+                    entries: set.stages.into_iter().map(|stage| SequenceDefinition::Stage { stage }).collect(),
+                    creation_key: creation_key.clone(),
+                    work_instruction: work_instruction.clone(),
+                };
+            }
             let result = dispatch_get_project(&context, GetProjectInput { project_id })
                 .await
                 .map(|_| ());
@@ -1512,7 +1451,6 @@ impl Actor {
                         StageLaunch::Execution { flow_id, execution_id } => {
                             launch::adopt_child(&self.config_dir, &stage, *flow_id, *execution_id).await
                         }
-                        StageLaunch::Conversation { .. } => Ok(()),
                     };
                     if adopted.is_ok() {
                         let _ = self
@@ -1797,28 +1735,6 @@ impl Actor {
                         retries.schedule(sender.clone(), ticket_id.clone(), stage_number);
                     }
                     (ticket_id, result.map(|_| false))
-                });
-            }
-            (None, Some(gate), _) if matches!(event, SequenceEvent::Decision { .. } | SequenceEvent::LandingRetry { .. })
-                && entry.is_some_and(|entry| matches!(&entry.definition, SequenceDefinition::Stage { stage } if matches!(stage.child, ChildSource::Conversation { .. }))
-                    && entry.child_flow_id.is_none() && entry.execution_id.is_none()) => {
-                let config_dir = self.config_dir.clone();
-                let context = self.bus_context.clone();
-                let broadcasts = self.broadcasts.clone();
-                let sender = self.sequence_sender.clone();
-                let retries = work.retries.clone();
-                let stage_number = ticket.current_stage;
-                work.operations.spawn(async move {
-                    let result = engine::process_conversation(&config_dir, &context, gate.as_ref(), &ticket, &broadcasts).await;
-                    if matches!(result, Ok(true))
-                        && let Err(error) = messages::dispatch_launch_current_stage(&context, LaunchCurrentStageInput { ticket_id: ticket_id.clone() }).await
-                    {
-                        tracing::error!(%error, "Next ticket stage launch failed");
-                    }
-                    if result.is_err() {
-                        retries.schedule(sender, ticket_id.clone(), stage_number);
-                    }
-                    (ticket_id, result)
                 });
             }
             _ => {

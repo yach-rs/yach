@@ -37,12 +37,31 @@ pub(crate) fn payload_text(value: &Value) -> String {
     }
 }
 
+/// The legend's name for an upcoming todo still waiting on unfinished dependencies.
+pub(crate) const BLOCKED: &str = "Blocked";
+
+/// A pending todo still waiting on unfinished dependencies, naming the first two.
+pub(crate) fn waits_on(names: &[String]) -> String {
+    let shown = names.iter().take(2).cloned().collect::<Vec<_>>().join(", ");
+    match names.len().saturating_sub(2) {
+        0 => format!("Waits on {shown}"),
+        more => format!("Waits on {shown} +{more}"),
+    }
+}
+
+/// What a blocked todo waits on, with its owner appended.
+pub(crate) fn with_owner(status: &str, owner: &str) -> String {
+    format!("{status} · {owner}")
+}
+
 pub(crate) fn completed_summary(done: usize, total: usize) -> String {
     format!("{done} of {total} completed")
 }
 
 pub(crate) const RAIL_BUTTON: &str = "Todos";
 pub(crate) const RAIL_TITLE: &str = "Todos";
+pub(crate) const ORDER_DEPENDENCIES: &str = "By dependency";
+pub(crate) const ORDER_TITLE: &str = "By title";
 pub(crate) const DEPENDS_ON: &str = "Depends on";
 pub(crate) const TODOS: &str = "Todos";
 pub(crate) const NO_DEPENDENCIES: &str = "No dependencies";

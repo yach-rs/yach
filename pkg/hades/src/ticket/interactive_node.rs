@@ -19,7 +19,7 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use crate::gate::{
-    DecisionKind, DecisionSigner, GateEvaluation, GatePolicySelection, GateSudoService, ListDecisionsInput,
+    DecisionKind, DecisionSigner, GateEvaluation, GateSudoService, ListDecisionsInput,
     ReadGateProgressInput, dispatch_read_gate_progress,
 };
 use crate::project::delegation::{DelegationManifest, DelegationRecord};
@@ -29,7 +29,7 @@ use crate::project::{
     dispatch_ensure_sonya_scope_session, dispatch_get_project, dispatch_list_sonya_scope_sessions,
     ensure_sonya_project,
 };
-use crate::todo::StageTodoSetup;
+
 use crate::user::{GetUserStateInput, dispatch_get_user_state};
 use crate::utils::database::open_local_db;
 use crate::utils::error::YachError;
@@ -49,7 +49,7 @@ use super::messages::{
 use super::session_tooling::compose;
 use super::shape;
 use super::types::{
-    ChildSource, InstructionState, InteractiveConfig, ProjectId, SequenceDefinition, StageDefinition, StageIdentity,
+    InstructionState, InteractiveConfig, ProjectId, StageIdentity,
     Ticket, TicketError, TicketId, TicketState,
 };
 
@@ -76,11 +76,6 @@ const DELEGATED_SESSION_FAILURE: &str = include_str!("queries/delegated_session_
 const CLAIM_INTERACTIVE_INSTRUCTION: &str = include_str!("queries/claim_interactive_instruction.sql");
 const UPDATE_INTERACTIVE_INSTRUCTION: &str = include_str!("queries/update_interactive_instruction.sql");
 const GET_INTERACTIVE_INSTRUCTION: &str = include_str!("queries/get_interactive_instruction.sql");
-const GET_CONVERSATION_INSTRUCTION: &str = include_str!("queries/get_conversation_instruction.sql");
-const GET_TICKET_CONVERSATION_INSTRUCTION: &str = include_str!("queries/get_ticket_conversation_instruction.sql");
-const CLAIM_CONVERSATION_INSTRUCTION: &str = include_str!("queries/claim_conversation_instruction.sql");
-const SENT_CONVERSATION_INSTRUCTION: &str = include_str!("queries/sent_conversation_instruction.sql");
-static CONVERSATION_INSTRUCTION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Owner-visible blackboard binding for a ticket stage identity.
 pub(super) const INTERACTIVE_STAGE_IDENTITY_INPUT: &str = "stage_identity";
@@ -520,17 +515,6 @@ pub(super) async fn reconcile_sonya(
     Ok(())
 }
 
-/// Read the provider directly configured on a stage, if any.
-pub(super) fn stage_sonya_provider(definition: &SequenceDefinition) -> Option<String> {
-    match definition {
-        SequenceDefinition::Stage { stage } => match &stage.child {
-            ChildSource::Agent { config } => Some(config.provider.clone()),
-            ChildSource::Interactive { config } | ChildSource::Conversation { config } => Some(config.provider.clone()),
-            _ => None,
-        },
-        _ => None,
-    }
-}
 
 /// Prefer the stage, project, application, then selected user provider.
 pub(super) async fn resolve_sonya_provider(
@@ -564,7 +548,7 @@ pub(super) async fn resolve_sonya_provider(
         .selected_provider)
 }
 
-/// Deliver a durable reconciliation brief to the ticket's Sonya conversation.
+/// Deliver a durable reconciliation brief to the project's Sonya conversation.
 pub(super) async fn ensure_reconciliation(
     config_dir: &Path,
     context: &BusRpcContext,
@@ -629,30 +613,15 @@ pub(super) async fn ensure_reconciliation(
         return Ok(());
     }
     let Some(discuss) = discuss else { return Ok(()) };
-    let associations = dispatch_list_sonya_scope_sessions(context, ListSonyaScopeSessionsInput {})
-        .await
-        .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?;
-    let association = associations
-        .sessions
-        .into_iter()
-        .find(|session| matches!(&session.scope, SonyaScope::Ticket { ticket_id } if ticket_id == &ticket.id));
-    let provider = if let Some(association) = association {
-        Some(association.provider)
-    } else {
-        let preferred = ticket
-            .entries
-            .first()
-            .and_then(|entry| stage_sonya_provider(&entry.definition));
-        resolve_sonya_provider(context, &ticket.project_id, preferred).await?
-    };
-    let Some(provider) = provider else {
+    // The brief goes to the project's Sonya, naming the ticket; tickets have no Sonya of their own.
+    let Some(provider) = resolve_sonya_provider(context, &ticket.project_id, None).await? else {
         return Ok(());
     };
     let ensured = dispatch_ensure_sonya_scope_session(
         context,
         EnsureSonyaScopeSessionInput {
-            scope: SonyaScope::Ticket {
-                ticket_id: ticket.id.clone(),
+            scope: SonyaScope::Project {
+                project_id: ticket.project_id.clone(),
             },
             mode: EnsureMode::Launch,
             provider,
@@ -808,40 +777,6 @@ pub(super) struct InteractiveServices {
 }
 
 impl Actor {
-    /// Create the single conversation stage and approval gate for a just-do-it ticket.
-    pub(super) async fn create_just_do_it(
-        &self,
-        project_id: String,
-        title: String,
-        provider: String,
-        creation_key: Option<String>,
-        work_instruction: Option<String>,
-    ) -> Result<Ticket, TicketError> {
-        let stage = StageDefinition {
-            name: Some(super::types::TicketSessionIdentity::Perform.stable_name()),
-            child: ChildSource::Conversation {
-                config: InteractiveConfig {
-                    provider,
-                    subject: None,
-                    tooling: Default::default(),
-                },
-            },
-            gate: GatePolicySelection::UserOpen,
-            permission_set_ids: Vec::new(),
-            todo: StageTodoSetup::Unconfigured,
-            workspace: Default::default(),
-        };
-        self.create_ticket_inner(
-            project_id,
-            title,
-            vec![SequenceDefinition::Stage { stage }],
-            true,
-            None,
-            (creation_key, work_instruction),
-        )
-        .await
-    }
-
     pub(super) fn start_interactive_operation(
         &self,
         request: TicketRequest,
@@ -886,141 +821,6 @@ impl Actor {
             interactive_start: self.interactive_start.clone(),
         }
     }
-}
-
-/// Whether the ticket's instruction still awaits a delivery attempt in its Sonya conversation.
-pub(super) async fn conversation_instruction_pending(config_dir: &Path, ticket: &Ticket) -> Result<bool, TicketError> {
-    if ticket.work_instruction.is_none() {
-        return Ok(false);
-    }
-    let database = open_local_db(config_dir).await?;
-    let connection = connect_database(&database).await?;
-    let mut rows = connection
-        .query(GET_TICKET_CONVERSATION_INSTRUCTION, (ticket.id.0.as_str(),))
-        .await?;
-    let Some(row) = rows.next().await? else { return Ok(true) };
-    let state = row
-        .get::<Option<String>>(0)?
-        .map(|state| serde_json::from_value::<InstructionState>(serde_json::Value::String(state)))
-        .transpose()?;
-    Ok(!matches!(
-        state,
-        Some(InstructionState::Sent | InstructionState::Unknown)
-    ))
-}
-
-/// Deliver the ticket's instruction once to its shared Sonya conversation.
-pub(super) async fn deliver_conversation_instruction(
-    context: &BusRpcContext,
-    discuss: &dyn DiscussStreamingService,
-    config_dir: &Path,
-    ticket_id: &TicketId,
-    session_id: DiscussSessionId,
-) -> Result<(), TicketError> {
-    let ticket = dispatch_get_ticket(
-        context,
-        GetTicketInput {
-            ticket_id: ticket_id.clone(),
-        },
-    )
-    .await?
-    .ticket;
-    let Some(instruction) = ticket.work_instruction else {
-        return Ok(());
-    };
-    let _guard = CONVERSATION_INSTRUCTION_LOCK.lock().await;
-    let database = open_local_db(config_dir).await?;
-    let connection = connect_database(&database).await?;
-    let session = session_id.to_string();
-    let key = (ticket_id.0.as_str(), session.as_str());
-    let mut rows = connection.query(GET_CONVERSATION_INSTRUCTION, key).await?;
-    let row = rows.next().await?.ok_or(TicketError::NotFound)?;
-    let state: Option<String> = row.get(0)?;
-    let baseline: Option<i64> = row.get(1)?;
-    let claimed_text: Option<String> = row.get(2)?;
-    drop(rows);
-    if state.as_deref() == Some(InstructionState::Sent.database_key()) {
-        return Ok(());
-    }
-    let Ok(output) = dispatch_load_session(
-        context,
-        LoadSessionInput {
-            discuss_session_id: session_id,
-        },
-    )
-    .await
-    else {
-        return Ok(());
-    };
-    let text = if state.is_none() || state.as_deref() == Some(InstructionState::Ready.database_key()) {
-        let baseline = output
-            .turns
-            .iter()
-            .map(|turn| turn.position)
-            .max()
-            .unwrap_or(-1);
-        if connection
-            .execute(
-                CLAIM_CONVERSATION_INSTRUCTION,
-                (key.0, key.1, baseline, instruction.as_str()),
-            )
-            .await?
-            != 1
-        {
-            return Ok(());
-        }
-        instruction
-    } else if state.as_deref() == Some(InstructionState::Claimed.database_key()) {
-        let (Some(baseline), Some(text)) = (baseline, claimed_text) else {
-            return Ok(());
-        };
-        for turn in output
-            .turns
-            .iter()
-            .filter(|turn| turn.role == "user" && turn.position > baseline)
-        {
-            let Ok(value) = serde_json::from_str::<serde_json::Value>(&turn.content_json) else {
-                return Ok(());
-            };
-            let Some(turn_text) = value.get("text").and_then(serde_json::Value::as_str) else {
-                return Ok(());
-            };
-            if turn_text == text {
-                connection
-                    .execute(SENT_CONVERSATION_INSTRUCTION, key)
-                    .await?;
-                return Ok(());
-            }
-        }
-        let complete = output
-            .turns
-            .iter()
-            .map(|turn| turn.position)
-            .min()
-            .map_or(baseline == -1, |min| min == 0 || min <= baseline.saturating_add(1));
-        if !complete {
-            return Ok(());
-        }
-        text
-    } else {
-        return Err(TicketError::LaunchAmbiguous);
-    };
-    if let Err(error) = discuss
-        .send_user_turn(SendUserTurnInput {
-            discuss_session_id: session_id,
-            text,
-            images: Vec::new(),
-            resource_links: Vec::new(),
-        })
-        .await
-    {
-        tracing::warn!(%error, "Conversation instruction delivery uncertain");
-        return Ok(());
-    }
-    connection
-        .execute(SENT_CONVERSATION_INSTRUCTION, key)
-        .await?;
-    Ok(())
 }
 
 impl InteractiveServices {

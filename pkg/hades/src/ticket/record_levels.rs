@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use aves::utils::database::connect_database;
 use serde::{Deserialize, Serialize};
+use futures_util::future::try_join_all;
 use serde_json::Value;
 use tokio::task::JoinSet;
 
@@ -165,94 +166,111 @@ pub(super) async fn read(
         }
         files.push(shape);
     }
-    let mut commits = Vec::new();
-    let mut scripts = None;
-    let mut capture_missing = false;
-    for entry in &ticket.entries {
-        if let Some(commit_id) = entry.landed_commit()
-            && project
+    // Each phase's commit checks and landing record are independent reads; fetch them together, then fold
+    // them in phase order exactly as before.
+    let project_id = ticket.project_id.0.clone();
+    let committed = |commit: String| {
+        let project_id = project_id.clone();
+        async move {
+            project
                 .resolve_ticket_commit(ResolveTicketCommitInput {
-                    project_id: ticket.project_id.0.clone(),
-                    expected_commit: Some(commit_id.to_owned()),
+                    project_id,
+                    expected_commit: Some(commit.clone()),
                 })
                 .await
                 .is_ok()
-            && !commits.iter().any(|known: &String| known == commit_id)
-        {
-            commits.push(commit_id.to_owned());
+                .then_some(commit)
         }
+    };
+    let committed = &committed;
+    let phases = try_join_all(ticket.entries.iter().map(|entry| async move {
+        let landed = match entry.landed_commit() {
+            Some(commit) => committed(commit.to_owned()).await,
+            None => None,
+        };
         let (Some(flow_id), Some(execution_id)) = (entry.child_flow_id, entry.execution_id) else {
-            continue;
+            return Ok::<_, TicketError>((landed, None));
         };
         if entry.status == EntryStatus::Running
             && super::completion::flow_completion(config_dir, execution_id)
                 .await?
                 .is_none()
         {
-            continue;
+            return Ok((landed, None));
         }
-        match project
+        let columns = project
             .read_landing_columns(ReadLandingColumnsInput { flow_id, execution_id })
             .await
-        {
-            Ok(output) => match output.columns {
-                Some(record) => {
-                    let version = record.schema_version.as_deref();
-                    if !record.column_errors.is_empty() {
-                        unknown = true;
-                    }
-                    if !matches!(version, Some("4" | "5" | "6")) {
-                        unknown = true;
-                    }
-                    if matches!(version, Some("4" | "5" | "6"))
-                        && let Some(commit_id) = record
-                            .columns
-                            .get("work_state_id")
-                            .and_then(|values| values.first())
-                            .and_then(Option::as_ref)
-                        && project
-                            .resolve_ticket_commit(ResolveTicketCommitInput {
-                                project_id: ticket.project_id.0.clone(),
-                                expected_commit: Some(commit_id.clone()),
-                            })
-                            .await
-                            .is_ok()
-                        && !commits.iter().any(|known: &String| known == commit_id)
-                    {
-                        commits.push(commit_id.clone());
-                    }
-                    if matches!(version, Some("5" | "6")) {
-                        scripts = record
-                            .columns
-                            .get("canvas_scripts")
-                            .and_then(|values| values.first())
-                            .and_then(Option::as_ref)
-                            .and_then(|value| serde_json::from_str(value).ok());
-                        capture_missing |= !record
-                            .columns
-                            .get("capture_status")
-                            .and_then(|values| values.first())
-                            .and_then(Option::as_ref)
-                            .is_some_and(|status| status == "captured")
-                            || record
-                                .columns
-                                .get("slot_schemas")
-                                .and_then(|values| values.first())
-                                .and_then(Option::as_ref)
-                                .is_none()
-                            || record
-                                .columns
-                                .get("ticket_values")
-                                .and_then(|values| values.first())
-                                .and_then(Option::as_ref)
-                                .is_none();
-                    } else if version == Some("4") {
-                        capture_missing = true;
-                    }
-                    files.push(record);
+            .map(|output| output.columns);
+        let work = match &columns {
+            Ok(Some(record)) if matches!(record.schema_version.as_deref(), Some("4" | "5" | "6")) => {
+                match record
+                    .columns
+                    .get("work_state_id")
+                    .and_then(|values| values.first())
+                    .and_then(Option::as_ref)
+                {
+                    Some(commit) => committed(commit.clone()).await,
+                    None => None,
                 }
-                None => unavailable = Some(RecordNote::LandingMissing),
-            },
+            }
+            _ => None,
+        };
+        Ok((landed, Some((columns, work))))
+    }))
+    .await?;
+    let mut commits: Vec<String> = Vec::new();
+    let mut scripts = None;
+    let mut capture_missing = false;
+    for (landed, record) in phases {
+        if let Some(commit_id) = landed
+            && !commits.contains(&commit_id)
+        {
+            commits.push(commit_id);
+        }
+        let Some((columns, work)) = record else { continue };
+        match columns {
+            Ok(Some(record)) => {
+                let version = record.schema_version.as_deref();
+                if !record.column_errors.is_empty() || !matches!(version, Some("4" | "5" | "6")) {
+                    unknown = true;
+                }
+                if let Some(commit_id) = work
+                    && !commits.contains(&commit_id)
+                {
+                    commits.push(commit_id);
+                }
+                if matches!(version, Some("5" | "6")) {
+                    scripts = record
+                        .columns
+                        .get("canvas_scripts")
+                        .and_then(|values| values.first())
+                        .and_then(Option::as_ref)
+                        .and_then(|value| serde_json::from_str(value).ok());
+                    capture_missing |= !record
+                        .columns
+                        .get("capture_status")
+                        .and_then(|values| values.first())
+                        .and_then(Option::as_ref)
+                        .is_some_and(|status| status == "captured")
+                        || record
+                            .columns
+                            .get("slot_schemas")
+                            .and_then(|values| values.first())
+                            .and_then(Option::as_ref)
+                            .is_none()
+                        || record
+                            .columns
+                            .get("ticket_values")
+                            .and_then(|values| values.first())
+                            .and_then(Option::as_ref)
+                            .is_none();
+                } else if version == Some("4") {
+                    capture_missing = true;
+                }
+                files.push(record);
+            }
+            Ok(None) => unavailable = Some(RecordNote::LandingMissing),
             Err(_) => unavailable = Some(RecordNote::LandingUnreadable),
         }
     }
@@ -337,23 +355,7 @@ impl Actor {
                     let result = async {
                         let project = project.ok_or(TicketError::ProjectNotFound)?;
                         let gate = gate.ok_or(TicketError::NotFound)?;
-                        let mut views = Vec::new();
-                        for ticket in tickets? {
-                            let id = ticket.id.clone();
-                            match read_model::read(&config_dir, &context, gate.as_ref(), project.as_ref(), ticket).await
-                            {
-                                Ok(mut view) => {
-                                    super::arrangement::apply_stage_display_names(&config_dir, &mut view.ticket)
-                                        .await?;
-                                    views.push(view);
-                                }
-                                Err(error) => {
-                                    if !super::archive::hidden(&config_dir, &id).await? {
-                                        return Err(error);
-                                    }
-                                }
-                            }
-                        }
+                        // Archived tickets are never shown, so they are never read.
                         let database = open_local_db(&config_dir).await?;
                         let connection = connect_database(&database).await?;
                         let mut rows = connection.query(LIST_TICKETS, (None::<String>,)).await?;
@@ -361,7 +363,36 @@ impl Actor {
                         while let Some(row) = rows.next().await? {
                             visible.insert(row.get::<String>(0)?);
                         }
-                        views.retain(|view| visible.contains(&view.ticket.id.0));
+                        drop(rows);
+                        let tickets: Vec<_> = tickets?
+                            .into_iter()
+                            .filter(|ticket| visible.contains(&ticket.id.0))
+                            .collect();
+                        // Each ticket's view is independent; build them together.
+                        let views = try_join_all(tickets.into_iter().map(|ticket| {
+                            let (config_dir, context, gate, project) = (&config_dir, &context, &gate, &project);
+                            async move {
+                                let id = ticket.id.clone();
+                                match read_model::read(config_dir, context, gate.as_ref(), project.as_ref(), ticket).await {
+                                    Ok(mut view) => {
+                                        super::arrangement::apply_stage_display_names(config_dir, &mut view.ticket)
+                                            .await?;
+                                        Ok(Some(view))
+                                    }
+                                    Err(error) => {
+                                        if super::archive::hidden(config_dir, &id).await? {
+                                            Ok(None)
+                                        } else {
+                                            Err(error)
+                                        }
+                                    }
+                                }
+                            }
+                        }))
+                        .await?
+                        .into_iter()
+                        .flatten()
+                        .collect();
                         Ok(TicketResponse::TicketViewsListed { tickets: views })
                     }
                     .await;

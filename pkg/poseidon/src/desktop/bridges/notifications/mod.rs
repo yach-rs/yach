@@ -20,7 +20,7 @@ use corv::{
 
 use crate::project::{GetProjectInput, dispatch_get_project};
 use crate::ticket::{
-    ApproveStageInput, ChildSource, EntryStatus, GetTicketInput, LaunchFailure, ListTicketsInput, SequenceDefinition,
+    ApproveStageInput, EntryStatus, GetTicketInput, LaunchFailure, ListTicketsInput, SequenceDefinition,
     Ticket, TicketBroadcast, TicketEntry, TicketId, TicketState, dispatch_get_ticket, dispatch_list_tickets,
 };
 use hades::app::YachBackend;
@@ -487,12 +487,9 @@ impl Notifier {
     }
 }
 
-/// The run an approval names: the conversation itself, or the stage's current execution.
+/// The run an approval names: the stage's current execution.
 fn stage_run(entry: &TicketEntry) -> Option<StageRunBasis> {
     match &entry.definition {
-        SequenceDefinition::Stage { stage } if matches!(stage.child, ChildSource::Conversation { .. }) => {
-            Some(StageRunBasis::Conversation)
-        }
         SequenceDefinition::Stage { .. } => Some(StageRunBasis::Execution {
             flow_id: entry.child_flow_id?,
             execution_id: entry.execution_id?,

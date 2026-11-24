@@ -92,6 +92,12 @@ pub enum WorkshopError {
     /// The requested state transition is not permitted.
     #[error("Workshop transition is invalid")]
     InvalidTransition,
+    /// No harness is chosen yet, so the built-in Just do it set cannot be created.
+    #[error("Choose a harness before using Just do it")]
+    JustDoItProviderUnknown,
+    /// The built-in Just do it set can be edited but never archived or taken apart.
+    #[error("The Just do it phase set is built in and cannot be removed")]
+    BuiltInSet,
     /// The room payload version is missing or unsupported.
     #[error("Workshop payload version is not supported")]
     UnknownPayloadVersion,
@@ -204,6 +210,8 @@ impl WorkshopError {
             Self::ContextUnavailable(_) => "context_unavailable",
             Self::EvidenceUnavailable => "evidence_unavailable",
             Self::InvalidTransition => "invalid_transition",
+            Self::JustDoItProviderUnknown => "just_do_it_provider_unknown",
+            Self::BuiltInSet => "built_in_set",
             Self::UnknownPayloadVersion => "unknown_payload_version",
             Self::StaleTarget => "stale_target",
             Self::StaleRevision => "stale_revision",

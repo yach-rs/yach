@@ -20,10 +20,7 @@ use super::{
     session_details::{ProblemRow, SessionDetails},
     session_title,
 };
-use hades::{
-    project::{SonyaScope, SonyaScopeSession},
-    ticket::{Ticket, TicketReadView},
-};
+use hades::ticket::{Ticket, TicketReadView};
 use {
     crate::application::theme::ticket_heading, crate::chat::view_model::ProblemKind, crate::components::Button,
     crate::labels::chat as labels,
@@ -78,10 +75,9 @@ impl SessionLink {
     }
 }
 
-/// Maps stage and ticket Sonya sessions to their project and ticket.
+/// Maps phase sessions to their project and ticket.
 pub(super) fn session_links(
     views: Vec<TicketReadView>,
-    associations: &[SonyaScopeSession],
 ) -> HashMap<DiscussSessionId, SessionLink> {
     let mut links = HashMap::new();
     for view in views {
@@ -102,19 +98,6 @@ pub(super) fn session_links(
                     entry: Some(entry),
                 },
             );
-        }
-        for association in associations {
-            if matches!(&association.scope, SonyaScope::Ticket { ticket_id } if ticket_id == &view.ticket.id) {
-                links.insert(
-                    association.session_id,
-                    SessionLink {
-                        label: label.clone(),
-                        project_name: view.project_name.clone(),
-                        view: view.clone(),
-                        entry: None,
-                    },
-                );
-            }
         }
     }
     links

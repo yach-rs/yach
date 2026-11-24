@@ -28,7 +28,7 @@ use uuid::Uuid;
 
 use super::git_link::{initialize_worktree_index, register_worktree, remove_worktree, worktree_is_registered};
 use super::hook_landing::ExecutionLandingRequest;
-use super::hook_release::remove_execution_root;
+use super::hook_release::{cleanup_execution_workspace, remove_execution_root};
 use super::jj::{JjLanding, load_workspace_for_landing, sparse_keep_paths, takeoff_from_source};
 use super::record::ExecutionEffectKind;
 use super::setup::{SetupHook, run_setup};
@@ -220,6 +220,22 @@ impl YachWorkspaceHook {
         project_root: &Path,
         source_root: &Path,
     ) -> Result<(), WorkspaceError> {
+        let destination = self.confined_takeoff_root(context, project_root).await?;
+        let source = source_root.to_path_buf();
+        let root = destination.clone();
+        tokio::task::spawn_blocking(move || remove_worktree(&source, &root))
+            .await
+            .map_err(WorkspaceError::JobRecordWorker)??;
+        remove_execution_root(&destination).await?;
+        self.prepare_execution_directory(context).await
+    }
+
+    /// Verify the execution path before removing a failed workspace.
+    async fn confined_takeoff_root(
+        &self,
+        context: &FlowAppHookContext,
+        project_root: &Path,
+    ) -> Result<PathBuf, WorkspaceError> {
         let config = tokio::fs::canonicalize(&self.config_dir)
             .await
             .map_err(|source| WorkspaceError::WorkspaceIo {
@@ -243,13 +259,7 @@ impl YachWorkspaceHook {
         {
             return Err(WorkspaceError::JobRecordPathInvalid);
         }
-        let source = source_root.to_path_buf();
-        let root = destination.clone();
-        tokio::task::spawn_blocking(move || remove_worktree(&source, &root))
-            .await
-            .map_err(WorkspaceError::JobRecordWorker)??;
-        remove_execution_root(&destination).await?;
-        self.prepare_execution_directory(context).await
+        Ok(destination)
     }
 
     pub(crate) fn new(config_dir: PathBuf, settings: UserSettings) -> Self {
@@ -508,15 +518,30 @@ impl YachWorkspaceHook {
         }
         roots.save(&record).await?;
         // The project's setup runs once, in the fresh workspace, before the flow's first node.
-        if fresh && let Some(project_id) = &intent.project_id {
-            run_setup(
+        if fresh
+            && let Some(project_id) = &intent.project_id
+            && let Err(error) = run_setup(
                 &self.config_dir,
                 &project_id.0,
                 &record.project_root,
                 &context.execution_root,
                 SetupHook::Takeoff,
             )
-            .await?;
+            .await
+        {
+            let cleanup = async {
+                let destination = self.confined_takeoff_root(&context, &record.project_root).await?;
+                if destination != record.mount_point {
+                    return Err(WorkspaceError::JobRecordPathInvalid);
+                }
+                cleanup_execution_workspace(&record).await?;
+                roots.release_execution(context.execution_id).await
+            }
+            .await;
+            if let Err(cleanup_error) = cleanup {
+                tracing::warn!(execution_id = %context.execution_id, %cleanup_error, "Failed to clean up workspace after setup error");
+            }
+            return Err(error);
         }
         // Start-time notification so project task Running state refreshes when a run begins, not only at landing.
         if let (Some(project_id), Some(broadcasts)) = (intent.project_id, self.project_broadcasts.get()) {

@@ -22,9 +22,9 @@ use crate::project::workspace::{
     WorkspaceOwnerKind,
 };
 use crate::project::{
-    EnsureMode, EnsureSonyaScopeSessionInput, GetProjectInput, LaunchDelegatedStageInput, ListWorkspaceSetupInput,
+    GetProjectInput, LaunchDelegatedStageInput, ListWorkspaceSetupInput,
     ProjectError, ProjectLandingState, ProjectSudoService, ProjectWorkspaceIntent, ReadStageLandingInput,
-    SaveWorkspaceIntentInput, SonyaScope, WorkspaceError, dispatch_ensure_sonya_scope_session, dispatch_get_project,
+    SaveWorkspaceIntentInput, WorkspaceError, dispatch_get_project,
     dispatch_list_workspace_setup,
 };
 use crate::utils::database::open_local_db;
@@ -35,7 +35,7 @@ use super::domain::TicketSudoService;
 use super::interactive_node::project_name;
 use super::messages::{AttachProjectCapabilitiesInput, TicketBroadcast};
 use super::placement::{committed_base, read_placement};
-use super::session_tooling::{compose, compose_project_chat_tooling};
+use super::session_tooling::compose;
 use super::shape::read_ticket;
 use super::types::{
     ChildSource, EntryStatus, FinishedStage, LaunchFailure, ProjectId, SequenceDefinition, StageIdentity, StageLaunch,
@@ -55,7 +55,6 @@ const SET_STAGE_DELEGATION: &str = include_str!("queries/set_stage_delegation.sq
 const GET_REOPEN_SOURCE: &str = include_str!("queries/get_reopen_source.sql");
 const INSERT_STAGE_LAUNCH: &str = include_str!("queries/insert_stage_launch.sql");
 const ADOPT_STAGE_EXECUTION: &str = include_str!("queries/adopt_stage_execution.sql");
-const MARK_CONVERSATION_RUNNING: &str = include_str!("queries/mark_conversation_running.sql");
 const ADOPT_LAUNCH_EXECUTION: &str = include_str!("queries/adopt_launch_execution.sql");
 const RECORD_LAUNCH_FAILURE: &str = include_str!("queries/record_launch_failure.sql");
 const RESET_MISSING_STAGE: &str = include_str!("queries/reset_missing_stage.sql");
@@ -268,7 +267,6 @@ fn workspace_intent(
             agent: config.agent.clone(),
         }),
         ChildSource::Interactive { .. }
-        | ChildSource::Conversation { .. }
         | ChildSource::Referenced { .. }
         | ChildSource::Pinned { .. } => None,
     };
@@ -282,7 +280,6 @@ fn workspace_intent(
             _ => None,
         },
         ChildSource::Agent { .. }
-        | ChildSource::Conversation { .. }
         | ChildSource::Referenced { .. }
         | ChildSource::Pinned { .. } => None,
     };
@@ -565,10 +562,6 @@ async fn launch_remote(
     entry: &TicketEntry,
     placement: (MachineIssuerId, Option<String>),
 ) -> Result<(StageIdentity, FlowId, FlowExecutionId), TicketError> {
-    if matches!(&entry.definition, SequenceDefinition::Stage { stage } if matches!(stage.child, ChildSource::Conversation { .. }))
-    {
-        return Err(TicketError::ConversationPlacementLocalOnly);
-    }
     if entry.definition.user_workspace() {
         return Err(TicketError::UserWorkspaceLocalOnly);
     }
@@ -746,7 +739,7 @@ async fn launch_remote(
 pub(super) async fn launch_current(
     config_dir: &Path,
     context: &BusRpcContext,
-    (project_service, gate, discuss): LaunchServices,
+    (project_service, _, _): LaunchServices,
     tickets: Arc<dyn TicketSudoService>,
     ticket: Ticket,
     broadcasts: mpsc::Sender<TicketBroadcast>,
@@ -770,86 +763,16 @@ pub(super) async fn launch_current(
         ticket_id: ticket.id.clone(),
         stage_number: entry.stage_number,
     };
-    if let SequenceDefinition::Stage { stage: definition } = &entry.definition
-        && let ChildSource::Conversation { config } = &definition.child
-    {
-        if !matches!(entry.status, EntryStatus::Upcoming | EntryStatus::Running)
-            || entry.child_flow_id.is_some()
-            || entry.execution_id.is_some()
-        {
-            return Err(TicketError::StageNumberInvalid);
-        }
-        let (placement, _) = read_placement(config_dir, &ticket.id, entry.stage_number).await?;
-        if placement.is_some() {
-            return Err(TicketError::ConversationPlacementLocalOnly);
-        }
-        let tooling = compose_project_chat_tooling(
-            config_dir,
-            context,
-            &ticket.project_id.0,
-            config.subject.as_ref(),
-            &config.tooling,
-        )
-        .await?
-        .unwrap_or_default();
-        let ensured = dispatch_ensure_sonya_scope_session(
-            context,
-            EnsureSonyaScopeSessionInput {
-                scope: SonyaScope::Ticket {
-                    ticket_id: ticket.id.clone(),
-                },
-                mode: EnsureMode::Launch,
-                provider: config.provider.clone(),
-                tooling,
-            },
-        )
-        .await
-        .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?;
-        if !ensured.deferred && ticket.work_instruction.is_some() {
-            if let Some(discuss) = discuss.as_deref() {
-                if let Err(error) = super::interactive_node::deliver_conversation_instruction(
-                    context,
-                    discuss,
-                    config_dir,
-                    &ticket.id,
-                    ensured.session_id,
-                )
-                .await
-                {
-                    tracing::warn!(%error, "Conversation instruction delivery failed");
-                }
-            } else {
-                tracing::warn!("Conversation instruction delivery deferred: discuss service unavailable");
-            }
-        }
-        super::approve::ensure_conversation_gate(gate.as_ref(), &ticket, entry).await?;
-        let database = open_local_db(config_dir).await?;
-        let connection = connect_database(&database).await?;
-        let definition = serde_json::to_string(&entry.definition)?;
-        if connection
-            .execute(
-                MARK_CONVERSATION_RUNNING,
-                (ticket.id.0.as_str(), i64::from(entry.stage_number), definition.as_str()),
-            )
-            .await?
-            != 1
-        {
-            return Err(TicketError::StageNumberInvalid);
-        }
-        return Ok((
-            stage,
-            StageLaunch::Conversation {
-                session_id: ensured.session_id,
-            },
-        ));
-    }
     if let (Some(flow_id), Some(execution_id)) = (entry.child_flow_id, entry.execution_id) {
         if entry.status != EntryStatus::Running {
             return Err(TicketError::StageNumberInvalid);
         }
         return Ok((stage, StageLaunch::Execution { flow_id, execution_id }));
     }
-    if entry.status != EntryStatus::Upcoming {
+    let retrying_setup = entry.status == EntryStatus::LaunchFailed
+        && entry.execution_id.is_none()
+        && matches!(entry.launch_failure, Some(LaunchFailure::SetupFailed | LaunchFailure::SetupNotApproved));
+    if entry.status != EntryStatus::Upcoming && !retrying_setup {
         return Err(TicketError::StageNumberInvalid);
     }
     let (placement, base_commit) = read_placement(config_dir, &ticket.id, entry.stage_number).await?;
@@ -895,16 +818,14 @@ pub(super) async fn launch_current(
         None
     };
     drop(rows);
-    let previous_conversation = if reopen_source.is_none() && entry.stage_number > 1 {
+    let previous_unlanded = if reopen_source.is_none() && entry.stage_number > 1 {
         let previous = ticket
             .entries
             .iter()
             .find(|previous| previous.stage_number == entry.stage_number - 1)
             .ok_or(TicketError::LandingRequired)?;
-        // Nothing lands from a conversation or a user-workspace stage; the next stage starts from the project.
-        if previous.definition.user_workspace()
-            || matches!(&previous.definition, SequenceDefinition::Stage { stage } if matches!(stage.child, ChildSource::Conversation { .. }))
-        {
+        // Nothing lands from a user-workspace stage; the next stage starts from the project.
+        if previous.definition.user_workspace() {
             if !matches!(
                 previous.status,
                 EntryStatus::Finished {
@@ -927,7 +848,7 @@ pub(super) async fn launch_current(
                 .map_err(|error| TicketError::ProjectValidation(Box::new(error.into())))?,
             commit_id,
         }
-    } else if user_workspace || entry.stage_number == 1 || previous_conversation {
+    } else if user_workspace || entry.stage_number == 1 || previous_unlanded {
         let project = dispatch_get_project(
             context,
             GetProjectInput {
@@ -974,7 +895,7 @@ pub(super) async fn launch_current(
         }
         WorkspaceIntentSource::RecordedLanding { flow_id, execution_id }
     };
-    if !user_workspace && entry.child_flow_id.is_none() {
+    if !user_workspace {
         require_setup_approved(context, &ticket.project_id).await?;
     }
     let session_name =

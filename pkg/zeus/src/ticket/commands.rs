@@ -11,18 +11,17 @@ use crate::labels::project_view::ticket_share as share_labels;
 use crate::labels::tickets_commands as labels;
 use crate::settings::store::Workspace;
 use crate::ticket::begin_messaging_review;
-use hades::gate::{CastUserVoteInput, GatePolicySelection, OverrideGateInput, StageRunBasis, VoteDecision};
+use hades::gate::{CastUserVoteInput, OverrideGateInput, StageRunBasis, VoteDecision};
 use hades::project::{ListSonyaScopeSessionsInput, SonyaScope, dispatch_list_sonya_scope_sessions};
 use hades::ticket::{
-    ApprovalBehavior, ApproveStageInput, ArchiveTicketInput, CancelTicketInput, ChildSource, CurrentGateTargetInput,
-    EntryStatus, GetTicketDetailInput, GetTicketInput, InteractiveConfig, ListTicketSessionsInput, ProjectId,
-    RequestMessagingApprovalInput, RetryReviewInput, SequenceDefinition, SetUpcomingStagesInput, StageDefinition,
-    TicketDetail, TicketEntry, TicketId, TicketState, UpcomingStageEntry, dispatch_current_gate_target,
+    ApprovalBehavior, ApproveStageInput, ArchiveTicketInput, CancelTicketInput, CurrentGateTargetInput,
+    EntryStatus, GetTicketDetailInput, GetTicketInput, ListTicketSessionsInput, ProjectId,
+    RequestMessagingApprovalInput, RetryReviewInput, SequenceDefinition, SetUpcomingStagesInput, TicketDetail, TicketEntry, TicketId, TicketState, UpcomingStageEntry, dispatch_current_gate_target,
     dispatch_get_ticket, dispatch_get_ticket_detail, dispatch_list_ticket_sessions,
     dispatch_request_messaging_approval, dispatch_retry_review, dispatch_set_upcoming_stages,
 };
-use hades::todo::StageTodoSetup;
-use hades::user::{GetUserStateInput, dispatch_get_user_state};
+
+use hades::workshop::{GetJustDoItSetInput, dispatch_get_just_do_it_set};
 
 use {
     crate::commands::COMMANDS, crate::commands::Command, crate::commands::CommandContext,
@@ -53,9 +52,6 @@ pub(crate) struct GateControls {
 
 pub(crate) fn stage_run(entry: &TicketEntry) -> Option<StageRunBasis> {
     match &entry.definition {
-        SequenceDefinition::Stage { stage } if matches!(stage.child, ChildSource::Conversation { .. }) => {
-            Some(StageRunBasis::Conversation)
-        }
         SequenceDefinition::Stage { .. } => Some(StageRunBasis::Execution {
             flow_id: entry.child_flow_id?,
             execution_id: entry.execution_id?,
@@ -90,7 +86,6 @@ pub(crate) fn gate_controls(detail: &TicketDetail) -> GateControls {
     let approve_enabled = active
         && ready
         && stage.is_some_and(|entry| match stage_run(entry) {
-            Some(StageRunBasis::Conversation) => matches!(entry.status, EntryStatus::Upcoming | EntryStatus::Running),
             Some(StageRunBasis::Execution { .. }) => entry.status == EntryStatus::Running,
             None => false,
         });
@@ -667,7 +662,7 @@ impl Command for ReopenTicket {
     }
 }
 
-/// Appends one interactive stage, gated by the user, after the last stage; Ticket launches it on save.
+/// Appends the built-in Just do it phase after the last stage; Ticket launches it on save.
 pub(crate) fn reopen(shell: &mut YachUserInterface, ticket_id: TicketId, cx: &mut Context<YachUserInterface>) {
     let Some(domains) = shell.domain_services().cloned() else {
         return;
@@ -675,13 +670,15 @@ pub(crate) fn reopen(shell: &mut YachUserInterface, ticket_id: TicketId, cx: &mu
     shell.gate_command_message = None;
     let requests = domains.requests.clone();
     let task = domains.runtime.spawn(async move {
-        let provider = dispatch_get_user_state(&requests, GetUserStateInput {})
+        // The reopened phase is the built-in Just do it set's phase.
+        let stage = dispatch_get_just_do_it_set(&requests, GetJustDoItSetInput {})
             .await
-            .map_err(|_| labels::REOPEN_FAILED)?
-            .state
-            .first_touch
-            .selected_provider
-            .ok_or(labels::REOPEN_NO_PROVIDER)?;
+            .map_err(|_| labels::REOPEN_NO_PROVIDER)?
+            .set
+            .stages
+            .into_iter()
+            .next()
+            .ok_or(labels::REOPEN_FAILED)?;
         let ticket = dispatch_get_ticket(
             &requests,
             GetTicketInput {
@@ -695,22 +692,7 @@ pub(crate) fn reopen(shell: &mut YachUserInterface, ticket_id: TicketId, cx: &mu
             .entries
             .last()
             .map_or(1, |entry| entry.stage_number.saturating_add(1));
-        let stage = SequenceDefinition::Stage {
-            stage: StageDefinition {
-                name: None,
-                child: ChildSource::Interactive {
-                    config: InteractiveConfig {
-                        provider,
-                        subject: None,
-                        tooling: Default::default(),
-                    },
-                },
-                gate: GatePolicySelection::UserOpen,
-                permission_set_ids: Vec::new(),
-                todo: StageTodoSetup::Unconfigured,
-                workspace: Default::default(),
-            },
-        };
+        let stage = SequenceDefinition::Stage { stage };
         let sessions = dispatch_list_ticket_sessions(
             &requests,
             ListTicketSessionsInput {
@@ -955,7 +937,9 @@ impl OpenReconciliationCommand {
         _: &mut Window,
         cx: &mut Context<YachUserInterface>,
     ) {
-        let (Some(ticket_id), Some(domains)) = (context.ticket_id(), shell.domain_services().cloned()) else {
+        let (Some(ticket_id), Some(project_id), Some(domains)) =
+            (context.ticket_id(), context.project_id().cloned(), shell.domain_services().cloned())
+        else {
             shell.gate_command_message = Some(labels::RECONCILIATION_UNAVAILABLE);
             cx.notify();
             return;
@@ -970,7 +954,7 @@ impl OpenReconciliationCommand {
                 .sessions
                 .into_iter()
                 .find(
-                    |session| matches!(&session.scope, SonyaScope::Ticket { ticket_id: owner } if owner == &ticket_id),
+                    |session| matches!(&session.scope, SonyaScope::Project { project_id: owner } if owner == &project_id),
                 )
                 .map(|session| session.session_id)
                 .ok_or(labels::RECONCILIATION_UNAVAILABLE)

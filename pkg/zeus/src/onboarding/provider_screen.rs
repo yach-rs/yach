@@ -382,6 +382,11 @@ pub(crate) async fn confirm_provider_choice(context: &BusRpcContext, choice: Pro
             failures,
         };
     }
+    // The chosen harness also runs the built-in Just do it phase.
+    let input = hades::workshop::SetJustDoItProviderInput { provider: key.clone() };
+    if let Err(error) = hades::workshop::dispatch_set_just_do_it_provider(context, input).await {
+        tracing::warn!(%error, "The Just do it phase set could not take the chosen harness");
+    }
     ProviderChoice {
         confirmed: Some(key),
         failures,

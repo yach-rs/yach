@@ -38,10 +38,8 @@ pub struct GateProgress {
 impl GateProgress {
     /// Returns the execution when this gate belongs to a flow run.
     pub fn execution_id(&self) -> Option<FlowExecutionId> {
-        match self.run {
-            StageRunBasis::Execution { execution_id, .. } => Some(execution_id),
-            StageRunBasis::Conversation => None,
-        }
+        let StageRunBasis::Execution { execution_id, .. } = self.run;
+        Some(execution_id)
     }
 }
 
@@ -55,8 +53,6 @@ pub enum StageRunBasis {
         flow_id: FlowId,
         execution_id: FlowExecutionId,
     },
-    /// A stage backed by the ticket conversation, without a flow.
-    Conversation,
 }
 
 /// Ticket-owned evidence supplied to Gate for a single stage execution.
@@ -244,9 +240,6 @@ pub enum GateError {
     /// The policy and role or project scopes do not match.
     #[error("The gate policy scope does not match.")]
     ScopeMismatch,
-    /// Conversation stages cannot use quorum policies.
-    #[error("A conversation phase cannot use a quorum gate.")]
-    ConversationQuorum,
     /// The acting identity could not be resolved.
     #[error("The gate reviewer identity could not be resolved.")]
     IdentityUnresolved,
@@ -291,7 +284,6 @@ impl GateError {
             Self::InvalidPolicyInput => "gate_invalid_policy_input",
             Self::UnknownPolicy => "gate_unknown_policy",
             Self::ScopeMismatch => "gate_scope_mismatch",
-            Self::ConversationQuorum => "gate_conversation_quorum",
             Self::IdentityUnresolved => "gate_identity_unresolved",
             Self::IdentityResolution(_) => "gate_identity_resolution_failed",
             Self::IdentityServiceUnavailable => "gate_identity_service_unavailable",

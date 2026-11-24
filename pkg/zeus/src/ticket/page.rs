@@ -1,10 +1,10 @@
-use std::path::PathBuf;
+
 use std::rc::Rc;
 
 use aves::machine::MachineStatus;
-use corv::{DiscussSessionId, SessionLaunchConfig};
+use corv::SessionLaunchConfig;
 use gpui::{
-    AnyElement, AsyncWindowContext, Context, Div, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    AnyElement, Context, Div, Entity, EventEmitter, InteractiveElement as _, IntoElement,
     KeyDownEvent, ParentElement as _, Render, ScrollHandle, Styled as _, Subscription, Task, Window, div, prelude::*,
     px,
 };
@@ -15,7 +15,7 @@ use tokio::sync::watch;
 
 use super::todos::TodoGraph;
 use super::upcoming_stages::UpcomingStages;
-use crate::chat::ChatPage;
+
 use crate::components::project_store::ProjectStore;
 use crate::components::sonya_bar::SonyaBar;
 use hades::project::canvas::{CanvasBuiltins, CanvasSelection, CanvasSelectionKind, CanvasSurface};
@@ -37,7 +37,7 @@ use {
 use {
     crate::application::shell::services::DomainServices, crate::application::theme, crate::components::Button,
     crate::components::Input, crate::components::InputEvent, crate::components::InputState,
-    crate::labels::project_view as project_labels, crate::labels::project_view::ticket_share as share_labels,
+    crate::labels::project_view::ticket_share as share_labels,
     crate::labels::tickets_ui as labels, crate::ticket::commands as ticket_commands,
 };
 use {
@@ -51,8 +51,6 @@ use {crate::settings::store::AssistantReadingSettings, crate::settings::store::W
 pub(crate) enum Tab {
     Flows,
     Context,
-    /// The ticket's own Sonya conversation.
-    Manage,
 }
 
 pub(crate) enum TicketPageEvent {
@@ -84,18 +82,11 @@ pub(crate) struct TicketPage {
     surface: CanvasSurface,
     stage_scroll: ScrollHandle,
     stage_scroll_initial: bool,
-    /// Delivers canvas "Ask Sonya" requests into the ticket's Sonya session; never rendered.
+    /// Delivers canvas "Ask Sonya" requests into the project's Sonya session; never rendered.
     sonya_bar: Entity<SonyaBar>,
-    bridge: DiscussBridge,
-    reading: watch::Receiver<AssistantReadingSettings>,
-    window: AsyncWindowContext,
-    manage_chat: Option<(DiscussSessionId, Entity<ChatPage>)>,
-    manage_chat_events: Option<Subscription>,
-    manage_failed: bool,
     _project_store: Option<Subscription>,
     share_panel: Option<Entity<ticket_share::View>>,
     _share_events: Option<Subscription>,
-    config_dir: Option<PathBuf>,
     sonya_generation: u64,
     rename_open: bool,
     rename_input: Option<Entity<InputState>>,
@@ -151,7 +142,6 @@ impl TicketPage {
         domains: DomainServices,
         bridge: DiscussBridge,
         reading: watch::Receiver<AssistantReadingSettings>,
-        config_dir: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -164,8 +154,6 @@ impl TicketPage {
             let _ = weak.update(cx, |_, cx| cx.emit(TicketPageEvent::Chat(event)));
         });
         let sonya_bar = cx.new(|cx| SonyaBar::new(bridge.clone(), domains.runtime.clone(), window, cx));
-        let chat_bridge = bridge.clone();
-        let chat_reading = reading.clone();
         let host = Rc::new(LiveSessionBuilder::new(
             ticket_id.clone(),
             domains.clone(),
@@ -197,7 +185,6 @@ impl TicketPage {
                 let tab = match page.tab {
                     Tab::Flows => "Flows",
                     Tab::Context => "Context",
-                    Tab::Manage => "Manage",
                 };
                 let surface = if page.surface == CanvasSurface::Flyover {
                     "ticket flyover"
@@ -206,7 +193,6 @@ impl TicketPage {
                 };
                 let text = crate::labels::canvas::request_layout(tab, surface);
                 page.sonya_bar.update(cx, |bar, cx| bar.ask(text, cx));
-                page.open_tab(Tab::Manage, cx);
             }
         });
         let upcoming = cx.new(|_| UpcomingStages::new(domains.clone()));
@@ -259,16 +245,9 @@ impl TicketPage {
             stage_scroll: ScrollHandle::new(),
             stage_scroll_initial: false,
             sonya_bar,
-            bridge: chat_bridge,
-            reading: chat_reading,
-            window: window.to_async(cx),
-            manage_chat: None,
-            manage_chat_events: None,
-            manage_failed: false,
             _project_store: project_store,
             share_panel: None,
             _share_events: None,
-            config_dir,
             sonya_generation: 0,
             rename_open: false,
             rename_input: None,
@@ -471,7 +450,7 @@ impl TicketPage {
             && entry.launch_failure == Some(LaunchFailure::SetupFailed)
     }
 
-    fn retry_setup(&mut self, stage_number: u32, cx: &mut Context<Self>) {
+    fn retry_setup(&mut self, stage_number: u32, window: &mut Window, cx: &mut Context<Self>) {
         if self.setup_retry.is_some() || !self.detail.as_ref().is_some_and(|detail| {
             let ticket = &detail.view.ticket;
             !detail.archived && ticket.entries.iter().any(|entry| {
@@ -483,20 +462,31 @@ impl TicketPage {
         self.setup_retry = Some(stage_number);
         self.setup_retry_error = None;
         let requests = self.domains.requests.clone();
+        let domains = self.domains.clone();
+        let Some(project_id) = self.detail.as_ref().map(|detail| detail.view.ticket.project_id.clone()) else {
+            return;
+        };
         let ticket_id = self.ticket_id.clone();
+        let launch_ticket = ticket_id.clone();
         let task = self.domains.runtime.spawn(async move {
-            dispatch_launch_current_stage(&requests, LaunchCurrentStageInput { ticket_id }).await
+            dispatch_launch_current_stage(&requests, LaunchCurrentStageInput { ticket_id: launch_ticket }).await
         });
-        cx.spawn(async move |weak, cx| {
-            let error = match task.await {
+        cx.spawn_in(window, async move |weak, cx| {
+            let result = task.await;
+            let needs_approval = matches!(&result, Ok(Err(TicketError::SetupNotApproved)));
+            let error = match result {
                 Ok(Ok(_)) => None,
+                Ok(Err(TicketError::SetupNotApproved)) => None,
                 Ok(Err(TicketError::StartFailed(_))) | Err(_) => Some(labels::SETUP_FAILED.to_owned()),
                 Ok(Err(error)) => Some(error.to_string()),
             };
-            let _ = weak.update(cx, |page, cx| {
+            let _ = weak.update_in(cx, |page, window, cx| {
                 page.setup_retry = None;
                 page.setup_retry_error = error.map(|error| (stage_number, error));
                 page.refresh(cx);
+                if needs_approval {
+                    crate::project::workspace_setup::open(window, cx, domains, project_id, Some(ticket_id));
+                }
                 cx.notify();
             });
         }).detach();
@@ -655,8 +645,6 @@ impl TicketPage {
                             page.bind_sonya(cx);
                         } else if !page.interactive() {
                             page.sonya_generation = page.sonya_generation.wrapping_add(1);
-                            page.manage_chat = None;
-                            page.manage_chat_events = None;
                             page.rename_open = false;
                             page.rename_input = None;
                             page._rename_events = None;
@@ -754,7 +742,7 @@ impl TicketPage {
     /// Moves `step` tabs along, wrapping at either end (Ctrl+Tab, Ctrl+Shift+Tab).
     pub(crate) fn cycle_tab(&mut self, step: isize, cx: &mut Context<Self>) {
         if let Some(tab) =
-            crate::components::frame::cycled(&[Tab::Flows, Tab::Context, Tab::Manage], Some(&self.tab), step)
+            crate::components::frame::cycled(&[Tab::Flows, Tab::Context], Some(&self.tab), step)
         {
             self.open_tab(tab, cx);
             cx.notify();
@@ -763,29 +751,18 @@ impl TicketPage {
 
     fn open_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.stage_rename = None;
-        let entering_manage = tab == Tab::Manage && self.tab != tab;
         self.tab = tab;
-        // Ensuring on entry recreates the ticket's Sonya session if it was removed.
-        if entering_manage && self.interactive() {
-            self.bind_sonya(cx);
-        }
         self.sync_canvas(cx);
     }
 
-    /// Ensures the ticket's Sonya session and binds Manage's chat to it; an unchanged session keeps its chat.
+    /// Binds the "Ask Sonya" bar to the project's Sonya; tickets have no Sonya of their own.
     fn bind_sonya(&mut self, cx: &mut Context<Self>) {
-        if !self.interactive() {
+        let Some(project_id) = self.detail.as_ref().map(|detail| detail.view.ticket.project_id.clone()) else {
             return;
-        }
+        };
         self.sonya_generation = self.sonya_generation.wrapping_add(1);
         let generation = self.sonya_generation;
-        self.manage_failed = false;
-        if self.config_dir.is_none() {
-            self.manage_failed = true;
-            return;
-        }
         let requests = self.domains.requests.clone();
-        let ticket_id = self.ticket_id.clone();
         let task = self.domains.runtime.spawn(async move {
             let user = dispatch_get_user_state(&requests, GetUserStateInput {})
                 .await
@@ -794,7 +771,7 @@ impl TicketPage {
             dispatch_ensure_sonya_scope_session(
                 &requests,
                 EnsureSonyaScopeSessionInput {
-                    scope: SonyaScope::Ticket { ticket_id },
+                    scope: SonyaScope::Project { project_id },
                     mode: EnsureMode::Launch,
                     provider,
                     tooling: SessionLaunchConfig::default(),
@@ -804,46 +781,12 @@ impl TicketPage {
             .ok()
             .map(|output| output.session_id)
         });
-        let mut window = self.window.clone();
-        cx.spawn(async move |weak, _| {
+        cx.spawn(async move |weak, cx| {
             let result = task.await.ok().flatten();
-            let Some(entity) = weak.upgrade() else { return };
-            let _ = window.update_window_entity(&entity, |page, window, cx| {
-                if page.sonya_generation != generation || !page.interactive() {
-                    return;
+            let _ = weak.update(cx, |page, cx| {
+                if page.sonya_generation == generation {
+                    page.sonya_bar.update(cx, |bar, cx| bar.bind(result, cx));
                 }
-                page.sonya_bar.update(cx, |bar, cx| bar.bind(result, cx));
-                match result {
-                    Some(id)
-                        if page
-                            .manage_chat
-                            .as_ref()
-                            .is_some_and(|(bound, _)| *bound == id) => {}
-                    Some(id) => {
-                        let chat = cx.new(|cx| {
-                            ChatPage::new_embedded(
-                                page.bridge.clone(),
-                                &page.domains,
-                                page.reading.clone(),
-                                id,
-                                false,
-                                window,
-                                cx,
-                            )
-                        });
-                        page.manage_chat_events =
-                            Some(cx.subscribe(&chat, |_, _, event: &crate::chat::ChatPageEvent, cx| {
-                                cx.emit(TicketPageEvent::Chat(event.clone()));
-                            }));
-                        page.manage_chat = Some((id, chat));
-                    }
-                    None => {
-                        page.manage_chat = None;
-                        page.manage_chat_events = None;
-                        page.manage_failed = true;
-                    }
-                }
-                cx.notify();
             });
         })
         .detach();
@@ -1054,16 +997,36 @@ impl Render for TicketPage {
                     );
                 }))
         });
-        // A record below the full display level is a quiet note; its reason shows on hover. Bars hold no
-        // readouts, so on the full page it sits above the stage strip instead of beside the title.
-        let badge = badge.map(|badge| {
+        let record_banner = badge.filter(|_| page).map(|badge| {
+            let git_only = matches!(record.level, hades::ticket::RecordDisplayLevel::GitOnly);
+            let title = if git_only {
+                labels::FULL_RECORD_UNAVAILABLE
+            } else {
+                badge
+            };
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .border_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().muted)
+                .px_3()
+                .py_2()
+                .child(theme::ticket_heading(title.to_owned()))
+                .children(reason)
+                .when(git_only, |banner| {
+                    banner.child(labels::SHOWING_GIT_ONLY)
+                })
+        });
+        let badge = badge.filter(|_| !page).map(|badge| {
             Button::new("ticket-record-level")
                 .label(badge)
                 .ghost()
                 .xsmall()
                 .when_some(reason, |button, reason| button.tooltip(reason))
         });
-        let (badge, page_badge) = if page { (None, badge) } else { (badge, None) };
         let title = div()
             .flex()
             .min_w_0()
@@ -1090,7 +1053,6 @@ impl Render for TicketPage {
                 labels::CONTEXT,
                 frame::TabIcon::Context,
             ),
-            (Tab::Manage, "ticket-tab-manage", labels::MANAGE, frame::TabIcon::Manage),
         ]
         .into_iter()
         .enumerate()
@@ -1175,6 +1137,23 @@ impl Render for TicketPage {
                     .find(|entry| entry.stage_number as usize == selection.stage_number)
             })
             .filter(|entry| matches!(entry.definition, SequenceDefinition::Stage { .. }));
+        let retry_phase = (page && self.tab == Tab::Flows && !detail.archived)
+            .then(|| {
+                if self.selected.is_none() {
+                    ticket.entries.iter().find(|entry| Self::setup_retry_available(ticket, entry))
+                } else {
+                    selected_phase.filter(|entry| Self::setup_retry_available(ticket, entry))
+                }
+            })
+            .flatten();
+        let retry_button = retry_phase.map(|entry| {
+            let stage_number = entry.stage_number;
+            Button::new("ticket-retry-setup")
+                .label(labels::RETRY_SETUP)
+                .outline()
+                .disabled(self.setup_retry.is_some())
+                .on_click(cx.listener(move |page, _, window, cx| page.retry_setup(stage_number, window, cx)))
+        });
         let phase_actions = selected_phase.map(|entry| {
                 // Move to acts on the current stage, only before it starts, and never on a user workspace.
                 let can_move = entry.stage_number == detail.view.ticket.current_stage
@@ -1202,21 +1181,17 @@ impl Render for TicketPage {
                         .when(!page, |button| button.small())
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(TicketPageEvent::OpenSession(id))))
                 });
-                let stage_number = entry.stage_number;
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
                     .children(open_chat)
                     .child(move_to)
-                    .when(page && !detail.archived && Self::setup_retry_available(ticket, entry), |row| {
-                        row.child(Button::new("ticket-retry-setup")
-                            .label(labels::RETRY_SETUP)
-                            .outline()
-                            .disabled(self.setup_retry.is_some())
-                            .on_click(cx.listener(move |page, _, _, cx| page.retry_setup(stage_number, cx))))
-                    })
             });
+        let phase_actions = match (phase_actions, retry_button) {
+            (actions, Some(button)) => Some(actions.unwrap_or_else(div).child(button)),
+            (actions, None) => actions,
+        };
         let (heading_actions, bottom_phase_actions, bottom_ticket_actions) = if page {
             let actions = render_action_groups(phase_actions, ticket_actions, cx);
             (actions, None, None)
@@ -1234,7 +1209,7 @@ impl Render for TicketPage {
                 )
             });
         let stage_heading = self.stage_heading(heading_actions, cx);
-        let setup_error = selected_phase.filter(|_| page).and_then(|entry| {
+        let setup_error = selected_phase.or(retry_phase).filter(|_| page).and_then(|entry| {
             self.setup_retry_error.as_ref()
                 .filter(|(stage, _)| *stage == entry.stage_number)
                 .map(|(_, error)| error.clone())
@@ -1378,9 +1353,8 @@ impl Render for TicketPage {
                     .pb_3()
                     .border_b_1()
                     .border_color(cx.theme().border)
-                    .children(page_badge)
                     .child(stage_map),
-            )
+            ).children(record_banner)
         } else {
             // Flyover: tabs first (the panel's own actions sit beside them), then the title, then the map.
             let title = div()
@@ -1424,31 +1398,6 @@ impl Render for TicketPage {
         } else {
             root
         };
-        if self.tab == Tab::Manage {
-            let body = div().flex_1().min_h_0().w_full().flex().flex_col();
-            let body = if !self.interactive() {
-                body.child(labels::READ_ONLY)
-            } else if let Some((_, chat)) = &self.manage_chat {
-                body.child(chat.clone())
-            } else if self.manage_failed {
-                body.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(project_labels::MANAGE_FAILED)
-                        .child(
-                            Button::new("retry-ticket-sonya")
-                                .label(project_labels::MANAGE_RETRY)
-                                .ghost()
-                                .on_click(cx.listener(|page, _, _, cx| page.bind_sonya(cx))),
-                        ),
-                )
-            } else {
-                body.child(project_labels::MANAGE_LOADING)
-            };
-            return root.child(body);
-        }
         root.child(
             div()
                 .id("ticket-canvas-scroll")

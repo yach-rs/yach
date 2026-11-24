@@ -47,6 +47,9 @@ pub use messages::{
 pub use messages::{CopyWorkInput, LinkWorkInput, ListWorkshopLinksInput, dispatch_list_workshop_links};
 pub use messages::{DismissStageDraftInput, ListStageDraftsInput, SaveStageSetInput, dispatch_list_stage_drafts};
 pub use messages::{
+    GetJustDoItSetInput, SetJustDoItProviderInput, dispatch_get_just_do_it_set, dispatch_set_just_do_it_provider,
+};
+pub use messages::{
     GetLinkedPublicationPinInput, ListLinkedStageDefinitionsInput, dispatch_get_linked_publication_pin,
     dispatch_list_linked_stage_definitions,
 };

@@ -377,8 +377,7 @@ fn classify_entries(
             let number = from_stage
                 .checked_add(u32::try_from(index).map_err(|_| TicketError::StageNumberInvalid)?)
                 .ok_or(TicketError::StageNumberInvalid)?;
-            let in_place =
-                (preserve_reopen && index == 0) || matches!(entry.definition.child(), ChildSource::Conversation { .. });
+            let in_place = preserve_reopen && index == 0;
             if in_place {
                 if origin_mode && entry.origin.is_some_and(|origin| origin != number) {
                     return Err(TicketError::FrozenStageOrigin);
@@ -625,27 +624,6 @@ fn validate_replacement(
         .map_or(1, |entry| entry.stage_number.saturating_add(1));
     if from_stage == 0 || from_stage > next {
         return Err(TicketError::StageNumberInvalid);
-    }
-    for (index, definition) in definitions.iter().enumerate() {
-        if matches!(definition.child(), ChildSource::Conversation { .. }) {
-            let offset = u32::try_from(index).map_err(|_| TicketError::StageNumberInvalid)?;
-            let stage_number = from_stage
-                .checked_add(offset)
-                .ok_or(TicketError::StageNumberInvalid)?;
-            let existing = original
-                .entries
-                .iter()
-                .find(|entry| entry.stage_number == stage_number);
-            if closed
-                || !matches!(definition, SequenceDefinition::Stage { .. })
-                || match existing {
-                    Some(entry) => serde_json::to_value(&entry.definition)? != serde_json::to_value(definition)?,
-                    None => true,
-                }
-            {
-                return Err(TicketError::ConversationShapeCreationNotAllowed);
-            }
-        }
     }
     if !closed && i64::from(from_stage) < active_start {
         return Err(TicketError::StageFrozen);

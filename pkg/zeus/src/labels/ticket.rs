@@ -8,7 +8,6 @@ pub(crate) fn current_fact(text: hades::ticket::CurrentFactText, uncertain: bool
         CurrentFactText::Cancelling => FACT_CANCELLING,
         CurrentFactText::Settling => FACT_SETTLING,
         CurrentFactText::ReviewBlocked => FACT_REVIEW_BLOCKED,
-        CurrentFactText::SonyaConversation => FACT_SONYA_CONVERSATION,
         CurrentFactText::Approval => FACT_APPROVAL,
         CurrentFactText::Working => FACT_WORKING,
         CurrentFactText::Waiting => FACT_WAITING,
@@ -91,7 +90,6 @@ pub(crate) const FACT_SETTLING: &str = "The declined work is settling.";
 pub(crate) const FACT_CANCELLING: &str = "Cancellation is pending while running work settles.";
 pub(crate) const FACT_WAITING: &str = "The ticket is waiting for work.";
 pub(crate) const FACT_WORKING: &str = "The flow is working.";
-pub(crate) const FACT_SONYA_CONVERSATION: &str = "The conversation with Sonya is ongoing.";
 pub(crate) fn instruction_uncertain_fact(fact: &str) -> String {
     format!("{fact} Instruction delivery uncertain — send it from the chat if needed.")
 }
@@ -115,13 +113,13 @@ pub(crate) fn record_column_error(error: &hades::project::RecordColumnError) -> 
         hades::project::RecordColumnError::Unsupported => RECORD_COLUMN_UNSUPPORTED,
     }
 }
-pub(crate) const RECORD_LANDING_MISSING: &str = "Git only, record not loaded: a landing record is missing.";
-pub(crate) const RECORD_LANDING_UNREADABLE: &str = "Git only, record not loaded: a landing record is unreadable.";
+pub(crate) const RECORD_LANDING_MISSING: &str = "A landing record is missing.";
+pub(crate) const RECORD_LANDING_UNREADABLE: &str = "A landing record is unreadable.";
 pub(crate) const RECORD_OBJECT_UNAVAILABLE: &str = "A recorded Git commit or its root tree is unavailable.";
 pub(crate) const RECORD_OLDER: &str = "Older record: its schema is not understood.";
 pub(crate) const RECORD_ROOT_UNAVAILABLE: &str =
     "The recorded workspace root is unavailable or does not belong to this project.";
 pub(crate) const RECORD_SHAPE_UNAVAILABLE: &str =
-    "Git only, record not loaded: the ticket shape file is missing or unreadable.";
+    "The ticket shape file is missing or unreadable.";
 
 pub(crate) const ARCHIVED_RECORD: &str = "Archived execution · read only";

@@ -411,6 +411,12 @@ impl Actor {
             WorkshopRequestPayload::MoveStageSetToDrafts { work_item_id } => Ok(WorkshopResponse::StageSetMovedToDrafts {
                 draft: self.move_stage_set_to_drafts(work_item_id).await?,
             }),
+            WorkshopRequestPayload::GetJustDoItSet => Ok(WorkshopResponse::JustDoItSetFound {
+                set: self.just_do_it_set(None).await?,
+            }),
+            WorkshopRequestPayload::SetJustDoItProvider { provider } => Ok(WorkshopResponse::JustDoItSetFound {
+                set: self.just_do_it_set(Some(provider)).await?,
+            }),
             WorkshopRequestPayload::ArchiveStageSet { work_item_id } => {
                 self.change_stage_set_state(work_item_id, WorkItemState::Active, WorkItemState::Archived).await?;
                 Ok(WorkshopResponse::StageSetStateChanged { work_item_id, state: WorkItemState::Archived })

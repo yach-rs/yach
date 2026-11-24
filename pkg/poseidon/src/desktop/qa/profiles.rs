@@ -77,6 +77,12 @@ impl Profile {
 }
 
 async fn todos(config_dir: &Path, requests: &BusRpcContext) -> Result<(), YachError> {
+    // Just do it tickets come from the built-in set, which needs a harness.
+    crate::workshop::dispatch_set_just_do_it_provider(
+        requests,
+        crate::workshop::SetJustDoItProviderInput { provider: PROVIDER.to_owned() },
+    )
+    .await?;
     everything(config_dir, requests).await?;
     crate::workshop::write_qa_workshop(config_dir).await?;
     let root = current_dir()?.canonicalize()?;
@@ -172,7 +178,6 @@ async fn todos(config_dir: &Path, requests: &BusRpcContext) -> Result<(), YachEr
         CreateJustDoItInput {
             project_id: project.id.clone(),
             title: "PRD 1019: Todo Management".to_owned(),
-            provider: PROVIDER.to_owned(),
             creation_key: None,
             work_instruction: None,
         },
@@ -276,6 +281,12 @@ async fn everything(config_dir: &Path, requests: &BusRpcContext) -> Result<(), Y
 }
 
 async fn dashboard_states(config_dir: &Path, requests: &BusRpcContext) -> Result<(), YachError> {
+    // Just do it tickets come from the built-in set, which needs a harness.
+    crate::workshop::dispatch_set_just_do_it_provider(
+        requests,
+        crate::workshop::SetJustDoItProviderInput { provider: PROVIDER.to_owned() },
+    )
+    .await?;
     onboarded(config_dir, requests).await?;
     let root = current_dir()?.canonicalize()?;
     let projects = dispatch_list_projects(requests, ListProjectsInput {})
@@ -302,7 +313,6 @@ async fn dashboard_states(config_dir: &Path, requests: &BusRpcContext) -> Result
             CreateJustDoItInput {
                 project_id: project.id.clone(),
                 title: title.to_owned(),
-                provider: PROVIDER.to_owned(),
                 creation_key: Some(title.to_owned()),
                 work_instruction: None,
             },
@@ -313,6 +323,12 @@ async fn dashboard_states(config_dir: &Path, requests: &BusRpcContext) -> Result
 }
 
 async fn onboarded(config_dir: &Path, requests: &BusRpcContext) -> Result<(), YachError> {
+    // Just do it tickets come from the built-in set, which needs a harness.
+    crate::workshop::dispatch_set_just_do_it_provider(
+        requests,
+        crate::workshop::SetJustDoItProviderInput { provider: PROVIDER.to_owned() },
+    )
+    .await?;
     let current = dispatch_get_user_state(requests, GetUserStateInput {})
         .await?
         .state;
@@ -340,7 +356,6 @@ async fn onboarded(config_dir: &Path, requests: &BusRpcContext) -> Result<(), Ya
             CreateJustDoItInput {
                 project_id: project.id.clone(),
                 title: title.to_owned(),
-                provider: PROVIDER.to_owned(),
                 creation_key: None,
                 work_instruction: None,
             },

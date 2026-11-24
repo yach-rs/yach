@@ -541,7 +541,6 @@ impl OverlayManager {
             Overlay::TicketFlyover => {
                 let ticket = self.selected_ticket.clone()?;
                 let (domains, bridge, reading) = self.ticket_inputs.clone()?;
-                let config_dir = self.ticket_config_dir.clone();
                 if self
                     .ticket_flyover
                     .as_ref()
@@ -553,7 +552,7 @@ impl OverlayManager {
                 let surface = self
                     .ticket_flyover
                     .get_or_insert_with(|| {
-                        cx.new(|cx| TicketFlyover::new(ticket, domains, bridge, reading, config_dir, window, cx))
+                        cx.new(|cx| TicketFlyover::new(ticket, domains, bridge, reading, window, cx))
                     })
                     .clone();
                 if self.ticket_flyover_events.is_none() {

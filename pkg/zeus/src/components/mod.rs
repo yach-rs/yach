@@ -14,6 +14,7 @@ pub(crate) mod project_store;
 mod provider_mark;
 mod rotation;
 pub(crate) mod sonya_bar;
+pub(crate) mod todo_order;
 
 pub(crate) use app_spinner::{AppSpinner, YACH_MARK};
 pub(crate) use back_button::{Destination, nav_button};

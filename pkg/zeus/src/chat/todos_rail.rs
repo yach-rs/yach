@@ -3,11 +3,13 @@ use gpui::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _,
     Styled as _, Task, Window, div,
 };
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, button::ButtonVariants as _};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::application::shell::services::DomainServices;
+use crate::components::Button;
 use crate::components::marks;
+use crate::components::todo_order::{TodoOrder, ordered};
 use crate::labels::todo as labels;
 use hades::ticket::TicketId;
 use hades::todo::{
@@ -22,6 +24,7 @@ pub(super) struct TodosRail {
     domains: DomainServices,
     todos: Option<StageTodos>,
     expanded: Option<TodoId>,
+    order: TodoOrder,
     generation: u64,
     failed: bool,
     _watch: Task<()>,
@@ -61,6 +64,7 @@ impl TodosRail {
             domains,
             todos: None,
             expanded: None,
+            order: TodoOrder::default(),
             generation: 0,
             failed: false,
             _watch: watch,
@@ -124,15 +128,34 @@ impl Render for TodosRail {
                 .iter()
                 .filter(|todo| todo.progress == TodoProgress::Completed)
                 .count();
-            body = body.child(
-                div()
-                    .text_color(theme.muted_foreground)
-                    .child(labels::rail_subtitle(
-                        &self.name,
-                        &labels::completed_summary(done, stage.todos.len()),
-                    )),
-            );
-            for todo in &stage.todos {
+            let mut switcher = div().flex().items_center().gap_1();
+            for (id, label, order) in [
+                ("todos-order-dependencies", labels::ORDER_DEPENDENCIES, TodoOrder::Dependencies),
+                ("todos-order-title", labels::ORDER_TITLE, TodoOrder::Title),
+            ] {
+                switcher = switcher.child(
+                    Button::new(id)
+                        .ghost()
+                        .xsmall()
+                        .label(label)
+                        .selected(self.order == order)
+                        .on_click(cx.listener(move |rail, _, _, cx| {
+                            rail.order = order;
+                            cx.notify();
+                        })),
+                );
+            }
+            body = body
+                .child(
+                    div()
+                        .text_color(theme.muted_foreground)
+                        .child(labels::rail_subtitle(
+                            &self.name,
+                            &labels::completed_summary(done, stage.todos.len()),
+                        )),
+                )
+                .child(switcher);
+            for todo in ordered(stage, self.order) {
                 let id = todo.id;
                 let color = marks::todo_progress_color(todo.progress, cx);
                 let open = self.expanded == Some(id);

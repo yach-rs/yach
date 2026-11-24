@@ -2,15 +2,13 @@ use aves::flow::FlowExecutionId;
 use aves::utils::database::connect_database;
 
 use crate::gate::{
-    ApprovalBasis, ApproveInput, EvaluateGateInput, GateSudoService, OverrideGateInput, StageOutcomeEvidence,
-    StageRunBasis,
+    ApprovalBasis, ApproveInput, GateSudoService, OverrideGateInput, StageRunBasis,
 };
 use crate::utils::database::open_local_db;
 
 use super::completion::flow_completion;
 use super::types::{
-    ApprovalBehavior, ChildSource, EntryStatus, SequenceDefinition, Ticket, TicketEntry, TicketError, TicketId,
-    TicketState,
+    ApprovalBehavior, EntryStatus, SequenceDefinition, Ticket, TicketError, TicketId, TicketState,
 };
 
 const IS_JUST_DO_IT: &str = include_str!("queries/is_just_do_it.sql");
@@ -37,9 +35,7 @@ pub(crate) async fn interactive_approvable(
         return Ok(false);
     };
     let definition: SequenceDefinition = serde_json::from_str(&row.get::<String>(0)?)?;
-    Ok(
-        matches!(definition, SequenceDefinition::Stage { stage } if !matches!(stage.child, ChildSource::Conversation { .. })),
-    )
+    Ok(matches!(definition, SequenceDefinition::Stage { .. }))
 }
 
 /// Returns false when the stage no longer exists.
@@ -99,29 +95,16 @@ pub(super) async fn approve(
         .iter()
         .find(|entry| entry.stage_number == stage_number)
         .ok_or(TicketError::StageNumberInvalid)?;
-    let SequenceDefinition::Stage { stage } = &entry.definition else {
+    let SequenceDefinition::Stage { .. } = &entry.definition else {
         return Err(TicketError::ApprovalRunMismatch);
     };
-    let execution_id = match run {
-        StageRunBasis::Conversation
-            if matches!(stage.child, ChildSource::Conversation { .. })
-                && matches!(entry.status, EntryStatus::Upcoming | EntryStatus::Running)
-                && entry.child_flow_id.is_none()
-                && entry.execution_id.is_none() =>
-        {
-            ensure_conversation_gate(gate, ticket, entry).await?;
-            None
-        }
-        StageRunBasis::Execution { flow_id, execution_id }
-            if !matches!(stage.child, ChildSource::Conversation { .. })
-                && entry.status == EntryStatus::Running
-                && entry.child_flow_id == Some(flow_id)
-                && entry.execution_id == Some(execution_id) =>
-        {
-            Some(execution_id)
-        }
-        _ => return Err(TicketError::ApprovalRunMismatch),
-    };
+    let StageRunBasis::Execution { flow_id, execution_id } = run;
+    if entry.status != EntryStatus::Running
+        || entry.child_flow_id != Some(flow_id)
+        || entry.execution_id != Some(execution_id)
+    {
+        return Err(TicketError::ApprovalRunMismatch);
+    }
     if approval_behavior(config_dir, &ticket.id, stage_number).await? == ApprovalBehavior::Override {
         gate.override_gate(OverrideGateInput {
             ticket_id: ticket.id.0.clone(),
@@ -130,7 +113,6 @@ pub(super) async fn approve(
         .await?;
         return Ok(());
     }
-    let execution_id = execution_id.ok_or(TicketError::ApprovalRunMismatch)?;
     if !interactive_approvable(config_dir, ticket, stage_number, execution_id).await? {
         let completion = flow_completion(config_dir, execution_id)
             .await?
@@ -154,29 +136,6 @@ pub(super) async fn approve(
             ticket_id,
             stage_number,
             execution_id,
-        },
-    })
-    .await?;
-    Ok(())
-}
-
-/// Ensure the execution-free gate exists without starting the conversation.
-pub(super) async fn ensure_conversation_gate(
-    gate: &dyn GateSudoService,
-    ticket: &Ticket,
-    entry: &TicketEntry,
-) -> Result<(), TicketError> {
-    let SequenceDefinition::Stage { stage } = &entry.definition else {
-        return Err(TicketError::ApprovalRunMismatch);
-    };
-    gate.evaluate_gate(EvaluateGateInput {
-        project_id: ticket.project_id.0.clone(),
-        selection: stage.gate.clone(),
-        evidence: StageOutcomeEvidence {
-            ticket_id: ticket.id.0.clone(),
-            stage_number: entry.stage_number,
-            run: StageRunBasis::Conversation,
-            flow_completed: true,
         },
     })
     .await?;

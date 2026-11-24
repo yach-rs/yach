@@ -247,7 +247,6 @@ fn start(shell: &mut YachUserInterface, provider: String, cx: &mut Context<YachU
             CreateJustDoItInput {
                 project_id: project,
                 title,
-                provider: provider.clone(),
                 creation_key,
                 work_instruction: instruction,
             },

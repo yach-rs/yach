@@ -7631,6 +7631,7 @@ dependencies = [
  "croner",
  "ctap-hid-fido2",
  "ed25519-dalek 3.0.0",
+ "futures-util",
  "getrandom 0.4.3",
  "gif 0.14.2",
  "gix",

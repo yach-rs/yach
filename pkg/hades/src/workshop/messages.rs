@@ -239,6 +239,12 @@ pub enum WorkshopRequestPayload {
     /// Bring an archived set back into the library; its project links are not restored.
     #[operation(name = "restoreStageSet", kind = "mutation", response = StageSetStateChangedOutput, response_variant = "StageSetStateChanged")]
     RestoreStageSet { work_item_id: Uuid },
+    /// The built-in Just do it phase set, created with the chosen harness the first time it is read.
+    #[operation(name = "getJustDoItSet", kind = "query", response = JustDoItSetFoundOutput, response_variant = "JustDoItSetFound")]
+    GetJustDoItSet,
+    /// Set the harness the built-in Just do it phase runs on, as the set's next revision.
+    #[operation(name = "setJustDoItProvider", kind = "mutation", response = JustDoItSetFoundOutput, response_variant = "JustDoItSetFound")]
+    SetJustDoItProvider { provider: String },
     #[operation(name = "listWorkshopResearchers", kind = "query", response = ResearchersListedOutput, response_variant = "ResearchersListed")]
     ListWorkshopResearchers,
     #[operation(name = "openResearcherSession", kind = "mutation", response = ResearcherSessionOpenedOutput, response_variant = "ResearcherSessionOpened")]
@@ -377,6 +383,9 @@ mod responses {
             work_item_id: Uuid,
             state: WorkItemState,
         },
+        JustDoItSetFound {
+            set: LinkedStageSet,
+        },
         ResearchersListed {
             researchers: Vec<ResearcherRow>,
         },
@@ -392,7 +401,7 @@ mod responses {
 }
 pub use responses::{
     ContextLaunchRecordedOutput, ContextLaunchSessionRecordedOutput, DelegatedContextMaterializedOutput,
-    FinishedWorkListedOutput, LinkedContextTeamFoundOutput, LinkedPlacementAppliedOutput, LinkedPlacementFoundOutput,
+    FinishedWorkListedOutput, JustDoItSetFoundOutput, LinkedContextTeamFoundOutput, LinkedPlacementAppliedOutput, LinkedPlacementFoundOutput,
     LinkedPublicationPinFoundOutput, LinkedStageDefinitionsListedOutput, LinksListedOutput, ProjectPatchAppliedOutput,
     ProjectPatchDismissedOutput, ProjectPatchProposedOutput, ProjectPatchesListedOutput, ReadinessCheckedOutput,
     ResearcherSessionOpenedOutput, ResearchersListedOutput, RoomBillEvidenceSubmittedOutput,

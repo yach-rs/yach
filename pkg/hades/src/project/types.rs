@@ -592,7 +592,7 @@ pub enum ProjectError {
     /// The Discuss service needed to move Sonya's session is unavailable.
     #[error("Sonya's session service is unavailable")]
     SonyaServiceUnavailable,
-    /// A ticket conversation cannot be started or used after its ticket stops being active.
+    /// A ticket session cannot be used after its ticket stops being active.
     #[error("This ticket is no longer active.")]
     TicketNotActive,
     /// Ensuring a scope session failed in a composed domain.
@@ -808,8 +808,8 @@ impl ProjectError {
             Self::RotationPayloadConflict => "rotation_payload_conflict",
             Self::Database(_) | Self::Query(_) => "database",
             Self::DispatchContext(_) | Self::Auth(_) | Self::ChannelSend | Self::ChannelReceive => "infrastructure",
-            Self::SonyaServiceUnavailable => "sonya_service_unavailable",
             Self::TicketNotActive => "ticket_not_active",
+            Self::SonyaServiceUnavailable => "sonya_service_unavailable",
             Self::SonyaSession(_) => "sonya_session_failed",
             Self::PeerIdentityMismatch => "peer_identity_mismatch",
             Self::StartOutcomeUnknown => "delegation_start_outcome_unknown",

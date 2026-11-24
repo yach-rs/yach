@@ -441,7 +441,7 @@ impl ChatPage {
                     }
                     if let Some(tickets) = tickets {
                         this.session_links =
-                            super::header::session_links(tickets, associations.as_deref().unwrap_or_default());
+                            super::header::session_links(tickets);
                     }
                     if let (Some(associations), Some(projects)) = (associations, projects) {
                         this.project_links = associations
@@ -451,7 +451,7 @@ impl ChatPage {
                                     .iter()
                                     .find(|project| project.id == project_id.0)
                                     .map(|project| (association.session_id, (project_id, project.name.clone()))),
-                                SonyaScope::Application | SonyaScope::Ticket { .. } => None,
+                                SonyaScope::Application => None,
                             })
                             .collect();
                     }

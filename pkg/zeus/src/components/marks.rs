@@ -424,18 +424,33 @@ fn track_nodes(view: &TicketReadView, cx: &App) -> Vec<(usize, AnyElement)> {
     track
 }
 
-/// Resolves the current semantic color for a todo's progress.
+/// A todo's progress in the stage states every surface shares: not started is upcoming, claimed is current,
+/// submitted waits for approval, and approved or completed reads as done.
+pub(crate) fn todo_mark_state(progress: TodoProgress) -> MarkState {
+    match progress {
+        TodoProgress::Pending => MarkState::Upcoming,
+        TodoProgress::Claimed => MarkState::Running,
+        TodoProgress::Submitted => MarkState::ApprovalDue,
+        TodoProgress::Approved | TodoProgress::Completed => MarkState::Landed,
+    }
+}
+
+/// Resolves the current semantic color for a todo's progress, from the shared stage states.
 #[expect(
     clippy::disallowed_types,
     reason = "Every todo surface shares this one progress-to-role mapping"
 )]
 pub(crate) fn todo_progress_color(progress: TodoProgress, cx: &App) -> gpui::Hsla {
-    let theme = cx.theme();
-    match progress {
-        TodoProgress::Pending => theme.muted_foreground,
-        TodoProgress::Claimed => theme.cyan,
-        TodoProgress::Submitted => theme.magenta,
-        TodoProgress::Approved => theme.blue,
-        TodoProgress::Completed => theme.colors.success,
-    }
+    todo_mark_state(progress).color(cx)
+}
+
+/// One legend entry: a mark exactly as drawn, then its label, as in the status bar's legend.
+pub(crate) fn legend_entry(mark: impl IntoElement, label: &'static str) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .flex_none()
+        .child(mark)
+        .child(label)
 }

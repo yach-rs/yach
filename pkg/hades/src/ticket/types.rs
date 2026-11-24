@@ -46,7 +46,6 @@ pub enum CurrentFactText {
     Cancelling,
     Settling,
     ReviewBlocked,
-    SonyaConversation,
     Approval,
     Working,
     Waiting,
@@ -158,8 +157,6 @@ pub enum StageLaunch {
         flow_id: FlowId,
         execution_id: FlowExecutionId,
     },
-    /// The ticket-owned Sonya conversation.
-    Conversation { session_id: DiscussSessionId },
 }
 
 /// Dashboard group whose ticket order is independently persisted.
@@ -250,7 +247,7 @@ pub struct WorkshopProvenance {
     pub revision: i64,
 }
 
-/// A stage's Flow source or execution-free conversation.
+/// A stage's Flow source.
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ChildSource {
@@ -268,10 +265,6 @@ pub enum ChildSource {
         config: AgentConfig,
     },
     Interactive {
-        config: InteractiveConfig,
-    },
-    /// A ticket-owned conversation that never launches a child Flow.
-    Conversation {
         config: InteractiveConfig,
     },
 }
@@ -719,18 +712,12 @@ pub enum TicketError {
     /// A referenced stage became ineligible before composition.
     #[error("The referenced flow can no longer receive the work instruction.")]
     InstructionIneligibleAtComposition,
-    /// A conversation cannot be composed as a child Flow.
-    #[error("A conversation phase cannot be launched as a flow.")]
-    ConversationNotFlow,
-    /// The shape editor cannot create or alter conversation stages.
-    #[error("Conversation phases cannot be created or changed in the ticket shape editor.")]
-    ConversationShapeCreationNotAllowed,
-    /// A conversation stage has no execution to place on another machine.
-    #[error("A conversation phase cannot be placed on another machine.")]
-    ConversationPlacementLocalOnly,
     /// An instruction-bearing interactive stage cannot run on another machine.
     #[error("An interactive phase with a work instruction must run on this machine.")]
     InteractiveInstructionLocalOnly,
+    /// The built-in Just do it phase set could not be read.
+    #[error("The Just do it phase set could not be read.")]
+    JustDoItSetUnavailable,
     /// A user-workspace stage runs in this machine's project folder.
     #[error("A phase that runs in your project folder must run on this machine.")]
     UserWorkspaceLocalOnly,
@@ -864,10 +851,8 @@ impl TicketError {
             Self::PublicationPinMismatch => "publication_pin_mismatch",
             Self::InstructionIneligible => "instruction_ineligible",
             Self::InstructionIneligibleAtComposition => "instruction_ineligible_at_composition",
-            Self::ConversationNotFlow => "conversation_not_flow",
-            Self::ConversationShapeCreationNotAllowed => "conversation_shape_creation_not_allowed",
-            Self::ConversationPlacementLocalOnly => "conversation_placement_local_only",
             Self::InteractiveInstructionLocalOnly => "interactive_instruction_local_only",
+            Self::JustDoItSetUnavailable => "just_do_it_set_unavailable",
             Self::UserWorkspaceLocalOnly => "user_workspace_local_only",
             Self::SetupNotApproved => "setup_not_approved",
             Self::TitleRequired => "title_required",

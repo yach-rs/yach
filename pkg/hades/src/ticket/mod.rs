@@ -37,7 +37,7 @@ pub use capabilities::{CAPABILITIES_SECTION, CapabilitySettings, CapabilityStore
 pub(crate) use compose::configure_graph_agents;
 #[cfg(feature = "qa")]
 pub use compose::single_node as qa_single_node;
-pub use compose::{InstructionEligibility, instruction_eligibility, publication_child};
+pub use compose::{InstructionEligibility, instruction_eligibility, interactive_child, publication_child};
 pub use messages::{CreateTicketInput, dispatch_create_ticket};
 pub use messages::{ListTicketsInput, dispatch_list_tickets};
 pub use messages::{RefreshStageBaseInput, dispatch_refresh_stage_base};
@@ -70,7 +70,7 @@ pub use messages::{
     dispatch_set_ticket_order, dispatch_set_upcoming_stages, ticket_operation_descriptors_with_root_error,
 };
 pub use read_model::{
-    CurrentFactKind, GateReadView, ReconciliationStatus, ReviewPurpose, ReviewStatus, TicketDetail, TicketReadView,
+    CurrentFactKind, GateReadView, ReconciliationStatus, ReviewPurpose, ReviewStatus, StagePlacementView, TicketDetail, TicketReadView,
 };
 pub use record_levels::RecordDisplayLevel;
 pub use session::SessionDriver;

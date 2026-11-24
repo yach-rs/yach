@@ -15,7 +15,6 @@ use crate::utils::database::open_local_db;
 
 use super::completion::{SequenceEvent, record_snapshot, record_terminal_completion};
 use super::domain::TicketSudoService;
-use super::interactive_node::conversation_instruction_pending;
 use super::launch::{LaunchRecovery, adopt_child, ensure_remote_workspace_intent, recover_child};
 use super::messages::TicketBroadcast;
 use super::messages::{
@@ -24,7 +23,7 @@ use super::messages::{
 };
 use super::storage_error::TicketStorageError;
 use super::types::{
-    ChildSource, EntryStatus, SequenceDefinition, StageIdentity, Ticket, TicketEntry, TicketError, TicketState,
+    EntryStatus, StageIdentity, Ticket, TicketEntry, TicketError, TicketState,
 };
 
 const GET_STAGE_DELEGATION: &str = include_str!("queries/get_stage_delegation.sql");
@@ -143,29 +142,6 @@ where
                     cancelling,
                 )
                 .await?;
-                return Ok(());
-            }
-            if !cancelling && entry.child_flow_id.is_none() && entry.execution_id.is_none()
-                && matches!(&entry.definition, SequenceDefinition::Stage { stage } if matches!(stage.child, ChildSource::Conversation { .. }))
-            {
-                super::engine::process_conversation(config_dir, context, gate.as_ref(), &ticket, broadcasts).await?;
-                let current = dispatch_get_ticket(context, GetTicketInput { ticket_id: ticket.id.clone() }).await?.ticket;
-                let current_entry = current
-                    .entries
-                    .iter()
-                    .find(|entry| entry.stage_number == current.current_stage);
-                // A running conversation is relaunched at startup, or while its instruction is undelivered.
-                let launch = current.state == TicketState::Active
-                    && match current_entry.map(|entry| (&entry.status, entry.stage_number)) {
-                        Some((EntryStatus::Running, _)) => {
-                            startup || conversation_instruction_pending(config_dir, &current).await?
-                        }
-                        Some((EntryStatus::Upcoming, stage_number)) => stage_number > 1,
-                        _ => false,
-                    };
-                if launch {
-                    dispatch_launch_current_stage(context, LaunchCurrentStageInput { ticket_id: ticket.id.clone() }).await?;
-                }
                 return Ok(());
             }
             let Some(flow_id) = entry.child_flow_id else {

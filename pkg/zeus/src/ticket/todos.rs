@@ -12,10 +12,14 @@ use layout::core::geometry::{Point as LayoutPoint, Position};
 use layout::core::style::StyleAttr;
 use layout::std_shapes::shapes::{Arrow, Element, LineEndKind, ShapeKind};
 use layout::topo::layout::VisualGraph;
-use gpui_kit::component::{ActiveTheme as _, tooltip::Tooltip};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, IconName, Sizable as _, scroll::ScrollableElement as _, tooltip::Tooltip,
+};
 
 use crate::application::theme;
 use crate::components::marks;
+use crate::components::marks::legend_entry;
+use crate::labels::status_bar as status_labels;
 use crate::labels::todo as labels;
 use hades::project::canvas::CanvasSurface;
 use hades::todo::{StageTodo, StageTodos, TodoId, TodoProgress};
@@ -111,17 +115,21 @@ impl TodoGraph {
                                 .child(labels::completed_summary(done, stage.todos.len())),
                         ),
                 )
+                .child(legend(cx))
                 .child(body)
                 .into_any_element(),
         )
     }
 }
 
-const NODE_WIDTH: f32 = 200.0;
-const NODE_HEIGHT: f32 = 56.0;
+const NODE_WIDTH: f32 = 224.0;
+/// Room for a two-line title over one status line.
+const NODE_HEIGHT: f32 = 76.0;
 const DETAIL_WIDTH: f32 = 480.0;
 /// The clear space layout-rs keeps around each card, applied on every side.
-const NODE_GAP: f32 = 20.0;
+const NODE_GAP: f32 = 12.0;
+/// The clear space between layers, on each side of a card along the flow.
+const LAYER_GAP: f32 = 36.0;
 
 /// The connected todos as a laid-out DAG, then the todos with no dependencies either way.
 fn graph(
@@ -130,7 +138,7 @@ fn graph(
     vertical: bool,
     on_select: OnSelectTodo,
     cx: &App,
-) -> Stateful<Div> {
+) -> AnyElement {
     let connected = connected(stage);
     let placement = place(stage, &connected, vertical);
     let mut drawing = div()
@@ -138,10 +146,21 @@ fn graph(
         .flex_shrink_0()
         .w(px(placement.width))
         .h(px(placement.height))
-        .child(edge_paths(placement.edges).absolute().top_0().left_0().size_full());
+        .child(
+            edge_paths(
+                &placement,
+                selected.and_then(|id| stage.todos.iter().position(|todo| todo.id == id)),
+                vertical,
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        );
     for (index, card) in placement.cards.iter().enumerate() {
         if let Some((x, y)) = card {
             drawing = drawing.child(div().absolute().left(px(*x)).top(px(*y)).child(node(
+                stage,
                 &stage.todos[index],
                 selected,
                 on_select.clone(),
@@ -160,7 +179,7 @@ fn graph(
     if !isolated.is_empty() {
         let mut group = div().flex().flex_wrap().gap_2();
         for todo in isolated {
-            group = group.child(node(todo, selected, on_select.clone(), cx));
+            group = group.child(node(stage, todo, selected, on_select.clone(), cx));
         }
         graph = graph
             .child(
@@ -170,20 +189,46 @@ fn graph(
             )
             .child(group);
     }
+    // Room under the graph for Kit's horizontal scrollbar, so it never sits on the cards.
     div()
         .id("todo-graph-scroll")
         .when(!vertical, |scroll| scroll.flex_1())
         .min_w_0()
-        .overflow_x_scroll()
+        .pb(px(12.0))
         .child(graph)
+        .overflow_x_scrollbar()
+        .into_any_element()
+}
+
+/// What each card mark means, drawn as the cards draw it, in the status bar's words and order.
+fn legend(cx: &App) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(12.0))
+        .text_size(px(12.0))
+        .text_color(cx.theme().muted_foreground)
+        .child(legend_entry(progress_mark(TodoProgress::Pending, true, cx), status_labels::UPCOMING))
+        .child(legend_entry(progress_mark(TodoProgress::Pending, false, cx), labels::BLOCKED))
+        .child(legend_entry(progress_mark(TodoProgress::Claimed, false, cx), status_labels::CURRENT))
+        .child(legend_entry(progress_mark(TodoProgress::Submitted, false, cx), status_labels::APPROVAL))
+        .child(legend_entry(progress_mark(TodoProgress::Completed, false, cx), status_labels::COMPLETED))
 }
 
 /// Cards placed and edges routed by layout-rs's layered DAG layout, in top-left-origin pixels.
 struct Placement {
     cards: Vec<Option<(f32, f32)>>,
-    edges: Vec<Vec<(LayoutPoint, LayoutPoint)>>,
+    edges: Vec<PlacedEdge>,
     width: f32,
     height: f32,
+}
+
+/// One dependency edge: the todo it leaves, the todo it enters, and the points it passes between them.
+struct PlacedEdge {
+    from: usize,
+    to: usize,
+    via: Vec<(f32, f32)>,
 }
 
 /// Collects the routed edges layout-rs plays back; cards are drawn by GPUI, so the rest is ignored.
@@ -231,12 +276,13 @@ fn place(stage: &StageTodos, connected: &[bool], vertical: bool) -> Placement {
         .map(|(index, _)| {
             connected[index].then(|| {
                 let mut element = Element::create(ShapeKind::new_box(""), StyleAttr::simple(), orientation, size);
-                element.pos = Position::new(
-                    LayoutPoint::zero(),
-                    size,
-                    LayoutPoint::zero(),
-                    LayoutPoint::splat(f64::from(NODE_GAP)),
-                );
+                // Wide gaps along the flow leave room for the curves; siblings within a layer sit close.
+                let halo = if vertical {
+                    LayoutPoint::new(f64::from(NODE_GAP), f64::from(LAYER_GAP))
+                } else {
+                    LayoutPoint::new(f64::from(LAYER_GAP), f64::from(NODE_GAP))
+                };
+                element.pos = Position::new(LayoutPoint::zero(), size, LayoutPoint::zero(), halo);
                 graph.add_node(element)
             })
         })
@@ -285,42 +331,106 @@ fn place(stage: &StageTodos, connected: &[bool], vertical: bool) -> Placement {
             height: 0.0,
         };
     }
+    let shift = |point: LayoutPoint| ((point.x - min.x) as f32, (point.y - min.y) as f32);
+    // Each recorded curve is matched back to its two cards by its ends; only its middle points are kept, as
+    // the ends are redrawn at the cards' ports.
+    let nearest = |point: LayoutPoint| {
+        boxes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, card)| {
+                card.map(|(top_left, bottom_right)| {
+                    let dx = (top_left.x - point.x).max(point.x - bottom_right.x).max(0.0);
+                    let dy = (top_left.y - point.y).max(point.y - bottom_right.y).max(0.0);
+                    (index, dx * dx + dy * dy)
+                })
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(index, _)| index)
+    };
+    let depends: HashSet<_> = stage
+        .dependencies
+        .iter()
+        .filter_map(|edge| Some((*indices.get(&edge.depends_on)?, *indices.get(&edge.todo_id)?)))
+        .collect();
+    let edges = recorder
+        .edges
+        .into_iter()
+        .filter_map(|path| {
+            let anchors: Vec<_> = std::iter::once(path[0].0)
+                .chain(path.iter().skip(1).map(|pair| pair.1))
+                .collect();
+            let (mut from, mut to) = (nearest(*anchors.first()?)?, nearest(*anchors.last()?)?);
+            let mut via: Vec<_> = anchors[1..anchors.len() - 1].iter().map(|point| shift(*point)).collect();
+            // A cycle's edge may come back reversed; keep the dependency's direction.
+            if !depends.contains(&(from, to)) && depends.contains(&(to, from)) {
+                (from, to) = (to, from);
+                via.reverse();
+            }
+            (from != to).then_some(PlacedEdge { from, to, via })
+        })
+        .collect();
     Placement {
         cards: boxes
             .iter()
-            .map(|card| card.map(|(top_left, _)| ((top_left.x - min.x) as f32, (top_left.y - min.y) as f32)))
+            .map(|card| card.map(|(top_left, _)| shift(top_left)))
             .collect(),
-        edges: recorder
-            .edges
-            .into_iter()
-            .map(|path| path.into_iter().map(|(a, b)| (a.sub(min), b.sub(min))).collect())
-            .collect(),
+        edges,
         width: (max.x - min.x) as f32,
         height: (max.y - min.y) as f32,
     }
 }
 
-/// Paints layout-rs's routed edges: the first pair is a start and its exit control, then each pair is an entry
-/// control and an end, the following curve's first control mirroring the previous one (SVG `C`, then `S`).
-fn edge_paths(edges: Vec<Vec<(LayoutPoint, LayoutPoint)>>) -> Canvas<()> {
+/// Draws each edge from the dependency's outgoing side to the dependent's incoming side through its routed middle
+/// points, every segment leaving and arriving along the flow. Edges touching the selected todo draw on top in the
+/// selection colour.
+fn edge_paths(placement: &Placement, selected: Option<usize>, vertical: bool) -> Canvas<()> {
+    let ports = |index: usize, outgoing: bool| {
+        let (x, y) = placement.cards[index].unwrap_or_default();
+        match (vertical, outgoing) {
+            (false, true) => (x + NODE_WIDTH, y + NODE_HEIGHT / 2.0),
+            (false, false) => (x, y + NODE_HEIGHT / 2.0),
+            (true, true) => (x + NODE_WIDTH / 2.0, y + NODE_HEIGHT),
+            (true, false) => (x + NODE_WIDTH / 2.0, y),
+        }
+    };
+    let routes: Vec<(bool, Vec<(f32, f32)>)> = placement
+        .edges
+        .iter()
+        .map(|edge| {
+            let points = std::iter::once(ports(edge.from, true))
+                .chain(edge.via.iter().copied())
+                .chain(std::iter::once(ports(edge.to, false)))
+                .collect();
+            (selected.is_some_and(|index| index == edge.from || index == edge.to), points)
+        })
+        .collect();
     canvas(
         |_, _, _| {},
         move |bounds, _, window, cx| {
-            let at = |point: LayoutPoint| bounds.origin + gpui::point(px(point.x as f32), px(point.y as f32));
-            let mut path = PathBuilder::stroke(px(1.0));
-            for edge in &edges {
-                path.move_to(at(edge[0].0));
-                let mut control = edge[0].1;
-                let mut end = edge[0].0;
-                for (index, &(entry, next)) in edge.iter().enumerate().skip(1) {
-                    let exit = if index == 1 { control } else { end.scale(2.0).sub(control) };
-                    path.cubic_bezier_to(at(next), at(exit), at(entry));
-                    control = entry;
-                    end = next;
+            let at = |(x, y): (f32, f32)| bounds.origin + gpui::point(px(x), px(y));
+            for (highlighted, width, color) in [
+                (false, 1.0, cx.theme().border),
+                (true, 1.5, cx.theme().blue),
+            ] {
+                let mut path = PathBuilder::stroke(px(width));
+                for (_, points) in routes.iter().filter(|(touches, _)| *touches == highlighted) {
+                    path.move_to(at(points[0]));
+                    for pair in points.windows(2) {
+                        let ((ax, ay), (bx, by)) = (pair[0], pair[1]);
+                        let (a, b) = if vertical {
+                            let bend = (by - ay) / 2.0;
+                            ((ax, ay + bend), (bx, by - bend))
+                        } else {
+                            let bend = (bx - ax) / 2.0;
+                            ((ax + bend, ay), (bx - bend, by))
+                        };
+                        path.cubic_bezier_to(at(pair[1]), at(a), at(b));
+                    }
                 }
-            }
-            if let Ok(path) = path.build() {
-                window.paint_path(path, cx.theme().border);
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
             }
         },
     )
@@ -339,40 +449,137 @@ fn connected(stage: &StageTodos) -> Vec<bool> {
     stage.todos.iter().map(|todo| linked.contains(&todo.id)).collect()
 }
 
-fn node(todo: &StageTodo, selected: Option<TodoId>, on_select: OnSelectTodo, cx: &App) -> Stateful<Div> {
+/// One todo card: its state mark, number and title up to two lines, then a quiet line naming what a blocked todo
+/// waits on and who owns it, when there is either. Finished todos recede.
+fn node(
+    stage: &StageTodos,
+    todo: &StageTodo,
+    selected: Option<TodoId>,
+    on_select: OnSelectTodo,
+    cx: &App,
+) -> Stateful<Div> {
     let theme = cx.theme();
     let id = todo.id;
-    let title = todo.title.clone();
+    let is_selected = selected == Some(id);
+    let done = todo.progress == TodoProgress::Completed;
+    let (number, title) = split_number(&todo.title);
+    let unmet: Vec<String> = stage
+        .dependencies
+        .iter()
+        .filter(|edge| edge.todo_id == id)
+        .filter_map(|edge| stage.todos.iter().find(|other| other.id == edge.depends_on))
+        .filter(|other| other.progress != TodoProgress::Completed)
+        .map(|other| {
+            let (number, title) = split_number(&other.title);
+            number.unwrap_or(title).to_owned()
+        })
+        .collect();
+    let ready = todo.progress == TodoProgress::Pending && unmet.is_empty();
+    // The mark and its colour carry the state; words appear only for what they can't show: what a blocked
+    // todo waits on, and who owns it.
+    let waits = (todo.progress == TodoProgress::Pending && !ready).then(|| labels::waits_on(&unmet));
+    let owner = todo
+        .payload
+        .get("owner")
+        .and_then(serde_json::Value::as_str)
+        .filter(|owner| !owner.is_empty());
+    let status = match (waits, owner) {
+        (Some(waits), Some(owner)) => Some(labels::with_owner(&waits, owner)),
+        (Some(waits), None) => Some(waits),
+        (None, Some(owner)) => Some(owner.to_owned()),
+        (None, None) => None,
+    };
+    let full_title = todo.title.clone();
     div()
         .id(id.0.to_string())
         .cursor_pointer()
         .w(px(NODE_WIDTH))
         .h(px(NODE_HEIGHT))
         .overflow_hidden()
-        .p_2()
-        .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+        .px(px(10.0))
+        .py(px(8.0))
+        .flex()
+        .flex_col()
+        .justify_between()
         .border_1()
-        .border_color(if selected == Some(id) { theme.blue } else { theme.border })
+        .border_color(if is_selected { theme.blue } else { theme.border })
         .rounded(px(4.0))
-        .when(selected == Some(id), |card| card.bg(theme.secondary))
+        // Opaque, so an edge passing behind a card never shows through it.
+        .bg(if is_selected { theme.secondary } else { theme.background })
+        .hover({
+            let hover = theme.muted_foreground;
+            move |card| card.border_color(hover)
+        })
+        .tooltip(move |window, cx| Tooltip::new(full_title.clone()).build(window, cx))
         .child(
             div()
                 .flex()
-                .min_w_0()
-                .gap_1()
-                .child(
-                    progress_text(todo.progress, cx)
+                .items_start()
+                .gap(px(8.0))
+                .child(div().flex_none().mt(px(4.0)).child(progress_mark(todo.progress, ready, cx)))
+                .children(number.map(|number| {
+                    div()
                         .flex_none()
-                        .child(labels::progress_mark(todo.progress)),
-                )
-                .child(div().min_w_0().truncate().child(todo.title.clone())),
+                        .text_size(px(12.0))
+                        .line_height(px(18.0))
+                        .text_color(theme.muted_foreground)
+                        .child(theme::mono_text(number.to_owned()))
+                }))
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_size(px(13.0))
+                        .line_height(px(18.0))
+                        .line_clamp(2)
+                        .text_color(if done { theme.muted_foreground } else { theme.foreground })
+                        .child(title.to_owned()),
+                ),
         )
-        .child(
-            progress_text(todo.progress, cx)
-                .pl_4()
-                .child(labels::progress_label(todo.progress)),
-        )
+        .children(status.map(|status| {
+            div()
+                .pl(px(18.0))
+                .text_size(px(12.0))
+                .truncate()
+                .text_color(theme.muted_foreground)
+                .child(status)
+        }))
         .on_click(move |_, window, cx| on_select(id, window, cx))
+}
+
+/// Splits a leading todo number such as `01` off its title, so the number can sit in the code face.
+fn split_number(title: &str) -> (Option<&str>, &str) {
+    match title.split_once(' ') {
+        Some((number, rest)) if !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()) => {
+            (Some(number), rest)
+        }
+        _ => (None, title),
+    }
+}
+
+/// The card's state mark in the shared stage colours, drawn rather than typed: an upcoming ring (dashed while it
+/// waits on others), a current ring with a centre, an approval dot, and a completed check.
+fn progress_mark(progress: TodoProgress, ready: bool, cx: &App) -> AnyElement {
+    let color = marks::todo_progress_color(progress, cx);
+    let ring = || div().size(px(10.0)).rounded_full().border_1().border_color(color);
+    match progress {
+        TodoProgress::Completed => Icon::new(IconName::CircleCheck)
+            .with_size(px(12.0))
+            .text_color(color)
+            .into_any_element(),
+        TodoProgress::Pending if ready => ring().into_any_element(),
+        TodoProgress::Pending => ring().border_dashed().into_any_element(),
+        TodoProgress::Claimed => ring()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(div().size(px(4.0)).rounded_full().bg(color))
+            .into_any_element(),
+        TodoProgress::Submitted | TodoProgress::Approved => div()
+            .size(px(10.0))
+            .rounded_full()
+            .bg(color)
+            .into_any_element(),
+    }
 }
 
 fn progress_text(progress: TodoProgress, cx: &App) -> Div {

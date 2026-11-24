@@ -22,6 +22,7 @@ use hades::ticket::{
 use hermes::DiscussBridge;
 use {
     crate::components::marks::MARK_LEGEND_ORDER, crate::components::marks::MarkState,
+    crate::components::marks::legend_entry,
     crate::components::marks::entry_mark_state, crate::components::masthead::Masthead,
 };
 
@@ -341,15 +342,7 @@ impl Render for StatusBar {
                 MarkState::Warning => labels::CURRENT,
                 MarkState::Unavailable => labels::STAGES_UNAVAILABLE,
             };
-            bar = bar.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .flex_none()
-                    .child(dot(state, cx))
-                    .child(label),
-            );
+            bar = bar.child(legend_entry(dot(state, cx), label));
         }
 
         let (sonya, agent_state, sessions) = match &self.facts.agents {

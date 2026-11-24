@@ -15,7 +15,7 @@ use hades::project::{
 use hades::publishing::OperationStatus;
 use hades::ticket::{
     ChildSource, EntryStatus, FinishedStage, GetTicketDetailInput, LaunchCurrentStageInput, SequenceDefinition, Ticket,
-    TicketDetail, TicketId, TicketState, dispatch_get_ticket_detail, dispatch_launch_current_stage,
+    TicketDetail, TicketError, TicketId, TicketState, dispatch_get_ticket_detail, dispatch_launch_current_stage,
 };
 use hades::user::{GetUserStateInput, dispatch_get_user_state};
 use {
@@ -262,12 +262,15 @@ impl View {
         }
     }
 
-    fn publish(&mut self, cx: &mut Context<Self>) {
+    fn publish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.busy || publication_reason(&self.detail.view.ticket).is_some() {
             return;
         }
         let requests = self.domains.requests.clone();
         let ticket_id = self.detail.view.ticket.id.clone();
+        let approval_ticket = ticket_id.clone();
+        let approval_project = self.detail.view.ticket.project_id.clone();
+        let approval_domains = self.domains.clone();
         let project_id = self.detail.view.ticket.project_id.0.clone();
         let task = self.domains.runtime.spawn(async move {
             let detail = dispatch_get_ticket_detail(
@@ -289,23 +292,30 @@ impl View {
             if let Some(reason) = publication_reason(&detail.view.ticket) {
                 return Err(reason);
             }
-            dispatch_launch_current_stage(&requests, LaunchCurrentStageInput { ticket_id })
-                .await
-                .map(|_| ())
-                .map_err(|_| labels::PUBLISH_FAILED)
+            match dispatch_launch_current_stage(&requests, LaunchCurrentStageInput { ticket_id }).await {
+                Ok(_) => Ok(false),
+                Err(TicketError::SetupNotApproved) => Ok(true),
+                Err(_) => Err(labels::PUBLISH_FAILED),
+            }
         });
         self.state.busy = true;
         self.state.notice = None;
         cx.notify();
-        cx.spawn(async move |weak, cx| {
+        cx.spawn_in(window, async move |weak, cx| {
             let result = task.await;
-            let _ = weak.update(cx, |view, cx| {
+            let _ = weak.update_in(cx, |view, window, cx| {
                 view.state.busy = false;
-                view.state.notice = Some(match result {
-                    Ok(Ok(())) => labels::PUBLISH_PENDING,
-                    Ok(Err(reason)) => reason,
-                    Err(_) => labels::PUBLISH_FAILED,
-                });
+                view.state.notice = match result {
+                    Ok(Ok(true)) => {
+                        crate::project::workspace_setup::open(
+                            window, cx, approval_domains, approval_project, Some(approval_ticket),
+                        );
+                        None
+                    }
+                    Ok(Ok(false)) => Some(labels::PUBLISH_PENDING),
+                    Ok(Err(reason)) => Some(reason),
+                    Err(_) => Some(labels::PUBLISH_FAILED),
+                };
                 cx.notify();
             });
         })
@@ -483,7 +493,7 @@ impl Render for View {
                     .label(labels::PUBLISH)
                     .disabled(self.state.busy)
                     .primary()
-                    .on_click(cx.listener(|view, _, _, cx| view.publish(cx))),
+                     .on_click(cx.listener(|view, _, window, cx| view.publish(window, cx))),
             );
         } else {
             body = body

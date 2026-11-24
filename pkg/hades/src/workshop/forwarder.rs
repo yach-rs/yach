@@ -80,6 +80,8 @@ pub(super) async fn expected_submitter(
         | WorkshopRequestPayload::SwitchWork { .. }
         | WorkshopRequestPayload::ListWorkshopResearchers
         | WorkshopRequestPayload::ListStageDrafts
+        | WorkshopRequestPayload::GetJustDoItSet
+        | WorkshopRequestPayload::SetJustDoItProvider { .. }
         | WorkshopRequestPayload::SaveStageSet { .. }
         | WorkshopRequestPayload::DismissStageDraft { .. }
         | WorkshopRequestPayload::MoveStageSetToDrafts { .. }

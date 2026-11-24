@@ -69,11 +69,6 @@ pub(super) async fn set(
             Some(machine)
         }
     };
-    if target.is_some()
-        && matches!(&entry.definition, SequenceDefinition::Stage { stage } if matches!(stage.child, ChildSource::Conversation { .. }))
-    {
-        return Err(TicketError::ConversationPlacementLocalOnly);
-    }
     if target.is_some() && entry.definition.user_workspace() {
         return Err(TicketError::UserWorkspaceLocalOnly);
     }

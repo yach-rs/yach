@@ -476,6 +476,8 @@ pub enum LaunchFailure {
     LandingLost,
     /// The project's workspace setup has commands the user has not approved yet.
     SetupNotApproved,
+    /// An approved workspace setup command failed before the phase started.
+    SetupFailed,
 }
 
 /// Close reason is distinct from the status of the final child.

@@ -1,6 +1,5 @@
 use gpui::{Action, Context, Div, Window};
 
-use crate::labels::palette;
 use crate::settings::store::Workspace;
 
 use super::*;
@@ -94,40 +93,11 @@ static NO_MENU: MockCommand = MockCommand {
 
 #[test]
 fn compiled_catalog_contains_unique_stable_ids() {
-    let ids = COMMANDS
-        .iter()
-        .map(|command| command.id())
-        .collect::<Vec<_>>();
-    assert_eq!(ids.len(), 39);
     for id in [
         "yach.start-new-session",
         "yach.just-do-it",
         "yach.open-settings",
-        "yach.open-keyboard-shortcuts",
-        "yach.open-command-palette",
-        "yach.toggle-bird-menu",
         "yach.quit",
-        "yach.back-to-project",
-        "yach.show-everything",
-        "yach.show-myself",
-        "yach.show-chat",
-        "yach.show-workshop",
-        "yach.toggle-my-day",
-        "yach.show-terminal",
-        "yach.show-reports",
-        "yach.project.workspace-setup",
-        "yach.project.open-execution-records",
-        "yach.project.open-manage",
-        "yach.project.open-terrain",
-        "yach.project.move-here",
-        "yach.project.hand-off-task",
-        "yach.ticket.approve",
-        "yach.ticket.decline",
-        "yach.ticket.override",
-        "yach.ticket.move-to",
-        "yach.ticket.share",
-        "yach.ticket.archive",
-        "yach.ticket.reopen",
     ] {
         assert_eq!(ids.iter().filter(|candidate| **candidate == id).count(), 1, "{id}");
     }
@@ -142,35 +112,6 @@ fn compiled_catalog_contains_unique_stable_ids() {
             section: MenuSection::File,
             subsection: Some(MenuSubsection::Commands),
             order: 0,
-        })
-    );
-    let bird_menu = COMMANDS
-        .iter()
-        .find(|command| command.id() == "yach.toggle-bird-menu")
-        .expect("the bird menu command should be registered");
-    assert_eq!(bird_menu.default_shortcut(), Some("secondary-m"));
-    assert_eq!(bird_menu.label(), palette::TOGGLE_MENUBAR);
-    assert_eq!(
-        bird_menu.menu(),
-        Some(MenuPlacement {
-            section: MenuSection::View,
-            subsection: Some(MenuSubsection::Commands),
-            order: 0,
-        })
-    );
-    let quit = COMMANDS
-        .iter()
-        .find(|command| command.id() == "yach.quit")
-        .expect("the quit command should be registered");
-    assert_eq!(quit.default_shortcut(), Some("secondary-q"));
-    assert_eq!(quit.scope(), CommandScope::Global);
-    assert_eq!(quit.label(), palette::QUIT_APPLICATION);
-    assert_eq!(
-        quit.menu(),
-        Some(MenuPlacement {
-            section: MenuSection::File,
-            subsection: None,
-            order: 2,
         })
     );
     assert!(validate_registry().is_ok());

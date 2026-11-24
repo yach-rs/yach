@@ -640,7 +640,7 @@ pub(crate) fn stage_placement(
     facts: &CertificationFacts,
     detail: &TicketDetail,
     stage_number: u32,
-    move_to: AnyElement,
+    move_to: Option<AnyElement>,
     cx: &App,
 ) -> Div {
     let section = div()
@@ -656,7 +656,7 @@ pub(crate) fn stage_placement(
             .iter()
             .find(|stage| stage.stage_number == stage_number)
     }) else {
-        return section.child(labels::STAGES_UNAVAILABLE).child(move_to);
+        return section.child(labels::STAGES_UNAVAILABLE).children(move_to);
     };
     let local = status.map(|status| &status.inventory.local);
     let local_id = local
@@ -691,5 +691,5 @@ pub(crate) fn stage_placement(
                 .delegation_id
                 .map(|_| delegation_line(stage.delegation_phase)),
         )
-        .child(div().pt_2().flex().child(move_to))
+        .children(move_to.map(|actions| div().pt_2().flex().child(actions)))
 }

@@ -24,7 +24,7 @@ use crate::project::workspace::{
 use crate::project::{
     EnsureMode, EnsureSonyaScopeSessionInput, GetProjectInput, LaunchDelegatedStageInput, ListWorkspaceSetupInput,
     ProjectError, ProjectLandingState, ProjectSudoService, ProjectWorkspaceIntent, ReadStageLandingInput,
-    SaveWorkspaceIntentInput, SonyaScope, dispatch_ensure_sonya_scope_session, dispatch_get_project,
+    SaveWorkspaceIntentInput, SonyaScope, WorkspaceError, dispatch_ensure_sonya_scope_session, dispatch_get_project,
     dispatch_list_workspace_setup,
 };
 use crate::utils::database::open_local_db;
@@ -387,7 +387,14 @@ pub(super) async fn record_failure(
     error: &TicketError,
 ) -> Result<(), TicketError> {
     let failure = match error {
-        TicketError::StartFailed(_) => LaunchFailure::StartRejected,
+        TicketError::StartFailed(error) => match error.as_ref() {
+            FlowError::AppWorkspaceTakeoff { source } => match source.downcast_ref::<WorkspaceError>() {
+                Some(WorkspaceError::SetupCommandFailed { .. }) => LaunchFailure::SetupFailed,
+                Some(WorkspaceError::SetupNotApproved { .. }) => LaunchFailure::SetupNotApproved,
+                _ => LaunchFailure::StartRejected,
+            },
+            _ => LaunchFailure::StartRejected,
+        },
         TicketError::Session(_) => LaunchFailure::FlowOperation,
         TicketError::ProjectValidation(_) | TicketError::ProjectNotFound => LaunchFailure::Workspace,
         TicketError::LandingRequired => LaunchFailure::LandingUnavailable,

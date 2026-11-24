@@ -30,6 +30,7 @@ dirs = { workspace = true }
 gif = { workspace = true }
 gpui = { workspace = true }
 gpui-kit = { workspace = true }
+layout-rs = { workspace = true }
 gpui_platform = { workspace = true }
 image = { workspace = true }
 image-webp = { workspace = true }

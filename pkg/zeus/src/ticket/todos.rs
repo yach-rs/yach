@@ -1,10 +1,17 @@
-use std::{collections::HashMap, rc::Rc};
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AnyElement, App, Canvas, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, PathBuilder, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, px,
 };
+use layout::core::base::Orientation;
+use layout::core::format::{ClipHandle, RenderBackend};
+use layout::core::geometry::{Point as LayoutPoint, Position};
+use layout::core::style::StyleAttr;
+use layout::std_shapes::shapes::{Arrow, Element, LineEndKind, ShapeKind};
+use layout::topo::layout::VisualGraph;
 use gpui_kit::component::{ActiveTheme as _, tooltip::Tooltip};
 
 use crate::application::theme;
@@ -113,8 +120,10 @@ impl TodoGraph {
 const NODE_WIDTH: f32 = 200.0;
 const NODE_HEIGHT: f32 = 56.0;
 const DETAIL_WIDTH: f32 = 480.0;
+/// The clear space layout-rs keeps around each card, applied on every side.
+const NODE_GAP: f32 = 20.0;
 
-/// Lay nodes out on a fixed grid so connector endpoints follow the cards.
+/// The connected todos as a laid-out DAG, then the todos with no dependencies either way.
 fn graph(
     stage: &StageTodos,
     selected: Option<TodoId>,
@@ -122,80 +131,16 @@ fn graph(
     on_select: OnSelectTodo,
     cx: &App,
 ) -> Stateful<Div> {
-    let (depths, connected) = layering(stage);
-    let mut counts = vec![0usize; stage.todos.len() + 1];
-    let mut positions = vec![None; stage.todos.len()];
-    let mut isolated = Vec::new();
-    let mut width = 0.0f32;
-    let mut height = 0.0f32;
-    for (index, todo) in stage.todos.iter().enumerate() {
-        if !connected[index] {
-            isolated.push(todo);
-            continue;
-        }
-        let depth = depths[index];
-        let slot = counts[depth];
-        counts[depth] += 1;
-        let (x, y) = if vertical {
-            (slot as f32 * 212.0, depth as f32 * 88.0)
-        } else {
-            (depth as f32 * 248.0, slot as f32 * 72.0)
-        };
-        positions[index] = Some((x, y));
-        width = width.max(x + NODE_WIDTH);
-        height = height.max(y + NODE_HEIGHT);
-    }
-    let indices: HashMap<_, _> = stage
-        .todos
-        .iter()
-        .enumerate()
-        .map(|(index, todo)| (todo.id, index))
-        .collect();
-    let mut drawing = div().relative().flex_shrink_0().w(px(width)).h(px(height));
-    for edge in &stage.dependencies {
-        let Some(&(from_x, from_y)) = indices
-            .get(&edge.depends_on)
-            .and_then(|index| positions[*index].as_ref())
-        else {
-            continue;
-        };
-        let Some(&(to_x, to_y)) = indices
-            .get(&edge.todo_id)
-            .and_then(|index| positions[*index].as_ref())
-        else {
-            continue;
-        };
-        let (start_x, start_y, end_x, end_y) = if vertical {
-            (
-                from_x + NODE_WIDTH / 2.0,
-                from_y + NODE_HEIGHT,
-                to_x + NODE_WIDTH / 2.0,
-                to_y,
-            )
-        } else {
-            (
-                from_x + NODE_WIDTH,
-                from_y + NODE_HEIGHT / 2.0,
-                to_x,
-                to_y + NODE_HEIGHT / 2.0,
-            )
-        };
-        if vertical {
-            let middle = (start_y + end_y) / 2.0;
-            drawing = drawing
-                .child(rule(start_x, start_y, start_x, middle, cx))
-                .child(rule(start_x, middle, end_x, middle, cx))
-                .child(rule(end_x, middle, end_x, end_y, cx));
-        } else {
-            let middle = (start_x + end_x) / 2.0;
-            drawing = drawing
-                .child(rule(start_x, start_y, middle, start_y, cx))
-                .child(rule(middle, start_y, middle, end_y, cx))
-                .child(rule(middle, end_y, end_x, end_y, cx));
-        }
-    }
-    for (index, position) in positions.iter().enumerate() {
-        if let Some((x, y)) = position {
+    let connected = connected(stage);
+    let placement = place(stage, &connected, vertical);
+    let mut drawing = div()
+        .relative()
+        .flex_shrink_0()
+        .w(px(placement.width))
+        .h(px(placement.height))
+        .child(edge_paths(placement.edges).absolute().top_0().left_0().size_full());
+    for (index, card) in placement.cards.iter().enumerate() {
+        if let Some((x, y)) = card {
             drawing = drawing.child(div().absolute().left(px(*x)).top(px(*y)).child(node(
                 &stage.todos[index],
                 selected,
@@ -204,6 +149,13 @@ fn graph(
             )));
         }
     }
+    let isolated: Vec<_> = stage
+        .todos
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !connected[*index])
+        .map(|(_, todo)| todo)
+        .collect();
     let mut graph = div().flex().flex_col().gap_3().child(drawing);
     if !isolated.is_empty() {
         let mut group = div().flex().flex_wrap().gap_2();
@@ -226,45 +178,165 @@ fn graph(
         .child(graph)
 }
 
-/// A one-pixel orthogonal connector segment, as in the stage strip.
-fn rule(x1: f32, y1: f32, x2: f32, y2: f32, cx: &App) -> Div {
-    div()
-        .absolute()
-        .left(px(x1.min(x2)))
-        .top(px(y1.min(y2)))
-        .w(px((x2 - x1).abs().max(1.0)))
-        .h(px((y2 - y1).abs().max(1.0)))
-        .bg(cx.theme().border)
+/// Cards placed and edges routed by layout-rs's layered DAG layout, in top-left-origin pixels.
+struct Placement {
+    cards: Vec<Option<(f32, f32)>>,
+    edges: Vec<Vec<(LayoutPoint, LayoutPoint)>>,
+    width: f32,
+    height: f32,
 }
 
-fn layering(stage: &StageTodos) -> (Vec<usize>, Vec<bool>) {
+/// Collects the routed edges layout-rs plays back; cards are drawn by GPUI, so the rest is ignored.
+#[derive(Default)]
+struct EdgeRecorder {
+    edges: Vec<Vec<(LayoutPoint, LayoutPoint)>>,
+}
+
+impl RenderBackend for EdgeRecorder {
+    fn draw_rect(&mut self, _: LayoutPoint, _: LayoutPoint, _: &StyleAttr, _: Option<String>, _: Option<ClipHandle>) {}
+    fn draw_line(&mut self, _: LayoutPoint, _: LayoutPoint, _: &StyleAttr, _: Option<String>) {}
+    fn draw_circle(&mut self, _: LayoutPoint, _: LayoutPoint, _: &StyleAttr, _: Option<String>) {}
+    fn draw_text(&mut self, _: LayoutPoint, _: &str, _: &StyleAttr) {}
+    fn draw_arrow(
+        &mut self,
+        path: &[(LayoutPoint, LayoutPoint)],
+        _: bool,
+        _: (bool, bool),
+        _: &StyleAttr,
+        _: Option<String>,
+        _: &str,
+    ) {
+        if path.len() >= 2 {
+            self.edges.push(path.to_vec());
+        }
+    }
+    fn create_clip(&mut self, _: LayoutPoint, _: LayoutPoint, _: usize) -> ClipHandle {
+        0
+    }
+}
+
+/// Lays the connected todos out left to right (top to bottom in the flyover), edges from dependency to dependent.
+fn place(stage: &StageTodos, connected: &[bool], vertical: bool) -> Placement {
+    let orientation = if vertical {
+        Orientation::TopToBottom
+    } else {
+        Orientation::LeftToRight
+    };
+    let mut graph = VisualGraph::new(orientation);
+    let size = LayoutPoint::new(f64::from(NODE_WIDTH), f64::from(NODE_HEIGHT));
+    let handles: Vec<_> = stage
+        .todos
+        .iter()
+        .enumerate()
+        .map(|(index, _)| {
+            connected[index].then(|| {
+                let mut element = Element::create(ShapeKind::new_box(""), StyleAttr::simple(), orientation, size);
+                element.pos = Position::new(
+                    LayoutPoint::zero(),
+                    size,
+                    LayoutPoint::zero(),
+                    LayoutPoint::splat(f64::from(NODE_GAP)),
+                );
+                graph.add_node(element)
+            })
+        })
+        .collect();
     let indices: HashMap<_, _> = stage
         .todos
         .iter()
         .enumerate()
         .map(|(index, todo)| (todo.id, index))
         .collect();
-    let edges: Vec<_> = stage
-        .dependencies
+    for edge in &stage.dependencies {
+        let from = indices.get(&edge.depends_on).and_then(|index| handles[*index]);
+        let to = indices.get(&edge.todo_id).and_then(|index| handles[*index]);
+        if let (Some(from), Some(to)) = (from, to) {
+            let arrow = Arrow {
+                end: LineEndKind::None,
+                ..Arrow::default()
+            };
+            graph.add_edge(arrow, from, to);
+        }
+    }
+    let mut recorder = EdgeRecorder::default();
+    if graph.num_nodes() > 0 {
+        graph.do_it(false, false, false, &mut recorder);
+    }
+    let boxes: Vec<_> = handles
         .iter()
-        .filter_map(|edge| Some((*indices.get(&edge.depends_on)?, *indices.get(&edge.todo_id)?)))
+        .map(|handle| handle.map(|handle| graph.pos(handle).bbox(false)))
         .collect();
-    let mut depths = vec![0usize; stage.todos.len()];
-    let mut connected = vec![false; stage.todos.len()];
-    for &(from, to) in &edges {
-        connected[from] = true;
-        connected[to] = true;
+    // Shift everything so the drawing starts at the origin.
+    let points = boxes
+        .iter()
+        .flatten()
+        .flat_map(|(top_left, bottom_right)| [*top_left, *bottom_right])
+        .chain(recorder.edges.iter().flatten().flat_map(|(a, b)| [*a, *b]));
+    let (mut min, mut max) = (LayoutPoint::splat(f64::MAX), LayoutPoint::splat(f64::MIN));
+    for point in points {
+        min = LayoutPoint::new(min.x.min(point.x), min.y.min(point.y));
+        max = LayoutPoint::new(max.x.max(point.x), max.y.max(point.y));
     }
-    for _ in 0..stage.todos.len() {
-        let previous = depths.clone();
-        for &(from, to) in &edges {
-            depths[to] = depths[to].max((previous[from] + 1).min(stage.todos.len()));
-        }
-        if previous == depths {
-            break;
+    if min.x > max.x {
+        return Placement {
+            cards: vec![None; stage.todos.len()],
+            edges: Vec::new(),
+            width: 0.0,
+            height: 0.0,
+        };
+    }
+    Placement {
+        cards: boxes
+            .iter()
+            .map(|card| card.map(|(top_left, _)| ((top_left.x - min.x) as f32, (top_left.y - min.y) as f32)))
+            .collect(),
+        edges: recorder
+            .edges
+            .into_iter()
+            .map(|path| path.into_iter().map(|(a, b)| (a.sub(min), b.sub(min))).collect())
+            .collect(),
+        width: (max.x - min.x) as f32,
+        height: (max.y - min.y) as f32,
+    }
+}
+
+/// Paints layout-rs's routed edges: the first pair is a start and its exit control, then each pair is an entry
+/// control and an end, the following curve's first control mirroring the previous one (SVG `C`, then `S`).
+fn edge_paths(edges: Vec<Vec<(LayoutPoint, LayoutPoint)>>) -> Canvas<()> {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, cx| {
+            let at = |point: LayoutPoint| bounds.origin + gpui::point(px(point.x as f32), px(point.y as f32));
+            let mut path = PathBuilder::stroke(px(1.0));
+            for edge in &edges {
+                path.move_to(at(edge[0].0));
+                let mut control = edge[0].1;
+                let mut end = edge[0].0;
+                for (index, &(entry, next)) in edge.iter().enumerate().skip(1) {
+                    let exit = if index == 1 { control } else { end.scale(2.0).sub(control) };
+                    path.cubic_bezier_to(at(next), at(exit), at(entry));
+                    control = entry;
+                    end = next;
+                }
+            }
+            if let Ok(path) = path.build() {
+                window.paint_path(path, cx.theme().border);
+            }
+        },
+    )
+}
+
+/// Which todos take part in at least one dependency between known todos.
+fn connected(stage: &StageTodos) -> Vec<bool> {
+    let known: HashSet<_> = stage.todos.iter().map(|todo| todo.id).collect();
+    let mut linked = HashSet::new();
+    for edge in &stage.dependencies {
+        if known.contains(&edge.depends_on) && known.contains(&edge.todo_id) {
+            linked.insert(edge.depends_on);
+            linked.insert(edge.todo_id);
         }
     }
-    (depths, connected)
+    stage.todos.iter().map(|todo| linked.contains(&todo.id)).collect()
 }
 
 fn node(todo: &StageTodo, selected: Option<TodoId>, on_select: OnSelectTodo, cx: &App) -> Stateful<Div> {
@@ -373,24 +445,28 @@ mod tests {
     }
 
     #[test]
-    fn assigns_depth_and_identifies_unconnected_todos() {
-        let (depths, connected) = layering(&stage());
-        assert_eq!(depths, [0, 1, 2, 0]);
-        assert_eq!(connected, [true, true, true, false]);
+    fn identifies_unconnected_todos() {
+        assert_eq!(connected(&stage()), [true, true, true, false]);
     }
 
     #[test]
-    fn caps_cycles() {
+    fn places_chain_in_order_and_routes_each_edge() {
+        let input = stage();
+        let placement = place(&input, &connected(&input), false);
+        let x: Vec<_> = placement.cards.iter().map(|card| card.map(|(x, _)| x)).collect();
+        assert!(x[0].unwrap() < x[1].unwrap() && x[1].unwrap() < x[2].unwrap());
+        assert!(x[3].is_none());
+        assert_eq!(placement.edges.len(), 2);
+    }
+
+    #[test]
+    fn lays_out_cycles() {
         let mut input = stage();
         input
             .dependencies
             .push(serde_json::from_value(serde_json::json!({"todoId": id(1), "dependsOn": id(3)})).unwrap());
-        assert!(
-            layering(&input)
-                .0
-                .iter()
-                .all(|depth| *depth <= input.todos.len())
-        );
+        let placement = place(&input, &connected(&input), true);
+        assert!(placement.cards[..3].iter().all(Option::is_some));
     }
 
     #[test]

@@ -1,15 +1,11 @@
 use aves::flow::FlowExecutionId;
 use aves::utils::database::connect_database;
 
-use crate::gate::{
-    ApprovalBasis, ApproveInput, GateSudoService, OverrideGateInput, StageRunBasis,
-};
+use crate::gate::{ApprovalBasis, ApproveInput, GateSudoService, OverrideGateInput, StageRunBasis};
 use crate::utils::database::open_local_db;
 
 use super::completion::flow_completion;
-use super::types::{
-    ApprovalBehavior, EntryStatus, SequenceDefinition, Ticket, TicketError, TicketId, TicketState,
-};
+use super::types::{ApprovalBehavior, EntryStatus, SequenceDefinition, Ticket, TicketError, TicketId, TicketState};
 
 const IS_JUST_DO_IT: &str = include_str!("queries/is_just_do_it.sql");
 const INTERACTIVE_APPROVABLE: &str = include_str!("queries/interactive_approvable.sql");

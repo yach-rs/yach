@@ -401,10 +401,10 @@ mod responses {
 }
 pub use responses::{
     ContextLaunchRecordedOutput, ContextLaunchSessionRecordedOutput, DelegatedContextMaterializedOutput,
-    FinishedWorkListedOutput, JustDoItSetFoundOutput, LinkedContextTeamFoundOutput, LinkedPlacementAppliedOutput, LinkedPlacementFoundOutput,
-    LinkedPublicationPinFoundOutput, LinkedStageDefinitionsListedOutput, LinksListedOutput, ProjectPatchAppliedOutput,
-    ProjectPatchDismissedOutput, ProjectPatchProposedOutput, ProjectPatchesListedOutput, ReadinessCheckedOutput,
-    ResearcherSessionOpenedOutput, ResearchersListedOutput, RoomBillEvidenceSubmittedOutput,
+    FinishedWorkListedOutput, JustDoItSetFoundOutput, LinkedContextTeamFoundOutput, LinkedPlacementAppliedOutput,
+    LinkedPlacementFoundOutput, LinkedPublicationPinFoundOutput, LinkedStageDefinitionsListedOutput, LinksListedOutput,
+    ProjectPatchAppliedOutput, ProjectPatchDismissedOutput, ProjectPatchProposedOutput, ProjectPatchesListedOutput,
+    ReadinessCheckedOutput, ResearcherSessionOpenedOutput, ResearchersListedOutput, RoomBillEvidenceSubmittedOutput,
     StageBuildingBlocksListedOutput, StageDraftDismissedOutput, StageDraftProposedOutput, StageDraftsListedOutput,
     StageSetMovedToDraftsOutput, StageSetSavedOutput, StageSetStateChangedOutput, SuggestionDismissedOutput,
     SuggestionSubmittedOutput, SuggestionsListedOutput, TrialComparisonRecordedOutput, TrialProposedOutput,

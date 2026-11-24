@@ -1,12 +1,10 @@
-
 use std::rc::Rc;
 
 use aves::machine::MachineStatus;
 use corv::SessionLaunchConfig;
 use gpui::{
-    AnyElement, Context, Div, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, Render, ScrollHandle, Styled as _, Subscription, Task, Window, div, prelude::*,
-    px,
+    AnyElement, Context, Div, Entity, EventEmitter, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, Render, ScrollHandle, Styled as _, Subscription, Task, Window, div, prelude::*, px,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, button::ButtonVariants as _, tooltip::Tooltip,
@@ -37,8 +35,8 @@ use {
 use {
     crate::application::shell::services::DomainServices, crate::application::theme, crate::components::Button,
     crate::components::Input, crate::components::InputEvent, crate::components::InputState,
-    crate::labels::project_view::ticket_share as share_labels,
-    crate::labels::tickets_ui as labels, crate::ticket::commands as ticket_commands,
+    crate::labels::project_view::ticket_share as share_labels, crate::labels::tickets_ui as labels,
+    crate::ticket::commands as ticket_commands,
 };
 use {
     crate::project::canvas::CanvasEvent, crate::project::canvas::CanvasHost, crate::project::canvas::CanvasView,
@@ -114,14 +112,30 @@ fn render_action_groups(phase: Option<Div>, ticket: Option<Div>, cx: &Context<Ti
     }
     let divider = phase.is_some() && ticket.is_some();
     let group = |label, buttons| {
-        div().flex().items_center().gap_2()
-            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(label))
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(label),
+            )
             .child(buttons)
     };
-    Some(div().ml_auto().flex().flex_wrap().justify_end().items_center().gap_2()
-        .children(phase.map(|actions| group(labels::PHASE_ACTIONS, actions)))
-        .children(divider.then(|| div().w(px(1.0)).h_5().bg(cx.theme().border)))
-        .children(ticket.map(|actions| group(labels::TICKET_ACTIONS, actions))))
+    Some(
+        div()
+            .ml_auto()
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .items_center()
+            .gap_2()
+            .children(phase.map(|actions| group(labels::PHASE_ACTIONS, actions)))
+            .children(divider.then(|| div().w(px(1.0)).h_5().bg(cx.theme().border)))
+            .children(ticket.map(|actions| group(labels::TICKET_ACTIONS, actions))),
+    )
 }
 
 impl TicketPage {
@@ -379,7 +393,9 @@ impl TicketPage {
             canvas_host::editable_stage_heading(self.detail.as_ref()?, self.selected.as_ref(), self.surface)
         else {
             return actions.map(|actions| {
-                div().child(actions).child(div().h(px(1.0)).bg(cx.theme().border))
+                div()
+                    .child(actions)
+                    .child(div().h(px(1.0)).bg(cx.theme().border))
             });
         };
         let heading = if let Some((input, _)) = &self.stage_rename {
@@ -430,7 +446,16 @@ impl TicketPage {
                 .mt_4()
                 .flex()
                 .flex_col()
-                .child(div().mb(px(6.0)).flex().flex_wrap().items_center().gap_2().child(heading).children(actions))
+                .child(
+                    div()
+                        .mb(px(6.0))
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(heading)
+                        .children(actions),
+                )
                 .child(div().h(px(1.0)).bg(cx.theme().border))
                 .when(self.stage_rename_failed == Some(stage_number), |view| {
                     view.child(
@@ -451,25 +476,39 @@ impl TicketPage {
     }
 
     fn retry_setup(&mut self, stage_number: u32, window: &mut Window, cx: &mut Context<Self>) {
-        if self.setup_retry.is_some() || !self.detail.as_ref().is_some_and(|detail| {
-            let ticket = &detail.view.ticket;
-            !detail.archived && ticket.entries.iter().any(|entry| {
-                entry.stage_number == stage_number && Self::setup_retry_available(ticket, entry)
+        if self.setup_retry.is_some()
+            || !self.detail.as_ref().is_some_and(|detail| {
+                let ticket = &detail.view.ticket;
+                !detail.archived
+                    && ticket
+                        .entries
+                        .iter()
+                        .any(|entry| entry.stage_number == stage_number && Self::setup_retry_available(ticket, entry))
             })
-        }) {
+        {
             return;
         }
         self.setup_retry = Some(stage_number);
         self.setup_retry_error = None;
         let requests = self.domains.requests.clone();
         let domains = self.domains.clone();
-        let Some(project_id) = self.detail.as_ref().map(|detail| detail.view.ticket.project_id.clone()) else {
+        let Some(project_id) = self
+            .detail
+            .as_ref()
+            .map(|detail| detail.view.ticket.project_id.clone())
+        else {
             return;
         };
         let ticket_id = self.ticket_id.clone();
         let launch_ticket = ticket_id.clone();
         let task = self.domains.runtime.spawn(async move {
-            dispatch_launch_current_stage(&requests, LaunchCurrentStageInput { ticket_id: launch_ticket }).await
+            dispatch_launch_current_stage(
+                &requests,
+                LaunchCurrentStageInput {
+                    ticket_id: launch_ticket,
+                },
+            )
+            .await
         });
         cx.spawn_in(window, async move |weak, cx| {
             let result = task.await;
@@ -489,7 +528,8 @@ impl TicketPage {
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
         cx.notify();
     }
 
@@ -741,9 +781,7 @@ impl TicketPage {
 
     /// Moves `step` tabs along, wrapping at either end (Ctrl+Tab, Ctrl+Shift+Tab).
     pub(crate) fn cycle_tab(&mut self, step: isize, cx: &mut Context<Self>) {
-        if let Some(tab) =
-            crate::components::frame::cycled(&[Tab::Flows, Tab::Context], Some(&self.tab), step)
-        {
+        if let Some(tab) = crate::components::frame::cycled(&[Tab::Flows, Tab::Context], Some(&self.tab), step) {
             self.open_tab(tab, cx);
             cx.notify();
         }
@@ -757,7 +795,11 @@ impl TicketPage {
 
     /// Binds the "Ask Sonya" bar to the project's Sonya; tickets have no Sonya of their own.
     fn bind_sonya(&mut self, cx: &mut Context<Self>) {
-        let Some(project_id) = self.detail.as_ref().map(|detail| detail.view.ticket.project_id.clone()) else {
+        let Some(project_id) = self
+            .detail
+            .as_ref()
+            .map(|detail| detail.view.ticket.project_id.clone())
+        else {
             return;
         };
         self.sonya_generation = self.sonya_generation.wrapping_add(1);
@@ -1016,9 +1058,7 @@ impl Render for TicketPage {
                 .py_2()
                 .child(theme::ticket_heading(title.to_owned()))
                 .children(reason)
-                .when(git_only, |banner| {
-                    banner.child(labels::SHOWING_GIT_ONLY)
-                })
+                .when(git_only, |banner| banner.child(labels::SHOWING_GIT_ONLY))
         });
         let badge = badge.filter(|_| !page).map(|badge| {
             Button::new("ticket-record-level")
@@ -1140,7 +1180,10 @@ impl Render for TicketPage {
         let retry_phase = (page && self.tab == Tab::Flows && !detail.archived)
             .then(|| {
                 if self.selected.is_none() {
-                    ticket.entries.iter().find(|entry| Self::setup_retry_available(ticket, entry))
+                    ticket
+                        .entries
+                        .iter()
+                        .find(|entry| Self::setup_retry_available(ticket, entry))
                 } else {
                     selected_phase.filter(|entry| Self::setup_retry_available(ticket, entry))
                 }
@@ -1155,39 +1198,39 @@ impl Render for TicketPage {
                 .on_click(cx.listener(move |page, _, window, cx| page.retry_setup(stage_number, window, cx)))
         });
         let phase_actions = selected_phase.map(|entry| {
-                // Move to acts on the current stage, only before it starts, and never on a user workspace.
-                let can_move = entry.stage_number == detail.view.ticket.current_stage
-                    && self.interactive()
-                    && entry.status == EntryStatus::Upcoming
-                    && !entry.definition.user_workspace();
-                let move_context = context.clone();
-                let move_to = Button::new("ticket-flow-move")
-                    .label(crate::labels::tickets_commands::MOVE_TO)
+            // Move to acts on the current stage, only before it starts, and never on a user workspace.
+            let can_move = entry.stage_number == detail.view.ticket.current_stage
+                && self.interactive()
+                && entry.status == EntryStatus::Upcoming
+                && !entry.definition.user_workspace();
+            let move_context = context.clone();
+            let move_to = Button::new("ticket-flow-move")
+                .label(crate::labels::tickets_commands::MOVE_TO)
+                .outline()
+                .when(!page, |button| button.small())
+                .disabled(!can_move)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(TicketPageEvent::ExecuteCommand(
+                        crate::ticket::commands::MOVE_TO_ID,
+                        move_context.clone(),
+                    ));
+                }));
+            // A flow's own interactive session opens from its details, beside Move to.
+            let session = entry.session_id;
+            let open_chat = session.map(|id| {
+                Button::new("ticket-flow-open-chat")
+                    .label(labels::OPEN_CHAT)
                     .outline()
                     .when(!page, |button| button.small())
-                    .disabled(!can_move)
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(TicketPageEvent::ExecuteCommand(
-                            crate::ticket::commands::MOVE_TO_ID,
-                            move_context.clone(),
-                        ));
-                    }));
-                // A flow's own interactive session opens from its details, beside Move to.
-                let session = entry.session_id;
-                let open_chat = session.map(|id| {
-                    Button::new("ticket-flow-open-chat")
-                        .label(labels::OPEN_CHAT)
-                        .outline()
-                        .when(!page, |button| button.small())
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(TicketPageEvent::OpenSession(id))))
-                });
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .children(open_chat)
-                    .child(move_to)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(TicketPageEvent::OpenSession(id))))
             });
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .children(open_chat)
+                .child(move_to)
+        });
         let phase_actions = match (phase_actions, retry_button) {
             (actions, Some(button)) => Some(actions.unwrap_or_else(div).child(button)),
             (actions, None) => actions,
@@ -1199,22 +1242,26 @@ impl Render for TicketPage {
             (None, phase_actions, ticket_actions)
         };
         let placement = selected_phase.map(|entry| {
-                machine_row::stage_placement(
-                    self.machine.as_ref(),
-                    &self.certification,
-                    detail,
-                    entry.stage_number,
-                    bottom_phase_actions.map(IntoElement::into_any_element),
-                    cx,
-                )
-            });
-        let stage_heading = self.stage_heading(heading_actions, cx);
-        let setup_error = selected_phase.or(retry_phase).filter(|_| page).and_then(|entry| {
-            self.setup_retry_error.as_ref()
-                .filter(|(stage, _)| *stage == entry.stage_number)
-                .map(|(_, error)| error.clone())
-                .or_else(|| Self::setup_retry_available(ticket, entry).then(|| labels::SETUP_FAILED.to_owned()))
+            machine_row::stage_placement(
+                self.machine.as_ref(),
+                &self.certification,
+                detail,
+                entry.stage_number,
+                bottom_phase_actions.map(IntoElement::into_any_element),
+                cx,
+            )
         });
+        let stage_heading = self.stage_heading(heading_actions, cx);
+        let setup_error = selected_phase
+            .or(retry_phase)
+            .filter(|_| page)
+            .and_then(|entry| {
+                self.setup_retry_error
+                    .as_ref()
+                    .filter(|(stage, _)| *stage == entry.stage_number)
+                    .map(|(_, error)| error.clone())
+                    .or_else(|| Self::setup_retry_available(ticket, entry).then(|| labels::SETUP_FAILED.to_owned()))
+            });
         let canvas = if self.capture_unavailable {
             div().child(labels::CAPTURE_UNAVAILABLE)
         } else if self.width <= 0.0 {
@@ -1347,14 +1394,16 @@ impl Render for TicketPage {
                 Some(tabs.into_any_element()),
                 Some(actions),
             );
-            root.child(frame::toolbar_row(toolbar, cx)).child(
-                div()
-                    .w_full()
-                    .pb_3()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(stage_map),
-            ).children(record_banner)
+            root.child(frame::toolbar_row(toolbar, cx))
+                .child(
+                    div()
+                        .w_full()
+                        .pb_3()
+                        .border_b_1()
+                        .border_color(cx.theme().border)
+                        .child(stage_map),
+                )
+                .children(record_banner)
         } else {
             // Flyover: tabs first (the panel's own actions sit beside them), then the title, then the map.
             let title = div()

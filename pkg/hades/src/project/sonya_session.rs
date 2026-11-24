@@ -280,7 +280,6 @@ async fn ensure_scope_session_once(spec: ScopeSessionSpec<'_>) -> Result<ScopeSe
     Ok(result)
 }
 
-
 async fn read_scope_association(
     connection: &Connection,
     keys: (&str, Option<&str>, Option<&str>),

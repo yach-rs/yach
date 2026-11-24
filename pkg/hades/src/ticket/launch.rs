@@ -22,10 +22,9 @@ use crate::project::workspace::{
     WorkspaceOwnerKind,
 };
 use crate::project::{
-    GetProjectInput, LaunchDelegatedStageInput, ListWorkspaceSetupInput,
-    ProjectError, ProjectLandingState, ProjectSudoService, ProjectWorkspaceIntent, ReadStageLandingInput,
-    SaveWorkspaceIntentInput, WorkspaceError, dispatch_get_project,
-    dispatch_list_workspace_setup,
+    GetProjectInput, LaunchDelegatedStageInput, ListWorkspaceSetupInput, ProjectError, ProjectLandingState,
+    ProjectSudoService, ProjectWorkspaceIntent, ReadStageLandingInput, SaveWorkspaceIntentInput, WorkspaceError,
+    dispatch_get_project, dispatch_list_workspace_setup,
 };
 use crate::utils::database::open_local_db;
 
@@ -266,9 +265,7 @@ fn workspace_intent(
             provider: config.provider.clone(),
             agent: config.agent.clone(),
         }),
-        ChildSource::Interactive { .. }
-        | ChildSource::Referenced { .. }
-        | ChildSource::Pinned { .. } => None,
+        ChildSource::Interactive { .. } | ChildSource::Referenced { .. } | ChildSource::Pinned { .. } => None,
     };
     // Only an explicitly selected Team subject on an interactive stage installs Team assets at takeoff.
     let team = match source {
@@ -279,9 +276,7 @@ fn workspace_intent(
             }),
             _ => None,
         },
-        ChildSource::Agent { .. }
-        | ChildSource::Referenced { .. }
-        | ChildSource::Pinned { .. } => None,
+        ChildSource::Agent { .. } | ChildSource::Referenced { .. } | ChildSource::Pinned { .. } => None,
     };
     ProjectWorkspaceIntent {
         flow_id,
@@ -771,7 +766,10 @@ pub(super) async fn launch_current(
     }
     let retrying_setup = entry.status == EntryStatus::LaunchFailed
         && entry.execution_id.is_none()
-        && matches!(entry.launch_failure, Some(LaunchFailure::SetupFailed | LaunchFailure::SetupNotApproved));
+        && matches!(
+            entry.launch_failure,
+            Some(LaunchFailure::SetupFailed | LaunchFailure::SetupNotApproved)
+        );
     if entry.status != EntryStatus::Upcoming && !retrying_setup {
         return Err(TicketError::StageNumberInvalid);
     }

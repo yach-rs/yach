@@ -1,5 +1,3 @@
-
-
 use gpui::StatefulInteractiveElement;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,

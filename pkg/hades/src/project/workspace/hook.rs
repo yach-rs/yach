@@ -530,7 +530,9 @@ impl YachWorkspaceHook {
             .await
         {
             let cleanup = async {
-                let destination = self.confined_takeoff_root(&context, &record.project_root).await?;
+                let destination = self
+                    .confined_takeoff_root(&context, &record.project_root)
+                    .await?;
                 if destination != record.mount_point {
                     return Err(WorkspaceError::JobRecordPathInvalid);
                 }

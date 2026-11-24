@@ -563,6 +563,7 @@ impl Actor {
                 id: Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| UserError::ResponseDataInvalid)?,
                 name: row.get(1)?,
                 message: row.get(2)?,
+                description: row.get(7)?,
                 source_session,
                 created_at: row.get(5)?,
                 updated_at: row.get(6)?,
@@ -581,6 +582,13 @@ impl Actor {
         Ok(())
     }
 
+    /// Trims a response description, storing a blank one as none.
+    fn response_description(description: Option<String>) -> Option<String> {
+        description
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty())
+    }
+
     fn response_timestamp() -> Result<i64, UserError> {
         let seconds = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -596,6 +604,7 @@ impl Actor {
             id: Uuid::new_v4(),
             name: input.name,
             message: input.message,
+            description: Self::response_description(input.description),
             source_session: input.source_session,
             created_at: now,
             updated_at: now,
@@ -619,6 +628,7 @@ impl Actor {
                         .map(|source| source.title.clone()),
                     now,
                     now,
+                    response.description.clone(),
                 ),
             )
             .await?;
@@ -633,7 +643,13 @@ impl Actor {
         let changed = connection
             .execute(
                 UPDATE_RESPONSE_SQL,
-                (input.id.to_string(), input.name, input.message, now),
+                (
+                    input.id.to_string(),
+                    input.name,
+                    input.message,
+                    now,
+                    Self::response_description(input.description),
+                ),
             )
             .await?;
         if changed == 0 {

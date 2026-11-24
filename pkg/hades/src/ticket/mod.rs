@@ -70,7 +70,8 @@ pub use messages::{
     dispatch_set_ticket_order, dispatch_set_upcoming_stages, ticket_operation_descriptors_with_root_error,
 };
 pub use read_model::{
-    CurrentFactKind, GateReadView, ReconciliationStatus, ReviewPurpose, ReviewStatus, StagePlacementView, TicketDetail, TicketReadView,
+    CurrentFactKind, GateReadView, ReconciliationStatus, ReviewPurpose, ReviewStatus, StagePlacementView, TicketDetail,
+    TicketReadView,
 };
 pub use record_levels::RecordDisplayLevel;
 pub use session::SessionDriver;

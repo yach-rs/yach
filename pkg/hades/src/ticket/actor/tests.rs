@@ -491,7 +491,6 @@ async fn launch_failed_retry_retains_todo_identities() {
     );
 }
 
-
 #[tokio::test]
 async fn origin_existing_only_on_another_ticket_is_rejected_atomically() {
     use crate::ticket::types::TicketError;
@@ -862,8 +861,7 @@ fn just_do_it_creation_round_trips_on_the_public_bus() {
 #[test]
 fn just_do_it_creation_accepts_an_omitted_creation_key() {
     let decoded: TicketRequestPayload =
-        serde_json::from_str(r#"{"CreateJustDoIt":{"project_id":"project","title":"Ticket"}}"#)
-            .unwrap();
+        serde_json::from_str(r#"{"CreateJustDoIt":{"project_id":"project","title":"Ticket"}}"#).unwrap();
     assert!(matches!(
         decoded,
         TicketRequestPayload::CreateJustDoIt { creation_key: None, .. }

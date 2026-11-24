@@ -13,7 +13,8 @@ use super::capabilities::{CapabilityStore, CapabilitySubject};
 use super::interactive_node::INTERACTIVE_STAGE_IDENTITY_INPUT;
 use super::session_tooling::configure_agent_node;
 use super::types::{
-    AgentConfig, ChildSource, InteractiveConfig, PublicationPin, SequenceDefinition, StageIdentity, TicketError, WorkshopProvenance,
+    AgentConfig, ChildSource, InteractiveConfig, PublicationPin, SequenceDefinition, StageIdentity, TicketError,
+    WorkshopProvenance,
 };
 
 /// The Flow node kind of an interactive session.
@@ -50,7 +51,9 @@ pub fn instruction_eligibility(definition: &FlowDefinition) -> InstructionEligib
                 None => return InstructionEligibility::Ineligible(IneligibleReason::UnsupportedShape),
             },
             // An interactive session receives the instruction as its first message.
-            GraphNode::Leaf { node } if is_agent_node(node) || node.node_kind.as_str() == INTERACTIVE_NODE_KIND => break,
+            GraphNode::Leaf { node } if is_agent_node(node) || node.node_kind.as_str() == INTERACTIVE_NODE_KIND => {
+                break;
+            }
             _ => return InstructionEligibility::Ineligible(IneligibleReason::UnsupportedShape),
         }
     }

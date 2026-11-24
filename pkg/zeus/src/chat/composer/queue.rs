@@ -43,7 +43,6 @@ impl QueuePresentation {
 
 pub(super) enum PendingEntry {
     Draft { text: String, images: Vec<ComposerImage> },
-    Standalone { text: String },
 }
 
 pub(super) struct SteerBoundary {
@@ -57,7 +56,7 @@ pub(super) struct SteerBoundary {
 impl PendingEntry {
     pub(super) fn text(&self) -> &str {
         match self {
-            Self::Draft { text, .. } | Self::Standalone { text } => text,
+            Self::Draft { text, .. } => text,
         }
     }
 }
@@ -88,15 +87,6 @@ impl PendingTextQueue {
             .push_back(PendingEntry::Draft { text, images });
     }
 
-    fn enqueue_standalone(&mut self, text: String) {
-        self.next_id = self
-            .next_id
-            .checked_add(1)
-            .expect("queue entry identity exhausted");
-        self.ids.push_back(self.next_id);
-        self.messages.push_back(PendingEntry::Standalone { text });
-    }
-
     pub(super) fn pending_rows(&self) -> Vec<(u64, String, bool)> {
         self.ids
             .iter()
@@ -113,7 +103,7 @@ impl PendingTextQueue {
             return false;
         };
         match &mut self.messages[index] {
-            PendingEntry::Draft { text: current, .. } | PendingEntry::Standalone { text: current } => *current = text,
+            PendingEntry::Draft { text: current, .. } => *current = text,
         }
         true
     }
@@ -139,17 +129,7 @@ impl PendingTextQueue {
             let count = self.claimed.len();
             return Some((self.batch_text(count), count));
         }
-        let count = self
-            .batch_count
-            .unwrap_or_else(|| match self.messages.front() {
-                Some(PendingEntry::Standalone { .. }) => 1,
-                Some(PendingEntry::Draft { .. }) => self
-                    .messages
-                    .iter()
-                    .take_while(|entry| matches!(entry, PendingEntry::Draft { .. }))
-                    .count(),
-                None => 0,
-            });
+        let count = self.batch_count.unwrap_or(self.messages.len());
         self.batch_count = Some(count);
         self.claimed = self.ids.iter().take(count).copied().collect();
         Some((self.batch_text(count), count))
@@ -174,11 +154,7 @@ impl PendingTextQueue {
             .filter(|(id, _)| self.claimed.is_empty() || self.claimed.contains(id))
             .take(count)
             .map(|(_, entry)| entry)
-            .filter_map(|entry| match entry {
-                PendingEntry::Draft { images, .. } => Some(images.iter().cloned()),
-                PendingEntry::Standalone { .. } => None,
-            })
-            .flatten()
+            .flat_map(|PendingEntry::Draft { images, .. }| images.iter().cloned())
             .collect()
     }
 
@@ -237,14 +213,6 @@ impl PendingTextQueue {
         self.batch_count = None;
         self.dispatching = false;
     }
-
-    fn claimed_standalone(&self) -> bool {
-        self.ids
-            .iter()
-            .zip(&self.messages)
-            .find(|(id, _)| self.claimed.contains(id))
-            .is_some_and(|(_, entry)| matches!(entry, PendingEntry::Standalone { .. }))
-    }
 }
 
 pub(super) fn is_busy_rejection(error: &BridgeError) -> bool {
@@ -299,17 +267,6 @@ impl Composer {
             return;
         }
         self.pending_text.enqueue(text.to_owned());
-        self.refresh_queue(cx);
-        self.drain_queued_text(cx);
-        cx.notify();
-    }
-
-    /// Enqueues text as an isolated, attachment-free send without consuming the draft.
-    pub(super) fn send_standalone_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        if self.read_only || !self.agent_admitted() || self.pending_text.failed {
-            return;
-        }
-        self.pending_text.enqueue_standalone(text.to_owned());
         self.refresh_queue(cx);
         self.drain_queued_text(cx);
         cx.notify();
@@ -371,7 +328,6 @@ impl Composer {
         let Some((text, count)) = self.pending_text.begin() else {
             return;
         };
-        let standalone = self.pending_text.claimed_standalone();
         let batch_text = text.clone();
         let snapshot = self
             .bridge
@@ -479,10 +435,8 @@ impl Composer {
                             this.pending_text.defer_for_busy_turn();
                         } else if result.is_ok() {
                             this.pending_text.finish(count);
-                            if !standalone {
-                                clear_restored = this.restored_failed_text.take();
-                                this.restored_failed_count = None;
-                            }
+                            clear_restored = this.restored_failed_text.take();
+                            this.restored_failed_count = None;
                             this.awaiting_turn = same_generation;
                             this.awaiting_stream_baseline = if same_generation { baseline } else { None };
                             this.awaiting_generation = current_generation.unwrap_or(generation);
@@ -518,15 +472,13 @@ impl Composer {
                             this.awaiting_generation = current_generation.unwrap_or(generation);
                         } else {
                             this.pending_text.mark_failed();
-                            if !standalone {
-                                let previous = this.restored_failed_text.take();
-                                this.restored_failed_count = None;
-                                let current = this.input.read(cx).value().to_string();
-                                if can_restore_failed_text(&current, previous.as_deref()) {
-                                    this.restored_failed_text = Some(batch_text.clone());
-                                    this.restored_failed_count = Some(count);
-                                    restore_failed = Some((batch_text.clone(), previous));
-                                }
+                            let previous = this.restored_failed_text.take();
+                            this.restored_failed_count = None;
+                            let current = this.input.read(cx).value().to_string();
+                            if can_restore_failed_text(&current, previous.as_deref()) {
+                                this.restored_failed_text = Some(batch_text.clone());
+                                this.restored_failed_count = Some(count);
+                                restore_failed = Some((batch_text.clone(), previous));
                             }
                         }
                         this.refresh_queue(cx);
@@ -559,10 +511,6 @@ impl Composer {
                         this.timing = None;
                         cx.emit(ComposerEvent::TimingDiscard(session_id, generation, dispatch_id));
                         this.pending_text.mark_failed();
-                        if standalone {
-                            this.refresh_queue(cx);
-                            return None;
-                        }
                         let previous = this.restored_failed_text.take();
                         this.restored_failed_count = None;
                         let current = this.input.read(cx).value().to_string();

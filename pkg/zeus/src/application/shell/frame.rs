@@ -16,7 +16,7 @@ use crate::labels::just_do_it as just_do_it_labels;
 use crate::onboarding::welcome_screen::WelcomeScreen;
 use crate::profile::MyselfEvent;
 use crate::settings::store::Workspace as BindingWorkspace;
-use crate::workshop::{TeamSegment, WorkshopDestination};
+use crate::workshop::WorkshopDestination;
 use hades::ticket::{GetTicketInput, dispatch_get_ticket};
 use hades::user::{BillNumber, WorkshopRoom};
 use {crate::onboarding::passphrase_screen::PassphraseEvent, crate::onboarding::passphrase_screen::PassphraseScreen};
@@ -366,9 +366,6 @@ impl YachUserInterface {
                     }
                 }
                 ChatPageEvent::OpenDiscussSettings => self.open_overlay(Overlay::ApplicationSettings, window, cx),
-                ChatPageEvent::OpenWorkshopResponses => {
-                    self.open_workshop(WorkshopDestination::Team(TeamSegment::Responses), cx);
-                }
                 ChatPageEvent::TakeBack(id) => self.take_back_session(id, cx),
                 ChatPageEvent::OpenTicket(ticket) => self.open_ticket(&ticket, window, cx),
             }

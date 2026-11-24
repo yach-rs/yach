@@ -56,9 +56,13 @@ Stage todos open from the TODO action after Approve in the supplemental rail (`t
 - Reconnect advances `connection_generation` only for terminal or failed-start sessions. Active sessions and disposed inspector identities are not revived.
 - Reload the session list on an explicit ready broadcast at a new generation, not on `phase == Ready` alone.
 
+## Composer footer
+
+- Below a composer width of 640px (`COMPACT_BELOW` in `composer.rs`), the Agent, Model, Attach and Command controls show only their icons, each with a tooltip; Send and Cancel keep their labels. The composer measures its own width and sends `ComposerEvent::Compact` to the page, which owns the Agent and Model menus.
+
 ## Saved responses
 
-- The Responses picker sits in the footer beside Command. Enter inserts the response; the platform primary modifier with Enter sends it through the standalone queue unit, which never reads or clears the draft.
+- Saved responses share the Command flyover with provider commands: commands first, then responses, one search and one selection. The flyover opens from the Command button or a leading `/`, and responses reload on each open. Enter on a response inserts its message; after a typed `/query` it replaces that text.
 - The save star appears only on user turns. Save as response emits `TranscriptUiAction::SaveResponse` and goes to the User domain's public `createSavedResponse` operation. Chat does not write the store directly.
 
 ## Related

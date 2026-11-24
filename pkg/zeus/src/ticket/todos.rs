@@ -6,15 +6,15 @@ use gpui::{
     AnyElement, App, Canvas, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, PathBuilder, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, canvas, div, px,
 };
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, IconName, Sizable as _, scroll::ScrollableElement as _, tooltip::Tooltip,
+};
 use layout::core::base::Orientation;
 use layout::core::format::{ClipHandle, RenderBackend};
 use layout::core::geometry::{Point as LayoutPoint, Position};
 use layout::core::style::StyleAttr;
 use layout::std_shapes::shapes::{Arrow, Element, LineEndKind, ShapeKind};
 use layout::topo::layout::VisualGraph;
-use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, scroll::ScrollableElement as _, tooltip::Tooltip,
-};
 
 use crate::application::theme;
 use crate::components::marks;
@@ -209,11 +209,26 @@ fn legend(cx: &App) -> Div {
         .gap(px(12.0))
         .text_size(px(12.0))
         .text_color(cx.theme().muted_foreground)
-        .child(legend_entry(progress_mark(TodoProgress::Pending, true, cx), status_labels::UPCOMING))
-        .child(legend_entry(progress_mark(TodoProgress::Pending, false, cx), labels::BLOCKED))
-        .child(legend_entry(progress_mark(TodoProgress::Claimed, false, cx), status_labels::CURRENT))
-        .child(legend_entry(progress_mark(TodoProgress::Submitted, false, cx), status_labels::APPROVAL))
-        .child(legend_entry(progress_mark(TodoProgress::Completed, false, cx), status_labels::COMPLETED))
+        .child(legend_entry(
+            progress_mark(TodoProgress::Pending, true, cx),
+            status_labels::UPCOMING,
+        ))
+        .child(legend_entry(
+            progress_mark(TodoProgress::Pending, false, cx),
+            labels::BLOCKED,
+        ))
+        .child(legend_entry(
+            progress_mark(TodoProgress::Claimed, false, cx),
+            status_labels::CURRENT,
+        ))
+        .child(legend_entry(
+            progress_mark(TodoProgress::Submitted, false, cx),
+            status_labels::APPROVAL,
+        ))
+        .child(legend_entry(
+            progress_mark(TodoProgress::Completed, false, cx),
+            status_labels::COMPLETED,
+        ))
 }
 
 /// Cards placed and edges routed by layout-rs's layered DAG layout, in top-left-origin pixels.
@@ -294,7 +309,9 @@ fn place(stage: &StageTodos, connected: &[bool], vertical: bool) -> Placement {
         .map(|(index, todo)| (todo.id, index))
         .collect();
     for edge in &stage.dependencies {
-        let from = indices.get(&edge.depends_on).and_then(|index| handles[*index]);
+        let from = indices
+            .get(&edge.depends_on)
+            .and_then(|index| handles[*index]);
         let to = indices.get(&edge.todo_id).and_then(|index| handles[*index]);
         if let (Some(from), Some(to)) = (from, to) {
             let arrow = Arrow {
@@ -340,8 +357,12 @@ fn place(stage: &StageTodos, connected: &[bool], vertical: bool) -> Placement {
             .enumerate()
             .filter_map(|(index, card)| {
                 card.map(|(top_left, bottom_right)| {
-                    let dx = (top_left.x - point.x).max(point.x - bottom_right.x).max(0.0);
-                    let dy = (top_left.y - point.y).max(point.y - bottom_right.y).max(0.0);
+                    let dx = (top_left.x - point.x)
+                        .max(point.x - bottom_right.x)
+                        .max(0.0);
+                    let dy = (top_left.y - point.y)
+                        .max(point.y - bottom_right.y)
+                        .max(0.0);
                     (index, dx * dx + dy * dy)
                 })
             })
@@ -361,7 +382,10 @@ fn place(stage: &StageTodos, connected: &[bool], vertical: bool) -> Placement {
                 .chain(path.iter().skip(1).map(|pair| pair.1))
                 .collect();
             let (mut from, mut to) = (nearest(*anchors.first()?)?, nearest(*anchors.last()?)?);
-            let mut via: Vec<_> = anchors[1..anchors.len() - 1].iter().map(|point| shift(*point)).collect();
+            let mut via: Vec<_> = anchors[1..anchors.len() - 1]
+                .iter()
+                .map(|point| shift(*point))
+                .collect();
             // A cycle's edge may come back reversed; keep the dependency's direction.
             if !depends.contains(&(from, to)) && depends.contains(&(to, from)) {
                 (from, to) = (to, from);
@@ -402,17 +426,17 @@ fn edge_paths(placement: &Placement, selected: Option<usize>, vertical: bool) ->
                 .chain(edge.via.iter().copied())
                 .chain(std::iter::once(ports(edge.to, false)))
                 .collect();
-            (selected.is_some_and(|index| index == edge.from || index == edge.to), points)
+            (
+                selected.is_some_and(|index| index == edge.from || index == edge.to),
+                points,
+            )
         })
         .collect();
     canvas(
         |_, _, _| {},
         move |bounds, _, window, cx| {
             let at = |(x, y): (f32, f32)| bounds.origin + gpui::point(px(x), px(y));
-            for (highlighted, width, color) in [
-                (false, 1.0, cx.theme().border),
-                (true, 1.5, cx.theme().blue),
-            ] {
+            for (highlighted, width, color) in [(false, 1.0, cx.theme().border), (true, 1.5, cx.theme().blue)] {
                 let mut path = PathBuilder::stroke(px(width));
                 for (_, points) in routes.iter().filter(|(touches, _)| *touches == highlighted) {
                     path.move_to(at(points[0]));
@@ -446,7 +470,11 @@ fn connected(stage: &StageTodos) -> Vec<bool> {
             linked.insert(edge.todo_id);
         }
     }
-    stage.todos.iter().map(|todo| linked.contains(&todo.id)).collect()
+    stage
+        .todos
+        .iter()
+        .map(|todo| linked.contains(&todo.id))
+        .collect()
 }
 
 /// One todo card: its state mark, number and title up to two lines, then a quiet line naming what a blocked todo
@@ -516,7 +544,12 @@ fn node(
                 .flex()
                 .items_start()
                 .gap(px(8.0))
-                .child(div().flex_none().mt(px(4.0)).child(progress_mark(todo.progress, ready, cx)))
+                .child(
+                    div()
+                        .flex_none()
+                        .mt(px(4.0))
+                        .child(progress_mark(todo.progress, ready, cx)),
+                )
                 .children(number.map(|number| {
                     div()
                         .flex_none()
@@ -560,7 +593,13 @@ fn split_number(title: &str) -> (Option<&str>, &str) {
 /// waits on others), a current ring with a centre, an approval dot, and a completed check.
 fn progress_mark(progress: TodoProgress, ready: bool, cx: &App) -> AnyElement {
     let color = marks::todo_progress_color(progress, cx);
-    let ring = || div().size(px(10.0)).rounded_full().border_1().border_color(color);
+    let ring = || {
+        div()
+            .size(px(10.0))
+            .rounded_full()
+            .border_1()
+            .border_color(color)
+    };
     match progress {
         TodoProgress::Completed => Icon::new(IconName::CircleCheck)
             .with_size(px(12.0))
@@ -660,7 +699,11 @@ mod tests {
     fn places_chain_in_order_and_routes_each_edge() {
         let input = stage();
         let placement = place(&input, &connected(&input), false);
-        let x: Vec<_> = placement.cards.iter().map(|card| card.map(|(x, _)| x)).collect();
+        let x: Vec<_> = placement
+            .cards
+            .iter()
+            .map(|card| card.map(|(x, _)| x))
+            .collect();
         assert!(x[0].unwrap() < x[1].unwrap() && x[1].unwrap() < x[2].unwrap());
         assert!(x[3].is_none());
         assert_eq!(placement.edges.len(), 2);

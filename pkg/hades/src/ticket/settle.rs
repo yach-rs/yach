@@ -18,8 +18,8 @@ use super::launch::{LaunchRecovery, adopt_child, recover_child, stage_delegation
 use super::messages::TicketBroadcast;
 use super::storage_error::TicketStorageError;
 use super::types::{
-    CloseReason, EntryStatus, FinishedStage, LaunchFailure, SequenceDefinition, StageIdentity, Ticket,
-    TicketEntry, TicketError, TicketId, TicketState,
+    CloseReason, EntryStatus, FinishedStage, LaunchFailure, SequenceDefinition, StageIdentity, Ticket, TicketEntry,
+    TicketError, TicketId, TicketState,
 };
 
 const CLAIM_SETTLE: &str = include_str!("queries/claim_settle.sql");

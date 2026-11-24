@@ -116,7 +116,14 @@ impl Composer {
     pub(super) fn render_attach_button(&self, cx: &mut Context<Self>) -> Button {
         Button::new("chat-attach-image")
             .outline()
-            .label(labels::ATTACH)
+            .map(|button| {
+                if self.compact {
+                    button.icon(IconName::Plus)
+                } else {
+                    button.label(labels::ATTACH)
+                }
+            })
+            .accessibility_label(labels::ATTACH)
             .tooltip(labels::ATTACH_IMAGES)
             .on_click(cx.listener(|this, _, _, cx| this.choose_images(cx)))
     }

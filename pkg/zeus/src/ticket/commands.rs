@@ -14,11 +14,12 @@ use crate::ticket::begin_messaging_review;
 use hades::gate::{CastUserVoteInput, OverrideGateInput, StageRunBasis, VoteDecision};
 use hades::project::{ListSonyaScopeSessionsInput, SonyaScope, dispatch_list_sonya_scope_sessions};
 use hades::ticket::{
-    ApprovalBehavior, ApproveStageInput, ArchiveTicketInput, CancelTicketInput, CurrentGateTargetInput,
-    EntryStatus, GetTicketDetailInput, GetTicketInput, ListTicketSessionsInput, ProjectId,
-    RequestMessagingApprovalInput, RetryReviewInput, SequenceDefinition, SetUpcomingStagesInput, TicketDetail, TicketEntry, TicketId, TicketState, UpcomingStageEntry, dispatch_current_gate_target,
-    dispatch_get_ticket, dispatch_get_ticket_detail, dispatch_list_ticket_sessions,
-    dispatch_request_messaging_approval, dispatch_retry_review, dispatch_set_upcoming_stages,
+    ApprovalBehavior, ApproveStageInput, ArchiveTicketInput, CancelTicketInput, CurrentGateTargetInput, EntryStatus,
+    GetTicketDetailInput, GetTicketInput, ListTicketSessionsInput, ProjectId, RequestMessagingApprovalInput,
+    RetryReviewInput, SequenceDefinition, SetUpcomingStagesInput, TicketDetail, TicketEntry, TicketId, TicketState,
+    UpcomingStageEntry, dispatch_current_gate_target, dispatch_get_ticket, dispatch_get_ticket_detail,
+    dispatch_list_ticket_sessions, dispatch_request_messaging_approval, dispatch_retry_review,
+    dispatch_set_upcoming_stages,
 };
 
 use hades::workshop::{GetJustDoItSetInput, dispatch_get_just_do_it_set};
@@ -937,9 +938,11 @@ impl OpenReconciliationCommand {
         _: &mut Window,
         cx: &mut Context<YachUserInterface>,
     ) {
-        let (Some(ticket_id), Some(project_id), Some(domains)) =
-            (context.ticket_id(), context.project_id().cloned(), shell.domain_services().cloned())
-        else {
+        let (Some(ticket_id), Some(project_id), Some(domains)) = (
+            context.ticket_id(),
+            context.project_id().cloned(),
+            shell.domain_services().cloned(),
+        ) else {
             shell.gate_command_message = Some(labels::RECONCILIATION_UNAVAILABLE);
             cx.notify();
             return;

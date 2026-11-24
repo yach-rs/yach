@@ -7,10 +7,10 @@ use std::{
 use corv::{DiscussSessionId, DiscussStreamEvent, DiscussSubagentRecord, DiscussUtilityPayload};
 use gpui::{
     Anchor, AnyView, AsyncWindowContext, Context, Entity, EventEmitter, Focusable as _, IntoElement,
-    ParentElement as _, Render, Subscription, Task, Window, div, prelude::*,
+    ParentElement as _, Pixels, Render, Subscription, Task, Window, div, prelude::*, px,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _,
+    ActiveTheme as _, Disableable as _, IconName, Selectable as _,
     input::{InputEvent, InputState, Textarea, TextareaState},
     popover::Popover,
 };
@@ -37,7 +37,6 @@ mod inspector;
 mod queue;
 mod queue_view;
 mod responses;
-mod workshop;
 
 use attachments::ComposerImage;
 use commands::slash_completion_query;
@@ -56,10 +55,13 @@ pub(super) enum ComposerEvent {
     Timing(TimingResult),
     TimingStart(TimingStart),
     TimingDiscard(DiscussSessionId, u64, u64),
-    /// Requests the Workshop Responses destination.
-    ManageResponses,
     SaveResponse(TurnIdentity, String),
+    /// The composer crossed the width below which footer controls show icons only.
+    Compact(bool),
 }
+
+/// Composer width below which every footer control except Send and Cancel shows only its icon.
+const COMPACT_BELOW: Pixels = px(640.0);
 
 /// Retained composer controls over the page's session-owned message input.
 pub(super) struct Composer {
@@ -98,18 +100,18 @@ pub(super) struct Composer {
     subagent_models: HashMap<String, String>,
     retire_after_disposal: bool,
     commands_open: bool,
+    /// Footer controls show icons only; set from the measured composer width.
+    compact: bool,
     /// Page-owned agent and model controls in the footer.
     leading: Vec<AnyView>,
     selected_command: usize,
     command_search_text: String,
     slash_query: Option<String>,
-    workshop: workshop::WorkshopActions,
-    responses: responses::ResponsesPicker,
+    responses: responses::ResponsesList,
     /// Images attached to the next message.
     attachments: Vec<ComposerImage>,
     _input_subscription: Subscription,
     _search_subscription: Subscription,
-    _response_search_subscription: Subscription,
     /// Last processed revision of this composer's session.
     bridge_revision: Option<SessionRevision>,
     /// Corv's activity flag at the last processed revision; a fall to idle ends the turn.
@@ -156,10 +158,6 @@ impl Composer {
                 .submit_on_enter(true)
         });
         let command_search = cx.new(|cx| InputState::new(window, cx).placeholder(labels::COMMAND_SEARCH));
-        let response_search = cx.new(|cx| InputState::new(window, cx).placeholder(labels::RESPONSE_SEARCH));
-        let response_search_subscription = cx.subscribe_in(&response_search, window, |this, state, event, _, cx| {
-            this.response_search_changed(state, event, cx);
-        });
         let async_window = window.to_async(cx);
         let initial = bridge.session_snapshot(session_id).ok().flatten();
         let utilities = initial
@@ -218,16 +216,15 @@ impl Composer {
             subagent_models: HashMap::new(),
             retire_after_disposal: false,
             commands_open: false,
+            compact: false,
             leading: Vec::new(),
             selected_command: 0,
             command_search_text: String::new(),
             slash_query: None,
-            workshop: workshop::WorkshopActions::default(),
-            responses: responses::ResponsesPicker::new(response_search),
+            responses: responses::ResponsesList::default(),
             attachments: Vec::new(),
             _input_subscription: input_subscription,
             _search_subscription: search_subscription,
-            _response_search_subscription: response_search_subscription,
             bridge_revision: None,
             last_turn_active: false,
             _bridge_watch: bridge_watch,
@@ -271,6 +268,9 @@ impl Composer {
                 }
                 let query = slash_completion_query(&value);
                 if query != self.slash_query {
+                    if self.slash_query.is_none() && !self.commands_open {
+                        self.refresh_responses(cx);
+                    }
                     self.slash_query = query;
                     self.selected_command = 0;
                 }
@@ -558,7 +558,7 @@ impl Composer {
         if !self.commands_open && self.slash_query.is_none() {
             return;
         }
-        let count = self.matching_commands(cx).len() + self.workshop_matching_actions().len();
+        let count = self.picker_row_count(cx);
         if count == 0 {
             return;
         }
@@ -584,7 +584,7 @@ impl Composer {
 }
 
 impl Render for Composer {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let show_commands = self.commands_open || self.slash_query.is_some();
         let composer = cx.weak_entity();
         let on_close = cx.weak_entity();
@@ -613,10 +613,21 @@ impl Render for Composer {
             })
             .trigger(
                 Button::new("chat-commands")
-                    .label(labels::COMMANDS)
+                    .map(|button| {
+                        if self.compact {
+                            button.icon(IconName::ChevronRight).tooltip(labels::COMMANDS)
+                        } else {
+                            button.label(labels::COMMANDS)
+                        }
+                    })
+                    .accessibility_label(labels::COMMANDS)
                     .selected(show_commands)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.commands_open = !this.commands_open;
+                        if this.commands_open {
+                            this.selected_command = 0;
+                            this.refresh_responses(cx);
+                        }
                         cx.notify();
                     })),
             )
@@ -643,7 +654,6 @@ impl Render for Composer {
         actions = actions
             .child(self.render_attach_button(cx))
             .child(command_picker)
-            .child(self.render_responses_popover(cx))
             .child(
                 Button::new("chat-send")
                     .label(labels::SEND)
@@ -664,11 +674,34 @@ impl Render for Composer {
             .gap_2()
             .child(utilities)
             .child(actions);
+        let weak = cx.weak_entity();
+        let measure = gpui::canvas(
+            move |bounds, _, cx| {
+                let compact = bounds.size.width > px(0.0) && bounds.size.width < COMPACT_BELOW;
+                cx.defer(move |cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        if this.compact != compact {
+                            this.compact = compact;
+                            cx.emit(ComposerEvent::Compact(compact));
+                            cx.notify();
+                        }
+                    });
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .h_0();
         let mut view = div()
+            .relative()
             .flex()
             .flex_col()
             .gap_2()
             .on_key_down(cx.listener(Self::handle_key_down))
+            .child(measure)
             .child(self.render_queue(cx))
             .children(self.render_attachments(cx))
             .child(
@@ -685,9 +718,6 @@ impl Render for Composer {
                     ),
             )
             .child(footer);
-        if self.workshop.open.is_some() {
-            view = view.child(self.render_workshop_actions(window, cx));
-        }
         if self.disconnected {
             view = view.child(
                 div()

@@ -14,12 +14,10 @@ use tokio::task::{JoinError, JoinSet};
 use uuid::Uuid;
 
 use crate::gate::{GateError, GateSudoService};
-use crate::project::{
-    GetProjectInput, ProjectError, ProjectSudoService, dispatch_get_project,
-};
+use crate::project::{GetProjectInput, ProjectError, ProjectSudoService, dispatch_get_project};
 use crate::todo::attach_stage_todos;
-use crate::workshop::{GetJustDoItSetInput, dispatch_get_just_do_it_set};
 use crate::utils::database::open_local_db;
+use crate::workshop::{GetJustDoItSetInput, dispatch_get_just_do_it_set};
 
 use super::capabilities::CapabilityStore;
 use super::completion::SequenceEvent;
@@ -1393,14 +1391,20 @@ impl Actor {
                     Ok(output) => output.set,
                     Err(error) => {
                         tracing::warn!(%error, "The Just do it phase set could not be read");
-                        let _ = request.reply_to.send(Err(TicketError::JustDoItSetUnavailable));
+                        let _ = request
+                            .reply_to
+                            .send(Err(TicketError::JustDoItSetUnavailable));
                         return OperationCompletion::Complete;
                     }
                 };
                 request.payload = TicketRequestPayload::CreateResolvedJustDoIt {
                     project_id: project_id.clone(),
                     title: title.clone(),
-                    entries: set.stages.into_iter().map(|stage| SequenceDefinition::Stage { stage }).collect(),
+                    entries: set
+                        .stages
+                        .into_iter()
+                        .map(|stage| SequenceDefinition::Stage { stage })
+                        .collect(),
                     creation_key: creation_key.clone(),
                     work_instruction: work_instruction.clone(),
                 };

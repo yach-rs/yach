@@ -480,7 +480,6 @@ impl YachUserInterface {
                     }
                     ChatPageEvent::OpenProjectManage(id) => ChatPageEvent::OpenProjectManage(id.clone()),
                     ChatPageEvent::OpenDiscussSettings => ChatPageEvent::OpenDiscussSettings,
-                    ChatPageEvent::OpenWorkshopResponses => ChatPageEvent::OpenWorkshopResponses,
                     ChatPageEvent::TakeBack(id) => ChatPageEvent::TakeBack(*id),
                     ChatPageEvent::OpenTicket(ticket) => ChatPageEvent::OpenTicket(ticket.clone()),
                 });

@@ -22,8 +22,8 @@ use hades::ticket::{
 use hermes::DiscussBridge;
 use {
     crate::components::marks::MARK_LEGEND_ORDER, crate::components::marks::MarkState,
-    crate::components::marks::legend_entry,
-    crate::components::marks::entry_mark_state, crate::components::masthead::Masthead,
+    crate::components::marks::entry_mark_state, crate::components::marks::legend_entry,
+    crate::components::masthead::Masthead,
 };
 
 use super::services::DomainServices;

@@ -308,7 +308,11 @@ impl View {
                 view.state.notice = match result {
                     Ok(Ok(true)) => {
                         crate::project::workspace_setup::open(
-                            window, cx, approval_domains, approval_project, Some(approval_ticket),
+                            window,
+                            cx,
+                            approval_domains,
+                            approval_project,
+                            Some(approval_ticket),
                         );
                         None
                     }
@@ -493,7 +497,7 @@ impl Render for View {
                     .label(labels::PUBLISH)
                     .disabled(self.state.busy)
                     .primary()
-                     .on_click(cx.listener(|view, _, window, cx| view.publish(window, cx))),
+                    .on_click(cx.listener(|view, _, window, cx| view.publish(window, cx))),
             );
         } else {
             body = body

@@ -14,9 +14,7 @@ use crate::publishing::{
     ConfigurationFacts, CredentialFact, ListProfilesInput, ProfilesListedOutput, UnavailableReason,
     dispatch_list_profiles,
 };
-use crate::ticket::{
-    ListTicketViewsInput, ProjectId, ReopenReason, ReopenSource, dispatch_list_ticket_views,
-};
+use crate::ticket::{ListTicketViewsInput, ProjectId, ReopenReason, ReopenSource, dispatch_list_ticket_views};
 use crate::user::{GetUserStateInput, dispatch_get_user_state};
 use crate::utils::database::open_local_db;
 
@@ -399,19 +397,19 @@ impl Actor {
                         )
                     },
                     async {
-                        Ok(dispatch_list_project_tasks(&context, ListProjectTasksInput { project_id: id.clone() })
-                            .await?
-                            .tasks)
+                        Ok(
+                            dispatch_list_project_tasks(&context, ListProjectTasksInput { project_id: id.clone() })
+                                .await?
+                                .tasks,
+                        )
                     },
                     async {
-                        Ok(
-                            dispatch_list_project_slot_values(
-                                &context,
-                                ListProjectSlotValuesInput { project_id: id.clone() },
-                            )
-                            .await?
-                            .values,
+                        Ok(dispatch_list_project_slot_values(
+                            &context,
+                            ListProjectSlotValuesInput { project_id: id.clone() },
                         )
+                        .await?
+                        .values)
                     },
                     async { Ok(read_history(root.clone(), base.clone(), provenance).await?) },
                 )
@@ -490,12 +488,15 @@ impl Actor {
                     tickets
                         .iter()
                         .flat_map(|ticket| {
-                            ticket.placements.iter().map(|placement| ProjectCanvasStagePlacement {
-                                ticket_id: ticket.ticket.id.0.clone(),
-                                stage_number: placement.stage_number,
-                                machine_key: placement.machine.as_ref().map(ToString::to_string),
-                                known_base_commit: placement.known_base_commit.clone(),
-                            })
+                            ticket
+                                .placements
+                                .iter()
+                                .map(|placement| ProjectCanvasStagePlacement {
+                                    ticket_id: ticket.ticket.id.0.clone(),
+                                    stage_number: placement.stage_number,
+                                    machine_key: placement.machine.as_ref().map(ToString::to_string),
+                                    known_base_commit: placement.known_base_commit.clone(),
+                                })
                         })
                         .collect(),
                 );

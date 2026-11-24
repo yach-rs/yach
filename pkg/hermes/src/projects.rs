@@ -184,7 +184,10 @@ impl SharedProjects {
                 .await
                 .map(|output| Arc::new(output.context));
                 let again = {
-                    let mut contexts = inner.contexts.lock().unwrap_or_else(PoisonError::into_inner);
+                    let mut contexts = inner
+                        .contexts
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
                     let slot = contexts.entry(project_id.clone()).or_default();
                     // A failed re-read keeps the last good context on screen.
                     match result {

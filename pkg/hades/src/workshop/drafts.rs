@@ -16,8 +16,8 @@ use crate::gate::GatePolicySelection;
 use crate::ticket::{ChildSource, InteractiveConfig, StageDefinition, StageWorkspace, interactive_child};
 use crate::todo::StageTodoSetup;
 use crate::user::{GetUserStateInput, dispatch_get_user_state};
-use aves::flow::GraphNode;
 use crate::utils::database::open_local_db;
+use aves::flow::GraphNode;
 
 const INSERT_DRAFT: &str = include_str!("queries/insert_stage_draft.sql");
 const UPDATE_DRAFT: &str = include_str!("queries/update_stage_draft.sql");
@@ -456,8 +456,13 @@ fn just_do_it_payload(provider: &str) -> Result<StagePayload, WorkshopError> {
 /// The harness the set's interactive phase runs on, if it still has one.
 fn just_do_it_provider(payload: &StagePayload) -> Option<String> {
     let stage = payload.stages.first()?;
-    let GraphNode::Leaf { node } = &stage.child.graph.root else { return None };
-    node.configuration.get("provider")?.as_str().map(str::to_owned)
+    let GraphNode::Leaf { node } = &stage.child.graph.root else {
+        return None;
+    };
+    node.configuration
+        .get("provider")?
+        .as_str()
+        .map(str::to_owned)
 }
 
 /// The built-in set's stored name; a stable value, not display text.

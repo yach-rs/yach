@@ -53,6 +53,8 @@ pub(crate) const TEAM_SKILLS: &str = "Skills";
 pub(crate) const TEAM_RESPONSES: &str = "Responses";
 pub(crate) const TEAM_RESPONSE_NEW: &str = "New response";
 pub(crate) const TEAM_RESPONSE_MESSAGE: &str = "Message";
+pub(crate) const TEAM_RESPONSE_DESCRIPTION: &str = "Description (optional)";
+pub(crate) const TEAM_RESPONSE_DESCRIPTION_HINT: &str = "When to use this response";
 pub(crate) const TEAM_RESPONSE_DELETE: &str = "Delete";
 pub(crate) const TEAM_RESPONSE_NAME_BLANK: &str = "Enter a name.";
 pub(crate) const TEAM_RESPONSE_MESSAGE_BLANK: &str = "Enter a message.";
@@ -305,19 +307,6 @@ pub(crate) const OPEN_REFINED_TERRAIN: &str = "Open refined Machines in the Work
 pub(crate) fn refined_stage(ticket: &str, stage: u32) -> String {
     format!("{ticket} · phase {stage}")
 }
-
-// --- chat actions and celebration (subtask 19) ---
-pub(crate) const CHAT_RUN: &str = "Run Workshop trial";
-pub(crate) const CHAT_ACCEPT: &str = "Accept Workshop trial";
-pub(crate) const CHAT_LINK: &str = "Link or copy Workshop work";
-pub(crate) const CHAT_PATCH: &str = "Approve project fix";
-pub(crate) const CHAT_EMPTY: &str = "No matching Workshop records.";
-pub(crate) const CHAT_LOADING: &str = "Loading Workshop records…";
-pub(crate) const CHAT_FAILED: &str = "Workshop action failed or the selected record is stale. Refresh and try again.";
-pub(crate) const CHAT_CHOOSE_TRIAL: &str = "Choose a trial";
-pub(crate) const CHAT_CHOOSE_WORK: &str = "Choose work and a revision";
-pub(crate) const CHAT_CHOOSE_ACCEPT: &str = "Accept as a new item or as a revision";
-pub(crate) const CHAT_PATCH_CONFIRM: &str = "Approve this project fix?";
 
 // --- room layouts ---
 pub(crate) const ROOM_YOUR_STAGES: &str = "Your phases";

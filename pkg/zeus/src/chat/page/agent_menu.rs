@@ -4,7 +4,7 @@ use gpui::{
     Subscription, WeakEntity, Window, div, prelude::*, px, rems,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _,
+    ActiveTheme as _, Disableable as _, IconName, Selectable as _,
     input::{Input, InputEvent, InputState},
     popover::Popover,
 };
@@ -24,6 +24,8 @@ pub(super) struct AgentMenu {
     query: String,
     selected: usize,
     open: bool,
+    /// Shows only the icon, with the agent's name as the tooltip.
+    pub(super) compact: bool,
 }
 
 impl ChatPage {
@@ -220,11 +222,20 @@ impl Render for AgentMenu {
             .trigger(
                 Button::new("chat-agent-trigger")
                     .outline()
-                    .label(self.trigger.clone())
+                    .map(|button| {
+                        if self.compact {
+                            button.icon(IconName::Bot)
+                        } else {
+                            button.label(self.trigger.clone())
+                        }
+                    })
                     .accessibility_label(labels::AGENT)
                     .disabled(self.disabled)
                     .selected(self.open)
                     .when(self.disabled, |button| button.tooltip(labels::AGENT_UNAVAILABLE))
+                    .when(self.compact && !self.disabled, |button| {
+                        button.tooltip(self.trigger.clone())
+                    })
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open = !this.open;
                         if this.open

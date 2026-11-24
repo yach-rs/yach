@@ -1,6 +1,6 @@
 use gpui::{Anchor, Context, Entity, IntoElement, ParentElement as _, Render, Window, div, prelude::*, px};
 use gpui_kit::component::{
-    Disableable as _, FocusableExt as _,
+    Disableable as _, FocusableExt as _, IconName,
     popover::Popover,
     select::{SearchableVec, Select, SelectState},
 };
@@ -18,6 +18,8 @@ pub(super) struct ModelMenu {
     loading: bool,
     failed: bool,
     disconnected: bool,
+    /// Shows only the icon, with the model and effort as the tooltip.
+    pub(super) compact: bool,
 }
 
 impl ChatPage {
@@ -71,6 +73,7 @@ impl ChatPage {
                 loading,
                 failed,
                 disconnected,
+                compact: menu.compact,
             };
             cx.notify();
         });
@@ -89,7 +92,14 @@ impl Render for ModelMenu {
             .trigger(
                 Button::new("chat-model-trigger")
                     .outline()
-                    .label(trigger)
+                    .map(|button| {
+                        if self.compact {
+                            button.icon(IconName::Cpu).tooltip(trigger.clone())
+                        } else {
+                            button.label(trigger.clone())
+                        }
+                    })
+                    .accessibility_label(trigger)
                     .disabled(self.disconnected),
             )
             .content(move |_, _, _| {

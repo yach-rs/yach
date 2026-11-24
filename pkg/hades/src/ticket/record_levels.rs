@@ -2,8 +2,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use aves::utils::database::connect_database;
-use serde::{Deserialize, Serialize};
 use futures_util::future::try_join_all;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::task::JoinSet;
 
@@ -373,7 +373,9 @@ impl Actor {
                             let (config_dir, context, gate, project) = (&config_dir, &context, &gate, &project);
                             async move {
                                 let id = ticket.id.clone();
-                                match read_model::read(config_dir, context, gate.as_ref(), project.as_ref(), ticket).await {
+                                match read_model::read(config_dir, context, gate.as_ref(), project.as_ref(), ticket)
+                                    .await
+                                {
                                     Ok(mut view) => {
                                         super::arrangement::apply_stage_display_names(config_dir, &mut view.ticket)
                                             .await?;

@@ -705,8 +705,7 @@ impl YachUserInterface {
             self.runtime_services.domains.clone(),
             self.ticket_session_inputs.clone(),
         ) {
-            let page =
-                cx.new(|cx| TicketPage::new(ticket.id.clone(), domains, bridge, reading, window, cx));
+            let page = cx.new(|cx| TicketPage::new(ticket.id.clone(), domains, bridge, reading, window, cx));
             let subscription = cx.subscribe(&page, move |shell, _, event, cx| match event {
                 TicketPageEvent::Chat(event) => {
                     shell.pending_chat_events.push(event.clone());

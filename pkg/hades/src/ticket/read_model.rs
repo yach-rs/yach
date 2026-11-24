@@ -19,9 +19,10 @@ use crate::project::canvas::{
     CanvasSurface, CanvasTicket, CanvasVote,
 };
 use crate::project::{
-    CapturedCanvasScripts, GetProjectInput, ListProjectSlotDefinitionsInput, ProjectCanvasScripts, ProjectLandingState, ProjectSudoService, ReadCurrentScriptsInput, ReadDelegationReviewInput,
-    ReadLandingColumnsInput, ReadStageLandingInput, RecordColumns, dispatch_get_project,
-    dispatch_list_project_slot_definitions, };
+    CapturedCanvasScripts, GetProjectInput, ListProjectSlotDefinitionsInput, ProjectCanvasScripts, ProjectLandingState,
+    ProjectSudoService, ReadCurrentScriptsInput, ReadDelegationReviewInput, ReadLandingColumnsInput,
+    ReadStageLandingInput, RecordColumns, dispatch_get_project, dispatch_list_project_slot_definitions,
+};
 use crate::publishing::{ItemResult, ListOutcomesInput, OperationRecord, OperationStatus, dispatch_list_outcomes};
 
 use super::capabilities::CapabilityStore;
@@ -555,8 +556,7 @@ impl TicketDetail {
                 .iter()
                 .find(|entry| entry.stage_number as usize == selected_stage)
                 .and_then(|entry| {
-                    if !matches!(entry.session_state, Some(super::types::InteractiveSessionState::Ready))
-                    {
+                    if !matches!(entry.session_state, Some(super::types::InteractiveSessionState::Ready)) {
                         return None;
                     }
                     let detail = self
@@ -1242,7 +1242,7 @@ async fn gate_view(
     });
     let approvable_now = match entry.execution_id {
         Some(execution) => {
-            super::approve::interactive_approvable(config_dir, &ticket, entry.stage_number, execution).await?
+            super::approve::interactive_approvable(config_dir, ticket, entry.stage_number, execution).await?
         }
         None => false,
     };
@@ -1285,8 +1285,7 @@ async fn gate_view(
         .unwrap_or_default();
     let (reviews, reconciliation) = match entry.execution_id {
         Some(execution) => {
-            super::review::read_status(config_dir, &ticket.id, entry.stage_number, execution, progress.as_ref())
-                .await?
+            super::review::read_status(config_dir, &ticket.id, entry.stage_number, execution, progress.as_ref()).await?
         }
         None => (Vec::new(), None),
     };

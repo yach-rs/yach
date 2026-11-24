@@ -206,7 +206,11 @@ pub(crate) fn open(project_id: ProjectId, domains: DomainServices, window: &mut 
                 cx.emit(ProjectViewEvent::OpenTicketPage(id.clone()));
                 if *needs_approval {
                     crate::project::workspace_setup::open(
-                        window, cx, domains.clone(), project_id.clone(), Some(id.clone()),
+                        window,
+                        cx,
+                        domains.clone(),
+                        project_id.clone(),
+                        Some(id.clone()),
                     );
                 }
             }
@@ -372,7 +376,9 @@ impl NewTicket {
             )
             .await;
             let needs_approval = matches!(&launch, Err(hades::ticket::TicketError::SetupNotApproved));
-            if let Err(error) = launch && !needs_approval {
+            if let Err(error) = launch
+                && !needs_approval
+            {
                 tracing::warn!(ticket_id = %ticket.id.0, %error, "New ticket's first stage did not launch");
             }
             Ok::<_, hades::ticket::TicketError>((ticket.id, needs_approval))

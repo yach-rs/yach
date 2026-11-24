@@ -19,8 +19,8 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use crate::gate::{
-    DecisionKind, DecisionSigner, GateEvaluation, GateSudoService, ListDecisionsInput,
-    ReadGateProgressInput, dispatch_read_gate_progress,
+    DecisionKind, DecisionSigner, GateEvaluation, GateSudoService, ListDecisionsInput, ReadGateProgressInput,
+    dispatch_read_gate_progress,
 };
 use crate::project::delegation::{DelegationManifest, DelegationRecord};
 use crate::project::{
@@ -49,8 +49,7 @@ use super::messages::{
 use super::session_tooling::compose;
 use super::shape;
 use super::types::{
-    InstructionState, InteractiveConfig, ProjectId, StageIdentity,
-    Ticket, TicketError, TicketId, TicketState,
+    InstructionState, InteractiveConfig, ProjectId, StageIdentity, Ticket, TicketError, TicketId, TicketState,
 };
 
 const INSERT_INTERACTIVE_SESSION: &str = include_str!("queries/insert_interactive_session.sql");
@@ -514,7 +513,6 @@ pub(super) async fn reconcile_sonya(
     }
     Ok(())
 }
-
 
 /// Prefer the stage, project, application, then selected user provider.
 pub(super) async fn resolve_sonya_provider(

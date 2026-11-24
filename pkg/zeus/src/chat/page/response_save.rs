@@ -67,6 +67,7 @@ impl ResponseSaveForm {
         let response = CreateResponse {
             name,
             message: self.pending.message.clone(),
+            description: None,
             source_session: Some(source),
         };
         self.busy = true;

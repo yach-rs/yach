@@ -22,9 +22,7 @@ use super::messages::{
     dispatch_launch_current_stage,
 };
 use super::storage_error::TicketStorageError;
-use super::types::{
-    EntryStatus, StageIdentity, Ticket, TicketEntry, TicketError, TicketState,
-};
+use super::types::{EntryStatus, StageIdentity, Ticket, TicketEntry, TicketError, TicketState};
 
 const GET_STAGE_DELEGATION: &str = include_str!("queries/get_stage_delegation.sql");
 

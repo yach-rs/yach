@@ -20,8 +20,6 @@ use hades::ticket::{
     ListArchivedTicketSessionsInput, ListTicketViewsInput, dispatch_list_archived_ticket_sessions,
     dispatch_list_ticket_views,
 };
-use hades::user::{GetUserStateInput, UserBroadcast, dispatch_get_user_state};
-use hades::utils::events::YachBroadcast;
 
 use super::{ChatPage, ConfigOptionsLoad, ProviderLoad, SessionListLoad, SessionSurface};
 use hades::{
@@ -100,33 +98,6 @@ impl ChatPage {
         domains: &DomainServices,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut events = domains.subscribe();
-        let requests = domains.requests.clone();
-        let executor = domains.runtime.clone();
-        let workshop_watch = cx.spawn(async move |weak, cx| {
-            loop {
-                let requests = requests.clone();
-                let read =
-                    executor.spawn(async move { dispatch_get_user_state(&requests, GetUserStateInput {}).await });
-                if let Ok(Ok(output)) = read.await
-                    && weak
-                        .update(cx, |page: &mut Self, cx| {
-                            page.set_workshop_visible(output.state.workshop_visible(), cx)
-                        })
-                        .is_err()
-                {
-                    break;
-                }
-                loop {
-                    match events.recv().await {
-                        Ok(YachBroadcast::User(UserBroadcast::StateChanged | UserBroadcast::UnlockChanged { .. }))
-                        | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-                        Ok(_) => {}
-                    }
-                }
-            }
-        });
         let bridge_watch = watch_bridge_with(&bridge, cx, |page, cx| page.bridge_changed(cx));
         let project_store =
             ProjectStore::global(cx).map(|store| cx.observe(&store, |page: &mut Self, _, cx| page.load_sessions(cx)));
@@ -171,7 +142,6 @@ impl ChatPage {
             agent_menu: cx.new(|_| super::AgentMenu::default()),
             agent_config_option_id: None,
             composers: HashMap::new(),
-            workshop_visible: false,
             selecting_provider: false,
             session_before_new_session: None,
             launch_error: None,
@@ -205,7 +175,6 @@ impl ChatPage {
             retained_options: HashMap::new(),
             surface,
             workshop_domains: Some(domains.clone()),
-            _workshop_watch: workshop_watch,
             response_save: None,
             response_form: None,
             response_form_events: None,
@@ -440,8 +409,7 @@ impl ChatPage {
                         this.image_dirs = image_dirs;
                     }
                     if let Some(tickets) = tickets {
-                        this.session_links =
-                            super::header::session_links(tickets);
+                        this.session_links = super::header::session_links(tickets);
                     }
                     if let (Some(associations), Some(projects)) = (associations, projects) {
                         this.project_links = associations

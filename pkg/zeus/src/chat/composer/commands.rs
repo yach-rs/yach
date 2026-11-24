@@ -1,4 +1,4 @@
-//! Provider commands: the Commands flyover, slash completion and command filtering.
+//! The Command flyover: provider commands and saved responses in one list, opened by the button or a leading `/`.
 
 use gpui::{AnyElement, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Window, div, prelude::*, px};
 use gpui_kit::component::{
@@ -8,6 +8,7 @@ use gpui_kit::component::{
 
 use super::Composer;
 use crate::chat::view_model::AdvertisedCommand;
+use hades::user::SavedResponse;
 use crate::labels::chat as labels;
 
 impl Composer {
@@ -34,16 +35,21 @@ impl Composer {
         }
     }
 
-    /// Applies the selected provider command; message Enter dispatch stays owned by this entity.
+    /// Applies the selected command or response; message Enter dispatch stays owned by this entity.
     pub(super) fn choose_command(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let commands = self.matching_commands(cx);
+        let query = self.picker_query(cx);
+        let commands = filter_commands(&self.commands, &query);
         let Some(command) = commands.get(self.selected_command).copied() else {
             let index = self.selected_command.saturating_sub(commands.len());
-            if let Some((action, _, _)) = self.workshop_matching_actions().get(index).copied() {
-                self.choose_workshop_action(action, cx);
-                return true;
-            }
-            return false;
+            let Some(message) = self
+                .matching_responses(&query)
+                .get(index)
+                .map(|response| response.message.clone())
+            else {
+                return false;
+            };
+            self.apply_response(message, window, cx);
+            return true;
         };
         let mut value = String::from("/");
         value.push_str(&command.name);
@@ -67,17 +73,24 @@ impl Composer {
         cx.notify();
     }
 
-    pub(super) fn matching_commands(&self, cx: &Context<Self>) -> Vec<&AdvertisedCommand> {
+    fn picker_query(&self, cx: &Context<Self>) -> String {
         let input = self.input.read(cx).value().to_string();
-        let query = command_query(&input, &self.command_search_text, self.commands_open);
-        filter_commands(&self.commands, &query)
+        command_query(&input, &self.command_search_text, self.commands_open)
     }
 
-    /// Flyover body: search (when opened from the button), the command list and a key legend.
+    /// Number of selectable rows: matching commands, then matching responses.
+    pub(super) fn picker_row_count(&self, cx: &Context<Self>) -> usize {
+        let query = self.picker_query(cx);
+        filter_commands(&self.commands, &query).len() + self.matching_responses(&query).len()
+    }
+
+    /// Flyover body: search (when opened from the button), commands, responses and a key legend.
     pub(super) fn render_command_picker(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, selected_bg, border) = (theme.muted_foreground, theme.selection, theme.border);
-        let commands = self.matching_commands(cx);
+        let query = self.picker_query(cx);
+        let commands = filter_commands(&self.commands, &query);
+        let responses = self.matching_responses(&query);
         let mut list = div()
             .id("chat-command-list")
             .flex()
@@ -123,17 +136,58 @@ impl Composer {
                     })),
             );
         }
-        if self.commands_open {
-            list = list.children(self.workshop_command_rows(cx));
+        let offset = commands.len();
+        for (index, response) in responses.iter().enumerate() {
+            let message = response.message.clone();
+            list = list.child(
+                div()
+                    .id(("chat-response", index))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .rounded(px(2.0))
+                    .cursor_pointer()
+                    .when(offset + index == self.selected_command, |row| row.bg(selected_bg))
+                    .hover(|row| row.bg(selected_bg))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(response.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(muted)
+                            .truncate()
+                            .child(response_detail(response)),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.apply_response(message.clone(), window, cx);
+                    })),
+            );
         }
-        if commands.is_empty() && self.workshop_matching_actions().is_empty() {
+        let status = if self.responses.user.is_none() {
+            Some(labels::RESPONSES_UNAVAILABLE)
+        } else if self.responses.loading {
+            Some(labels::RESPONSES_LOADING)
+        } else if self.responses.failed {
+            Some(labels::RESPONSES_FAILED)
+        } else if commands.is_empty() && responses.is_empty() {
+            Some(labels::NO_PICKER_MATCHES)
+        } else {
+            None
+        };
+        if let Some(status) = status {
             list = list.child(
                 div()
                     .px(px(12.0))
                     .py(px(8.0))
                     .text_size(px(12.0))
                     .text_color(muted)
-                    .child(labels::NO_ADVERTISED_COMMANDS),
+                    .child(status),
             );
         }
         let key = |glyph: IconName| {
@@ -233,6 +287,19 @@ pub(super) fn filter_commands<'a>(commands: &'a [AdvertisedCommand], query: &str
                     .is_some_and(|text| text.to_lowercase().contains(query))
         })
         .collect()
+}
+
+/// One line under a response's name: its description, else the message's first non-blank line.
+fn response_detail(response: &SavedResponse) -> String {
+    response.description.clone().unwrap_or_else(|| {
+        response
+            .message
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or_default()
+            .to_owned()
+    })
 }
 
 pub(super) fn command_button_id(name: &str) -> String {

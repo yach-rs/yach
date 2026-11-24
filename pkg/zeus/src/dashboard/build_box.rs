@@ -384,8 +384,7 @@ async fn launch(
     )
     .await;
     let needs_approval = matches!(&result, Err(TicketError::SetupNotApproved));
-    let error = result.err().filter(|_| !needs_approval)
-    .map(|error| {
+    let error = result.err().filter(|_| !needs_approval).map(|error| {
         if matches!(
             error,
             TicketError::InstructionIneligible | TicketError::InstructionIneligibleAtComposition

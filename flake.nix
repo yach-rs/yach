@@ -30,14 +30,9 @@
         devDependencies = with pkgs; [
           curl
           jq
-          dbus
-          pnpm
-          biome
-        ];
-
-        # node version
-        nodeDependencies = with pkgs; [
-          nodejs
+          sqlite
+          git
+          jujutsu
         ];
 
         # rust versions
@@ -52,10 +47,10 @@
 
         rustNativeCommonDeps = with pkgs; [
           pkg-config
-          sqlite
         ];
 
         rustNativeLinuxDeps = with pkgs; [
+          dbus
           fontconfig
           fontconfig.dev
           freetype
@@ -80,13 +75,6 @@
           ]
         );
 
-        # linuxPkgConfigPath = pkgs.lib.makeSearchPath "lib/pkgconfig" (
-        #   with pkgs;
-        #   [
-        #     webkitgtk_4_1.dev
-        #   ]
-        # );
-
         linuxRuntimeLibraryPath = pkgs.lib.makeLibraryPath (
           rustNativeLinuxDeps ++ [ pkgs.libayatana-appindicator ]
         );
@@ -98,7 +86,7 @@
       in
       {
         devShells.default = pkgs.mkShell {
-          buildInputs = devDependencies ++ rustNativeDeps ++ nodeDependencies ++ [ rustToolchain ];
+          buildInputs = devDependencies ++ rustNativeDeps ++ [ rustToolchain ];
 
           shell = shellWrapper;
 
@@ -116,16 +104,13 @@
             # Wayland NVidia support/workaround
             export WEBKIT_DISABLE_DMABUF_RENDERER="1"
 
-            # Prefer the Nix-provided Biome binary over pnpm's generic Linux binary on NixOS.
-            export BIOME="${pkgs.biome}/bin/biome"
-
             # TLS support for WebKit (needed for HTTPS requests in Tauri webview)
             ${pkgs.lib.optionalString isLinux ''
               export XDG_DATA_DIRS="${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}:$XDG_DATA_DIRS"
               export GIO_MODULE_DIR="${pkgs.glib-networking}/lib/gio/modules"
             ''}
 
-            echo "dev shell: node version: $(node --version), rust version: $(rustc --version)"
+            echo "dev shell: rust version: $(rustc --version)"
           '';
         };
       }

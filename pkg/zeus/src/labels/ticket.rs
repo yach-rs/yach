@@ -119,7 +119,6 @@ pub(crate) const RECORD_OBJECT_UNAVAILABLE: &str = "A recorded Git commit or its
 pub(crate) const RECORD_OLDER: &str = "Older record: its schema is not understood.";
 pub(crate) const RECORD_ROOT_UNAVAILABLE: &str =
     "The recorded workspace root is unavailable or does not belong to this project.";
-pub(crate) const RECORD_SHAPE_UNAVAILABLE: &str =
-    "The ticket shape file is missing or unreadable.";
+pub(crate) const RECORD_SHAPE_UNAVAILABLE: &str = "The ticket shape file is missing or unreadable.";
 
 pub(crate) const ARCHIVED_RECORD: &str = "Archived execution · read only";

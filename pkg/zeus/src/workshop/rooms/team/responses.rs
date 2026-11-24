@@ -32,14 +32,26 @@ pub(super) struct ResponseState {
 
 struct Form {
     name: Entity<InputState>,
+    description: Entity<InputState>,
     message: Entity<TextareaState>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
-fn form(name: String, message: String, window: &mut Window, cx: &mut Context<WorkshopPage>) -> Form {
+fn form(
+    name: String,
+    description: String,
+    message: String,
+    window: &mut Window,
+    cx: &mut Context<WorkshopPage>,
+) -> Form {
     let name = cx.new(|cx| {
         let mut state = InputState::new(window, cx);
         state.set_value(name, window, cx);
+        state
+    });
+    let description = cx.new(|cx| {
+        let mut state = InputState::new(window, cx).placeholder(labels::TEAM_RESPONSE_DESCRIPTION_HINT);
+        state.set_value(description, window, cx);
         state
     });
     let message = cx.new(|cx| {
@@ -49,10 +61,12 @@ fn form(name: String, message: String, window: &mut Window, cx: &mut Context<Wor
     });
     let subscriptions = [
         cx.observe(&name, |_, _, cx| cx.notify()),
+        cx.observe(&description, |_, _, cx| cx.notify()),
         cx.observe(&message, |_, _, cx| cx.notify()),
     ];
     Form {
         name,
+        description,
         message,
         _subscriptions: subscriptions,
     }
@@ -113,7 +127,7 @@ impl WorkshopPage {
         state.editing_generation = state.editing_generation.wrapping_add(1);
         state.selected = None;
         state.error = None;
-        state.form = Some(form(String::new(), String::new(), window, cx));
+        state.form = Some(form(String::new(), String::new(), String::new(), window, cx));
         cx.notify();
     }
 
@@ -130,7 +144,13 @@ impl WorkshopPage {
         else {
             return;
         };
-        let new_form = form(entry.name.clone(), entry.message.clone(), window, cx);
+        let new_form = form(
+            entry.name.clone(),
+            entry.description.clone().unwrap_or_default(),
+            entry.message.clone(),
+            window,
+            cx,
+        );
         let state = &mut self.team.responses;
         state.editing_generation = state.editing_generation.wrapping_add(1);
         state.selected = Some(id);
@@ -152,6 +172,7 @@ impl WorkshopPage {
             return;
         }
         let name = form.name.read(cx).value().to_string();
+        let description = Some(form.description.read(cx).value().to_string());
         let message = form.message.read(cx).value().to_string();
         if !delete && (name.trim().is_empty() || message.trim().is_empty()) {
             state.error = Some(if name.trim().is_empty() {
@@ -181,7 +202,12 @@ impl WorkshopPage {
                 dispatch_update_saved_response(
                     &domains.requests,
                     UpdateSavedResponseInput {
-                        response: UpdateResponse { id, name, message },
+                        response: UpdateResponse {
+                            id,
+                            name,
+                            message,
+                            description,
+                        },
                     },
                 )
                 .await
@@ -193,6 +219,7 @@ impl WorkshopPage {
                         response: CreateResponse {
                             name,
                             message,
+                            description,
                             source_session: None,
                         },
                     },
@@ -285,6 +312,7 @@ pub(super) fn render(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div
             .unwrap_or_else(|| labels::TEAM_RESPONSE_NEW.to_owned());
         let unchanged = entry.is_some_and(|entry| {
             form.name.read(cx).value().as_ref() == entry.name.as_str()
+                && form.description.read(cx).value().trim() == entry.description.as_deref().unwrap_or_default()
                 && form.message.read(cx).value().as_ref() == entry.message.as_str()
         });
         let muted = cx.theme().muted_foreground;
@@ -315,6 +343,13 @@ pub(super) fn render(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div
             .gap_2()
             .child(div().text_xs().text_color(muted).child(labels::TEAM_NAME))
             .child(Input::new(&form.name).disabled(state.saving).w_full())
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(labels::TEAM_RESPONSE_DESCRIPTION),
+            )
+            .child(Input::new(&form.description).disabled(state.saving).w_full())
             .child(
                 div()
                     .text_xs()

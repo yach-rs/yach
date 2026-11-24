@@ -130,7 +130,11 @@ impl Render for TodosRail {
                 .count();
             let mut switcher = div().flex().items_center().gap_1();
             for (id, label, order) in [
-                ("todos-order-dependencies", labels::ORDER_DEPENDENCIES, TodoOrder::Dependencies),
+                (
+                    "todos-order-dependencies",
+                    labels::ORDER_DEPENDENCIES,
+                    TodoOrder::Dependencies,
+                ),
                 ("todos-order-title", labels::ORDER_TITLE, TodoOrder::Title),
             ] {
                 switcher = switcher.child(

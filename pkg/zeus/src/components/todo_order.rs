@@ -38,7 +38,9 @@ pub(crate) fn ordered(stage: &StageTodos, order: TodoOrder) -> Vec<&StageTodo> {
             unblocks[dependency].push(todo);
         }
     }
-    let mut ready: BTreeSet<usize> = (0..by_title.len()).filter(|&todo| waiting[todo] == 0).collect();
+    let mut ready: BTreeSet<usize> = (0..by_title.len())
+        .filter(|&todo| waiting[todo] == 0)
+        .collect();
     let mut placed = vec![false; by_title.len()];
     let mut result = Vec::with_capacity(by_title.len());
     while let Some(todo) = ready.pop_first() {
@@ -52,7 +54,11 @@ pub(crate) fn ordered(stage: &StageTodos, order: TodoOrder) -> Vec<&StageTodo> {
         }
     }
     // Todos caught in a cycle keep their title order at the end.
-    result.extend((0..by_title.len()).filter(|&todo| !placed[todo]).map(|todo| by_title[todo]));
+    result.extend(
+        (0..by_title.len())
+            .filter(|&todo| !placed[todo])
+            .map(|todo| by_title[todo]),
+    );
     result
 }
 

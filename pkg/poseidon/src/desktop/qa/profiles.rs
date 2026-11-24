@@ -80,7 +80,9 @@ async fn todos(config_dir: &Path, requests: &BusRpcContext) -> Result<(), YachEr
     // Just do it tickets come from the built-in set, which needs a harness.
     crate::workshop::dispatch_set_just_do_it_provider(
         requests,
-        crate::workshop::SetJustDoItProviderInput { provider: PROVIDER.to_owned() },
+        crate::workshop::SetJustDoItProviderInput {
+            provider: PROVIDER.to_owned(),
+        },
     )
     .await?;
     everything(config_dir, requests).await?;
@@ -284,7 +286,9 @@ async fn dashboard_states(config_dir: &Path, requests: &BusRpcContext) -> Result
     // Just do it tickets come from the built-in set, which needs a harness.
     crate::workshop::dispatch_set_just_do_it_provider(
         requests,
-        crate::workshop::SetJustDoItProviderInput { provider: PROVIDER.to_owned() },
+        crate::workshop::SetJustDoItProviderInput {
+            provider: PROVIDER.to_owned(),
+        },
     )
     .await?;
     onboarded(config_dir, requests).await?;
@@ -326,7 +330,9 @@ async fn onboarded(config_dir: &Path, requests: &BusRpcContext) -> Result<(), Ya
     // Just do it tickets come from the built-in set, which needs a harness.
     crate::workshop::dispatch_set_just_do_it_provider(
         requests,
-        crate::workshop::SetJustDoItProviderInput { provider: PROVIDER.to_owned() },
+        crate::workshop::SetJustDoItProviderInput {
+            provider: PROVIDER.to_owned(),
+        },
     )
     .await?;
     let current = dispatch_get_user_state(requests, GetUserStateInput {})

@@ -75,10 +75,10 @@ New sessions pick up a customization; running sessions keep the one they started
 A Response is a reusable message in a machine-local personal library owned by the User domain.
 
 - Stored in `saved_responses` (`pkg/migrations/0090_responses.sql`) and reached through the public User operations `listSavedResponses`, `createSavedResponse`, `updateSavedResponse` and `deleteSavedResponse`, so agents can manage Responses over RPC and MCP. Details: [User domain](../architecture/user-domain.md#saved-responses).
-- **Chat:** the **Respond** picker and the **Command** control sit in the composer footer's right action group, beside Attach and Send. Enter inserts at the caret; ⌘Enter sends only the Response, as a standalone queue entry that never touches the draft (`composer/responses.rs`, `composer/queue.rs`).
-- **Save as response** (☆, message actions) saves a writable user turn. Assistant turns have no save action. **Manage** in Workshop → Team opens Team on Responses from any chat surface.
+- **Chat:** Responses are listed in the **Command** flyover after the provider commands, under one search. It opens from the Command button or a leading `/`. Enter inserts the Response at the caret, or replaces a typed `/query` (`composer/commands.rs`, `composer/responses.rs`).
+- **Save as response** (☆, message actions) saves a writable user turn. Assistant turns have no save action. Responses are managed in Workshop → Team.
 
 ## Known gaps
 
-- ⌘Enter send, the own-asset editor Save and the import Save were not exercised in native QA.
+- The combined Command flyover, the own-asset editor Save and the import Save were not exercised in native QA.
 - Save as response appears only on writable user turns (not assistant turns, not read-only sessions).

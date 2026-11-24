@@ -15,7 +15,8 @@ use uuid::Uuid;
 
 use crate::gate::{
     DecisionKind, EvaluateGateInput, GateDecision, GateEvaluation, GatePolicySelection, GateSudoService,
-    ListDecisionsInput, StageOutcomeEvidence, StageRunBasis, };
+    ListDecisionsInput, StageOutcomeEvidence, StageRunBasis,
+};
 use crate::project::workspace::WorkspaceCancelMode;
 use crate::project::{
     InterruptDelegatedStageInput, LandDelegatedStageInput, LandExecutionInput, LandingOutcome, ProjectError,
@@ -27,8 +28,8 @@ use super::completion::{SequenceEvent, flow_completion};
 use super::interactive_node::ensure_reconciliation;
 use super::messages::TicketBroadcast;
 use super::types::{
-    CloseReason, EntryStatus, FinishedStage, LaunchFailure, SequenceDefinition, StageLandingState, Ticket,
-    TicketEntry, TicketError, TicketId, TicketState,
+    CloseReason, EntryStatus, FinishedStage, LaunchFailure, SequenceDefinition, StageLandingState, Ticket, TicketEntry,
+    TicketError, TicketId, TicketState,
 };
 
 const SAVE_SEQUENCE_STATE: &str = include_str!("queries/save_sequence_state.sql");
@@ -295,7 +296,6 @@ impl StageEffects for SudoEffects<'_> {
 fn project_error(error: ProjectError) -> TicketError {
     TicketError::ProjectValidation(Box::new(error))
 }
-
 
 /// Evaluate exact durable evidence; a landing advances the ticket only once its handoff is durably landed.
 pub(super) async fn process(

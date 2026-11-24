@@ -30,6 +30,8 @@ pub struct SavedResponse {
     pub id: Uuid,
     pub name: String,
     pub message: String,
+    /// When the response should be used.
+    pub description: Option<String>,
     pub source_session: Option<ResponseSourceSession>,
     pub created_at: i64,
     pub updated_at: i64,
@@ -40,6 +42,9 @@ pub struct SavedResponse {
 pub struct CreateResponse {
     pub name: String,
     pub message: String,
+    /// When the response should be used; blank is stored as none.
+    #[serde(default)]
+    pub description: Option<String>,
     pub source_session: Option<ResponseSourceSession>,
 }
 
@@ -49,6 +54,9 @@ pub struct UpdateResponse {
     pub id: Uuid,
     pub name: String,
     pub message: String,
+    /// When the response should be used; blank is stored as none.
+    #[serde(default)]
+    pub description: Option<String>,
 }
 
 impl Debug for SavedResponse {

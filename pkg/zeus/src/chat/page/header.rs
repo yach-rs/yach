@@ -76,9 +76,7 @@ impl SessionLink {
 }
 
 /// Maps phase sessions to their project and ticket.
-pub(super) fn session_links(
-    views: Vec<TicketReadView>,
-) -> HashMap<DiscussSessionId, SessionLink> {
+pub(super) fn session_links(views: Vec<TicketReadView>) -> HashMap<DiscussSessionId, SessionLink> {
     let mut links = HashMap::new();
     for view in views {
         let label = labels::session_link(&view.project_name, &view.ticket.title);

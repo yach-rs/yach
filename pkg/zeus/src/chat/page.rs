@@ -372,7 +372,6 @@ pub(crate) struct ChatPage {
     agent_menu: Entity<AgentMenu>,
     agent_config_option_id: Option<String>,
     composers: HashMap<DiscussSessionId, ComposerEntry>,
-    workshop_visible: bool,
     selecting_provider: bool,
     session_before_new_session: Option<DiscussSessionId>,
     launch_error: Option<Arc<BridgeError>>,
@@ -410,7 +409,6 @@ pub(crate) struct ChatPage {
     retained_options: HashMap<DiscussSessionId, RetainedOptions>,
     surface: SessionSurface,
     workshop_domains: Option<crate::application::shell::services::DomainServices>,
-    _workshop_watch: Task<()>,
     response_save: Option<response_save::PendingResponseSave>,
     response_form: Option<(TurnIdentity, Entity<response_save::ResponseSaveForm>)>,
     response_form_events: Option<Subscription>,
@@ -462,8 +460,6 @@ pub(crate) enum ChatPageEvent {
     /// Open the project page on its Manage tab.
     OpenProjectManage(ProjectId),
     OpenDiscussSettings,
-    /// Open the Workshop's saved responses.
-    OpenWorkshopResponses,
     /// Return a harness-driven session to Yach.
     TakeBack(DiscussSessionId),
     /// Open the ticket a saved session belongs to.
@@ -557,15 +553,6 @@ impl ChatPage {
         self.session_id = active;
         if let Some(active) = active {
             self.bind_session_state(active);
-        }
-    }
-
-    fn set_workshop_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        self.workshop_visible = visible;
-        for composer in self.composers.values() {
-            composer
-                .view
-                .update(cx, |view, cx| view.set_workshop_visible(visible, cx));
         }
     }
 
@@ -1079,7 +1066,6 @@ impl ChatPage {
         let model_menu: AnyView = self.model_menu.clone().into();
         let agent_menu: AnyView = self.agent_menu.clone().into();
         let workshop_domains = self.workshop_domains.clone();
-        let workshop_visible = self.workshop_visible;
         let restoring_agent = self
             .pending_session_agent
             .as_ref()
@@ -1092,8 +1078,7 @@ impl ChatPage {
             } else if let Some(generation) = restored_generation {
                 composer.admit_agent_generation(generation, cx);
             }
-            composer.set_workshop_domains(workshop_domains);
-            composer.set_workshop_visible(workshop_visible, cx);
+            composer.set_domains(workshop_domains);
             composer.set_leading(vec![agent_menu, model_menu]);
             composer
         });
@@ -1127,8 +1112,18 @@ impl ChatPage {
                 }
                 cx.notify();
             }
-            ComposerEvent::ManageResponses => cx.emit(ChatPageEvent::OpenWorkshopResponses),
             ComposerEvent::SaveResponse(identity, text) => this.open_response_save(identity.clone(), text.clone(), cx),
+            ComposerEvent::Compact(compact) => {
+                let compact = *compact;
+                this.agent_menu.update(cx, |menu, cx| {
+                    menu.compact = compact;
+                    cx.notify();
+                });
+                this.model_menu.update(cx, |menu, cx| {
+                    menu.compact = compact;
+                    cx.notify();
+                });
+            }
         });
         self.composers.insert(
             id,

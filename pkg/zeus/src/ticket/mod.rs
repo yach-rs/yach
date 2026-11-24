@@ -2,6 +2,8 @@
 
 pub(crate) mod canvas_host;
 pub(crate) mod commands;
+mod context_reader;
+mod context_wall;
 pub(crate) mod continue_in;
 pub(crate) mod flows_tab;
 pub(crate) mod flyover;

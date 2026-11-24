@@ -10,6 +10,7 @@ use corv::DiscussBroadcast;
 use kea::KnowledgeBroadcast;
 use tyto::MessagingBroadcast;
 
+use crate::documents::DocumentsBroadcast;
 use crate::enclave::EnclaveBroadcast;
 use crate::gate::GateBroadcast;
 use crate::project::ProjectBroadcast;
@@ -48,6 +49,8 @@ pub enum YachBroadcast {
     Ticket(TicketBroadcast),
     /// Ticket stage todo changes.
     Todo(TodoBroadcast),
+    /// Ticket document bundle changes.
+    Documents(DocumentsBroadcast),
     /// Per-user unlock changes.
     User(UserBroadcast),
     /// Local enclave root custody state changes.
@@ -144,6 +147,12 @@ impl From<TicketBroadcast> for YachBroadcast {
 impl From<TodoBroadcast> for YachBroadcast {
     fn from(event: TodoBroadcast) -> Self {
         Self::Todo(event)
+    }
+}
+
+impl From<DocumentsBroadcast> for YachBroadcast {
+    fn from(event: DocumentsBroadcast) -> Self {
+        Self::Documents(event)
     }
 }
 

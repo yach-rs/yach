@@ -1,9 +1,12 @@
 //! User-approved changes to one project-owned target.
 // --- project patch (subtask 13) ---
+use std::path::{Component, Path};
+
 use async_trait::async_trait;
 use aves::bus::BusRpcContext;
 use aves::runtime::ServiceReader;
 use aves::utils::database::connect_database;
+use kea::{UpdateKnowledgeInput, VaultUpdateKnowledgeRequest, dispatch_update_knowledge};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -13,8 +16,8 @@ use super::types::{
 };
 use crate::project::{
     ApplyTaskRevisionInput, HandOffProjectTaskInput, ListProjectSlotValuesInput, ListProjectTasksInput, ProjectError,
-    ProjectSudoService, UpsertProjectSlotValueInput, dispatch_list_project_slot_values, dispatch_list_project_tasks,
-    dispatch_upsert_project_slot_value,
+    ProjectSudoService, PromoteVaultNoteInput, UpsertProjectSlotValueInput, dispatch_list_project_slot_values,
+    dispatch_list_project_tasks, dispatch_upsert_project_slot_value,
 };
 use crate::publishing::{ListProfilesInput, UpdateProfileInput, dispatch_list_profiles, dispatch_update_profile};
 use crate::ticket::{
@@ -31,15 +34,16 @@ const CLAIM: &str = include_str!("queries/claim_project_patch.sql");
 const DISMISS: &str = include_str!("queries/dismiss_project_patch.sql");
 
 #[derive(Clone)]
-enum Current {
+pub(super) enum Current {
     TaskRevision,
     Profile { name: String, settings: Value },
     Placement { machine: Option<String> },
     Slot(Option<Value>),
+    ContextDocument,
 }
 
 #[async_trait]
-trait PatchOwner: Send + Sync {
+pub(super) trait PatchOwner: Send + Sync {
     async fn current(&self, patch: &ProjectPatch) -> Result<Current, WorkshopError>;
     async fn apply(&self, patch: &ProjectPatch, current: Current) -> Result<(), WorkshopError>;
 }
@@ -54,6 +58,9 @@ impl PatchOwner for BusOwner<'_> {
     async fn current(&self, patch: &ProjectPatch) -> Result<Current, WorkshopError> {
         match patch {
             ProjectPatch::Task { .. } => Ok(Current::TaskRevision),
+            ProjectPatch::ContextDocFix { .. } | ProjectPatch::ContextDocPromotion { .. } => {
+                Ok(Current::ContextDocument)
+            }
             ProjectPatch::Profile {
                 project_id, profile_id, ..
             } => {
@@ -141,6 +148,52 @@ impl PatchOwner for BusOwner<'_> {
 
     async fn apply(&self, patch: &ProjectPatch, current: Current) -> Result<(), WorkshopError> {
         match (patch, current) {
+            (
+                ProjectPatch::ContextDocFix {
+                    project_id,
+                    path,
+                    content,
+                    title,
+                },
+                Current::ContextDocument,
+            ) => {
+                dispatch_update_knowledge(
+                    self.context,
+                    UpdateKnowledgeInput {
+                        vault: Some(project_id.clone()),
+                        request: VaultUpdateKnowledgeRequest {
+                            backend_id: path.clone(),
+                            path: None,
+                            title: title.clone(),
+                            content: Some(content.clone()),
+                            content_type: None,
+                            frontmatter: None,
+                            tags: None,
+                        },
+                    },
+                )
+                .await?;
+            }
+            (
+                ProjectPatch::ContextDocPromotion {
+                    project_id,
+                    source,
+                    path,
+                    target,
+                },
+                Current::ContextDocument,
+            ) => {
+                self.project
+                    .get()
+                    .ok_or(WorkshopError::ResearcherUnavailable)?
+                    .promote_vault_note(PromoteVaultNoteInput {
+                        project_id: project_id.clone(),
+                        source: *source,
+                        path: path.clone(),
+                        target: *target,
+                    })
+                    .await?;
+            }
             (
                 ProjectPatch::Task {
                     project_id,
@@ -251,7 +304,9 @@ fn project_id(patch: &ProjectPatch) -> &str {
         ProjectPatch::Task { project_id, .. }
         | ProjectPatch::Profile { project_id, .. }
         | ProjectPatch::Placement { project_id, .. }
-        | ProjectPatch::ContextSlot { project_id, .. } => project_id,
+        | ProjectPatch::ContextSlot { project_id, .. }
+        | ProjectPatch::ContextDocFix { project_id, .. }
+        | ProjectPatch::ContextDocPromotion { project_id, .. } => project_id,
     }
 }
 
@@ -269,6 +324,9 @@ async fn apply_patch(owner: &dyn PatchOwner, patch: &ProjectPatch) -> Result<(),
     let current = owner.current(patch).await?;
     let stale = match (patch, &current) {
         (ProjectPatch::Task { .. }, Current::TaskRevision) => false,
+        (ProjectPatch::ContextDocFix { .. } | ProjectPatch::ContextDocPromotion { .. }, Current::ContextDocument) => {
+            false
+        }
         (ProjectPatch::Profile { expected_settings, .. }, Current::Profile { settings, .. }) => {
             expected_settings != settings
         }
@@ -293,6 +351,23 @@ impl Actor {
         attribution: Attribution,
     ) -> Result<Uuid, WorkshopError> {
         if rationale.trim().is_empty() {
+            return Err(WorkshopError::InvalidInput);
+        }
+        let (path, valid) = match &patch {
+            ProjectPatch::ContextDocFix { path, content, .. } => (Some(path), content.len() <= 1024 * 1024),
+            ProjectPatch::ContextDocPromotion {
+                path, source, target, ..
+            } => (Some(path), source != target),
+            _ => (None, true),
+        };
+        if !valid
+            || path.is_some_and(|path| {
+                path.trim().is_empty()
+                    || Path::new(path)
+                        .components()
+                        .any(|part| !matches!(part, Component::Normal(_)))
+            })
+        {
             return Err(WorkshopError::InvalidInput);
         }
         let id = Uuid::new_v4();
@@ -359,7 +434,11 @@ impl Actor {
         self.approve_project_patch_with(&owner, id).await
     }
 
-    async fn approve_project_patch_with(&self, owner: &dyn PatchOwner, id: Uuid) -> Result<Uuid, WorkshopError> {
+    pub(super) async fn approve_project_patch_with(
+        &self,
+        owner: &dyn PatchOwner,
+        id: Uuid,
+    ) -> Result<Uuid, WorkshopError> {
         let database = open_local_db(&self.config_dir).await?;
         let connection = connect_database(&database).await?;
         let mut rows = connection.query(LOAD, (id.to_string(),)).await?;

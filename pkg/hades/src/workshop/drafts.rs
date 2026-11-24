@@ -1,4 +1,4 @@
-//! Stage-set drafts from the Stages researcher, and saving a set straight into the user's Work.
+//! Phase-set and context-set drafts and saving sets straight into the user's Work.
 
 use aves::utils::database::connect_database;
 use chrono::Utc;
@@ -12,7 +12,9 @@ use super::types::{
     Attribution, LinkMode, LinkRow, LinkedStageSet, ROOM_PAYLOAD_VERSION, RoomPayload, StageDraftRow, StagePayload,
     StageStep, WorkItemState, WorkshopError, WorkshopRoom,
 };
+use crate::documents::StageFiling;
 use crate::gate::GatePolicySelection;
+use crate::labels::workshop as labels;
 use crate::ticket::{ChildSource, InteractiveConfig, StageDefinition, StageWorkspace, interactive_child};
 use crate::todo::StageTodoSetup;
 use crate::user::{GetUserStateInput, dispatch_get_user_state};
@@ -94,7 +96,7 @@ impl Actor {
             && just_do_it_provider(&payload).as_deref() != Some(provider.as_str())
         {
             payload = just_do_it_payload(&provider)?;
-            self.save_stage_set(None, Some(JUST_DO_IT_SET), payload.clone(), None)
+            self.save_stage_set(None, Some(JUST_DO_IT_SET), payload.clone().into(), None)
                 .await?;
         }
         Ok(LinkedStageSet {
@@ -113,6 +115,7 @@ impl Actor {
                     gate: stage.gate,
                     permission_set_ids: stage.permission_set_ids,
                     todo: stage.todo,
+                    filing: stage.filing,
                     workspace: stage.workspace,
                 })
                 .collect(),
@@ -123,15 +126,20 @@ impl Actor {
         &self,
         draft_id: Option<Uuid>,
         request: String,
-        shapes: Vec<StagePayload>,
+        shapes: Vec<SetPayload>,
         ready: bool,
         work_item_id: Option<Uuid>,
         attribution: Attribution,
     ) -> Result<StageDraftRow, WorkshopError> {
-        let shapes_valid = !shapes.is_empty()
-            && shapes
-                .iter()
-                .all(|shape| shape.payload_version == ROOM_PAYLOAD_VERSION && (!ready || shape.is_complete()));
+        let room = shapes.first().map(SetPayload::room);
+        let shapes_valid = room.is_some()
+            && shapes.iter().all(|shape| {
+                let version = match shape {
+                    SetPayload::Stages(payload) => payload.payload_version,
+                    SetPayload::Context(payload) => payload.payload_version,
+                };
+                Some(shape.room()) == room && version == ROOM_PAYLOAD_VERSION && (!ready || shape.is_complete())
+            });
         if request.trim().is_empty() || !shapes_valid {
             return Err(WorkshopError::InvalidInput);
         }
@@ -140,7 +148,8 @@ impl Actor {
         if let Some(item) = work_item_id {
             let mut rows = connection.query(ITEM, (item.to_string(),)).await?;
             let row = rows.next().await?.ok_or(WorkshopError::NotFound)?;
-            if row.get::<String>(0)? != WorkshopRoom::Stages.as_str() {
+            let item_room: String = row.get(0)?;
+            if Some(item_room.as_str()) != room.map(WorkshopRoom::as_str) {
                 return Err(WorkshopError::InvalidInput);
             }
         }
@@ -233,8 +242,10 @@ impl Actor {
             .query(CURRENT_REVISION, (item.as_str(),))
             .await?;
         let row = rows.next().await?.ok_or(WorkshopError::NotFound)?;
-        let RoomPayload::Stages(payload) = RoomPayload::decode(&row.get::<String>(0)?)? else {
-            return Err(WorkshopError::InvalidInput);
+        let (request, payload) = match RoomPayload::decode(&row.get::<String>(0)?)? {
+            RoomPayload::Stages(payload) => (payload.name.clone(), SetPayload::Stages(payload)),
+            RoomPayload::Context(payload) => (labels::CONTEXT_DRAFT_REQUEST.to_owned(), SetPayload::Context(payload)),
+            _ => return Err(WorkshopError::InvalidInput),
         };
         drop(rows);
         Self::detach_item_links(&transaction, &item).await?;
@@ -254,7 +265,7 @@ impl Actor {
                 INSERT_DRAFT,
                 (
                     draft.as_str(),
-                    payload.name.as_str(),
+                    request.as_str(),
                     shapes.as_str(),
                     1_i64,
                     Some(item.as_str()),
@@ -330,13 +341,14 @@ impl Actor {
         &self,
         draft_id: Option<Uuid>,
         work_item_id: Option<Uuid>,
-        payload: StagePayload,
+        payload: SetPayload,
         project_id: Option<String>,
     ) -> Result<(Uuid, i64, Option<LinkRow>), WorkshopError> {
         if !payload.is_complete() {
             return Err(WorkshopError::InvalidInput);
         }
-        let payload_json = serde_json::to_string(&RoomPayload::Stages(payload))?;
+        let room = payload.room();
+        let payload_json = serde_json::to_string(&payload.into_room_payload())?;
         let database = open_local_db(&self.config_dir).await?;
         let mut connection = connect_database(&database).await?;
         let transaction = connection
@@ -348,7 +360,7 @@ impl Actor {
         let revision = if work_item_id.is_some() {
             let mut rows = transaction.query(ITEM, (id.as_str(),)).await?;
             let row = rows.next().await?.ok_or(WorkshopError::NotFound)?;
-            if row.get::<String>(0)? != WorkshopRoom::Stages.as_str() {
+            if row.get::<String>(0)? != room.as_str() {
                 return Err(WorkshopError::InvalidInput);
             }
             let previous: i64 = row.get(1)?;
@@ -365,7 +377,7 @@ impl Actor {
             next
         } else {
             transaction
-                .execute(INSERT_ITEM, (id.as_str(), WorkshopRoom::Stages.as_str(), now))
+                .execute(INSERT_ITEM, (id.as_str(), room.as_str(), now))
                 .await?;
             1
         };
@@ -399,13 +411,22 @@ impl Actor {
         }
         let link = match project_id {
             None => None,
-            Some(project) => Some(self.ensure_stage_link(item, project, revision).await?),
+            Some(project) => Some(
+                self.ensure_stage_link(item, project, revision, room)
+                    .await?,
+            ),
         };
         Ok((item, revision, link))
     }
 
     /// Link the set to a project, or return the existing link, which already follows new revisions.
-    async fn ensure_stage_link(&self, item: Uuid, project: String, revision: i64) -> Result<LinkRow, WorkshopError> {
+    async fn ensure_stage_link(
+        &self,
+        item: Uuid,
+        project: String,
+        revision: i64,
+        room: WorkshopRoom,
+    ) -> Result<LinkRow, WorkshopError> {
         let database = open_local_db(&self.config_dir).await?;
         let connection = connect_database(&database).await?;
         let mut rows = connection
@@ -418,7 +439,7 @@ impl Actor {
         drop(rows);
         match existing {
             Some(id) => self
-                .list_links(Some(&project), Some(WorkshopRoom::Stages))
+                .list_links(Some(&project), Some(room))
                 .await?
                 .into_iter()
                 .find(|link| link.id == id)
@@ -448,6 +469,7 @@ fn just_do_it_payload(provider: &str) -> Result<StagePayload, WorkshopError> {
             gate: GatePolicySelection::UserOpen,
             permission_set_ids: Vec::new(),
             todo: StageTodoSetup::Unconfigured,
+            filing: StageFiling::WithTicket,
             workspace: StageWorkspace::User,
         }],
     })

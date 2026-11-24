@@ -1,7 +1,7 @@
 //! Registered user decisions on the authoritative current ticket stage.
 
 use aves::flow::FlowExecutionId;
-use corv::{ArchiveSessionInput, UnarchiveSessionInput, dispatch_archive_session, dispatch_unarchive_session};
+use corv::{UnarchiveSessionInput, dispatch_unarchive_session};
 use gpui::{Context, Div, Window};
 use gpui_kit::component::{WindowExt, button::ButtonVariant};
 use linkme::distributed_slice;
@@ -492,31 +492,7 @@ fn archive(
         return;
     };
     let task = domains.runtime.spawn(async move {
-        let result = domains
-            .ticket
-            .archive_ticket(ArchiveTicketInput {
-                ticket_id: ticket_id.clone(),
-            })
-            .await;
-        if result.is_ok() {
-            let requests = domains.requests.clone();
-            tokio::spawn(async move {
-                match dispatch_list_ticket_sessions(&requests, ListTicketSessionsInput { ticket_id }).await {
-                    Ok(listed) => {
-                        for id in listed.session_ids {
-                            if let Err(error) =
-                                dispatch_archive_session(&requests, ArchiveSessionInput { discuss_session_id: id })
-                                    .await
-                            {
-                                tracing::warn!(%error, %id, "Provider session archive failed");
-                            }
-                        }
-                    }
-                    Err(error) => tracing::warn!(%error, "Could not list the archived ticket's sessions"),
-                }
-            });
-        }
-        result
+        domains.ticket.archive_ticket(ArchiveTicketInput { ticket_id }).await
     });
     cx.spawn(async move |shell, cx| {
         let result = task.await;

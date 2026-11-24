@@ -4,7 +4,7 @@ use aves::utils::database::{DatabaseError, Migration, MigrationRunner};
 
 use super::database::open_local_db;
 
-const MIGRATIONS: [Migration; 88] = [
+const MIGRATIONS: [Migration; 90] = [
     Migration {
         version: 1,
         name: "tasks",
@@ -444,6 +444,16 @@ const MIGRATIONS: [Migration; 88] = [
         version: 97,
         name: "response_description",
         sql: include_str!("../../../migrations/0097_response_description.sql"),
+    },
+    Migration {
+        version: 98,
+        name: "documents_domain",
+        sql: include_str!("../../../migrations/0098_documents_domain.sql"),
+    },
+    Migration {
+        version: 99,
+        name: "project_vault_and_gap_dismissals",
+        sql: include_str!("../../../migrations/0099_project_vault_and_gap_dismissals.sql"),
     },
 ];
 

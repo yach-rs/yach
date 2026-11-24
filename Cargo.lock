@@ -7662,9 +7662,11 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tray-icon",
+ "turbovault-core",
  "turso",
  "url",
  "uuid",
+ "yaml_serde",
  "zbus 6.5.0",
  "zeroize",
 ]

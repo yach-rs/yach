@@ -1,8 +1,8 @@
 use std::path::Path;
-use std::time::Duration;
 
+use aves::bus::BusRpcContext;
 use aves::utils::database::connect_database;
-use corv::{CancelSessionInput, DiscussSessionId, DiscussStreamingService};
+use corv::{DiscussSessionId, RemoveSessionInput, dispatch_remove_session};
 use turso::transaction::TransactionBehavior;
 use turso::{Connection, Rows};
 
@@ -141,10 +141,10 @@ pub(super) async fn request(config_dir: &Path, id: &TicketId) -> Result<bool, Ti
     Ok(pending)
 }
 
-/// Confirm residual session cancellation before finalizing a completed ticket's archive.
+/// Remove ticket-owned chats before finalizing the archive.
 pub(super) async fn cleanup(
     config_dir: &Path,
-    discuss: Option<&dyn DiscussStreamingService>,
+    context: Option<&BusRpcContext>,
     id: &TicketId,
 ) -> Result<bool, TicketError> {
     check_completion(config_dir, id).await?;
@@ -156,26 +156,22 @@ pub(super) async fn cleanup(
     let mut rows = connection.query(PENDING_SESSIONS, (id.0.as_str(),)).await?;
     let mut sessions = Vec::new();
     while let Some(row) = rows.next().await? {
-        sessions.push(row.get::<String>(0)?);
+        sessions.push((row.get::<String>(0)?, row.get::<i64>(1)? != 0));
     }
     drop(rows);
-    for session in sessions {
-        let Some(discuss) = discuss else { return Ok(false) };
-        let session_id: DiscussSessionId = serde_json::from_value(serde_json::Value::String(session.clone()))?;
-        match tokio::time::timeout(
-            Duration::from_secs(1),
-            discuss.cancel_session(CancelSessionInput {
-                discuss_session_id: session_id,
-            }),
-        )
-        .await
-        {
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => {
-                tracing::warn!(%error, %session_id, "Archived ticket session cancellation left pending");
-                return Ok(false);
-            }
-            Err(_) => {
+    for (session, owned) in sessions {
+        if owned {
+            let Some(context) = context else { return Ok(false) };
+            let session_id: DiscussSessionId = serde_json::from_value(serde_json::Value::String(session.clone()))?;
+            if let Err(error) = dispatch_remove_session(
+                context,
+                RemoveSessionInput {
+                    discuss_session_id: session_id,
+                },
+            )
+            .await
+            {
+                tracing::warn!(%error, %session_id, "Archived ticket session removal left pending");
                 return Ok(false);
             }
         }
@@ -225,6 +221,7 @@ mod tests {
                 gate: GatePolicySelection::UserOpen,
                 permission_set_ids: Vec::new(),
                 todo: StageTodoSetup::Unconfigured,
+                filing: Default::default(),
                 workspace: Default::default(),
             },
         };
@@ -569,7 +566,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unavailable_session_cancellation_cannot_finalize_archive() {
+    async fn vote_attribution_alone_does_not_require_session_removal() {
+        let dir = tempdir().unwrap();
+        apply_all_migrations(dir.path()).await.unwrap();
+        seed(dir.path(), TicketState::Active).await;
+        let database = open_local_db(dir.path()).await.unwrap();
+        let connection = connect_database(&database).await.unwrap();
+        let session = corv::DiscussSessionId::new().to_string();
+        connection.execute(
+            "INSERT INTO gate_votes (vote_id, ticket_id, stage_number, execution_id, identity_kind, decision, recorded_at, discuss_session_id) VALUES ('vote', 'ticket-1', 1, 'run', 'user', 'yes', 1, ?1)",
+            (session.as_str(),),
+        ).await.unwrap();
+        let state = TicketState::Closed { reason: CloseReason::Completed };
+        connection.execute(
+            "UPDATE tickets SET state = ?1 WHERE id = 'ticket-1'",
+            (serde_json::to_string(&state).unwrap(),),
+        ).await.unwrap();
+        let id = TicketId("ticket-1".to_owned());
+        assert!(request(dir.path(), &id).await.unwrap());
+        assert!(cleanup(dir.path(), None, &id).await.unwrap());
+        assert_eq!(status(dir.path(), &id).await.unwrap(), Some(true));
+    }
+
+    #[tokio::test]
+    async fn unavailable_session_removal_cannot_finalize_archive() {
         let dir = tempdir().unwrap();
         apply_all_migrations(dir.path()).await.unwrap();
         seed(

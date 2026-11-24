@@ -8,7 +8,7 @@ use super::domain::WorkshopDomain;
 use super::bill_evidence::RoomBillEvidence;
 use super::records::FinishedProjectWork;
 use super::types::{
-    Attribution, LinkRow, LinkedStageSet, ReadinessReport, ResearcherRow, ResearcherSession, RoomPayload,
+    Attribution, LinkRow, LinkedStageSet, ReadinessReport, ResearcherRow, ResearcherSession, RoomPayload, SetPayload,
     StageDraftRow, StageGateKind, SuggestionRow, TrialBaseline, TrialRow, TrialSource, WorkItemRow, WorkItemState,
     WorkshopError,
 };
@@ -204,8 +204,8 @@ pub enum WorkshopRequestPayload {
         draft_id: Option<Uuid>,
         /// What the user asked for, in their words.
         request: String,
-        /// One or more alternative shapes of the same flow, each a named ordered stage set.
-        shapes: Vec<super::types::StagePayload>,
+        /// Alternative phase sets or context sets; every shape in a draft belongs to the same room.
+        shapes: Vec<SetPayload>,
         /// False while still drafting; true once the draft is ready for the user.
         ready: bool,
         /// The saved set this draft revises, if any.
@@ -221,7 +221,7 @@ pub enum WorkshopRequestPayload {
         draft_id: Option<Uuid>,
         /// The saved set to revise; omit to save a new set.
         work_item_id: Option<Uuid>,
-        payload: super::types::StagePayload,
+        payload: SetPayload,
         /// Link the saved set to this project as well.
         project_id: Option<String>,
     },

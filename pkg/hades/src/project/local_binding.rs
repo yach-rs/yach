@@ -120,6 +120,15 @@ impl Actor {
         })
         .await
         .map_err(WorkspaceError::JobRecordWorker)??;
+        if self
+            .load_project(&project_id)
+            .await?
+            .and_then(|project| project.local_binding)
+            .and_then(|binding| binding.root)
+            .is_some()
+        {
+            self.unregister_project_vault(&project_id).await;
+        }
         let transaction = connection.transaction().await?;
         transaction
             .execute(UPSERT_LOCAL_BINDING_SQL, (project_id.as_str(), path.as_deref()))
@@ -130,6 +139,9 @@ impl Actor {
                 .await?;
         }
         transaction.commit().await?;
+        if path.is_some() {
+            self.register_project_vault_best_effort(&project_id).await;
+        }
         let project = self
             .load_project(&project_id)
             .await?
@@ -209,6 +221,7 @@ impl Actor {
         if self.load_project(&project_id).await?.is_none() {
             return Err(ProjectError::NotFound);
         }
+        self.unregister_project_vault(&project_id).await;
         let database = open_local_db(&self.config_dir).await?;
         connect_database(&database)
             .await?

@@ -1,0 +1,1 @@
+UPDATE ticket_documents SET title = ?1, content_type = ?2, updated_at = ?3, current_version = ?4, excerpt = ?5, size_estimate = ?6, filer_agent_name = ?7, filer_provider = ?8, filer_session_id = ?9, stage_number = ?10 WHERE id = ?11 AND current_version = ?12;

@@ -11,6 +11,7 @@ use gpui_kit::component::{
 };
 use tokio::sync::watch;
 
+use super::context_wall::{ContextEvent, ContextWall};
 use super::todos::TodoGraph;
 use super::upcoming_stages::UpcomingStages;
 
@@ -74,6 +75,8 @@ pub(crate) struct TicketPage {
     generation: u64,
     failed: bool,
     canvas: Entity<CanvasView>,
+    context_wall: Entity<ContextWall>,
+    _context_events: Subscription,
     continuation: Entity<ContinueIn>,
     width: f64,
     capture_unavailable: bool,
@@ -192,6 +195,22 @@ impl TicketPage {
             )
         });
         let continuation = cx.new(|cx| ContinueIn::new(domains.clone(), window, cx));
+        let context_wall = cx.new(|cx| ContextWall::new(ticket_id.clone(), domains.clone(), cx));
+        let context_events = cx.subscribe(&context_wall, |page: &mut Self, _, event, cx| match event {
+            ContextEvent::Ask(text) => {
+                if page.interactive() {
+                    page.sonya_bar
+                        .update(cx, |bar, cx| bar.ask(text.clone(), cx));
+                }
+            }
+            ContextEvent::OpenPage => {
+                if let Some(ticket) = page.ticket() {
+                    cx.emit(TicketPageEvent::Chat(crate::chat::ChatPageEvent::OpenTicket(Box::new(
+                        ticket,
+                    ))));
+                }
+            }
+        });
         let project_store = ProjectStore::global(cx).map(|store| cx.observe(&store, |_, _, cx| cx.notify()));
         let canvas_events = cx.subscribe(&canvas, |page: &mut Self, _, event, cx| match event {
             CanvasEvent::ExecuteCommand(id, context) => cx.emit(TicketPageEvent::ExecuteCommand(id, context.clone())),
@@ -252,6 +271,8 @@ impl TicketPage {
             generation: 0,
             failed: false,
             canvas,
+            context_wall,
+            _context_events: context_events,
             continuation,
             width,
             capture_unavailable: false,
@@ -285,6 +306,8 @@ impl TicketPage {
 
     pub(crate) fn set_flyover(&mut self, cx: &mut Context<Self>) {
         self.surface = CanvasSurface::Flyover;
+        self.context_wall
+            .update(cx, |wall, cx| wall.set_flyover(cx));
         self.sync_canvas(cx);
     }
 
@@ -1447,6 +1470,17 @@ impl Render for TicketPage {
         } else {
             root
         };
+        if self.tab == Tab::Context {
+            return root.child(
+                div()
+                    .id("ticket-context-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .child(self.context_wall.clone()),
+            );
+        }
         root.child(
             div()
                 .id("ticket-canvas-scroll")

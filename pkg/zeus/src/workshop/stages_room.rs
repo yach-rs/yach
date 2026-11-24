@@ -18,14 +18,15 @@ use gpui_kit::component::{
 
 use super::data::{SessionAgent, WorkshopData};
 use super::{WorkshopPage, WorkshopPageEvent};
+use hades::documents::StageFiling;
 use hades::gate::GatePolicySelection;
 use hades::project::ProjectMachineKind;
 use hades::ticket::{CapabilitySubject, InteractiveConfig, ProjectId, StageWorkspace};
 use hades::user::WorkshopRoom;
 use hades::workshop::{
     ArchiveStageSetInput, DismissStageDraftInput, LinkWorkInput, MoveStageSetToDraftsInput, ROOM_PAYLOAD_VERSION,
-    RestoreStageSetInput, RoomPayload, SaveStageSetInput, StageDraftRow, StagePayload, StageStep, TrialStatus,
-    WorkItemRow, WorkItemState, dispatch_archive_stage_set, dispatch_move_stage_set_to_drafts,
+    RestoreStageSetInput, RoomPayload, SaveStageSetInput, SetPayload, StageDraftRow, StagePayload, StageStep,
+    TrialStatus, WorkItemRow, WorkItemState, dispatch_archive_stage_set, dispatch_move_stage_set_to_drafts,
     dispatch_restore_stage_set, trial_supports_acceptance,
 };
 use {
@@ -64,6 +65,7 @@ enum SetAction {
 enum PhaseSetting {
     Agent,
     Workspace,
+    Filing,
     Todos,
     Gate,
 }
@@ -263,8 +265,13 @@ fn sets_in(data: &WorkshopData, state: WorkItemState) -> Vec<(&WorkItemRow, &Sta
         .collect()
 }
 
-fn drafts(data: &WorkshopData) -> &[StageDraftRow] {
-    data.drafts.as_deref().unwrap_or_default()
+fn drafts(data: &WorkshopData) -> Vec<&StageDraftRow> {
+    data.drafts
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .filter(|draft| matches!(draft.shapes.first(), Some(SetPayload::Stages(_))))
+        .collect()
 }
 
 fn step_name(step: &StageStep) -> String {
@@ -552,12 +559,19 @@ impl WorkshopPage {
         };
         let (stamp, shapes) = match &examined {
             Examined::Draft(id) => {
-                let Some(draft) = drafts(data).iter().find(|draft| &draft.id == id) else {
+                let Some(draft) = drafts(data).into_iter().find(|draft| &draft.id == id) else {
                     return;
                 };
                 (
                     draft.updated_at,
-                    draft.shapes.iter().map(edit_stages).collect::<Vec<_>>(),
+                    draft
+                        .shapes
+                        .iter()
+                        .filter_map(|shape| match shape {
+                            SetPayload::Stages(payload) => Some(edit_stages(payload)),
+                            SetPayload::Context(_) => None,
+                        })
+                        .collect::<Vec<_>>(),
                 )
             }
             Examined::Set(id) => {
@@ -611,7 +625,10 @@ impl WorkshopPage {
                     let name = draft
                         .shapes
                         .first()
-                        .map(|shape| shape.name.clone())
+                        .and_then(|shape| match shape {
+                            SetPayload::Stages(payload) => Some(payload.name.clone()),
+                            SetPayload::Context(_) => None,
+                        })
                         .filter(|name| !name.trim().is_empty())
                         .unwrap_or_else(|| labels::STAGES_DRAFTING.to_owned());
                     let name = div()
@@ -1232,6 +1249,15 @@ impl WorkshopPage {
             workspace_label(stage.step.workspace).to_owned(),
         ));
         rows.push((
+            PhaseSetting::Filing,
+            labels::STAGES_FILING,
+            match stage.step.filing {
+                StageFiling::WithTicket => labels::STAGES_FILING_TICKET,
+                StageFiling::InProjectDocs => labels::STAGES_FILING_PROJECT_DOCS,
+            }
+            .to_owned(),
+        ));
+        rows.push((
             PhaseSetting::Todos,
             labels::TODOS,
             super::todos_room::phase_todos_mode_label(&stage.step.todo).to_owned(),
@@ -1291,6 +1317,7 @@ impl WorkshopPage {
                 let body = match setting {
                     PhaseSetting::Agent => self.stages_agent(data, &steps, index, cx),
                     PhaseSetting::Workspace => self.stages_workspace(stage, index, cx),
+                    PhaseSetting::Filing => self.stages_filing(stage, index, cx),
                     PhaseSetting::Todos => self.render_phase_todos(index, &stage.step.todo, cx),
                     PhaseSetting::Gate => self.stages_gate(data, stage, index, cx),
                 };
@@ -1377,6 +1404,35 @@ impl WorkshopPage {
             [choice_group(None, options, None, cx)],
             cx,
         )
+    }
+
+    /// Where documents first filed by this phase are kept.
+    fn stages_filing(&self, stage: &EditStage, index: usize, cx: &mut Context<Self>) -> Div {
+        let mut options = div();
+        for (id, label, filing) in [
+            (
+                "stage-filing-ticket",
+                labels::STAGES_FILING_TICKET,
+                StageFiling::WithTicket,
+            ),
+            (
+                "stage-filing-project-docs",
+                labels::STAGES_FILING_PROJECT_DOCS,
+                StageFiling::InProjectDocs,
+            ),
+        ] {
+            options = options.child(
+                Button::new(id)
+                    .label(label)
+                    .outline()
+                    .selected(stage.step.filing == filing)
+                    .disabled(self.stages.busy)
+                    .on_click(cx.listener(move |page, _, _, cx| {
+                        page.edit_stage(index, cx, |stage| stage.step.filing = filing);
+                    })),
+            );
+        }
+        setting_body(labels::STAGES_FILING_NOTE, [choice_group(None, options, None, cx)], cx)
     }
 
     pub(super) fn edit_stage(&mut self, index: usize, cx: &mut Context<Self>, change: impl FnOnce(&mut EditStage)) {
@@ -1517,7 +1573,7 @@ impl WorkshopPage {
                     .data
                     .as_ref()
                     .and_then(|data| data.as_ref().ok())
-                    .and_then(|data| drafts(data).iter().find(|draft| &draft.id == id))
+                    .and_then(|data| drafts(data).into_iter().find(|draft| &draft.id == id))
                     .and_then(|draft| draft.work_item_id.as_deref())
                     .and_then(|item| uuid::Uuid::parse_str(item).ok()),
             ),
@@ -1526,7 +1582,7 @@ impl WorkshopPage {
         let input = SaveStageSetInput {
             draft_id,
             work_item_id,
-            payload,
+            payload: SetPayload::Stages(payload),
             project_id,
         };
         self.run_stages_action(cx, move |service| {

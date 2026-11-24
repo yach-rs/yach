@@ -22,6 +22,7 @@ Yach is the loop orchestrator for those who craft code: it helps them guide thei
 - [Publishing](pkg/hades/src/publishing/AGENTS.md) — publication pusher nodes, the provider registry, credential grants, and durable publication outcomes.
 - Project sharing: [architecture](docs/engineering/architecture/project-sharing.md), [coordination chains](docs/engineering/architecture/coordination-chains.md), [trust model](docs/engineering/concepts/sharing-trust-model.md). Supporting context only; the owning `AGENTS.md` files above govern.
 - [Application content](pkg/content/AGENTS.md) — personas, skills, and commands.
+- Context bundles: [documents domain](docs/engineering/architecture/documents-domain.md), [project vaults](docs/engineering/architecture/project-vaults.md), [context bundles guide](docs/engineering/guides/context-bundles.md), and [documents rules](pkg/hades/src/documents/AGENTS.md).
 - Nearest `AGENTS.md` wins within its scope. Engineering docs support those rules, not override them.
 - `AGENTS.md` files state what a folder holds and the rules for working in it. They may name the key files a rule is about, but never carry inventories or generated lists of files, folders or assets: the filesystem is the list. Point to the owning folder or its `AGENTS.md` instead, so adding or moving a file doesn't mean updating a list.
 - Repository-local agent-process instructions, including `qa-application` and `product-design`, live in `.agents/skills/`; load them by explicit path when needed. The external Lexomis reference catalog is not yet bundled here.

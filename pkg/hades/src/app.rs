@@ -34,6 +34,7 @@ use tyto::{
     messaging_trigger_registry,
 };
 
+use crate::documents::{DocumentsDomain, DocumentsSudoService, documents_operation_descriptors_with_root_error};
 use crate::enclave::{EnclaveCredentialService, EnclaveDomain, EnclaveManagementService, LoadRootInput};
 use crate::gate::{GateDomain, GateSudoService, gate_operation_descriptors_with_root_error};
 use crate::project::workspace::YachWorkspaceHook;
@@ -87,6 +88,31 @@ static DISCUSS_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext
     LazyLock::new(discuss_operation_descriptors_with_root_error::<YachError>);
 static KNOWLEDGE_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
     LazyLock::new(knowledge_operation_descriptors_with_root_error::<YachError>);
+const REMOTE_KNOWLEDGE_NAMES: [&str; 16] = [
+    "createKnowledge",
+    "listKnowledgeTree",
+    "listKnowledge",
+    "getKnowledge",
+    "updateKnowledge",
+    "deleteKnowledge",
+    "searchKnowledge",
+    "upsertData",
+    "listData",
+    "getData",
+    "deleteData",
+    "createCanvasDashboard",
+    "getCanvasDashboard",
+    "updateCanvasDashboard",
+    "deleteCanvasDashboard",
+    "listCanvasDashboards",
+];
+static REMOTE_KNOWLEDGE_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
+    LazyLock::new(|| {
+        knowledge_operation_descriptors_with_root_error::<YachError>()
+            .into_iter()
+            .filter(|operation| REMOTE_KNOWLEDGE_NAMES.contains(&operation.operation))
+            .collect()
+    });
 
 pub(crate) fn knowledge_list_operation() -> Option<&'static RequestOperationDescriptor<BusRpcContext, YachError>> {
     KNOWLEDGE_OPERATIONS
@@ -107,21 +133,78 @@ static SUBSCRIPTION_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcCo
     LazyLock::new(subscription_operation_descriptors_with_root_error::<YachError>);
 static PROJECT_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
     LazyLock::new(project_operation_descriptors_with_root_error::<YachError>);
+pub(crate) const REMOTE_PROJECT_NAMES: &[&str] = &[
+    "ensureSonyaScopeSession",
+    "listSonyaScopeSessions",
+    "getSonyaScopeForSession",
+    "enableProjectSharing",
+    "readProjectSharing",
+    "inviteSharingMember",
+    "listSharingAcceptances",
+    "decideSharingMember",
+    "removeSharingMember",
+    "setMemberPower",
+    "setChainPolicy",
+    "registerMemberMachine",
+    "setMyValidatorSplit",
+    "readMyCollectiveParticipation",
+    "setShareGrant",
+    "listSharedStories",
+    "openSharedStory",
+    "readSharedRecipientEnvelope",
+    "listReceivedStories",
+    "listReceivedStoryNotices",
+    "dismissReceivedStoryNotice",
+    "openReceivedStory",
+    "deleteReceivedStory",
+    "readSharingIdentity",
+    "deliverSharingInvitation",
+    "deliverSharingDecision",
+    "submitSharingAcceptance",
+    "readAddressedSharingStatus",
+    "respondToSharingInvitation",
+    "listSharingReceipts",
+    "readPairingBundle",
+    "applyMachineUnbinding",
+    "applyRotatedCertificates",
+    "registerKnownProject",
+    "renameProject",
+    "listProjects",
+    "getProject",
+    "fetchRepositoryPack",
+    "delegateFlow",
+    "readDelegation",
+    "acknowledgeDelegationResult",
+    "interruptDelegation",
+    "landDelegation",
+    "listProjectTickets",
+    "attachProjectTask",
+    "adoptProjectTask",
+    "listProjectTasks",
+    "listDelegatedExecutionRecords",
+    "openDelegatedExecutionRecord",
+    "readProjectGitHistory",
+    "getProjectCanvasContext",
+    "readProjectChecks",
+    "compareProjectTicketRef",
+    "readProjectDirtyCount",
+    "compareProjectUserCopy",
+    "upsertProjectSlotDefinition",
+    "listProjectSlotDefinitions",
+    "upsertProjectSlotValue",
+    "listProjectSlotValues",
+    "defineProjectPermissionSet",
+    "listProjectPermissionSets",
+    "uploadGlobalCanvasScripts",
+    "uploadProjectCanvasScripts",
+    "uploadTicketCanvasScripts",
+    "resolveCanvasScript",
+];
 static REMOTE_PROJECT_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
     LazyLock::new(|| {
         project_operation_descriptors_with_root_error::<YachError>()
             .into_iter()
-            .filter(|operation| {
-                !matches!(
-                    operation.operation,
-                    "createProject"
-                        | "bindProjectRoot"
-                        | "unbindProject"
-                        | "listWorkspaceSetup"
-                        | "listExecutionRecords"
-                        | "openExecutionRecord"
-                )
-            })
+            .filter(|operation| REMOTE_PROJECT_NAMES.contains(&operation.operation))
             .collect()
     });
 static GATE_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
@@ -136,6 +219,8 @@ static WORKSHOP_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContex
     LazyLock::new(workshop_operation_descriptors_with_root_error::<YachError>);
 static TODO_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
     LazyLock::new(todo_operation_descriptors_with_root_error::<YachError>);
+static DOCUMENTS_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
+    LazyLock::new(documents_operation_descriptors_with_root_error::<YachError>);
 fn domains() -> Vec<DomainDescriptor<EventBus<YachBroadcast>>> {
     vec![
         // aves core domains
@@ -153,6 +238,7 @@ fn domains() -> Vec<DomainDescriptor<EventBus<YachBroadcast>>> {
         DomainDescriptor::for_domain::<TicketDomain>("ticket"),
         DomainDescriptor::for_domain::<GateDomain>("gate"),
         DomainDescriptor::for_domain::<TodoDomain>("todo"),
+        DomainDescriptor::for_domain::<DocumentsDomain>("documents"),
         DomainDescriptor::for_domain::<UserDomain>("user"),
         DomainDescriptor::for_domain::<EnclaveDomain>("enclave"),
         DomainDescriptor::for_domain::<PublishingDomain>("publishing"),
@@ -177,6 +263,7 @@ fn agent_publications() -> Vec<DomainPublication<BusRpcContext, YachError>> {
         ("yach publishing", "publishing", PUBLISHING_OPERATIONS.as_slice()),
         ("yach workshop", "workshop", WORKSHOP_OPERATIONS.as_slice()),
         ("yach todo", "todo", TODO_OPERATIONS.as_slice()),
+        ("yach documents", "documents", DOCUMENTS_OPERATIONS.as_slice()),
         ("yach user", "user", USER_OPERATIONS.as_slice()),
         ("yach scripts", "scripts", &[]),
     ]
@@ -195,7 +282,10 @@ fn remote_operations() -> Vec<&'static [RequestOperationDescriptor<BusRpcContext
         .map(|domain| {
             if domain.route_slug == "project" {
                 REMOTE_PROJECT_OPERATIONS.as_slice()
-            } else if domain.route_slug == "workshop" || domain.route_slug == "todo" {
+            } else if domain.route_slug == "knowledge" {
+                REMOTE_KNOWLEDGE_OPERATIONS.as_slice()
+            } else if domain.route_slug == "workshop" || domain.route_slug == "todo" || domain.route_slug == "documents"
+            {
                 &[]
             } else {
                 domain.operations
@@ -461,6 +551,14 @@ impl YachBackend {
             .service_reader::<dyn WorkshopSudoService>()
             .get()
             .expect("Workshop service could not be published")
+    }
+
+    /// Returns the user-only documents management service.
+    pub fn documents_sudo_service(&self) -> Arc<dyn DocumentsSudoService> {
+        self.runtime
+            .service_reader::<dyn DocumentsSudoService>()
+            .get()
+            .expect("Documents service could not be published")
     }
 
     /// Returns the Ticket service for internal lifecycle events.

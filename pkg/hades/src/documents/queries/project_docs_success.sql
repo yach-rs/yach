@@ -1,0 +1,1 @@
+UPDATE ticket_documents SET vault_backend_id = COALESCE(vault_backend_id, ?1), last_project_revision = ?2, latest_write_outcome = 'succeeded', latest_write_error = NULL, latest_write_at = ?3 WHERE id = ?4;

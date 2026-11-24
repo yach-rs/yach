@@ -79,7 +79,6 @@ fn script_key(tab: CanvasTab, surface: ScriptSurface) -> &'static str {
         },
         _ => match tab {
             CanvasTab::Now => "project.now",
-            CanvasTab::Context => "project.context",
         },
     }
 }
@@ -87,7 +86,6 @@ fn script_key(tab: CanvasTab, surface: ScriptSurface) -> &'static str {
 fn tab_label(tab: CanvasTab) -> &'static str {
     match tab {
         CanvasTab::Now => labels::NOW,
-        CanvasTab::Context => labels::CONTEXT,
     }
 }
 

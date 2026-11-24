@@ -16,7 +16,7 @@ use super::domain::TicketDomain;
 use super::join_results::JoinOutcome;
 use super::read_model::{TicketDetail, TicketReadView};
 use super::record_levels::TicketRecordView;
-use super::session::SessionDriver;
+use super::session::{SessionDriver, SessionStageResolution};
 use super::types::{
     InteractiveConfig, PublicationContext, PublicationPin, SequenceDefinition, StageIdentity, StageLaunch, Ticket,
     TicketError, TicketGroup, TicketId, TicketOrders, TicketState,
@@ -183,6 +183,8 @@ pub enum TicketRequestPayload {
     ReconcileSequences,
     #[operation(name = "getSessionDriver", kind = "query", response = SessionDriverFoundOutput, response_variant = "SessionDriverFound")]
     GetSessionDriver { session_id: DiscussSessionId },
+    #[operation(name = "resolveSessionStage", kind = "query", response = SessionStageResolvedOutput, response_variant = "SessionStageResolved")]
+    ResolveSessionStage { session_id: DiscussSessionId },
     #[operation(name = "readSessionTicketState", kind = "query", response = SessionTicketStateReadOutput, response_variant = "SessionTicketStateRead")]
     ReadSessionTicketState { session_id: DiscussSessionId },
     #[operation(name = "listArchivedTicketSessions", kind = "query", response = ArchivedTicketSessionsListedOutput, response_variant = "ArchivedTicketSessionsListed")]
@@ -298,8 +300,8 @@ pub enum TicketRequestPayload {
 mod responses {
     use super::{
         BTreeMap, DiscussSessionId, FlowPermissionGrant, JoinOutcome, PathBuf, PermissionSet, PublicationContext,
-        SessionDriver, StageLaunch, Ticket, TicketDetail, TicketId, TicketLandingCapture, TicketOrders, TicketReadView,
-        TicketRecordView, TicketState, Value,
+        SessionDriver, SessionStageResolution, StageLaunch, Ticket, TicketDetail, TicketId, TicketLandingCapture,
+        TicketOrders, TicketReadView, TicketRecordView, TicketState, Value,
     };
     use serde::{Deserialize, Serialize};
 
@@ -385,6 +387,9 @@ mod responses {
         SessionDriverFound {
             driver: SessionDriver,
         },
+        SessionStageResolved {
+            resolution: SessionStageResolution,
+        },
         SessionTicketStateRead {
             state: Option<TicketState>,
         },
@@ -457,12 +462,13 @@ pub use responses::{
     LandingCapturedOutput, MessagingApprovalRequestedOutput, PermissionRulesSetOutput, PermissionSetAddedOutput,
     PermissionSetsListedOutput, ProjectCapabilitiesAttachedOutput, ProjectCapabilitiesResolvedOutput,
     ProjectTicketIdsListedOutput, PublicationContextReadOutput, ReviewRetriedOutput, SequencesReconciledOutput,
-    SessionDriverFoundOutput, SessionHandedOverOutput, SessionTakenBackOutput, SessionTicketStateReadOutput,
-    StageApprovedOutput, StageBaseRefreshedOutput, StageLaunchedOutput, StagePlacementSetOutput, StageRenamedOutput,
-    TicketArchiveRequestedOutput, TicketCancellationRequestedOutput, TicketCreatedOutput, TicketDetailFoundOutput,
-    TicketFoundOutput, TicketOrderListedOutput, TicketOrderSetOutput, TicketRecordFoundOutput, TicketRenamedOutput,
-    TicketResponse, TicketSessionsListedOutput, TicketValueUpsertedOutput, TicketValuesCapturedOutput,
-    TicketViewsListedOutput, TicketsListedOutput, UpcomingStagesSetOutput,
+    SessionDriverFoundOutput, SessionHandedOverOutput, SessionStageResolvedOutput, SessionTakenBackOutput,
+    SessionTicketStateReadOutput, StageApprovedOutput, StageBaseRefreshedOutput, StageLaunchedOutput,
+    StagePlacementSetOutput, StageRenamedOutput, TicketArchiveRequestedOutput, TicketCancellationRequestedOutput,
+    TicketCreatedOutput, TicketDetailFoundOutput, TicketFoundOutput, TicketOrderListedOutput, TicketOrderSetOutput,
+    TicketRecordFoundOutput, TicketRenamedOutput, TicketResponse, TicketSessionsListedOutput,
+    TicketValueUpsertedOutput, TicketValuesCapturedOutput, TicketViewsListedOutput, TicketsListedOutput,
+    UpcomingStagesSetOutput,
 };
 
 /// Changes to ticket records.

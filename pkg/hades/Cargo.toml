@@ -58,6 +58,7 @@ toml = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 turso = { workspace = true }
+turbovault-core = { workspace = true }
 parquet = { workspace = true }
 reqwest = { workspace = true }
 rhai = { workspace = true }
@@ -68,6 +69,7 @@ specta = { workspace = true }
 tray-icon = { workspace = true }
 uuid = { workspace = true }
 zeroize = { workspace = true }
+yaml_serde = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { workspace = true }

@@ -172,6 +172,7 @@ impl Actor {
                         gate: stage.gate,
                         permission_set_ids: stage.permission_set_ids,
                         todo: stage.todo,
+                        filing: stage.filing,
                         workspace: stage.workspace,
                     })
                     .collect(),

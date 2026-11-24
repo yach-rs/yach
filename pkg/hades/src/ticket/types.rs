@@ -1,3 +1,4 @@
+use crate::documents::StageFiling;
 use aves::auth::AvesAuthError;
 use aves::bus::DispatchContextError;
 use aves::flow::{FlowDefinition, FlowError, FlowExecutionId, FlowId};
@@ -299,11 +300,18 @@ pub struct StageDefinition {
     /// Todo references for this stage.
     #[serde(default)]
     pub todo: StageTodoSetup,
+    /// Location used for documents first filed by this stage.
+    #[serde(default, skip_serializing_if = "stage_filing_is_default")]
+    pub filing: StageFiling,
     /// Project-resolved permission sets attached to this stage's child Flow.
     #[serde(default)]
     pub permission_set_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "StageWorkspace::is_agent")]
     pub workspace: StageWorkspace,
+}
+
+fn stage_filing_is_default(filing: &StageFiling) -> bool {
+    *filing == StageFiling::default()
 }
 
 /// A publication has a child Flow but no gate.

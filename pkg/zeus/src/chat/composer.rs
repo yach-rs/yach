@@ -615,7 +615,9 @@ impl Render for Composer {
                 Button::new("chat-commands")
                     .map(|button| {
                         if self.compact {
-                            button.icon(IconName::ChevronRight).tooltip(labels::COMMANDS)
+                            button
+                                .icon(IconName::ChevronRight)
+                                .tooltip(labels::COMMANDS)
                         } else {
                             button.label(labels::COMMANDS)
                         }

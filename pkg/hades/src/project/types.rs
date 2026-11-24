@@ -398,6 +398,33 @@ pub enum ProjectRecordDependency {
 /// Typed Project persistence and handed-over-root failures.
 #[derive(Debug, Error, specta::Type)]
 pub enum ProjectError {
+    /// Promotion requires two distinct vaults.
+    #[error("{}", crate::labels::project::PROMOTION_SAME_VAULT)]
+    PromotionSameVault,
+    /// Kea could not read or create the note.
+    #[error("{}", crate::labels::project::PROMOTION_KNOWLEDGE)]
+    PromotionKnowledge(#[from] kea::KnowledgeError),
+    /// A project context path is outside the authorized root or is not a permitted document.
+    #[error("{}", crate::labels::project::INVALID_CONTEXT_PATH)]
+    InvalidContextPath,
+    /// A context document or its service cannot be read.
+    #[error("{}", crate::labels::project::CONTEXT_UNAVAILABLE)]
+    ContextUnavailable,
+    /// The project has no repository to inspect.
+    #[error("{}", crate::labels::project::GAP_NO_REPOSITORY)]
+    GapNoRepository,
+    /// The repository cannot be safely inspected.
+    #[error("{}", crate::labels::project::GAP_UNSUPPORTED_REPOSITORY)]
+    GapUnsupportedRepository,
+    /// The project vault is missing or not a directory.
+    #[error("{}", crate::labels::project::GAP_VAULT_MISSING)]
+    GapVaultMissing,
+    /// YAML frontmatter has an invalid shape.
+    #[error("{}", crate::labels::project::INVALID_FRONTMATTER)]
+    InvalidFrontmatter,
+    /// The selected vault path is outside the authorized project root.
+    #[error("{}", crate::labels::project::INVALID_VAULT_ROOT)]
+    InvalidVaultRoot,
     /// The project is not locally owned and rooted.
     #[error("Only the local project owner can enable sharing")]
     SharingNotOwner,
@@ -759,6 +786,15 @@ impl ProjectError {
     /// Stable client-facing error code for Project bus failures.
     pub(crate) fn rpc_code(&self) -> &'static str {
         match self {
+            Self::PromotionSameVault => "promotion_same_vault",
+            Self::PromotionKnowledge(_) => "promotion_knowledge",
+            Self::InvalidContextPath => "invalid_context_path",
+            Self::ContextUnavailable => "context_unavailable",
+            Self::GapNoRepository => "gap_no_repository",
+            Self::GapUnsupportedRepository => "gap_unsupported_repository",
+            Self::GapVaultMissing => "gap_vault_missing",
+            Self::InvalidFrontmatter => "invalid_frontmatter",
+            Self::InvalidVaultRoot => "invalid_vault_root",
             Self::SharingNotOwner => "sharing_not_owner",
             Self::SharingRootLocked => "sharing_root_locked",
             Self::SharingGenesisInputsChanged => "sharing_genesis_inputs_changed",

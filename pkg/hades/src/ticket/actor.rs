@@ -13,6 +13,7 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::task::{JoinError, JoinSet};
 use uuid::Uuid;
 
+use crate::documents::pin_ticket_bundle;
 use crate::gate::{GateError, GateSudoService};
 use crate::project::{GetProjectInput, ProjectError, ProjectSudoService, dispatch_get_project};
 use crate::todo::attach_stage_todos;
@@ -415,6 +416,9 @@ impl Actor {
                 TicketRequestPayload::GetSessionDriver { session_id } => Ok(TicketResponse::SessionDriverFound {
                     driver: self.sessions().session_driver(session_id).await?,
                 }),
+                TicketRequestPayload::ResolveSessionStage { session_id } => Ok(TicketResponse::SessionStageResolved {
+                    resolution: self.sessions().resolve_stage(session_id).await?,
+                }),
                 TicketRequestPayload::ReadSessionTicketState { session_id } => {
                     let state = self.session_ticket_state(session_id).await?;
                     Ok(TicketResponse::SessionTicketStateRead { state })
@@ -741,6 +745,13 @@ impl Actor {
         transaction
             .execute(INSERT_SHAPE_HISTORY, (ticket.id.0.as_str(), 0_i64, path))
             .await?;
+        pin_ticket_bundle(
+            &transaction,
+            &ticket.id,
+            &ticket.project_id,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await?;
         for entry in &ticket.entries {
             let definition = serde_json::to_string(&entry.definition)?;
             let status = serde_json::to_string(&entry.status)?;
@@ -972,7 +983,7 @@ impl Actor {
         }
         let cleanups = self.archive_cleanups.clone();
         let config_dir = self.config_dir.clone();
-        let discuss = self.discuss.clone();
+        let context = self.bus_context.clone();
         tokio::spawn(async move {
             loop {
                 match archive::status(&config_dir, &ticket_id).await {
@@ -980,11 +991,10 @@ impl Actor {
                     Ok(Some(false)) => {}
                     Err(error) => tracing::warn!(%error, "Archive status recovery failed"),
                 }
-                let service = discuss.get();
-                match archive::cleanup(&config_dir, service.as_deref(), &ticket_id).await {
+                match archive::cleanup(&config_dir, Some(&context), &ticket_id).await {
                     Ok(true) => break,
                     Ok(false) => {}
-                    Err(error) => tracing::warn!(%error, "Archive cancellation cleanup left pending"),
+                    Err(error) => tracing::warn!(%error, "Archive session cleanup left pending"),
                 }
                 tokio::time::sleep(LANDING_RETRY_DELAY).await;
             }

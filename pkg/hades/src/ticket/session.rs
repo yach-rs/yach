@@ -3,15 +3,33 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use aves::utils::database::connect_database;
 use corv::DiscussSessionId;
+use serde::{Deserialize, Serialize};
 
+use crate::documents::{StageFiling, UnresolvedSessionClass};
 use crate::utils::database::open_local_db;
 
 use super::storage_error::TicketStorageError;
-use serde::{Deserialize, Serialize};
+use super::types::{SequenceDefinition, TicketError, TicketId};
 
 const MARK_SESSION_DRIVER_SQL: &str = include_str!("queries/session_tracker_mark.sql");
 const GET_SESSION_DRIVER_SQL: &str = include_str!("queries/session_tracker_get.sql");
 const RECORD_HANDOFF_ATTEMPT_SQL: &str = include_str!("queries/record_handoff_attempt.sql");
+const RESOLVE_SESSION_STAGE_SQL: &str = include_str!("queries/resolve_session_stage.sql");
+const UNRESOLVED_SESSION_CLASS_SQL: &str = include_str!("queries/unresolved_session_class.sql");
+
+/// Stage attribution established from a durable session identity.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum SessionStageResolution {
+    Resolved {
+        ticket_id: TicketId,
+        stage_number: u32,
+        filing: StageFiling,
+    },
+    Absent {
+        class: UnresolvedSessionClass,
+    },
+}
 
 pub(super) struct SessionStore {
     pub(super) config_dir: PathBuf,
@@ -44,6 +62,50 @@ impl SessionDriver {
 }
 
 impl SessionStore {
+    pub(super) async fn resolve_stage(
+        &self,
+        session_id: DiscussSessionId,
+    ) -> Result<SessionStageResolution, TicketError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let id = session_id.to_string();
+        let mut rows = connection
+            .query(RESOLVE_SESSION_STAGE_SQL, (id.as_str(),))
+            .await?;
+        if let Some(row) = rows.next().await? {
+            let ticket_id = TicketId(row.get(0)?);
+            let stage_number = u32::try_from(row.get::<i64>(1)?).map_err(|_| TicketError::StageNumberInvalid)?;
+            let definition: SequenceDefinition = serde_json::from_str(&row.get::<String>(2)?)?;
+            let kind: String = row.get(4)?;
+            if let SequenceDefinition::Stage { stage } = definition
+                && kind != "ticket_sonya"
+            {
+                return Ok(SessionStageResolution::Resolved {
+                    ticket_id,
+                    stage_number,
+                    filing: stage.filing,
+                });
+            }
+            return Ok(SessionStageResolution::Absent {
+                class: UnresolvedSessionClass::TicketSonyaOutsideConversation,
+            });
+        }
+        drop(rows);
+        let mut rows = connection
+            .query(UNRESOLVED_SESSION_CLASS_SQL, (id.as_str(),))
+            .await?;
+        let class = match rows.next().await? {
+            Some(row) => match row.get::<String>(0)?.as_str() {
+                "sonya" => UnresolvedSessionClass::ProjectOrApplicationSonya,
+                "ticket_sonya" => UnresolvedSessionClass::TicketSonyaOutsideConversation,
+                "researcher" => UnresolvedSessionClass::WorkshopResearcher,
+                "reviewer" => UnresolvedSessionClass::ReviewerFlowAgent,
+                _ => UnresolvedSessionClass::Unrecorded,
+            },
+            None => UnresolvedSessionClass::Unrecorded,
+        };
+        Ok(SessionStageResolution::Absent { class })
+    }
     /// Marks the session as intended for the harness app; no relinquishment or exclusivity is implied.
     pub(crate) async fn mark_handed_over(&self, session_id: DiscussSessionId) -> Result<(), TicketStorageError> {
         self.mark_session_driver(session_id, SessionDriver::Harness)

@@ -12,7 +12,9 @@ use thiserror::Error;
 use turso::Error as TursoError;
 use uuid::Uuid;
 
+use crate::documents::StageFiling;
 use crate::gate::GatePolicySelection;
+use crate::project::ProjectVaultSelection;
 use crate::ticket::StageWorkspace;
 use crate::todo::StageTodoSetup;
 use crate::utils::error::YachError;
@@ -180,6 +182,10 @@ pub enum WorkshopError {
     #[error("Workshop dispatch failed")]
     #[specta(skip)]
     Project(#[from] crate::project::ProjectError),
+    /// A knowledge operation failed.
+    #[error("Workshop dispatch failed")]
+    #[specta(skip)]
+    Knowledge(#[from] kea::KnowledgeError),
     /// A ticket operation failed.
     #[error("Workshop dispatch failed")]
     #[specta(skip)]
@@ -234,6 +240,7 @@ impl WorkshopError {
             | Self::ChannelSend
             | Self::ChannelReceive
             | Self::Project(_)
+            | Self::Knowledge(_)
             | Self::Ticket(_)
             | Self::Machine(_)
             | Self::Publishing(_) => "infrastructure",
@@ -371,18 +378,25 @@ pub struct StageStep {
     pub permission_set_ids: Vec<String>,
     #[serde(default)]
     pub todo: StageTodoSetup,
+    /// Location used for documents first filed by this stage.
+    #[serde(default, skip_serializing_if = "stage_filing_is_default")]
+    pub filing: StageFiling,
     #[serde(default, skip_serializing_if = "StageWorkspace::is_agent")]
     pub workspace: StageWorkspace,
 }
 
-/// An open stage-set draft from an agent, in one or more alternative shapes.
+fn stage_filing_is_default(filing: &StageFiling) -> bool {
+    *filing == StageFiling::default()
+}
+
+/// An open phase-set or context-set draft from an agent, in one or more alternative shapes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct StageDraftRow {
     pub id: String,
     /// What the user asked for, in their words.
     pub request: String,
-    pub shapes: Vec<StagePayload>,
+    pub shapes: Vec<SetPayload>,
     /// False while the researcher is still drafting.
     pub ready: bool,
     /// The saved set this draft revises, if any.
@@ -430,6 +444,55 @@ pub struct ContextPayload {
     pub instructions: String,
     pub guidance: Vec<String>,
     pub knowledge_ids: Vec<String>,
+}
+
+/// A set a stage-set draft or save carries: a phase set or a context set.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum SetPayload {
+    Stages(StagePayload),
+    Context(ContextPayload),
+}
+
+impl SetPayload {
+    /// Returns the room corresponding to this set.
+    pub fn room(&self) -> WorkshopRoom {
+        match self {
+            Self::Stages(_) => WorkshopRoom::Stages,
+            Self::Context(_) => WorkshopRoom::Context,
+        }
+    }
+
+    pub(crate) fn is_complete(&self) -> bool {
+        match self {
+            Self::Stages(payload) => payload.is_complete(),
+            Self::Context(payload) => {
+                payload.payload_version == ROOM_PAYLOAD_VERSION
+                    && (!payload.instructions.trim().is_empty()
+                        || !payload.guidance.is_empty()
+                        || !payload.knowledge_ids.is_empty())
+            }
+        }
+    }
+
+    pub(crate) fn into_room_payload(self) -> RoomPayload {
+        match self {
+            Self::Stages(payload) => RoomPayload::Stages(payload),
+            Self::Context(payload) => RoomPayload::Context(payload),
+        }
+    }
+}
+
+impl From<StagePayload> for SetPayload {
+    fn from(payload: StagePayload) -> Self {
+        Self::Stages(payload)
+    }
+}
+
+impl From<ContextPayload> for SetPayload {
+    fn from(payload: ContextPayload) -> Self {
+        Self::Context(payload)
+    }
 }
 
 /// The kinds of work to which a machine placement applies.
@@ -529,6 +592,20 @@ pub enum ProjectPatch {
         slot_name: String,
         expected_value: Option<Value>,
         value: Value,
+    },
+    /// Replace the contents of a project-vault note.
+    ContextDocFix {
+        project_id: String,
+        path: String,
+        content: String,
+        title: Option<String>,
+    },
+    /// Copy a note between the personal and project vaults.
+    ContextDocPromotion {
+        project_id: String,
+        source: ProjectVaultSelection,
+        path: String,
+        target: ProjectVaultSelection,
     },
 }
 

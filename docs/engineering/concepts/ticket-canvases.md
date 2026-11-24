@@ -2,7 +2,7 @@
 title: Ticket canvases
 description: Rhai canvases that render a ticket page and flyover from themed blocks, built-in ticket facts, and project-defined slot values.
 type: concept
-updated: 2026-11-20
+updated: 2026-11-24
 references:
   - pkg/zeus/src/canvas/mod.rs
   - pkg/zeus/src/canvas/render.rs
@@ -22,7 +22,7 @@ references:
   - pkg/hades/src/ticket/read_model.rs
 ---
 
-Each ticket page and flyover body is an agent-authored Rhai script that produces a tree of themed Yach building blocks. Scripts cannot select colours, fonts or pixel sizes. The canvas engine (`project/canvas/engine.rs`) is a raw `rhai::Engine` with no host I/O: only registered block builders (`section_heading`, `text`, `label_value`, `status_line`, `code`, `avatar`, `command_button`, `row`, `column`, `accordion_section`, `accordion`, `canvas`, `live_session`, `ticked_list`, `table`, `proportional_bar`, `commit_list`) plus Rhai built-ins.
+Project **Now** and the four project flyover bodies are agent-authored Rhai scripts that produce a tree of themed Yach building blocks. Ticket **Flows** and **Context** are native, as are the project's Changes, Machines, Network and Manage surfaces. Scripts cannot select colours, fonts or pixel sizes. The canvas engine (`project/canvas/engine.rs`) is a raw `rhai::Engine` with no host I/O: only registered block builders (`section_heading`, `text`, `label_value`, `status_line`, `code`, `avatar`, `command_button`, `row`, `column`, `accordion_section`, `accordion`, `canvas`, `live_session`, `ticked_list`, `table`, `proportional_bar`, `commit_list`) plus Rhai built-ins.
 
 ## Script layers
 
@@ -30,11 +30,11 @@ Two layers: **global** (`UploadGlobalCanvasScripts`) and **project** (`UploadPro
 
 ## Fixed frame and tabs
 
-`TicketPage` renders the agreed frame: toolbar, title, ↑ project link, four tabs **Flows · River · Context · Terrain**, Continue in ▾, the stage strip, Sonya's bar. Each tab selects a different script from the project's `ProjectCanvasScripts` — `flows.page`, `river.page`, `context.page`, `terrain.page`, each with its own optional `*.flyover` script. `CanvasSurface::Flyover` falls back to the page script when the flyover script is absent.
+`TicketPage` renders the frame: toolbar, title, ↑ project link, tabs **Flows · Context**, Continue in ▾, the stage strip, the project Sonya bar (there is no ticket Sonya or ticket Manage tab). Flows is native (`canvas_host.rs` returns no script for it), and Context renders the native slot wall (`ticket/context_wall.rs`). The project canvas tab set is `CanvasTab::Now` only (`project/scripts.rs`); project flyover bodies stay scripted. `CanvasSurface::Flyover` falls back to the page script when the flyover script is absent. Discrepancy: `ticket/canvas_host.rs:219` still maps `Tab::Context` to a `context.page` lookup. `ticket/page.rs` returns the native wall for Context before the canvas draws, so the lookup appears unused on the page, but the mapping and its tests remain. Do not treat the Context canvas as removed from code.
 
 ## Script sets and versions
 
-`CanvasScriptSet { version, scripts }` — `CURRENT_CANVAS_VERSION = 3`, with the archived contract `2` still accepted. `upgrade_script_set` accepts 2 and 3 unchanged and never rewrites a set; a newer version is refused with `UnknownFutureVersion`, an older one with `InvalidVersion`. An archived capture therefore stays a readable historical script rather than being migrated.
+`CanvasScriptSet { version, scripts }` — `CURRENT_CANVAS_VERSION = 4` (`project/canvas/version.rs`), with archived `2` and `3` accepted unchanged. `upgrade_script_set` never rewrites a set; a newer version is refused with `UnknownFutureVersion`, an older unknown one with `InvalidVersion`. An archived capture therefore stays a readable historical script rather than being migrated.
 
 ## Builtins and slots
 

@@ -133,18 +133,10 @@ impl YachUserInterface {
         let restore_collection = (changed && self.workspace == Workspace::Terminal && workspace != Workspace::Terminal)
             .then_some(self.last_collection);
         if changed {
-            match self.workspace {
-                Workspace::Project => {
-                    if let Some(view) = &self.project_view {
-                        view.update(cx, |view, cx| view.hide_refined_context(cx));
-                    }
-                }
-                Workspace::Workshop => {
-                    if let Some(page) = &self.workshop {
-                        page.update(cx, |page, cx| page.hide(cx));
-                    }
-                }
-                _ => {}
+            if self.workspace == Workspace::Workshop
+                && let Some(page) = &self.workshop
+            {
+                page.update(cx, |page, cx| page.hide(cx));
             }
             self.workspace = workspace;
             // Focus left on the previous page's input would send every command to the window root, past the shell's handlers.
@@ -212,9 +204,6 @@ impl YachUserInterface {
         self.record_machine_page();
         if choice != self.last_collection {
             if self.last_collection == WorkspaceChoice::Machine {
-                if let Some(view) = &self.project_view {
-                    view.update(cx, |view, cx| view.hide_refined_context(cx));
-                }
                 self.machine_project_view = self.project_view.take();
                 self.machine_project_events = self.project_view_events.take();
                 self.machine_ticket_page = self.ticket_page.take();
@@ -656,6 +645,7 @@ impl YachUserInterface {
             let events = cx.subscribe(&view, move |shell, _, event, cx| {
                 match event {
                     ProjectViewEvent::Chat(event) => shell.pending_chat_events.push(event.clone()),
+                    ProjectViewEvent::OpenSession(id) => shell.pending_host_events.push(HostEvent::OpenSession(*id)),
                     ProjectViewEvent::Dashboard => shell.select_workspace(Workspace::Dashboard, cx),
                     ProjectViewEvent::OpenTicket(id) => shell
                         .pending_dashboard_events
@@ -676,7 +666,7 @@ impl YachUserInterface {
                             CommandContext::Project(project_id.clone()),
                         ))
                     }
-                    ProjectViewEvent::OpenWorkshop { room } => {
+                    ProjectViewEvent::OpenWorkshop { room, schemas } => {
                         shell.open_workshop(
                             room.map_or(
                                 WorkshopDestination::Team(TeamSegment::default()),
@@ -685,7 +675,12 @@ impl YachUserInterface {
                             cx,
                         );
                         if let Some(page) = &shell.workshop {
-                            page.update(cx, |page, cx| page.select_refined_project(workshop_project.clone(), cx));
+                            page.update(cx, |page, cx| {
+                                page.select_refined_project(workshop_project.clone(), cx);
+                                if *schemas {
+                                    page.open_context_schemas(workshop_project.clone(), cx);
+                                }
+                            });
                         }
                     }
                     ProjectViewEvent::CallWorkshopResearcher { room } => shell.call_workshop_researcher(*room, cx),

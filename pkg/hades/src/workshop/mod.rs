@@ -67,6 +67,7 @@ pub(crate) use messages::{GetLinkedContextTeamInput, dispatch_get_linked_context
 pub(crate) use messages::{
     MaterializeDelegatedContextInput, RecordContextLaunchInput, RecordContextLaunchSessionInput,
 };
+pub use messages::{ProposeWorkshopTrialInput, dispatch_propose_workshop_trial};
 // --- project patch (subtask 13) ---
 pub use messages::{
     ApproveProjectPatchInput, DismissProjectPatchInput, ListWorkshopProjectPatchesInput,
@@ -76,9 +77,10 @@ pub use trials::trial_supports_acceptance;
 pub(crate) use types::StageNodeKinds;
 pub use types::{
     AppliedTarget, ApplyFailureReason, ComparisonOutcome, ContextPayload, LinkMode, LinkRow, LinkedContextTeam,
-    LinkedStageSet, MissingInput, ProjectPatchRow, ProjectPatchStatus, PublicationBaseline, ROOM_PAYLOAD_VERSION,
-    ReadinessCheck, ReadinessReport, RoomPayload, StageDraftRow, StagePayload, StageStep, SuggestionKind,
-    SuggestionRow, SuggestionState, TerrainScope, TrialRow, TrialStatus, WorkItemRow, WorkItemState, WorkshopError,
+    LinkedStageSet, MissingInput, ProjectPatch, ProjectPatchRow, ProjectPatchStatus, PublicationBaseline,
+    ROOM_PAYLOAD_VERSION, ReadinessCheck, ReadinessReport, RoomPayload, SetPayload, StageDraftRow, StagePayload,
+    StageStep, SuggestionKind, SuggestionRow, SuggestionState, TerrainScope, TrialRow, TrialSource, TrialStatus,
+    WorkItemRow, WorkItemState, WorkshopError,
 };
 
 #[cfg(feature = "qa")]
@@ -260,6 +262,7 @@ fn qa_stage(name: &str, nodes: &[(&str, &str)]) -> Result<StageStep, WorkshopErr
         gate: GatePolicySelection::UserOpen,
         permission_set_ids: Vec::new(),
         todo: StageTodoSetup::Unconfigured,
+        filing: Default::default(),
         workspace: StageWorkspace::Agent,
     })
 }

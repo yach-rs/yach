@@ -59,7 +59,7 @@ mod tests {
             let set = CanvasScriptSet {
                 version,
                 scripts: vec![CanvasScript {
-                    id: "context.page".into(),
+                    id: "project.now".into(),
                     source: "canvas([])".into(),
                 }],
             };

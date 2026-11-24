@@ -70,6 +70,7 @@ tracing = { version = "=0.1.44" }
 tracing-subscriber = { version = "=0.3.23" }
 tracing-appender = { version = "=0.2.5" }
 turso = { version = "=0.8.4", default-features = false }
+turbovault-core = { version = "=4.1.0" }
 notify-rust = { version = "=4.19.0", features = ["images_no_default_features"] }
 base64 = { version = "=0.23.1" }
 parquet = { version = "=60.2.0", features = ["zstd"] }

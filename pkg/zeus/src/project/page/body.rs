@@ -1,7 +1,7 @@
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, div, prelude::*, px,
 };
-use gpui_kit::component::{ActiveTheme as _, button::ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, button::ButtonVariants as _};
 
 use crate::commands::CommandContext;
 use crate::components::layout;
@@ -13,11 +13,6 @@ use {
 };
 
 impl ProjectView {
-    pub(crate) fn hide_refined_context(&self, cx: &mut Context<Self>) {
-        self.refined_context
-            .update(cx, |view, cx| view.set_visible(false, cx));
-    }
-
     /// A quiet text action that opens the matching refined Workshop view.
     fn refined_link(
         &self,
@@ -36,9 +31,15 @@ impl ProjectView {
         div()
             .flex()
             .child(
-                Button::new(id).label(label).ghost().on_click(
-                    cx.listener(move |_, _, _, cx| cx.emit(ProjectViewEvent::OpenWorkshop { room: Some(room) })),
-                ),
+                Button::new(id)
+                    .label(label)
+                    .ghost()
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(ProjectViewEvent::OpenWorkshop {
+                            room: Some(room),
+                            schemas: false,
+                        })
+                    })),
             )
             .into_any_element()
     }
@@ -82,22 +83,43 @@ impl ProjectView {
                     cx,
                 ))
                 .into_any_element(),
-            ProjectTab::Now | ProjectTab::Context => {
-                let index = if self.tab == ProjectTab::Now { 0 } else { 2 };
-                let mut panel = scroll("project-canvas-scroll").child(self.canvases[index].clone());
-                if self.tab == ProjectTab::Context {
-                    if !self.user.as_ref().is_some_and(UserState::workshop_visible) {
-                        panel = panel.child(self.refined_context.clone());
-                    }
-                    panel = panel
-                        .child(self.workshop_section(&[WorkshopRoom::Context], cx))
-                        .child(self.refined_link(
-                            "open-refined-context",
-                            workshop_labels::OPEN_REFINED_CONTEXT,
-                            WorkshopRoom::Context,
-                            cx,
-                        ));
+            ProjectTab::Context => {
+                if self.failed && self.project.is_none() {
+                    return div().child(labels::FAILED).into_any_element();
                 }
+                let mut segments = div().flex().gap_2();
+                for section in crate::project::context::Section::ALL {
+                    segments = segments.child(
+                        Button::new(section.id())
+                            .label(section.label())
+                            .outline()
+                            .small()
+                            .selected(self.context_section == section)
+                            .on_click(cx.listener(move |view, _, _, cx| view.select_context_section(section, cx))),
+                    );
+                }
+                let content = match self.context_section {
+                    crate::project::context::Section::Overview => self.context_overview.clone().into_any_element(),
+                    crate::project::context::Section::Docs => self.context_docs.clone().into_any_element(),
+                    crate::project::context::Section::Planning => self.context_planning.clone().into_any_element(),
+                    crate::project::context::Section::Bundles => self.context_bundles.clone().into_any_element(),
+                    crate::project::context::Section::Gaps => self.context_gaps.clone().into_any_element(),
+                    crate::project::context::Section::Instructions => {
+                        self.context_instructions.clone().into_any_element()
+                    }
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .gap_3()
+                    .child(segments)
+                    .child(content)
+                    .into_any_element()
+            }
+            ProjectTab::Now => {
+                let mut panel = scroll("project-canvas-scroll").child(self.canvases[0].clone());
                 if let Some(rows) = &self.rows
                     && rows.len() == 1
                     && rows[0].location.is_some()

@@ -8,13 +8,12 @@ use hades::project::canvas::{
     CanvasBlock, CanvasBuiltins, CanvasCommit, CanvasGateState, CanvasLanding, CanvasSelection, CanvasSelectionKind,
     CanvasStage, CanvasStageStatus, CanvasSurface, CommitItem, StatusKind,
 };
-use hades::project::{CanvasTab, CanvasTabScripts};
-use hades::ticket::{SequenceDefinition, TicketCanvasScripts, TicketDetail, TicketState};
+use hades::ticket::{SequenceDefinition, TicketDetail, TicketState};
 
 use super::page::Tab;
 
-/// Fills a ticket tab's body: Changes is Yach's own; Context is the agent-written script.
-/// Returns whether the selected record's capture is unavailable.
+/// Fills the native Changes body; the other tabs have their own presentation.
+/// Native Changes never depends on a captured script.
 pub(crate) fn show<T>(
     canvas: &Entity<CanvasView>,
     detail: &TicketDetail,
@@ -41,12 +40,10 @@ pub(crate) fn show<T>(
         });
         return false;
     }
-    let script = script(detail, selected.as_ref(), tab, surface);
-    let unavailable = script.is_err();
     canvas.update(cx, |canvas, cx| {
-        canvas.update(script.ok().flatten(), builtins, Workspace::Ticket, context, cx)
+        canvas.update(None, builtins, Workspace::Ticket, context, cx)
     });
-    unavailable
+    false
 }
 
 /// The full live page owns the editable heading; other surfaces keep the canvas heading.

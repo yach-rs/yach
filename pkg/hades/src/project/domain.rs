@@ -40,6 +40,7 @@ use super::messages::{
     TicketCommitResolvedOutput, UnbindProjectInput, ValidateProjectRootInput, WorkLocationReadOutput,
     WorkspaceCancelModeSetOutput, WorkspaceIntentSavedOutput, WorkspaceSetupApprovedOutput,
 };
+use super::messages::{DismissGapInput, GapDismissedOutput, ProjectPrivilegedDismissGap};
 use super::messages::{
     InterruptDelegatedStageInput, LandDelegatedStageInput, ProjectPrivilegedInterruptDelegatedStage,
     ProjectPrivilegedLandDelegatedStage,
@@ -47,10 +48,12 @@ use super::messages::{
 use super::messages::{
     PrepareStageReviewWorkspaceInput, ProjectPrivilegedPrepareStageReviewWorkspace, StageReviewWorkspacePreparedOutput,
 };
+use super::messages::{ProjectPrivilegedPromoteVaultNote, PromoteVaultNoteInput, VaultNotePromotedOutput};
 use super::messages::{
     ProjectPrivilegedReadPublicationContext, ProjectPrivilegedReadPublicationRecords, PublicationContextReadOutput,
     PublicationRecordsReadOutput, ReadPublicationContextInput, ReadPublicationRecordsInput,
 };
+use super::messages::{ProjectPrivilegedSetProjectVaultRoot, ProjectVaultRootSetOutput, SetProjectVaultRootInput};
 use super::types::ProjectError;
 
 /// Marker for Yach's project and handed-over repository domain.
@@ -89,6 +92,9 @@ aves::domain! {
         StagePairingAdoption => PairingAdoptionStaged,
         BindProjectRoot => ProjectBindingChanged,
         SetProjectLogo => ProjectBindingChanged,
+        SetProjectVaultRoot => ProjectVaultRootSet,
+        DismissGap => GapDismissed,
+        PromoteVaultNote => VaultNotePromoted,
         UnbindProject => ProjectBindingChanged,
         ApproveWorkspaceSetupCommand => WorkspaceSetupApproved,
         ValidateProjectRoot => ProjectRootValidated,

@@ -34,6 +34,104 @@ fn legacy_upcoming_stage_decodes_without_origin_or_todo_setup() {
         panic!("expected a stage");
     };
     assert!(matches!(stage.todo, StageTodoSetup::Unconfigured));
+    assert_eq!(stage.filing, crate::documents::StageFiling::WithTicket);
+    let serialized = serde_json::to_value(&stage).unwrap();
+    assert!(serialized.get("filing").is_none());
+}
+
+#[tokio::test]
+async fn session_stage_resolution_uses_the_session_stage_and_filing() {
+    use crate::documents::StageFiling;
+    use crate::ticket::session::{SessionStageResolution, SessionStore};
+    use corv::DiscussSessionId;
+
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let db = open_local_db(dir.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    connection.execute(SEED_ACTIVE_TICKET, ()).await.unwrap();
+    let mut definition = todo_stage("plan");
+    if let crate::ticket::SequenceDefinition::Stage { stage } = &mut definition {
+        stage.filing = StageFiling::InProjectDocs;
+    }
+    let json = serde_json::to_string(&definition).unwrap();
+    connection.execute("INSERT INTO ticket_stages (ticket_id, stage_number, definition, status) VALUES ('ticket-1', 1, ?1, '\"running\"')", (json,)).await.unwrap();
+    let id = DiscussSessionId::new();
+    connection.execute("INSERT INTO ticket_interactive_sessions (ticket_id, stage_number, session_id, execution_id, execution_root) VALUES ('ticket-1', 1, ?1, 'execution', '')", (id.to_string(),)).await.unwrap();
+    let store = SessionStore {
+        config_dir: dir.path().to_path_buf(),
+    };
+    assert!(
+        matches!(store.resolve_stage(id).await.unwrap(), SessionStageResolution::Resolved { ticket_id, stage_number: 1, filing: StageFiling::InProjectDocs } if ticket_id.0 == "ticket-1")
+    );
+    assert!(matches!(
+        store.resolve_stage(DiscussSessionId::new()).await.unwrap(),
+        SessionStageResolution::Absent {
+            class: crate::documents::UnresolvedSessionClass::Unrecorded
+        }
+    ));
+
+    let delegated = DiscussSessionId::new();
+    connection
+        .execute(
+            "UPDATE ticket_stages SET delegation_id = 'delegation' WHERE ticket_id = 'ticket-1' AND stage_number = 1",
+            (),
+        )
+        .await
+        .unwrap();
+    connection.execute("INSERT INTO delegated_sessions (delegation_id, flow_id, execution_id, discuss_session_id, execution_root) VALUES ('delegation', 'flow', 'execution', ?1, '')", (delegated.to_string(),)).await.unwrap();
+    assert!(
+        matches!(store.resolve_stage(delegated).await.unwrap(), SessionStageResolution::Resolved { ticket_id, stage_number: 1, filing: StageFiling::InProjectDocs } if ticket_id.0 == "ticket-1")
+    );
+
+    let sonya = DiscussSessionId::new();
+    connection.execute("INSERT INTO sonya_scope_sessions (scope_kind, ticket_id, provider, session_id, created_at, updated_at) VALUES ('ticket', 'ticket-1', 'provider', ?1, 0, 0)", (sonya.to_string(),)).await.unwrap();
+    assert!(matches!(
+        store.resolve_stage(sonya).await.unwrap(),
+        SessionStageResolution::Absent {
+            class: crate::documents::UnresolvedSessionClass::TicketSonyaOutsideConversation
+        }
+    ));
+
+    connection
+        .execute(
+            "INSERT INTO projects (id, name, created_at) VALUES ('project-1', 'project', 0)",
+            (),
+        )
+        .await
+        .unwrap();
+    let project_sonya = DiscussSessionId::new();
+    connection.execute("INSERT INTO sonya_scope_sessions (scope_kind, project_id, provider, session_id, created_at, updated_at) VALUES ('project', 'project-1', 'provider', ?1, 0, 0)", (project_sonya.to_string(),)).await.unwrap();
+    assert!(matches!(
+        store.resolve_stage(project_sonya).await.unwrap(),
+        SessionStageResolution::Absent {
+            class: crate::documents::UnresolvedSessionClass::ProjectOrApplicationSonya
+        }
+    ));
+    let application_sonya = DiscussSessionId::new();
+    connection.execute("INSERT INTO sonya_scope_sessions (scope_kind, provider, session_id, created_at, updated_at) VALUES ('application', 'provider', ?1, 0, 0)", (application_sonya.to_string(),)).await.unwrap();
+    assert!(matches!(
+        store.resolve_stage(application_sonya).await.unwrap(),
+        SessionStageResolution::Absent {
+            class: crate::documents::UnresolvedSessionClass::ProjectOrApplicationSonya
+        }
+    ));
+    let researcher = DiscussSessionId::new();
+    connection.execute("INSERT INTO project_sonya_sessions (project_id, provider, purpose, session_id) VALUES ('project-1', 'provider', 'researcher-context', ?1)", (researcher.to_string(),)).await.unwrap();
+    assert!(matches!(
+        store.resolve_stage(researcher).await.unwrap(),
+        SessionStageResolution::Absent {
+            class: crate::documents::UnresolvedSessionClass::WorkshopResearcher
+        }
+    ));
+    let reviewer = DiscussSessionId::new();
+    connection.execute("INSERT INTO gate_votes (vote_id, ticket_id, stage_number, execution_id, identity_kind, agent_provider, agent_name, decision, discuss_session_id, recorded_at) VALUES ('vote', 'ticket-1', 1, 'execution', 'agent', 'provider', 'reviewer', 'yes', ?1, 0)", (reviewer.to_string(),)).await.unwrap();
+    assert!(matches!(
+        store.resolve_stage(reviewer).await.unwrap(),
+        SessionStageResolution::Absent {
+            class: crate::documents::UnresolvedSessionClass::ReviewerFlowAgent
+        }
+    ));
 }
 
 fn todo_test_actor(directory: &Path) -> super::Actor {
@@ -99,6 +197,7 @@ fn todo_stage(name: &str) -> crate::ticket::types::SequenceDefinition {
             todo: StageTodoSetup::Affixed {
                 list_id: TodoListId(Uuid::from_u128(2)),
             },
+            filing: Default::default(),
             workspace: Default::default(),
         },
     }
@@ -138,6 +237,39 @@ async fn replace_todo_shape(
         &HashSet::new(),
     )
     .await
+}
+
+#[tokio::test]
+async fn ticket_creation_records_unattached_bundle_pin() {
+    let directory = tempdir().unwrap();
+    apply_all_migrations(directory.path()).await.unwrap();
+    let actor = todo_test_actor(directory.path());
+    let mut stage = todo_stage("one");
+    if let crate::ticket::SequenceDefinition::Stage { stage } = &mut stage {
+        stage.todo = StageTodoSetup::Unconfigured;
+    }
+    let ticket = actor
+        .create_ticket("project-1".into(), "ticket".into(), vec![stage], None, None, None)
+        .await
+        .unwrap();
+    let db = open_local_db(directory.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    let mut rows = connection
+        .query(
+            "SELECT pin_state FROM ticket_bundle_pins WHERE ticket_id = ?1",
+            (ticket.id.0,),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<String>(0)
+            .unwrap(),
+        "unattached"
+    );
 }
 
 #[tokio::test]
@@ -634,6 +766,7 @@ async fn renaming_a_running_stage_preserves_its_execution_definition() {
             gate: GatePolicySelection::UserOpen,
             permission_set_ids: Vec::new(),
             todo: StageTodoSetup::Unconfigured,
+            filing: Default::default(),
             workspace: Default::default(),
         },
     })
@@ -772,6 +905,7 @@ fn pinned_stage_round_trips_with_and_without_provenance() {
                 gate: GatePolicySelection::UserOpen,
                 permission_set_ids: Vec::new(),
                 todo: StageTodoSetup::Unconfigured,
+                filing: Default::default(),
                 workspace: Default::default(),
             },
         };
@@ -1099,6 +1233,7 @@ async fn publication_context_reads_and_validates_the_durable_launch() {
             gate: GatePolicySelection::UserOpen,
             permission_set_ids: Vec::new(),
             todo: StageTodoSetup::Unconfigured,
+            filing: Default::default(),
             workspace: Default::default(),
         },
     };
@@ -1262,6 +1397,7 @@ fn step_names_fill_trim_and_default_for_old_records() {
             gate: GatePolicySelection::UserOpen,
             permission_set_ids: Vec::new(),
             todo: StageTodoSetup::Unconfigured,
+            filing: Default::default(),
             workspace: Default::default(),
         },
     };
@@ -1329,6 +1465,7 @@ fn stage_sessions_are_named_project_ticket_step() {
                         gate: GatePolicySelection::UserOpen,
                         permission_set_ids: Vec::new(),
                         todo: StageTodoSetup::Unconfigured,
+                        filing: Default::default(),
                         workspace: Default::default(),
                     },
                 },
@@ -1403,6 +1540,7 @@ async fn publication_pin_is_validated_and_returned_from_the_durable_context() {
                 gate: GatePolicySelection::UserOpen,
                 permission_set_ids: Vec::new(),
                 todo: StageTodoSetup::Unconfigured,
+                filing: Default::default(),
                 workspace: Default::default(),
             },
         },

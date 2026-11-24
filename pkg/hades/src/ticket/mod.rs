@@ -42,6 +42,7 @@ pub use messages::{CreateTicketInput, dispatch_create_ticket};
 pub use messages::{ListTicketsInput, dispatch_list_tickets};
 pub use messages::{RefreshStageBaseInput, dispatch_refresh_stage_base};
 pub use messages::{RenameStageInput, dispatch_rename_stage};
+pub use messages::{ResolveSessionStageInput, SessionStageResolvedOutput, dispatch_resolve_session_stage};
 pub(crate) use read_model::StageReceipts;
 pub use read_model::{TicketCanvasScripts, archived_detail};
 pub(crate) use session_tooling::compose_project_chat_tooling;
@@ -74,7 +75,7 @@ pub use read_model::{
     TicketReadView,
 };
 pub use record_levels::RecordDisplayLevel;
-pub use session::SessionDriver;
+pub use session::{SessionDriver, SessionStageResolution};
 pub use storage_error::TicketStorageError;
 pub use types::TicketEntry;
 pub use types::{

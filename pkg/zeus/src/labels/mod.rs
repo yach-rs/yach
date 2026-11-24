@@ -7,6 +7,7 @@ pub(crate) mod accounts_email;
 pub(crate) mod canvas;
 pub(crate) mod celebration;
 pub(crate) mod chat;
+pub(crate) mod context;
 pub(crate) mod continue_in;
 pub(crate) mod dashboard;
 pub mod diagnostics;

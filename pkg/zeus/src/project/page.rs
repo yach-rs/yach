@@ -15,9 +15,13 @@ use crate::chat::{ChatPage, ChatPageEvent};
 use crate::components::layout;
 use crate::components::project_store::ProjectStore;
 use crate::components::sonya_bar::SonyaBar;
+use crate::project::context::{
+    Bundles, BundlesEvent, Gaps, GapsEvent, Instructions, Overview, Planning, PlanningEvent, ProjectDocs,
+    ProjectDocsEvent, Section,
+};
 use crate::settings::store::Workspace;
 use crate::ticket::page::Tab as TicketTab;
-use crate::workshop::{ProjectEntry, ProjectEntryEvent, RefinedContext};
+use crate::workshop::{ProjectEntry, ProjectEntryEvent};
 use hades::enclave::RootStatus;
 use hades::project::canvas::{CanvasSelection, CanvasSelectionKind, CanvasSession, CanvasSurface};
 use hades::project::{
@@ -80,6 +84,7 @@ const LOCK_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 
 
 pub(crate) enum ProjectViewEvent {
     Chat(ChatPageEvent),
+    OpenSession(corv::DiscussSessionId),
     Dashboard,
     OpenTicket(TicketId),
     /// Opens the ticket's full page rather than its flyover.
@@ -92,6 +97,7 @@ pub(crate) enum ProjectViewEvent {
     ShowEverything(ProjectId),
     OpenWorkshop {
         room: Option<hades::user::WorkshopRoom>,
+        schemas: bool,
     },
     CallWorkshopResearcher {
         room: hades::user::WorkshopRoom,
@@ -189,10 +195,23 @@ pub(crate) struct ProjectView {
     /// Delivers canvas and shell "Ask Sonya" requests into the project's Sonya session; never rendered.
     sonya_bar: Option<Entity<SonyaBar>>,
     _project_store: Option<Subscription>,
-    pub(crate) canvases: [Entity<ProjectCanvas>; 3],
+    pub(crate) canvases: [Entity<ProjectCanvas>; 2],
     _canvas_events: Vec<Subscription>,
     workshop_entry: Entity<ProjectEntry>,
-    refined_context: Entity<RefinedContext>,
+    context_docs: Entity<ProjectDocs>,
+    context_bundles: Entity<Bundles>,
+    context_gaps: Entity<Gaps>,
+    context_overview: Entity<Overview>,
+    context_planning: Entity<Planning>,
+    context_instructions: Entity<Instructions>,
+    context_section: Section,
+    _context_events: Subscription,
+    _planning_events: Subscription,
+    _bundles_events: Subscription,
+    _gaps_events: Subscription,
+    _overview_events: Subscription,
+    sonya_session: Option<corv::DiscussSessionId>,
+    open_sonya_when_ready: bool,
     _workshop_entry_events: Subscription,
     _watch: Task<()>,
     _sharing_watch: Task<()>,
@@ -201,6 +220,21 @@ pub(crate) struct ProjectView {
 impl EventEmitter<ProjectViewEvent> for ProjectView {}
 
 impl ProjectView {
+    fn select_context_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        if self.context_section != section {
+            self.context_section = section;
+            match section {
+                Section::Overview => self
+                    .context_overview
+                    .update(cx, |view, cx| view.refresh(cx)),
+                Section::Bundles => self.context_bundles.update(cx, |view, cx| view.refresh(cx)),
+                Section::Gaps => self.context_gaps.update(cx, |view, cx| view.refresh(cx)),
+                _ => {}
+            }
+            cx.notify();
+        }
+    }
+
     pub(crate) fn refresh_sharing(&mut self, cx: &mut Context<Self>) {
         self.sharing.update(cx, |sharing, cx| sharing.refresh(cx));
     }
@@ -249,17 +283,13 @@ impl ProjectView {
                 }
             }
         });
-        // Now and Context are agent-written canvases; Changes ends with Yach's own change map.
+        // Now is an agent-written canvas; Changes ends with Yach's own change map.
         let canvases = [
             ProjectCanvasSource::Script {
                 tab: CanvasTab::Now,
                 surface: ScriptSurface::ProjectPage,
             },
             ProjectCanvasSource::ChangeMap,
-            ProjectCanvasSource::Script {
-                tab: CanvasTab::Context,
-                surface: ScriptSurface::ProjectPage,
-            },
         ]
         .map(|source| cx.new(|_| ProjectCanvas::new(project_id.clone(), domains.clone(), source)));
         let canvas_events = canvases
@@ -288,7 +318,59 @@ impl ProjectView {
             .map(|inputs| cx.new(|cx| SonyaBar::new(inputs.bridge.clone(), domains.runtime.clone(), window, cx)));
         let project_store = ProjectStore::global(cx).map(|store| cx.observe(&store, |_, _, cx| cx.notify()));
         let workshop_entry = cx.new(|cx| ProjectEntry::new(project_id.0.clone(), domains.clone(), cx));
-        let refined_context = cx.new(|_| RefinedContext::new(project_id.0.clone(), domains.clone()));
+        let context_docs = cx.new(|cx| ProjectDocs::new(project_id.0.clone(), domains.clone(), window, cx));
+        let context_bundles = cx.new(|cx| {
+            let mut view = Bundles::new(project_id.clone(), domains.clone());
+            view.refresh(cx);
+            view
+        });
+        let context_gaps = cx.new(|_| Gaps::new(project_id.0.clone(), domains.clone()));
+        let context_overview = cx.new(|cx| {
+            let mut view = Overview::new(project_id.clone(), domains.clone());
+            view.refresh(cx);
+            view
+        });
+        let bundles_events = cx.subscribe(&context_bundles, |_: &mut Self, _, event, cx| match event {
+            BundlesEvent::EditWorkshop => cx.emit(ProjectViewEvent::OpenWorkshop {
+                room: Some(WorkshopRoom::Context),
+                schemas: true,
+            }),
+        });
+        let gaps_events = cx.subscribe(&context_gaps, |view: &mut Self, _, event, cx| match event {
+            GapsEvent::AskSonya(text) => {
+                view.ask_sonya(text.clone(), cx);
+                if let Some(id) = view.sonya_session {
+                    cx.emit(ProjectViewEvent::OpenSession(id));
+                } else {
+                    view.open_sonya_when_ready = true;
+                }
+            }
+        });
+        let overview_events = cx.subscribe(&context_overview, |view: &mut Self, _, section, cx| {
+            view.select_context_section(*section, cx)
+        });
+        let context_planning = cx.new(|_| Planning::new(project_id.0.clone(), domains.clone()));
+        let context_instructions = cx.new(|cx| Instructions::new(project_id.0.clone(), domains.clone(), window, cx));
+        let planning_events = cx.subscribe(&context_planning, |view: &mut Self, _, event, cx| match event {
+            PlanningEvent::AskSonya(text) => {
+                view.ask_sonya(text.clone(), cx);
+                if let Some(id) = view.sonya_session {
+                    cx.emit(ProjectViewEvent::OpenSession(id));
+                } else {
+                    view.open_sonya_when_ready = true;
+                }
+            }
+        });
+        let context_events = cx.subscribe(&context_docs, |view: &mut Self, _, event, cx| match event {
+            ProjectDocsEvent::AskSonya(text) => {
+                view.ask_sonya(text.clone(), cx);
+                if let Some(id) = view.sonya_session {
+                    cx.emit(ProjectViewEvent::OpenSession(id));
+                } else {
+                    view.open_sonya_when_ready = true;
+                }
+            }
+        });
         let sharing =
             cx.new(|cx| crate::project::machines::sharing::View::new(project_id.clone(), domains.clone(), window, cx));
         let workshop_entry_events = cx.subscribe(&workshop_entry, |_, _, event, cx| match event {
@@ -340,7 +422,20 @@ impl ProjectView {
             canvases,
             _canvas_events: canvas_events,
             workshop_entry,
-            refined_context,
+            context_docs,
+            context_bundles,
+            context_gaps,
+            context_overview,
+            context_planning,
+            context_instructions,
+            context_section: Section::default(),
+            _context_events: context_events,
+            _planning_events: planning_events,
+            _bundles_events: bundles_events,
+            _gaps_events: gaps_events,
+            _overview_events: overview_events,
+            sonya_session: None,
+            open_sonya_when_ready: false,
             _workshop_entry_events: workshop_entry_events,
             _watch: watch,
             _sharing_watch: sharing_watch,
@@ -364,6 +459,7 @@ impl ProjectView {
             return;
         };
         self.manage_generation = self.manage_generation.wrapping_add(1);
+        self.sonya_session = None;
         let generation = self.manage_generation;
         self.manage_chat = None;
         self.manage_chat_events = None;
@@ -396,6 +492,7 @@ impl ProjectView {
                 match result {
                     Ok(Ok(output)) => {
                         let id = output.session_id;
+                        view.sonya_session = Some(id);
                         if let Some(bar) = &view.sonya_bar {
                             bar.update(cx, |bar, cx| bar.bind(Some(id), cx));
                         }
@@ -404,6 +501,10 @@ impl ProjectView {
                             cx.emit(ProjectViewEvent::Chat(event.clone()));
                         }));
                         view.manage_chat = Some(chat);
+                        if view.open_sonya_when_ready {
+                            view.open_sonya_when_ready = false;
+                            cx.emit(ProjectViewEvent::OpenSession(id));
+                        }
                     }
                     _ => view.manage_failed = true,
                 }
@@ -682,6 +783,9 @@ impl ProjectView {
         }
         self.records = None;
         self.records_generation = self.records_generation.wrapping_add(1);
+        if tab == ProjectTab::Context && self.tab != tab && self.context_section == Section::Gaps {
+            self.context_gaps.update(cx, |view, cx| view.refresh(cx));
+        }
         self.tab = tab;
         cx.notify();
     }
@@ -1281,11 +1385,19 @@ impl ProjectView {
 
 impl Render for ProjectView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let show_context = self.records.is_none()
-            && self.tab == ProjectTab::Context
-            && !self.user.as_ref().is_some_and(UserState::workshop_visible);
-        self.refined_context
-            .update(cx, |view, cx| view.set_visible(show_context, cx));
+        if let Some(project) = &self.project {
+            let root = project
+                .local_binding
+                .as_ref()
+                .and_then(|binding| binding.root.clone());
+            let remote = root.is_none();
+            self.context_docs
+                .update(cx, |view, cx| view.set_project_root(root.clone(), remote, cx));
+            self.context_planning
+                .update(cx, |view, cx| view.set_project_root(root.clone(), cx));
+            self.context_instructions
+                .update(cx, |view, cx| view.set_project_root(root, cx));
+        }
         if let Some(RecordsView::Open(_, _, Some(archived))) = &self.records {
             return self.archived_frame(archived, cx);
         }

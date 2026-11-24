@@ -14,6 +14,185 @@ use crate::workshop::messages::{WorkshopRequestPayload, WorkshopResponse};
 use crate::workshop::types::{RoomPayload, WorkshopError};
 
 #[tokio::test]
+async fn context_document_patches_approve_or_dismiss_without_extra_calls() {
+    use crate::project::ProjectVaultSelection;
+    use crate::workshop::project_patch::{Current, PatchOwner};
+    use crate::workshop::types::{Attribution, ProjectPatch, ProjectPatchStatus};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Owner(AtomicUsize);
+    #[async_trait::async_trait]
+    impl PatchOwner for Owner {
+        async fn current(&self, _: &ProjectPatch) -> Result<Current, WorkshopError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(Current::ContextDocument)
+        }
+        async fn apply(&self, _: &ProjectPatch, _: Current) -> Result<(), WorkshopError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let actor = actor(dir.path());
+    let owner = Owner(AtomicUsize::new(0));
+    let patches = [
+        ProjectPatch::ContextDocFix {
+            project_id: "project".into(),
+            path: "note.md".into(),
+            content: "fixed".into(),
+            title: None,
+        },
+        ProjectPatch::ContextDocPromotion {
+            project_id: "project".into(),
+            source: ProjectVaultSelection::Personal,
+            path: "note.md".into(),
+            target: ProjectVaultSelection::Project,
+        },
+    ];
+    for (index, patch) in patches.into_iter().enumerate() {
+        let attribution = Attribution {
+            session_id: Some("session".into()),
+            provider: None,
+            agent: None,
+        };
+        let approved = actor
+            .propose_project_patch(
+                WorkshopRoom::Context,
+                patch.clone(),
+                "reason".into(),
+                attribution.clone(),
+            )
+            .await
+            .unwrap();
+        actor
+            .approve_project_patch_with(&owner, approved)
+            .await
+            .unwrap();
+        assert_eq!(owner.0.load(Ordering::SeqCst), (index + 1) * 2);
+        let dismissed = actor
+            .propose_project_patch(WorkshopRoom::Context, patch, "reason".into(), attribution)
+            .await
+            .unwrap();
+        actor.dismiss_project_patch(dismissed).await.unwrap();
+        assert!(matches!(
+            actor.approve_project_patch_with(&owner, dismissed).await,
+            Err(WorkshopError::InvalidTransition)
+        ));
+        assert_eq!(owner.0.load(Ordering::SeqCst), (index + 1) * 2);
+        let rows = actor
+            .list_project_patches(Some("project"), None)
+            .await
+            .unwrap();
+        assert!(
+            rows.iter()
+                .any(|row| row.id == approved && matches!(row.status, ProjectPatchStatus::Applied))
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.id == dismissed && matches!(row.status, ProjectPatchStatus::Dismissed))
+        );
+    }
+}
+
+#[tokio::test]
+async fn context_document_patch_validation_rejects_unsafe_proposals() {
+    use crate::project::ProjectVaultSelection;
+    use crate::workshop::types::{Attribution, ProjectPatch};
+
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let actor = actor(dir.path());
+    let attribution = Attribution {
+        session_id: None,
+        provider: None,
+        agent: None,
+    };
+    for path in ["", "/absolute.md", "../escape.md", "folder/../escape.md"] {
+        let patch = ProjectPatch::ContextDocFix {
+            project_id: "project".into(),
+            path: path.into(),
+            content: "text".into(),
+            title: None,
+        };
+        assert!(matches!(
+            actor
+                .propose_project_patch(WorkshopRoom::Context, patch, "reason".into(), attribution.clone())
+                .await,
+            Err(WorkshopError::InvalidInput)
+        ));
+    }
+    let patch = ProjectPatch::ContextDocFix {
+        project_id: "project".into(),
+        path: "note.md".into(),
+        content: "x".repeat(1024 * 1024 + 1),
+        title: None,
+    };
+    assert!(matches!(
+        actor
+            .propose_project_patch(WorkshopRoom::Context, patch, "reason".into(), attribution.clone())
+            .await,
+        Err(WorkshopError::InvalidInput)
+    ));
+    let patch = ProjectPatch::ContextDocPromotion {
+        project_id: "project".into(),
+        source: ProjectVaultSelection::Project,
+        path: "note.md".into(),
+        target: ProjectVaultSelection::Project,
+    };
+    assert!(matches!(
+        actor
+            .propose_project_patch(WorkshopRoom::Context, patch, "reason".into(), attribution)
+            .await,
+        Err(WorkshopError::InvalidInput)
+    ));
+}
+
+#[tokio::test]
+async fn failed_context_document_patch_records_failed_status() {
+    use crate::workshop::project_patch::{Current, PatchOwner};
+    use crate::workshop::types::{Attribution, ProjectPatch, ProjectPatchStatus};
+
+    struct FailingOwner;
+    #[async_trait::async_trait]
+    impl PatchOwner for FailingOwner {
+        async fn current(&self, _: &ProjectPatch) -> Result<Current, WorkshopError> {
+            Ok(Current::ContextDocument)
+        }
+        async fn apply(&self, _: &ProjectPatch, _: Current) -> Result<(), WorkshopError> {
+            Err(WorkshopError::InvalidInput)
+        }
+    }
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let actor = actor(dir.path());
+    let patch = ProjectPatch::ContextDocFix {
+        project_id: "project".into(),
+        path: "note.md".into(),
+        content: "text".into(),
+        title: None,
+    };
+    let attribution = Attribution {
+        session_id: None,
+        provider: None,
+        agent: None,
+    };
+    let id = actor
+        .propose_project_patch(WorkshopRoom::Context, patch, "reason".into(), attribution)
+        .await
+        .unwrap();
+    assert!(matches!(
+        actor.approve_project_patch_with(&FailingOwner, id).await,
+        Err(WorkshopError::InvalidInput)
+    ));
+    let rows = actor
+        .list_project_patches(Some("project"), Some(ProjectPatchStatus::Failed))
+        .await
+        .unwrap();
+    assert!(rows.iter().any(|row| row.id == id));
+}
+
+#[tokio::test]
 async fn context_launch_is_recorded_before_session_and_retry_is_idempotent() {
     use crate::ticket::TicketId;
     use crate::workshop::types::LinkedContextSkill;
@@ -252,6 +431,7 @@ mod bill_evidence_tests {
             gate: GatePolicySelection::UserOpen,
             permission_set_ids: vec![],
             todo: StageTodoSetup::Unconfigured,
+            filing: Default::default(),
             workspace: Default::default(),
         };
         let sequence = SequenceDefinition::Stage { stage };
@@ -291,6 +471,7 @@ mod bill_evidence_tests {
                 gate: GatePolicySelection::UserOpen,
                 permission_set_ids: vec![],
                 todo: StageTodoSetup::Unconfigured,
+                filing: Default::default(),
                 workspace: Default::default(),
             }],
         });
@@ -959,6 +1140,7 @@ async fn linked_stage_read_pins_last_applied_and_excludes_detached() {
                 gate: GatePolicySelection::UserOpen,
                 permission_set_ids: vec![],
                 todo: todo.clone(),
+                filing: Default::default(),
                 workspace: Default::default(),
             }],
         }))
@@ -1819,7 +2001,7 @@ mod forwarder_tests {
     async fn stage_drafts_can_be_created_and_updated_from_either_chat() {
         use crate::workshop::forwarder::expected_submitter;
         use crate::workshop::messages::{WorkshopRequestPayload, WorkshopResponse};
-        use crate::workshop::types::{ROOM_PAYLOAD_VERSION, StagePayload};
+        use crate::workshop::types::{ROOM_PAYLOAD_VERSION, SetPayload, StagePayload};
 
         let dir = tempfile::tempdir().unwrap();
         seed(dir.path()).await;
@@ -1830,11 +2012,14 @@ mod forwarder_tests {
                 let payload = WorkshopRequestPayload::ProposeStageDraft {
                     draft_id,
                     request: "Draft my stages".into(),
-                    shapes: vec![StagePayload {
-                        payload_version: ROOM_PAYLOAD_VERSION,
-                        name: name.into(),
-                        stages: vec![],
-                    }],
+                    shapes: vec![
+                        StagePayload {
+                            payload_version: ROOM_PAYLOAD_VERSION,
+                            name: name.into(),
+                            stages: vec![],
+                        }
+                        .into(),
+                    ],
                     ready: false,
                     work_item_id: None,
                 };
@@ -1857,7 +2042,10 @@ mod forwarder_tests {
                 };
                 let returned_id = draft.id.parse().unwrap();
                 assert_eq!(*draft_id.get_or_insert(returned_id), returned_id);
-                assert_eq!(draft.shapes[0].name, name);
+                let SetPayload::Stages(shape) = &draft.shapes[0] else {
+                    panic!("expected stage payload");
+                };
+                assert_eq!(shape.name, name);
                 assert_eq!(draft.attribution.session_id.as_deref(), Some(session));
                 assert_eq!(draft.attribution.agent.as_deref(), Some(agent));
             }
@@ -2585,6 +2773,7 @@ fn room_payload_maps_each_room() {
                     gate: GatePolicySelection::UserOpen,
                     permission_set_ids: Vec::new(),
                     todo: StageTodoSetup::Unconfigured,
+                    filing: Default::default(),
                     workspace: Default::default(),
                 }],
             }),
@@ -3227,8 +3416,9 @@ mod readiness_tests {
 
 mod stage_set_lifecycle {
     use super::*;
+    use crate::documents::StageFiling;
     use crate::gate::GatePolicySelection;
-    use crate::workshop::types::{StagePayload, StageStep, WorkItemState};
+    use crate::workshop::types::{Attribution, ContextPayload, SetPayload, StagePayload, StageStep, WorkItemState};
     use aves::flow::{FlowDefinition, FlowId};
     use serde_json::json;
     use uuid::Uuid;
@@ -3248,9 +3438,121 @@ mod stage_set_lifecycle {
                 gate: GatePolicySelection::UserOpen,
                 permission_set_ids: Vec::new(),
                 todo: StageTodoSetup::Unconfigured,
+                filing: Default::default(),
                 workspace: Default::default(),
             }],
         }
+    }
+
+    fn context_payload() -> ContextPayload {
+        ContextPayload {
+            payload_version: 1,
+            instructions: "Use project context".into(),
+            guidance: vec![],
+            knowledge_ids: vec![],
+        }
+    }
+
+    fn attribution() -> Attribution {
+        Attribution {
+            session_id: None,
+            provider: None,
+            agent: None,
+        }
+    }
+
+    #[test]
+    fn legacy_stage_draft_shape_round_trips_without_a_tag() {
+        let original = payload();
+        let json = serde_json::to_string(&original).unwrap();
+        let decoded: SetPayload = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, SetPayload::Stages(original));
+        assert_eq!(serde_json::to_string(&decoded).unwrap(), json);
+    }
+
+    #[tokio::test]
+    async fn context_drafts_save_revise_and_move_through_library() {
+        let dir = tempdir().unwrap();
+        apply_all_migrations(dir.path()).await.unwrap();
+        let actor = super::actor(dir.path());
+        let context = context_payload();
+        let draft = actor
+            .propose_stage_draft(
+                None,
+                "Context".into(),
+                vec![context.clone().into()],
+                true,
+                None,
+                attribution(),
+            )
+            .await
+            .unwrap();
+        let (id, revision, _) = actor
+            .save_stage_set(Some(draft.id.parse().unwrap()), None, context.clone().into(), None)
+            .await
+            .unwrap();
+        assert_eq!(revision, 1);
+        assert!(actor.list_stage_drafts().await.unwrap().is_empty());
+        let items = actor.list_work(Some(WorkshopRoom::Context)).await.unwrap();
+        assert_eq!(items[0].id, id.to_string());
+        assert_eq!(items[0].room, WorkshopRoom::Context);
+        assert_eq!(items[0].revisions[0].payload, RoomPayload::Context(context.clone()));
+        let (_, revision, _) = actor
+            .save_stage_set(None, Some(id), context.clone().into(), None)
+            .await
+            .unwrap();
+        assert_eq!(revision, 2);
+        let draft = actor.move_stage_set_to_drafts(id).await.unwrap();
+        assert_eq!(draft.shapes, vec![SetPayload::Context(context.clone())]);
+        assert_eq!(draft.request, "Context set");
+        actor
+            .save_stage_set(Some(draft.id.parse().unwrap()), Some(id), context.into(), None)
+            .await
+            .unwrap();
+        actor
+            .change_stage_set_state(id, WorkItemState::Active, WorkItemState::Archived)
+            .await
+            .unwrap();
+        actor
+            .change_stage_set_state(id, WorkItemState::Archived, WorkItemState::Active)
+            .await
+            .unwrap();
+        let items = actor.list_work(Some(WorkshopRoom::Context)).await.unwrap();
+        assert_eq!(items[0].state, WorkItemState::Active);
+    }
+
+    #[tokio::test]
+    async fn mixed_drafts_and_cross_room_revisions_are_rejected() {
+        let dir = tempdir().unwrap();
+        apply_all_migrations(dir.path()).await.unwrap();
+        let actor = super::actor(dir.path());
+        let result = actor
+            .propose_stage_draft(
+                None,
+                "Mixed".into(),
+                vec![payload().into(), context_payload().into()],
+                false,
+                None,
+                attribution(),
+            )
+            .await;
+        assert!(matches!(result, Err(WorkshopError::InvalidInput)));
+        let id = saved_set(&actor).await;
+        let result = actor
+            .save_stage_set(None, Some(id), context_payload().into(), None)
+            .await;
+        assert!(matches!(result, Err(WorkshopError::InvalidInput)));
+        let result = actor
+            .propose_stage_draft(
+                None,
+                "Context".into(),
+                vec![context_payload().into()],
+                true,
+                Some(id),
+                attribution(),
+            )
+            .await;
+        assert!(matches!(result, Err(WorkshopError::InvalidInput)));
     }
 
     async fn saved_set(actor: &Actor) -> Uuid {
@@ -3258,7 +3560,7 @@ mod stage_set_lifecycle {
             .handle_message(WorkshopRequestPayload::SaveStageSet {
                 draft_id: None,
                 work_item_id: None,
-                payload: payload(),
+                payload: payload().into(),
                 project_id: None,
             })
             .await
@@ -3279,6 +3581,62 @@ mod stage_set_lifecycle {
             .map(|item| item.state)
     }
 
+    #[test]
+    fn old_stage_step_defaults_to_with_ticket_and_omits_filing() {
+        let mut old = serde_json::to_value(&payload().stages[0]).unwrap();
+        old.as_object_mut().unwrap().remove("filing");
+        let step: StageStep = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(step.filing, StageFiling::WithTicket);
+        assert_eq!(serde_json::to_value(step).unwrap(), old);
+    }
+
+    #[tokio::test]
+    async fn project_docs_filing_survives_draft_save_and_linked_stage_conversion() {
+        let dir = tempdir().unwrap();
+        apply_all_migrations(dir.path()).await.unwrap();
+        let actor = super::actor(dir.path());
+        let mut shape = payload();
+        shape.stages[0].filing = StageFiling::InProjectDocs;
+        let draft = actor
+            .propose_stage_draft(
+                None,
+                "Plan".into(),
+                vec![shape.clone().into()],
+                true,
+                None,
+                crate::workshop::types::Attribution {
+                    session_id: None,
+                    provider: None,
+                    agent: None,
+                },
+            )
+            .await
+            .unwrap();
+        let SetPayload::Stages(draft_shape) = &draft.shapes[0] else {
+            panic!("expected stage payload")
+        };
+        assert_eq!(draft_shape.stages[0].filing, StageFiling::InProjectDocs);
+        let (item, _, _) = actor
+            .save_stage_set(Some(draft.id.parse().unwrap()), None, shape.into(), None)
+            .await
+            .unwrap();
+        let items = actor.list_work(Some(WorkshopRoom::Stages)).await.unwrap();
+        let saved = items.iter().find(|row| row.id == item.to_string()).unwrap();
+        let RoomPayload::Stages(saved_payload) = &saved.revisions[0].payload else {
+            panic!("expected stage payload");
+        };
+        assert_eq!(saved_payload.stages[0].filing, StageFiling::InProjectDocs);
+        let connection = connect_database(&open_local_db(dir.path()).await.unwrap())
+            .await
+            .unwrap();
+        connection.execute(
+            "INSERT INTO workshop_links (id, work_item_id, project_id, mode, last_applied_revision, created_at, updated_at, detached) VALUES (?1, ?2, 'p', 'linked', 1, 1, 1, 0)",
+            (Uuid::new_v4().to_string(), item.to_string()),
+        ).await.unwrap();
+        let sets = actor.list_linked_stage_sets("p").await.unwrap();
+        assert_eq!(sets[0].stages[0].filing, StageFiling::InProjectDocs);
+    }
+
     #[tokio::test]
     async fn a_set_moved_to_drafts_is_deleted_when_its_draft_is_dismissed() {
         let dir = tempdir().unwrap();
@@ -3293,7 +3651,7 @@ mod stage_set_lifecycle {
         else {
             panic!("wrong response");
         };
-        assert_eq!(draft.shapes, vec![payload()]);
+        assert_eq!(draft.shapes, vec![SetPayload::Stages(payload())]);
         assert_eq!(draft.work_item_id, Some(id.to_string()));
         assert_eq!(state(&actor, id).await, Some(WorkItemState::Drafted));
 

@@ -52,19 +52,11 @@ pub(super) fn render(
     let data = match page.data.data.clone() {
         None => {
             let view = view.child(labels::FLOOR_LOADING);
-            return if room == WorkshopRoom::Context {
-                render_refined_context(view, page, cx)
-            } else {
-                view
-            };
+            return view;
         }
         Some(Err(())) => {
             let view = view.child(labels::FLOOR_FAILED);
-            return if room == WorkshopRoom::Context {
-                render_refined_context(view, page, cx)
-            } else {
-                view
-            };
+            return view;
         }
         Some(Ok(data)) => data,
     };
@@ -77,32 +69,6 @@ pub(super) fn render(
     };
     let view = render_links(view, room, page, &data, cx);
     render_trials(view, room, page, &data, cx)
-}
-
-fn render_refined_context(view: Div, page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div {
-    let mut selector = div().flex().flex_wrap().gap_2();
-    let mut selected_context = None;
-    for (index, (id, name, context)) in page.refined_projects.iter().enumerate() {
-        let selected = page.is_refined_project_selected(index, id);
-        if selected {
-            selected_context = Some(context.clone());
-        }
-        let project_id = id.clone();
-        let button = Button::new(("refined-project", index))
-            .label(name.clone())
-            .outline()
-            .on_click(cx.listener(move |page, _, _, cx| page.select_refined_project(project_id.clone(), cx)));
-        selector = selector.child(if selected { button.primary() } else { button });
-    }
-    view.child(
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .pt_3()
-            .child(selector)
-            .children(selected_context),
-    )
 }
 
 fn render_accepted(
@@ -144,7 +110,7 @@ fn render_accepted(
                     .flex()
                     .when(narrow, |layout| layout.flex_col())
                     .gap_4()
-                    .child(render_refined_context(empty, page, cx))
+                    .child(empty)
                     .child(proposals),
             )
         } else if room == WorkshopRoom::Terrain {
@@ -273,7 +239,7 @@ fn render_accepted(
             cx,
         );
         layout = layout
-            .child(render_refined_context(
+            .child(
                 div()
                     .flex()
                     .flex_col()
@@ -289,9 +255,7 @@ fn render_accepted(
                             .p_3()
                             .child(card),
                     ),
-                page,
-                cx,
-            ))
+            )
             .child(proposals);
         return view.child(layout);
     } else if room == WorkshopRoom::Terrain {
@@ -553,7 +517,7 @@ fn render_task_jobs(mut panel: Div, data: &WorkshopData, item_id: &str, cx: &Con
 fn render_terrain_map(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div {
     let mut map = div().flex().flex_col().gap_3().flex_1().min_w_0();
     let mut selector = div().flex().flex_wrap().gap_2();
-    for (index, (id, name, _)) in page.refined_projects.iter().enumerate() {
+    for (index, (id, name)) in page.terrain_projects.iter().enumerate() {
         let selected = page
             .refined_project
             .as_ref()
@@ -572,10 +536,10 @@ fn render_terrain_map(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Di
             .on_click(cx.listener(|_, _, _, cx| cx.emit(super::WorkshopPageEvent::OpenMachinesSettings))),
     );
     let selected = page
-        .refined_projects
+        .terrain_projects
         .iter()
         .enumerate()
-        .find(|(index, (id, _, _))| {
+        .find(|(index, (id, _))| {
             page.refined_project
                 .as_ref()
                 .map_or(*index == 0, |current| current == id)

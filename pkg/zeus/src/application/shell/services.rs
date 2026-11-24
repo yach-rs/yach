@@ -1,17 +1,17 @@
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
 
 use aves::bus::BusRpcContext;
 use corv::DiscussStreamingService;
 use gpui::{App, AppContext as _, Context, Entity, Task, Window};
 use tokio::{
     runtime::Handle,
-    sync::{Mutex, broadcast, watch},
+    sync::{broadcast, watch},
 };
 
 use crate::settings::{ApplicationSettings, KeyboardShortcuts};
 use hades::app::YachBackend;
+use hades::documents::DocumentsSudoService;
 use hades::enclave::{EnclaveCredentialService, EnclaveManagementService};
 use hades::gate::GateSudoService;
 use hades::project::ProjectSudoService;
@@ -20,7 +20,7 @@ use hades::ticket::TicketSudoService;
 use hades::user::UserSudoService;
 use hades::utils::credentials::{CredentialOwner, CredentialSupplyState};
 use hades::utils::events::YachBroadcast;
-use hades::workshop::{TeamEntry, WorkshopSudoService, read_context_teams};
+use hades::workshop::WorkshopSudoService;
 use hermes::DiscussBridge;
 use {
     crate::settings::store::AppearanceSettings, crate::settings::store::AssistantReadingSettings,
@@ -36,8 +36,6 @@ use super::view::YachUserInterface;
 
 pub(crate) type SettingsSurfaceClose = Box<dyn Fn(&mut Window, &mut App)>;
 
-pub(crate) type ContextTeamCatalog = Result<Arc<[TeamEntry]>, ()>;
-
 /// In-process domain authorities and executor for retained UI surfaces.
 #[derive(Clone)]
 pub(crate) struct DomainServices {
@@ -48,6 +46,7 @@ pub(crate) struct DomainServices {
     pub(crate) user: Arc<dyn UserSudoService>,
     pub(crate) discuss: Option<Arc<dyn DiscussStreamingService>>,
     pub(crate) workshop: Option<Arc<dyn WorkshopSudoService>>,
+    pub(crate) documents: Option<Arc<dyn DocumentsSudoService>>,
     /// Root custody service; absent when custody is unavailable.
     pub(crate) enclave: Option<Arc<dyn EnclaveManagementService>>,
     pub(crate) enclave_credentials: Option<Arc<dyn EnclaveCredentialService>>,
@@ -57,26 +56,9 @@ pub(crate) struct DomainServices {
     pub(crate) terminal_settings: watch::Receiver<Option<TerminalSettings>>,
     subscribe: Arc<dyn Fn() -> broadcast::Receiver<YachBroadcast> + Send + Sync>,
     generation: watch::Sender<u64>,
-    context_teams: Arc<Mutex<Option<(Instant, ContextTeamCatalog)>>>,
 }
 
 impl DomainServices {
-    /// Share one catalog read among Context views entering while that read is pending.
-    pub(crate) async fn context_team_catalog(&self, entered_at: Instant) -> ContextTeamCatalog {
-        let mut catalog = self.context_teams.lock().await;
-        if let Some((completed_at, result)) = catalog.as_ref()
-            && *completed_at >= entered_at
-        {
-            return result.clone();
-        }
-        let result = read_context_teams(&self.requests)
-            .await
-            .map(Arc::from)
-            .map_err(|_| ());
-        *catalog = Some((Instant::now(), result.clone()));
-        result
-    }
-
     /// Observe shell-wide invalidation generation; use scoped events for targeted reads.
     pub(crate) fn generation(&self) -> watch::Receiver<u64> {
         self.generation.subscribe()
@@ -104,6 +86,7 @@ impl DomainServices {
             user: hades::user::unavailable_test_service(),
             discuss: None,
             workshop: None,
+            documents: None,
             enclave: Some(hades::enclave::rootless_test_service(&runtime)),
             enclave_credentials: None,
             publishing: None,
@@ -112,7 +95,6 @@ impl DomainServices {
             terminal_settings: watch::channel(None).1,
             subscribe: Arc::new(move || broadcasts.subscribe()),
             generation,
-            context_teams: Arc::default(),
         }
     }
 }
@@ -169,6 +151,7 @@ impl UserInterfaceInputs {
             user: application.user_sudo_service(),
             discuss: Some(application.discuss_streaming_service()),
             workshop: Some(application.workshop_sudo_service()),
+            documents: Some(application.documents_sudo_service()),
             enclave: Some(application.enclave_management_service()),
             enclave_credentials: Some(application.enclave_credential_service()),
             publishing: Some(application.publishing_sudo_service()),
@@ -180,7 +163,6 @@ impl UserInterfaceInputs {
                 Arc::new(move || application.subscribe_broadcasts())
             },
             generation,
-            context_teams: Arc::default(),
         };
         Self {
             application,

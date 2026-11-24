@@ -14,7 +14,10 @@ use uuid::Uuid;
 
 use super::canvas::ProjectCanvasContext;
 use super::delegation::DelegationManifest;
+use super::doc_inspector::{DocInspection, ProjectVaultSelection};
 use super::domain::ProjectDomain;
+use super::instructions::{InstructionInventory, ProjectText};
+use super::planning_tree::PlanningTree;
 use super::records::{SharedStory, SharedStoryDescriptor};
 use super::scripts::{CanvasTab, ProjectCanvasScripts, ResolvedCanvasScript, ScriptSurface};
 use super::shared_records::{ReceivedStory, ReceivedStoryNotice, ReceivedStoryRecord};
@@ -310,6 +313,56 @@ pub enum ProjectRequestPayload {
         response_variant = "ProjectFound"
     )]
     GetProject { project_id: String },
+    /// Read the machine-local vault registration without opening it.
+    #[operation(name = "getProjectVault", kind = "query", response = ProjectVaultFoundOutput, response_variant = "ProjectVaultFound")]
+    GetProjectVault { project_id: String },
+    /// Compute evidence-backed gaps for a local project.
+    #[operation(name = "listProjectGaps", kind = "query", response = ProjectGapsListedOutput, response_variant = "ProjectGapsListed")]
+    ListProjectGaps { project_id: String },
+    /// Only the user may dismiss a particular evidence fingerprint.
+    #[privileged(reason = "Only the user may dismiss project gaps")]
+    #[serde(skip)]
+    DismissGap {
+        project_id: String,
+        kind: String,
+        target: String,
+        fingerprint: String,
+    },
+    /// Preview applicable instruction files for a project folder.
+    #[operation(name = "listProjectInstructions", kind = "query", response = ProjectInstructionsListedOutput, response_variant = "ProjectInstructionsListed")]
+    ListProjectInstructions {
+        project_id: String,
+        folder: Option<PathBuf>,
+    },
+    /// Read one project instruction file.
+    #[operation(name = "readProjectInstruction", kind = "query", response = ProjectInstructionReadOutput, response_variant = "ProjectInstructionRead")]
+    ReadProjectInstruction { project_id: String, path: PathBuf },
+    /// List actual project planning folders.
+    #[operation(name = "listProjectPlanning", kind = "query", response = ProjectPlanningListedOutput, response_variant = "ProjectPlanningListed")]
+    ListProjectPlanning { project_id: String },
+    /// Read a planning PRD.
+    #[operation(name = "readProjectPlanningDoc", kind = "query", response = ProjectPlanningDocReadOutput, response_variant = "ProjectPlanningDocRead")]
+    ReadProjectPlanningDoc { project_id: String, path: PathBuf },
+    /// Inspect a document retrieved from the selected vault.
+    #[operation(name = "inspectProjectDoc", kind = "query", response = ProjectDocInspectedOutput, response_variant = "ProjectDocInspected")]
+    InspectProjectDoc {
+        project_id: String,
+        vault: ProjectVaultSelection,
+        path: PathBuf,
+    },
+    /// Copy a note to the other vault as an explicit user action.
+    #[privileged(reason = "Only the user may promote a note between vaults")]
+    #[serde(skip)]
+    PromoteVaultNote {
+        project_id: String,
+        source: ProjectVaultSelection,
+        path: String,
+        target: ProjectVaultSelection,
+    },
+    /// Only the user may change the project vault location.
+    #[privileged(reason = "Only the user may select a project vault root")]
+    #[serde(skip)]
+    SetProjectVaultRoot { project_id: String, root: Option<PathBuf> },
     /// Publishes a pack only for the requester and roots in the frozen delegation grant.
     #[operation(name = "fetchRepositoryPack", kind = "mutation", response = RepositoryPackPublishedOutput, response_variant = "RepositoryPackPublished")]
     FetchRepositoryPack {
@@ -652,11 +705,13 @@ pub enum ProjectRequestPayload {
 )]
 mod responses {
     use super::super::delegation::DelegationRecord;
+    use super::super::gaps::ProjectGaps;
     use super::super::records::DelegatedExecutionRecord;
     use super::super::records::{ProjectExecutionRecord, PublicationSnapshot};
     use super::super::removal::RemovalStatus;
     use super::SignedEffect;
     use super::{DiscussSessionId, SonyaScope, SonyaScopeSession};
+    use super::{DocInspection, InstructionInventory, PlanningTree, ProjectText};
     use super::{
         InvitationRecord, MachineIssuerId, MemberMachineCertificationState, Project, ProjectCanvasContext,
         ProjectCanvasScripts, ProjectChecksRead, ProjectCommitBack, ProjectDirtyCount, ProjectGitHistory,
@@ -674,6 +729,7 @@ mod responses {
     use serde::{Deserialize, Serialize};
     use serde_json::Value;
     use std::collections::BTreeMap;
+    use std::path::PathBuf;
     use uuid::Uuid;
 
     /// Responses to Project actor requests.
@@ -802,6 +858,34 @@ mod responses {
         },
         ProjectFound {
             project: Project,
+        },
+        ProjectVaultFound {
+            vault_id: String,
+            root: PathBuf,
+            exists: bool,
+        },
+        ProjectVaultRootSet,
+        ProjectGapsListed {
+            gaps: ProjectGaps,
+        },
+        GapDismissed,
+        ProjectInstructionsListed {
+            inventory: InstructionInventory,
+        },
+        ProjectInstructionRead {
+            document: ProjectText,
+        },
+        ProjectPlanningListed {
+            tree: PlanningTree,
+        },
+        ProjectPlanningDocRead {
+            document: ProjectText,
+        },
+        ProjectDocInspected {
+            inspection: DocInspection,
+        },
+        VaultNotePromoted {
+            path: String,
         },
         RepositoryPackPublished {
             pack: PublishedRepositoryPack,
@@ -940,30 +1024,33 @@ pub use responses::{
     AddressedSharingStatusReadOutput, CanvasScriptResolvedOutput, ConnectionConfirmedOutput, CurrentScriptsReadOutput,
     DelegatedExecutionRecordOpenedOutput, DelegatedExecutionRecordsListedOutput, DelegatedStageLandedOutput,
     DelegationForFlowReadOutput, DelegationReviewReadOutput, DelegationUpdatedOutput, ExecutionRecordOpenedOutput,
-    ExecutionRecordsListedOutput, GlobalCanvasScriptsUploadedOutput, KnownProjectRegisteredOutput,
+    ExecutionRecordsListedOutput, GapDismissedOutput, GlobalCanvasScriptsUploadedOutput, KnownProjectRegisteredOutput,
     LandingColumnsReadOutput, LandingExecutedOutput, MachineRemovalStartedOutput, MachineRemovalsListedOutput,
     MachineUnbindingAppliedOutput, MemberMachineRegisteredOutput, MyCollectiveParticipationReadOutput,
     MyValidatorSplitSetOutput, PairingAdoptionStagedOutput, PairingBundleReadOutput, ProjectBindingChangedOutput,
     ProjectCanvasContextFoundOutput, ProjectCanvasScriptsUploadedOutput, ProjectChecksReadOutput, ProjectCreatedOutput,
-    ProjectDirtyCountReadOutput, ProjectFoundOutput, ProjectGitHistoryReadOutput, ProjectPermissionSetDefinedOutput,
-    ProjectPermissionSetsListedOutput, ProjectRenamedOutput, ProjectResponse, ProjectRootValidatedOutput,
+    ProjectDirtyCountReadOutput, ProjectDocInspectedOutput, ProjectFoundOutput, ProjectGapsListedOutput,
+    ProjectGitHistoryReadOutput, ProjectInstructionReadOutput, ProjectInstructionsListedOutput,
+    ProjectPermissionSetDefinedOutput, ProjectPermissionSetsListedOutput, ProjectPlanningDocReadOutput,
+    ProjectPlanningListedOutput, ProjectRenamedOutput, ProjectResponse, ProjectRootValidatedOutput,
     ProjectSharingReadOutput, ProjectSlotDefinitionUpsertedOutput, ProjectSlotDefinitionsListedOutput,
     ProjectSlotValueUpsertedOutput, ProjectSlotValuesListedOutput, ProjectTaskAttachedOutput,
     ProjectTaskHandedOffOutput, ProjectTasksListedOutput, ProjectTicketRefComparedOutput, ProjectTicketsListedOutput,
-    ProjectUserCopyComparedOutput, ProjectsListedOutput, PublicationContextReadOutput, PublicationRecordsReadOutput,
-    ReceivedStoriesListedOutput, ReceivedStoryDeletedOutput, ReceivedStoryNoticeDismissedOutput,
-    ReceivedStoryNoticesListedOutput, ReceivedStoryOpenedOutput, RecordDependencyCheckedOutput,
-    RepositoryPackPublishedOutput, ResearcherProjectEnsuredOutput, RotatedCertificatesAppliedOutput,
-    RotationDeliveriesListedOutput, ShareGrantSetOutput, SharedRecipientEnvelopeReadOutput, SharedStoriesListedOutput,
-    SharedStoryOpenedOutput, SharingAcceptanceSubmittedOutput, SharingAcceptancesListedOutput,
-    SharingChainPolicySetOutput, SharingDecisionDeliveredOutput, SharingIdentityReadOutput,
-    SharingInvitationDeliveredOutput, SharingInvitationRespondedOutput, SharingMemberDecisionOutput,
-    SharingMemberInvitedOutput, SharingMemberPowerSetOutput, SharingMemberRemovedOutput, SharingReceiptsListedOutput,
+    ProjectUserCopyComparedOutput, ProjectVaultFoundOutput, ProjectVaultRootSetOutput, ProjectsListedOutput,
+    PublicationContextReadOutput, PublicationRecordsReadOutput, ReceivedStoriesListedOutput,
+    ReceivedStoryDeletedOutput, ReceivedStoryNoticeDismissedOutput, ReceivedStoryNoticesListedOutput,
+    ReceivedStoryOpenedOutput, RecordDependencyCheckedOutput, RepositoryPackPublishedOutput,
+    ResearcherProjectEnsuredOutput, RotatedCertificatesAppliedOutput, RotationDeliveriesListedOutput,
+    ShareGrantSetOutput, SharedRecipientEnvelopeReadOutput, SharedStoriesListedOutput, SharedStoryOpenedOutput,
+    SharingAcceptanceSubmittedOutput, SharingAcceptancesListedOutput, SharingChainPolicySetOutput,
+    SharingDecisionDeliveredOutput, SharingIdentityReadOutput, SharingInvitationDeliveredOutput,
+    SharingInvitationRespondedOutput, SharingMemberDecisionOutput, SharingMemberInvitedOutput,
+    SharingMemberPowerSetOutput, SharingMemberRemovedOutput, SharingReceiptsListedOutput,
     SonyaScopeForSessionFoundOutput, SonyaScopeSessionEnsuredOutput, SonyaScopeSessionsListedOutput,
     StageCommittedBackOutput, StageLandingReadOutput, StageReviewWorkspacePreparedOutput, TaskAdoptedOutput,
     TaskRevisionAppliedOutput, TaskRevisionRestoredOutput, TicketCanvasScriptsUploadedOutput,
-    TicketCommitResolvedOutput, WorkLocationReadOutput, WorkspaceCancelModeSetOutput, WorkspaceIntentSavedOutput,
-    WorkspaceSetupApprovedOutput, WorkspaceSetupListedOutput,
+    TicketCommitResolvedOutput, VaultNotePromotedOutput, WorkLocationReadOutput, WorkspaceCancelModeSetOutput,
+    WorkspaceIntentSavedOutput, WorkspaceSetupApprovedOutput, WorkspaceSetupListedOutput,
 };
 
 /// Project state changes for application-local observers.

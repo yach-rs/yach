@@ -349,7 +349,11 @@ pub(super) fn render(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div
                     .text_color(muted)
                     .child(labels::TEAM_RESPONSE_DESCRIPTION),
             )
-            .child(Input::new(&form.description).disabled(state.saving).w_full())
+            .child(
+                Input::new(&form.description)
+                    .disabled(state.saving)
+                    .w_full(),
+            )
             .child(
                 div()
                     .text_xs()

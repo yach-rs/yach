@@ -102,19 +102,6 @@ impl CapturedCanvasScripts {
         Self::from_value(value).ok()
     }
 
-    /// Ticket tab scripts; only Context is a canvas, and removed canvases are never revived.
-    pub fn tab(&self, tab: CanvasTab) -> Option<&CanvasTabScripts> {
-        let context = match self {
-            Self::V2(archived) => &archived.context,
-            Self::V3(archived) => &archived.context,
-            Self::V4(current) => &current.context,
-        };
-        match tab {
-            CanvasTab::Context => Some(context),
-            CanvasTab::Now => None,
-        }
-    }
-
     fn from_value(value: serde_json::Value) -> Result<Self, serde_json::Error> {
         let version = value.get("version").and_then(serde_json::Value::as_i64);
         match version {
@@ -196,7 +183,6 @@ impl ProjectFlyoverBodies {
 #[serde(rename_all = "snake_case")]
 pub enum CanvasTab {
     Now,
-    Context,
 }
 
 /// Requested rendering surface.
@@ -228,20 +214,8 @@ pub(super) struct ProjectScriptCheckContext {
 }
 
 impl ProjectCanvasScripts {
-    /// Ticket tab scripts; only Context is a canvas.
-    pub fn tab(&self, tab: CanvasTab) -> Option<&CanvasTabScripts> {
-        match tab {
-            CanvasTab::Context => Some(&self.context),
-            CanvasTab::Now => None,
-        }
-    }
-
     pub(super) fn has_project_scripts(&self) -> bool {
-        self.project_now.is_some() || self.project_context.is_some() || self.project_flyover_bodies.has_any()
-    }
-
-    fn tabs(&self) -> [(&str, &CanvasTabScripts); 1] {
-        [("context", &self.context)]
+        self.project_now.is_some() || self.project_flyover_bodies.has_any()
     }
 
     /// Accepts only the current live contract; archived versions are refused, never reinterpreted.
@@ -276,55 +250,8 @@ impl ProjectCanvasScripts {
         context: &str,
     ) -> Result<(), ProjectError> {
         let engine = CanvasEngine::new();
-        for (tab, scripts) in self.tabs() {
-            for (surface, source) in [
-                (CanvasSurface::Page, Some(&scripts.page)),
-                (CanvasSurface::Flyover, scripts.flyover.as_ref()),
-            ] {
-                let Some(source) = source else { continue };
-                let id = [
-                    tab,
-                    match surface {
-                        CanvasSurface::Page => ".page",
-                        CanvasSurface::Flyover => ".flyover",
-                    },
-                ]
-                .concat();
-                if source.trim().is_empty() {
-                    return Err(ProjectError::CanvasRefused {
-                        script: id,
-                        context: context.to_owned(),
-                        line: None,
-                        column: None,
-                        reason: Box::new(CanvasErrorReason::ScriptRequired),
-                    });
-                }
-                let mut input = builtins.clone();
-                input.ticket.surface = surface;
-                let set = CanvasScriptSet {
-                    version: self.version,
-                    scripts: vec![CanvasScript {
-                        id,
-                        source: source.clone(),
-                    }],
-                };
-                let check = CanvasCheckContext {
-                    name: context.to_owned(),
-                    builtins: input,
-                };
-                check_script_set(&engine, &set, &check).map_err(|error| ProjectError::CanvasRefused {
-                    script: error.script,
-                    context: error.context,
-                    line: error.line,
-                    column: error.column,
-                    reason: error.reason,
-                })?;
-            }
-        }
-        let mut project_sources: Vec<(&str, &Option<String>, CanvasSurface)> = vec![
-            ("project_now.page", &self.project_now, CanvasSurface::Page),
-            ("project_context.page", &self.project_context, CanvasSurface::Page),
-        ];
+        let mut project_sources: Vec<(&str, &Option<String>, CanvasSurface)> =
+            vec![("project_now.page", &self.project_now, CanvasSurface::Page)];
         project_sources.extend(ProjectFlyoverSection::ALL.map(|section| {
             (
                 section.script_id(),
@@ -476,18 +403,8 @@ impl Actor {
             ScriptSurface::ProjectFlyover { section } => scripts.project_flyover_bodies.field(section).clone(),
             ScriptSurface::ProjectPage => match tab {
                 CanvasTab::Now => scripts.project_now,
-                CanvasTab::Context => scripts.project_context,
             },
-            ScriptSurface::Page | ScriptSurface::Flyover => {
-                let tab = match tab {
-                    CanvasTab::Now => None,
-                    CanvasTab::Context => Some(scripts.context),
-                };
-                tab.map(|tab| match surface {
-                    ScriptSurface::Page => tab.page,
-                    _ => tab.flyover.unwrap_or(tab.page),
-                })
-            }
+            ScriptSurface::Page | ScriptSurface::Flyover => None,
         };
         let Some(source) = source else {
             return Ok(ProjectResponse::CanvasScriptResolved {

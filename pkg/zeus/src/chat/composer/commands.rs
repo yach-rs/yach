@@ -10,6 +10,7 @@ use super::Composer;
 use crate::chat::view_model::AdvertisedCommand;
 use hades::user::SavedResponse;
 use crate::labels::chat as labels;
+use hades::user::SavedResponse;
 
 impl Composer {
     pub(super) fn handle_command_search_event(

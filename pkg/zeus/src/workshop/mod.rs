@@ -1,14 +1,13 @@
+mod context;
 mod data;
 mod manage;
 mod project_entry;
-mod refined_context;
 mod refined_terrain;
 mod rooms;
 mod stages_room;
 mod todos_room;
 
 pub(crate) use project_entry::{ProjectEntry, ProjectEntryEvent};
-pub(crate) use refined_context::RefinedContext;
 pub(crate) use refined_terrain::RefinedTerrain;
 pub(crate) use rooms::TeamSegment;
 
@@ -96,11 +95,12 @@ pub(crate) struct WorkshopPage {
     data: data::WorkshopState,
     room_selected_item: Option<String>,
     room_link: Option<rooms::LinkChoice>,
-    refined_projects: Vec<(String, String, Entity<RefinedContext>)>,
+    terrain_projects: Vec<(String, String)>,
     terrain: Option<Entity<RefinedTerrain>>,
     active: bool,
     refined_project: Option<String>,
-    shown_context: Option<Entity<RefinedContext>>,
+    context: Entity<context::WorkshopContext>,
+    _context_events: Subscription,
     _project_watch: Option<Subscription>,
     researcher_error: Option<String>,
     manage: manage::Manage,
@@ -126,6 +126,13 @@ impl WorkshopPage {
                 page.refresh_floor(cx);
             })
         });
+        let context = cx.new(|_| context::WorkshopContext::new(domains.clone()));
+        let context_events = cx.subscribe(&context, |_, _, event, cx| match event {
+            context::WorkshopContextEvent::AskResearcher(text) => cx.emit(WorkshopPageEvent::SendResearcherMessage {
+                room: WorkshopRoom::Context,
+                text: text.clone(),
+            }),
+        });
         let mut page = Self {
             selection: permitted_selection(selection, visible, unlocked_rooms),
             visible,
@@ -137,9 +144,10 @@ impl WorkshopPage {
             data: data::WorkshopState::new(domains.clone(), cx),
             room_selected_item: None,
             room_link: None,
-            refined_projects: Vec::new(),
+            terrain_projects: Vec::new(),
             refined_project: None,
-            shown_context: None,
+            context,
+            _context_events: context_events,
             _project_watch: project_watch,
             manage: manage::Manage::new(domains.clone(), chat_inputs, cx),
             researcher_error: None,
@@ -156,24 +164,16 @@ impl WorkshopPage {
     }
 
     fn refresh_refined_projects(&mut self, cx: &mut Context<Self>) {
-        let Some(domains) = self.data.domains.clone() else {
-            return;
-        };
         let Some(Ok(projects)) = ProjectStore::global(cx).and_then(|store| store.read(cx).projects().cloned()) else {
             return;
         };
-        let mut previous = std::mem::take(&mut self.refined_projects);
-        self.refined_projects = projects
+        self.terrain_projects = projects
             .into_iter()
-            .map(|project| {
-                if let Some(index) = previous.iter().position(|(id, _, _)| id == &project.id) {
-                    let (id, _, context) = previous.remove(index);
-                    return (id, project.name, context);
-                }
-                let context = cx.new(|_| RefinedContext::new(project.id.clone(), domains.clone()));
-                (project.id, project.name, context)
-            })
+            .map(|project| (project.id, project.name))
             .collect();
+        let projects = self.terrain_projects.clone();
+        self.context
+            .update(cx, |view, cx| view.refresh(projects, cx));
         cx.notify();
     }
 
@@ -226,16 +226,16 @@ impl WorkshopPage {
         cx.notify();
     }
 
-    pub(crate) fn hide_refined_context(&mut self, cx: &mut Context<Self>) {
-        if let Some(context) = self.shown_context.take() {
-            context.update(cx, |view, cx| view.set_visible(false, cx));
+    pub(crate) fn open_context_schemas(&mut self, project_id: String, cx: &mut Context<Self>) {
+        if self.selection == WorkshopDestination::Researcher(WorkshopRoom::Context) {
+            self.context
+                .update(cx, |view, cx| view.open_schemas(project_id, cx));
         }
     }
 
     pub(crate) fn hide(&mut self, cx: &mut Context<Self>) {
         self.active = false;
         self.data.dirty = false;
-        self.hide_refined_context(cx);
         if let Some(terrain) = &self.terrain {
             terrain.update(cx, |view, cx| view.set_visible(false, cx));
         }
@@ -245,29 +245,6 @@ impl WorkshopPage {
         self.refined_project
             .as_deref()
             .map_or(index == 0, |current| current == id)
-    }
-
-    fn sync_refined_context(&mut self, cx: &mut Context<Self>) {
-        let selected = if self.visible
-            && self.unlocked_rooms[room_index(WorkshopRoom::Context)]
-            && self.selection == WorkshopDestination::Researcher(WorkshopRoom::Context)
-        {
-            self.refined_projects
-                .iter()
-                .enumerate()
-                .find(|(index, (id, _, _))| self.is_refined_project_selected(*index, id))
-                .map(|(_, (_, _, context))| context.clone())
-        } else {
-            None
-        };
-        if self.shown_context == selected {
-            return;
-        }
-        self.hide_refined_context(cx);
-        if let Some(context) = &selected {
-            context.update(cx, |view, cx| view.set_visible(true, cx));
-        }
-        self.shown_context = selected;
     }
 
     pub(crate) fn set_researcher_error(&mut self, error: Option<String>, cx: &mut Context<Self>) {
@@ -468,14 +445,13 @@ impl WorkshopPage {
             self.active = true;
             self.refresh_floor(cx);
         }
-        self.sync_refined_context(cx);
         if let Some(terrain) = &self.terrain {
             let selected = self
-                .refined_projects
+                .terrain_projects
                 .iter()
                 .enumerate()
-                .find(|(index, (id, _, _))| self.is_refined_project_selected(*index, id))
-                .map(|(_, (id, _, _))| id.clone());
+                .find(|(index, (id, _))| self.is_refined_project_selected(*index, id))
+                .map(|(_, (id, _))| id.clone());
             let visible = self.visible
                 && self.selection == WorkshopDestination::Researcher(WorkshopRoom::Terrain)
                 && self.unlocked_rooms[room_index(WorkshopRoom::Terrain)]
@@ -517,6 +493,8 @@ impl WorkshopPage {
                     div().child(labels::ROOM_LOCKED)
                 } else if room == WorkshopRoom::Stages {
                     self.render_stages_room(window, cx)
+                } else if room == WorkshopRoom::Context {
+                    div().flex().flex_col().child(self.context.clone())
                 } else {
                     rooms::render(room, self, window, cx)
                 };

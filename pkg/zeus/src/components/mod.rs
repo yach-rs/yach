@@ -4,6 +4,7 @@
 mod app_spinner;
 mod back_button;
 mod bill_art;
+mod docs_browser;
 pub(crate) mod frame;
 pub(crate) mod layout;
 pub(crate) mod machine_row;
@@ -19,6 +20,7 @@ pub(crate) mod todo_order;
 pub(crate) use app_spinner::{AppSpinner, YACH_MARK};
 pub(crate) use back_button::{Destination, nav_button};
 pub(crate) use bill_art::bill_art_path;
+pub(crate) use docs_browser::{DocsBrowser, DocsBrowserEvent, DocsLoad};
 
 pub(crate) use gpui_kit::component::Icon;
 pub(crate) use gpui_kit::component::WindowExt;

@@ -2,7 +2,7 @@
 title: Workshop Domain
 description: Yach bus domain for the user's personal Work lab; five rooms, one researcher each, trials, immutable revisions, and linked application into projects.
 type: architecture
-updated: 2026-11-23
+updated: 2026-11-24
 references:
   - pkg/hades/src/workshop/domain.rs
   - pkg/hades/src/workshop/handle.rs
@@ -64,7 +64,7 @@ Public operations (agent-callable) include `submitWorkshopSuggestion`, `proposeW
 Human actions are `#[privileged(reason = ...)]` with `#[serde(skip)]`, so they are absent from the agent catalog and reachable only through `WorkshopSudoService`:
 
 - `DismissSuggestion`, `RunTrial`, `AcceptWorkshopTrial`
-- `SaveStageSet` (writes a Stages revision with no trial, closes its draft, optionally links a project), `DismissStageDraft`
+- `SaveStageSet` (writes a Stages or Context revision with no trial, closes its draft, optionally links a project), `DismissStageDraft`
 - `ApproveProjectPatch`, `DismissProjectPatch`
 - `LinkWork`, `CopyWork`, `UnlinkWork`, `SwitchWork`, `ApplyLinkedPlacement`
 
@@ -98,9 +98,7 @@ A reservation or required-agent mismatch returns `SubmitterMismatch`. On success
 
 `listStageBuildingBlocks` returns the executable node kinds captured from Flow's assembled startup registry and the stage gate choices (`userOpen`, `quorum`). It does not list graph controls, configuration schemas, or quorum policies. Use Gate's `listPolicies` for policy IDs. The Phase researcher's bundled `stage-builder` skill calls this Workshop query before recommending or drafting stages.
 
-A Stages work item holds a stage set (`StagePayload { name, stages }`). The fast path skips trials: the Stages researcher reads only the paths the user names and calls `proposeStageDraft` repeatedly on one draft id while drafting (`ready: false`), offering alternative shapes; the user adjusts the working copy and saves it with `saveStageSet`, which writes the next immutable revision with no trial id. `listLinkedStageDefinitions` returns the linked sets and a flattened stage list; tickets add a whole set. Draft changes broadcast `DraftsChanged`.
-
-Work revisions are immutable rows; a change creates the next revision.
+A work item holds a `SetPayload`, untagged as `Stages(StagePayload { name, stages })` or `Context(ContextPayload)`. Stage and context sets share the draft, active and archive operations (`proposeStageDraft`, `listStageDrafts`, `saveStageSet`, `dismissStageDraft`, `moveStageSetToDrafts`, `archiveStageSet`, `restoreStageSet`); drafts reject shapes from the other room. The fast path skips trials: the Stages and Context researchers call `proposeStageDraft` repeatedly on one draft id while drafting (`ready: false`); the user adjusts the working copy and saves it with `saveStageSet`, which writes the next immutable revision with no trial id. Context Sets edits follow the same path; no context-set save goes through a trial. `listLinkedStageDefinitions` returns the linked sets and a flattened stage list; tickets add a whole set. Draft changes broadcast `DraftsChanged`. Work revisions are immutable rows; a change creates the next revision.
 
 ## Trials
 

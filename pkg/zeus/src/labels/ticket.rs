@@ -65,7 +65,7 @@ pub(crate) const REOPEN_TICKET: &str = "Reopen ticket";
 pub(crate) const REOPEN_FAILED: &str = "The ticket could not be reopened. Try again.";
 pub(crate) const REOPEN_NO_PROVIDER: &str = "Choose a harness for Sonya before reopening the ticket.";
 pub(crate) const ARCHIVE_CONFIRM_TITLE: &str = "Archive this ticket?";
-pub(crate) const ARCHIVE_CONFIRM_BODY: &str = "Remove this finished ticket from all ticket lists permanently. Its retained history becomes read-only. This cannot be undone.";
+pub(crate) const ARCHIVE_CONFIRM_BODY: &str = "Hide this ticket from all ticket lists and permanently remove its chats from Yach. The ticket's remaining history becomes read-only. This cannot be undone.";
 pub(crate) const ARCHIVE_FAILED: &str = "The ticket could not be archived. Try again.";
 pub(crate) const CANCEL_TICKET: &str = "Cancel ticket";
 pub(crate) const CANCEL_CONFIRM_TITLE: &str = "Cancel this ticket?";
@@ -122,3 +122,43 @@ pub(crate) const RECORD_ROOT_UNAVAILABLE: &str =
 pub(crate) const RECORD_SHAPE_UNAVAILABLE: &str = "The ticket shape file is missing or unreadable.";
 
 pub(crate) const ARCHIVED_RECORD: &str = "Archived execution · read only";
+
+pub(crate) const BUNDLE_LOADING: &str = "Loading context bundle…";
+pub(crate) const BUNDLE_FAILED: &str = "The context bundle could not be read.";
+pub(crate) const BUNDLE_UNATTACHED: &str = "No bundle schema for this ticket's project";
+pub(crate) const BUNDLE_SCHEMA_POINTER: &str = "Find schemas in Workshop → Context → Schemas.";
+pub(crate) const BUNDLE_UNAVAILABLE: &str = "This ticket's bundle schema is unavailable.";
+pub(crate) const BUNDLE_TITLE: &str = "Context bundle";
+pub(crate) const BUNDLE_OTHER: &str = "Other";
+pub(crate) fn bundle_estimate(size: i64) -> String {
+    format!("~{size} tokens (estimate)")
+}
+pub(crate) fn bundle_version(version: i64) -> String {
+    format!("v{version}")
+}
+pub(crate) fn bundle_filing(agent: &str, provider: &str, time: i64) -> String {
+    format!("Filed by {agent} ({provider}) · {time}")
+}
+pub(crate) const BUNDLE_BACK: &str = "← Bundle";
+pub(crate) const DOCUMENT_LOADING: &str = "Loading document…";
+pub(crate) const DOCUMENT_FAILED: &str = "The document could not be read.";
+pub(crate) const DOCUMENT_COMPARE: &str = "Compare";
+pub(crate) const DOCUMENT_ASK_SONYA: &str = "Ask Sonya";
+pub(crate) const DOCUMENT_READ_PAGE: &str = "Read on the ticket page ›";
+pub(crate) const DOCUMENT_WITH_TICKET: &str = "With the ticket";
+pub(crate) const DOCUMENT_IN_PROJECT: &str = "In project docs";
+pub(crate) const DOCUMENT_PATH_UNAVAILABLE: &str = "Vault path unavailable";
+pub(crate) const DOCUMENT_WRITE_FAILED: &str = "Latest project-file write failed";
+pub(crate) const DOCUMENT_WRITE_SUCCEEDED: &str = "Latest project-file write succeeded";
+pub(crate) fn document_project_revision(revision: i64) -> String {
+    format!("Last successful project-file revision: v{revision}")
+}
+pub(crate) fn document_write_failure(error: &str, at: i64) -> String {
+    format!("Latest project-file write failed · {at} · {error}")
+}
+pub(crate) fn document_ask(title: &str) -> String {
+    format!("Please help me with the ticket document ‘{title}’.")
+}
+pub(crate) fn document_breakdown(kind: &str, title: &str, size: i64) -> String {
+    format!("{kind} · {title} · ~{size} tokens (estimate)")
+}

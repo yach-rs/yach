@@ -27,6 +27,7 @@ use corv::DiscussError;
 use kea::KnowledgeError;
 use tyto::MessagingError;
 
+use crate::documents::{DocumentsError, ProjectDocsError};
 use crate::enclave::EnclaveError;
 use crate::gate::GateError;
 use crate::project::ProjectError;
@@ -109,6 +110,9 @@ pub enum YachError {
     /// A Todo operation failed.
     #[error(transparent)]
     Todo(#[from] TodoError),
+    /// A documents operation failed.
+    #[error(transparent)]
+    Documents(#[from] DocumentsError),
     /// A User operation failed.
     #[error(transparent)]
     User(#[from] UserError),
@@ -184,6 +188,7 @@ pub(crate) fn client_error_details(error: &YachError) -> Value {
         YachError::Publishing(error) => ("publishing", error.rpc_code()),
         YachError::Ticket(error) => ("ticket", error.rpc_code()),
         YachError::Todo(error) => ("todo", error.rpc_code()),
+        YachError::Documents(error) => ("documents", error.rpc_code()),
         YachError::User(error) => ("user", error.rpc_code()),
         YachError::Workshop(error) => ("workshop", error.rpc_code()),
         YachError::Enclave(error) => ("enclave", error.rpc_code()),
@@ -204,6 +209,13 @@ pub(crate) fn client_error_details(error: &YachError) -> Value {
     #[error("{0} operation failed")]
     struct OperationFailed(&'static str);
     let mut details = json!({"domain": domain, "code": code, "message": OperationFailed(domain).to_string()});
+    if let YachError::Documents(DocumentsError::ProjectWriteFailed { version, source }) = error {
+        details["version"] = json!(version);
+        if let ProjectDocsError::Knowledge(source) = source {
+            let (code, knowledge_details) = source.rpc_identity();
+            details["knowledge"] = json!({ "code": code, "details": knowledge_details });
+        }
+    }
     if let Some(issues) = todo_issues::project(error) {
         details["issues"] = json!(issues);
     }

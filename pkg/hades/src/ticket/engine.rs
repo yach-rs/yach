@@ -841,6 +841,7 @@ mod tests {
                 gate: GatePolicySelection::UserOpen,
                 permission_set_ids: Vec::new(),
                 todo: StageTodoSetup::Unconfigured,
+                filing: Default::default(),
                 workspace: Default::default(),
             },
         };

@@ -216,6 +216,7 @@ pub(crate) fn open(project_id: ProjectId, domains: DomainServices, window: &mut 
             }
             NewTicketEvent::OpenWorkshop => cx.emit(ProjectViewEvent::OpenWorkshop {
                 room: Some(WorkshopRoom::Stages),
+                schemas: false,
             }),
             NewTicketEvent::Cancel => {}
         }

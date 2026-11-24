@@ -101,6 +101,7 @@ use super::types::{
     SharingAcceptanceEvidence, SharingDecisionEvidence, SharingIdentityProof, SharingInvitationReceipt,
     SharingInvitationResponse,
 };
+use super::vaults::VaultRegistry;
 use super::workspace::{
     ExecutionLandingRequest, JobRecordStore, WorkspaceError, YachWorkspaceHook, checked_out_branch, git_head,
     read_history,
@@ -1815,6 +1816,7 @@ pub(super) struct Actor {
     pub(super) context: BusRpcContext,
     pub(super) sharing_bootstrap_descriptors: Option<Vec<QualifiedOperation>>,
     pub(super) publishing_shared_records: Option<ServiceReader<dyn PublishingSharedRecordsService>>,
+    pub(super) vault_registry: Arc<dyn VaultRegistry>,
 }
 
 impl Actor {
@@ -2392,6 +2394,7 @@ impl Actor {
             landing: None,
             stage_review_lock: Arc::new(Mutex::new(())),
             workspace_hook: None,
+            vault_registry: Arc::new(context.clone()),
             context,
             sharing_bootstrap_descriptors: sharing_bootstrap_operations(),
             publishing_shared_records: None,
@@ -4629,6 +4632,46 @@ impl Actor {
             ProjectRequestPayload::RenameProject { project_id, name } => self.rename_project(project_id, name).await,
             ProjectRequestPayload::ListProjects => self.list_projects().await,
             ProjectRequestPayload::GetProject { project_id } => self.get_project(project_id).await,
+            ProjectRequestPayload::GetProjectVault { project_id } => self.get_project_vault(&project_id).await,
+            ProjectRequestPayload::ListProjectGaps { .. } => Err(ProjectError::ContextUnavailable),
+            ProjectRequestPayload::PromoteVaultNote { .. } => Err(ProjectError::ContextUnavailable),
+            ProjectRequestPayload::DismissGap {
+                project_id,
+                kind,
+                target,
+                fingerprint,
+            } => {
+                self.dismiss_gap(&project_id, &kind, &target, &fingerprint)
+                    .await
+            }
+            ProjectRequestPayload::ListProjectInstructions { project_id, folder } => {
+                Ok(ProjectResponse::ProjectInstructionsListed {
+                    inventory: self.instruction_inventory(&project_id, folder).await?,
+                })
+            }
+            ProjectRequestPayload::ReadProjectInstruction { project_id, path } => {
+                Ok(ProjectResponse::ProjectInstructionRead {
+                    document: self.instruction_text(&project_id, path).await?,
+                })
+            }
+            ProjectRequestPayload::ListProjectPlanning { project_id } => Ok(ProjectResponse::ProjectPlanningListed {
+                tree: self.planning_tree(&project_id).await?,
+            }),
+            ProjectRequestPayload::ReadProjectPlanningDoc { project_id, path } => {
+                Ok(ProjectResponse::ProjectPlanningDocRead {
+                    document: self.planning_doc(&project_id, path).await?,
+                })
+            }
+            ProjectRequestPayload::InspectProjectDoc {
+                project_id,
+                vault,
+                path,
+            } => Ok(ProjectResponse::ProjectDocInspected {
+                inspection: self.inspect_doc(&project_id, vault, path).await?,
+            }),
+            ProjectRequestPayload::SetProjectVaultRoot { project_id, root } => {
+                self.set_project_vault_root(&project_id, root).await
+            }
             ProjectRequestPayload::FetchRepositoryPack {
                 delegation_id,
                 transfer_id,
@@ -4870,6 +4913,7 @@ impl Actor {
             )
             .await?;
         transaction.commit().await?;
+        self.register_project_vault_best_effort(&project.id).await;
         let _ = self
             .broadcasts
             .send(ProjectBroadcast::ProjectCreated {
@@ -5450,6 +5494,32 @@ impl Actor {
         } else if let ProjectRequestPayload::ReadProjectChecks { project_id } = &request.payload {
             let project_id = project_id.clone();
             self.handle_project_checks(request, project_id, reads).await;
+        } else if let ProjectRequestPayload::PromoteVaultNote {
+            project_id,
+            source,
+            path,
+            target,
+        } = &request.payload
+        {
+            let (project_id, source, path, target) = (project_id.clone(), *source, path.clone(), *target);
+            let context = self.context.clone();
+            reads.spawn(async move {
+                let result = super::promotion::promote(&context, &project_id, source, path, target)
+                    .await
+                    .map(|path| ProjectResponse::VaultNotePromoted { path });
+                let _ = request.reply_to.send(result);
+            });
+        } else if let ProjectRequestPayload::ListProjectGaps { project_id } = &request.payload {
+            let project_id = project_id.clone();
+            let root = self.context_root(&project_id).await;
+            let vault = self.vault_root(&project_id).await;
+            let context = self.context.clone();
+            let config_dir = self.config_dir.clone();
+            reads.spawn(async move {
+                let result =
+                    async { Self::list_project_gaps(&project_id, root?, vault?, context, config_dir).await }.await;
+                let _ = request.reply_to.send(result);
+            });
         } else if let ProjectRequestPayload::ReadProjectGitHistory { project_id } = &request.payload {
             let project = self.load_project(project_id).await;
             let prepared = match project {
@@ -5628,6 +5698,7 @@ impl Actor {
 
 /// Drives Project requests while its generated bus handler remains open.
 pub(super) async fn run_actor(mut actor: Actor) {
+    actor.reconcile_project_vaults().await;
     if let Err(error) = Actor::reconcile_owner_sharing_grants(
         actor.config_dir.clone(),
         actor.context.clone(),
@@ -5647,6 +5718,7 @@ pub(super) async fn run_actor(mut actor: Actor) {
     while requests_open || !captures.is_empty() || !reads.is_empty() || !attaches.is_empty() {
         tokio::select! {
             _ = pairing_retry.tick(), if requests_open => {
+                actor.reconcile_project_vaults().await;
                 actor.spawn_sharing_recovery(&mut reads);
                 let started = Instant::now();
                 if let Err(error) = actor.recover_pairing_grants().await {

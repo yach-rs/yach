@@ -25,6 +25,74 @@ pub(crate) const STAGES: &str = "Phases";
 pub(crate) const TASKS: &str = "Tasks";
 pub(crate) const PUBLICATION: &str = "Publication";
 pub(crate) const CONTEXT: &str = "Context";
+pub(crate) const CONTEXT_OVERVIEW: &str = "Overview";
+pub(crate) const CONTEXT_SETS: &str = "Sets";
+pub(crate) const CONTEXT_SCHEMAS: &str = "Schemas";
+pub(crate) const CONTEXT_RESEARCH: &str = "Research";
+pub(crate) const CONTEXT_GAPS: &str = "Gaps";
+pub(crate) const CONTEXT_RESEARCH_SENTENCE: &str = "Start from a sentence";
+pub(crate) const CONTEXT_PROMOTE_WORKS: &str = "Promote what works";
+pub(crate) const CONTEXT_RULE_SUGGESTION: &str = "Suggestion: promote this repeated rule to a shared set";
+pub(crate) const CONTEXT_ALL_PROJECTS: &str = "All projects";
+pub(crate) const CONTEXT_ALL_KINDS: &str = "All kinds";
+pub(crate) const CONTEXT_DECLINE: &str = "Decline";
+pub(crate) const CONTEXT_PATCH_FIX: &str = "Document fix";
+pub(crate) const CONTEXT_PATCH_PROMOTION: &str = "Document promotion";
+pub(crate) const CONTEXT_PATCH_SOURCE: &str = "From";
+pub(crate) const CONTEXT_PATCH_TARGET: &str = "To";
+pub(crate) fn context_gap_objective(project: &str, evidence: &str) -> String {
+    format!("Investigate this context gap in {project}: {evidence}")
+}
+pub(crate) const CONTEXT_EDITOR_UNAVAILABLE: &str = "This editor is unavailable.";
+pub(crate) const CONTEXT_SCHEMA_NEW_TICKETS: &str = "Schema changes apply to new tickets only.";
+pub(crate) const CONTEXT_SCHEMA_START_TEMPLATE: &str = "Start from template";
+pub(crate) const CONTEXT_SCHEMA_ADD_SLOT: &str = "+ Add slot";
+pub(crate) const CONTEXT_SCHEMA_EDIT: &str = "Edit schema";
+pub(crate) const CONTEXT_SCHEMA_NEW: &str = "New schema";
+pub(crate) const CONTEXT_SCHEMA_KIND: &str = "Kind";
+pub(crate) const CONTEXT_SCHEMA_ENABLED: &str = "Enabled";
+pub(crate) const CONTEXT_SCHEMA_REPEATS: &str = "Repeats";
+pub(crate) const CONTEXT_SCHEMA_DESCRIPTION: &str = "Description";
+pub(crate) const CONTEXT_SCHEMA_PROJECTS: &str = "Apply to projects";
+pub(crate) const CONTEXT_SCHEMA_NO_ATTACHMENT: &str = "No schema attached";
+pub(crate) const CONTEXT_SCHEMA_DETACH: &str = "Detach";
+pub(crate) const CONTEXT_SCHEMA_APPLY: &str = "Apply";
+pub(crate) const CONTEXT_SET_USAGE: &str = "Where it's used";
+pub(crate) const CONTEXT_SET_COMPARE: &str = "Compare";
+pub(crate) const CONTEXT_SET_UPDATE_COPY: &str = "Update copy";
+pub(crate) const CONTEXT_SET_SWITCH_CURRENT: &str = "Switch to current";
+pub(crate) const CONTEXT_SET_DRIFT: &str = "Copy is behind the current revision.";
+pub(crate) const CONTEXT_SET_LINK: &str = "Link into a project…";
+pub(crate) const CONTEXT_SET_PROMOTE: &str = "Promote to…";
+pub(crate) fn context_set_estimate(tokens: usize) -> String {
+    format!("~{tokens} tokens (estimate)")
+}
+pub(crate) const CONTEXT_DOCS: &str = "Docs";
+pub(crate) const CONTEXT_FIGURES_UNAVAILABLE: &str = "Unavailable";
+pub(crate) const CONTEXT_PROMOTE: &str = "Promote to…";
+pub(crate) const CONTEXT_PERSONAL: &str = "Personal vault";
+pub(crate) const CONTEXT_BACK_TO_VAULTS: &str = "All vaults";
+pub(crate) const CONTEXT_PROMOTION_FAILED: &str = "Could not promote the document.";
+pub(crate) const CONTEXT_PROMOTION_DONE: &str = "Document promoted.";
+pub(crate) const CONTEXT_SEARCH: &str = "Search vaults";
+pub(crate) const CONTEXT_SEARCH_SIMILARITY: &str = "Similarity";
+pub(crate) const CONTEXT_SEARCH_FRONT_MATTER: &str = "Front matter";
+pub(crate) const CONTEXT_SEARCH_FULL_TEXT: &str = "Full text";
+pub(crate) const CONTEXT_SEARCH_SIMILARITY_HELP: &str = "Matches by term similarity.";
+pub(crate) const CONTEXT_SEARCH_FRONT_MATTER_HELP: &str = "Exact front-matter matching; enter key=value.";
+pub(crate) const CONTEXT_SEARCH_FULL_TEXT_HELP: &str = "Word-level matching with typo tolerance.";
+pub(crate) const CONTEXT_SEARCH_INVALID: &str = "Enter a front-matter key and value separated by =.";
+pub(crate) const CONTEXT_SEARCH_UNAVAILABLE: &str = "Vault unavailable.";
+
+pub(crate) fn context_vault_count(count: &str) -> String {
+    format!("Vaults: {count}")
+}
+pub(crate) fn context_document_count(count: &str) -> String {
+    format!("Documents: {count}")
+}
+pub(crate) fn context_gap_count(count: &str) -> String {
+    format!("Gaps: {count}")
+}
 pub(crate) const TERRAIN: &str = "Machines";
 pub(crate) const TEAM: &str = "Team";
 pub(crate) const PHASES: &str = "Phases";
@@ -266,26 +334,8 @@ pub(crate) fn project_confirmation(project: &str, item: &str, revision: i64) -> 
 
 // --- refined surfaces (subtask 20) ---
 pub(crate) const REFINED_GUIDANCE: &str = "Guidance";
-pub(crate) const REFINED_CONTEXT: &str = "Refined Context";
 pub(crate) const REFINED_TERRAIN: &str = "Refined Machines";
-pub(crate) const REFINED_LINKED_CONTEXT: &str = "Personal Context sets in this project";
-pub(crate) const REFINED_PROJECT_SLOTS: &str = "Project context: slot values";
-pub(crate) const REFINED_PERSONAL_VAULT: &str = "Personal vault (not project-scoped)";
-pub(crate) const REFINED_TRUNCATED: &str = "The vault summary may be incomplete.";
-pub(crate) const CONTEXT_PREVIEW_SCOPE: &str = "Read-only composition inputs for a project and Team. Sources are read separately; other runtime context is not shown.";
-pub(crate) const CONTEXT_CHOOSE_TEAM: &str = "Choose a base Team";
-pub(crate) const CONTEXT_TEAMS_UNAVAILABLE: &str = "Team catalog unavailable.";
-pub(crate) const CONTEXT_NO_TEAMS: &str = "No Teams are available in the catalog.";
-pub(crate) const CONTEXT_SELECTED_TEAM: &str = "Selected Team leader";
-pub(crate) const CONTEXT_LEADER_BODY: &str = "Base leader instructions";
-pub(crate) const CONTEXT_LEADER_UNAVAILABLE: &str = "Base leader instructions unavailable.";
-pub(crate) const CONTEXT_SKILL_ORDER: &str = "Composed skill identifiers, in order";
-pub(crate) const CONTEXT_SKILL_CONTENT_UNAVAILABLE: &str =
-    "Stored custom skill content unavailable; built-in skill content is not exposed here.";
-pub(crate) const CONTEXT_COMPOSITION_UNAVAILABLE: &str = "Skill composition is unavailable or incomplete.";
-pub(crate) const CONTEXT_SELECTED_UNAVAILABLE: &str = "The selected Team is no longer in the catalog.";
 pub(crate) const CONTEXT_LINKS_UNAVAILABLE: &str = "Linked Context is unavailable.";
-pub(crate) const CONTEXT_REVISION_PAYLOAD: &str = "Recorded applied revision payload (not a skill-content read)";
 pub(crate) const REFINED_REACHABILITY: &str = "Reachability unavailable";
 pub(crate) const REFINED_ROOT_REMOTE: &str = "Root is not held on this machine";
 pub(crate) const REFINED_ROOT_PLAINTEXT: &str = "Root held in plaintext";
@@ -302,7 +352,6 @@ pub(crate) const REFINED_CREDENTIAL_PRESENT: &str = "Credential present";
 pub(crate) const REFINED_CREDENTIAL_MISSING: &str = "Credential missing";
 pub(crate) const REFINED_CREDENTIAL_NOT_REQUIRED: &str = "Credential not required";
 pub(crate) const REFINED_OPEN_MACHINES: &str = "Open identity and machines settings";
-pub(crate) const OPEN_REFINED_CONTEXT: &str = "Open refined Context in the Workshop";
 pub(crate) const OPEN_REFINED_TERRAIN: &str = "Open refined Machines in the Workshop";
 pub(crate) fn refined_stage(ticket: &str, stage: u32) -> String {
     format!("{ticket} · phase {stage}")
@@ -371,6 +420,11 @@ pub(crate) const STAGES_WORKSPACE: &str = "Workspace";
 pub(crate) const STAGES_WORKSPACE_NOTE: &str = "Where this phase's flow runs.";
 pub(crate) const STAGES_WORKSPACE_AGENT: &str = "Agent workspace";
 pub(crate) const STAGES_WORKSPACE_USER: &str = "User workspace";
+pub(crate) const STAGES_FILING: &str = "Filing";
+pub(crate) const STAGES_FILING_NOTE: &str =
+    "Where a new document is first filed. Later versions stay where they started.";
+pub(crate) const STAGES_FILING_TICKET: &str = "With ticket";
+pub(crate) const STAGES_FILING_PROJECT_DOCS: &str = "In project docs";
 pub(crate) const STAGES_NO_POLICIES: &str = "No reviewer quorum policies yet.";
 pub(crate) const STAGES_ARROW: &str = "→";
 pub(crate) const STAGES_CONTINUES: &str = "Continues on failure";
@@ -594,3 +648,26 @@ pub fn researcher_name(researcher: hades::user::Researcher) -> &'static str {
         hades::user::Researcher::Machines => MACHINES_RESEARCHER_NAME,
     }
 }
+
+pub(crate) const CONTEXT_SCHEMA_SLOT_PREVIEW: &str = "Slot preview";
+
+pub(crate) use super::context::{
+    GAP_DOCS_TRUNCATED, GAP_FILES_TRUNCATED, GAP_HISTORY_TRUNCATED, STALE_REFERENCES, UNREFERENCED_CODE, gap_counts,
+    stale_evidence,
+};
+
+// Context research draft presentation.
+pub(crate) const CONTEXT_RESEARCH_REFRESH: &str = "Refresh";
+pub(crate) const CONTEXT_DRAFT_OPEN: &str = "Inspect";
+pub(crate) const CONTEXT_DRAFT_REVISION: &str = "Revises a set";
+pub(crate) const CONTEXT_DRAFT_NEW: &str = "New set";
+pub(crate) fn context_draft_attribution(agent: Option<&str>, provider: Option<&str>, session: Option<&str>) -> String {
+    let parts: Vec<_> = [agent, provider, session].into_iter().flatten().collect();
+    if parts.is_empty() {
+        "Drafter unavailable".to_owned()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+pub(crate) const CONTEXT_DRAFT_MARK: &str = "•";

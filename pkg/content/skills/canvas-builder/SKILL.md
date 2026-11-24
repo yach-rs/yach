@@ -5,14 +5,14 @@ description: Author and upload Yach ticket and project canvas layouts.
 
 # Canvas builder
 
-Use this skill to write Rhai canvas layouts for the ticket Context tab, project tabs (Now, Context) and the four project flyover bodies (readiness, changes, actors, tasks). During first touch, author the defaults at runtime and upload them; no default script files ship with Yach. When asked, author a complete project override. Report validation or upload failures honestly and retry only with the user's agreement.
+Use this skill to write Rhai canvas layouts for the project Now tab and the four project flyover bodies (readiness, changes, actors, tasks). Ticket Context is a native slot wall, not a canvas. During first touch, author the defaults at runtime and upload them; no default script files ship with Yach. When asked, author a complete project override. Report validation or upload failures honestly and retry only with the user's agreement.
 
 ## Native surfaces
 
 These are native and not scriptable. Do not write scripts for them:
 
 - ticket Changes and project Changes (stages, tickets, tasks and the change map)
-- ticket and project Manage (Sonya's conversation)
+- project Manage (Sonya's conversation); ticket Manage no longer exists
 - project Machines and Network
 - the six-section project flyover frame (Readiness, Changes, Machines, Actors, Network, Tasks)
 - the ticket and project headers
@@ -71,8 +71,8 @@ canvas([
 
 Upload a whole `ProjectCanvasScripts` set, version `4`:
 
-- Ticket `context`: a `CanvasTabScripts` with a required nonempty `page` and optional `flyover` string. A missing flyover falls back to its page.
-- Optional `projectNow` and `projectContext`: project tab page strings.
+- Ticket `context`: a `CanvasTabScripts` with a required nonempty `page` and optional `flyover` string. A missing flyover falls back to its page. This field is retained in the contract; the native Context wall does not render it.
+- Optional `projectNow` and `projectContext`: project tab page strings. `projectNow` drives the live project Now tab. `projectContext` is retained in the contract; no native view renders it.
 - Optional `projectFlyoverBodies`: an object with optional string `readiness`, `changes`, `actors`, and `tasks`. A missing body shows the existing no-layout state; do not write a replacement layout to fill it.
 
 There is no ticket `flows`, `river` or `terrain` field, and no `projectRiver`, `projectFlyover` or `projectTerrain` field: those surfaces are native.

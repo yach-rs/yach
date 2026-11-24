@@ -27,6 +27,526 @@ use crate::project::messages::PROJECT_REQUEST_PAYLOAD_OPERATIONS;
 use crate::project::{ProjectDomain, ProjectRequest, ProjectRequestPayload};
 use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
 
+struct PromotionMock {
+    source_error: Option<kea::KnowledgeError>,
+    target_error: Option<kea::KnowledgeError>,
+    created: std::sync::Mutex<Vec<kea::VaultCreateKnowledgeRequest>>,
+}
+
+#[async_trait::async_trait]
+impl crate::project::promotion::PromotionVaults for PromotionMock {
+    async fn get(
+        &self,
+        _: &str,
+        _: crate::project::ProjectVaultSelection,
+        _: String,
+    ) -> Result<kea::VaultKnowledge, crate::project::ProjectError> {
+        if let Some(error) = &self.source_error {
+            return Err(error.clone().into());
+        }
+        Ok(kea::VaultKnowledge {
+            backend_id: "folder/note.md".into(),
+            path: "folder/note.md".into(),
+            title: "Note".into(),
+            content: "body".into(),
+            content_type: kea::KnowledgeContentType::Markdown,
+            frontmatter: serde_json::from_value(json!({"key": "value"})).unwrap(),
+            tags: vec!["tag".into()],
+            created_at: None,
+            updated_at: None,
+        })
+    }
+
+    async fn create(
+        &self,
+        _: &str,
+        _: crate::project::ProjectVaultSelection,
+        request: kea::VaultCreateKnowledgeRequest,
+    ) -> Result<String, crate::project::ProjectError> {
+        self.created.lock().unwrap().push(request);
+        if let Some(error) = &self.target_error {
+            return Err(error.clone().into());
+        }
+        Ok("folder/note-1.md".into())
+    }
+}
+
+fn promotion_mock() -> PromotionMock {
+    PromotionMock {
+        source_error: None,
+        target_error: None,
+        created: std::sync::Mutex::new(Vec::new()),
+    }
+}
+
+#[test]
+fn vault_selection_targets_global_or_project() {
+    use crate::project::ProjectVaultSelection;
+    assert_eq!(ProjectVaultSelection::Personal.id("project"), None);
+    assert_eq!(ProjectVaultSelection::Project.id("project"), Some("project".to_owned()));
+}
+
+#[tokio::test]
+async fn promotion_returns_collision_path_and_preserves_note() {
+    use crate::project::{ProjectVaultSelection::*, promotion::promote};
+    let mock = promotion_mock();
+    let path = promote(&mock, "project", Personal, "folder/note.md".into(), Project)
+        .await
+        .unwrap();
+    assert_eq!(path, "folder/note-1.md");
+    let requests = mock.created.lock().unwrap();
+    assert_eq!(requests[0].backend_id.as_deref(), Some("folder/note.md"));
+    assert_eq!(requests[0].content.as_deref(), Some("body"));
+    assert_eq!(requests[0].frontmatter["key"], "value");
+    assert_eq!(requests[0].tags, ["tag"]);
+}
+
+#[tokio::test]
+async fn promotion_also_copies_from_project_to_personal() {
+    use crate::project::{ProjectVaultSelection::*, promotion::promote};
+    let mock = promotion_mock();
+    assert_eq!(
+        promote(&mock, "project", Project, "folder/note.md".into(), Personal)
+            .await
+            .unwrap(),
+        "folder/note-1.md"
+    );
+    assert_eq!(mock.created.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn promotion_preserves_missing_source_error() {
+    use crate::project::{ProjectError, ProjectVaultSelection::*, promotion::promote};
+    let mut mock = promotion_mock();
+    mock.source_error = Some(kea::KnowledgeError::KnowledgeNotFound {
+        backend: "vault".into(),
+        identifier: "missing.md".into(),
+    });
+    assert!(matches!(
+        promote(&mock, "project", Personal, "missing.md".into(), Project).await,
+        Err(ProjectError::PromotionKnowledge(
+            kea::KnowledgeError::KnowledgeNotFound { .. }
+        ))
+    ));
+    assert!(mock.created.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn promotion_preserves_unavailable_target_error() {
+    use crate::project::{ProjectError, ProjectVaultSelection::*, promotion::promote};
+    let mut mock = promotion_mock();
+    mock.target_error = Some(kea::KnowledgeError::VaultUnavailable {
+        vault_id: "project".into(),
+        message: "unavailable".into(),
+    });
+    assert!(matches!(
+        promote(&mock, "project", Personal, "note.md".into(), Project).await,
+        Err(ProjectError::PromotionKnowledge(
+            kea::KnowledgeError::VaultUnavailable { .. }
+        ))
+    ));
+}
+
+#[tokio::test]
+async fn promotion_rejects_identical_vaults() {
+    use crate::project::{ProjectError, ProjectVaultSelection::*, promotion::promote};
+    let mock = promotion_mock();
+    assert!(matches!(
+        promote(&mock, "project", Personal, "note.md".into(), Personal).await,
+        Err(ProjectError::PromotionSameVault)
+    ));
+    assert!(mock.created.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn gap_evidence_uses_repository_history_and_persisted_dismissal() {
+    use crate::project::gap_reads::{read_last_changes, read_tracked_files};
+    use crate::project::gaps::{GapDocument, GapInputs, compute, gap_references};
+    use gix::object::tree::EntryKind;
+    use std::collections::BTreeSet;
+    use std::path::PathBuf;
+
+    let project = TempDir::new().unwrap();
+    std::fs::create_dir_all(project.path().join("docs")).unwrap();
+    std::fs::create_dir_all(project.path().join("src")).unwrap();
+    std::fs::write(
+        project.path().join("docs/example.md"),
+        "---\nreferences:\n  - src/main.rs\n---\n",
+    )
+    .unwrap();
+    std::fs::write(project.path().join("src/main.rs"), "changed").unwrap();
+    let repo = gix::init(project.path()).unwrap();
+    let first_blob = repo.write_blob(b"initial").unwrap().detach();
+    let doc_blob = repo
+        .write_blob(b"---\nreferences:\n  - src/main.rs\n---\n")
+        .unwrap()
+        .detach();
+    let mut tree = repo
+        .edit_tree(gix::ObjectId::empty_tree(repo.object_hash()))
+        .unwrap();
+    tree.upsert("src/main.rs", EntryKind::Blob, first_blob)
+        .unwrap();
+    tree.upsert("docs/example.md", EntryKind::Blob, doc_blob)
+        .unwrap();
+    let first_tree = tree.write().unwrap().detach();
+    let first_signature = gix::actor::SignatureRef {
+        name: "Fixture".into(),
+        email: "fixture@example.invalid".into(),
+        time: "1700000000 +0000",
+    };
+    let first = repo
+        .commit_as(
+            first_signature,
+            first_signature,
+            "HEAD",
+            "doc",
+            first_tree,
+            std::iter::empty::<gix::ObjectId>(),
+        )
+        .unwrap()
+        .detach();
+    let second_blob = repo.write_blob(b"changed").unwrap().detach();
+    let mut tree = repo.edit_tree(first_tree).unwrap();
+    tree.upsert("src/main.rs", EntryKind::Blob, second_blob)
+        .unwrap();
+    let second_tree = tree.write().unwrap().detach();
+    let second_signature = gix::actor::SignatureRef {
+        name: "Fixture".into(),
+        email: "fixture@example.invalid".into(),
+        time: "1700000100 +0000",
+    };
+    repo.commit_as(second_signature, second_signature, "HEAD", "code", second_tree, [first])
+        .unwrap();
+    drop(repo);
+
+    let paths = vec![PathBuf::from("docs/example.md"), PathBuf::from("src/main.rs")];
+    let history = read_last_changes(project.path().to_path_buf(), paths, 5000)
+        .await
+        .unwrap();
+    let files = read_tracked_files(project.path().to_path_buf(), 2000)
+        .await
+        .unwrap();
+    let (refs, truncated, missing) = gap_references(project.path(), &json!({"references": ["src/main.rs"]})).unwrap();
+    assert!(!truncated);
+    assert_eq!(missing, 0);
+    let document = || GapDocument {
+        path: "docs/example.md".into(),
+        references: refs.clone(),
+    };
+    let make_inputs = |dismissed| GapInputs {
+        documents: vec![document()],
+        changes: history.changes.clone(),
+        files: files.files.clone(),
+        dismissed,
+        excluded_roots: vec!["docs".into()],
+        history_truncated: history.truncated,
+        missing_references: 0,
+        docs_truncated: false,
+    };
+    let initial = compute(make_inputs(BTreeSet::new()), 2000);
+    assert_eq!(initial.stale_references.len(), 1);
+    let gap = &initial.stale_references[0];
+
+    let config = TempDir::new().unwrap();
+    apply_all_migrations(config.path()).await.unwrap();
+    let database = open_local_db(config.path()).await.unwrap();
+    let connection = connect_database(&database).await.unwrap();
+    connection
+        .execute(
+            "INSERT INTO projects (id, name, created_at) VALUES (?1, ?2, ?3)",
+            ("project-1", "Project", 1_i64),
+        )
+        .await
+        .unwrap();
+    connection
+        .execute(
+            include_str!("../queries/gap_dismissals.sql"),
+            (
+                "project-1",
+                gap.kind.as_str(),
+                gap.target.as_str(),
+                gap.fingerprint.as_str(),
+                1_i64,
+            ),
+        )
+        .await
+        .unwrap();
+    let mut rows = connection
+        .query(include_str!("../queries/list_gap_dismissals.sql"), ("project-1",))
+        .await
+        .unwrap();
+    let mut dismissed = BTreeSet::new();
+    while let Some(row) = rows.next().await.unwrap() {
+        dismissed.insert((
+            row.get::<String>(0).unwrap(),
+            row.get::<String>(1).unwrap(),
+            row.get::<String>(2).unwrap(),
+        ));
+    }
+    let result = compute(make_inputs(dismissed), 2000);
+    assert!(result.stale_references.is_empty());
+    assert_eq!(result.dismissed_count, 1);
+}
+
+#[derive(Default)]
+struct VaultMock {
+    calls: std::sync::Mutex<Vec<(String, Option<std::path::PathBuf>)>>,
+}
+
+#[async_trait::async_trait]
+impl crate::project::vaults::VaultRegistry for VaultMock {
+    async fn register(&self, input: kea::RegisterVaultInput) -> Result<(), kea::KnowledgeError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((input.vault_id, Some(input.root)));
+        Ok(())
+    }
+
+    async fn unregister(&self, input: kea::UnregisterVaultInput) -> Result<(), kea::KnowledgeError> {
+        self.calls.lock().unwrap().push((input.vault_id, None));
+        Ok(())
+    }
+}
+
+#[test]
+fn vault_root_defaults_and_rejects_outside_paths() {
+    let project = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(project.path()).unwrap();
+    assert_eq!(
+        crate::project::vaults::resolve_root(&root, None).unwrap(),
+        root.join("docs")
+    );
+    assert!(crate::project::vaults::resolve_root(&root, Some(std::path::Path::new("../outside"))).is_err());
+    let outside = tempfile::tempdir().unwrap();
+    assert!(crate::project::vaults::resolve_root(&root, Some(outside.path())).is_err());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(outside.path(), root.join("escape")).unwrap();
+        assert!(crate::project::vaults::resolve_root(&root, Some(std::path::Path::new("escape/missing"))).is_err());
+    }
+}
+
+#[test]
+fn vault_root_resolves_internal_symlinks_and_missing_descendants() {
+    let project = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(project.path()).unwrap();
+    std::fs::create_dir(root.join("notes")).unwrap();
+    assert_eq!(
+        crate::project::vaults::resolve_root(&root, Some(std::path::Path::new("notes/missing"))).unwrap(),
+        root.join("notes/missing")
+    );
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.join("notes"), root.join("alias")).unwrap();
+        assert_eq!(
+            crate::project::vaults::resolve_root(&root, Some(std::path::Path::new("alias/missing"))).unwrap(),
+            root.join("notes/missing")
+        );
+    }
+}
+
+#[test]
+fn instruction_inventory_follows_ancestors_and_root_rules() {
+    use crate::project::instructions::inventory;
+    use std::path::{Path, PathBuf};
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("a/b")).unwrap();
+    std::fs::write(root.path().join("AGENTS.md"), "root").unwrap();
+    std::fs::write(root.path().join("a/AGENTS.md"), "nested").unwrap();
+    std::fs::write(root.path().join("DESIGN.md"), "design").unwrap();
+    let root_inventory = inventory(root.path(), Path::new("")).unwrap();
+    assert_eq!(
+        root_inventory
+            .applicable_files
+            .iter()
+            .map(|x| x.path.clone())
+            .collect::<Vec<_>>(),
+        vec![PathBuf::from("AGENTS.md"), PathBuf::from("DESIGN.md")]
+    );
+    let nested = inventory(root.path(), Path::new("a/b")).unwrap();
+    assert_eq!(
+        nested
+            .applicable_files
+            .iter()
+            .map(|x| x.path.clone())
+            .collect::<Vec<_>>(),
+        vec![
+            PathBuf::from("AGENTS.md"),
+            PathBuf::from("a/AGENTS.md"),
+            PathBuf::from("DESIGN.md")
+        ]
+    );
+    assert!(inventory(root.path(), Path::new("missing")).is_err());
+    std::fs::write(root.path().join("PRODUCT.md"), "product").unwrap();
+    assert_eq!(
+        inventory(root.path(), Path::new(""))
+            .unwrap()
+            .applicable_files
+            .len(),
+        3
+    );
+    assert!(crate::project::instructions::read_text(root.path(), Path::new("missing.md")).is_err());
+    assert!(inventory(&root.path().join("missing-root"), Path::new("")).is_err());
+    assert!(inventory(root.path(), Path::new("../outside")).is_err());
+    assert!(inventory(root.path(), root.path()).is_err());
+    #[cfg(unix)]
+    {
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join("escape")).unwrap();
+        assert!(inventory(root.path(), Path::new("escape")).is_err());
+    }
+}
+
+#[test]
+fn planning_groups_real_stages_and_designs() {
+    use crate::project::planning_tree::scan;
+    let root = tempfile::tempdir().unwrap();
+    assert!(scan(root.path()).unwrap().stages.is_empty());
+    let dir = root
+        .path()
+        .join("docs/product/planning/03.ready/1020-example");
+    std::fs::create_dir_all(dir.join("designs")).unwrap();
+    std::fs::write(dir.join("prd.md"), "---\ntitle: Example\n---\n").unwrap();
+    std::fs::write(dir.join("designs/example.png"), b"image").unwrap();
+    let tree = scan(root.path()).unwrap();
+    assert_eq!(tree.stages[0].name, "03.ready");
+    assert_eq!(tree.stages[0].label, "ready");
+    assert_eq!(tree.stages[0].prds[0].title.as_deref(), Some("Example"));
+    assert_eq!(
+        tree.stages[0].prds[0].designs[0],
+        std::path::PathBuf::from("docs/product/planning/03.ready/1020-example/designs/example.png")
+    );
+    std::fs::create_dir_all(root.path().join("docs/product/planning/04.shipped/empty")).unwrap();
+    let tree = scan(root.path()).unwrap();
+    assert!(!tree.stages[1].prds[0].has_prd);
+}
+
+#[test]
+fn instruction_reader_flags_truncated_content() {
+    use std::path::Path;
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("AGENTS.md"), vec![b'a'; 1_048_577]).unwrap();
+    let text = crate::project::instructions::read_text(root.path(), Path::new("AGENTS.md")).unwrap();
+    assert!(text.truncated);
+    assert_eq!(text.text.len(), 1_048_576);
+}
+
+#[test]
+fn inspector_reports_classification_and_confined_references() {
+    use crate::project::doc_inspector::{DocClassification, ProjectVaultSelection, inspect};
+    use std::path::PathBuf;
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("source.rs"), "source").unwrap();
+    let frontmatter: serde_json::Value = yaml_serde::from_str("references:\n  - source.rs\n  - missing.rs\n").unwrap();
+    let result = inspect(
+        root.path(),
+        PathBuf::from("AGENTS.md"),
+        ProjectVaultSelection::Project,
+        &frontmatter,
+    )
+    .unwrap();
+    assert!(matches!(result.classification, DocClassification::Inserted));
+    assert!(result.references[0].exists);
+    assert!(!result.references[1].exists);
+    let personal = inspect(
+        root.path(),
+        PathBuf::from("note.md"),
+        ProjectVaultSelection::Personal,
+        &frontmatter,
+    )
+    .unwrap();
+    assert!(matches!(personal.classification, DocClassification::Pullable));
+    assert!(
+        inspect(
+            root.path(),
+            PathBuf::from("note.md"),
+            ProjectVaultSelection::Project,
+            &json!({"references": ["../escape"]})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn remote_project_allowlist_preserves_previous_operations() {
+    let mut actual = crate::app::REMOTE_PROJECT_NAMES.to_vec();
+    let mut expected: Vec<_> =
+        crate::project::project_operation_descriptors_with_root_error::<crate::utils::error::YachError>()
+            .into_iter()
+            .map(|descriptor| descriptor.operation)
+            .filter(|name| {
+                !matches!(
+                    *name,
+                    "createProject"
+                        | "bindProjectRoot"
+                        | "unbindProject"
+                        | "listWorkspaceSetup"
+                        | "listExecutionRecords"
+                        | "openExecutionRecord"
+                        | "getProjectVault"
+                        | "listProjectGaps"
+                        | "listProjectInstructions"
+                        | "readProjectInstruction"
+                        | "listProjectPlanning"
+                        | "readProjectPlanningDoc"
+                        | "inspectProjectDoc"
+                )
+            })
+            .collect();
+    actual.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(actual, expected);
+    assert!(!actual.contains(&"setProjectVaultRoot"));
+    assert!(!actual.contains(&"listProjectGaps"));
+}
+
+#[tokio::test]
+async fn vault_reconcile_root_change_and_unbind() {
+    let config = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    apply_all_migrations(config.path()).await.unwrap();
+    let database = open_local_db(config.path()).await.unwrap();
+    let connection = connect_database(&database).await.unwrap();
+    connection
+        .execute(
+            "INSERT INTO projects (id, name, created_at) VALUES ('vault-test', 'Test', 1)",
+            (),
+        )
+        .await
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO project_local_bindings (project_id, root_path) VALUES (?1, ?2)",
+            ("vault-test", project.path().to_str().unwrap()),
+        )
+        .await
+        .unwrap();
+    let mock = std::sync::Arc::new(VaultMock::default());
+    let mut actor = pairing_actor(&config);
+    actor.vault_registry = mock.clone();
+    actor.reconcile_project_vaults().await;
+    let root = std::fs::canonicalize(project.path()).unwrap();
+    assert_eq!(
+        mock.calls.lock().unwrap()[0],
+        ("vault-test".to_owned(), Some(root.join("docs")))
+    );
+    actor
+        .set_project_vault_root("vault-test", Some("notes".into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        mock.calls.lock().unwrap()[1],
+        ("vault-test".to_owned(), Some(root.join("notes")))
+    );
+    let hash = turbovault_core::compute_hash(&root.join("notes").to_string_lossy());
+    let index = config.path().join("vault-search").join(&hash[..16]);
+    std::fs::create_dir_all(&index).unwrap();
+    actor.unbind_project("vault-test".to_owned()).await.unwrap();
+    assert_eq!(mock.calls.lock().unwrap()[2], ("vault-test".to_owned(), None));
+    assert!(!index.exists());
+}
+
 #[derive(serde::Serialize)]
 enum MockPendingTransaction<'a> {
     MachineUnbound(&'a aves::coordination::SignedBody<aves::coordination::MachineUnbound>),
@@ -3007,7 +3527,8 @@ async fn binding_checks_recorded_commit_ancestry_and_preserves_the_candidate() {
     let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned()));
     let (_request_sender, requests) = mpsc::channel(4);
     let (broadcasts, _events) = mpsc::channel(4);
-    let actor = Actor::new(
+    let vault_mock = std::sync::Arc::new(VaultMock::default());
+    let mut actor = Actor::new(
         temp.path().to_path_buf(),
         fixture_settings(),
         requests,
@@ -3015,11 +3536,19 @@ async fn binding_checks_recorded_commit_ancestry_and_preserves_the_candidate() {
         ServiceReader::from_published_test_service(crate::ticket::unavailable_test_service()),
         context,
     );
+    actor.vault_registry = vault_mock.clone();
     assert!(
         actor
             .bind_project_root("ancestor".into(), Some(&root))
             .await
             .is_ok()
+    );
+    assert_eq!(
+        vault_mock.calls.lock().unwrap()[0],
+        (
+            "ancestor".to_owned(),
+            Some(std::fs::canonicalize(&root).unwrap().join("docs"))
+        )
     );
     assert!(matches!(
         actor
@@ -3088,7 +3617,7 @@ async fn empty_folder_checkout_uses_latest_landed_stage() {
     let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned()));
     let (_request_sender, requests) = mpsc::channel(4);
     let (broadcasts, _events) = mpsc::channel(4);
-    let actor = Actor::new(
+    let mut actor = Actor::new(
         temp.path().to_path_buf(),
         fixture_settings(),
         requests,
@@ -3096,6 +3625,7 @@ async fn empty_folder_checkout_uses_latest_landed_stage() {
         ServiceReader::from_published_test_service(crate::ticket::unavailable_test_service()),
         context,
     );
+    actor.vault_registry = std::sync::Arc::new(VaultMock::default());
     actor
         .bind_project_root("project-1".into(), Some(&destination))
         .await
@@ -3135,7 +3665,7 @@ async fn empty_folder_without_landed_stage_is_not_modified() {
     let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned()));
     let (_request_sender, requests) = mpsc::channel(4);
     let (broadcasts, _events) = mpsc::channel(4);
-    let actor = Actor::new(
+    let mut actor = Actor::new(
         temp.path().to_path_buf(),
         fixture_settings(),
         requests,
@@ -3143,6 +3673,7 @@ async fn empty_folder_without_landed_stage_is_not_modified() {
         ServiceReader::from_published_test_service(crate::ticket::unavailable_test_service()),
         context,
     );
+    actor.vault_registry = std::sync::Arc::new(VaultMock::default());
     assert!(matches!(
         actor
             .bind_project_root("project-1".into(), Some(&destination))

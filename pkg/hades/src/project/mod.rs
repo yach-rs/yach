@@ -2,10 +2,16 @@ mod actor;
 mod agent_project;
 mod canvas_context;
 mod delegation_ops;
+mod doc_inspector;
+mod gap_reads;
+mod gaps;
+mod instructions;
 mod local_binding;
 mod machine_ops;
 mod move_here;
 mod my_day_task;
+mod planning_tree;
+mod promotion;
 mod prompts;
 mod sonya_session;
 pub use agent_project::ensure_sonya_project;
@@ -37,6 +43,7 @@ mod task_revision;
 mod tasks;
 pub(crate) mod transfer;
 mod types;
+mod vaults;
 pub(crate) mod workspace;
 mod workspace_ops;
 pub use records::{ExecutionDisposition, ProjectExecutionRecord, PublicationAttestation, PublicationSnapshot};
@@ -63,6 +70,9 @@ pub fn unavailable_test_service() -> TestService {
     service
 }
 
+pub use doc_inspector::{DocClassification, DocInspection, DocReference, ProjectVaultSelection};
+pub use gaps::{GapChange, GapEvidence, ProjectGap, ProjectGaps};
+pub use instructions::{InstructionEntry, InstructionInventory, InstructionKind, ProjectText};
 pub use messages::BindProjectRootInput;
 pub(crate) use messages::CheckRecordDependencyInput;
 pub(crate) use messages::EnsureResearcherProjectInput;
@@ -71,6 +81,7 @@ pub use messages::LandingOutcome;
 pub(crate) use messages::LaunchDelegatedStageInput;
 pub(crate) use messages::LaunchDelegatedTrialInput;
 pub(crate) use messages::PrepareStageReviewWorkspaceInput;
+pub use messages::PromoteVaultNoteInput;
 pub use messages::ReadDelegationForFlowInput;
 pub(crate) use messages::ReadDelegationReviewInput;
 pub(crate) use messages::ResolveTicketCommitInput;
@@ -93,6 +104,7 @@ pub use messages::{
     dispatch_register_member_machine, dispatch_remove_sharing_member, dispatch_set_chain_policy,
     dispatch_set_member_power, dispatch_set_my_validator_split, dispatch_set_share_grant,
 };
+pub use messages::{DismissGapInput, ListProjectGapsInput, dispatch_list_project_gaps};
 pub use messages::{
     DismissReceivedStoryNoticeInput, ListReceivedStoriesInput, ListReceivedStoryNoticesInput, OpenReceivedStoryInput,
     dispatch_dismiss_received_story_notice, dispatch_list_received_stories, dispatch_list_received_story_notices,
@@ -102,6 +114,12 @@ pub use messages::{
     EnableProjectSharingInput, ReadProjectSharingInput, dispatch_enable_project_sharing, dispatch_read_project_sharing,
 };
 pub use messages::{GetProjectCanvasContextInput, dispatch_get_project_canvas_context};
+pub use messages::{GetProjectVaultInput, SetProjectVaultRootInput, dispatch_get_project_vault};
+pub use messages::{
+    InspectProjectDocInput, ListProjectInstructionsInput, ListProjectPlanningInput, ReadProjectInstructionInput,
+    ReadProjectPlanningDocInput, dispatch_inspect_project_doc, dispatch_list_project_instructions,
+    dispatch_list_project_planning, dispatch_read_project_instruction, dispatch_read_project_planning_doc,
+};
 pub(crate) use messages::{InterruptDelegatedStageInput, LandDelegatedStageInput};
 pub use messages::{
     LandExecutionInput, ReadStageLandingInput, ReadWorkLocationInput, SaveWorkspaceIntentInput,
@@ -122,6 +140,7 @@ pub use messages::{ListSharingReceiptsInput, dispatch_list_sharing_receipts};
 pub use messages::{ReadProjectChecksInput, dispatch_read_project_checks};
 pub use messages::{ReadProjectDirtyCountInput, dispatch_read_project_dirty_count};
 pub use messages::{RespondToSharingInvitationInput, dispatch_respond_to_sharing_invitation};
+pub use planning_tree::{PlanningPrd, PlanningStage, PlanningTree};
 pub use types::SharingInvitationResponse;
 pub use workspace::{SetupFile, SetupHook, WorkspaceSetupCommand};
 // --- tasks apply (subtask 09) ---

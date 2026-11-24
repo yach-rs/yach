@@ -13,6 +13,7 @@ use tokio::sync::{Mutex, OnceCell};
 use turso::transaction::TransactionBehavior;
 use turso::{Connection, Row};
 
+use crate::documents::StageFiling;
 use crate::gate::GatePolicySelection;
 use crate::ticket::{
     CapabilityStore, CapabilitySubject, ChildSource, CreateTicketInput, EntryStatus, InteractiveConfig,
@@ -321,6 +322,7 @@ pub async fn bootstrap_nudges(
         gate: GatePolicySelection::UserOpen,
         permission_set_ids: Vec::new(),
         todo: StageTodoSetup::Unconfigured,
+        filing: StageFiling::WithTicket,
         workspace: StageWorkspace::User,
     };
     for (key, title) in nudges {

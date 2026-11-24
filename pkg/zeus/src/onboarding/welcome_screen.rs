@@ -13,9 +13,8 @@ use hermes::DiscussBridge;
 
 use corv::SessionLaunchConfig;
 use hades::project::{
-    CanvasTab, EnsureMode, EnsureSonyaScopeSessionInput, GetProjectInput, ResolveCanvasScriptInput,
-    ResolvedCanvasScript, ScriptSurface, SonyaScope, dispatch_ensure_sonya_scope_session, dispatch_get_project,
-    dispatch_resolve_canvas_script,
+    EnsureMode, EnsureSonyaScopeSessionInput, GetProjectInput, SonyaScope, dispatch_ensure_sonya_scope_session,
+    dispatch_get_project,
 };
 use hades::ticket::{IsJustDoItStageInput, ListTicketsInput, ProjectId, dispatch_list_tickets};
 use hades::user::{
@@ -63,23 +62,6 @@ pub(crate) async fn complete_first_touch(
         },
     )
     .await?;
-    // Only the ticket tabs are required; project tabs and flyover bodies are optional in the
-    // canvas-builder skill and show the no-layout state until written.
-    for tab in [CanvasTab::Context] {
-        let output = dispatch_resolve_canvas_script(
-            &domains.requests,
-            ResolveCanvasScriptInput {
-                project_id: None,
-                tab,
-                surface: ScriptSurface::Page,
-                width: 800.0,
-            },
-        )
-        .await?;
-        if !matches!(output.result, ResolvedCanvasScript::Script { ref source, .. } if !source.trim().is_empty()) {
-            return Ok(None);
-        }
-    }
     let tickets = dispatch_list_tickets(
         &domains.requests,
         ListTicketsInput {

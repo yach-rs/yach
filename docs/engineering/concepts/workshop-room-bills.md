@@ -4,19 +4,19 @@ description: How each Workshop room is unlocked by its Bill 03, and what evidenc
 type: concept
 updated: 2026-11-19
 references:
-  - pkg/src/user/types.rs
-  - pkg/src/user/actor.rs
-  - pkg/src/user/messages.rs
-  - pkg/src/workshop/bill_evidence.rs
-  - pkg/src/workshop/bill_verify.rs
-  - pkg/src/workshop/forwarder.rs
-  - pkg/src/application_ui/shell/view.rs
-  - pkg/src/application_ui/shell/frame.rs
+  - pkg/hades/src/user/types.rs
+  - pkg/hades/src/user/actor.rs
+  - pkg/hades/src/user/messages.rs
+  - pkg/hades/src/workshop/bill_evidence.rs
+  - pkg/hades/src/workshop/bill_verify.rs
+  - pkg/hades/src/workshop/forwarder.rs
+  - pkg/zeus/src/application/shell/view.rs
+  - pkg/zeus/src/application/shell/frame.rs
 ---
 
 # Workshop Room Bills
 
-Each Workshop room unlocks with its own Bill 03. The Bill is awarded only after the Workshop verifies durable evidence; the user cannot grant it directly.
+Each Workshop room unlocks with its own Bill 03. The Bill is earned when the Workshop verifies durable evidence. The user can also ask Sonya to unlock rooms — the Workshop's **Unlock all** button sends her that request — and she grants them through `grantUnlock` or `grantEverything`, the same override she uses for the Bill 02s.
 
 ## Mapping
 
@@ -50,10 +50,10 @@ Ownership is checked by project registration and executor identity (`is_own_reco
 
 ## Celebrations
 
-The award reuses the once-only celebration overlay. Room Bills use the room as destination; the shell's Workshop navigation is visible only once Bills 02s, 02r and 02c are held (`application_ui/shell`).
+The award reuses the once-only celebration overlay. Room Bills use the room as destination; the shell's Workshop navigation is visible only once Bills 02s, 02r and 02c are held (`application/shell`).
 
 ## Related
 
 - [Workshop domain](../architecture/workshop-domain.md)
-- [Workshop intents and trials](workshop-intents-and-trials.md)
+- [Workshop trials](workshop-trials.md)
 - [User domain](../architecture/user-domain.md)

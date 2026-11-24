@@ -1,40 +1,40 @@
 ---
 title: Ticket initial setup (1002 scaffold)
 type: concept
-updated: 2026-11-17
+updated: 2026-11-21
 references:
-  - pkg/src/backend.rs
-  - pkg/src/application_runtime/config.rs
-  - pkg/src/application_ui/overlays/manager.rs
-  - pkg/src/application_ui/shell/view.rs
-  - pkg/src/application_ui/shell/presentation.rs
-  - pkg/src/application_ui/shell/workspace.rs
-  - pkg/src/ticket_ui/just_do_it.rs
-  - pkg/src/ticket_ui/project_view.rs
-  - pkg/src/ticket_ui/frame.rs
-  - pkg/src/ticket/actor.rs
-  - pkg/src/ticket/approve.rs
-  - pkg/src/ticket/compose.rs
-  - pkg/src/gate/policy.rs
-  - pkg/src/project/actor.rs
-  - pkg/src/project/types.rs
-  - pkg/src/dashboard_ui/dashboard.rs
-  - pkg/src/dashboard_ui/navigator.rs
-  - pkg/src/config_ui/settings/discuss.rs
-  - pkg/src/config_ui/settings/discuss_provider.rs
-  - pkg/src/utils/database.rs
+  - pkg/hades/src/app.rs
+  - pkg/zeus/src/settings.rs
+  - pkg/zeus/src/application/overlays/manager.rs
+  - pkg/zeus/src/application/shell/view.rs
+  - pkg/zeus/src/application/shell/presentation.rs
+  - pkg/zeus/src/application/shell/workspace.rs
+  - pkg/zeus/src/ticket/just_do_it.rs
+  - pkg/zeus/src/ticket/project_view.rs
+  - pkg/zeus/src/ticket/frame.rs
+  - pkg/hades/src/ticket/actor.rs
+  - pkg/hades/src/ticket/approve.rs
+  - pkg/hades/src/ticket/compose.rs
+  - pkg/hades/src/gate/policy.rs
+  - pkg/hades/src/project/actor.rs
+  - pkg/hades/src/project/types.rs
+  - pkg/zeus/src/dashboard/dashboard.rs
+  - pkg/zeus/src/dashboard/navigator.rs
+  - pkg/zeus/src/config/settings/discuss.rs
+  - pkg/zeus/src/config/settings/discuss_provider.rs
+  - pkg/hades/src/utils/database.rs
 ---
 
 # Ticket initial setup (1002 scaffold)
 
-Yach's first-launch state is a real 1002 scaffold: empty dashboard (real ticket read model, no fixture data), real database, Settings open, Discuss provider configuration through Settings, Just do it dialog. The method catalog (`AssetLibrary::new(&[], &[], &[], &[])`) is empty; Sonya's steer and Workshop are rendered disabled where they actually appear.
+Yach's first-launch state is a real 1002 scaffold: empty dashboard (real ticket read model, no fixture data), real database, Settings open, Discuss provider configuration through Settings, Just do it dialog. The built-in catalog (`utils/agents.rs::library()`) registers Sonya, the five Workshop researchers and two skills; Sonya's steer and Workshop are rendered disabled where they actually appear.
 
 ## Fresh-profile boot
 
 - **Config root** resolved by `application_runtime::setup_config`: `--config <dir>` > `YACH_CONFIG` > `<OS config dir>/yach/`. Independent — no migration from other apps.
-- **Database** (`yach.db`) created by `apply_all_migrations` (the ordered migration queue in `pkg/src/utils/migrations.rs`, tracked in `__yach_migrations`). Key Ticket tables: `ticket_interactive_sessions`, `ticket_stage_launches`, `ticket_stage_sequence_state`. See [Ticket domain](../architecture/ticket-domain.md) for the persistence summary.
+- **Database** (`yach.db`) created by `apply_all_migrations` (the ordered migration queue in `pkg/hades/src/utils/migrations.rs`, tracked in `__yach_migrations`). Key Ticket tables: `ticket_interactive_sessions`, `ticket_stage_launches`, `ticket_stage_sequence_state`. See [Ticket domain](../architecture/ticket-domain.md) for the persistence summary.
 - **Appearance default**: `kit_dark` theme, `readable` typography pairing (Lora / Nunito / Source Code Pro). The legacy `"default"` pairing id maps to Literata/Geist for saved configs.
-- **Config sections** registered on startup: `desktop`, `ticket_capabilities`, `continue_in`, `chat_provider`, `appearance`, `assistant_reading`, `keybinding_overrides`, `shell_state`. The `discuss` section is read and written on demand by Settings → Discuss, not registered at boot.
+- **Config sections** registered on startup: `desktop`, `ticket_capabilities`, `continue_in`, `terminal`, `record_retention`, `chat_provider`, `appearance`, `assistant_reading`, `keybinding_overrides`, `shell_state`. The `discuss` section is read and written on demand by Settings → Discuss, not registered at boot.
 - **Dashboard** renders from the Ticket domain's `ListTicketViews` and `GetTicketDetail` — real ticket read model via `dispatch_list_ticket_views` / `dispatch_get_ticket_detail`. A fresh profile has no tickets, so the dashboard is empty.
 
 ## First-launch overlay
@@ -43,11 +43,11 @@ Yach's first-launch state is a real 1002 scaffold: empty dashboard (real ticket 
 
 ## Discuss provider configuration
 
-Settings → Discuss area (`config_ui/settings/discuss.rs`) lists providers via `dispatch_list_providers`, shows runtime status (Running/Starting/AutoRestarting/Stopped), and provides an **Add Provider** button that opens `ProviderEditor` with a stdio template. The editor calls `dispatch_add_provider` to persist the provider in the `discuss` Config section. New chat sessions read current configured providers on session start; the `chat_provider` section persists `last_used` for reuse.
+Settings → Discuss area (`config/settings/discuss.rs`) lists providers via `dispatch_list_providers`, shows runtime status (Running/Starting/AutoRestarting/Stopped), and provides an **Add Provider** button that opens `ProviderEditor` with a stdio template. The editor calls `dispatch_add_provider` to persist the provider in the `discuss` Config section. New chat sessions read current configured providers on session start; the `chat_provider` section persists `last_used` for reuse.
 
 ## Just do it flow
 
-The dialog (`ticket_ui/just_do_it.rs`) steps through:
+The dialog (`ticket/just_do_it.rs`) steps through:
 1. **Project picker** — existing projects listed via `dispatch_list_projects`, plus `CHOOSE_FOLDER` (native `PathPromptOptions` directory picker). Folder selection creates a Project via `dispatch_create_project` against the user-picked path. `HandedOverProjectRoot::validate` canonicalizes the path, checks it's a directory, and opens it with `gix::open` to verify it's a Git repository (returns `NotGitRepository` otherwise).
 2. **Provider picker** — `dispatch_list_providers`. Empty list shows `NO_PROVIDERS`. If a preferred provider exists (from `load_last_chat_provider`), start proceeds without showing the picker.
 3. **Start** — `create_just_do_it(project_id, title, provider)` builds one interactive child flow using the selected provider, paired with the `UserOpen` gate selection (`GatePolicySelection::UserOpen`). That gate opens only when the user opens it: the flow finishing never opens it by itself. The `LaunchCurrentStage` call is best-effort; `dispatch_launch_current_stage` failing sets `LAUNCH_FAILED` but does not abort.
@@ -55,7 +55,7 @@ The dialog (`ticket_ui/just_do_it.rs`) steps through:
 
 ## Approve vs Override for Just do it
 
-The ticket created by `CreateJustDoIt` carries a durable per-stage `just_do_it = 1` marker in `ticket_stages.just_do_it`. This marker is also set on reopened interactive stages (`mark_reopened_interactive.sql`). `approve::approval_behavior` reads `IS_JUST_DO_IT` SQL (`pkg/src/ticket/approve.rs:10`) and returns `ApprovalBehavior::Override` when marked. The `ApproveStage` privileged operation then calls `gate.override_gate` instead of `gate.approve` — the user's approval is an override, not a normal completion approval. This bypasses the flow completion check.
+The ticket created by `CreateJustDoIt` carries a durable per-stage `just_do_it = 1` marker in `ticket_stages.just_do_it`. This marker is also set on reopened interactive stages (`mark_reopened_interactive.sql`). `approve::approval_behavior` reads `IS_JUST_DO_IT` SQL (`pkg/hades/src/ticket/approve.rs:10`) and returns `ApprovalBehavior::Override` when marked. The `ApproveStage` privileged operation then calls `gate.override_gate` instead of `gate.approve` — the user's approval is an override, not a normal completion approval. This bypasses the flow completion check.
 
 The override is the user's own unconditional opening of the gate. `GateRequestPayload::OverrideGate` records a durable `override` decision with the user as signer and no execution basis, and the gate then reads as open whatever the stage's policy selection is and whatever votes were cast.
 
@@ -69,7 +69,7 @@ No shipped default script. `CanvasView::render` with `script: None` returns the 
 
 ## What is not installed
 
-- Empty `AssetLibrary` — no Lexomis personas, skills or commands.
+- Built-in `AssetLibrary` — Sonya, five Workshop researchers and two skills; no Lexomis personas or commands.
 - No scheduled project tasks (the Aves Tasks domain is a runtime fact, not a user-facing scheduler).
 - No harness-driven session starts — Just do it is user-initiated.
 - `first_launch_complete` is a persisted boolean, not an onboarding milestone.

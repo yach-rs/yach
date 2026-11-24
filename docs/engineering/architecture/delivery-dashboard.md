@@ -4,26 +4,26 @@ description: The delivery dashboard and on-demand project navigator over real Ti
 type: architecture
 updated: 2026-11-17
 references:
-  - pkg/src/dashboard_ui/mod.rs
-  - pkg/src/dashboard_ui/dashboard.rs
-  - pkg/src/dashboard_ui/navigator.rs
-  - pkg/src/application_ui/overlays/manager.rs
-  - pkg/src/application_ui/overlays/coordinator.rs
-  - pkg/src/application_ui/shell/view.rs
-  - pkg/src/ticket_ui/flyover.rs
-  - pkg/src/ticket_ui/continue_in.rs
-  - pkg/src/ticket_ui/strip.rs
+  - pkg/zeus/src/dashboard/mod.rs
+  - pkg/zeus/src/dashboard/dashboard.rs
+  - pkg/zeus/src/dashboard/navigator.rs
+  - pkg/zeus/src/application/overlays/manager.rs
+  - pkg/zeus/src/application/overlays/coordinator.rs
+  - pkg/zeus/src/application/shell/view.rs
+  - pkg/zeus/src/ticket/flyover.rs
+  - pkg/zeus/src/ticket/continue_in.rs
+  - pkg/zeus/src/ticket/strip.rs
 ---
 
 Owns the multi-project delivery overview and its on-demand project navigator. The dashboard reads the **real** Ticket and Project read models; there is no code-defined ticket inventory behind it.
 
 ## Ownership and boundaries
 
-- `dashboard_ui/dashboard.rs` owns the retained `DeliveryDashboard` entity: in-memory reorder, selection, header with progress orbit and stage legend, and per-ticket rows. It emits `DashboardEvent::{OpenTicket, OpenProject, MoveHere, StartNewSessionRequested, OpenCommandPalette}` and handles none of these actions itself.
-- `dashboard_ui/navigator.rs` owns the on-demand `ProjectNavigator`, a separate entity that reads the shared selection cell and emits `NavigatorEvent::{OpenTicket, OpenProject, MoveHere, Start}`. It groups real projects and their tickets and tasks.
-- `ticket_ui/flyover.rs` owns `TicketFlyover`, retained by the overlay manager, not by the dashboard. It renders the ticket page in a viewport-flush panel and emits `TicketFlyoverEvent::{DismissRequested, OpenTicket, Page}`.
-- `application_ui/overlays/manager.rs` holds the flyover entity with its own subscription. The dashboard never constructs or disposes the flyover; the shell bridges `DashboardEvent::OpenTicket` to the overlay manager.
-- `application_ui/shell/view.rs` retains the dashboard entity on the workspace view. The dashboard is a permanent child, not a transient overlay.
+- `dashboard/dashboard.rs` owns the retained `DeliveryDashboard` entity: in-memory reorder, selection, header with progress orbit and stage legend, and per-ticket rows. It emits `DashboardEvent::{OpenTicket, OpenProject, MoveHere, StartNewSessionRequested, OpenCommandPalette}` and handles none of these actions itself.
+- `dashboard/navigator.rs` owns the on-demand `ProjectNavigator`, a separate entity that reads the shared selection cell and emits `NavigatorEvent::{OpenTicket, OpenProject, MoveHere, Start}`. It groups real projects and their tickets and tasks.
+- `ticket/flyover.rs` owns `TicketFlyover`, retained by the overlay manager, not by the dashboard. It renders the ticket page in a viewport-flush panel and emits `TicketFlyoverEvent::{DismissRequested, OpenTicket, Page}`.
+- `application/overlays/manager.rs` holds the flyover entity with its own subscription. The dashboard never constructs or disposes the flyover; the shell bridges `DashboardEvent::OpenTicket` to the overlay manager.
+- `application/shell/view.rs` retains the dashboard entity on the workspace view. The dashboard is a permanent child, not a transient overlay.
 
 ## Data flow
 
@@ -48,7 +48,7 @@ Owns the multi-project delivery overview and its on-demand project navigator. Th
 - The header holds the page title (`page_heading`, 26px Lora), the weighted-work orbit, the stage legend, the Just do it action, and the Commands button.
 - The orbit is computed from the tickets in flight: completed stages against total stages across the tickets of the shown projects, counting only stages whose outcome is `Completed` or `OverrideSettled`. It is not a fixed value.
 - The stage legend names four states: completed stage, current stage, upcoming stage, and human decision.
-- The page title and each ticket's title use shared helpers from `application_ui/theme/fonts.rs`: `page_heading` at 26px and `ticket_heading` at 16px, both rendered in the active pairing's heading family.
+- The page title and each ticket's title use shared helpers from `application/theme/fonts.rs`: `page_heading` at 26px and `ticket_heading` at 16px, both rendered in the active pairing's heading family.
 - The Commands button emits `DashboardEvent::OpenCommandPalette`, routed by the shell to the shared command palette. Its shortcut label is read from the `EffectiveBindingProvider` via `cx.try_global::<EffectiveBindingProvider>()`; when no binding is registered, the button renders without a shortcut suffix.
 
 ## Row content
@@ -71,5 +71,5 @@ Each row shows the project's name, the ticket title, the stage strip, and the ti
 - [Overlay lifecycle](overlay-lifecycle.md) — transition timing, focus return, and the coordinator that the flyover flows through.
 - [Configuration UI](configuration-ui.md) — the other overlay surface retained by the same manager.
 - [Ticket domain](ticket-domain.md) — the read views this dashboard presents.
-- [Bridge rules](../../../pkg/src/bridges/AGENTS.md) — typed delivery from backend to UI; the dashboard does not consume bridges directly.
-- [Dashboard UI local rules](../../../pkg/src/dashboard_ui/AGENTS.md) — module-level ownership and gotchas.
+- [Bridge rules](../../../pkg/poseidon/src/desktop/bridges/AGENTS.md) — typed delivery from backend to UI; the dashboard does not consume bridges directly.
+- [Dashboard UI local rules](../../../pkg/zeus/src/dashboard/AGENTS.md) — module-level ownership and gotchas.

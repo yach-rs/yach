@@ -3,25 +3,28 @@ clean:
 	direnv exec . cargo clean --profile=dev
 
 fmt:
-	direnv exec . cargo fmt
+	direnv exec . cargo fmt --all
 
 check:
-	direnv exec . cargo check
+	direnv exec . cargo check --workspace
 
 build:
-	direnv exec . cargo build --profile=dev --features qa
+	direnv exec . cargo build --features=poseidon/qa,poseidon/profiler --profile=dev
 
 build_prod:
 	direnv exec . cargo build --profile=release
 
+build_mobile:
+	direnv exec . cargo build --package uranus --profile=dev
+
 lint:
-	direnv exec . cargo clippy -- --deny warnings
+	direnv exec . cargo clippy --workspace -- --deny warnings
 
 test:
-	direnv exec . cargo test
+	direnv exec . cargo test --workspace
 
 test_ci:
-	direnv exec . cargo test --no-default-features
+	direnv exec . cargo test --workspace --no-default-features
 
 zedy:
 	$(MAKE) fmt

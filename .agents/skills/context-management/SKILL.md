@@ -1,6 +1,6 @@
 ---
 name: context-management
-description: Use when maintaining the engineering context: removing stale docs, updating existing knowledge, compacting or reorganizing docs, repairing navigation, or validating references. For a new doc use docs-writing; for lookup only use superpowers.
+description: "Use when maintaining the engineering context: removing stale docs, updating existing knowledge, compacting or reorganizing docs, repairing navigation, or validating references. For a new doc use docs-writing; for lookup only use superpowers."
 ---
 
 # Context Management

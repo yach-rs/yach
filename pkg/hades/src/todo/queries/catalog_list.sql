@@ -1,0 +1,1 @@
+SELECT l.id, l.name, l.schema_id, r.schema_revision, l.current_revision, r.entries, r.dependencies, l.created_at, l.updated_at FROM todo_lists l JOIN todo_list_revisions r ON r.list_id = l.id AND r.revision = l.current_revision WHERE l.id = ?1;

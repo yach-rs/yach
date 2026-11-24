@@ -4,15 +4,15 @@ description: Self-describing Parquet records and database index rows for landed 
 type: concept
 updated: 2026-11-17
 references:
-  - pkg/src/project/workspace/record.rs
+  - pkg/hades/src/project/workspace/record.rs
   - pkg/migrations/0005_job_records.sql
-  - pkg/src/project/workspace/queries/job_landing_insert.sql
-  - pkg/src/project/workspace/queries/job_landing_get.sql
-  - pkg/src/project/workspace/hook.rs
-  - pkg/src/project/workspace/landing.rs
-  - pkg/src/project/workspace/publish.rs
-  - pkg/src/project/workspace/retention.rs
-  - pkg/src/project/stage_review.rs
+  - pkg/hades/src/project/workspace/queries/job_landing_insert.sql
+  - pkg/hades/src/project/workspace/queries/job_landing_get.sql
+  - pkg/hades/src/project/workspace/hook.rs
+  - pkg/hades/src/project/workspace/landing.rs
+  - pkg/hades/src/project/workspace/publish.rs
+  - pkg/hades/src/project/workspace/retention.rs
+  - pkg/hades/src/project/stage_review.rs
 ---
 
 An execution with a workspace intent produces a self-describing Parquet record during Project landing. The `job_records` row tracks the ceremony and frozen result; the published encrypted record can outlive the local Parquet preparation file. See [Landing ceremony](../architecture/landing-ceremony.md).
@@ -76,4 +76,4 @@ The row includes record location, marker, root information, landing phase and de
 - [Landing ceremony](../architecture/landing-ceremony.md)
 - [Workspace commit-back](../architecture/workspace-commit-back.md)
 - [App-owned checkpoints](app-owned-checkpoints.md)
-- [Project workspace rules](../../../pkg/src/project/workspace/AGENTS.md)
+- [Project workspace rules](../../../pkg/hades/src/project/workspace/AGENTS.md)

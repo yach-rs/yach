@@ -4,15 +4,15 @@ description: How accepted Context revisions become immutable Corv custom skills,
 type: concept
 updated: 2026-11-19
 references:
-  - pkg/src/workshop/context_materialize.rs
-  - pkg/src/workshop/apply_context.rs
-  - pkg/src/workshop/actor.rs
-  - pkg/src/workshop/types.rs
-  - pkg/src/workshop/messages.rs
-  - pkg/src/ticket/interactive_node.rs
-  - pkg/src/project/delegation/mod.rs
-  - pkg/src/backend.rs
-  - pkg/src/utils/agents.rs
+  - pkg/hades/src/workshop/context_materialize.rs
+  - pkg/hades/src/workshop/apply_context.rs
+  - pkg/hades/src/workshop/actor.rs
+  - pkg/hades/src/workshop/types.rs
+  - pkg/hades/src/workshop/messages.rs
+  - pkg/hades/src/ticket/interactive_node.rs
+  - pkg/hades/src/project/delegation/mod.rs
+  - pkg/hades/src/app.rs
+  - pkg/hades/src/utils/agents.rs
 ---
 
 # Workshop Context Delivery

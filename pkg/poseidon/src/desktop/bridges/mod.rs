@@ -1,0 +1,78 @@
+//! In-process bus subscriptions and Discuss stream ownership.
+
+mod notifications;
+
+use std::sync::Arc;
+
+use tokio::runtime::Handle;
+use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
+
+use corv::DiscussStreamEvent;
+
+use hades::app::YachBackend;
+use hermes::DiscussBridge;
+use zeus::settings::NotificationRouteSettings;
+use zeus::utils::desktop_action::DesktopAction;
+
+use notifications::NotificationInputs;
+
+pub(super) struct Bridges {
+    discuss_bridge: DiscussBridge,
+    discuss_stream: JoinHandle<()>,
+    notifications: JoinHandle<()>,
+    shutdown: watch::Sender<bool>,
+}
+
+impl Bridges {
+    pub(super) fn new(
+        app: Arc<YachBackend>,
+        executor: &Handle,
+        notifications: NotificationWatches,
+        discuss_stream: mpsc::Receiver<DiscussStreamEvent>,
+    ) -> Self {
+        let connection = app.harness_connection();
+        let broadcasts = connection.bus_broadcasts;
+
+        let discuss_bridge = DiscussBridge::new(Some(app.discuss_streaming_service()), Some(connection.bus_requests))
+            .with_ticket_service(app.ticket_sudo_service());
+        let discuss_router = discuss_bridge.clone();
+        let (shutdown, receiver) = watch::channel(false);
+        let discuss_stream = executor.spawn(async move {
+            discuss_router
+                .start_discuss_bridge_until(discuss_stream, broadcasts, receiver)
+                .await
+        });
+
+        let notifications = executor.spawn(notifications::start_notification_bridge(NotificationInputs {
+            app,
+            discuss: discuss_bridge.clone(),
+            enabled: notifications.enabled,
+            routes: notifications.routes,
+            actions: notifications.actions,
+        }));
+        Self {
+            discuss_bridge,
+            discuss_stream,
+            notifications,
+            shutdown,
+        }
+    }
+
+    pub(super) fn discuss(&self) -> DiscussBridge {
+        self.discuss_bridge.clone()
+    }
+
+    pub(super) async fn shutdown(self) {
+        let _ = self.shutdown.send(true);
+        let _ = self.discuss_stream.await;
+        self.notifications.abort();
+    }
+}
+
+/// The settings and window queue the desktop notifier follows.
+pub(super) struct NotificationWatches {
+    pub(super) enabled: watch::Receiver<bool>,
+    pub(super) routes: watch::Receiver<NotificationRouteSettings>,
+    pub(super) actions: Option<mpsc::Sender<DesktopAction>>,
+}

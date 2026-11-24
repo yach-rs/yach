@@ -4,8 +4,8 @@ description: How execution workspaces share the project's Git object store throu
 type: concept
 updated: 2026-11-20
 references:
-  - pkg/src/project/workspace/jj.rs
-  - pkg/src/project/workspace/git_link.rs
+  - pkg/hades/src/project/workspace/jj.rs
+  - pkg/hades/src/project/workspace/git_link.rs
   - Cargo.toml
 ---
 
@@ -54,4 +54,4 @@ gix = { version = "=0.90.0", ... }
 - [App-owned checkpoints](app-owned-checkpoints.md)
 - [Workspace root and scope](workspace-root-and-scope.md)
 - [Takeoff, landing and the linked worktree](takeoff-landing-jj-git-worktrees.md)
-- [Project workspace rules](../../../pkg/src/project/workspace/AGENTS.md)
+- [Project workspace rules](../../../pkg/hades/src/project/workspace/AGENTS.md)

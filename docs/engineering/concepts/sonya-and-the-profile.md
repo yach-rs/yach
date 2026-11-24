@@ -5,14 +5,14 @@ type: concept
 updated: 2026-11-20
 references:
   - pkg/migrations/0085_sonya_scope_sessions.sql
-  - pkg/src/project/sonya_session.rs
-  - pkg/src/project/agent_project.rs
-  - pkg/src/project/my_day_task.rs
-  - pkg/src/user/types.rs
-  - pkg/src/user/actor.rs
-  - pkg/src/profile_ui/myself.rs
-  - pkg/src/profile_ui/my_day.rs
-  - pkg/src/profile_ui/all_bills.rs
+  - pkg/hades/src/project/sonya_session.rs
+  - pkg/hades/src/project/agent_project.rs
+  - pkg/hades/src/project/my_day_task.rs
+  - pkg/hades/src/user/types.rs
+  - pkg/hades/src/user/actor.rs
+  - pkg/zeus/src/profile/myself.rs
+  - pkg/zeus/src/profile/my_day.rs
+  - pkg/zeus/src/profile/all_bills.rs
 ---
 
 The profile is the user's own page. It shows who they are, which machines and keys they hold, and the Bills they have earned. My Day is the global summary Sonya prepares for them. Both rest on existing owners; the profile adds no parallel subsystem.

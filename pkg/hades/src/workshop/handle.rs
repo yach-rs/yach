@@ -1,0 +1,65 @@
+use std::path::PathBuf;
+
+use aves::bus::BusRpcContext;
+use aves::bus::EventBus;
+use aves::utils::buffers::DEFAULT_BUFFER_SIZE;
+use tokio::sync::mpsc;
+
+use super::actor::{Actor, run_actor};
+use super::domain::{WorkshopDomain, WorkshopGeneratedHandler, WorkshopServices, WorkshopSudoServiceImpl};
+use super::messages::{WorkshopBroadcast, WorkshopRequest};
+use super::types::StageNodeKinds;
+use crate::utils::events::YachBroadcast;
+
+pub(super) async fn new(
+    bus: &mut EventBus<YachBroadcast>,
+    config_dir: PathBuf,
+    bus_context: BusRpcContext,
+    services: WorkshopServices,
+    stage_node_kinds: StageNodeKinds,
+) -> WorkshopGeneratedHandler<YachBroadcast, WorkshopBroadcast> {
+    let WorkshopServices {
+        user,
+        project,
+        identity,
+        publisher,
+    } = services;
+    let flow_events = bus.subscribe();
+    let channels = bus.register::<WorkshopDomain, WorkshopRequest, WorkshopBroadcast>();
+    let (actor_requests, receiver) = mpsc::channel(DEFAULT_BUFFER_SIZE);
+    let (forwarded_requests, forwarded_receiver) = mpsc::channel(DEFAULT_BUFFER_SIZE);
+    let (broadcasts, broadcast_rx) = mpsc::channel(DEFAULT_BUFFER_SIZE);
+    let (events_tx, events_rx) = mpsc::channel(DEFAULT_BUFFER_SIZE);
+    let (service, service_rx) = WorkshopSudoServiceImpl::channel(DEFAULT_BUFFER_SIZE);
+    assert!(
+        publisher.publish(service).is_ok(),
+        "{}",
+        "Workshop service could not be published"
+    );
+    tokio::spawn(super::observer::listen(flow_events, events_tx.clone()));
+    let actor = Actor::new(
+        config_dir.clone(),
+        bus_context,
+        receiver,
+        broadcasts,
+        user,
+        project,
+        events_rx,
+    )
+    .with_stage_node_kinds(stage_node_kinds);
+    tokio::spawn(run_actor(actor));
+    tokio::spawn(super::forwarder::forward(
+        config_dir,
+        channels.requests_rx,
+        forwarded_requests,
+        actor_requests.clone(),
+        identity,
+    ));
+    WorkshopGeneratedHandler::new(
+        forwarded_receiver,
+        actor_requests,
+        channels.broadcasts_tx,
+        broadcast_rx,
+        service_rx,
+    )
+}

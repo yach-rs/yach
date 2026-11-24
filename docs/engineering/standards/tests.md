@@ -5,9 +5,9 @@ type: standard
 updated: 2026-11-17
 references:
   - AGENTS.md
-  - pkg/src/dashboard_ui/dashboard.rs
-  - pkg/src/application_ui/shell/view.rs
-  - pkg/src/chat_ui/fullscreen.rs
+  - pkg/zeus/src/dashboard/dashboard.rs
+  - pkg/zeus/src/application/shell/view.rs
+  - pkg/zeus/src/chat/fullscreen.rs
 ---
 
 ## Scope and coverage
@@ -39,13 +39,13 @@ references:
 
 - **Assert independent literal expected cases, do not echo the production predicate.** A regression test that restates the function under test in the assertion verifies nothing new. Pin the expected value as a literal or a separately-constructed fixture so a bug in production cannot silently pass by being reproduced in the test.
 - **Concrete test-only types stay in the private `#[cfg(test)]` module.** Import helper structs, fixtures, or test harness types inside the test module, not at the production module level. Do not widen production visibility (`pub(crate)` or beyond) merely to serve a test; prefer direct construction of the actor under test through its documented seam.
-- **No AST / source-policy tests or custom lint framework.** Do not add tests that parse Rust source to enforce stylistic or architectural rules — those belong in Clippy configuration and narrow, documented `#[expect]` boundaries at their owning module. A custom lint framework is explicitly rejected. Source: root `AGENTS.md` Clippy rules, `application_ui/AGENTS.md`.
+- **No AST / source-policy tests or custom lint framework.** Do not add tests that parse Rust source to enforce stylistic or architectural rules — those belong in Clippy configuration and narrow, documented `#[expect]` boundaries at their owning module. A custom lint framework is explicitly rejected. Source: root `AGENTS.md` Clippy rules, `application/AGENTS.md`.
 
 ## Native test APIs worth knowing
 
 - **`visual.simulate_event(gpui::ScrollEvent { ... })` is supported in unit tests** even though the QA CLI has no scroll-wheel target. Use it to regression-test scroll containers (middle viewport content moves, pinned sections stay) on `TestAppContext` visual handles.
-- **`window.simulate_next_frame(cx)` is required for `on_next_frame` callbacks.** Test executors do not deliver `on_next_frame` during `run_until_parked`. Any view that defers focus or deferred work to `on_next_frame` must see an explicit `simulate_next_frame` before asserting its effect. Source: `pkg/src/application_ui/shell/view.rs`, `pkg/src/chat_ui/fullscreen.rs`.
-- **`debug_bounds("name")` queries the `.debug_selector(|| ...)` string, not any element `id`.** Duplicate selectors resolve to the LAST painted element; give each hit-tested instance a unique selector (for example, a per-row selector in `pkg/src/dashboard_ui/dashboard.rs`) before asserting its bounds.
+- **`window.simulate_next_frame(cx)` is required for `on_next_frame` callbacks.** Test executors do not deliver `on_next_frame` during `run_until_parked`. Any view that defers focus or deferred work to `on_next_frame` must see an explicit `simulate_next_frame` before asserting its effect. Source: `pkg/zeus/src/application/shell/view.rs`, `pkg/zeus/src/chat/fullscreen.rs`.
+- **`debug_bounds("name")` queries the `.debug_selector(|| ...)` string, not any element `id`.** Duplicate selectors resolve to the LAST painted element; give each hit-tested instance a unique selector (for example, a per-row selector in `pkg/zeus/src/dashboard/dashboard.rs`) before asserting its bounds.
 
 ## Execution status
 

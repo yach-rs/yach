@@ -4,10 +4,10 @@ description: Durable terminal execution outcomes retained for stage evaluation a
 type: concept
 updated: 2026-11-17
 references:
-  - pkg/src/ticket/completion.rs
-  - pkg/src/ticket/queries/record_completion.sql
-  - pkg/src/ticket/queries/completion_for_execution.sql
-  - pkg/src/ticket/handle.rs
+  - pkg/hades/src/ticket/completion.rs
+  - pkg/hades/src/ticket/queries/record_completion.sql
+  - pkg/hades/src/ticket/queries/completion_for_execution.sql
+  - pkg/hades/src/ticket/handle.rs
   - pkg/migrations/0004_flow_completion.sql
 ---
 

@@ -1,0 +1,80 @@
+[package]
+name = "poseidon"
+description = "Yach's executable: entry point, process runtime and the desktop and mobile launches."
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "yach"
+path = "src/main.rs"
+
+[features]
+# Developer QA harness (`yach qa`); built by `make build`, never by `make build_prod`.
+qa = [
+    "zeus/qa",
+    "hades/qa",
+    "dep:anyhow",
+    "dep:gpui",
+    "dep:gpui-kit",
+    "dep:gpui_platform",
+    "dep:log",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:uuid",
+    "gpui/test-support",
+    "gpui_platform/test-support",
+]
+# GPUI's per-view render timings, logged by the frontend.
+profiler = ["zeus/profiler"]
+
+[lints]
+workspace = true
+
+[build-dependencies]
+vergen-gitcl = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+aves = { workspace = true, features = ["test-support"] }
+
+[dependencies]
+hades = { workspace = true }
+hermes = { workspace = true }
+aves = { workspace = true }
+corv = { workspace = true }
+agent-client-protocol = { workspace = true }
+blake3 = { workspace = true }
+clap = { workspace = true }
+dirs = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+tracing-appender = { workspace = true }
+zeroize = { workspace = true }
+# Used only by the QA harness.
+anyhow = { workspace = true, optional = true }
+log = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+zeus = { workspace = true }
+crossterm = { workspace = true }
+futures-util = { workspace = true }
+gpui = { workspace = true, optional = true }
+gpui-kit = { workspace = true, optional = true }
+gpui_platform = { workspace = true, optional = true }
+image = { workspace = true }
+notify-rust = { workspace = true }
+tray-icon = { workspace = true }
+
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+uranus = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { workspace = true }

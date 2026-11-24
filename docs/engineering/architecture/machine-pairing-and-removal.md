@@ -3,21 +3,21 @@ title: Machine Pairing and Removal
 type: architecture
 updated: 2026-11-14
 references:
-  - pkg/src/backend.rs
-  - pkg/src/project/domain.rs
-  - pkg/src/project/machine_ops.rs
-  - pkg/src/project/actor.rs
-  - pkg/src/project/removal.rs
-  - pkg/src/project/rotation_delivery.rs
-  - pkg/src/project/handle.rs
-  - pkg/src/project/workspace/hook.rs
-  - pkg/src/project/delegation/client.rs
-  - pkg/src/application_runtime/cli.rs
-  - pkg/src/application_runtime/adoption.rs
-  - pkg/src/config_ui/settings/machines.rs
-  - pkg/src/config_ui/settings/identity.rs
-  - pkg/src/enclave/certificates.rs
-  - pkg/src/user/queries/adoption_reset.sql
+  - pkg/hades/src/app.rs
+  - pkg/hades/src/project/domain.rs
+  - pkg/hades/src/project/machine_ops.rs
+  - pkg/hades/src/project/actor.rs
+  - pkg/hades/src/project/removal.rs
+  - pkg/hades/src/project/rotation_delivery.rs
+  - pkg/hades/src/project/handle.rs
+  - pkg/hades/src/project/workspace/hook.rs
+  - pkg/hades/src/project/delegation/client.rs
+  - pkg/poseidon/src/desktop/cli.rs
+  - pkg/hades/src/utils/pair.rs
+  - pkg/zeus/src/config/settings/machines.rs
+  - pkg/zeus/src/config/settings/identity.rs
+  - pkg/hades/src/enclave/certificates.rs
+  - pkg/hades/src/user/queries/adoption_reset.sql
   - pkg/migrations/0060_removed_machines.sql
   - pkg/migrations/0061_machine_removal_outbox.sql
   - pkg/migrations/0063_rotation_outbox.sql
@@ -25,7 +25,7 @@ references:
 
 ## Pairing and adoption
 
-Yach registers Aves `MachineDomain` before `CoordinationDomain` (`pkg/src/backend.rs:125-126`). On every boot, Aves `Runtime::start` calls registered domains' start callbacks (`../aves/crates/aves/src/runtime/supervisor.rs:235-236`); Coordination's callback dispatches `StartServer` (`../aves/crates/aves/src/coordination/domain.rs:57,65-74`). `StartServer` expects Machine to have published `MachinePeerService` and panics otherwise, requiring that registration order. Without an initialized chain it returns an error; the callback only logs "coordination server start was not acknowledged". Future chain-initialization work will encounter this path (`../aves/crates/aves/src/coordination/actor.rs:426-436`, `../aves/crates/aves/src/coordination/chain.rs:231-233`).
+Yach registers Aves `MachineDomain` before `CoordinationDomain` (`pkg/hades/src/app.rs:125-126`). On every boot, Aves `Runtime::start` calls registered domains' start callbacks (`../aves/crates/aves/src/runtime/supervisor.rs:235-236`); Coordination's callback dispatches `StartServer` (`../aves/crates/aves/src/coordination/domain.rs:57,65-74`). `StartServer` expects Machine to have published `MachinePeerService` and panics otherwise, requiring that registration order. Without an initialized chain it returns an error; the callback only logs "coordination server start was not acknowledged". Future chain-initialization work will encounter this path (`../aves/crates/aves/src/coordination/actor.rs:426-436`, `../aves/crates/aves/src/coordination/chain.rs:231-233`).
 
 Aves retains invitation, authenticated first contact and explicit peer confirmation. The CLI invitation expires after 15 minutes; the joiner confirms the peer before staging adoption.
 

@@ -4,22 +4,22 @@ description: Rhai canvases that render a ticket page and flyover from themed blo
 type: concept
 updated: 2026-11-20
 references:
-  - pkg/src/canvas_ui/mod.rs
-  - pkg/src/canvas_ui/render.rs
-  - pkg/src/canvas_ui/blocks.rs
-  - pkg/src/canvas_ui/session_block.rs
-  - pkg/src/project/canvas/mod.rs
-  - pkg/src/project/canvas/blocks.rs
-  - pkg/src/project/canvas/builtins.rs
-  - pkg/src/project/canvas/engine.rs
-  - pkg/src/project/canvas/version.rs
-  - pkg/src/project/canvas/check.rs
-  - pkg/src/project/scripts.rs
-  - pkg/src/ticket_ui/page.rs
-  - pkg/src/ticket_ui/flyover.rs
-  - pkg/src/ticket_ui/canvas_host.rs
-  - pkg/src/ticket/record_levels.rs
-  - pkg/src/ticket/read_model.rs
+  - pkg/zeus/src/canvas/mod.rs
+  - pkg/zeus/src/canvas/render.rs
+  - pkg/zeus/src/canvas/blocks.rs
+  - pkg/zeus/src/canvas/session_block.rs
+  - pkg/hades/src/project/canvas/mod.rs
+  - pkg/hades/src/project/canvas/blocks.rs
+  - pkg/hades/src/project/canvas/builtins.rs
+  - pkg/hades/src/project/canvas/engine.rs
+  - pkg/hades/src/project/canvas/version.rs
+  - pkg/hades/src/project/canvas/check.rs
+  - pkg/hades/src/project/scripts.rs
+  - pkg/zeus/src/ticket/page.rs
+  - pkg/zeus/src/ticket/flyover.rs
+  - pkg/zeus/src/ticket/canvas_host.rs
+  - pkg/hades/src/ticket/record_levels.rs
+  - pkg/hades/src/ticket/read_model.rs
 ---
 
 Each ticket page and flyover body is an agent-authored Rhai script that produces a tree of themed Yach building blocks. Scripts cannot select colours, fonts or pixel sizes. The canvas engine (`project/canvas/engine.rs`) is a raw `rhai::Engine` with no host I/O: only registered block builders (`section_heading`, `text`, `label_value`, `status_line`, `code`, `avatar`, `command_button`, `row`, `column`, `accordion_section`, `accordion`, `canvas`, `live_session`, `ticked_list`, `table`, `proportional_bar`, `commit_list`) plus Rhai built-ins.
@@ -67,7 +67,7 @@ The v1 display-only `history` array of translated labels is preserved alongside 
 
 ## Command resolution (two owners)
 
-- **UI boundary** (`canvas_ui/blocks.rs`) imports `registered_command` from `application_ui::commands` to validate scope and availability before enabling the button.
+- **UI boundary** (`canvas/blocks.rs`) imports `registered_command` from `application::commands` to validate scope and availability before enabling the button.
 - **Pure backend** (`project/canvas/blocks.rs`) returns only `CommandCall { identity, scope }` — no command registry import.
 
 The canvas emits `CanvasEvent::ExecuteCommand(id, context)`; the ticket host forwards it to the shell's registered command dispatch path.

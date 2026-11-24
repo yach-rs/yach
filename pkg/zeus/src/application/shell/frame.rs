@@ -1,0 +1,403 @@
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AppContext as _, Context, InteractiveElement as _, IntoElement, KeyDownEvent, MouseMoveEvent, ParentElement as _,
+    Render, Styled as _, Window, div,
+};
+
+use super::view::{DomainStreamStatus, FirstTouchScreen, YachUserInterface};
+use super::workspace::Workspace;
+use crate::application::overlays::{coordinator::Overlay, manager::HostEvent};
+use crate::chat::ChatPageEvent;
+use crate::commands::keyboard::workspace_key_context;
+use crate::commands::{COMMANDS, CommandContext, dispatch_registered_command};
+use crate::dashboard::DashboardEvent;
+use crate::labels::diagnostics as labels;
+use crate::labels::just_do_it as just_do_it_labels;
+use crate::onboarding::welcome_screen::WelcomeScreen;
+use crate::profile::MyselfEvent;
+use crate::settings::store::Workspace as BindingWorkspace;
+use crate::workshop::{TeamSegment, WorkshopDestination};
+use hades::ticket::{GetTicketInput, dispatch_get_ticket};
+use hades::user::{BillNumber, WorkshopRoom};
+use {crate::onboarding::passphrase_screen::PassphraseEvent, crate::onboarding::passphrase_screen::PassphraseScreen};
+use {crate::project::page::ProjectTab, crate::ticket::just_do_it};
+
+impl Render for YachUserInterface {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.welcome_session.is_some()
+            && self.welcome_session != self.welcome_bound
+            && let (Some(id), Some(domains), Some(inputs)) = (
+                self.welcome_session,
+                self.runtime_services.domains.clone(),
+                self.project_chat_inputs.clone(),
+            )
+        {
+            let welcome = cx.new(|cx| WelcomeScreen::new(id, inputs.bridge, &domains, inputs.reading, window, cx));
+            self.welcome_chat_events = Some(cx.subscribe(&welcome, |shell, _, event: &ChatPageEvent, cx| {
+                shell.pending_chat_events.push(event.clone());
+                cx.notify();
+            }));
+            self.welcome_screen = Some(welcome.into());
+            self.welcome_bound = Some(id);
+        }
+        if let Some(mode) = self.passphrase_mode.take() {
+            let screen = cx.new(|cx| PassphraseScreen::new(mode, window, cx));
+            let events = cx.subscribe(&screen, |shell, _, event: &PassphraseEvent, cx| {
+                shell.handle_passphrase(event.clone(), cx)
+            });
+            self.passphrase_screen = Some(screen.clone().into());
+            self.passphrase_entity = Some(screen);
+            self.passphrase_events = Some(events);
+        }
+        if let Some(project_id) = self.pending_first_touch_project.take() {
+            self.open_project(project_id, window, cx);
+            if let Some(project) = &self.project_view {
+                project.update(cx, |project, cx| project.open_tab(ProjectTab::Manage, cx));
+            }
+        }
+        crate::ticket::just_do_it::sync_dialog(self, window, cx);
+        if let Some(ticket) = self.just_do_it_open.take() {
+            self.overlays
+                .update(cx, |host, cx| host.open_ticket_flyover(ticket, window, cx));
+        }
+        if std::mem::take(&mut self.refocus_workspace) && !self.overlays.read(cx).has_overlay() {
+            window.focus(&self.workspace_focus_handle, cx);
+            if self.workspace == Workspace::Chat
+                && let Some(chat) = self.chat.clone()
+            {
+                chat.update(cx, |chat, cx| chat.focus_selected_composer(window, cx));
+            }
+        }
+        if !self.initial_focus_scheduled && !self.overlays.read(cx).has_overlay() && window.focused(cx).is_none() {
+            self.initial_focus_scheduled = true;
+            window.focus(&self.workspace_focus_handle, cx);
+        }
+        if self.workspace == Workspace::Terminal
+            && !self.overlays.read(cx).has_overlay()
+            && (window.focused(cx).is_none() || self.workspace_focus_handle.is_focused(window))
+            && let Some(page) = self.terminal.clone()
+        {
+            page.update(cx, |page, cx| page.focus(window, cx));
+        }
+        self.dispatch_pending_events(window, cx);
+        let menu_allowed = self.overlay_allowed(Overlay::TopbarMenu);
+        let my_day_allowed = self.overlay_allowed(Overlay::MyDay);
+        self.overlays.update(cx, |host, cx| {
+            host.set_terminal_flyovers(menu_allowed, my_day_allowed, cx)
+        });
+        self.save_chat_view(cx);
+        if self.first_touch == FirstTouchScreen::Finished
+            && self.bill_acknowledging.is_none()
+            && !self.overlays.read(cx).has_overlay()
+        {
+            let project = self.command_context.project_id().cloned().or_else(|| {
+                self.project_view
+                    .as_ref()
+                    .map(|view| view.read(cx).project_id().clone())
+            });
+            let bill = self
+                .pending_bills
+                .iter()
+                .find(|bill| {
+                    !(self.workspace == Workspace::Project
+                        && self.project_view.as_ref().is_some_and(|view| {
+                            bill_tab(bill.number).is_some_and(|tab| view.read(cx).current_tab() == tab)
+                        }))
+                })
+                .cloned();
+            if let Some(bill) = bill {
+                let turns_on_now = self.first_skill_bill == Some(bill.number);
+                self.celebration_project = project;
+                self.overlays
+                    .update(cx, |host, cx| host.show_celebration(bill, turns_on_now, window, cx));
+            }
+        }
+        let scope = self.workspace.binding();
+        let input_scope = if self.overlays.read(cx).has_overlay() {
+            BindingWorkspace::Global
+        } else {
+            scope
+        };
+
+        let workspace_visible = match self.overlays.read(cx).current() {
+            None | Some(Overlay::CommandPalette) => true,
+            Some(
+                Overlay::ApplicationSettings | Overlay::KeyboardShortcuts | Overlay::Myself | Overlay::Celebration,
+            ) => false,
+            Some(
+                Overlay::TopbarMenu
+                | Overlay::TicketFlyover
+                | Overlay::ProjectFlyover
+                | Overlay::AllBills
+                | Overlay::MyDay,
+            ) => true,
+        };
+
+        let view = self.framed_workspace_view(window, cx);
+        let root = div()
+            .size_full()
+            .key_context(workspace_key_context(BindingWorkspace::Global))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                this.overlays
+                    .update(cx, |host, cx| host.handle_key_down(event, window, cx));
+            }))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                this.overlays
+                    .update(cx, |host, cx| host.update_pointer(event.position, window, cx));
+            }))
+            .on_mouse_exit(cx.listener(|this, _, window, cx| {
+                this.overlays.update(cx, |host, cx| {
+                    host.update_pointer(gpui::point(gpui::px(-1.0), gpui::px(-1.0)), window, cx)
+                });
+            }))
+            .child(
+                div()
+                    .size_full()
+                    .key_context(workspace_key_context(input_scope))
+                    .track_focus(&self.workspace_focus_handle)
+                    .when(workspace_visible, |this| this.child(view)),
+            )
+            .when(
+                !matches!(self.domain_stream_status, DomainStreamStatus::Current),
+                |root| {
+                    let message = match self.domain_stream_status {
+                        DomainStreamStatus::Incomplete { .. } => labels::DOMAIN_UPDATES_INCOMPLETE,
+                        DomainStreamStatus::Closed => labels::DOMAIN_UPDATES_CLOSED,
+                        DomainStreamStatus::Current => unreachable!(),
+                    };
+                    root.child(div().absolute().top_0().right_0().child(message))
+                },
+            )
+            .when_some(self.gate_command_message, |root, message| {
+                root.child(div().absolute().top_0().left_0().child(message))
+            })
+            .when(self.first_touch == FirstTouchScreen::Finished, |root| {
+                root.child(self.overlays.clone())
+            });
+
+        if self.first_touch == FirstTouchScreen::Finished {
+            COMMANDS
+                .iter()
+                .fold(root, |root, command| command.install_handler(root, cx))
+        } else {
+            root
+        }
+    }
+}
+
+impl YachUserInterface {
+    fn dispatch_pending_events(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let host_events = std::mem::take(&mut self.pending_host_events);
+        let dashboard_events = std::mem::take(&mut self.pending_dashboard_events);
+        let mut chat_events = std::mem::take(&mut self.pending_chat_events);
+        for event in host_events {
+            match event {
+                HostEvent::Chat(event) => chat_events.push(event),
+                HostEvent::Dismissed => {
+                    if window.focused(cx).is_none() {
+                        window.focus(&self.workspace_focus_handle, cx);
+                    }
+                }
+                HostEvent::ExecuteCommand(command_id, context) => {
+                    self.pending_command_context = Some(context.clone());
+                    if !dispatch_registered_command(command_id, window, cx) {
+                        self.pending_command_context = None;
+                    }
+                }
+                HostEvent::SettingsPresented => {}
+                HostEvent::OpenTicket(ticket) => self.open_ticket(&ticket, window, cx),
+                HostEvent::OpenProjectFlyover(id) => self.open_project_flyover(id, window, cx),
+                HostEvent::OpenProjectManage(id) => {
+                    self.open_project(id, window, cx);
+                    if let Some(project) = &self.project_view {
+                        project.update(cx, |project, cx| project.open_tab(ProjectTab::Manage, cx));
+                    }
+                }
+                HostEvent::ArchiveTicket(id) => crate::ticket::commands::confirm_archive(self, id, None, window, cx),
+                HostEvent::OpenProjectTerrain(id) => {
+                    self.open_project(id, window, cx);
+                    if let Some(project) = &self.project_view {
+                        project.update(cx, |project, cx| project.open_tab(ProjectTab::Machines, cx));
+                    }
+                }
+                HostEvent::OpenSession(id) => {
+                    self.open_session_in_chat(id, window, cx);
+                }
+                HostEvent::OpenRecentChat(id, generation, chat_generation) => {
+                    if self.workspace == Workspace::Chat
+                        && self.workspace_generation == generation
+                        && self.chat.as_ref().is_some_and(|chat| {
+                            let chat = chat.read(cx);
+                            chat.current_session().is_none() && chat.workspace_open_generation() == chat_generation
+                        })
+                    {
+                        self.open_session_in_chat(id, window, cx);
+                    }
+                }
+                HostEvent::CelebrationPresented(_) => {}
+                HostEvent::CelebrationOpen(number) => {
+                    let id = self.celebration_project.take();
+                    if let Some(room) = WorkshopRoom::of_bill(number) {
+                        self.open_workshop(WorkshopDestination::Researcher(room), cx);
+                    } else if let Some(id) = id {
+                        self.open_project(id, window, cx);
+                        if let Some(project) = &self.project_view
+                            && let Some(tab) = bill_tab(number)
+                        {
+                            project.update(cx, |project, cx| project.open_tab(tab, cx));
+                        }
+                    }
+                }
+                HostEvent::CelebrationSonya => {
+                    let id = self.celebration_project.take();
+                    if let Some(id) = id {
+                        self.open_project(id, window, cx);
+                        if let Some(project) = &self.project_view {
+                            project.update(cx, |project, cx| project.open_tab(ProjectTab::Manage, cx));
+                        }
+                    } else {
+                        self.select_workspace(Workspace::Chat, cx);
+                    }
+                }
+            }
+        }
+        for event in dashboard_events {
+            match event {
+                DashboardEvent::OpenProject(project) => self.open_project(project, window, cx),
+                DashboardEvent::ProjectSelected(project) => {
+                    if self.workspace == Workspace::Dashboard {
+                        self.command_context = project
+                            .map(CommandContext::Project)
+                            .unwrap_or(CommandContext::None);
+                        let context = self.command_context.clone();
+                        self.overlays
+                            .update(cx, |host, cx| host.set_command_context(context, cx));
+                        // The status bar shows the selected project's path and branch.
+                        cx.notify();
+                    }
+                }
+                DashboardEvent::OpenTicketPage(ticket_id) => {
+                    if let Some(domains) = self.runtime_services.domains.clone() {
+                        let runtime = domains.runtime.clone();
+                        let task = runtime.spawn(async move {
+                            dispatch_get_ticket(&domains.requests, GetTicketInput { ticket_id }).await
+                        });
+                        cx.spawn(async move |shell, cx| {
+                            if let Ok(Ok(output)) = task.await {
+                                let _ = shell.update(cx, |shell, cx| {
+                                    shell
+                                        .pending_host_events
+                                        .push(HostEvent::OpenTicket(output.ticket));
+                                    cx.notify();
+                                });
+                            }
+                        })
+                        .detach();
+                    }
+                }
+                DashboardEvent::OpenTicket(ticket) => {
+                    self.overlays
+                        .update(cx, |host, cx| host.open_ticket_flyover(ticket, window, cx));
+                    cx.notify();
+                }
+                DashboardEvent::BuildOpenTicket { ticket, launch_failed } => {
+                    if launch_failed {
+                        self.gate_command_message = Some(just_do_it_labels::LAUNCH_FAILED);
+                    }
+                    self.overlays
+                        .update(cx, |host, cx| host.open_ticket_flyover(ticket, window, cx));
+                    cx.notify();
+                }
+                DashboardEvent::ProviderSaveFailed => {
+                    self.gate_command_message = Some(just_do_it_labels::PROVIDER_SAVE_FAILED);
+                    cx.notify();
+                }
+                DashboardEvent::ChooseProvider {
+                    project,
+                    title,
+                    instruction,
+                    creation_key,
+                    completion,
+                } => {
+                    just_do_it::begin_seeded(
+                        self,
+                        project,
+                        just_do_it::Seed {
+                            title,
+                            instruction,
+                            creation_key,
+                            completion,
+                        },
+                        window,
+                        cx,
+                    );
+                }
+                DashboardEvent::OpenSession(id) => self.open_session_in_chat(id, window, cx),
+                DashboardEvent::OpenCommandPalette => {
+                    if self.workspace == Workspace::Dashboard {
+                        self.command_context = self
+                            .dashboard
+                            .read(cx)
+                            .selected_project()
+                            .map(CommandContext::Project)
+                            .unwrap_or(CommandContext::None);
+                        let context = self.command_context.clone();
+                        self.overlays
+                            .update(cx, |host, cx| host.set_command_context(context, cx));
+                    }
+                    self.toggle_overlay(Overlay::CommandPalette, window, cx)
+                }
+            }
+        }
+        for event in chat_events {
+            match event {
+                ChatPageEvent::OpenDashboard => self.select_workspace(Workspace::Dashboard, cx),
+                ChatPageEvent::OpenProject(id) => self.open_project(id, window, cx),
+                ChatPageEvent::ExecuteCommand(command_id, context) => {
+                    self.pending_command_context = Some(context);
+                    if !dispatch_registered_command(command_id, window, cx) {
+                        self.pending_command_context = None;
+                    }
+                }
+                ChatPageEvent::OpenProjectManage(id) => {
+                    self.open_project(id, window, cx);
+                    if let Some(project) = &self.project_view {
+                        project.update(cx, |project, cx| project.open_tab(ProjectTab::Manage, cx));
+                    }
+                }
+                ChatPageEvent::OpenDiscussSettings => self.open_overlay(Overlay::ApplicationSettings, window, cx),
+                ChatPageEvent::OpenWorkshopResponses => {
+                    self.open_workshop(WorkshopDestination::Team(TeamSegment::Responses), cx);
+                }
+                ChatPageEvent::TakeBack(id) => self.take_back_session(id, cx),
+                ChatPageEvent::OpenTicket(ticket) => self.open_ticket(&ticket, window, cx),
+            }
+        }
+        let myself_events = std::mem::take(&mut self.pending_myself_events);
+        for event in myself_events {
+            match event {
+                MyselfEvent::Close => self.overlays.update(cx, |host, _| host.dismiss()),
+                MyselfEvent::AllBills => {
+                    self.overlays
+                        .update(cx, |host, cx| host.open_all_bills(window, cx));
+                    cx.notify();
+                }
+                MyselfEvent::Settings => self.toggle_overlay(Overlay::ApplicationSettings, window, cx),
+                MyselfEvent::OpenReceivedStories(id) => self.open_project_records(id, window, cx),
+            }
+        }
+    }
+}
+
+fn bill_tab(number: BillNumber) -> Option<ProjectTab> {
+    match number {
+        BillNumber::Bill01 | BillNumber::Bill02r => Some(ProjectTab::Changes),
+        BillNumber::Bill02s => Some(ProjectTab::Context),
+        BillNumber::Bill02c => Some(ProjectTab::Machines),
+        BillNumber::Bill03Stages
+        | BillNumber::Bill03Tasks
+        | BillNumber::Bill03Publication
+        | BillNumber::Bill03Context
+        | BillNumber::Bill03Terrain => None,
+    }
+}

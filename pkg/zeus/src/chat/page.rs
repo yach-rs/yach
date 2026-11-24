@@ -1,0 +1,2166 @@
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    mem,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+
+use aves::bus::BusRpcContext;
+use aves::flow::FlowExecutionId;
+use corv::{
+    DiscussConfigOption, DiscussError, DiscussSessionId, DiscussSessionInfo, DiscussSessionModes, DiscussStreamEvent,
+    DiscussSubagentRecord, ProviderRuntimeState, SetSessionModeInput, dispatch_set_session_mode,
+};
+use gpui::{
+    AnyElement, AnyView, App, AsyncWindowContext, Context, Div, Entity, EventEmitter, FocusHandle, IntoElement,
+    KeyDownEvent, ParentElement as _, Render, SharedString, SharedUri, StyleRefinement, Subscription, Task, WeakEntity,
+    Window, div, prelude::*, px, relative,
+};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _, WindowExt,
+    button::{ButtonVariant, ButtonVariants as _},
+    input::{InputEvent, InputState},
+    select::{SearchableVec, SelectEvent, SelectItem, SelectState},
+};
+use tokio::{
+    runtime::Handle,
+    sync::{oneshot, watch},
+};
+
+use hades::ticket::{
+    ApproveStageInput, GetTicketDetailInput, ProjectId, SequenceDefinition, TicketId, TicketState,
+    dispatch_get_ticket_detail,
+};
+use hermes::{BridgeError, DiscussBridge, SessionRevision, SessionSnapshot};
+
+use {
+    crate::application::theme::ticket_heading, crate::chat::composer::Composer, crate::chat::composer::ComposerEvent,
+    crate::chat::fullscreen::FullscreenContent, crate::chat::fullscreen::FullscreenEvent,
+    crate::chat::fullscreen::FullscreenView, crate::chat::reading::AssistantReadingView,
+    crate::chat::requests::RequestsEvent, crate::chat::requests::RequestsView, crate::chat::todos_rail::TodosRail,
+    crate::chat::tool_rail::PanelClick, crate::chat::tool_rail::SubagentSide, crate::chat::tool_rail::SubagentSwitch,
+    crate::chat::tool_rail::render_panel, crate::chat::tool_rail::render_tool_details,
+    crate::chat::transcript::HistoryLoad, crate::chat::transcript::TranscriptAction,
+    crate::chat::transcript::TranscriptControls, crate::chat::transcript::TranscriptExpansion,
+    crate::chat::transcript::TranscriptInputs, crate::chat::transcript::TranscriptPane,
+    crate::chat::transcript::TranscriptUiAction, crate::chat::transcript::TranscriptUiHandler,
+    crate::chat::view_model::AcknowledgedUserTurn, crate::chat::view_model::AdvertisedCommand,
+    crate::chat::view_model::DispatchProjection, crate::chat::view_model::TranscriptItem,
+    crate::chat::view_model::TranscriptProjection, crate::chat::view_model::TurnIdentity,
+    crate::commands::CommandContext, crate::components::Button, crate::components::Destination,
+    crate::components::layout::info_bar, crate::components::layout::page_header,
+    crate::components::marks::compact_track_window,
+    crate::components::nav_button, crate::components::project_store::ProjectStore, crate::labels::chat as labels,
+    crate::labels::tickets_commands as command_labels, crate::labels::tickets_ui as ticket_labels,
+    crate::project::flyover::ProjectFlyover, crate::project::flyover::ProjectFlyoverEvent,
+    crate::settings::store::AssistantReadingSettings, crate::ticket::TicketFlyover, crate::ticket::TicketFlyoverEvent,
+    crate::ticket::TicketPageEvent, crate::ticket::commands::gate_controls, crate::ticket::commands::stage_run,
+};
+
+mod agent_menu;
+mod header;
+mod input_area;
+mod lifecycle;
+mod model_menu;
+mod response_save;
+mod session_details;
+mod tabs;
+
+use agent_menu::AgentMenu;
+use model_menu::ModelMenu;
+
+/// Reading width below which supplemental content moves out to the page's free space.
+const SIDEBAR_OUTSIDE_BELOW: f32 = 0.6;
+/// The detached sidebar stops this far from the page's right edge.
+const SIDEBAR_EDGE: f32 = 8.0;
+
+struct SessionSurface {
+    todos: HashMap<DiscussSessionId, Entity<TodosRail>>,
+    bridge: DiscussBridge,
+    runtime: Handle,
+    requests: Option<Entity<RequestsView>>,
+    _requests_events: Option<Subscription>,
+    requests_snapshot: Option<(DiscussSessionId, Vec<Arc<DiscussStreamEvent>>)>,
+    fullscreen: Option<Entity<FullscreenView>>,
+    _fullscreen_events: Option<Subscription>,
+    focus_before_fullscreen: Option<FocusHandle>,
+    page_focus: FocusHandle,
+    restore_fullscreen_focus: bool,
+    reading_view: Entity<AssistantReadingView>,
+    reading_open: bool,
+    assistant_reading: AssistantReadingSettings,
+    /// The reading settings' watch, handed to a ticket docked in the sidebar.
+    reading_receiver: watch::Receiver<AssistantReadingSettings>,
+    _assistant_reading_watch: Task<()>,
+}
+
+fn session_title(session: &DiscussSessionInfo) -> &str {
+    let title = session
+        .display_title
+        .as_deref()
+        .filter(|title| !title.is_empty())
+        .unwrap_or(&session.session_name);
+    for researcher in [
+        hades::user::Researcher::Phases,
+        hades::user::Researcher::Context,
+        hades::user::Researcher::Machines,
+    ] {
+        if title == researcher.stable_name() {
+            return crate::labels::workshop::researcher_name(researcher);
+        }
+    }
+    title
+}
+
+impl SessionSurface {
+    fn new(
+        bridge: DiscussBridge,
+        runtime: Handle,
+        context: BusRpcContext,
+        mut assistant_reading: watch::Receiver<AssistantReadingSettings>,
+        cx: &mut Context<ChatPage>,
+    ) -> Self {
+        let settings = assistant_reading.borrow_and_update().clone();
+        let reading_runtime = runtime.clone();
+        let reading_context = context.clone();
+        let reading_watch = assistant_reading.clone();
+        let reading_receiver = assistant_reading.clone();
+        let reading_view = cx.new(|cx| AssistantReadingView::new(reading_runtime, reading_context, reading_watch, cx));
+        let assistant_reading_watch = cx.spawn(async move |weak, app| {
+            while assistant_reading.changed().await.is_ok() {
+                let settings = assistant_reading.borrow_and_update().clone();
+                if weak
+                    .update(app, |page, cx| {
+                        page.surface.assistant_reading = settings.clone();
+                        for composer in page.composers.values() {
+                            composer
+                                .view
+                                .update(cx, |view, cx| view.update_settings(settings.clone(), cx));
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Self {
+            todos: HashMap::new(),
+            bridge,
+            runtime,
+            requests: None,
+            _requests_events: None,
+            requests_snapshot: None,
+            fullscreen: None,
+            _fullscreen_events: None,
+            focus_before_fullscreen: None,
+            page_focus: cx.focus_handle(),
+            restore_fullscreen_focus: false,
+            reading_view,
+            reading_open: false,
+            assistant_reading: settings,
+            reading_receiver,
+            _assistant_reading_watch: assistant_reading_watch,
+        }
+    }
+
+    fn render_requests(
+        &mut self,
+        id: DiscussSessionId,
+        window: &mut Window,
+        cx: &mut Context<ChatPage>,
+    ) -> Entity<RequestsView> {
+        let pending = self
+            .bridge
+            .session_snapshot(id)
+            .ok()
+            .flatten()
+            .map(|session| session.pending)
+            .unwrap_or_default();
+        let changed = self
+            .requests_snapshot
+            .as_ref()
+            .is_none_or(|(session, previous)| {
+                *session != id
+                    || previous.len() != pending.len()
+                    || previous
+                        .iter()
+                        .zip(&pending)
+                        .any(|(old, new)| !Arc::ptr_eq(old, new))
+            });
+        let view = if let Some(view) = self.requests.clone() {
+            if changed {
+                view.update(cx, |view, cx| view.update_pending(Some(id), &pending, window, cx));
+            }
+            view
+        } else {
+            let bridge = self.bridge.clone();
+            let runtime = self.runtime.clone();
+            let view = cx.new(|cx| RequestsView::new(bridge, runtime, Some(id), &pending, window, cx));
+            self._requests_events = Some(cx.subscribe(&view, |_, _, RequestsEvent::Acknowledged, cx| cx.notify()));
+            view
+        };
+        self.requests = Some(view.clone());
+        self.requests_snapshot = Some((id, pending));
+        view
+    }
+
+    fn content_expansion(
+        &mut self,
+        session: DiscussSessionId,
+        expansion: TranscriptExpansion,
+        cx: &mut Context<ChatPage>,
+    ) {
+        let owner = match &expansion {
+            TranscriptExpansion::Table { session, .. } | TranscriptExpansion::Image { session, .. } => *session,
+        };
+        if owner != session {
+            return;
+        }
+        let content = match expansion {
+            TranscriptExpansion::Table { data, .. } => FullscreenContent::Table(data),
+            TranscriptExpansion::Image { source, .. } => FullscreenContent::Image(SharedUri::from(source)),
+        };
+        let view = cx.new(|cx| FullscreenView::new(content, cx));
+        self._fullscreen_events = Some(cx.subscribe(&view, |page, _, event, cx| match event {
+            FullscreenEvent::Close => page.surface.close_fullscreen(cx),
+        }));
+        self.fullscreen = Some(view);
+        cx.notify();
+    }
+
+    fn close_fullscreen(&mut self, cx: &mut Context<ChatPage>) {
+        self.fullscreen = None;
+        self._fullscreen_events = None;
+        self.restore_fullscreen_focus = true;
+        cx.notify();
+    }
+
+    fn fullscreen_for_render(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<ChatPage>,
+    ) -> Option<Entity<FullscreenView>> {
+        if self.restore_fullscreen_focus {
+            let focus = self
+                .focus_before_fullscreen
+                .take()
+                .unwrap_or_else(|| self.page_focus.clone());
+            window.focus(&focus, cx);
+            self.restore_fullscreen_focus = false;
+        }
+        if self.fullscreen.is_none() {
+            self.focus_before_fullscreen = window.focused(cx);
+        }
+        self.fullscreen.clone()
+    }
+}
+
+enum ProviderLoad {
+    Loading,
+    Failed(Arc<DiscussError>),
+    Ready(Vec<ProviderRuntimeState>),
+}
+
+enum SessionListLoad {
+    Loading,
+    Failed(Arc<DiscussError>),
+    Ready(Vec<DiscussSessionInfo>),
+}
+
+struct ComposerEntry {
+    view: Entity<Composer>,
+    _events: Subscription,
+}
+
+#[derive(Default)]
+struct ConfigOptionsLoad {
+    loading: bool,
+    options: Option<Vec<DiscussConfigOption>>,
+    error: Option<Arc<DiscussError>>,
+}
+
+#[derive(Clone)]
+struct OptionChoice {
+    value: String,
+    label: SharedString,
+}
+
+impl SelectItem for OptionChoice {
+    type Value = String;
+
+    fn title(&self) -> SharedString {
+        self.label.clone()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.value
+    }
+}
+
+/// One provider-advertised option bound to its retained Kit select.
+struct OptionSelect {
+    option_id: String,
+    name: String,
+    category: String,
+    current: String,
+    current_label: String,
+    choice_count: usize,
+    state: Entity<SelectState<SearchableVec<OptionChoice>>>,
+    _events: Subscription,
+}
+
+struct RetainedOptions {
+    connection_generation: Option<u64>,
+    options: ConfigOptionsLoad,
+    agent_config_option_id: Option<String>,
+    option_selects: Vec<OptionSelect>,
+    options_generation: u64,
+    options_session_id: Option<DiscussSessionId>,
+    pending_session_agent: Option<(DiscussSessionId, Option<String>)>,
+    session_agent_settings_ready: bool,
+    action_error: Option<Arc<BridgeError>>,
+    provider_save_failed: bool,
+}
+
+/// Retained chat surface and provider-direct session launcher.
+pub(crate) struct ChatPage {
+    bridge: DiscussBridge,
+    runtime: Handle,
+    bus: BusRpcContext,
+    providers: ProviderLoad,
+    providers_generation: u64,
+    provider_action_generation: u64,
+    observed_provider_names: HashSet<String>,
+    observed_ready_generations: HashMap<DiscussSessionId, u64>,
+    /// Last projected revision per session, so a chunk re-syncs only the session it changed.
+    session_revisions: HashMap<DiscussSessionId, SessionRevision>,
+    active_transcript_sessions: HashSet<DiscussSessionId>,
+    sessions: SessionListLoad,
+    tabs: tabs::TabState,
+    /// Chats of archived tickets, left out of the conversations list.
+    archived_sessions: HashSet<DiscussSessionId>,
+    session_menu_open: bool,
+    session_search: Option<Entity<InputState>>,
+    session_search_subscription: Option<Subscription>,
+    session_id: Option<DiscussSessionId>,
+    requested_session: Option<DiscussSessionId>,
+    requested_session_missing: bool,
+    embedded_session: Option<DiscussSessionId>,
+    /// A name that always replaces the session's own, e.g. for the onboarding chat.
+    fixed_title: Option<String>,
+    embedded_read_only: bool,
+    composer_window: Option<AsyncWindowContext>,
+    histories: HashMap<DiscussSessionId, HistoryLoad>,
+    transcripts: HashMap<DiscussSessionId, TranscriptProjection>,
+    transcript_controls: HashMap<DiscussSessionId, TranscriptControls>,
+    /// Per-session transcript scroll position, kept so the view can follow new messages.
+    /// Cached transcript views; redrawn when this page notifies, not when the composer does.
+    transcript_panes: HashMap<DiscussSessionId, Entity<TranscriptPane>>,
+    reconnect_errors: HashMap<DiscussSessionId, Arc<BridgeError>>,
+    created_sessions: HashSet<DiscussSessionId>,
+    pending_new_defaults: HashMap<DiscussSessionId, lifecycle::PendingNewDefaults>,
+    pending_session_agent: Option<(DiscussSessionId, Option<String>)>,
+    session_agent_settings_ready: bool,
+    restored_session_agents: HashMap<DiscussSessionId, u64>,
+    /// Sessions a harness is driving after Continue in; their input stays read-only until taken back.
+    harness_driven: HashSet<DiscussSessionId>,
+    take_back_failed: bool,
+    /// The model menu drawn in every composer's footer, mirroring the bound session.
+    model_menu: Entity<ModelMenu>,
+    agent_menu: Entity<AgentMenu>,
+    agent_config_option_id: Option<String>,
+    composers: HashMap<DiscussSessionId, ComposerEntry>,
+    workshop_visible: bool,
+    selecting_provider: bool,
+    session_before_new_session: Option<DiscussSessionId>,
+    launch_error: Option<Arc<BridgeError>>,
+    provider_save_failed: bool,
+    launching: bool,
+    rename_input: Option<Entity<InputState>>,
+    rename_input_session: Option<DiscussSessionId>,
+    rename_subscription: Option<Subscription>,
+    rename_draft: String,
+    rename_open: bool,
+    conversation_menu_open: bool,
+    /// Line sent once if the bound session's saved history loads empty.
+    opening_line: Option<&'static str>,
+    /// Project and ticket of each saved session that is a ticket stage's session.
+    session_links: HashMap<DiscussSessionId, header::SessionLink>,
+    /// Project ID and name of each Sonya project chat.
+    project_links: HashMap<DiscussSessionId, (ProjectId, String)>,
+    /// Each provider's image folder, from Yach's chat-provider settings.
+    image_dirs: BTreeMap<String, PathBuf>,
+    option_selects: Vec<OptionSelect>,
+    mode_cache: HashMap<DiscussSessionId, (u64, Option<DiscussSessionModes>)>,
+    mode_loading: HashMap<DiscussSessionId, u64>,
+    mode_select: Option<(DiscussSessionId, OptionSelect)>,
+    rename_in_flight: bool,
+    action_error: Option<Arc<BridgeError>>,
+    workspace_open_error: Option<String>,
+    histories_generation: u64,
+    history_requests: HashMap<DiscussSessionId, u64>,
+    sessions_generation: u64,
+    options_generation: u64,
+    options_sequence: u64,
+    options_connection_generation: Option<u64>,
+    options_session_id: Option<DiscussSessionId>,
+    options: ConfigOptionsLoad,
+    retained_options: HashMap<DiscussSessionId, RetainedOptions>,
+    surface: SessionSurface,
+    workshop_domains: Option<crate::application::shell::services::DomainServices>,
+    _workshop_watch: Task<()>,
+    response_save: Option<response_save::PendingResponseSave>,
+    response_form: Option<(TurnIdentity, Entity<response_save::ResponseSaveForm>)>,
+    response_form_events: Option<Subscription>,
+    _bridge_watch: Task<()>,
+    _project_store: Option<Subscription>,
+    /// The project details docked in the sidebar, opened from the about bar.
+    project_panel: Option<Entity<ProjectFlyover>>,
+    _project_panel_events: Option<Subscription>,
+    /// The ticket docked in the sidebar, opened from the about bar.
+    ticket_panel: Option<Entity<TicketFlyover>>,
+    _ticket_panel_events: Option<Subscription>,
+    /// The ticket whose current stage the about bar is approving.
+    approving: Option<TicketId>,
+    /// Why the about bar's last Approve for this ticket did not go through.
+    approve_error: Option<(TicketId, &'static str)>,
+}
+
+/// Whether the shown session's connection to its provider is up.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionConnection {
+    Ready,
+    Starting,
+    Lost,
+}
+
+/// The about bar's session links: the link-back icons, then the named detail buttons.
+struct SessionLinks {
+    back: [AnyElement; 2],
+    details: Vec<AnyElement>,
+}
+
+/// The shown conversation as the application status bar reports it.
+pub(crate) struct ShownSession {
+    pub(crate) harness: String,
+    pub(crate) id: DiscussSessionId,
+    pub(crate) connection: SessionConnection,
+    /// The connection's state in words, for the status bar's tooltip.
+    pub(crate) phase: &'static str,
+}
+
+#[derive(Clone)]
+pub(crate) enum ChatPageEvent {
+    /// Navigate to the dashboard workspace.
+    OpenDashboard,
+    /// Navigate to the associated project workspace.
+    OpenProject(ProjectId),
+    /// Run a registered command a docked project panel asked for.
+    ExecuteCommand(&'static str, CommandContext),
+    /// Open the project page on its Manage tab.
+    OpenProjectManage(ProjectId),
+    OpenDiscussSettings,
+    /// Open the Workshop's saved responses.
+    OpenWorkshopResponses,
+    /// Return a harness-driven session to Yach.
+    TakeBack(DiscussSessionId),
+    /// Open the ticket a saved session belongs to.
+    OpenTicket(Box<hades::ticket::Ticket>),
+}
+
+impl EventEmitter<ChatPageEvent> for ChatPage {}
+
+impl ChatPage {
+    fn retain_session_state(&mut self, id: DiscussSessionId) {
+        self.retained_options.insert(
+            id,
+            RetainedOptions {
+                connection_generation: self.options_connection_generation.or_else(|| {
+                    self.bridge
+                        .session_snapshot(id)
+                        .ok()
+                        .flatten()
+                        .map(|session| session.connection_generation)
+                }),
+                options: mem::take(&mut self.options),
+                agent_config_option_id: self.agent_config_option_id.take(),
+                option_selects: mem::take(&mut self.option_selects),
+                options_generation: self.options_generation,
+                options_session_id: self.options_session_id.take(),
+                pending_session_agent: self.pending_session_agent.take(),
+                session_agent_settings_ready: mem::take(&mut self.session_agent_settings_ready),
+                action_error: self.action_error.take(),
+                provider_save_failed: mem::take(&mut self.provider_save_failed),
+            },
+        );
+    }
+
+    fn retained_generation_changed(&self, id: DiscussSessionId) -> bool {
+        if self.history_requests.contains_key(&id) {
+            return false;
+        }
+        let previous = self.restored_session_agents.get(&id).copied().or_else(|| {
+            self.retained_options
+                .get(&id)
+                .and_then(|state| state.connection_generation)
+        });
+        previous.is_some_and(|generation| {
+            self.bridge
+                .session_snapshot(id)
+                .ok()
+                .flatten()
+                .is_some_and(|session| session.connection_generation != generation)
+        })
+    }
+
+    fn bind_session_state(&mut self, id: DiscussSessionId) -> bool {
+        let Some(state) = self.retained_options.remove(&id) else {
+            return false;
+        };
+        self.options = state.options;
+        self.agent_config_option_id = state.agent_config_option_id;
+        self.option_selects = state.option_selects;
+        self.options_generation = state.options_generation;
+        self.options_connection_generation = state.connection_generation;
+        self.options_session_id = state.options_session_id;
+        self.pending_session_agent = state.pending_session_agent;
+        self.session_agent_settings_ready = state.session_agent_settings_ready;
+        self.action_error = state.action_error;
+        self.provider_save_failed = state.provider_save_failed;
+        true
+    }
+
+    /// Temporarily binds the owning session and restores the selected presentation before returning.
+    fn with_session_state(
+        &mut self,
+        id: DiscussSessionId,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Self, &mut Context<Self>),
+    ) {
+        if self.session_id == Some(id) {
+            f(self, cx);
+            return;
+        }
+        if !self.retained_options.contains_key(&id) {
+            return;
+        }
+        let active = self.session_id;
+        if let Some(active) = active {
+            self.retain_session_state(active);
+        }
+        self.session_id = Some(id);
+        self.bind_session_state(id);
+        f(self, cx);
+        self.retain_session_state(id);
+        self.session_id = active;
+        if let Some(active) = active {
+            self.bind_session_state(active);
+        }
+    }
+
+    fn set_workshop_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.workshop_visible = visible;
+        for composer in self.composers.values() {
+            composer
+                .view
+                .update(cx, |view, cx| view.set_workshop_visible(visible, cx));
+        }
+    }
+
+    fn providers_for_render(&self) -> Vec<ProviderRuntimeState> {
+        let ProviderLoad::Ready(providers) = &self.providers else {
+            return Vec::new();
+        };
+        let Ok(snapshot) = self.bridge.snapshot() else {
+            return providers.clone();
+        };
+        providers
+            .iter()
+            .map(|configured| {
+                snapshot
+                    .providers
+                    .iter()
+                    .find(|runtime| runtime.provider_name == configured.provider_name)
+                    .cloned()
+                    .unwrap_or_else(|| configured.clone())
+            })
+            .collect()
+    }
+
+    /// The session shown, or the one still loading after a request to open it.
+    pub(crate) fn current_session(&self) -> Option<DiscussSessionId> {
+        self.session_id.or(self.requested_session)
+    }
+
+    /// Focuses the selected input only when it is part of the displayed session.
+    pub(crate) fn focus_selected_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.surface.fullscreen.is_some()
+            || self.selecting_provider
+            || self.requested_session.is_some()
+            || self.requested_session_missing
+        {
+            return;
+        }
+        let Some(id) = self.session_id else { return };
+        if self.read_only(id) || !self.session_attached(id) {
+            return;
+        }
+        if let Some(composer) = self.composers.get(&id) {
+            composer
+                .view
+                .update(cx, |composer, cx| composer.focus_input(window, cx));
+        }
+    }
+
+    fn session_attached(&self, id: DiscussSessionId) -> bool {
+        self.created_sessions.contains(&id)
+            || self
+                .bridge
+                .session_snapshot(id)
+                .ok()
+                .flatten()
+                .is_some_and(|session| !session.is_inspector)
+    }
+
+    pub(crate) fn workspace_open_generation(&self) -> u64 {
+        self.provider_action_generation
+    }
+
+    pub(crate) fn set_workspace_open_error(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+        self.workspace_open_error = error;
+        cx.notify();
+    }
+
+    /// Opens a subagent's read-only session in the sidebar; the sidebar shows one item, so tool, project
+    /// and ticket details close.
+    fn open_subagent(&mut self, session: DiscussSessionId, capture_id: &str, cx: &mut Context<Self>) {
+        if let Some(controls) = self.transcript_controls.get_mut(&session) {
+            controls.close_tool();
+        }
+        self.close_sidebar_panels();
+        if let Some(entry) = self.composers.get(&session) {
+            entry
+                .view
+                .update(cx, |composer, cx| composer.open_subagent(capture_id, cx));
+        }
+        cx.notify();
+    }
+
+    /// Shows the tool call that launched a subagent in place of the subagent's chat.
+    fn show_subagent_tool(&mut self, session: DiscussSessionId, capture_id: &str, cx: &mut Context<Self>) {
+        let record = self.composers.get(&session).and_then(|entry| {
+            entry
+                .view
+                .read(cx)
+                .subagent_records()
+                .into_iter()
+                .find(|record| record.capture_id == capture_id)
+        });
+        let identity = record
+            .as_ref()
+            .and_then(|record| self.transcripts.get(&session)?.tool_identity(record));
+        if let Some(entry) = self.composers.get(&session) {
+            entry
+                .view
+                .update(cx, |composer, cx| composer.navigation_away(cx));
+        }
+        if let Some(identity) = identity {
+            self.transcript_controls
+                .entry(session)
+                .or_default()
+                .select_tool(identity);
+        }
+        cx.notify();
+    }
+
+    /// Closes the tool or subagent panel.
+    fn close_supplemental(&mut self, session: DiscussSessionId, cx: &mut Context<Self>) {
+        if let Some(controls) = self.transcript_controls.get_mut(&session) {
+            controls.close_tool();
+        }
+        if let Some(entry) = self.composers.get(&session) {
+            entry
+                .view
+                .update(cx, |composer, cx| composer.navigation_away(cx));
+        }
+        cx.notify();
+    }
+
+    /// Clears the sidebar before a docked panel takes it: tool details, a subagent session and the
+    /// other docked panel.
+    fn clear_sidebar_for_panel(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = self.session_id {
+            if let Some(controls) = self.transcript_controls.get_mut(&session) {
+                controls.close_tool();
+            }
+            if let Some(entry) = self.composers.get(&session) {
+                entry
+                    .view
+                    .update(cx, |composer, cx| composer.navigation_away(cx));
+            }
+        }
+        self.close_sidebar_panels();
+    }
+
+    /// Docks the project's details in the sidebar, closing whatever the sidebar showed.
+    fn open_project_panel(&mut self, project: ProjectId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(domains) = self.workshop_domains.clone() else {
+            return;
+        };
+        let reuse = self
+            .project_panel
+            .as_ref()
+            .filter(|panel| panel.read(cx).project_id() == &project)
+            .cloned();
+        let events = reuse.as_ref().and(self._project_panel_events.take());
+        self.clear_sidebar_for_panel(cx);
+        if let (Some(panel), Some(events)) = (reuse, events) {
+            self.project_panel = Some(panel);
+            self._project_panel_events = Some(events);
+            cx.notify();
+            return;
+        }
+        let bridge = self.bridge.clone();
+        let panel = cx.new(|cx| {
+            let mut panel = ProjectFlyover::new(project, domains, bridge, None, window, cx);
+            panel.dock(cx);
+            panel
+        });
+        self._project_panel_events = Some(cx.subscribe(&panel, |this, _, event, cx| {
+            match event {
+                ProjectFlyoverEvent::DismissRequested => this.close_sidebar_panels(),
+                ProjectFlyoverEvent::ExecuteCommand(id, context) => {
+                    cx.emit(ChatPageEvent::ExecuteCommand(id, context.clone()))
+                }
+                ProjectFlyoverEvent::OpenManage(id) => cx.emit(ChatPageEvent::OpenProjectManage(id.clone())),
+            }
+            cx.notify();
+        }));
+        self.project_panel = Some(panel);
+        cx.notify();
+    }
+
+    /// Docks the ticket in the sidebar, closing whatever the sidebar showed.
+    fn open_ticket_panel(&mut self, ticket: TicketId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(domains) = self.workshop_domains.clone() else {
+            return;
+        };
+        let reuse = self
+            .ticket_panel
+            .as_ref()
+            .filter(|panel| panel.read(cx).ticket_id() == &ticket)
+            .cloned();
+        let events = reuse.as_ref().and(self._ticket_panel_events.take());
+        self.clear_sidebar_for_panel(cx);
+        if let (Some(panel), Some(events)) = (reuse, events) {
+            self.ticket_panel = Some(panel);
+            self._ticket_panel_events = Some(events);
+            cx.notify();
+            return;
+        }
+        let bridge = self.bridge.clone();
+        let reading = self.surface.reading_receiver.clone();
+        let panel = cx.new(|cx| {
+            let mut panel = TicketFlyover::new(ticket, domains, bridge, reading, None, window, cx);
+            panel.dock(cx);
+            panel
+        });
+        self._ticket_panel_events = Some(cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
+            match event {
+                TicketFlyoverEvent::DismissRequested => this.close_sidebar_panels(),
+                TicketFlyoverEvent::OpenTicket(ticket) => cx.emit(ChatPageEvent::OpenTicket(Box::new(ticket.clone()))),
+                TicketFlyoverEvent::Page(TicketPageEvent::Chat(event)) => cx.emit(event.clone()),
+                TicketFlyoverEvent::Page(TicketPageEvent::Dashboard) => cx.emit(ChatPageEvent::OpenDashboard),
+                TicketFlyoverEvent::Page(TicketPageEvent::ExecuteCommand(id, context)) => {
+                    cx.emit(ChatPageEvent::ExecuteCommand(id, context.clone()))
+                }
+                TicketFlyoverEvent::Page(TicketPageEvent::OpenSession(id)) => {
+                    this.open_existing_session(*id, window, cx)
+                }
+                TicketFlyoverEvent::Page(TicketPageEvent::OpenProject(id)) => {
+                    this.open_project_panel(id.clone(), window, cx)
+                }
+                TicketFlyoverEvent::Page(TicketPageEvent::NavigateProject(id)) => {
+                    cx.emit(ChatPageEvent::OpenProject(id.clone()))
+                }
+            }
+            cx.notify();
+        }));
+        self.ticket_panel = Some(panel);
+        cx.notify();
+    }
+
+    fn close_sidebar_panels(&mut self) {
+        if let Some(id) = self.session_id {
+            self.surface.todos.remove(&id);
+        }
+        self.project_panel = None;
+        self._project_panel_events = None;
+        self.ticket_panel = None;
+        self._ticket_panel_events = None;
+    }
+
+    /// The shown conversation's harness, ID and connection, for the application status bar.
+    pub(crate) fn shown_session(&self) -> Option<ShownSession> {
+        let id = self.session_id.filter(|_| {
+            !self.selecting_provider && self.requested_session.is_none() && !self.requested_session_missing
+        })?;
+        let harness = self.session_info(id)?.agent_name.clone();
+        let snapshot = self.bridge.session_snapshot(id).ok().flatten();
+        let (connection, phase) = match &snapshot {
+            None => (SessionConnection::Starting, labels::STATUS_CONNECTING),
+            Some(session) if session.connection_failed() => {
+                (SessionConnection::Lost, labels::session_phase(session.phase))
+            }
+            Some(session) if session.is_ready() => (SessionConnection::Ready, labels::session_phase(session.phase)),
+            Some(session) => (SessionConnection::Starting, labels::session_phase(session.phase)),
+        };
+        Some(ShownSession {
+            harness,
+            id,
+            connection,
+            phase,
+        })
+    }
+
+    /// The session's project and ticket for the about bar: plain link-back icons, always present and
+    /// disabled when the session has no such link, then buttons naming them that dock their details in
+    /// the sidebar.
+    fn render_link_buttons(&self, session: DiscussSessionId, cx: &mut Context<Self>) -> SessionLinks {
+        let link = self.session_links.get(&session);
+        let project = self
+            .project_links
+            .get(&session)
+            .cloned()
+            .or_else(|| link.map(|link| (link.ticket().project_id.clone(), link.project_name().to_owned())));
+        let ticket = link.map(header::SessionLink::ticket).cloned();
+        let project_id = project.as_ref().map(|(id, _)| id.clone());
+        let mut ticket_back = Button::new("chat-ticket-page")
+            .ghost()
+            .small()
+            .icon(Icon::new(IconName::File).with_size(px(16.0)))
+            .accessibility_label(ticket_labels::OPEN_FULL_PAGE)
+            .disabled(ticket.is_none());
+        if let Some(ticket) = ticket.clone() {
+            ticket_back = ticket_back
+                .tooltip(ticket_labels::OPEN_FULL_PAGE)
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatPageEvent::OpenTicket(Box::new(ticket.clone())))));
+        }
+        let back = [
+            nav_button("chat-project-page", Destination::Project, ticket_labels::PROJECT_PAGE)
+                .small()
+                .disabled(project_id.is_none())
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    if let Some(id) = project_id.clone() {
+                        cx.emit(ChatPageEvent::OpenProject(id));
+                    }
+                }))
+                .into_any_element(),
+            ticket_back.into_any_element(),
+        ];
+        let project_details = project.map(|(id, name)| {
+            let avatar = ProjectStore::global(cx)
+                .and_then(|store| store.read(cx).identity(&id.0))
+                .map(|identity| identity.read(cx).avatar(18.0, cx));
+            let open = self.project_panel.is_some();
+            Button::new("chat-project-details")
+                .outline()
+                .small()
+                .selected(open)
+                .tooltip(labels::PROJECT_FLYOVER)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .children(avatar)
+                        .child(div().max_w(px(200.0)).truncate().child(name)),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if this.project_panel.is_some() {
+                        this.close_sidebar_panels();
+                        cx.notify();
+                    } else {
+                        this.open_project_panel(id.clone(), window, cx);
+                    }
+                }))
+                .into_any_element()
+        });
+        let ticket_details = ticket.map(|ticket| {
+            let open = self.ticket_panel.is_some();
+            let id = ticket.id.clone();
+            Button::new("chat-ticket-details")
+                .outline()
+                .small()
+                .selected(open)
+                .tooltip(labels::TICKET_FLYOVER)
+                .child(
+                    div()
+                        .max_w(px(280.0))
+                        .truncate()
+                        .child(ticket.title.clone()),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if this.ticket_panel.is_some() {
+                        this.close_sidebar_panels();
+                        cx.notify();
+                    } else {
+                        this.open_ticket_panel(id.clone(), window, cx);
+                    }
+                }))
+                .into_any_element()
+        });
+        let stage = link.map(|link| self.render_stage_overview(link, cx));
+        SessionLinks {
+            back,
+            details: [project_details, ticket_details, stage]
+                .into_iter()
+                .flatten()
+                .collect(),
+        }
+    }
+
+    /// At most four nodes of the ticket's track centred on this session's place, then Approve when this
+    /// session's stage is the current one and a gate follows it.
+    fn render_stage_overview(&self, link: &header::SessionLink, cx: &mut Context<Self>) -> AnyElement {
+        let view = link.view();
+        let rule = || div().flex_none().w(px(1.0)).h_full().bg(cx.theme().border);
+        let mut overview = div().h_full().flex().flex_none().items_center().gap_3().child(rule());
+        if let Some(here) = link.here() {
+            overview = overview.child(compact_track_window(view, here, cx));
+        }
+        let approvable = link.approvable_entry().and_then(|index| {
+            let entry = view.ticket.entries.get(index)?;
+            (view.ticket.state == TicketState::Active && matches!(entry.definition, SequenceDefinition::Stage { .. }))
+                .then_some((entry.stage_number, entry.execution_id))
+        });
+        if let Some((stage, execution)) = approvable {
+            let ticket = view.ticket.id.clone();
+            let project = view.ticket.project_id.clone();
+            let busy = self.approving.as_ref() == Some(&ticket);
+            let error = self
+                .approve_error
+                .as_ref()
+                .filter(|(failed, _)| *failed == ticket)
+                .map(|(_, reason)| *reason);
+            let mut approve = Button::new("chat-stage-approve")
+                .outline()
+                .small()
+                .label(command_labels::APPROVE)
+                .disabled(busy)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.approve_stage(ticket.clone(), project.clone(), stage, execution, cx)
+                }));
+            if let Some(reason) = error {
+                approve = approve.tooltip(reason);
+            }
+            overview = overview.child(approve).children(error.map(|reason| {
+                div()
+                    .text_size(px(12.0))
+                    .text_color(cx.theme().danger)
+                    .child(reason)
+            }));
+        }
+        if let Some((session, entry)) = self
+            .session_id
+            .zip(link.here().and_then(|index| view.ticket.entries.get(index)))
+            && let SequenceDefinition::Stage { stage } = &entry.definition
+        {
+            let ticket = view.ticket.id.clone();
+            let number = entry.stage_number;
+            let name = stage.name.clone().unwrap_or_default();
+            overview = overview
+                .child(rule())
+                .child(
+                    Button::new("chat-todos-rail")
+                        .outline()
+                        .small()
+                        .label(crate::labels::todo::RAIL_BUTTON)
+                        .selected(self.surface.todos.contains_key(&session))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.surface.todos.remove(&session).is_none() {
+                                this.clear_sidebar_for_panel(cx);
+                                if let Some(domains) = this.workshop_domains.clone() {
+                                    let rail =
+                                        cx.new(|cx| TodosRail::new(ticket.clone(), number, name.clone(), domains, cx));
+                                    this.surface.todos.insert(session, rail);
+                                }
+                            }
+                            cx.notify();
+                        })),
+                );
+        }
+        overview.into_any_element()
+    }
+
+    /// Approves the current stage's gate after re-reading the ticket, as the dashboard row does: the
+    /// ticket, stage and execution must still match and the gate must allow approval now.
+    fn approve_stage(
+        &mut self,
+        ticket: TicketId,
+        project: ProjectId,
+        stage: u32,
+        execution: Option<FlowExecutionId>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(domains) = self.workshop_domains.clone() else {
+            return;
+        };
+        self.approving = Some(ticket.clone());
+        self.approve_error = None;
+        let id = ticket.clone();
+        let task = domains.runtime.clone().spawn(async move {
+            let detail = dispatch_get_ticket_detail(&domains.requests, GetTicketDetailInput { ticket_id: id.clone() })
+                .await
+                .map_err(|_| command_labels::LOAD_FAILED)?
+                .detail;
+            let controls = gate_controls(&detail);
+            let current = detail
+                .view
+                .ticket
+                .entries
+                .iter()
+                .find(|entry| entry.stage_number == stage);
+            if detail.view.ticket.project_id != project
+                || controls.stage_number != stage
+                || current.and_then(|entry| entry.execution_id) != execution
+            {
+                return Err(command_labels::UNAVAILABLE);
+            }
+            if !controls.approve_enabled {
+                return Err(controls
+                    .approve_reason
+                    .unwrap_or(command_labels::UNAVAILABLE));
+            }
+            let run = current
+                .and_then(stage_run)
+                .ok_or(command_labels::WORK_NOT_FINISHED)?;
+            domains
+                .ticket
+                .approve_stage(ApproveStageInput {
+                    ticket_id: id,
+                    stage_number: stage,
+                    run,
+                })
+                .await
+                .map_err(|_| command_labels::DECISION_FAILED)
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await.unwrap_or(Err(command_labels::DECISION_FAILED));
+            let _ = weak.update(cx, |this, cx| {
+                this.approving = None;
+                this.approve_error = result.err().map(|reason| (ticket, reason));
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn ensure_composer(
+        &mut self,
+        id: DiscussSessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Composer> {
+        if let Some(entry) = self.composers.get(&id) {
+            return entry.view.clone();
+        }
+        let commands = self.advertised_commands(id);
+        let bridge = self.bridge.clone();
+        let runtime = self.runtime.clone();
+        let settings = self.surface.assistant_reading.clone();
+        let model_menu: AnyView = self.model_menu.clone().into();
+        let agent_menu: AnyView = self.agent_menu.clone().into();
+        let workshop_domains = self.workshop_domains.clone();
+        let workshop_visible = self.workshop_visible;
+        let restoring_agent = self
+            .pending_session_agent
+            .as_ref()
+            .is_some_and(|(session, _)| *session == id);
+        let restored_generation = self.restored_session_agents.get(&id).copied();
+        let view = cx.new(|cx| {
+            let mut composer = Composer::new(id, bridge, runtime, commands, settings, window, cx);
+            if restoring_agent {
+                composer.hold_agent_admission();
+            } else if let Some(generation) = restored_generation {
+                composer.admit_agent_generation(generation, cx);
+            }
+            composer.set_workshop_domains(workshop_domains);
+            composer.set_workshop_visible(workshop_visible, cx);
+            composer.set_leading(vec![agent_menu, model_menu]);
+            composer
+        });
+        let subscription = cx.subscribe(&view, move |this, _, event: &ComposerEvent, cx| match event {
+            ComposerEvent::Expand(expansion) => {
+                let owner = match expansion {
+                    TranscriptExpansion::Table { session, .. } | TranscriptExpansion::Image { session, .. } => *session,
+                };
+                this.surface.content_expansion(owner, expansion.clone(), cx);
+            }
+            ComposerEvent::RetireSession(session_id) => this.remove_session(*session_id, cx),
+            ComposerEvent::Acknowledge(turn) => this.acknowledge_transcript(turn.clone(), cx),
+            ComposerEvent::Timing(timing) => {
+                this.transcripts
+                    .entry(timing.session)
+                    .or_default()
+                    .record_timing(timing.clone());
+                cx.notify();
+            }
+            ComposerEvent::TimingStart(start) => {
+                this.sync_transcript(start.session);
+                this.transcripts
+                    .entry(start.session)
+                    .or_default()
+                    .record_start(start.clone());
+                cx.notify();
+            }
+            ComposerEvent::TimingDiscard(session, generation, dispatch_id) => {
+                if let Some(projection) = this.transcripts.get_mut(session) {
+                    projection.discard_start(*generation, *dispatch_id);
+                }
+                cx.notify();
+            }
+            ComposerEvent::ManageResponses => cx.emit(ChatPageEvent::OpenWorkshopResponses),
+            ComposerEvent::SaveResponse(identity, text) => this.open_response_save(identity.clone(), text.clone(), cx),
+        });
+        self.composers.insert(
+            id,
+            ComposerEntry {
+                view: view.clone(),
+                _events: subscription,
+            },
+        );
+        view
+    }
+
+    fn advertised_commands(&self, id: DiscussSessionId) -> Vec<AdvertisedCommand> {
+        self.transcripts
+            .get(&id)
+            .and_then(|transcript| {
+                transcript.items().iter().rev().find_map(|item| match item {
+                    TranscriptItem::Metadata(DispatchProjection::Commands(commands)) => Some(commands.clone()),
+                    _ => None,
+                })
+            })
+            .unwrap_or_default()
+    }
+
+    fn bridge_changed(&mut self, cx: &mut Context<Self>) {
+        let Ok(snapshot) = self.bridge.snapshot() else {
+            return;
+        };
+        for session in snapshot
+            .sessions
+            .iter()
+            .filter(|session| !session.is_inspector && session.ready_broadcast)
+        {
+            if self.observed_ready_generations.get(&session.id) != Some(&session.connection_generation) {
+                self.observed_ready_generations
+                    .insert(session.id, session.connection_generation);
+                self.load_sessions(cx);
+            }
+        }
+        let runtime_provider_names: HashSet<_> = snapshot
+            .providers
+            .iter()
+            .map(|provider| provider.provider_name.clone())
+            .collect();
+        let provider_names_changed = self.observed_provider_names != runtime_provider_names;
+        let mut changed = provider_names_changed;
+        self.observed_provider_names = runtime_provider_names.clone();
+        let has_unlisted_provider = match &self.providers {
+            ProviderLoad::Ready(providers) => runtime_provider_names.iter().any(|name| {
+                !providers
+                    .iter()
+                    .any(|provider| provider.provider_name == *name)
+            }),
+            ProviderLoad::Loading | ProviderLoad::Failed(_) => !runtime_provider_names.is_empty(),
+        };
+        if provider_names_changed && has_unlisted_provider && !self.selecting_provider {
+            self.load_providers(cx);
+        }
+        if let Some(id) = self.session_id {
+            let needs_restore = self.pending_session_agent.is_none()
+                && !self.pending_new_defaults.contains_key(&id)
+                && self
+                    .restored_session_agents
+                    .get(&id)
+                    .copied()
+                    .or(self.options_connection_generation)
+                    .is_some_and(|generation| {
+                        snapshot
+                            .sessions
+                            .iter()
+                            .any(|session| session.id == id && session.connection_generation != generation)
+                    });
+            if needs_restore {
+                self.retry_restore(id, cx);
+            }
+            self.load_options_if_ready(id, cx);
+        }
+        let deferred: Vec<_> = snapshot
+            .sessions
+            .iter()
+            .filter(|session| !session.is_inspector && session.is_ready() && !session.connection_failed())
+            .filter_map(|session| {
+                let id = session.id;
+                let state = self.retained_options.get(&id)?;
+                let previous = self
+                    .restored_session_agents
+                    .get(&id)
+                    .copied()
+                    .or(state.connection_generation);
+                let generation_current = self.history_requests.contains_key(&id)
+                    || previous.is_none_or(|generation| generation == session.connection_generation);
+                (generation_current
+                    && state.options_session_id == Some(id)
+                    && !state.options.loading
+                    && state.options.options.is_none()
+                    && state.options.error.is_none()
+                    && state.action_error.is_none()
+                    && (state.pending_session_agent.is_none() || state.session_agent_settings_ready))
+                    .then_some(id)
+            })
+            .collect();
+        for id in deferred {
+            self.with_session_state(id, cx, |page, cx| page.load_options_if_ready(id, cx));
+        }
+        let live: HashSet<_> = snapshot.sessions.iter().map(|session| session.id).collect();
+        let before = self.session_revisions.len();
+        self.session_revisions.retain(|id, _| live.contains(id));
+        changed |= self.session_revisions.len() != before;
+        for session in snapshot
+            .sessions
+            .iter()
+            .filter(|session| !session.is_inspector)
+        {
+            let id = session.id;
+            let revision = session.revision();
+            if self.session_revisions.get(&id) == Some(&revision) {
+                continue;
+            }
+            self.session_revisions.insert(id, revision);
+            changed = true;
+            self.sync_session_transcript(session);
+            let commands = self.advertised_commands(id);
+            if let Some(composer) = self.composers.get(&id) {
+                composer
+                    .view
+                    .update(cx, |composer, cx| composer.update_advertised_commands(id, commands, cx));
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn rename_input(
+        &mut self,
+        id: DiscussSessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        let title = self
+            .session_info(id)
+            .map(session_title)
+            .unwrap_or(labels::DEFAULT_SESSION_NAME)
+            .to_owned();
+        if let Some(input) = &self.rename_input {
+            if self.rename_input_session != Some(id) {
+                self.rename_draft = title.clone();
+                input.update(cx, |state, cx| state.set_value(title.clone(), window, cx));
+                self.rename_input_session = Some(id);
+            }
+            return input.clone();
+        }
+        self.rename_draft = title.clone();
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            state.set_value(title.clone(), window, cx);
+            state
+        });
+        self.rename_subscription = Some(cx.subscribe(&input, |this, input, event: &InputEvent, cx| match event {
+            InputEvent::Change => this.rename_draft = input.read(cx).value().to_string(),
+            InputEvent::PressEnter { .. } => {
+                if let Some(id) = this.rename_input_session {
+                    this.rename_session(id, cx);
+                }
+            }
+            _ => {}
+        }));
+        self.rename_input_session = Some(id);
+        self.rename_input = Some(input.clone());
+        input
+    }
+
+    fn session_info(&self, id: DiscussSessionId) -> Option<&DiscussSessionInfo> {
+        let SessionListLoad::Ready(sessions) = &self.sessions else {
+            return None;
+        };
+        sessions
+            .iter()
+            .find(|session| session.discuss_session_id == id)
+    }
+
+    fn transcript_action(&mut self, action: TranscriptAction, cx: &mut Context<Self>) {
+        let Some(session) = self.session_id else {
+            return;
+        };
+        let identity = match &action {
+            TranscriptAction::ToggleTools(identity)
+            | TranscriptAction::ToggleSubagents(identity)
+            | TranscriptAction::ToggleThoughts(identity) => identity,
+            TranscriptAction::ToggleTool(identity) | TranscriptAction::SelectTool(identity) => &identity.turn,
+        };
+        let owner = match identity {
+            TurnIdentity::Live { session, .. } | TurnIdentity::Persisted { session, .. } => *session,
+        };
+        if owner != session {
+            return;
+        }
+        // Selecting a tool puts its details in the sidebar, which shows one item at a time.
+        if matches!(
+            action,
+            TranscriptAction::ToggleTool(_) | TranscriptAction::SelectTool(_)
+        ) {
+            self.close_sidebar_panels();
+            if let Some(entry) = self.composers.get(&session) {
+                entry
+                    .view
+                    .update(cx, |composer, cx| composer.navigation_away(cx));
+            }
+        }
+        let selected = match &action {
+            TranscriptAction::ToggleTool(identity) | TranscriptAction::SelectTool(identity) => Some(identity.clone()),
+            _ => None,
+        };
+        let controls = self.transcript_controls.entry(session).or_default();
+        match action {
+            TranscriptAction::ToggleTools(identity) => controls.toggle_tools(identity),
+            TranscriptAction::ToggleSubagents(identity) => controls.toggle_subagents(identity),
+            TranscriptAction::ToggleThoughts(identity) => controls.toggle_thoughts(identity),
+            TranscriptAction::ToggleTool(identity) => controls.toggle_tool(identity),
+            TranscriptAction::SelectTool(identity) => controls.select_tool(identity),
+        }
+        // A subagent delegation opens on its chat; the Tool side of the switch shows the call itself.
+        let launched = selected.and_then(|identity| {
+            let tool = self.transcripts.get(&session)?.tool_call(&identity)?;
+            let records = self
+                .composers
+                .get(&session)?
+                .view
+                .read(cx)
+                .subagent_records();
+            records
+                .into_iter()
+                .find(|record| record.child_session_id.is_some() && tool.launched(record))
+                .map(|record| record.capture_id)
+        });
+        if let Some(capture) = launched {
+            self.open_subagent(session, &capture, cx);
+        }
+        cx.notify();
+    }
+
+    fn sync_transcript(&mut self, id: DiscussSessionId) {
+        if let Ok(Some(session)) = self.bridge.session_snapshot(id) {
+            self.sync_session_transcript(&session);
+        }
+    }
+
+    /// Projects one already-taken session snapshot, so a bridge change copies the state once.
+    fn sync_session_transcript(&mut self, session: &SessionSnapshot) {
+        let id = session.id;
+        if session.turn_active {
+            self.active_transcript_sessions.insert(id);
+        } else {
+            self.active_transcript_sessions.remove(&id);
+        }
+        let projection = self.transcripts.entry(id).or_default();
+        projection.consume_snapshot(
+            id,
+            session.connection_generation,
+            session.truncated_events,
+            session.epoch_start_offset,
+            &session.events,
+        );
+        self.transcript_controls
+            .entry(id)
+            .or_default()
+            .retain_projection(projection.items());
+    }
+
+    fn acknowledge_transcript(&mut self, turn: AcknowledgedUserTurn, cx: &mut Context<Self>) {
+        self.sync_transcript(turn.session);
+        let Some(projection) = self.transcripts.get_mut(&turn.session) else {
+            return;
+        };
+        projection.acknowledge_outgoing(turn);
+        cx.notify();
+    }
+
+    fn open_remove_confirmation(&mut self, id: DiscussSessionId, window: &mut Window, cx: &mut Context<Self>) {
+        let weak = cx.weak_entity();
+        let (confirmed, confirmation) = oneshot::channel();
+        let confirmed = Arc::new(Mutex::new(Some(confirmed)));
+        cx.spawn(async move |_, app| {
+            if confirmation.await.is_ok() {
+                let _ = weak.update(app, |this, cx| {
+                    if let Some(composer) = this.composers.get(&id) {
+                        composer.view.update(cx, |view, cx| view.retire_session(cx));
+                    } else {
+                        this.remove_session(id, cx);
+                    }
+                });
+            }
+        })
+        .detach();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let on_confirm = Arc::clone(&confirmed);
+            alert
+                .title(labels::REMOVE_SESSION_TITLE)
+                .description(labels::REMOVE_SESSION_DESCRIPTION)
+                .confirm()
+                .ok_text(labels::REMOVE_SESSION)
+                .cancel_text(labels::CANCEL)
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, _, _| {
+                    if let Ok(mut confirmed) = on_confirm.lock()
+                        && let Some(confirmed) = confirmed.take()
+                    {
+                        let _ = confirmed.send(());
+                    }
+                    true
+                })
+        });
+    }
+    /// The transcript for `id`; rendered by its cached [`TranscriptPane`] so typing does not rebuild it.
+    pub(super) fn transcript_is_displayed(&self, id: DiscussSessionId) -> bool {
+        self.session_id == Some(id)
+    }
+
+    /// Routes transcript clicks for session `id` back to the page.
+    pub(super) fn transcript_handler(page: WeakEntity<Self>, id: DiscussSessionId) -> TranscriptUiHandler {
+        Arc::new(move |action, app| {
+            let _ = page.update(app, |page, cx| match action {
+                TranscriptUiAction::Action(action) => page.transcript_action(action, cx),
+                TranscriptUiAction::Expand(expansion) => page.surface.content_expansion(id, expansion, cx),
+                TranscriptUiAction::RetryHistory(id) => page.retry_restore(id, cx),
+                TranscriptUiAction::RetryMessage(identity) => page.retry_message(id, &identity, cx),
+                TranscriptUiAction::SaveResponse(identity, text) => page.open_response_save(identity, text, cx),
+            });
+        })
+    }
+
+    /// What `render_history` renders `id` from, so the cached body can skip page changes that leave it alone.
+    pub(super) fn transcript_inputs(&self, id: DiscussSessionId, cx: &App) -> TranscriptInputs {
+        let session = self.session_info(id);
+        TranscriptInputs {
+            history: self.histories.get(&id).cloned(),
+            projection: self.transcripts.get(&id).cloned(),
+            controls: self.transcript_controls.get(&id).cloned(),
+            reading: self.surface.assistant_reading.clone(),
+            assistant_name: session.map_or_else(|| labels::DEFAULT_AGENT_NAME.to_owned(), labels::agent_display_name),
+            turn_active: self.active_transcript_sessions.contains(&id),
+            image_dir: session
+                .and_then(|session| self.image_dirs.get(&session.agent_name))
+                .cloned(),
+            subagents: self
+                .composers
+                .get(&id)
+                .map(|entry| entry.view.read(cx).subagent_records())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Resends the user text that preceded a failed reply through the composer's ordinary send path.
+    fn retry_message(&mut self, id: DiscussSessionId, identity: &TurnIdentity, cx: &mut Context<Self>) {
+        let Some(text) = self
+            .transcripts
+            .get(&id)
+            .and_then(|transcript| transcript.user_text_before(identity))
+        else {
+            return;
+        };
+        if let Some(composer) = self.composers.get(&id) {
+            composer
+                .view
+                .update(cx, |composer, cx| composer.send_text(&text, cx));
+        }
+    }
+
+    /// Keep the provider mode select aligned with the latest stream update.
+    fn sync_mode_select(&mut self, id: DiscussSessionId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, Some(modes))) = self.mode_cache.get(&id) else {
+            self.mode_select = None;
+            return;
+        };
+        if modes.available.is_empty() {
+            self.mode_select = None;
+            return;
+        }
+        let current = self
+            .transcripts
+            .get(&id)
+            .and_then(TranscriptProjection::current_mode)
+            .unwrap_or(&modes.current_mode_id)
+            .to_owned();
+        if self.mode_select.as_ref().is_some_and(|(session, select)| {
+            *session == id && select.current == current && select.choice_count == modes.available.len()
+        }) {
+            return;
+        }
+        let choices: Vec<OptionChoice> = modes
+            .available
+            .iter()
+            .map(|mode| OptionChoice {
+                value: mode.id.clone(),
+                label: mode.name.clone().into(),
+            })
+            .collect();
+        let current_label = modes
+            .available
+            .iter()
+            .find(|mode| mode.id == current)
+            .map_or_else(|| current.clone(), |mode| mode.name.clone());
+        let count = modes.available.len();
+        let state = cx.new(|cx| SelectState::new(SearchableVec::new(choices), None, window, cx).searchable(true));
+        state.update(cx, |state, cx| state.set_selected_value(&current, window, cx));
+        let selected = current.clone();
+        let events = cx.subscribe(
+            &state,
+            move |this, _, event: &SelectEvent<SearchableVec<OptionChoice>>, cx| {
+                if let SelectEvent::Confirm(Some(value)) = event
+                    && *value != selected
+                {
+                    let value = value.clone();
+                    let bus = this.bus.clone();
+                    let task = this.runtime.spawn(async move {
+                        dispatch_set_session_mode(
+                            &bus,
+                            SetSessionModeInput {
+                                discuss_session_id: id,
+                                mode_id: value.clone(),
+                            },
+                        )
+                        .await
+                        .map(|_| value)
+                    });
+                    cx.spawn(async move |weak, app| {
+                        let result = task.await;
+                        let _ = weak.update(app, |this, cx| {
+                            match result {
+                                Ok(Ok(value)) => {
+                                    if let Some((_, Some(modes))) = this.mode_cache.get_mut(&id) {
+                                        modes.current_mode_id = value;
+                                    }
+                                }
+                                Ok(Err(error)) => tracing::warn!(%error, %id, "Could not set session mode"),
+                                Err(error) => tracing::warn!(%error, %id, "Could not set session mode"),
+                            }
+                            this.mode_select = None;
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+            },
+        );
+        self.mode_select = Some((
+            id,
+            OptionSelect {
+                option_id: "session-mode".to_owned(),
+                name: labels::SESSION_MODE.to_owned(),
+                category: String::new(),
+                current,
+                current_label,
+                choice_count: count,
+                state,
+                _events: events,
+            },
+        ));
+    }
+
+    /// Rebuild the Kit selects only when the provider's advertised options change.
+    fn sync_option_selects(&mut self, id: DiscussSessionId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(options) = &self.options.options else {
+            return;
+        };
+        let unchanged = self.option_selects.len() == options.len()
+            && self
+                .option_selects
+                .iter()
+                .zip(options)
+                .all(|(select, option)| {
+                    select.option_id == option.id
+                        && select.current == option.value
+                        && select.choice_count == option.options.len()
+                });
+        if unchanged {
+            return;
+        }
+        let options = options.clone();
+        self.option_selects = options
+            .into_iter()
+            .map(|option| {
+                let choices: Vec<OptionChoice> = option
+                    .options
+                    .iter()
+                    .map(|choice| OptionChoice {
+                        value: choice.value.clone(),
+                        label: if self.agent_config_option_id.as_deref() == Some(option.id.as_str()) {
+                            labels::agent_label(&choice.label).into()
+                        } else {
+                            choice.label.clone().into()
+                        },
+                    })
+                    .collect();
+                let current_label = option
+                    .options
+                    .iter()
+                    .find(|choice| choice.value == option.value)
+                    .map_or_else(|| option.value.clone(), |choice| choice.label.clone());
+                let state =
+                    cx.new(|cx| SelectState::new(SearchableVec::new(choices), None, window, cx).searchable(true));
+                let current = option.value.clone();
+                state.update(cx, |state, cx| state.set_selected_value(&current, window, cx));
+                let config_id = option.id.clone();
+                let events = cx.subscribe(
+                    &state,
+                    move |this, _, event: &SelectEvent<SearchableVec<OptionChoice>>, cx| {
+                        if let SelectEvent::Confirm(Some(value)) = event
+                            && *value != current
+                        {
+                            this.set_config_option(id, config_id.clone(), value.clone(), cx);
+                        }
+                    },
+                );
+                OptionSelect {
+                    choice_count: option.options.len(),
+                    option_id: option.id,
+                    name: option.name,
+                    category: option.category,
+                    current: option.value,
+                    current_label,
+                    state,
+                    _events: events,
+                }
+            })
+            .collect();
+    }
+
+    /// Inline failures for the bound session; healthy sessions report none.
+    fn session_issues(&self, id: DiscussSessionId) -> Vec<String> {
+        let mut issues = Vec::new();
+        if self.embedded_session.is_some()
+            && let Some(error) = &self.action_error
+        {
+            issues.push(labels::SESSION_ACTION_FAILED.to_owned());
+            issues.push(error.to_string());
+        }
+        if let Some(error) = self.reconnect_errors.get(&id) {
+            issues.push(labels::RECONNECT_FAILED.to_owned());
+            issues.push(error.to_string());
+        }
+        if let Ok(snapshot) = self.bridge.snapshot() {
+            if let Some(session) = snapshot.sessions.iter().find(|session| session.id == id) {
+                issues.extend(session.command_error.clone());
+                issues.extend(session.warning.as_ref().map(labels::session_issue));
+            }
+            issues.extend(snapshot.issue.as_ref().map(labels::session_issue));
+        }
+        issues
+    }
+
+    fn is_disconnected(&self, id: DiscussSessionId) -> bool {
+        self.reconnect_errors.contains_key(&id)
+            || self
+                .bridge
+                .session_snapshot(id)
+                .ok()
+                .flatten()
+                .is_some_and(|session| session.connection_failed())
+    }
+
+    fn reconnect(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
+        if let Some(session) = self.session_info(id).cloned() {
+            self.reconnect_errors.remove(&id);
+            self.retained_options.remove(&id);
+            self.history_requests.remove(&id);
+            self.restored_session_agents.remove(&id);
+            self.session_id = None;
+            self.select_session(session, cx);
+        }
+    }
+
+    /// The conversation and, when it is narrower than the sidebar threshold, the sidebar the page places beside it.
+    fn render_session(
+        &mut self,
+        id: DiscussSessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, Option<AnyElement>) {
+        self.sync_transcript(id);
+        self.prepare_response_form(window, cx);
+        let read_only = self.read_only(id);
+        let requests = (!read_only).then(|| self.surface.render_requests(id, window, cx));
+        let pane = self
+            .transcript_panes
+            .entry(id)
+            .or_insert_with(|| {
+                let page = cx.entity();
+                cx.new(|cx| TranscriptPane::new(page, id, cx))
+            })
+            .clone();
+        let history = pane.cached(StyleRefinement::default().flex_1().min_w_0().h_full());
+        let disconnected = self.is_disconnected(id);
+        if let Some(composer) = self.composers.get(&id) {
+            composer
+                .view
+                .update(cx, |composer, cx| composer.set_connection_available(!disconnected, cx));
+        }
+        let has_provider_session = self.session_info(id).is_some_and(|session| {
+            session
+                .acp_session_id
+                .as_deref()
+                .is_some_and(|id| !id.is_empty())
+        });
+        // The message input renders only once this window is attached to the session's worker.
+        let attached = self.session_attached(id);
+        let composer_view = attached.then(|| {
+            let composer = self.ensure_composer(id, window, cx);
+            composer.update(cx, |composer, cx| {
+                composer.set_read_only(read_only, cx);
+                composer.set_connection_available(!disconnected, cx);
+            });
+            composer
+        });
+        let mut body = div()
+            .flex()
+            .flex_row()
+            .gap_3()
+            .flex_1()
+            .min_h_0()
+            .child(history);
+        // Supplemental content (tool details, a subagent inspector, the save-response form, project details)
+        // shares one sidebar.
+        let mut sidebar: Vec<AnyElement> = Vec::new();
+        if let Some(rail) = self.surface.todos.get(&id) {
+            let weak = cx.weak_entity();
+            let close: PanelClick = Box::new(move |_, _, cx| {
+                let _ = weak.update(cx, |page, cx| {
+                    page.surface.todos.remove(&id);
+                    cx.notify();
+                });
+            });
+            sidebar.push(render_panel(
+                crate::labels::todo::RAIL_TITLE,
+                None,
+                None,
+                close,
+                rail.clone().into_any_element(),
+                cx,
+            ));
+        }
+        let records = composer_view
+            .as_ref()
+            .map(|composer| composer.read(cx).subagent_records())
+            .unwrap_or_default();
+        let selected_tool = self.transcripts.get(&id).and_then(|transcript| {
+            let identity = self.transcript_controls.get(&id)?.visible_selected_tool(
+                transcript.items(),
+                &self.surface.assistant_reading,
+                &records,
+            )?;
+            transcript
+                .tool_call(identity)
+                .map(|tool| (tool, identity.clone()))
+        });
+        // A subagent is one panel: its launching tool call and its own chat, switched by Tool | Chat.
+        let page = cx.weak_entity();
+        let close: PanelClick = {
+            let page = page.clone();
+            Box::new(move |_, _, cx| {
+                let _ = page.update(cx, |page, cx| page.close_supplemental(id, cx));
+            })
+        };
+        let inspector = composer_view
+            .as_ref()
+            .and_then(|composer| composer.read(cx).inspector_view());
+        if let Some((view, capture)) = inspector {
+            let transcript = self.transcripts.get(&id);
+            let record = records.iter().find(|record| record.capture_id == capture);
+            let launcher = record
+                .and_then(|record| transcript?.tool_identity(record))
+                .and_then(|identity| transcript?.tool_call(&identity));
+            let switch = record.filter(|_| launcher.is_some()).map(|record| {
+                let page = page.clone();
+                SubagentSwitch {
+                    agent_name: record.agent_name.clone(),
+                    description: subagent_description(record),
+                    model: composer_view
+                        .as_ref()
+                        .and_then(|composer| composer.read(cx).subagent_model(&record.capture_id)),
+                    current: SubagentSide::Chat,
+                    on_switch: Box::new(move |_, _, cx| {
+                        let _ = page.update(cx, |page, cx| page.show_subagent_tool(id, &capture, cx));
+                    }),
+                }
+            });
+            sidebar.push(render_panel(
+                labels::TOOL_DETAILS,
+                launcher,
+                switch,
+                close,
+                view.into_any_element(),
+                cx,
+            ));
+        } else if let Some((tool, identity)) = selected_tool {
+            let launched = records
+                .iter()
+                .find(|record| record.child_session_id.is_some() && tool.launched(record));
+            let switch = launched.map(|record| {
+                let page = page.clone();
+                let capture = record.capture_id.clone();
+                SubagentSwitch {
+                    agent_name: record.agent_name.clone(),
+                    description: subagent_description(record),
+                    model: composer_view
+                        .as_ref()
+                        .and_then(|composer| composer.read(cx).subagent_model(&record.capture_id)),
+                    current: SubagentSide::Tool,
+                    on_switch: Box::new(move |_, _, cx| {
+                        let _ = page.update(cx, |page, cx| page.open_subagent(id, &capture, cx));
+                    }),
+                }
+            });
+            sidebar.push(render_panel(
+                labels::TOOL_DETAILS,
+                Some(tool),
+                switch,
+                close,
+                render_tool_details(tool, &identity, cx),
+                cx,
+            ));
+        }
+        if let Some((_, form)) = &self.response_form {
+            sidebar.push(form.clone().into_any_element());
+        }
+        if self.embedded_session.is_none() {
+            if let Some(panel) = &self.project_panel {
+                sidebar.push(panel.clone().into_any_element());
+            }
+            if let Some(panel) = &self.ticket_panel {
+                sidebar.push(panel.clone().into_any_element());
+            }
+        }
+        // A wide conversation keeps the sidebar beside its transcript; a narrow one hands it to the page.
+        let outside = self.sidebar_outside();
+        let mut detached = None;
+        if !sidebar.is_empty() {
+            let column = div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .h_full()
+                .min_h_0()
+                .children(sidebar);
+            if outside {
+                detached = Some(column.size_full().into_any_element());
+            } else {
+                body = body.child(column.flex_shrink_0().w(gpui::rems(20.0)));
+            }
+        }
+        let mut content = div().flex().flex_col().gap_3().flex_1().min_h_0().w_full();
+        if self.embedded_session.is_some() {
+            let limitation_icon = self.render_launch_limitations(id, cx);
+            let has_limitations = limitation_icon.is_some();
+            let title = self
+                .fixed_title
+                .as_deref()
+                .or_else(|| self.session_info(id).map(session_title))
+                .unwrap_or(labels::TITLE)
+                .to_owned();
+            let mut row = div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(ticket_heading(title))
+                .children(limitation_icon)
+                .child(div().flex_1());
+            if !read_only {
+                row = row.child(self.render_session_controls(id, window, cx));
+            }
+            // A read-only embedded session shows no row unless it has launch limitations (chat/AGENTS.md).
+            if has_limitations || !read_only {
+                content = content.child(row);
+            }
+        }
+        // Questions and permission requests dock between the transcript and the message input.
+        content = content.child(body).children(requests);
+        content = content.child(self.render_input_area(id, composer_view, attached, has_provider_session, cx));
+        (content.into_any_element(), detached)
+    }
+}
+
+impl Render for ChatPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(fullscreen) = self.surface.fullscreen_for_render(window, cx) {
+            return div()
+                .size_full()
+                .track_focus(&self.surface.page_focus)
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.surface.close_fullscreen(cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(fullscreen);
+        }
+        if let Some(id) = self.embedded_session {
+            let mut view = div().size_full().min_h_0().flex().flex_col();
+            let mut sidebar = None;
+            if self.session_id == Some(id) {
+                let (session, detached) = self.render_session(id, window, cx);
+                view = view.child(session);
+                sidebar = detached;
+            } else {
+                view = match &self.sessions {
+                    SessionListLoad::Loading => view.child(labels::SESSIONS_LOADING),
+                    SessionListLoad::Failed(error) => view
+                        .child(labels::SESSION_LIST_FAILED)
+                        .child(error.to_string()),
+                    SessionListLoad::Ready(_) => view.child(labels::HISTORY_ONLY_SESSION),
+                };
+                if let Some(error) = &self.action_error {
+                    view = view
+                        .child(labels::SESSION_ACTION_FAILED)
+                        .child(error.to_string());
+                }
+            }
+            return self.reading_column(view.pb(px(crate::components::layout::PAGE_PADDING)), sidebar);
+        }
+        let providers_for_render = self.providers_for_render();
+        let shown_session = self.session_id.filter(|_| {
+            !self.selecting_provider && self.requested_session.is_none() && !self.requested_session_missing
+        });
+        let title = shown_session
+            .and_then(|id| self.session_info(id))
+            .map_or(labels::TITLE, session_title)
+            .to_owned();
+        let title_element = self.render_title(shown_session, title, window, cx);
+        // With no chat open the Resume column lists the saved sessions, so there is no about bar.
+        let info_bar = shown_session.map(|id| info_bar(self.render_info_bar(id, window, cx), cx));
+        let reading = shown_session.map(|_| self.render_reading_toggle(cx));
+        // The tab bar: the conversation tabs (right-click or the session menu renames in place), then reading.
+        let renaming = self.rename_open && shown_session.is_some();
+        let tabs = (!renaming).then(|| self.render_tabs(cx).into_any_element());
+        let title_element = renaming.then_some(title_element);
+        let theme = cx.theme();
+        let header = div()
+            .w_full()
+            .h_full()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_3()
+            .children(title_element)
+            .child(div().flex_1().h_full().min_w_0().children(tabs))
+            .children(reading);
+        let (background, foreground) = (theme.background, theme.foreground);
+        let mut page = div()
+            .size_full()
+            .track_focus(&self.surface.page_focus)
+            .flex()
+            .flex_col()
+            .gap_4()
+            .bg(background)
+            .text_color(foreground);
+        let header = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .mb(px(12.0))
+            .child(page_header(header, cx))
+            .children(info_bar);
+        let mut sidebar = None;
+        for provider in &providers_for_render {
+            if let Some(failure) = &provider.last_failure {
+                page = page.child(labels::provider_runtime_failure(
+                    &provider.provider_name,
+                    &failure.message,
+                ));
+            }
+        }
+        if let Some(error) = &self.action_error {
+            page = page
+                .child(labels::SESSION_ACTION_FAILED)
+                .child(error.to_string());
+        }
+        if let Some(error) = &self.workspace_open_error {
+            page = page
+                .child(labels::SESSION_ACTION_FAILED)
+                .child(error.clone());
+        }
+        if self.provider_save_failed {
+            page = page.child(crate::labels::just_do_it::PROVIDER_SAVE_FAILED);
+        }
+
+        if self.requested_session_missing {
+            page = page.child(crate::labels::tickets_ui::SESSION_NOT_FOUND);
+        } else if self.requested_session.is_some() {
+            page = page.child(labels::SESSIONS_LOADING);
+        } else if let Some(id) = self.session_id.filter(|_| !self.selecting_provider) {
+            let (session, detached) = self.render_session(id, window, cx);
+            page = page.child(session);
+            sidebar = detached;
+        } else {
+            page = match &self.providers {
+                ProviderLoad::Loading => page.child(labels::PROVIDERS_LOADING),
+                ProviderLoad::Failed(error) => page.child(error.to_string()).child(
+                    Button::new("chat-providers-retry")
+                        .label(labels::RETRY_PROVIDERS)
+                        .on_click(cx.listener(|this, _, _, cx| this.load_providers(cx))),
+                ),
+                ProviderLoad::Ready(_) if providers_for_render.is_empty() => page
+                    .child(labels::PROVIDER_REQUIRED)
+                    .child(
+                        Button::new("chat-start-session-refresh")
+                            .label(labels::NEW_SESSION)
+                            .disabled(self.launching)
+                            .on_click(cx.listener(|this, _, window, cx| this.start_new_session_action(window, cx))),
+                    )
+                    .child(
+                        Button::new("chat-open-discuss-settings")
+                            .label(labels::SETTINGS_DISCUSS)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ChatPageEvent::OpenDiscussSettings))),
+                    ),
+                ProviderLoad::Ready(_) if providers_for_render.len() == 1 => page.child(
+                    Button::new("chat-start-session")
+                        .label(labels::NEW_SESSION)
+                        .disabled(self.launching)
+                        .on_click(cx.listener(|this, _, window, cx| this.start_new_session_action(window, cx))),
+                ),
+                ProviderLoad::Ready(_) => {
+                    let start = self.render_provider_choices(&providers_for_render, cx);
+                    let resume = self.render_resume_column(cx);
+                    page.child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap(px(48.0))
+                            .child(div().flex_1().min_w_0().child(start))
+                            .child(resume),
+                    )
+                }
+            };
+        }
+        if self.selecting_provider && self.session_before_new_session.is_some() {
+            page = page.child(
+                Button::new("chat-return-to-session")
+                    .label(labels::RETURN_TO_CHAT)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.return_to_chat(cx);
+                    })),
+            );
+        }
+        if self.launching {
+            page = page.child(labels::SESSION_STARTING);
+        }
+        if let Some(error) = &self.launch_error {
+            page = page.child(error.to_string());
+        }
+        // The composer's buttons keep the same gap above the status bar as the page keeps at its sides.
+        // The tab bar stays full width; only the conversation below it follows the reading width.
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(background)
+            .child(header)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.reading_column(page.pb(px(crate::components::layout::PAGE_PADDING)), sidebar)),
+            )
+    }
+}
+
+impl ChatPage {
+    /// The reading width setting narrows the whole chat, header and composer included, centred in the workspace.
+    fn reading_column(&self, page: Div, sidebar: Option<AnyElement>) -> Div {
+        let width = self.surface.assistant_reading.content_width;
+        // The detached sidebar fills the space right of the centred conversation, up to the page's 8px edge.
+        let sidebar = sidebar.map(|sidebar| {
+            div()
+                .absolute()
+                .top_0()
+                .bottom(px(crate::components::layout::PAGE_PADDING))
+                .left(relative((1.0 + width) / 2.0))
+                .right(px(SIDEBAR_EDGE))
+                .pl_3()
+                .child(sidebar)
+        });
+        div()
+            .relative()
+            .size_full()
+            .flex()
+            .justify_center()
+            .child(page.max_w(relative(width)))
+            .children(sidebar)
+    }
+
+    /// Below this reading width the sidebar leaves the conversation column for the page's free space.
+    fn sidebar_outside(&self) -> bool {
+        self.surface.assistant_reading.content_width < SIDEBAR_OUTSIDE_BELOW
+    }
+}
+
+/// What the subagent was asked to do, as the provider reported it.
+fn subagent_description(record: &DiscussSubagentRecord) -> Option<String> {
+    record
+        .description
+        .clone()
+        .or_else(|| record.fallback_capability.clone())
+}
+
+#[cfg(test)]
+fn dismiss_local_after_provider_ack<T, E>(
+    provider_removal: &Result<T, E>,
+    dismiss: impl FnOnce() -> Result<(), BridgeError>,
+) -> Option<Result<(), BridgeError>> {
+    provider_removal.as_ref().ok().map(|_| dismiss())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dismiss_local_after_provider_ack;
+    use hermes::BridgeError;
+
+    #[test]
+    fn provider_removal_failure_does_not_dismiss_local_bridge_state() {
+        let provider_removal: Result<(), ()> = Err(());
+        let mut dismiss_called = false;
+
+        let result = dismiss_local_after_provider_ack(&provider_removal, || {
+            dismiss_called = true;
+            Ok(())
+        });
+
+        assert!(result.is_none());
+        assert!(!dismiss_called);
+    }
+
+    #[test]
+    fn local_dismiss_failure_is_preserved_after_provider_ack() {
+        let provider_removal: Result<(), ()> = Ok(());
+
+        let result = dismiss_local_after_provider_ack(&provider_removal, || Err(BridgeError::StateUnavailable));
+
+        assert!(matches!(result, Some(Err(BridgeError::StateUnavailable))));
+    }
+}

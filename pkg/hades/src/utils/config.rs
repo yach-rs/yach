@@ -1,0 +1,314 @@
+//! Backend-owned Config sections: chat provider state, Continue in, and record retention.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use aves::bus::BusRpcContext;
+use aves::config::{
+    ConfigError, GetConfigSectionInput, SaveConfigSectionInput, dispatch_get_config_section,
+    dispatch_save_config_section,
+};
+use corv::{DiscussSessionId, ListSessionsInput, dispatch_list_sessions};
+
+use crate::utils::error::YachError;
+
+pub const CONTINUE_IN_SECTION: &str = "continue_in";
+pub const CHAT_PROVIDER_SECTION: &str = "chat_provider";
+pub const RECORD_RETENTION_SECTION: &str = "record_retention";
+static CHAT_PROVIDER_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ChatProviderSettings {
+    last_used: Option<String>,
+    /// Per provider, the folder its sessions save images in; chat shows images from there as thumbnails.
+    provider_image_dirs: BTreeMap<String, PathBuf>,
+    pub open_tabs: Vec<DiscussSessionId>,
+    /// Retired tab pinning: an older saved value is read and dropped on the next write.
+    #[serde(rename = "pinned_tabs", skip_serializing)]
+    retired_pinned_tabs: serde::de::IgnoredAny,
+    pub selected_tab: Option<DiscussSessionId>,
+    pub provider_agents: BTreeMap<String, String>,
+    pub session_agents: HashMap<DiscussSessionId, String>,
+    pub provider_model_efforts: BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>>,
+}
+
+pub async fn load_chat_provider_settings(context: &BusRpcContext) -> Result<ChatProviderSettings, ConfigError> {
+    let result = dispatch_get_config_section(
+        context,
+        GetConfigSectionInput {
+            section: CHAT_PROVIDER_SECTION.to_owned(),
+        },
+    )
+    .await?;
+    let settings: ChatProviderSettings = serde_json::from_value(result.value)?;
+    settings.validate_tabs()?;
+    Ok(settings)
+}
+
+impl ChatProviderSettings {
+    fn validate_tabs(&self) -> Result<(), ConfigError> {
+        let duplicate = |ids: &[DiscussSessionId]| {
+            ids.iter()
+                .enumerate()
+                .any(|(index, id)| ids[..index].contains(id))
+        };
+        if duplicate(&self.open_tabs)
+            || self
+                .selected_tab
+                .as_ref()
+                .is_some_and(|id| !self.open_tabs.contains(id))
+        {
+            return Err(<serde_json::Error as serde::de::Error>::custom("invalid chat tab state").into());
+        }
+        Ok(())
+    }
+
+    /// Opens or selects a conversation without changing any other tab's order.
+    pub fn open_tab(&mut self, id: DiscussSessionId) {
+        if !self.open_tabs.contains(&id) {
+            let index = self
+                .selected_tab
+                .as_ref()
+                .and_then(|selected| self.open_tabs.iter().position(|tab| tab == selected))
+                .map_or(0, |index| index + 1);
+            self.open_tabs.insert(index, id);
+        }
+        self.selected_tab = Some(id);
+    }
+
+    /// Hides a tab and selects its right, then left neighbor when necessary.
+    pub fn close_tab(&mut self, id: &DiscussSessionId) {
+        if let Some(index) = self.open_tabs.iter().position(|tab| tab == id) {
+            self.open_tabs.remove(index);
+            if self.selected_tab.as_ref() == Some(id) {
+                self.selected_tab = self
+                    .open_tabs
+                    .get(index)
+                    .or_else(|| index.checked_sub(1).and_then(|i| self.open_tabs.get(i)))
+                    .copied();
+            }
+        }
+    }
+
+    /// Moves a tab before another tab.
+    pub fn reorder_tab(&mut self, id: &DiscussSessionId, before: &DiscussSessionId) {
+        if id == before {
+            return;
+        }
+        if let (Some(from), Some(_)) = (
+            self.open_tabs.iter().position(|tab| tab == id),
+            self.open_tabs.iter().position(|tab| tab == before),
+        ) {
+            let tab = self.open_tabs.remove(from);
+            if let Some(to) = self.open_tabs.iter().position(|tab| tab == before) {
+                self.open_tabs.insert(to, tab);
+            }
+        }
+    }
+}
+
+/// Writes only the tab working set, preserving independently updated provider memories.
+pub async fn save_chat_tabs(context: &BusRpcContext, settings: &ChatProviderSettings) -> Result<(), YachError> {
+    settings.validate_tabs()?;
+    update_chat_provider_settings(context, async |current: &mut ChatProviderSettings| {
+        let sessions = dispatch_list_sessions(context, ListSessionsInput {}).await?;
+        let existing: HashSet<_> = sessions
+            .sessions
+            .into_iter()
+            .map(|session| session.discuss_session_id)
+            .collect();
+        let mut tabs = settings.clone();
+        for id in settings
+            .open_tabs
+            .iter()
+            .filter(|id| !existing.contains(id))
+        {
+            tabs.close_tab(id);
+        }
+        current.open_tabs = tabs.open_tabs;
+        current.selected_tab = tabs.selected_tab;
+        Ok::<(), YachError>(())
+    })
+    .await
+}
+
+/// Removes only settings owned by a successfully deleted conversation.
+pub async fn remove_chat_session_settings(context: &BusRpcContext, id: DiscussSessionId) -> Result<(), ConfigError> {
+    update_chat_provider_settings(context, async |settings: &mut ChatProviderSettings| {
+        settings.session_agents.remove(&id);
+        settings.close_tab(&id);
+        Ok(())
+    })
+    .await
+}
+
+/// Records a successfully selected agent for a provider.
+pub async fn save_provider_agent(
+    context: &BusRpcContext,
+    provider: &str,
+    session: DiscussSessionId,
+    agent: &str,
+) -> Result<(), ConfigError> {
+    update_chat_provider_settings(context, async |settings: &mut ChatProviderSettings| {
+        settings
+            .provider_agents
+            .insert(provider.to_owned(), agent.to_owned());
+        settings.session_agents.insert(session, agent.to_owned());
+        Ok(())
+    })
+    .await
+}
+
+/// Records a successfully selected model option for a provider and model.
+pub async fn save_provider_model_effort(
+    context: &BusRpcContext,
+    provider: &str,
+    model: &str,
+    option: &str,
+    value: &str,
+) -> Result<(), ConfigError> {
+    update_chat_provider_settings(context, async |settings: &mut ChatProviderSettings| {
+        settings
+            .provider_model_efforts
+            .entry(provider.to_owned())
+            .or_default()
+            .entry(model.to_owned())
+            .or_default()
+            .insert(option.to_owned(), value.to_owned());
+        Ok(())
+    })
+    .await
+}
+
+/// Reads, changes and writes the whole section so one setting never drops the others.
+async fn update_chat_provider_settings<E>(
+    context: &BusRpcContext,
+    change: impl AsyncFnOnce(&mut ChatProviderSettings) -> Result<(), E>,
+) -> Result<(), E>
+where
+    E: From<ConfigError>,
+{
+    let _guard = CHAT_PROVIDER_WRITE.lock().await;
+    let mut settings = load_chat_provider_settings(context).await?;
+    change(&mut settings).await?;
+    dispatch_save_config_section(
+        context,
+        SaveConfigSectionInput {
+            section: CHAT_PROVIDER_SECTION.to_owned(),
+            value: serde_json::to_value(&settings).map_err(ConfigError::from)?,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn load_last_chat_provider(context: &BusRpcContext) -> Result<Option<String>, ConfigError> {
+    Ok(load_chat_provider_settings(context).await?.last_used)
+}
+
+pub async fn save_last_chat_provider(context: &BusRpcContext, provider: &str) -> Result<(), ConfigError> {
+    update_chat_provider_settings(context, async |settings: &mut ChatProviderSettings| {
+        settings.last_used = Some(provider.to_owned());
+        Ok(())
+    })
+    .await
+}
+
+/// Every provider's image folder, keyed by provider name.
+pub async fn load_provider_image_dirs(context: &BusRpcContext) -> Result<BTreeMap<String, PathBuf>, ConfigError> {
+    Ok(load_chat_provider_settings(context)
+        .await?
+        .provider_image_dirs)
+}
+
+/// Sets or clears (`None`) one provider's image folder.
+pub async fn save_provider_image_dir(
+    context: &BusRpcContext,
+    provider: &str,
+    dir: Option<PathBuf>,
+) -> Result<(), ConfigError> {
+    update_chat_provider_settings(context, async |settings: &mut ChatProviderSettings| {
+        match dir {
+            Some(dir) => {
+                settings
+                    .provider_image_dirs
+                    .insert(provider.to_owned(), dir);
+            }
+            None => {
+                settings.provider_image_dirs.remove(provider);
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// The destination used by the primary Continue action.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContinueTarget {
+    #[default]
+    Harness,
+    Editor,
+    Forge,
+}
+
+/// Editor arguments are stored as individual argv entries, never shell text.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ContinueSettings {
+    pub target: ContinueTarget,
+    pub editor_argv: Vec<String>,
+}
+
+pub async fn load_continue_settings(context: &BusRpcContext) -> Result<ContinueSettings, ConfigError> {
+    let result = dispatch_get_config_section(
+        context,
+        GetConfigSectionInput {
+            section: CONTINUE_IN_SECTION.to_owned(),
+        },
+    )
+    .await?;
+    Ok(serde_json::from_value(result.value)?)
+}
+
+pub async fn save_continue_settings(context: &BusRpcContext, settings: &ContinueSettings) -> Result<(), ConfigError> {
+    dispatch_save_config_section(
+        context,
+        SaveConfigSectionInput {
+            section: CONTINUE_IN_SECTION.to_owned(),
+            value: serde_json::to_value(settings)?,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+/// Discarded-record retention preference; each discard freezes its deadline from this value.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RecordRetentionSettings {
+    pub discarded_record_retention_days: u32,
+}
+
+impl Default for RecordRetentionSettings {
+    fn default() -> Self {
+        Self {
+            discarded_record_retention_days: 7,
+        }
+    }
+}
+
+pub async fn load_record_retention(context: &BusRpcContext) -> Result<RecordRetentionSettings, ConfigError> {
+    let result = dispatch_get_config_section(
+        context,
+        GetConfigSectionInput {
+            section: RECORD_RETENTION_SECTION.to_owned(),
+        },
+    )
+    .await?;
+    Ok(serde_json::from_value(result.value)?)
+}

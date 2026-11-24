@@ -4,17 +4,17 @@ description: How one Tokio backend runtime integrates with GPUI's main-thread li
 type: architecture
 updated: 2026-11-19
 references:
-  - pkg/src/frontend.rs
-  - pkg/src/application.rs
-  - pkg/src/application_runtime/config.rs
-  - pkg/src/application_runtime/tray.rs
-  - pkg/src/application_runtime/mod.rs
-  - pkg/src/application_ui/shell/view.rs
-  - pkg/src/application_ui/shell/services.rs
-  - pkg/src/application_ui/shell/workspace.rs
-  - pkg/src/application_ui/shell/last_view.rs
-  - pkg/src/application_ui/shell/presentation.rs
-  - pkg/src/application_ui/overlays/coordinator.rs
+  - pkg/zeus/src/app.rs
+  - pkg/poseidon/src/desktop/application.rs
+  - pkg/zeus/src/settings.rs
+  - pkg/poseidon/src/desktop/tray.rs
+  - pkg/poseidon/src/desktop/mod.rs
+  - pkg/zeus/src/application/shell/view.rs
+  - pkg/zeus/src/application/shell/services.rs
+  - pkg/zeus/src/application/shell/workspace.rs
+  - pkg/zeus/src/application/shell/last_view.rs
+  - pkg/zeus/src/application/shell/presentation.rs
+  - pkg/zeus/src/application/overlays/coordinator.rs
 ---
 
 One Tokio runtime owns backend work. GPUI owns the main thread. `frontend.rs::run_yach_window` runs the GPUI loop from a single `WindowRunOptions` bundle. There is no second runtime and no frontend RPC layer.
@@ -30,7 +30,7 @@ One Tokio runtime owns backend work. GPUI owns the main thread. `frontend.rs::ru
 
 ## Config watches
 
-`ConfigWatches` (`application_runtime/config.rs`) carries five receivers: `appearance`, `assistant_reading`, `peer_connectivity`, `_keybinding_overrides`, and `_shell_state`.
+`ConfigWatches` (`zeus/src/settings.rs`) carries five receivers: `appearance`, `assistant_reading`, `peer_connectivity`, `_keybinding_overrides`, and `_shell_state`.
 
 Notifications are not in `ConfigWatches`. `YachApplication` keeps the `notifications` receiver and passes it to `Bridges`, `UserInterfaceInputs`, and `WindowRunOptions`.
 
@@ -54,7 +54,7 @@ Notifications are not in `ConfigWatches`. `YachApplication` keeps the `notificat
 
 ## Tray
 
-`application_runtime/tray.rs` owns the icon and menu. The menu has these items in order: **Main Window**, a separator, **Agents Connections** (check, disabled until status is known), **Peer Connectivity** (check), **Desktop Alerts** (check, id `yach.notifications`), a separator, and **Quit**. A left click sends `Open`. Tray callbacks only queue `DesktopAction` values with `try_send`. The frontend applies the state changes.
+`poseidon/src/desktop/tray.rs` owns the icon and menu. The menu has these items in order: **Main Window**, a separator, **Agents Connections** (check, disabled until status is known), **Peer Connectivity** (check), **Desktop Alerts** (check, id `yach.notifications`), a separator, and **Quit**. A left click sends `Open`. Tray callbacks only queue `DesktopAction` values with `try_send`. The frontend applies the state changes.
 
 ## Preference and toggle behavior
 

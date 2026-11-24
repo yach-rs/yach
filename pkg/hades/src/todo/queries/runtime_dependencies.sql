@@ -1,0 +1,1 @@
+SELECT d.todo_id, d.depends_on FROM todo_dependencies d JOIN todo_todos a ON a.id = d.todo_id JOIN todo_todos b ON b.id = d.depends_on WHERE a.ticket_id = ?1 AND a.stage_number = ?2 AND b.ticket_id = ?1 AND b.stage_number = ?2 ORDER BY d.todo_id, d.depends_on;

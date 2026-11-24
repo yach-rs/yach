@@ -1,71 +1,69 @@
 ---
 title: Sonya Content Registry
-description: Compile-time registration of Yach's embedded chief-of-staff agent, the canvas-builder skill, and Sonya's Team, supplied to Corv as an AssetLibrary.
+description: Compile-time registration of Yach's built-in agents, skills and Teams, supplied to Corv as an AssetLibrary.
 type: concept
-updated: 2026-11-12
+updated: 2026-11-23
 references:
-  - pkg/src/utils/agents.rs
-  - pkg/src/backend.rs
+  - pkg/hades/src/utils/agents.rs
+  - pkg/hades/src/app.rs
+  - pkg/hades/src/project/workspace/hook.rs
+  - pkg/hades/src/project/canvas_context.rs
   - pkg/content/agents/chief-of-staff.md
+  - pkg/content/agents/phase-researcher.md
   - pkg/content/skills/canvas-builder/SKILL.md
-  - pkg/src/application_ui/labels/content.rs
+  - pkg/content/skills/onboarding/SKILL.md
+  - pkg/hades/src/labels/content.rs
+  - pkg/hades/src/labels/workshop.rs
   - pkg/content/AGENTS.md
 ---
 
-Yach's embedded content — the chief-of-staff agent (Sonya), the canvas-builder skill, and Sonya's Team — is registered at compile time and supplied to Corv as an `AssetLibrary`. The registry lives in `pkg/src/utils/agents.rs` and is injected into Corv's `DiscussBootOptions` at `pkg/src/backend.rs:188`.
+Yach's embedded content is registered at compile time in `pkg/hades/src/utils/agents.rs` and supplied to Corv as an `AssetLibrary` in `backend.rs`. Custom assets, customization and the management UI are covered in [Agents and skills](agents-and-skills.md).
 
 ## Registry shape
 
-`pkg/src/utils/agents.rs` holds three `LazyLock` statics and a `library()` function:
+`utils/agents.rs` holds three `LazyLock` statics and `library()`:
 
-- `AGENTS: LazyLock<Vec<AgentDefinition>>` — one entry: `chief-of-staff`, `AgentRole::Leader`, version `0.1.0`, body loaded from `pkg/content/agents/chief-of-staff.md` via `include_str!`.
-- `SKILLS: LazyLock<Vec<SkillDefinition>>` — one entry: `canvas-builder`, version `0.1.0`, with one bundle file (`SKILL.md` from `pkg/content/skills/canvas-builder/SKILL.md`).
-- `TEAMS: LazyLock<Vec<TeamDefinition>>` — one entry: `leader = chief-of-staff`, `followers = []`, `skills = [canvas-builder]`, version `0.2.0`.
+- `AGENTS`: `chief-of-staff` and three researchers, one per Workshop colour (`phase-`, `context-`, `machines-researcher`), each an `AgentRole::Leader`. Bodies load via `include_str!`.
+- `SKILLS`: `canvas-builder`, `onboarding` and `stage-builder`, each with one `SKILL.md` bundle file.
+- `TEAMS`: Sonya's Team bundles `canvas-builder` and `onboarding`; the Phase researcher's Team bundles `stage-builder`. The other researcher Teams have no skills. Current versions are declared in `utils/agents.rs`.
 
-`library()` returns `AssetLibrary::new(&AGENTS, &SKILLS, &[], &TEAMS)`. The third argument is the command catalog, which is empty — Yach registers only agents, skills, and teams.
+`library()` returns `AssetLibrary::new(&AGENTS, &SKILLS, &[], &TEAMS)`. The command slice is empty.
 
 ## Display text
 
-Display-only metadata (`name`, `job_title`, `description` for the agent; `title` and `description` for the skill) come from `crate::application_ui::labels::content`, not from stored text. The labels catalog is the single source for every application-authored string; stable machine identities (the agent id `"chief-of-staff"`, the skill id `"canvas-builder"`) remain non-translatable in `utils/agents.rs`.
+Display metadata (name, job title, description; skill title and description) comes from `labels::content` for Sonya and the skills, and from `labels::workshop` for the researchers. Stable identities such as `"chief-of-staff"` stay literal in `utils/agents.rs`.
 
-## Consumer
+## Consumers
 
-`library()` is called from three sites:
-
-- `pkg/src/backend.rs:188` — supplies the library to Corv when constructing the backend.
-- `pkg/src/project/workspace/hook.rs:194` — the workspace hook calls `library()` to install the Team into the execution root at takeoff when an intent carries a Team.
-- `pkg/src/project/actor.rs:912` — the project actor reads the library to surface Sonya's identity in canvas built-ins.
-
-The backend injection is the registration point; the other two are runtime consumers that read the same static catalog.
+- `backend.rs` (`YachBackend::new`): supplies the library to Corv.
+- `project/workspace/hook.rs`: at takeoff, an intent's Team is materialized into the execution root with `corv::install_team_at_root`.
+- `project/canvas_context.rs`: reads the library for canvas built-ins.
+- `workshop/rooms/team/`: lists built-in entries and checks intake ids against them.
 
 ## Consistency test
 
-`utils/agents.rs:51-84` asserts the catalog contains exactly one agent (`chief-of-staff`, Leader, v0.1.0, body matching the included file), one Team whose leader is that agent and whose version is v0.2.0, one skill (`canvas-builder`, v0.1.0, bundle matching), and zero commands. Changing any content id, version or bundle without updating the test fails the build.
+`catalog_contains_sonya_and_five_single_researcher_teams` in `utils/agents.rs` checks the embedded catalog, identities, versions and bundles. Update its assertions when changing the contracts it pins.
 
-## Team versioning
+## Versioning
 
-The Team is currently at version `0.2.0`. The version is bumped when content changes so providers can reconcile installed assets. The consistency test guards against accidental version drift.
+Bump an asset's version and its containing Team's version when its content changes so providers can reconcile installed assets. The consistency test pins current values.
 
-## What is not registered
+## Not registered
 
-The trading-persona stubs, research methods and Sluice identifiers present under `pkg/content/` are migration material, not an approved Yach catalog. Per `pkg/content/AGENTS.md`, they are deliberately excluded from `library()`. Only Sonya's team is registered.
+Other files under `pkg/content/` (copied trading personas, research methods, Sluice identifiers) are migration material. Per `pkg/content/AGENTS.md`, they are not part of `library()`.
 
 ## Asset installation
 
-Team assets are installed in two contexts:
-
-1. **Execution workspace** — when a ticket or task takes off with a Team intent, `workspace/hook.rs` calls `corv::install_team_at_root(&provider, library, &execution_root, &leader)`, which materializes the Team's agents and skills into the execution root's `.opencode/` directory. This is per-execution, not central. The harness session reads these from its cwd.
-2. **Central workspace** — Corv's `InstallTeam` bus operation installs Team assets into its central agents workspace (`discuss.agents_workspace`). This is the fallback when a session has no explicit cwd.
-
-The Yach workspace hook uses the first mechanism, not the second. Each execution gets its own isolated Team installation in its own root.
+- **Execution root (used by Yach):** `install_team_at_root` installs the Team into one execution's root at takeoff. It never applies stored customizations, so execution roots do not receive them (see [Agents and skills](agents-and-skills.md#customizations)).
+- **Central workspace (not used at takeoff):** Corv's `InstallTeam` fallback installs into the central agents workspace for sessions without an explicit cwd.
 
 ## Accepted unresolved
 
-- Team asset visibility for a chat session whose cwd is the user's project folder is not verified here. Only the execution-root path (`install_team_at_root` at takeoff) is source-verified; the central `InstallTeam` path was not traced to a non-central cwd.
-- No native end-to-end run exercised Sonya's Team installation or chat (native QA stopped at the provider screen), and no accomplishment pass was run.
+- Team visibility for a chat session whose cwd is the user's project folder was not traced; only the execution-root path is verified.
+- No native end-to-end run exercised Sonya's Team installation or chat.
 
 ## Related
 
-- [User domain](../architecture/user-domain.md) — the profile domain whose first-touch flow installs Sonya.
-- [Chat session lifecycle](../architecture/chat-session-lifecycle.md) — session start paths that carry the Team setup.
-- [Permission sets](permission-sets.md) — the harness-neutral sets Sonya can attach to flows she creates.
+- [Agents and skills](agents-and-skills.md): customization, custom assets, Team room and saved Responses.
+- [User domain](../architecture/user-domain.md): the profile domain whose first-touch flow installs Sonya.
+- [Permission sets](permission-sets.md): the harness-neutral sets Sonya can attach to flows she creates.

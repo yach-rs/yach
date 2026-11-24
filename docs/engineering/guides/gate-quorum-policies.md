@@ -4,22 +4,22 @@ description: Configure reviewer roles, quorum policies and the votes that open a
 type: guide
 updated: 2026-11-17
 references:
-  - pkg/src/gate/policy.rs
-  - pkg/src/gate/messages.rs
-  - pkg/src/gate/actor.rs
-  - pkg/src/gate/types.rs
-  - pkg/src/gate/mod.rs
-  - pkg/src/gate/queries/load_roles.sql
-  - pkg/src/gate/queries/upsert_policy.sql
-  - pkg/src/gate/queries/is_open.sql
-  - pkg/src/gate/queries/user_open_decision.sql
-  - pkg/src/gate/queries/latest_user_vote.sql
-  - pkg/src/gate/queries/agent_decision_target.sql
-  - pkg/src/gate/queries/agent_vote_role.sql
-  - pkg/src/gate/queries/role_in_use.sql
-  - pkg/src/gate/queries/policy_in_use.sql
+  - pkg/hades/src/gate/policy.rs
+  - pkg/hades/src/gate/messages.rs
+  - pkg/hades/src/gate/actor.rs
+  - pkg/hades/src/gate/types.rs
+  - pkg/hades/src/gate/mod.rs
+  - pkg/hades/src/gate/queries/load_roles.sql
+  - pkg/hades/src/gate/queries/upsert_policy.sql
+  - pkg/hades/src/gate/queries/is_open.sql
+  - pkg/hades/src/gate/queries/user_open_decision.sql
+  - pkg/hades/src/gate/queries/latest_user_vote.sql
+  - pkg/hades/src/gate/queries/agent_decision_target.sql
+  - pkg/hades/src/gate/queries/agent_vote_role.sql
+  - pkg/hades/src/gate/queries/role_in_use.sql
+  - pkg/hades/src/gate/queries/policy_in_use.sql
   - pkg/migrations/0067_gate_quorum.sql
-  - pkg/src/backend.rs
+  - pkg/hades/src/app.rs
 ---
 
 # Gate Quorum Policies
@@ -40,10 +40,10 @@ Roles do not inherit: a project role never picks up global members, and a policy
 
 Role and policy management is user-only authority. It is served by the generated `GateSudoService` (`UpsertRole`, `DeleteRole`, `AssignRole`, `UnassignRole`, `UpsertPolicy`, `DeletePolicy`) and is **absent from the public operation descriptors**, so no agent can create a role or a policy over MCP — the `yach gate` MCP server carries only the read and vote operations below.
 
-The management input types (`super::messages::UpsertRoleInput` and its siblings) live in the gate module's private `messages` module and are not re-exported from `crate::gate`; no consumer outside `pkg/src/gate` calls these operations today.
+The management input types (`super::messages::UpsertRoleInput` and its siblings) live in the gate module's private `messages` module and are not re-exported from `crate::gate`; no consumer outside `pkg/hades/src/gate` calls these operations today.
 
 ```rust
-// pkg/src/gate — the management path lives inside the gate module; gate: &dyn GateSudoService.
+// pkg/hades/src/gate — the management path lives inside the gate module; gate: &dyn GateSudoService.
 let scope = RoleScope::Project { project_id: project_id.clone() };
 gate.upsert_role(UpsertRoleInput {
     scope: scope.clone(),

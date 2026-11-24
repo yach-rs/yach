@@ -1,1 +1,0 @@
-INSERT INTO workshop_trials (id, intent_id, payload_json, payload_version, source_json, baseline_json, status, attribution_json, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8, ?8);

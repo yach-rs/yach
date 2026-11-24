@@ -1,0 +1,679 @@
+use std::collections::{HashMap, VecDeque};
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::sync::Arc;
+
+use corv::{
+    AcpAgentMessagePayload, DiscussBroadcast, DiscussMcpStatus, DiscussSessionId, DiscussStreamEvent,
+    DiscussSubagentRecord, DiscussSubagentSurfaceState, DiscussUtilityPayload, ElicitationRequestId,
+    PermissionRequestId, ProviderRuntimeState,
+};
+
+use super::super::BridgeError;
+use serde::{Deserialize, Serialize};
+
+const SESSION_LIMIT: usize = 64;
+const HISTORY_LIMIT: usize = 256;
+const REQUEST_LIMIT: usize = 64;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SessionPhase {
+    Starting,
+    Ready,
+    Failed,
+    Cancelled,
+    Disposed,
+    Stopped,
+}
+
+/// A retained bridge warning, including provider-supplied warnings.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SessionIssue {
+    UtilityEvicted,
+    HistoryEvicted,
+    UnansweredSessionCapacity,
+    PendingCapacity,
+    ProviderCapacity,
+    StreamClosed,
+    MissedBroadcasts(u64),
+    FailureRelayUnavailable,
+    ProviderWarning(String),
+}
+
+impl SessionPhase {
+    fn terminal(self) -> bool {
+        matches!(self, Self::Failed | Self::Cancelled | Self::Disposed | Self::Stopped)
+    }
+}
+
+#[derive(Clone)]
+pub struct SessionSnapshot {
+    pub id: DiscussSessionId,
+    pub phase: SessionPhase,
+    pub events: VecDeque<Arc<DiscussStreamEvent>>,
+    pub pending: Vec<Arc<DiscussStreamEvent>>,
+    pub utilities: Vec<Arc<DiscussStreamEvent>>,
+    pub is_inspector: bool,
+    pub warning: Option<SessionIssue>,
+    pub mcp_status: Option<DiscussMcpStatus>,
+    /// Absolute offset of the first retained event; grows as the bounded buffer evicts its front.
+    pub truncated_events: u64,
+    /// Absolute offset of the first event belonging to the current connection generation.
+    pub epoch_start_offset: u64,
+    pub command_error: Option<String>,
+    /// Per-session stream epoch; advances when a terminal or failed-start session is reconnected.
+    pub connection_generation: u64,
+    /// Whether this connection received an explicit SessionReady broadcast.
+    pub ready_broadcast: bool,
+    /// Corv's own record of a prompt in flight; a provider's history replay never sets it.
+    pub turn_active: bool,
+    last_sequence: u64,
+    created_sequence: u64,
+}
+
+/// Cheap change marker for one session; equal revisions mean its snapshot did not change.
+/// Events are shared and immutable, so a changed queue always ends in a different event.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SessionRevision {
+    phase: SessionPhase,
+    connection_generation: u64,
+    ready_broadcast: bool,
+    turn_active: bool,
+    epoch_start_offset: u64,
+    event_end: u64,
+    last_event: Option<*const DiscussStreamEvent>,
+    pending: (usize, Option<*const DiscussStreamEvent>),
+    utilities: (usize, Option<*const DiscussStreamEvent>),
+    warning: Option<SessionIssue>,
+    mcp_status: Option<DiscussMcpStatus>,
+    command_error: Option<String>,
+}
+
+impl SessionSnapshot {
+    pub fn revision(&self) -> SessionRevision {
+        SessionRevision {
+            phase: self.phase,
+            connection_generation: self.connection_generation,
+            ready_broadcast: self.ready_broadcast,
+            turn_active: self.turn_active,
+            epoch_start_offset: self.epoch_start_offset,
+            event_end: self.truncated_events + self.events.len() as u64,
+            last_event: self.events.back().map(Arc::as_ptr),
+            pending: (self.pending.len(), self.pending.last().map(Arc::as_ptr)),
+            utilities: (self.utilities.len(), self.utilities.last().map(Arc::as_ptr)),
+            warning: self.warning.clone(),
+            mcp_status: self.mcp_status,
+            command_error: self.command_error.clone(),
+        }
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.phase == SessionPhase::Ready
+    }
+
+    pub fn connection_failed(&self) -> bool {
+        self.phase.terminal() || self.command_error.is_some()
+    }
+
+    pub(crate) fn accepting_stream(&self) -> bool {
+        self.phase == SessionPhase::Ready || (self.phase == SessionPhase::Starting && self.command_error.is_none())
+    }
+
+    /// The latest record of each subagent this session reported.
+    pub fn subagents(&self) -> impl Iterator<Item = &DiscussSubagentRecord> {
+        self.utilities
+            .iter()
+            .filter_map(|event| match event.as_ref() {
+                DiscussStreamEvent::UtilityUpdate { utility, .. } => match &utility.payload {
+                    DiscussUtilityPayload::Subagent { subagent } => Some(subagent),
+                    _ => None,
+                },
+                _ => None,
+            })
+    }
+
+    /// How many of the session's subagents are working now.
+    pub fn live_subagents(&self) -> usize {
+        self.subagents()
+            .filter(|subagent| subagent.surface_state == DiscussSubagentSurfaceState::Live)
+            .count()
+    }
+
+    fn update_utility(&mut self, event: &Arc<DiscussStreamEvent>) {
+        let DiscussStreamEvent::UtilityUpdate { utility, .. } = event.as_ref() else {
+            return;
+        };
+        self.utilities.retain(|old| {
+            let DiscussStreamEvent::UtilityUpdate { utility: old, .. } = old.as_ref() else {
+                return true;
+            };
+            match (&utility.payload, &old.payload) {
+                (DiscussUtilityPayload::TodoSnapshot { .. }, DiscussUtilityPayload::TodoSnapshot { .. }) => false,
+                (DiscussUtilityPayload::BackgroundWork { .. }, DiscussUtilityPayload::BackgroundWork { .. }) => false,
+                (
+                    DiscussUtilityPayload::Subagent { subagent },
+                    DiscussUtilityPayload::Subagent { subagent: previous },
+                ) => subagent.capture_id != previous.capture_id,
+                _ => true,
+            }
+        });
+        if self.utilities.len() == REQUEST_LIMIT {
+            let oldest = self
+                .utilities
+                .iter()
+                .position(|event| {
+                    !matches!(event.as_ref(), DiscussStreamEvent::UtilityUpdate { utility, .. }
+                        if matches!(&utility.payload, DiscussUtilityPayload::BackgroundWork { .. }))
+                })
+                .unwrap_or(0);
+            self.utilities.remove(oldest);
+            self.warning = Some(SessionIssue::UtilityEvicted);
+        }
+        self.utilities.push(Arc::clone(event));
+    }
+
+    fn background_unavailable(&mut self) {
+        for event in &mut self.utilities {
+            if !matches!(event.as_ref(), DiscussStreamEvent::UtilityUpdate { utility, .. }
+                if matches!(&utility.payload, DiscussUtilityPayload::BackgroundWork { .. }))
+            {
+                continue;
+            }
+            if let DiscussStreamEvent::UtilityUpdate { utility, .. } = Arc::make_mut(event)
+                && let DiscussUtilityPayload::BackgroundWork { available, .. } = &mut utility.payload
+            {
+                *available = false;
+            }
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct Snapshot {
+    pub sessions: Vec<SessionSnapshot>,
+    pub providers: Vec<ProviderRuntimeState>,
+    pub issue: Option<SessionIssue>,
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    sessions: HashMap<DiscussSessionId, SessionSnapshot>,
+    agent_admissions: HashMap<DiscussSessionId, Option<u64>>,
+    providers: HashMap<String, ProviderRuntimeState>,
+    sequence: u64,
+    issue: Option<SessionIssue>,
+}
+
+impl State {
+    pub(super) fn set_agent_admission(&mut self, id: DiscussSessionId, generation: Option<u64>) {
+        self.agent_admissions.insert(id, generation);
+    }
+
+    pub(super) fn hold_agent_admission(&mut self, id: DiscussSessionId) {
+        let confirmed = self
+            .agent_admissions
+            .get(&id)
+            .copied()
+            .flatten()
+            .is_some_and(|generation| self.admits_turn(id, generation));
+        if !confirmed {
+            self.set_agent_admission(id, None);
+        }
+    }
+
+    pub(super) fn admits_turn(&self, id: DiscussSessionId, generation: u64) -> bool {
+        self.sessions.get(&id).is_some_and(|session| {
+            !session.is_inspector
+                && session.is_ready()
+                && !session.connection_failed()
+                && session.connection_generation == generation
+                && self
+                    .agent_admissions
+                    .get(&id)
+                    .is_none_or(|admission| *admission == Some(generation))
+        })
+    }
+
+    pub(super) fn admits_unversioned_turn(&self, id: DiscussSessionId) -> bool {
+        self.agent_admissions
+            .get(&id)
+            .is_none_or(|admission| admission.is_some_and(|generation| self.admits_turn(id, generation)))
+    }
+    /// Order-independent digest of session presence, phase, turn activity, utilities and providers.
+    /// It changes when a session starts, stops or changes activity, not on each streamed chunk.
+    pub(super) fn activity(&self) -> u64 {
+        let mut digest = 0u64;
+        for session in self.sessions.values() {
+            let mut hasher = DefaultHasher::new();
+            (
+                session.id,
+                session.phase as u8,
+                session.turn_active,
+                session.is_inspector,
+                session.utilities.len(),
+            )
+                .hash(&mut hasher);
+            digest = digest.wrapping_add(hasher.finish());
+        }
+        for name in self.providers.keys() {
+            let mut hasher = DefaultHasher::new();
+            name.hash(&mut hasher);
+            digest = digest.wrapping_add(hasher.finish());
+        }
+        digest
+    }
+
+    pub(super) fn session_ready(&self, id: DiscussSessionId) -> bool {
+        self.sessions
+            .get(&id)
+            .is_some_and(|session| session.is_ready() && session.command_error.is_none())
+    }
+
+    pub(super) fn snapshot(&self) -> Snapshot {
+        let mut sessions: Vec<_> = self.sessions.values().cloned().collect();
+        sessions.sort_by_key(|session| session.created_sequence);
+        Snapshot {
+            sessions,
+            providers: self.providers.values().cloned().collect(),
+            issue: self.issue.clone(),
+        }
+    }
+
+    pub(super) fn session_snapshot(&self, id: DiscussSessionId) -> Option<SessionSnapshot> {
+        self.sessions.get(&id).cloned()
+    }
+
+    pub(super) fn session_revision(&self, id: DiscussSessionId) -> Option<SessionRevision> {
+        self.sessions.get(&id).map(SessionSnapshot::revision)
+    }
+
+    fn session(&mut self, id: DiscussSessionId) -> Option<&mut SessionSnapshot> {
+        if !self.sessions.contains_key(&id) && self.sessions.len() == SESSION_LIMIT {
+            let oldest = self
+                .sessions
+                .values()
+                .filter(|session| session.pending.is_empty())
+                .min_by_key(|session| session.last_sequence)
+                .map(|session| session.id);
+            if let Some(oldest) = oldest {
+                self.sessions.remove(&oldest);
+                self.issue = Some(SessionIssue::HistoryEvicted);
+            } else {
+                self.issue = Some(SessionIssue::UnansweredSessionCapacity);
+                return None;
+            }
+        }
+        self.sequence += 1;
+        Some(self.sessions.entry(id).or_insert_with(|| SessionSnapshot {
+            id,
+            phase: SessionPhase::Starting,
+            events: VecDeque::new(),
+            pending: Vec::new(),
+            utilities: Vec::new(),
+            is_inspector: false,
+            warning: None,
+            mcp_status: None,
+            truncated_events: 0,
+            epoch_start_offset: 0,
+            command_error: None,
+            connection_generation: 0,
+            ready_broadcast: false,
+            turn_active: false,
+            last_sequence: self.sequence,
+            created_sequence: self.sequence,
+        }))
+    }
+
+    pub(super) fn stream(&mut self, event: DiscussStreamEvent) -> Option<DiscussSessionId> {
+        let id = session_id(&event);
+        let critical = matches!(
+            event,
+            DiscussStreamEvent::PermissionRequested { .. } | DiscussStreamEvent::ElicitationRequested { .. }
+        );
+        let sequence = self.sequence + 1;
+        let Some(session) = self.session(id) else {
+            return critical.then_some(id);
+        };
+        if session.phase.terminal() {
+            return None;
+        }
+        session.last_sequence = sequence;
+        let event = Arc::new(event);
+        if critical {
+            if session.pending.len() == REQUEST_LIMIT {
+                session.warning = Some(SessionIssue::PendingCapacity);
+                return Some(id);
+            }
+            session.pending.push(Arc::clone(&event));
+        }
+        match event.as_ref() {
+            DiscussStreamEvent::SessionFailed { .. } => {
+                session.phase = SessionPhase::Failed;
+                session.pending.clear();
+                session.background_unavailable();
+            }
+            DiscussStreamEvent::AgentMessage {
+                payload: AcpAgentMessagePayload::StopReason { .. },
+                ..
+            } => {
+                session.phase = SessionPhase::Ready;
+                session
+                    .pending
+                    .retain(|event| !matches!(event.as_ref(), DiscussStreamEvent::ElicitationRequested { .. }));
+            }
+            _ => session.phase = SessionPhase::Ready,
+        }
+        session.update_utility(&event);
+        if session.events.len() == HISTORY_LIMIT {
+            session.events.pop_front();
+            session.truncated_events += 1;
+        }
+        session.events.push_back(event);
+        None
+    }
+
+    pub(super) fn broadcast(&mut self, event: DiscussBroadcast) {
+        match event {
+            DiscussBroadcast::SessionReady { discuss_session_id } => {
+                if let Some(session) = self.session(discuss_session_id)
+                    && !session.phase.terminal()
+                {
+                    session.phase = SessionPhase::Ready;
+                    session.ready_broadcast = true;
+                }
+            }
+            DiscussBroadcast::SessionActivity {
+                discuss_session_id,
+                active,
+            } => {
+                if let Some(session) = self.session(discuss_session_id) {
+                    session.turn_active = active;
+                }
+            }
+            DiscussBroadcast::SessionWarning {
+                discuss_session_id,
+                warning,
+                ..
+            } => {
+                if let Some(session) = self.session(discuss_session_id) {
+                    session.warning = Some(SessionIssue::ProviderWarning(warning));
+                }
+            }
+            DiscussBroadcast::McpStatus {
+                discuss_session_id,
+                status,
+                ..
+            } => {
+                if let Some(session) = self.session(discuss_session_id) {
+                    session.mcp_status = Some(status);
+                }
+            }
+            DiscussBroadcast::ProviderRuntimeChanged { state } => {
+                if self.providers.contains_key(&state.provider_name) || self.providers.len() < SESSION_LIMIT {
+                    self.providers.insert(state.provider_name.clone(), state);
+                } else {
+                    self.issue = Some(SessionIssue::ProviderCapacity);
+                }
+            }
+            DiscussBroadcast::ServerStopped => {
+                for session in self.sessions.values_mut() {
+                    if !session.phase.terminal() {
+                        session.phase = SessionPhase::Stopped;
+                    }
+                    session.pending.clear();
+                    session.background_unavailable();
+                }
+            }
+            DiscussBroadcast::ServerStarted => {}
+        }
+    }
+
+    pub(super) fn permission_answered(&mut self, id: DiscussSessionId, request: PermissionRequestId) {
+        if let Some(session) = self.sessions.get_mut(&id) {
+            session.pending.retain(|event| !matches!(event.as_ref(), DiscussStreamEvent::PermissionRequested { permission_request_id, .. } if *permission_request_id == request));
+            session.command_error = None;
+        }
+    }
+
+    pub(super) fn elicitation_answered(&mut self, id: DiscussSessionId, request: ElicitationRequestId) {
+        if let Some(session) = self.sessions.get_mut(&id) {
+            session.pending.retain(|event| !matches!(event.as_ref(), DiscussStreamEvent::ElicitationRequested { elicitation_request_id, .. } if *elicitation_request_id == request));
+            session.command_error = None;
+        }
+    }
+
+    pub(super) fn close(&mut self, id: DiscussSessionId, dispose: bool) {
+        if let Some(session) = self.sessions.get_mut(&id) {
+            session.phase = if dispose {
+                SessionPhase::Disposed
+            } else {
+                SessionPhase::Cancelled
+            };
+            session.pending.clear();
+            session.command_error = None;
+            session.turn_active = false;
+            session.background_unavailable();
+        }
+    }
+
+    pub(super) fn prepare_reconnect(&mut self, id: DiscussSessionId) -> Result<bool, BridgeError> {
+        let was_known = self.sessions.contains_key(&id);
+        let Some(session) = self.session(id) else {
+            return Err(BridgeError::SessionCapacity);
+        };
+        if session.is_inspector {
+            return Ok(false);
+        }
+        if !was_known {
+            session.phase = SessionPhase::Starting;
+            return Ok(true);
+        }
+        if session.phase.terminal() || (session.phase == SessionPhase::Starting && session.command_error.is_some()) {
+            session.epoch_start_offset = session
+                .truncated_events
+                .saturating_add(session.events.len() as u64);
+            session.phase = SessionPhase::Starting;
+            session.connection_generation = session.connection_generation.wrapping_add(1);
+            session.ready_broadcast = false;
+            session.turn_active = false;
+            session.command_error = None;
+            session.background_unavailable();
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Reserve a Sonya attachment and seed activity only for a newly reserved epoch.
+    pub(super) fn prepare_sonya_reconnect(
+        &mut self,
+        id: DiscussSessionId,
+        active_turn: bool,
+    ) -> Result<Option<u64>, BridgeError> {
+        let reserved = self.prepare_reconnect(id)?;
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return Ok(None);
+        };
+        if reserved {
+            session.turn_active = active_turn;
+        }
+        Ok(
+            (!session.is_inspector && session.phase == SessionPhase::Starting && session.command_error.is_none())
+                .then_some(session.connection_generation),
+        )
+    }
+
+    /// Acknowledge an ensured worker without inventing a SessionReady broadcast.
+    pub(super) fn acknowledge_sonya_reconnect(&mut self, id: DiscussSessionId, generation: u64) {
+        if let Some(session) = self.sessions.get_mut(&id)
+            && !session.is_inspector
+            && session.connection_generation == generation
+            && session.phase == SessionPhase::Starting
+            && session.command_error.is_none()
+        {
+            session.phase = SessionPhase::Ready;
+        }
+    }
+
+    pub(super) fn dismiss(&mut self, id: DiscussSessionId) {
+        if self
+            .sessions
+            .get(&id)
+            .is_some_and(|session| session.phase.terminal())
+        {
+            self.close(id, true);
+        }
+    }
+
+    pub(super) fn register_inspector(&mut self, id: DiscussSessionId) -> bool {
+        if let Some(session) = self.session(id) {
+            session.is_inspector = true;
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn command_failed(&mut self, id: DiscussSessionId, message: String) {
+        if let Some(session) = self.sessions.get_mut(&id) {
+            session.command_error = Some(message);
+        }
+    }
+
+    pub(super) fn interrupted(&mut self, message: SessionIssue) {
+        self.issue = Some(message);
+        for session in self.sessions.values_mut() {
+            session.background_unavailable();
+        }
+    }
+}
+
+fn session_id(event: &DiscussStreamEvent) -> DiscussSessionId {
+    match event {
+        DiscussStreamEvent::SessionFailed { discuss_session_id, .. }
+        | DiscussStreamEvent::AgentMessage { discuss_session_id, .. }
+        | DiscussStreamEvent::UtilityUpdate { discuss_session_id, .. }
+        | DiscussStreamEvent::PermissionRequested { discuss_session_id, .. }
+        | DiscussStreamEvent::ElicitationRequested { discuss_session_id, .. } => *discuss_session_id,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn admission_refuses_held_and_reconnected_sessions() {
+        let mut state = State::default();
+        let id = DiscussSessionId::new();
+        state.session(id).unwrap().phase = SessionPhase::Ready;
+        state.set_agent_admission(id, None);
+        assert!(!state.admits_turn(id, 0));
+        assert!(!state.admits_unversioned_turn(id));
+        state.set_agent_admission(id, Some(0));
+        assert!(state.admits_turn(id, 0));
+        state.sessions.get_mut(&id).unwrap().phase = SessionPhase::Failed;
+        assert!(state.prepare_reconnect(id).unwrap());
+        state.sessions.get_mut(&id).unwrap().phase = SessionPhase::Ready;
+        assert!(!state.admits_turn(id, 0));
+        assert!(!state.admits_turn(id, 1));
+        assert!(!state.admits_unversioned_turn(id));
+    }
+
+    #[test]
+    fn hold_preserves_only_confirmed_ready_generation() {
+        let mut state = State::default();
+        let id = DiscussSessionId::new();
+        state.session(id).unwrap().phase = SessionPhase::Ready;
+        state.hold_agent_admission(id);
+        assert!(!state.admits_turn(id, 0));
+        state.set_agent_admission(id, Some(0));
+        state.hold_agent_admission(id);
+        assert!(state.admits_turn(id, 0));
+        state.sessions.get_mut(&id).unwrap().phase = SessionPhase::Failed;
+        assert!(state.prepare_reconnect(id).unwrap());
+        state.sessions.get_mut(&id).unwrap().phase = SessionPhase::Ready;
+        state.hold_agent_admission(id);
+        assert!(!state.admits_turn(id, 1));
+        assert_eq!(state.agent_admissions.get(&id), Some(&None));
+    }
+
+    #[test]
+    fn reconnect_prepares_terminal_session_without_losing_retained_state() {
+        let mut state = State::default();
+        let id = DiscussSessionId::new();
+        let request = PermissionRequestId::new();
+        let event = DiscussStreamEvent::PermissionRequested {
+            discuss_session_id: id,
+            acp_session_id: "provider-session".into(),
+            permission_request_id: request,
+            payload: Box::new(
+                serde_json::from_value(serde_json::json!({
+                    "sessionId": "provider-session",
+                    "toolCall": { "toolCallId": "read" },
+                    "options": [{ "optionId": "allow", "name": "Allow", "kind": "allow_once" }]
+                }))
+                .unwrap(),
+            ),
+        };
+        state.stream(event);
+        let session = state.sessions.get_mut(&id).unwrap();
+        session.phase = SessionPhase::Failed;
+        let event_count = session.events.len();
+        let epoch_end = session.truncated_events.saturating_add(event_count as u64);
+        let pending_count = session.pending.len();
+
+        assert!(state.prepare_reconnect(id).unwrap());
+        let session = &state.sessions[&id];
+        assert_eq!(session.phase, SessionPhase::Starting);
+        assert_eq!(session.connection_generation, 1);
+        assert_eq!(session.epoch_start_offset, epoch_end);
+        assert_eq!(session.events.len(), event_count);
+        assert_eq!(session.pending.len(), pending_count);
+        assert!(!state.prepare_reconnect(id).unwrap());
+    }
+
+    #[test]
+    fn reconnect_does_not_revive_disposed_inspector_identity() {
+        let mut state = State::default();
+        let id = DiscussSessionId::new();
+        assert!(state.register_inspector(id));
+        state.close(id, true);
+
+        assert!(!state.prepare_reconnect(id).unwrap());
+        assert_eq!(state.sessions[&id].phase, SessionPhase::Disposed);
+        assert_eq!(state.sessions[&id].connection_generation, 0);
+    }
+
+    #[test]
+    fn replayed_history_without_a_prompt_is_not_an_active_turn() {
+        let mut state = State::default();
+        let id = DiscussSessionId::new();
+        state.stream(DiscussStreamEvent::AgentMessage {
+            discuss_session_id: id,
+            acp_session_id: "provider-session".into(),
+            turn_usage: None,
+            payload: corv::AcpAgentMessagePayload::Dispatch {
+                session_id: "provider-session".to_owned(),
+                dispatch: corv::AcpDispatchPayload::Notification {
+                    method: "session/update".to_owned(),
+                    params: serde_json::json!({
+                        "sessionId": "provider-session",
+                        "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Hello!"}}
+                    }),
+                },
+            },
+        });
+        assert!(!state.sessions[&id].turn_active);
+
+        state.broadcast(DiscussBroadcast::SessionActivity {
+            discuss_session_id: id,
+            active: true,
+        });
+        assert!(state.sessions[&id].turn_active);
+        state.broadcast(DiscussBroadcast::SessionActivity {
+            discuss_session_id: id,
+            active: false,
+        });
+        assert!(!state.sessions[&id].turn_active);
+    }
+}

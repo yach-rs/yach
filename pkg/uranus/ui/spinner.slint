@@ -1,0 +1,33 @@
+// The application spinner: the yak mark in the floating tone, filling bottom-to-top with the Active role.
+// `fill` runs from 0 to 1 and follows real step completion; the caller sets it, never a timer.
+export component Spinner inherits Window {
+    in property <float> fill: 0;
+    background: #1a1b26;
+
+    mark := Rectangle {
+        width: 96px;
+        height: 96px;
+
+        Image {
+            width: parent.width;
+            height: parent.height;
+            source: @image-url("../../content/logos/yach_mark_dark.svg");
+            colorize: #24283b;
+        }
+
+        Rectangle {
+            y: parent.height * (1 - clamp(root.fill, 0, 1));
+            width: parent.width;
+            height: parent.height * clamp(root.fill, 0, 1);
+            clip: true;
+
+            Image {
+                y: -parent.y;
+                width: mark.width;
+                height: mark.height;
+                source: @image-url("../../content/logos/yach_mark_dark.svg");
+                colorize: #7dcfff;
+            }
+        }
+    }
+}

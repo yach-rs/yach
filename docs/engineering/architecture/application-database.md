@@ -2,12 +2,13 @@
 title: Application Database
 description: Shared SQLite storage in yach.db, with owner-local migrations, a path-keyed connection cache, and startup and shutdown maintenance.
 type: architecture
-updated: 2026-11-20
+updated: 2026-11-23
 references:
-  - pkg/src/utils/database.rs
-  - pkg/src/utils/migrations.rs
+  - pkg/hades/src/utils/database.rs
+  - pkg/hades/src/utils/migrations.rs
   - pkg/migrations/0085_sonya_scope_sessions.sql
   - pkg/migrations/0086_ticket_reconciliation_briefs.sql
+  - pkg/migrations/0094_todo_domain.sql
   - pkg/migrations/0001_tasks.sql
   - pkg/migrations/0002_permission_sets.sql
   - pkg/migrations/0003_session_tracker.sql
@@ -17,14 +18,14 @@ references:
   - pkg/migrations/0007_job_record_root_scope.sql
   - pkg/migrations/0008_workspace_intent_identity.sql
   - pkg/migrations/0009_workspace_checkpoints.sql
-  - pkg/src/backend.rs
+  - pkg/hades/src/app.rs
 ---
 
 Yach keeps one SQLite database per configuration directory, `<config_dir>/yach.db`, shared by every Yach-owned domain through a path-keyed cache. The Aves database helpers (`connect_database`, `MigrationRunner`, `maintain_database`) are reused unchanged.
 
 ## Migration queue
 
-`pkg/src/utils/migrations.rs` holds an ordered `MIGRATIONS` array tracked in the `__yach_migrations` table. Versions are appended, never edited after release; owners add new tables as new versions.
+`pkg/hades/src/utils/migrations.rs` holds an ordered `MIGRATIONS` array tracked in the `__yach_migrations` table. Versions are appended, never edited after release; owners add new tables as new versions.
 
 | Version | Name | Owner | Source |
 |---|---|---|---|
@@ -40,10 +41,11 @@ Yach keeps one SQLite database per configuration directory, `<config_dir>/yach.d
 | 84 | `gate_instances_conversation` | `gate` | `pkg/migrations/0084_gate_instances_conversation.sql` |
 | 85 | `sonya_scope_sessions` | `project` | `pkg/migrations/0085_sonya_scope_sessions.sql` (one Sonya conversation per application, project, or ticket scope) |
 | 86 | `ticket_reconciliation_briefs` | `ticket` | `pkg/migrations/0086_ticket_reconciliation_briefs.sql` (replaces `ticket_reconciliation_sessions`) |
+| 94 | `todo_domain` | `todo` | `pkg/migrations/0094_todo_domain.sql` (todo schemas, lists, stage plans, todos, dependencies) |
 
-Versions 10–83 are not listed here; the queue in `pkg/src/utils/migrations.rs` is the full list.
+Versions 10–83 are not listed here; the queue in `pkg/hades/src/utils/migrations.rs` is the full list.
 
-Every numbered migration is a file in `pkg/migrations/NNNN_name.sql`, loaded with `include_str!` in `pkg/src/utils/migrations.rs`, which assembles the queue. Migration SQL does not live in owner `queries/` folders.
+Every numbered migration is a file in `pkg/migrations/NNNN_name.sql`, loaded with `include_str!` in `pkg/hades/src/utils/migrations.rs`, which assembles the queue. Migration SQL does not live in owner `queries/` folders.
 
 ## Owner-local SQL pattern
 
@@ -51,7 +53,7 @@ Production SQL lives in owner-local `queries/*.sql` assets bound to named module
 
 ## Maintenance
 
-`pkg/src/backend.rs::YachBackend::new` calls `maintain_database` (best-effort WAL and free-space reclaim, non-blocking on failure) before `apply_all_migrations`. `YachBackend::shutdown` calls `maintain_database` again after `runtime.shutdown`. Failures during startup migration are typed errors; failures during maintenance are logged warnings that defer the work.
+`pkg/hades/src/app.rs::YachBackend::new` calls `maintain_database` (best-effort WAL and free-space reclaim, non-blocking on failure) before `apply_all_migrations`. `YachBackend::shutdown` calls `maintain_database` again after `runtime.shutdown`. Failures during startup migration are typed errors; failures during maintenance are logged warnings that defer the work.
 
 ## Concurrency
 

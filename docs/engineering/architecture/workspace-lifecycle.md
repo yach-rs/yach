@@ -2,22 +2,23 @@
 title: Workspace Lifecycle
 description: jj-backed execution workspaces attached to a project's Git store, driven by workspace intents and Aves Flow lifecycle callbacks.
 type: architecture
-updated: 2026-11-20
+updated: 2026-11-23
 references:
-  - pkg/src/project/workspace/hook.rs
-  - pkg/src/project/workspace/hook_landing.rs
-  - pkg/src/project/workspace/hook_release.rs
-  - pkg/src/project/workspace/git_link.rs
-  - pkg/src/project/workspace/jj.rs
-  - pkg/src/project/workspace/intent.rs
-  - pkg/src/project/workspace/roots.rs
-  - pkg/src/project/workspace/record.rs
-  - pkg/src/project/workspace/mod.rs
-  - pkg/src/project/stage_review.rs
-  - pkg/src/ticket/compose.rs
-  - pkg/src/ticket/review.rs
+  - pkg/hades/src/project/workspace/hook.rs
+  - pkg/hades/src/project/workspace/hook_landing.rs
+  - pkg/hades/src/project/workspace/hook_release.rs
+  - pkg/hades/src/project/workspace/git_link.rs
+  - pkg/hades/src/project/workspace/jj.rs
+  - pkg/hades/src/project/workspace/intent.rs
+  - pkg/hades/src/project/workspace/roots.rs
+  - pkg/hades/src/project/workspace/setup.rs
+  - pkg/hades/src/project/workspace/record.rs
+  - pkg/hades/src/project/workspace/mod.rs
+  - pkg/hades/src/project/stage_review.rs
+  - pkg/hades/src/ticket/compose.rs
+  - pkg/hades/src/ticket/review.rs
   - ../aves/crates/aves/src/flow/hook.rs
-  - pkg/src/backend.rs
+  - pkg/hades/src/app.rs
 ---
 
 Yach's workspace machinery attaches a jj workspace to a project's existing Git store for the duration of one Flow execution. Every step is driven by a `FlowAppWorkspaceHook` callback; every step short-circuits when the Flow has no recorded `WorkspaceIntent`.
@@ -42,6 +43,7 @@ No intent row means no takeoff, no checkpoint, no restore, no landing, no releas
 4. Run `jj::takeoff` inside `spawn_blocking`. It calls `Workspace::init_external_git(settings, execution_root, source_repo.path())`, imports the parent commit, writes a new working-copy commit on top of the parent tree, then — if the scope is non-empty — sets sparse patterns. The sparse set includes every scope path, the root `.gitignore`, and each scope ancestor's `.gitignore`.
 5. On a fresh takeoff, build the Git index once from the parent's tree (`initialize_worktree_index`). Paths outside the keep set are marked skip-worktree.
 6. Save the root record.
+7. On a fresh takeoff for a project, run the approved `takeoff` setup commands in the workspace ([workspace setup](../concepts/workspace-setup.md)); a failure fails the takeoff.
 
 Takeoff never copies the user's folder. It never pulls in uncommitted changes. The parent commit is the only content that enters. The linked Git worktree is registered and its index built in the same takeoff; see [takeoff, landing and the linked worktree](../concepts/takeoff-landing-jj-git-worktrees.md).
 
@@ -76,7 +78,7 @@ A **gate-review intent** never lands: the reviewer is not landing the stage's wo
 
 ## Release
 
-`FlowAppWorkspaceHook::release_artifacts` checks the completed landing and frozen result before deleting local preparation files, checkpoints, roots, and workspace artifacts. When a root record exists, it deregisters the linked worktree first. A delegated result also requires controller acknowledgment. Release is retryable and preserves the completed landing row; see [Landing ceremony](landing-ceremony.md).
+`FlowAppWorkspaceHook::release_artifacts` checks the completed landing and frozen result before deleting local preparation files, checkpoints, roots, and workspace artifacts. When a root record exists, it deregisters the linked worktree first. A delegated result also requires controller acknowledgment. Release is retryable and preserves the completed landing row. The landing worker runs the same release as soon as a landing is done, rather than waiting for Flow's history pruning; see [Landing ceremony](landing-ceremony.md).
 
 ## Related
 
@@ -87,4 +89,4 @@ A **gate-review intent** never lands: the reviewer is not landing the stage's wo
 - [Workspace root and scope](../concepts/workspace-root-and-scope.md)
 - [Job records](../concepts/job-records.md)
 - [Landing ceremony](landing-ceremony.md)
-- [Project workspace rules](../../../pkg/src/project/workspace/AGENTS.md)
+- [Project workspace rules](../../../pkg/hades/src/project/workspace/AGENTS.md)

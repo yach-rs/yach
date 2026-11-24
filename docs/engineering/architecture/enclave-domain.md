@@ -2,26 +2,26 @@
 title: Enclave Domain
 description: Yach root custody, unlock mechanisms, certificate trust, and recovery boundaries.
 type: architecture
-updated: 2026-11-20
+updated: 2026-11-23
 references:
   - Cargo.toml
-  - pkg/src/enclave/domain.rs
-  - pkg/src/enclave/handle.rs
-  - pkg/src/enclave/messages.rs
-  - pkg/src/enclave/types.rs
-  - pkg/src/enclave/actor.rs
-  - pkg/src/enclave/keystore.rs
-  - pkg/src/enclave/cryptography.rs
-  - pkg/src/enclave/certificates.rs
-  - pkg/src/enclave/fido.rs
-  - pkg/src/enclave/mod.rs
-  - pkg/src/application.rs
-  - pkg/src/application_runtime/adoption.rs
-  - pkg/src/application_runtime/cli.rs
-  - pkg/src/application_ui/shell/passphrase_screen.rs
-  - pkg/src/config_ui/settings/identity.rs
-  - pkg/src/user/mod.rs
-  - pkg/src/user/queries/adoption_reset.sql
+  - pkg/hades/src/enclave/domain.rs
+  - pkg/hades/src/enclave/handle.rs
+  - pkg/hades/src/enclave/messages.rs
+  - pkg/hades/src/enclave/types.rs
+  - pkg/hades/src/enclave/actor.rs
+  - pkg/hades/src/enclave/keystore.rs
+  - pkg/hades/src/enclave/cryptography.rs
+  - pkg/hades/src/enclave/certificates.rs
+  - pkg/hades/src/enclave/fido.rs
+  - pkg/hades/src/enclave/mod.rs
+  - pkg/poseidon/src/desktop/application.rs
+  - pkg/hades/src/utils/pair.rs
+  - pkg/poseidon/src/desktop/cli.rs
+  - pkg/zeus/src/application/shell/passphrase_screen.rs
+  - pkg/zeus/src/config/settings/identity.rs
+  - pkg/hades/src/user/mod.rs
+  - pkg/hades/src/user/queries/adoption_reset.sql
 ---
 
 # Enclave Domain
@@ -64,7 +64,7 @@ Rotation requires an explicit decision for every existing mechanism and retains 
 
 ## Adoption and entry points
 
-After pairing confirmation, adoption stages a verified public bundle and a durable marker. Before backend construction, recovery resumes `Staged → ResetDone → Imported → UserWritten`: it clears prior root custody and certificate history, resets ticket, gate, landing, job and delegation history (including ticket-scope Sonya associations and reconciliation briefs, per `adoption_reset.sql`), imports the new anchor and certificates, and writes the adopted user profile. Settings, provider configuration, projects and the machine transport key are retained. Marker and bundle are removed after completion.
+After pairing confirmation, adoption stages a verified public bundle and a durable marker. Before backend construction, recovery resumes `Staged → ResetDone → Imported → UserWritten`: it clears prior root custody and certificate history, resets ticket, stage todo, gate, landing, job and delegation history (including ticket-scope Sonya associations and reconciliation briefs, per `adoption_reset.sql`), imports the new anchor and certificates, and writes the adopted user profile. Settings, provider configuration, projects and the machine transport key are retained. Marker and bundle are removed after completion.
 
 First-touch and launch screens use authoritative state and fail closed on read failure; identity settings manage mechanisms through the privileged service. `daemon --unlock` is an explicit local-terminal password prompt: it tries password mechanisms, not FIDO, and refuses when none is available.
 

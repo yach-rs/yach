@@ -4,14 +4,14 @@ description: How the native command registry feeds effective keyboard bindings, 
 type: architecture
 updated: 2026-10-31
 references:
-  - pkg/src/application_ui/adapters/keyboard.rs
-  - pkg/src/application_ui/adapters/menu.rs
-  - pkg/src/application_ui/adapters/command_palette.rs
-  - pkg/src/application_ui/labels/menubar.rs
-  - pkg/src/application_ui/commands/mod.rs
-  - pkg/src/application_ui/shell/view.rs
-  - pkg/src/application_runtime/config.rs
-  - pkg/src/utils/host_os.rs
+  - pkg/zeus/src/application/adapters/keyboard.rs
+  - pkg/zeus/src/application/adapters/menu.rs
+  - pkg/zeus/src/application/adapters/command_palette.rs
+  - pkg/zeus/src/application/labels/menubar.rs
+  - pkg/zeus/src/application/commands/mod.rs
+  - pkg/zeus/src/application/shell/view.rs
+  - pkg/zeus/src/settings.rs
+  - pkg/zeus/src/host_os.rs
 ---
 
 These are inherited desktop-command adapters, not Lexomis command injection.

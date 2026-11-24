@@ -2,22 +2,24 @@
 title: User Domain
 description: Per-profile bus domain owning identity, unlocks with Sonya's recorded reasons, first-touch progress, and the durable Bill 01 reader that auto-grants Flows on the first qualifying gate decision.
 type: architecture
-updated: 2026-11-19
+updated: 2026-11-21
 references:
-  - pkg/src/user/domain.rs
-  - pkg/src/user/handle.rs
-  - pkg/src/user/messages.rs
-  - pkg/src/user/types.rs
-  - pkg/src/user/actor.rs
-  - pkg/src/user/actor/tests.rs
+  - pkg/hades/src/user/domain.rs
+  - pkg/hades/src/user/handle.rs
+  - pkg/hades/src/user/messages.rs
+  - pkg/hades/src/user/types.rs
+  - pkg/hades/src/user/actor.rs
+  - pkg/hades/src/user/actor/tests.rs
   - pkg/migrations/0024_user.sql
-  - pkg/src/utils/migrations.rs
-  - pkg/src/gate/actor.rs
-  - pkg/src/gate/actor/tests.rs
-  - pkg/src/gate/queries/unlock_candidates.sql
-  - pkg/src/gate/types.rs
+  - pkg/hades/src/utils/migrations.rs
+  - pkg/hades/src/gate/actor.rs
+  - pkg/hades/src/gate/actor/tests.rs
+  - pkg/hades/src/gate/queries/unlock_candidates.sql
+  - pkg/hades/src/gate/types.rs
   - pkg/migrations/0067_gate_quorum.sql
-  - pkg/src/ticket/compose.rs
+  - pkg/hades/src/ticket/compose.rs
+  - pkg/migrations/0090_responses.sql
+  - pkg/hades/src/user/queries/list_responses.sql
 ---
 
 User is the per-profile bus domain. One record, cross-project. Holds the user's identity basics, the set of unlocked project views, the durable earned Bills with Sonya's recorded reason and timestamp, the per-Bill celebration-shown flag, and the first-touch progress needed by the shell.
@@ -61,9 +63,9 @@ A `no` vote never closes a ticket. It withdraws that reviewer's possible approva
 
 When `GetUserState` runs, the actor first runs `qualifying_decision` (before opening the database), then loads state in a transaction; if a qualifying decision exists, it calls the shared `grant` function (a no-op when Flows is already unlocked), writes only if state changed, commits, then sends `UserBroadcast::UnlockChanged { views: [Flows], bills: [Bill01] }` only when Bill 01 was newly granted in that call. A state change without a new Bill 01, such as scene normalization, sends `StateChanged` instead. The `UnlockChanged` broadcast is the shell's single source for enabling tabs and triggering the Bill 01 celebration.
 
-**Live + durable.** The broadcast is not durable — a crash between decision and grant could lose the live notification — so the reader runs again on every `GetUserState`. Per source, a missed broadcast or restart does not by itself drop the unlock: each `GetUserState` replays qualifying decisions and grants idempotently (this path has no direct test, see Accepted unresolved). This is Yach-side reconciliation through a new read-only Gate query `ListUnlockCandidates` (added in this work, `pkg/src/gate/queries/unlock_candidates.sql`, paginated by rowid with a fixed limit of 128) and the existing `TicketSudoService::is_just_do_it_stage` reader.
+**Live + durable.** The broadcast is not durable — a crash between decision and grant could lose the live notification — so the reader runs again on every `GetUserState`. Per source, a missed broadcast or restart does not by itself drop the unlock: each `GetUserState` replays qualifying decisions and grants idempotently (this path has no direct test, see Accepted unresolved). This is Yach-side reconciliation through a new read-only Gate query `ListUnlockCandidates` (added in this work, `pkg/hades/src/gate/queries/unlock_candidates.sql`, paginated by rowid with a fixed limit of 128) and the existing `TicketSudoService::is_just_do_it_stage` reader.
 
-Room Bills (`Bill03*`) are not granted by the views path. They are awarded only by `AwardRoomBill` after Workshop verifies durable evidence; see [Workshop room Bills](../concepts/workshop-room-bills.md).
+Room Bills (`Bill03*`) are earned by `AwardRoomBill` after Workshop verifies durable evidence. Sonya may also grant them on the user's request, like any other Bill: `grantUnlock` accepts a `Bill03*`, and `grantEverything` grants all nine Bills. See [Workshop room Bills](../concepts/workshop-room-bills.md).
 
 ## Day briefing
 
@@ -79,6 +81,14 @@ Validation (`validate_day_briefing`) returns `UserError::InvalidInput` when:
 
 Each waiting row binds `ticket_id`, `stage_number`, and `execution_id`, so the overlay can refuse to act on a different stage. A successful save emits `StateChanged`.
 
+## Saved responses
+
+A machine-local personal library of reusable messages, stored in `saved_responses` (`pkg/migrations/0090_responses.sql`). Operations `listSavedResponses`, `createSavedResponse`, `updateSavedResponse` and `deleteSavedResponse` are public, so agents reach them through RPC and MCP like any other User operation. `readLocalAvatar` is public too; only `setLocalAvatar`, which takes a filesystem path, stays privileged.
+
+- Blank name or message is rejected owner-side (`ResponseNameBlank`, `ResponseMessageBlank`).
+- The source session is a typed `DiscussSessionId` plus a title snapshot, set at creation. Updates write only `name`, `message` and `updated_at`, so the source stays fixed.
+- Listing parses stored ids and source fields; an unparseable id, or a source with only one of id and title, returns `ResponseDataInvalid`.
+
 ## Broadcasts
 
 Two events:
@@ -90,7 +100,7 @@ Broadcast sends are best-effort (return ignored); persistence is authoritative.
 
 ## Storage
 
-`user_state` is a singleton table (`id INTEGER PRIMARY KEY CHECK (id = 1)`, `state TEXT NOT NULL`). Created by `pkg/migrations/0024_user.sql`, applied through the centralized ordered migration queue in `pkg/src/utils/migrations.rs` (`__yach_migrations`).
+`user_state` is a singleton table (`id INTEGER PRIMARY KEY CHECK (id = 1)`, `state TEXT NOT NULL`). Created by `pkg/migrations/0024_user.sql`, applied through the centralized ordered migration queue in `pkg/hades/src/utils/migrations.rs` (`__yach_migrations`).
 
 ## First touch
 

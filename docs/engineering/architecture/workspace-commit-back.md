@@ -4,14 +4,14 @@ description: Validation, staging, and create-only ref publication for archived e
 type: architecture
 updated: 2026-11-20
 references:
-  - pkg/src/project/workspace/commit_back.rs
-  - pkg/src/project/workspace/jj.rs
-  - pkg/src/project/workspace/record.rs
-  - pkg/src/project/workspace/roots.rs
-  - pkg/src/project/workspace/hook.rs
-  - pkg/src/project/workspace/hook_landing.rs
-  - pkg/src/project/workspace/mod.rs
-  - pkg/src/project/actor.rs
+  - pkg/hades/src/project/workspace/commit_back.rs
+  - pkg/hades/src/project/workspace/jj.rs
+  - pkg/hades/src/project/workspace/record.rs
+  - pkg/hades/src/project/workspace/roots.rs
+  - pkg/hades/src/project/workspace/hook.rs
+  - pkg/hades/src/project/workspace/hook_landing.rs
+  - pkg/hades/src/project/workspace/mod.rs
+  - pkg/hades/src/project/actor.rs
 ---
 
 Commit-back converts a sequence of archived job executions into a new Git ref in the project's own repository. It writes no push, no fetch, no temporary remote, and no second Git repository. The project worktree, index, HEAD, and Git config are never touched.
@@ -96,4 +96,4 @@ Commit-back is reachable from production: the workspace hook's accepted-landing 
 - [Job records](../concepts/job-records.md)
 - [jj shared Git store](../concepts/jj-shared-git-store.md)
 - [Takeoff, landing and the linked worktree](../concepts/takeoff-landing-jj-git-worktrees.md)
-- [Project workspace rules](../../../pkg/src/project/workspace/AGENTS.md)
+- [Project workspace rules](../../../pkg/hades/src/project/workspace/AGENTS.md)

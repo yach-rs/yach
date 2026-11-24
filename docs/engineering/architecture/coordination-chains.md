@@ -10,10 +10,10 @@ references:
   - ../aves/crates/aves/src/coordination/signing.rs
   - ../aves/crates/aves/src/coordination/roster.rs
   - ../aves/crates/aves/src/coordination/domain.rs
-  - pkg/src/publishing/providers/yach_share.rs
-  - pkg/src/user/actor.rs
-  - pkg/src/enclave/certificates.rs
-  - pkg/src/project/machine_ops.rs
+  - pkg/hades/src/publishing/providers/yach_share.rs
+  - pkg/hades/src/user/actor.rs
+  - pkg/hades/src/enclave/certificates.rs
+  - pkg/hades/src/project/machine_ops.rs
 ---
 
 Aves Coordination owns chain state. Yach never runs a chain runtime of its own. It consumes the generated bus operations and the `ChainAdvanced` broadcast.
@@ -56,7 +56,7 @@ Two signer families exist and must not be mixed:
 
 ## Personal chain: creator and joiner
 
-`PersonalChainWork::initialize_chain` (`pkg/src/user/actor.rs:828`) reads the root state and the `CreatorDescriptorState` (`read_root_and_descriptor`, `:903`). The enum is in `pkg/src/enclave/certificates.rs:41`.
+`PersonalChainWork::initialize_chain` (`pkg/hades/src/user/actor.rs:828`) reads the root state and the `CreatorDescriptorState` (`read_root_and_descriptor`, `:903`). The enum is in `pkg/hades/src/enclave/certificates.rs:41`.
 
 | Descriptor state | Root state | Result |
 |---|---|---|
@@ -80,6 +80,6 @@ Two signer families exist and must not be mixed:
 
 ## Encryption key convention
 
-- `read_pairing_bundle` rejects any request where `encryption_key != machine_key` (`pkg/src/project/machine_ops.rs:309`).
-- The `MachineBound` record then sets `enc_key: EncKey(encryption_key.0)` and `enc_epoch: 0` (`pkg/src/project/machine_ops.rs:358-359`).
+- `read_pairing_bundle` rejects any request where `encryption_key != machine_key` (`pkg/hades/src/project/machine_ops.rs:309`).
+- The `MachineBound` record then sets `enc_key: EncKey(encryption_key.0)` and `enc_epoch: 0` (`pkg/hades/src/project/machine_ops.rs:358-359`).
 - The machine key is therefore the encryption identity. No separate user-level encryption key exists.

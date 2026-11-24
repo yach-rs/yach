@@ -1,0 +1,15 @@
+# Workshop Domain Rules
+
+This folder holds the Workshop bus domain: trials, revisions, links and Bill evidence. Architecture is in [the Workshop domain page](../../../../docs/engineering/architecture/workshop-domain.md).
+
+## Rules
+
+- Human actions are `#[privileged]` and reach the actor only through `WorkshopSudoService`. Agent submissions are public and must declare their expected submitter in `forwarder.rs`; the match stays exhaustive.
+- The actor never calls itself through the bus. Ticket's actor never calls Workshop; Workshop calls run in the Flow node runtime or the UI.
+- Trials never land and never touch live setup. A trial flow is created at revision 1 with `automatic_enabled = false`, and it is persisted before any side effect.
+- Work revisions are immutable. A change writes the next revision; it never edits a row.
+- Bill evidence is verified from persisted associations and anchors only, and the award goes through `UserSudoService`.
+- Backend user-facing text lives in `pkg/hades/src/labels/`; UI text belongs to Zeus. Do not add inline display strings.
+- Stage todo setup is a `StageTodoSetup` value inside stage definitions. Linking checks eligibility through Todo's public `checkTodoSetupEligibility` operation; never call Todo's seam helpers from this folder.
+- Do not change sibling repositories (`../aves`, `../sluice`) from this folder.
+- Tests for the actor live in `actor/tests.rs`; run them with `direnv exec . make test`, which takes no selector, so run the full target.

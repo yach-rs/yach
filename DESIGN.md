@@ -79,11 +79,11 @@ A ticket is a straight line of one or more stages, each a fixed (flow, gate) pai
 
 ### Delivery dashboard
 
-- **Project-led.** A selector row of 32px project buttons leads, each with one solid dot per ticket in flight, coloured by state. The selected project's masthead follows: logo tile (monogram when none is set), name, path and branch, then four figures — **Checks on this machine** (five marks, "N of 5 pass" naming any failing check), **Publishes to**, **Next task** and **Ahead of <base>**. "Readiness" is not used as a word, and the page never says "Ready to ship".
+- **Project-led.** A row of project tabs leads, each with one solid dot per ticket in flight, coloured by state, ending in a **+** tab that adds a project; **Open project** sits on the right. The selected project's masthead follows: logo tile (monogram when none is set), name, path and branch, then four figures — **Checks on this machine** (five marks, "N of 5 pass" naming any failing check), **Publishes to**, **Next task** and **Ahead of <base>**. "Readiness" is not used as a word, and the page never says "Ready to ship".
 - **Tickets in three groups.** **Needs you** and **In flight** are draggable rows, reorderable within their group and kept across restarts; each row ends with **Open ticket**. **Recently landed** sits beneath them on a seven-day axis with one green mark per real landing.
 - **Build box (Machine only).** One inset box docked above the status bar. **Choose a flow** and **Just do it** both keep the full entered text as the work instruction. The Agents workspace has no build box.
 - **Unboxed status**: current fact, supporting wait or reason, quiet inspection action; a distinct visible action only when a person's move is due. A click on a row opens the ticket flyover.
-- **Application chrome**: 24px on all four edges. The bottom status bar uses 12px text: stage cells with their legend, then **Agents**, **Machines** and **Identity** groups. There is no global orbit, no legend at the top and no hamburger navigator.
+- **Application chrome**: the app row on top (see [Layout and spacing](#layout-and-spacing)), no frame around the page, and the bottom status bar. The bottom status bar is slim, in metadata-size text: stage cells with their legend, then a **Project** group (the current page's project path in the code face and its branch with a git-branch icon; hidden on pages with no project), then **Agents**, **Machines** and **Identity** groups. There is no global orbit, no legend at the top and no hamburger navigator.
 - **Agents workspace**: the same page with agents as the selector entries and no build box.
 - Not dashboard directions: kanban (including phase bands), tables or accordion indexes, generic tiles, activity timelines.
 
@@ -93,19 +93,23 @@ The project's own sidebar, openable from the project page or anything below it. 
 
 ### Project full pages
 
-One shell for every project view: toolbar (← Dashboard · project · Workshop · **Just do it** as the only filled button · Commands ⌘K), the project title, six tabs in order **Now · Flows · River · Context · Terrain · Manage**, and Sonya's bar full width at the bottom. Now leads with what most needs you; Flows holds tickets and, below them, tasks; River is the change map with each change's Diff view and Review view; Context is what agents work from, proposed and learned; Terrain places work on machines and delivery ports; Manage is Sonya's briefing and the home for editing project values. Locked tabs stay visible but disabled, never hidden; each unlock is a once-only full-window moment with a numbered Bill.
+One shell for every project view: one bar under the app row (dashboard icon | project identity — logo tile and name only; path and branch live in the status bar — on the left; tabs | **New ticket** · **Just do it** as the only filled button on the right), five tabs in order **Now · Work · Context · Machines · Manage**. Sonya lives in Manage, the project's own conversation; no tab carries a Sonya bar. Now leads with what most needs you; Work holds tickets, then tasks, then the change map with each change's Diff view and Review view; Context is what agents work from, proposed and learned; Machines places work on machines and delivery ports; Manage is Sonya's briefing and the home for editing project values, including **Workspace setup**: the commands from `.config/yach.toml` and `.config/yach.local.toml`, each approved by the user before it runs. Work and Manage are always open. A project opens on Now when Now is unlocked and has a layout, otherwise on Work; Manage opens only when asked for (first touch, a Sonya request). **New ticket** opens a dialog: title, optional work instruction, an ordered list of phases picked from the project's linked phase sets (each shown with its gate), and an optional publication at the end when one is linked; when the project folder has uncommitted changes, a quiet warning line says they won't be in the ticket. Create makes the ticket, launches its first phase and opens it. With no linked phase sets it points to the Workshop's Phases tab. Locked tabs stay visible but disabled, never hidden; each unlock is a once-only full-window moment with a numbered Bill.
+
+**View bars.** Every page's own bar under the app row speaks one language: the trail (icons up a level) and the subject on the left; tabs, a divider, then actions on the right. Every tab — project and ticket views, Workshop rooms, Reports, the dashboard's projects and Chat's conversations — is the same Chat-style tab: full bar height, a 1px rule between tabs, the current tab marked by a tonal fill. Each view tab's icon carries its own hue — Now blue, Work green, Context yellow, Machines cyan, Manage orange — and Workshop tabs take the hue of the project tab they configure. Workshop tabs are **Team · Phases · Context · Machines · Manage**: Team (green) assigns agents to flows and holds reviewer roles, permission sets and saved responses; Phases (green) holds phase sets, each a flow and its gate with an optional publication at the end, plus Tasks, Publication and Todos as segments (Todos edits todo schemas and predefined lists); Context (yellow) holds context sources; Machines (cyan) holds placement and delivery ports; Manage (orange) is the researchers' conversations, one at a time, switched by a row of researcher tabs, with that researcher's suggestions in the strip above the chat. It opens on the last viewed room, or Team if none; Manage opens on the researcher for the last room. The Workshop has no Sonya panel; Sonya manages the team, and Unlock all asks her from the app-level conversation. Tab hues mark place, not state. The dashboard's project tabs and Chat's conversation tabs sit on the left, since they pick the subject; readouts never sit in a bar. Comps: [2026-11-22-view-bars](docs/design/02.agreed/product/2026-11-22-view-bars/).
 
 ### Ticket flyover
 
-A full-height flyover for one ticket, always carrying its project. Tabs **Flows · River · Context · Terrain**; title with **Open chat**; a quiet **↑ project** link; the ticket's horizontal map as the navigator, with "You are here" on the current point and selected-point details below; Sonya's steer bar at the bottom. Flow details and gate details differ.
+A full-height flyover for one ticket, always carrying its project. Tabs **Work · Context · Manage**; title with **Share**; a quiet **↑ project** link; the ticket's horizontal map as the navigator, with "You are here" on the current point and selected-point details below. Manage holds the ticket's own Sonya conversation (ensured, recreated if removed); Work and Context carry no Sonya bar. Flow details and gate details differ: a selected flow also shows where it runs (machine, certification, **Move to**). River and Terrain stay project views; a ticket has no tabs for them. The flyover's Work tab shows the selected stage's todo graph vertically.
 
 ### Ticket full pages and canvases
 
-The ticket full page uses the page-local toolbar, title, quiet ↑ project link, **Flows · River · Context · Terrain** tabs, Continue in ▾, stage strip and Sonya's bar. These form the fixed frame on the full page and flyover. The body below the strip is an agent-composed Rhai canvas, not a hard-coded rendition of the comps.
+The ticket full page uses one bar under the app row — dashboard and project icons, project identity (tile and name) | renameable title on the left; **Work · Context · Manage** tabs | Continue in ▾ · Share on the right, with no Workshop link — then the phase strip. Manage is the ticket's Sonya conversation; there is no Sonya bar on the ticket. A selected flow's details open its own session (**Open chat**). On the full page, Work shows the selected stage's todo dependency graph (horizontal) after the canvas, then ends with **Upcoming phases**: the phases that have not started, which can be added from linked flows, reordered or removed, then saved together. A closed ticket's Work ends instead with **Reopen ticket**, which adds one Just-do-it-style phase after the last gate and starts it, then **Archive ticket** when the ticket completed, published or was cancelled. An active ticket's Work ends with **Cancel ticket**, which stops any running work and closes it as cancelled after a confirmation. Archiving hides the ticket from every list and its chats from the conversations list; nothing is deleted. The project's Work list carries the same Reopen and Archive buttons, Archive last on the row. These form the fixed frame on the full page and flyover. The body below the strip is an agent-composed Rhai canvas, not a hard-coded rendition of the comps.
 
 Scripts arrange Yach building blocks styled by the appearance owner; they cannot select colours, fonts or pixel sizes. Buttons invoke registered application, project or ticket commands. Scripts read built-in ticket facts and ticket values validated against project-defined JSON Schema slots. Without a script, show a plain no-layout state.
 
-**Flyover rules:** full viewport height, flush top and bottom; deep work (plan review, findings adjudication) belongs on full pages, not in the flyover; **Open chat** beside the title goes to the session; **Quick steer** is a one-off message to Sonya, distinct from chat Steer.
+**Stage todos.** The flyover's Work tab and the full page's Work tab show the selected stage's todo graph; Workshop Phases → Todos holds the schema and list editors and the phase Todos disclosure. Comps: [2026-11-23-stage-todos](docs/design/03.shipped/product/2026-11-23-stage-todos/).
+
+**Flyover rules:** full viewport height, flush top and bottom; deep work (plan review, findings adjudication) belongs on full pages, not in the flyover; the ticket's supervisor is Sonya in the Manage tab, not a separate chat button.
 
 ### Chat
 
@@ -114,17 +118,18 @@ One chat for every ticket and flow.
 - Tool-detail rail; page-local toolbar with ticket context; small, restrained titles.
 - Compact session header (identity, activity, provider-advertised model/effort, rename/remove menu).
 - Message actions: copy as Markdown, tool-call and thinking visibility. Tool rows expand; tables and images open full screen and return.
-- Composer: input first; a footer **under** it with Commands, Subagents and Todos on the left and **Cancel / Send / Steer** on the right.
+- Composer: input first; a footer **under** it with Commands and Subagents on the left and **Cancel / Send / Steer** on the right. The composer has no Todos control.
+- Stage overview: a **TODO** action after Approve opens the stage's todos in the supplemental rail: plan, progress and dependencies.
 - Reading preferences: Color/Mono rendering, text/table/header scale, content width, line height, alignment, line-break handling, within the five typography sets.
 - Subagent inspection is read-only.
 
 ### Settings and Keyboard Shortcuts
 
-Page design lives in [config_ui/DESIGN.md](pkg/src/config_ui/DESIGN.md). The application menu and command palette stay.
+Page design lives in [config/DESIGN.md](pkg/zeus/src/config/DESIGN.md). The application menu and command palette stay.
 
 ### Launch splash
 
-Shown while Yach starts and during first-touch checks; never a blank or flush-left screen. A page-local toolbar with the small yak mark and "Yach"; centred, the application spinner, then the title **Getting your workspace ready** and one plain line naming the current step (e.g. "Reconnecting Sonya to `opencode`…"), with no second spinner; along the bottom, a ruled strip of the startup steps marked done, current or upcoming. Every first-touch screen keeps the 48px page padding. Mock: `.impeccable/mocks/decision/splash/c2-fill.html`.
+Shown while Yach starts and during first-touch checks; never a blank or flush-left screen. A page-local toolbar with the small yak mark and "Yach"; centred, the application spinner, then the title **Getting your workspace ready** and one plain line naming the current step (e.g. "Reconnecting Sonya to `opencode`…"), with no second spinner; along the bottom, a ruled strip of the startup steps marked done, current or upcoming. Every first-touch screen keeps the full-page gutter. Mock: `.impeccable/mocks/decision/splash/c2-fill.html`.
 
 ### Identity
 
@@ -146,6 +151,7 @@ Shown while Yach starts and during first-touch checks; never a blank or flush-le
 | Approval | Work finished; sign it | blue `#7aa2f7` | ringed point on the gate + **Approve** |
 | Decision | Something needs your judgment | yellow `#e0af68` | dot + **Look into it** / **Give direction** |
 | Active | An agent or flow is working now | cyan `#7dcfff` | pulse or spinner |
+| Delegated | Only a chat's subagents are working; its own agent is done | magenta `#bb9af7` | solid dot + "N subagents working" |
 | Passed | Check or flow finished green | green `#9ece6a` | check |
 | Failed | Check or flow finished red | red `#f7768e` | cross |
 | Warning | Finished with a non-blocking issue | orange `#ff9e64` | small triangle |
@@ -153,7 +159,7 @@ Shown while Yach starts and during first-touch checks; never a blank or flush-le
 | Unavailable | Machine offline, peer unreachable | muted | dashed outline |
 | Upcoming | Not started | purple `#bb9af7` on the dashboard | solid dot |
 
-Blue also marks selection and primary actions. Records (overrides, passed-with-failures) take no hue: a signature glyph plus the signer in normal text. Flows are segments (pills), gates are points (diamonds). Green only ever means passed; yellow never means warning or running.
+Blue also marks selection and primary actions. Records (overrides, passed-with-failures) take no hue of their own: an override reads as passed, with a signature glyph plus the signer in normal text. Every stage surface — dashboard and project rows, the chat overview, the status bar and the ticket strip — takes its state and colour from one shared classifier, so a flow or gate reads the same everywhere. Flows are segments (pills), gates are points (diamonds). Green only ever means passed; yellow never means warning or running.
 
 **Avatars** mark identities only (you, Sonya, pushers, the builder, known keys) and network peers. Checklists and machine rows stay plain; no decorative emoji.
 
@@ -169,13 +175,14 @@ Five complete typography sets; default is **Lora / Nunito / Source Code Pro**.
 | Warm | Merriweather | Roboto | Roboto | Source Code Pro |
 | Technical | Prompt | Prompt | Source Serif 4 | Fira Code |
 
-- Quiet hierarchy: regular-weight titles 26px, sections 20px, groups 16px; interface 13px (line height 1.5), metadata 12px, reading 16px (line height 1.65). Desktop baselines; native scaling may grow them.
+- Quiet hierarchy: regular-weight titles, sections and groups stepping down in size; compact interface and metadata text; generous line height for reading. Native scaling may grow them.
 - Flow and gate names, commits and identifiers use the code face.
 
 ### Layout and spacing
 
-- **No global top bar.** Pages use a page-local toolbar (back to Dashboard, title, breadcrumb, then right-aligned actions such as Workshop, Just do it, Commands ⌘K).
-- Comfortable spacing: 48px total page gutter from the inner window edge, including the 24px chrome and status bar where present; 28px between sections, 24px between side-by-side fields. Terminal geometry is independent.
+- **The app row.** One slim row on every page, flush to the window's top edge, inset tone with a 1px rule under it. Left: a hamburger, a divider, then the workspace switcher — six icon buttons (Machine, Chat, Terminal, Workshop, Agent Projects, Reports), the current one tonally highlighted, each with a tooltip. The default shortcuts are Ctrl+1 through Ctrl+6 in that order. Centre: empty; nothing marks where you are. Right, in order: a search icon that opens the command palette, a keyboard icon for Keyboard Shortcuts, a gear for Settings, then the user's small round avatar, which opens Myself. Pressing the hamburger turns it into a menubar in place (File · View · Tools, the registered menu sections), the switcher shifting right after it; a dropdown hangs under the active category and hovering switches categories. On Terminal the row follows the Terminal setting. Comps: [2026-11-21-app-row](docs/design/02.agreed/product/2026-11-21-app-row/).
+- **No application frame.** Each workspace sets its own edges under the app row; pages keep a page-local bar for their own identity, tabs and actions, but no Commands button. Project and ticket bars lead with a dashboard icon that navigates back to the dashboard.
+- Workspaces run full width: a side inset matching where Terminal's text starts, flush against the app row above and the status bar below, with no maximum width. Sections and side-by-side fields keep consistent spacing. Terminal geometry is independent.
 - Flyovers are full viewport height; accordion sections have one open at a time with one-line summaries when collapsed.
 
 ### Surfaces and shapes
@@ -187,20 +194,20 @@ Linear — edges define roles; **no shadows**.
 | Canvas | Continuous background | Primary work and reading |
 | Grouped | Unfilled, fine 1px rules | Lists, settings, sidebar rows |
 | Inset | Darker, square, thin edge | Expanded details |
-| Floating | Brighter, clear border, 4px corners | Menus, popovers, dialogs |
+| Floating | Brighter, clear border, small corners | Menus, popovers, dialogs |
 
 Selection uses a tonal background, not elevation.
 
 ### Components
 
-- **Crisp instruments:** 32px minimum control height, 2px corners, darker inputs, outlined secondary buttons, filled accent primary buttons, quiet text actions.
+- **Crisp instruments:** compact controls, small corners, darker inputs, outlined secondary buttons, filled accent primary buttons, quiet text actions.
 - Visible keyboard focus, explicit disabled styling, inline errors tied to their fields. Text scaling grows controls rather than clipping.
 - Use GPUI Kit for all native controls and overlays; no second component framework.
 
 ### Icons and motion — Gentle companion
 
-- **Phosphor regular**, monochrome: 16px in 32px controls, 20px for section identity. Visible labels for unfamiliar actions; accessible names for icon-only controls.
-- Feedback fades and settles 2px over 160ms; menus fade over 120ms with a fast ease-out. Disclosures change layout immediately. No entrance animation, bounce, sound or shadows. Reduced motion removes decorative movement and keeps immediate state changes.
+- **Phosphor regular**, monochrome, slightly larger for section identity than in controls. Visible labels for unfamiliar actions; accessible names for icon-only controls.
+- Feedback fades and settles briefly; menus fade quickly with a fast ease-out. Disclosures change layout immediately. No entrance animation, bounce, sound or shadows. Reduced motion removes decorative movement and keeps immediate state changes.
 - **Application spinner — the filling yak.** Application-level waits (launch, reconnecting Sonya, first-touch checks) show the yak mark in the floating tone, filling bottom-to-top with the Active role. The fill level follows real step completion, never a timer. It is the only application-level spinner; small inline waits inside controls keep Kit's spinner.
 - Errors and recovery stay inline; confirmations don't vanish on a timer; empty states are concise text plus an action.
 

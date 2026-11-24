@@ -4,9 +4,9 @@ description: Harness-neutral permission definitions and per-flow grants stored b
 type: concept
 updated: 2026-11-10
 references:
-  - pkg/src/ticket/capabilities.rs
+  - pkg/hades/src/ticket/capabilities.rs
   - pkg/migrations/0002_permission_sets.sql
-  - pkg/src/application_ui/labels/ticket.rs
+  - pkg/hades/src/labels/ticket.rs
 ---
 
 Harness-neutral permission definitions stored by Yach. Like skills, they describe capability categories without prescribing how any specific harness enforces them.
@@ -23,7 +23,7 @@ Migration `0002_permission_sets.sql` seeds five stable ids:
 | `registry-publish` | Registry publish |
 | `destructive-git` | Destructive Git |
 
-All five are marked `is_platform_default = 1`. Display names come from `application_ui::labels::readiness`, not from stored text — the stored `name` column is the id for defaults and the user-chosen name for custom sets.
+All five are marked `is_platform_default = 1`. Display names come from `application::labels::readiness`, not from stored text — the stored `name` column is the id for defaults and the user-chosen name for custom sets.
 
 ## Per-flow grants
 

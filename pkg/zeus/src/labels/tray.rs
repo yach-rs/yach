@@ -1,0 +1,15 @@
+pub const APPLICATION_NAME: &str = "Yach";
+pub const TRAY_MENU_OPEN_ID: &str = "yach.open";
+pub const TRAY_MENU_OPEN_LABEL: &str = "Main Window";
+pub const NEW_WINDOW_ID: &str = "yach.new_window";
+pub const NEW_WINDOW_LABEL: &str = "New Window";
+pub const TRAY_MENU_NOTIFICATIONS_ID: &str = "yach.notifications";
+pub const TRAY_MENU_NOTIFICATIONS_LABEL: &str = "Desktop Alerts";
+pub const TRAY_MENU_AGENTS_ID: &str = "yach.agents";
+pub const TRAY_MENU_AGENTS_LABEL: &str = "Agents Connections";
+pub const TRAY_MENU_PEER_ID: &str = "yach.peer_connectivity";
+pub const TRAY_MENU_PEER_LABEL: &str = "Peer Connectivity";
+pub const TRAY_MENU_QUIT_ID: &str = "yach.quit";
+pub const TRAY_MENU_RESTART_ID: &str = "yach.restart";
+pub const TRAY_MENU_RESTART_LABEL: &str = "Restart Yach";
+pub const TRAY_MENU_QUIT_LABEL: &str = "Quit";

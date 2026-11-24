@@ -117,6 +117,10 @@ The same pieces cover every shape of work:
 - **Build and decide.** A build that waits for you.
 - **Hand off more.** Planning, coding, review and decisions, chained wherever they help.
 
+### Chat with your agents
+
+Each conversation opens as a tab, so you can run several at once. Pin the ones you use most, switch with Ctrl+Tab, and close a tab without losing the conversation. Removing a conversation is a separate, confirmed step. See the [chat guide](docs/engineering/guides/chat-conversations.md).
+
 ### Set up your process once
 
 Describe how you work once. Every ticket can run it after that.

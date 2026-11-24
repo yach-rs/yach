@@ -1,5 +1,6 @@
 # general
 .ignore
+.config/yach.local.toml
 .DS_store
 
 # Rust

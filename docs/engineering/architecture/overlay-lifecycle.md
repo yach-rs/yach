@@ -4,14 +4,14 @@ description: Shared overlay coordination, retained surfaces, transition phases, 
 type: architecture
 updated: 2026-11-17
 references:
-  - pkg/src/application_ui/overlays/coordinator.rs
-  - pkg/src/application_ui/overlays/manager.rs
-  - pkg/src/application_ui/overlays/application_settings.rs
-  - pkg/src/application_ui/overlays/keyboard_shortcuts.rs
-  - pkg/src/application_ui/overlays/topbar_menu.rs
-  - pkg/src/application_ui/overlays/command_palette.rs
-  - pkg/src/ticket_ui/flyover.rs
-  - pkg/src/application_ui/shell/view.rs
+  - pkg/zeus/src/application/overlays/coordinator.rs
+  - pkg/zeus/src/application/overlays/manager.rs
+  - pkg/zeus/src/application/overlays/application_settings.rs
+  - pkg/zeus/src/application/overlays/keyboard_shortcuts.rs
+  - pkg/zeus/src/application/overlays/topbar_menu.rs
+  - pkg/zeus/src/application/overlays/command_palette.rs
+  - pkg/zeus/src/ticket/flyover.rs
+  - pkg/zeus/src/application/shell/view.rs
 ---
 
 This is inherited shell behavior, not a Yach coding-workspace specification. The overlay variants have been extended with a new delivery-ticket surface.
@@ -42,7 +42,7 @@ The flyover is a thin viewport-flush panel around a real `TicketPage`: `TicketFl
 
 ## Retained wrappers
 
-`ApplicationSettingsOverlay` and `KeyboardShortcutsOverlay` are `#[derive(Default)]` structs holding `Option<Entity<_>>`. `surface(|| factory.build(...))` materializes the real `config_ui` view on first open and retains it thereafter. `CommandPalette` and `TicketFlyover` entities are also created lazily via `get_or_insert_with`.
+`ApplicationSettingsOverlay` and `KeyboardShortcutsOverlay` are `#[derive(Default)]` structs holding `Option<Entity<_>>`. `surface(|| factory.build(...))` materializes the real `config` view on first open and retains it thereafter. `CommandPalette` and `TicketFlyover` entities are also created lazily via `get_or_insert_with`.
 
 ## Focus
 

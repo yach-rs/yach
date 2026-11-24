@@ -5,18 +5,18 @@ type: architecture
 updated: 2026-11-17
 references:
   - Cargo.toml
-  - pkg/src/project/domain.rs
-  - pkg/src/project/messages.rs
-  - pkg/src/project/actor.rs
-  - pkg/src/project/delegation_ops.rs
-  - pkg/src/project/delegation/results.rs
-  - pkg/src/project/stage_review.rs
-  - pkg/src/project/transfer/mod.rs
-  - pkg/src/project/transfer/store.rs
-  - pkg/src/project/transfer/serve.rs
-  - pkg/src/project/transfer/fetch.rs
-  - pkg/src/project/move_here.rs
-  - pkg/src/application_ui/labels/transfer.rs
+  - pkg/hades/src/project/domain.rs
+  - pkg/hades/src/project/messages.rs
+  - pkg/hades/src/project/actor.rs
+  - pkg/hades/src/project/delegation_ops.rs
+  - pkg/hades/src/project/delegation/results.rs
+  - pkg/hades/src/project/stage_review.rs
+  - pkg/hades/src/project/transfer/mod.rs
+  - pkg/hades/src/project/transfer/store.rs
+  - pkg/hades/src/project/transfer/serve.rs
+  - pkg/hades/src/project/transfer/fetch.rs
+  - pkg/hades/src/project/move_here.rs
+  - pkg/hades/src/labels/transfer.rs
 ---
 
 Repository content moves through encrypted Machine content, fetched by the receiver, not through a Git subprocess. Git operations use gix 0.90.0 and gix-pack 0.77.0 with generation and streaming-input enabled. A sender can prepare a descriptor before the receiver fetches it: delegated launch publishes the initial pack before calling the executor.

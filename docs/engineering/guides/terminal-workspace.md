@@ -3,24 +3,24 @@ title: Terminal Workspace Guide
 type: guide
 updated: 2026-11-20
 references:
-  - pkg/src/terminal_ui/launch.rs
-  - pkg/src/terminal_ui/page.rs
-  - pkg/src/terminal_ui/keys.rs
-  - pkg/src/terminal_ui/view.rs
-  - pkg/src/config_ui/settings/terminal.rs
-  - pkg/src/config_ui/settings/types.rs
-  - pkg/src/config_ui/settings/overlay.rs
-  - pkg/src/config_ui/shortcuts/editor.rs
-  - pkg/src/application_ui/labels/terminal.rs
-  - pkg/src/application_ui/labels/settings.rs
-  - pkg/src/application_ui/labels/switcher.rs
-  - pkg/src/application_ui/labels/palette.rs
-  - pkg/src/application_ui/labels/shortcuts.rs
-  - pkg/src/application_ui/theme/terminal.rs
-  - pkg/src/application_ui/shell/interaction.rs
-  - pkg/src/application_ui/shell/last_view.rs
-  - pkg/src/application_ui/shell/view.rs
-  - pkg/src/application_ui/adapters/keyboard.rs
+  - pkg/zeus/src/terminal/launch.rs
+  - pkg/zeus/src/terminal/page.rs
+  - pkg/zeus/src/terminal/keys.rs
+  - pkg/zeus/src/terminal/view.rs
+  - pkg/zeus/src/config/settings/terminal.rs
+  - pkg/zeus/src/config/settings/types.rs
+  - pkg/zeus/src/config/settings/overlay.rs
+  - pkg/zeus/src/config/shortcuts/editor.rs
+  - pkg/zeus/src/application/labels/terminal.rs
+  - pkg/zeus/src/application/labels/settings.rs
+  - pkg/zeus/src/application/labels/switcher.rs
+  - pkg/zeus/src/application/labels/palette.rs
+  - pkg/zeus/src/application/labels/shortcuts.rs
+  - pkg/zeus/src/application/theme/terminal.rs
+  - pkg/zeus/src/application/shell/interaction.rs
+  - pkg/zeus/src/application/shell/last_view.rs
+  - pkg/zeus/src/application/shell/view.rs
+  - pkg/zeus/src/application/adapters/keyboard.rs
 ---
 
 # Terminal Workspace Guide
@@ -95,7 +95,7 @@ Keys go to the shell, except:
 - Mouse drag selects text; Shift+left double-click selects the word under the pointer; the wheel scrolls the scrollback.
 - Terminal adds no keybindings. `ctrl-1` to `ctrl-3` are global commands; remap them in the Keyboard Shortcuts editor (below).
 
-**Keyboard Shortcuts path:** open the command palette and choose "Toggle Keyboard Shortcuts", or use the Shortcuts menu section. Labels: "Keyboard Shortcuts" (title), "Shortcuts" (menu). The editor is `pkg/src/config_ui/shortcuts/editor.rs`.
+**Keyboard Shortcuts path:** open the command palette and choose "Toggle Keyboard Shortcuts", or use the Shortcuts menu section. Labels: "Keyboard Shortcuts" (title), "Shortcuts" (menu). The editor is `pkg/zeus/src/config/shortcuts/editor.rs`.
 
 ## Window chrome
 
@@ -138,7 +138,7 @@ If the shell exits immediately, clear the initial command, select Terminal, and 
 direnv exec . make zedy
 ```
 
-Tests cover command resolution (`pkg/src/terminal_ui/launch.rs`) and key encoding (`pkg/src/terminal_ui/keys.rs`). They do not exercise native windowing, focus, paint, or Windows process launch.
+Tests cover command resolution (`pkg/zeus/src/terminal/launch.rs`) and key encoding (`pkg/zeus/src/terminal/keys.rs`). They do not exercise native windowing, focus, paint, or Windows process launch.
 
 ## Manual checks
 
@@ -157,6 +157,6 @@ Not run by the author; these need a person at the desktop.
 
 - [Terminal workspace architecture](../architecture/terminal-workspace.md)
 - [Native UI lifecycle](../architecture/native-ui-lifecycle.md)
-- [Application UI rules](../../../pkg/src/application_ui/AGENTS.md)
-- [Application runtime rules](../../../pkg/src/application_runtime/AGENTS.md)
+- [Application UI rules](../../../pkg/zeus/src/application/AGENTS.md)
+- [Application runtime rules](../../../pkg/poseidon/AGENTS.md)
 - [Root rules](../../../AGENTS.md)

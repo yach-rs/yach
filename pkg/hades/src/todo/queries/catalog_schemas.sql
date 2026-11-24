@@ -1,0 +1,1 @@
+SELECT s.id, s.name, s.current_revision, r.fields, s.created_at, s.updated_at FROM todo_schemas s JOIN todo_schema_revisions r ON r.schema_id = s.id AND r.revision = s.current_revision ORDER BY s.name;

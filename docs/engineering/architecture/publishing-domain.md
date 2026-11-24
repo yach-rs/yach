@@ -4,26 +4,26 @@ description: Yach bus domain that publishes a ticket's final entry through provi
 type: architecture
 updated: 2026-11-19
 references:
-  - pkg/src/publishing/domain.rs
-  - pkg/src/publishing/handle.rs
-  - pkg/src/publishing/messages.rs
-  - pkg/src/publishing/types.rs
-  - pkg/src/publishing/actor.rs
-  - pkg/src/publishing/operations.rs
-  - pkg/src/publishing/profiles.rs
-  - pkg/src/publishing/providers.rs
-  - pkg/src/publishing/flow_nodes.rs
-  - pkg/src/publishing/providers/git_https.rs
-  - pkg/src/publishing/providers/yach_share.rs
+  - pkg/hades/src/publishing/domain.rs
+  - pkg/hades/src/publishing/handle.rs
+  - pkg/hades/src/publishing/messages.rs
+  - pkg/hades/src/publishing/types.rs
+  - pkg/hades/src/publishing/actor.rs
+  - pkg/hades/src/publishing/operations.rs
+  - pkg/hades/src/publishing/profiles.rs
+  - pkg/hades/src/publishing/providers.rs
+  - pkg/hades/src/publishing/flow_nodes.rs
+  - pkg/hades/src/publishing/providers/git_https.rs
+  - pkg/hades/src/publishing/providers/yach_share.rs
   - pkg/migrations/0066_publishing.sql
-  - pkg/src/enclave/credentials.rs
-  - pkg/src/enclave/cryptography.rs
-  - pkg/src/enclave/domain.rs
-  - pkg/src/ticket/actor.rs
-  - pkg/src/project/actor.rs
-  - pkg/src/project/canvas_context.rs
-  - pkg/src/ticket/read_model.rs
-  - pkg/src/config_ui/settings/accounts/publishing.rs
+  - pkg/hades/src/enclave/credentials.rs
+  - pkg/hades/src/enclave/cryptography.rs
+  - pkg/hades/src/enclave/domain.rs
+  - pkg/hades/src/ticket/actor.rs
+  - pkg/hades/src/project/actor.rs
+  - pkg/hades/src/project/canvas_context.rs
+  - pkg/hades/src/ticket/read_model.rs
+  - pkg/zeus/src/config/settings/accounts/publishing.rs
 ---
 
 # Publishing Domain

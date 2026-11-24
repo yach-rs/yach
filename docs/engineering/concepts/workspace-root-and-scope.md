@@ -4,10 +4,10 @@ description: Durable workspace root records identify the parent commit and spars
 type: concept
 updated: 2026-11-20
 references:
-  - pkg/src/project/workspace/roots.rs
-  - pkg/src/project/workspace/intent.rs
-  - pkg/src/project/workspace/jj.rs
-  - pkg/src/project/workspace/git_link.rs
+  - pkg/hades/src/project/workspace/roots.rs
+  - pkg/hades/src/project/workspace/intent.rs
+  - pkg/hades/src/project/workspace/jj.rs
+  - pkg/hades/src/project/workspace/git_link.rs
   - pkg/migrations/0006_workspace_roots.sql
 ---
 
@@ -77,4 +77,4 @@ Takeoff imports only the parent commit id via `backend.import_head_commits([&par
 - [Workspace lifecycle](../architecture/workspace-lifecycle.md)
 - [jj shared Git store](jj-shared-git-store.md)
 - [Takeoff, landing and the linked worktree](takeoff-landing-jj-git-worktrees.md)
-- [Project workspace rules](../../../pkg/src/project/workspace/AGENTS.md)
+- [Project workspace rules](../../../pkg/hades/src/project/workspace/AGENTS.md)

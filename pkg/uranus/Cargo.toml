@@ -1,0 +1,15 @@
+[package]
+name = "uranus"
+description = "Yach's mobile interface, built with Slint."
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[build-dependencies]
+slint-build = { workspace = true }
+
+[dependencies]
+slint = { workspace = true }

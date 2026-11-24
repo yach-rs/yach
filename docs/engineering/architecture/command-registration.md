@@ -4,13 +4,13 @@ description: Decentralized compile-time registration of native desktop commands,
 type: architecture
 updated: 2026-10-31
 references:
-  - pkg/src/application_ui/commands/mod.rs
-  - pkg/src/application_ui/shell/interaction.rs
-  - pkg/src/application_ui/overlays/application_settings.rs
-  - pkg/src/application_ui/overlays/keyboard_shortcuts.rs
-  - pkg/src/application_ui/overlays/topbar_menu.rs
-  - pkg/src/application_ui/overlays/command_palette.rs
-  - pkg/src/application_ui/shell/view.rs
+  - pkg/zeus/src/application/commands/mod.rs
+  - pkg/zeus/src/application/shell/interaction.rs
+  - pkg/zeus/src/application/overlays/application_settings.rs
+  - pkg/zeus/src/application/overlays/keyboard_shortcuts.rs
+  - pkg/zeus/src/application/overlays/topbar_menu.rs
+  - pkg/zeus/src/application/overlays/command_palette.rs
+  - pkg/zeus/src/application/shell/view.rs
 ---
 
 The inherited native shell uses `linkme::distributed_slice` for decentralized, compile-time command registration. Each command is a static `&'static dyn Command` placed into the `COMMANDS` slice from the file that owns it; no runtime registration call exists. These desktop commands are not the Lexomis harness commands described in [Product](../../../PRODUCT.md).

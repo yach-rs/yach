@@ -2,13 +2,13 @@
 title: Bounded Chat Images
 description: Format checks, encoded-source limits, and decoded-output budgets for safely displaying provider-supplied raster images in chat.
 type: concept
-updated: 2026-10-31
+updated: 2026-11-21
 references:
-  - pkg/src/chat_ui/fullscreen.rs
-  - pkg/src/chat_ui/transcript.rs
-  - pkg/src/chat_ui/page.rs
-  - pkg/src/chat_ui/view_model.rs
-  - pkg/src/application_ui/labels/chat.rs
+  - pkg/zeus/src/chat/fullscreen.rs
+  - pkg/zeus/src/chat/transcript.rs
+  - pkg/zeus/src/chat/page.rs
+  - pkg/zeus/src/chat/view_model.rs
+  - pkg/hades/src/labels/chat.rs
   - Cargo.toml
 ---
 
@@ -38,7 +38,7 @@ The encoded-source cap is enforced at `image_data_url()` and `is_safe_image_sour
 
 ## Typed Errors
 
-All decode failures map to `ImageDecodeError` variants in `fullscreen.rs`: `OutputLimit` (budget exceeded), `Decode(ImageError)` (raster decoder rejection), `DataUrl(DataUrlError)` (invalid data URI metadata), `Base64(InvalidBase64)` (invalid base64 payload), `Gif(GifDecodingError)` (GIF frame stream rejection), `WebP(WebPDecodingError)` (WebP frame stream rejection), `WebPFrameDimensions` (ANMF/VP8 dimension mismatch), `InvalidData` (no valid frames). User-facing messages come from `application_ui::labels::chat`.
+All decode failures map to `ImageDecodeError` variants in `fullscreen.rs`: `OutputLimit` (budget exceeded), `Decode(ImageError)` (raster decoder rejection), `DataUrl(DataUrlError)` (invalid data URI metadata), `Base64(InvalidBase64)` (invalid base64 payload), `Gif(GifDecodingError)` (GIF frame stream rejection), `WebP(WebPDecodingError)` (WebP frame stream rejection), `WebPFrameDimensions` (ANMF/VP8 dimension mismatch), `InvalidData` (no valid frames). User-facing messages come from `application::labels::chat`.
 
 ## GPUI Asset Integration
 
@@ -50,11 +50,19 @@ All decode failures map to `ImageDecodeError` variants in `fullscreen.rs`: `Outp
 
 All three image presentation paths share the same `SafeImageAsset` and reuse the decoded `Arc<RenderImage>` via GPUI's deduplicated cache:
 
-- **Inline Markdown images**: `SafeImagePlugin` in `transcript.rs` calls `window.use_asset::<SafeImageAsset>(&uri, cx)` and then `source.render()`.
+- **Inline Markdown images**: `SafeImagePlugin` in `fullscreen.rs` (imported by `transcript.rs`) calls `window.use_asset::<SafeImageAsset>(&uri, cx)` and then `source.render()`.
 - **Fullscreen image expansion**: `FullscreenView` with `FullscreenContent::Image(SharedUri)` calls `safe_image_asset(uri.clone())` which goes through `use_asset` again.
 - **Table images in fullscreen**: `FullscreenTableImagePlugin` calls `use_asset` then `source.render()`.
 
 The `SharedUri` (data URI string) is the cache key, so the same image data URI across inline, fullscreen, and table contexts decodes once and reuses the `Arc<RenderImage>`.
+
+## Thumbnail Sizing
+
+`thumbnail_size()` in `fullscreen.rs` fits each decoded image inside 360×220 px, preserving aspect ratio, capped by the measured transcript width, and never upscaled (`min(360 / width, 220 / height, available_width / width, 1.0)`). Inline and table thumbnails both use it; the corner button opens the full viewport.
+
+## Known Limitation (user-accepted)
+
+An inline image inside a nested list or blockquote can overflow its container. The Kit inline render context does not expose a per-nesting width, so the thumbnail cannot be bounded there. The user accepted this; no Kit fork is planned.
 
 ## Render Path Constraints
 
@@ -70,7 +78,5 @@ Tests in `fullscreen.rs` and `transcript.rs` verify decode logic, error paths, b
 
 ## Related
 
-- [UI rules](../../../pkg/src/application_ui/AGENTS.md)
+- [UI rules](../../../pkg/zeus/src/application/AGENTS.md)
 - [Root rules](../../../AGENTS.md)
-- [GPUI image render APIs](../../external/gpui/gpui-0.3.10-kit-0.8.1-image-render.md)
-- [GIF decoder bounded frames](../../external/image/gif-decoder-bounded-frames.md)

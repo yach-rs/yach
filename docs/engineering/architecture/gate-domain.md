@@ -4,38 +4,38 @@ description: Policy-only Yach bus domain that evaluates a ticket stage's gate ag
 type: architecture
 updated: 2026-11-20
 references:
-  - pkg/src/gate/policy.rs
-  - pkg/src/gate/messages.rs
-  - pkg/src/gate/domain.rs
-  - pkg/src/gate/handle.rs
-  - pkg/src/gate/identity.rs
-  - pkg/src/gate/actor.rs
-  - pkg/src/gate/types.rs
-  - pkg/src/gate/mod.rs
-  - pkg/src/gate/queries/load_roles.sql
-  - pkg/src/gate/queries/load_votes.sql
-  - pkg/src/gate/queries/load_policy.sql
-  - pkg/src/gate/queries/load_policy_rules.sql
-  - pkg/src/gate/queries/upsert_policy.sql
-  - pkg/src/gate/queries/is_open.sql
-  - pkg/src/gate/queries/insert_opening.sql
-  - pkg/src/gate/queries/insert_override_opening.sql
-  - pkg/src/gate/queries/user_open_decision.sql
-  - pkg/src/gate/queries/latest_user_vote.sql
-  - pkg/src/gate/queries/agent_decision_target.sql
-  - pkg/src/gate/queries/agent_vote_role.sql
-  - pkg/src/gate/queries/load_active_instance.sql
-  - pkg/src/gate/queries/affected_instances_for_policy.sql
-  - pkg/src/gate/queries/affected_instances_for_role.sql
-  - pkg/src/gate/queries/ensure_human_role.sql
-  - pkg/src/gate/queries/unlock_candidates.sql
+  - pkg/hades/src/gate/policy.rs
+  - pkg/hades/src/gate/messages.rs
+  - pkg/hades/src/gate/domain.rs
+  - pkg/hades/src/gate/handle.rs
+  - pkg/hades/src/gate/identity.rs
+  - pkg/hades/src/gate/actor.rs
+  - pkg/hades/src/gate/types.rs
+  - pkg/hades/src/gate/mod.rs
+  - pkg/hades/src/gate/queries/load_roles.sql
+  - pkg/hades/src/gate/queries/load_votes.sql
+  - pkg/hades/src/gate/queries/load_policy.sql
+  - pkg/hades/src/gate/queries/load_policy_rules.sql
+  - pkg/hades/src/gate/queries/upsert_policy.sql
+  - pkg/hades/src/gate/queries/is_open.sql
+  - pkg/hades/src/gate/queries/insert_opening.sql
+  - pkg/hades/src/gate/queries/insert_override_opening.sql
+  - pkg/hades/src/gate/queries/user_open_decision.sql
+  - pkg/hades/src/gate/queries/latest_user_vote.sql
+  - pkg/hades/src/gate/queries/agent_decision_target.sql
+  - pkg/hades/src/gate/queries/agent_vote_role.sql
+  - pkg/hades/src/gate/queries/load_active_instance.sql
+  - pkg/hades/src/gate/queries/affected_instances_for_policy.sql
+  - pkg/hades/src/gate/queries/affected_instances_for_role.sql
+  - pkg/hades/src/gate/queries/ensure_human_role.sql
+  - pkg/hades/src/gate/queries/unlock_candidates.sql
   - pkg/migrations/0067_gate_quorum.sql
-  - pkg/src/backend.rs
-  - pkg/src/ticket/review.rs
-  - pkg/src/ticket/archived.rs
-  - pkg/src/ticket/engine.rs
-  - pkg/src/ticket/decisions.rs
-  - pkg/src/user/actor.rs
+  - pkg/hades/src/app.rs
+  - pkg/hades/src/ticket/review.rs
+  - pkg/hades/src/ticket/archived.rs
+  - pkg/hades/src/ticket/engine.rs
+  - pkg/hades/src/ticket/decisions.rs
+  - pkg/hades/src/user/actor.rs
   - ../aves/crates/corv/src/discuss/identity.rs
   - ../aves/crates/corv/src/discuss/queries/read_identity_binding.sql
 ---
@@ -52,7 +52,7 @@ Gate is a policy-only Yach bus domain. It answers one question — *may this tic
 
 ## Bus surface
 
-Public operations are the MCP server `yach gate` (`pkg/src/backend.rs`). Everything else is privileged and reachable only through the generated `GateSudoService` (`pkg/src/gate/domain.rs`).
+Public operations are the MCP server `yach gate` (`pkg/hades/src/app.rs`). Everything else is privileged and reachable only through the generated `GateSudoService` (`pkg/hades/src/gate/domain.rs`).
 
 | Operation | Purpose |
 |---|---|
@@ -81,7 +81,7 @@ Corv's binding is keyed by `(issuer, subject)` and is flagged ambiguous when the
 
 ## Evaluation
 
-`evaluate_policy` in `pkg/src/gate/policy.rs` is pure: it reads the policy, the roles of its scope and the execution's votes, and returns an outcome plus evidence.
+`evaluate_policy` in `pkg/hades/src/gate/policy.rs` is pure: it reads the policy, the roles of its scope and the execution's votes, and returns an outcome plus evidence.
 
 1. **Latest vote wins.** Votes are folded per identity; the highest `seq` (the `gate_votes` autoincrement) replaces the earlier one. One agent voting twice counts once.
 2. **Members.** A rule's eligible members are its role's members in the policy's scope, except the scope's human role, whose members are always exactly `{User}`.
@@ -110,13 +110,13 @@ An agent vote is accepted only for a running stage of an active ticket whose flo
 
 ## Persistence and broadcasts
 
-Tables live in `pkg/migrations/0067_gate_quorum.sql`: `gate_roles`, `gate_role_assignments`, `gate_quorum_policies`, `gate_quorum_policy_rules`, `gate_votes`, `gate_openings`, `gate_instances`. The legacy `gate_decisions` table (migration `0011`, signers in `0065`) still holds user approvals and overrides; migration 0067 backfilled votes and openings from it and rewrote the **live** `ticket_stages` selectors — `flowCompletesWithApproval` became a project quorum policy and `flowCompletes` became `userOpen`. The immutable archived Parquet shapes are untouched; `pkg/src/ticket/archived.rs` decodes them read-only, where the old selectors are history labels and the gate reads `userOpen`.
+Tables live in `pkg/migrations/0067_gate_quorum.sql`: `gate_roles`, `gate_role_assignments`, `gate_quorum_policies`, `gate_quorum_policy_rules`, `gate_votes`, `gate_openings`, `gate_instances`. The legacy `gate_decisions` table (migration `0011`, signers in `0065`) still holds user approvals and overrides; migration 0067 backfilled votes and openings from it and rewrote the **live** `ticket_stages` selectors — `flowCompletesWithApproval` became a project quorum policy and `flowCompletes` became `userOpen`. The immutable archived Parquet shapes are untouched; `pkg/hades/src/ticket/archived.rs` decodes them read-only, where the old selectors are history labels and the gate reads `userOpen`.
 
-Production SQL lives in `pkg/src/gate/queries/*.sql`, bound to module constants with `include_str!`.
+Production SQL lives in `pkg/hades/src/gate/queries/*.sql`, bound to module constants with `include_str!`.
 
-`GateBroadcast` carries `DecisionRecorded`, `VoteRecorded` and `EvaluationChanged` on the global bus with no per-ticket filter; Ticket routes all three into its sequence evaluator (`pkg/src/ticket/decisions.rs`). `EvaluateGate` broadcasts nothing. A recorded vote broadcasts `VoteRecorded` and re-evaluates the instance, which may persist a quorum opening. Role membership changes and policy edits re-evaluate the affected active, currently running, not-yet-opened instances and broadcast `EvaluationChanged` for each.
+`GateBroadcast` carries `DecisionRecorded`, `VoteRecorded` and `EvaluationChanged` on the global bus with no per-ticket filter; Ticket routes all three into its sequence evaluator (`pkg/hades/src/ticket/decisions.rs`). `EvaluateGate` broadcasts nothing. A recorded vote broadcasts `VoteRecorded` and re-evaluates the instance, which may persist a quorum opening. Role membership changes and policy edits re-evaluate the affected active, currently running, not-yet-opened instances and broadcast `EvaluationChanged` for each.
 
-`ListUnlockCandidates` reads the legacy decision ledger only — User-origin approvals and overrides (`signer = 'user'`, an origin label rather than a signature), bounded to 128 rows per page. Votes in `gate_votes` are never unlock candidates, so a direct user or agent vote does not by itself qualify the user domain's first-touch check (`pkg/src/user/actor.rs`).
+`ListUnlockCandidates` reads the legacy decision ledger only — User-origin approvals and overrides (`signer = 'user'`, an origin label rather than a signature), bounded to 128 rows per page. Votes in `gate_votes` are never unlock candidates, so a direct user or agent vote does not by itself qualify the user domain's first-touch check (`pkg/hades/src/user/actor.rs`).
 
 ## Stage run basis
 

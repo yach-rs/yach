@@ -4,13 +4,13 @@ description: How an execution directory gets a jj workspace and a Git linked wor
 type: concept
 updated: 2026-11-20
 references:
-  - pkg/src/project/workspace/git_link.rs
-  - pkg/src/project/workspace/hook.rs
-  - pkg/src/project/workspace/hook_landing.rs
-  - pkg/src/project/workspace/hook_release.rs
-  - pkg/src/project/workspace/jj.rs
-  - pkg/src/project/workspace/mod.rs
-  - pkg/src/ticket/launch.rs
+  - pkg/hades/src/project/workspace/git_link.rs
+  - pkg/hades/src/project/workspace/hook.rs
+  - pkg/hades/src/project/workspace/hook_landing.rs
+  - pkg/hades/src/project/workspace/hook_release.rs
+  - pkg/hades/src/project/workspace/jj.rs
+  - pkg/hades/src/project/workspace/mod.rs
+  - pkg/hades/src/ticket/launch.rs
   - Cargo.toml
 ---
 

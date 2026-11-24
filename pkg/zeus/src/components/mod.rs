@@ -1,0 +1,27 @@
+//! Shared pieces every page builds from. Reuse Kit controls directly; add a Yach composition here once two
+//! pages need it.
+
+mod app_spinner;
+mod back_button;
+mod bill_art;
+pub(crate) mod frame;
+pub(crate) mod layout;
+pub(crate) mod machine_row;
+pub(crate) mod marks;
+pub(crate) mod masthead;
+pub(crate) mod placement_chooser;
+pub(crate) mod project_store;
+mod provider_mark;
+mod rotation;
+pub(crate) mod sonya_bar;
+
+pub(crate) use app_spinner::{AppSpinner, YACH_MARK};
+pub(crate) use back_button::{Destination, nav_button};
+pub(crate) use bill_art::bill_art_path;
+
+pub(crate) use gpui_kit::component::Icon;
+pub(crate) use gpui_kit::component::WindowExt;
+pub(crate) use gpui_kit::component::button::Button;
+pub(crate) use gpui_kit::component::input::{Input, InputEvent, InputState};
+pub(crate) use provider_mark::{ProviderIcon, ProviderMark};
+pub(crate) use rotation::{RotationChanged, RotationDecisions};

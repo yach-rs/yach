@@ -4,23 +4,23 @@ description: Ownership of the retained Settings and Keyboard Shortcuts views, th
 type: architecture
 updated: 2026-10-31
 references:
-  - pkg/src/config_ui/settings/overlay.rs
-  - pkg/src/config_ui/settings/types.rs
-  - pkg/src/config_ui/settings/desktop.rs
-  - pkg/src/config_ui/settings/flow.rs
-  - pkg/src/config_ui/settings/knowledge.rs
-  - pkg/src/config_ui/settings/discuss.rs
-  - pkg/src/config_ui/settings/accounts/area.rs
-  - pkg/src/config_ui/settings/appearance.rs
-  - pkg/src/config_ui/edit.rs
-  - pkg/src/config_ui/shortcuts/overlay.rs
-  - pkg/src/config_ui/shortcuts/editor.rs
-  - pkg/src/application_ui/shell/services.rs
-  - pkg/src/application_ui/overlays/manager.rs
-  - pkg/src/application_runtime/config.rs
+  - pkg/zeus/src/config/settings/overlay.rs
+  - pkg/zeus/src/config/settings/types.rs
+  - pkg/zeus/src/config/settings/desktop.rs
+  - pkg/zeus/src/config/settings/flow.rs
+  - pkg/zeus/src/config/settings/knowledge.rs
+  - pkg/zeus/src/config/settings/discuss.rs
+  - pkg/zeus/src/config/settings/accounts/area.rs
+  - pkg/zeus/src/config/settings/appearance.rs
+  - pkg/zeus/src/config/edit.rs
+  - pkg/zeus/src/config/shortcuts/overlay.rs
+  - pkg/zeus/src/config/shortcuts/editor.rs
+  - pkg/zeus/src/application/shell/services.rs
+  - pkg/zeus/src/application/overlays/manager.rs
+  - pkg/zeus/src/settings.rs
 ---
 
-This describes the inherited settings implementation. `config_ui/` owns the `ApplicationSettings` sheet and the `KeyboardShortcuts` editor as retained views. The shell's `OverlayManager` retains **wrapper structs** (`ApplicationSettingsOverlay`, `KeyboardShortcutsOverlay`) holding `Option<Entity<_>>`; these are plain Rust structs, not GPUI entities.
+This describes the inherited settings implementation. `config/` owns the `ApplicationSettings` sheet and the `KeyboardShortcuts` editor as retained views. The shell's `OverlayManager` retains **wrapper structs** (`ApplicationSettingsOverlay`, `KeyboardShortcutsOverlay`) holding `Option<Entity<_>>`; these are plain Rust structs, not GPUI entities.
 
 ## Settings areas — six, not three
 
@@ -39,7 +39,7 @@ The render loop walks `ORDER` and pulls `self.areas[area.index()]`. **Do not ass
 
 ## Surface factory
 
-`UserInterfaceSurfaces` (shell/services.rs) is how the shell asks `config_ui` to build surfaces:
+`UserInterfaceSurfaces` (shell/services.rs) is how the shell asks `config` to build surfaces:
 
 ```rust
 pub(crate) trait UserInterfaceSurfaces {

@@ -1,0 +1,55 @@
+[package]
+name = "zeus"
+description = "Yach's desktop interface: the GPUI shell, feature pages and settings."
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[features]
+# GPUI's headless test platform, used by Poseidon's QA harness.
+qa = ["gpui/test-support", "gpui_platform/test-support"]
+# GPUI's per-view render timings.
+profiler = ["gpui/profiler"]
+
+[lints]
+workspace = true
+
+[dependencies]
+hades = { workspace = true }
+hermes = { workspace = true }
+aves = { workspace = true }
+corv = { workspace = true }
+kea = { workspace = true }
+tyto = { workspace = true }
+agent-client-protocol = { workspace = true }
+cap-fs-ext = { workspace = true }
+cap-std = { workspace = true }
+chrono = { workspace = true }
+data-url = { workspace = true }
+dirs = { workspace = true }
+gif = { workspace = true }
+gpui = { workspace = true }
+gpui-kit = { workspace = true }
+gpui_platform = { workspace = true }
+image = { workspace = true }
+image-webp = { workspace = true }
+linkme = { workspace = true }
+url = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+base64 = { workspace = true }
+regex = { workspace = true }
+rio-vt = { workspace = true }
+uuid = { workspace = true }
+yaml_serde = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+hades = { workspace = true, features = ["test-support"] }
+keyring = { workspace = true }
+tempfile = { workspace = true }
+aves = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }

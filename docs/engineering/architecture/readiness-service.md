@@ -4,15 +4,15 @@ description: Yach's in-process readiness service for permission sets, session tr
 type: architecture
 updated: 2026-11-10
 references:
-  - pkg/src/ticket/capabilities.rs
-  - pkg/src/ticket/session.rs
-  - pkg/src/ticket/join_results.rs
-  - pkg/src/ticket/completion.rs
-  - pkg/src/ticket/compose.rs
-  - pkg/src/bridges/discuss/manager.rs
-  - pkg/src/bridges/mod.rs
-  - pkg/src/backend.rs
-  - pkg/src/application_ui/labels/ticket.rs
+  - pkg/hades/src/ticket/capabilities.rs
+  - pkg/hades/src/ticket/session.rs
+  - pkg/hades/src/ticket/join_results.rs
+  - pkg/hades/src/ticket/completion.rs
+  - pkg/hades/src/ticket/compose.rs
+  - pkg/hermes/src/discuss/manager.rs
+  - pkg/poseidon/src/desktop/bridges/mod.rs
+  - pkg/hades/src/app.rs
+  - pkg/hades/src/labels/ticket.rs
 ---
 
 **Historical:** the readiness service has been dissolved. Ticket now owns these concerns; the implementation description below records the former service and is not current architecture.
@@ -93,4 +93,4 @@ None remain. The PRD 1002 `#[allow(dead_code)]` markers that once covered permis
 - [Honest session continuity](../concepts/honest-session-continuity.md)
 - [Flow completion evidence](../concepts/flow-completion-evidence.md)
 - [Chat session lifecycle](chat-session-lifecycle.md)
-- [Workspace scope rules](../../../pkg/src/project/workspace/AGENTS.md)
+- [Workspace scope rules](../../../pkg/hades/src/project/workspace/AGENTS.md)

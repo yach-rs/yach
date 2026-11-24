@@ -4,11 +4,11 @@ description: Where the delivery dashboard's tickets, projects, tasks and progres
 type: concept
 updated: 2026-11-17
 references:
-  - pkg/src/dashboard_ui/dashboard.rs
-  - pkg/src/dashboard_ui/navigator.rs
-  - pkg/src/ticket/read_model.rs
-  - pkg/src/ticket/record_levels.rs
-  - pkg/src/project/messages.rs
+  - pkg/zeus/src/dashboard/dashboard.rs
+  - pkg/zeus/src/dashboard/navigator.rs
+  - pkg/hades/src/ticket/read_model.rs
+  - pkg/hades/src/ticket/record_levels.rs
+  - pkg/hades/src/project/messages.rs
 ---
 
 The dashboard shows live domain state. This page records where that state comes from, so a reader does not mistake a rendered row for a stored inventory.
@@ -51,4 +51,4 @@ The dashboard's reads are source-verified and unit-tested. No live native QA run
 - [Delivery dashboard architecture](../architecture/delivery-dashboard.md)
 - [Ticket domain](../architecture/ticket-domain.md)
 - [Project domain](../architecture/project-domain.md)
-- [Dashboard UI local rules](../../../pkg/src/dashboard_ui/AGENTS.md)
+- [Dashboard UI local rules](../../../pkg/zeus/src/dashboard/AGENTS.md)

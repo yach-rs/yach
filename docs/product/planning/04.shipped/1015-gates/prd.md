@@ -16,9 +16,9 @@ references:
   - pkg/src/gate/messages.rs
   - pkg/src/gate/actor.rs
   - pkg/src/gate/types.rs
-  - pkg/src/ticket_ui/strip.rs
+  - pkg/src/ticket/strip.rs
   - pkg/src/project/canvas/builtins.rs
-  - pkg/src/application_ui/labels/tickets_ui.rs
+  - pkg/src/application/labels/tickets_ui.rs
   - pkg/migrations/0065_gate_decision_signers.sql
   - ../aves/crates/corv/src/discuss/sessions.rs
   - ../aves/crates/corv/src/discuss/session.rs
@@ -69,7 +69,7 @@ This PRD gathers those four deferred pieces so they are named in one place, in t
 ### Declined gates and declined approvals
 
 21. **A decline ends the ticket's work there.** Nothing after the gate runs, publication included, and the workspace is tidied; the job that just ran has already landed, so the decline and everything before it stay on the record (ORCH-05; 1002 Ticket system, Gate domain).
-22. **Current fact: the strip already says "Declined."** The gate point and the stage row carry "× Declined", a stage that never started reads "○ Not started · declined", and canvas scripts receive a `declined` gate state ([`pkg/src/ticket_ui/strip.rs`](../../../../../pkg/src/ticket_ui/strip.rs); [`pkg/src/project/canvas/builtins.rs`](../../../../../pkg/src/project/canvas/builtins.rs); [`pkg/src/application_ui/labels/tickets_ui.rs`](../../../../../pkg/src/application_ui/labels/tickets_ui.rs)).
+22. **Current fact: the strip already says "Declined."** The gate point and the stage row carry "× Declined", a stage that never started reads "○ Not started · declined", and canvas scripts receive a `declined` gate state ([`pkg/src/ticket/strip.rs`](../../../../../pkg/src/ticket/strip.rs); [`pkg/src/project/canvas/builtins.rs`](../../../../../pkg/src/project/canvas/builtins.rs); [`pkg/src/application/labels/tickets_ui.rs`](../../../../../pkg/src/application/labels/tickets_ui.rs)).
 23. **What is not decided is the form.** Every state in the visual system has a form as well as a colour — a ringed point for an approval, a dot for a decision — and a decline has none: today's "×" is the same cross the strip already uses for a failed stage ([DESIGN.md](../../../../../DESIGN.md), "Color").
 24. **A decline is a decision, never a wait.** It ends work; it is not a request for the user and never reads as one ([DESIGN.md](../../../../../DESIGN.md), principle "Show the truth"; 1002 Ticket system, Gate domain).
 25. **Declined-approval behaviour is not covered by the comps,** and how a declined gate renders on the strip, how the message is composed and where it lands in River are left to implementation (1002 Ticket system, screen designs and "Decided at implementation").

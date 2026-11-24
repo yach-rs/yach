@@ -4,32 +4,32 @@ description: Placement, authorization, execution, and result recovery for delega
 type: architecture
 updated: 2026-11-17
 references:
-  - pkg/src/project/domain.rs
-  - pkg/src/project/messages.rs
-  - pkg/src/project/delegation/mod.rs
-  - pkg/src/project/delegation/store.rs
-  - pkg/src/project/delegation/control.rs
-  - pkg/src/project/delegation/client.rs
-  - pkg/src/project/delegation/launch.rs
-  - pkg/src/project/delegation/results.rs
-  - pkg/src/project/delegation/queries/create.sql
-  - pkg/src/project/delegation/queries/result_prepare.sql
-  - pkg/src/project/delegation/queries/materialization_prepared.sql
-  - pkg/src/project/delegation/queries/materialization_ready.sql
-  - pkg/src/project/delegation_ops.rs
-  - pkg/src/project/stage_review.rs
-  - pkg/src/project/task_handoff.rs
-  - pkg/src/project/workspace/hook.rs
-  - pkg/src/project/workspace/intent.rs
-  - pkg/src/project/workspace/queries/ensure_workspace_intent.sql
-  - pkg/src/project/workspace/queries/record_recipient_insert.sql
-  - pkg/src/ticket/placement.rs
-  - pkg/src/ticket/launch.rs
-  - pkg/src/ticket/engine.rs
-  - pkg/src/ticket/settle.rs
-  - pkg/src/ticket/reconcile.rs
-  - pkg/src/ticket/interactive_node.rs
-  - pkg/src/application_ui/commands/ticket.rs
+  - pkg/hades/src/project/domain.rs
+  - pkg/hades/src/project/messages.rs
+  - pkg/hades/src/project/delegation/mod.rs
+  - pkg/hades/src/project/delegation/store.rs
+  - pkg/hades/src/project/delegation/control.rs
+  - pkg/hades/src/project/delegation/client.rs
+  - pkg/hades/src/project/delegation/launch.rs
+  - pkg/hades/src/project/delegation/results.rs
+  - pkg/hades/src/project/delegation/queries/create.sql
+  - pkg/hades/src/project/delegation/queries/result_prepare.sql
+  - pkg/hades/src/project/delegation/queries/materialization_prepared.sql
+  - pkg/hades/src/project/delegation/queries/materialization_ready.sql
+  - pkg/hades/src/project/delegation_ops.rs
+  - pkg/hades/src/project/stage_review.rs
+  - pkg/hades/src/project/task_handoff.rs
+  - pkg/hades/src/project/workspace/hook.rs
+  - pkg/hades/src/project/workspace/intent.rs
+  - pkg/hades/src/project/workspace/queries/ensure_workspace_intent.sql
+  - pkg/hades/src/project/workspace/queries/record_recipient_insert.sql
+  - pkg/hades/src/ticket/placement.rs
+  - pkg/hades/src/ticket/launch.rs
+  - pkg/hades/src/ticket/engine.rs
+  - pkg/hades/src/ticket/settle.rs
+  - pkg/hades/src/ticket/reconcile.rs
+  - pkg/hades/src/ticket/interactive_node.rs
+  - pkg/zeus/src/application/commands/ticket.rs
   - pkg/migrations/0044_stage_placement.sql
   - pkg/migrations/0051_delegations.sql
   - pkg/migrations/0057_delegation_results.sql

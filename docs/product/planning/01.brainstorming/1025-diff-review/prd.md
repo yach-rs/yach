@@ -14,7 +14,7 @@ references:
 
 **Roadmap row:** Oh yeah (scoped — the Oh yeah stories ask a person to show the diff, say which checks ran, and hand work to a reviewer with its story attached; until this lands, River's links to the two lenses stay disabled and check results reach a canvas only as slot values an agent wrote).
 
-**Owner:** Yach. The two lenses are screens of the interfaces that open them (the ticket interface `tickets_ui/`, the project page and the project flyover), the canvas blocks belong to the versioned Rhai ↔ Yach canvas API (`canvas_ui/`), and the repository read and the check evidence come from the Project domain's Git and from the record 1002 Ticket system already writes. No new bus domain is proposed.
+**Owner:** Yach. The two lenses are screens of the interfaces that open them (the ticket interface `tickets_ui/`, the project page and the project flyover), the canvas blocks belong to the versioned Rhai ↔ Yach canvas API (`canvas/`), and the repository read and the check evidence come from the Project domain's Git and from the record 1002 Ticket system already writes. No new bus domain is proposed.
 
 ## Purpose
 

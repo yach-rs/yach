@@ -4,34 +4,34 @@ description: Built architecture of the Myself page, root rotation dialog, All Bi
 type: architecture
 updated: 2026-11-20
 references:
-  - pkg/src/profile_ui/mod.rs
-  - pkg/src/profile_ui/myself.rs
-  - pkg/src/profile_ui/rotation.rs
-  - pkg/src/profile_ui/all_bills.rs
-  - pkg/src/profile_ui/my_day.rs
-  - pkg/src/application_ui/components/rotation.rs
-  - pkg/src/application_ui/components/bill_art.rs
-  - pkg/src/application_ui/labels/profile.rs
-  - pkg/src/application_ui/labels/my_day.rs
-  - pkg/src/application_ui/labels/celebration.rs
-  - pkg/src/application_ui/shell/view.rs
-  - pkg/src/application_ui/shell/interaction.rs
-  - pkg/src/application_ui/shell/launch.rs
-  - pkg/src/application_ui/shell/last_view.rs
-  - pkg/src/application_ui/shell/workspace.rs
-  - pkg/src/application_ui/overlays/manager.rs
-  - pkg/src/application_ui/overlays/coordinator.rs
-  - pkg/src/application_ui/overlays/workspace_selector.rs
-  - pkg/src/config_ui/settings/identity.rs
-  - pkg/src/user/types.rs
-  - pkg/src/user/actor.rs
-  - pkg/src/user/messages.rs
-  - pkg/src/project/my_day_task.rs
-  - pkg/src/project/tasks.rs
-  - pkg/src/project/task_handoff.rs
-  - pkg/src/project/queries/list_project_tasks.sql
-  - pkg/src/project/agent_project.rs
-  - pkg/src/application.rs
+  - pkg/zeus/src/profile/mod.rs
+  - pkg/zeus/src/profile/myself.rs
+  - pkg/zeus/src/profile/rotation.rs
+  - pkg/zeus/src/profile/all_bills.rs
+  - pkg/zeus/src/profile/my_day.rs
+  - pkg/zeus/src/application/components/rotation.rs
+  - pkg/zeus/src/application/components/bill_art.rs
+  - pkg/hades/src/labels/profile.rs
+  - pkg/hades/src/labels/my_day.rs
+  - pkg/zeus/src/application/labels/celebration.rs
+  - pkg/zeus/src/application/shell/view.rs
+  - pkg/zeus/src/application/shell/interaction.rs
+  - pkg/zeus/src/application/shell/launch.rs
+  - pkg/zeus/src/application/shell/last_view.rs
+  - pkg/zeus/src/application/shell/workspace.rs
+  - pkg/zeus/src/application/overlays/manager.rs
+  - pkg/zeus/src/application/overlays/coordinator.rs
+  - pkg/zeus/src/application/overlays/workspace_selector.rs
+  - pkg/zeus/src/config/settings/identity.rs
+  - pkg/hades/src/user/types.rs
+  - pkg/hades/src/user/actor.rs
+  - pkg/hades/src/user/messages.rs
+  - pkg/hades/src/project/my_day_task.rs
+  - pkg/hades/src/project/tasks.rs
+  - pkg/hades/src/project/task_handoff.rs
+  - pkg/hades/src/project/queries/list_project_tasks.sql
+  - pkg/hades/src/project/agent_project.rs
+  - pkg/poseidon/src/desktop/application.rs
   - pkg/migrations/0068_system_task_purpose.sql
 ---
 
@@ -41,12 +41,12 @@ Built architecture for the profile surfaces. Designs and scope: [1009 My profile
 
 | Surface | Source | Reads or owns |
 |---|---|---|
-| Myself page | `profile_ui/myself.rs` | Five independent source reads (see below) |
-| Rotation dialog | `profile_ui/rotation.rs` | Frame and six step descriptions; calls `rotate_root` |
-| Shared wrapping decisions | `application_ui/components/rotation.rs` | Row state, masked inputs, decision assembly |
-| All Bills | `profile_ui/all_bills.rs` | Right flyover over `GetUserState` |
-| My Day | `profile_ui/my_day.rs` | Left overlay over the saved briefing, ticket reads, reply bridge |
-| Bill art | `application_ui/components/bill_art.rs` | `BillScene` to `pkg/logos/bill/` path |
+| Myself page | `profile/myself.rs` | Five independent source reads (see below) |
+| Rotation dialog | `profile/rotation.rs` | Frame and six step descriptions; calls `rotate_root` |
+| Shared wrapping decisions | `application/components/rotation.rs` | Row state, masked inputs, decision assembly |
+| All Bills | `profile/all_bills.rs` | Right flyover over `GetUserState` |
+| My Day | `profile/my_day.rs` | Left overlay over the saved briefing, ticket reads, reply bridge |
+| Bill art | `application/components/bill_art.rs` | `BillScene` to `pkg/content/logos/bill/` path |
 | Briefing task | `project/my_day_task.rs`, `project/tasks.rs` | Singleton provisioning |
 
 ## Myself page
@@ -77,7 +77,7 @@ The page does not call `GetUserPublicIdentity`, whose internal Enclave read woul
 
 ## Root rotation
 
-`profile_ui/rotation.rs` owns the frame: the six design steps as description text, the unlock, restart, and confirm notes, the shared decisions body, and Cancel / Rotate root key. The step labels are text only. No step is marked complete.
+`profile/rotation.rs` owns the frame: the six design steps as description text, the unlock, restart, and confirm notes, the shared decisions body, and Cancel / Rotate root key. The step labels are text only. No step is marked complete.
 
 - **Guards:** `rotation_availability` rejects busy, non-`Unlocked`, and empty-mechanism states. `open_rotation_dialog` also refuses when a dialog is already active.
 - **Submit:** `RotationDecisions::take_decisions` assembles the decisions. The dialog sends `rotate_root` through the Tokio runtime. Success shows the restart-required text and a quit action, and emits `RotationCompleted` so the page refreshes. A typed failure shows the error and keeps the dialog actionable.

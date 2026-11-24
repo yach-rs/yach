@@ -4,12 +4,12 @@ description: Best-effort Yach or harness driver marks and the Discuss bridge's u
 type: concept
 updated: 2026-11-20
 references:
-  - pkg/src/ticket/session.rs
-  - pkg/src/ticket/queries/session_tracker_mark.sql
-  - pkg/src/ticket/queries/session_tracker_get.sql
-  - pkg/src/bridges/discuss/manager.rs
-  - pkg/src/bridges/errors.rs
-  - pkg/src/application_ui/labels/ticket.rs
+  - pkg/hades/src/ticket/session.rs
+  - pkg/hades/src/ticket/queries/session_tracker_mark.sql
+  - pkg/hades/src/ticket/queries/session_tracker_get.sql
+  - pkg/hermes/src/discuss/manager.rs
+  - pkg/hermes/src/errors.rs
+  - pkg/hades/src/labels/ticket.rs
 ---
 
 A best-effort record of whether a provider-owned session is driven by Yach or by the harness app. It is a routing hint, not exclusive control.
@@ -31,7 +31,7 @@ All other operations remain available regardless of driver:
 - `open_inspector`, `dispose_inspector` — subagent inspection
 - `snapshot` — state reads
 
-Flow `StartAgent`/`TickAgent` dispatches are never gated by the session driver. The chat composer's user turn goes through `DiscussBridge::send_user_turn` (`chat_ui/composer.rs`), so it IS gated, and a harness-driven session surfaces `BridgeError::HarnessDrivenSession`.
+Flow `StartAgent`/`TickAgent` dispatches are never gated by the session driver. The chat composer's user turn goes through `DiscussBridge::send_user_turn` (`chat/composer.rs`), so it IS gated, and a harness-driven session surfaces `BridgeError::HarnessDrivenSession`.
 
 Before dispatch, the bridge also ensures a Sonya-scope conversation is live at its scope root (`ensure_sonya_session`). While a project-directory move is pending, the send is refused with `BridgeError::SonyaMovePending`; it is never delivered into the wrong directory.
 

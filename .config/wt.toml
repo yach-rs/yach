@@ -1,5 +1,6 @@
 [[pre-start]]
 direnv = "direnv allow"
+cargo = "ln -sf {{ repo_path }}/.cargo/local.toml .cargo/local.toml"
 agents_config = "ln -sf {{ repo_path }}/opencode.jsonc opencode.jsonc"
 agents_tmp = "ln -sf {{ repo_path }}/.tmp .tmp"
 

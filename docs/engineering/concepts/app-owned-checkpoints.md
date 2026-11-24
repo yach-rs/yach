@@ -4,9 +4,9 @@ description: Yach-owned jj snapshots and durable checkpoint identities that repl
 type: concept
 updated: 2026-11-20
 references:
-  - pkg/src/project/workspace/jj.rs
-  - pkg/src/project/workspace/hook.rs
-  - pkg/src/project/workspace/hook_landing.rs
+  - pkg/hades/src/project/workspace/jj.rs
+  - pkg/hades/src/project/workspace/hook.rs
+  - pkg/hades/src/project/workspace/hook_landing.rs
   - pkg/migrations/0009_workspace_checkpoints.sql
 ---
 
@@ -55,4 +55,4 @@ On abort, no checkpoint is taken and no archive is written. `jj::discard_workspa
 - [jj shared Git store](jj-shared-git-store.md)
 - [Takeoff, landing and the linked worktree](takeoff-landing-jj-git-worktrees.md)
 - [Job records](job-records.md)
-- [Project workspace rules](../../../pkg/src/project/workspace/AGENTS.md)
+- [Project workspace rules](../../../pkg/hades/src/project/workspace/AGENTS.md)

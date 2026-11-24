@@ -1,0 +1,12 @@
+pub(crate) const SEARCH: &str = "Execute a command...";
+pub(crate) const NO_MATCHING_COMMANDS: &str = "No matching commands";
+pub(crate) const NAVIGATE_HINT: &str = "↑ ↓ Navigate";
+pub(crate) const RUN_HINT: &str = "Enter Run";
+pub(crate) const CLOSE_HINT: &str = "Esc Close";
+pub(crate) const OPEN_SETTINGS: &str = "Toggle Settings";
+pub(crate) const OPEN_SHORTCUTS: &str = "Toggle Keyboard Shortcuts";
+pub(crate) const TOGGLE_MENUBAR: &str = "Toggle application menu";
+pub(crate) const OPEN_PALETTE: &str = "Toggle command palette";
+pub(crate) const QUIT_APPLICATION: &str = "Quit Yach";
+pub(crate) const NEXT_CHAT_TAB: &str = "Next tab";
+pub(crate) const PREVIOUS_CHAT_TAB: &str = "Previous tab";

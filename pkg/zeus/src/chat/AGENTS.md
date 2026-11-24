@@ -1,0 +1,72 @@
+# Chat UI — Phase-Independent Session Surface
+
+Owns the retained chat page, persistent conversation tabs, per-session composers and their queues, transcript projection, assistant reading view, tool rail, and fullscreen expansion. The chat surface works regardless of Lexomis phase; a displayed phase is ticket context, not the provider's mode or the bridge's connection lifecycle.
+
+## Ownership
+
+- `page.rs` composes `ChatPage` and `SessionSurface`. `page/lifecycle.rs` owns session start, restore, reconnect, agent and option memory, rename, and removal flows. `page/tabs.rs` owns open, selected and reordered tabs.
+- `composer.rs` owns per-session input, command and response pickers, the footer, and inspector lifecycle. `composer/queue.rs` and `composer/queue_view.rs` own the send queue.
+- `transcript.rs` owns transcript rendering, history load, expansion, and controls.
+- `view_model.rs` owns the projection from Corv stream events into display items.
+- `reading.rs` owns the assistant reading preferences view; `tool_rail.rs` and `fullscreen.rs` own their surfaces.
+- `mod.rs` holds module declarations and the `ChatPage`/`ChatPageEvent` re-export only.
+
+## Boundaries
+
+- The page calls Corv dispatch directly for list, load, save, rename and remove. The bridge owns live turn, decision and inspector controls and stream state.
+- The inspector is read-only. Never send into a child session; the composer reserves, admits, starts and disposes through the bridge.
+- Yach sends no child cancel to inspectors. Disposal is the only child lifecycle operation from the parent.
+- Fixed dashboard tickets are fixture values. Chat must not require fixed messages or fake transcripts.
+- Launch-limitation disclosure is presentation only. Render Corv's persisted facts as one icon; add no permission policy, fallback or enforcement.
+
+## Tabs, close and remove
+
+- Tab state persists through the chat provider settings owner. Do not write tab or session-agent fields directly from a view.
+- Switching conversations reuses retained history, composers and option controls. Keep in-flight loads owned by their session when hidden; navigation alone must not reconnect or replay agent restoration. Invalidate restore evidence on a real connection change or explicit retry.
+- **Close tab** hides the tab and saves settings. It never cancels or deletes a session.
+- **Remove** is destructive. Dispatch the typed Corv removal first. Dismiss local bridge state and clear per-session settings only after that succeeds. Show cleanup failures as visible errors.
+- Ctrl+Tab and Ctrl+Shift+Tab act only in the Chat workspace with no overlay open. After switching, restore focus to the selected composer only when it is attached and writable.
+
+## Agent memory and admission
+
+- Save agent and effort memory only after the provider accepts the change. Skip saving during restore-defaults.
+- Corv can return a conversation to the Team primary after open, so Yach replays its own saved agent before admitting sends. Keep the replay; do not reimplement Corv's precedence rule here (see [Chat session lifecycle](../../../../docs/engineering/architecture/chat-session-lifecycle.md)).
+- A restored conversation holds its composer until its saved agent is applied. Sends are not admitted for an earlier connection generation.
+- Restore failure shows a reconnect action in the input area. Do not send while restore is pending.
+
+## Queue and cancel
+
+- Enter belongs to the composer: it submits, or chooses the open picker's item. Shift+Enter inserts a newline.
+- A busy rejection defers and keeps content. A non-busy failure restores text only into an empty input or one that matches the previous restore.
+- Claimed batches are immutable. Edit and delete apply only to unclaimed rows.
+- **Send now** cancels the active turn, then dispatches only after the old generation shows a terminal stop reason. A cancel call that returns is not evidence of a stop, and a cancel error or timeout is never terminal evidence.
+- **F9 accepted limitation:** inactive composers are not pruned and projection caches are not evicted.
+
+## Footer
+
+Left: Agent, Model. Subagents have no footer control; they open from their reply or tool call into the shared side panel. Right: dispatch or retry status, Attach, Command, Respond, Send, and Cancel while busy. Do not place Command on the left.
+
+Stage todos open from the TODO action after Approve in the supplemental rail (`todos_rail.rs`); the composer has no Todos control.
+
+## Provider and session guards
+
+- Provider inventory refreshes before start. `provider_action_generation` guards stale in-flight launches and is distinct from `providers_generation`.
+- Options load only after the session reaches `is_ready()`. Discard replies whose session or generation no longer matches.
+- **F22 accepted limitation:** incoming `ConfigOptions` metadata is not reconciled into the session header, and there is no per-turn polling.
+- Reconnect advances `connection_generation` only for terminal or failed-start sessions. Active sessions and disposed inspector identities are not revived.
+- Reload the session list on an explicit ready broadcast at a new generation, not on `phase == Ready` alone.
+
+## Saved responses
+
+- The Responses picker sits in the footer beside Command. Enter inserts the response; the platform primary modifier with Enter sends it through the standalone queue unit, which never reads or clears the draft.
+- The save star appears only on user turns. Save as response emits `TranscriptUiAction::SaveResponse` and goes to the User domain's public `createSavedResponse` operation. Chat does not write the store directly.
+
+## Related
+
+- [Chat conversations guide](../../../../docs/engineering/guides/chat-conversations.md)
+- [Chat session lifecycle](../../../../docs/engineering/architecture/chat-session-lifecycle.md)
+- [Assistant reading preferences](../../../../docs/engineering/concepts/assistant-reading-preferences.md)
+- [Bounded chat images](../../../../docs/engineering/concepts/bounded-chat-images.md)
+- The Discuss bridge is in `pkg/hermes/src/discuss/`.
+
+For cross-cutting repository knowledge, see `docs/engineering/`. This file stays the authority for local rules; engineering docs support it and must not override it.

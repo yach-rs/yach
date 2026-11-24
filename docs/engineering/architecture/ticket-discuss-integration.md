@@ -4,16 +4,16 @@ description: How Yach's interactive chat sessions compose with Corv Discuss, the
 type: architecture
 updated: 2026-11-20
 references:
-  - pkg/src/ticket/interactive_node.rs
-  - pkg/src/project/sonya_session.rs
-  - pkg/src/project/local_binding.rs
+  - pkg/hades/src/ticket/interactive_node.rs
+  - pkg/hades/src/project/sonya_session.rs
+  - pkg/hades/src/project/local_binding.rs
   - pkg/migrations/0085_sonya_scope_sessions.sql
   - pkg/migrations/0086_ticket_reconciliation_briefs.sql
-  - pkg/src/ticket/completion.rs
-  - pkg/src/ticket/review.rs
-  - pkg/src/bridges/discuss/manager.rs
-  - pkg/src/chat_ui/page/lifecycle.rs
-  - pkg/src/ticket_ui/sonya_bar.rs
+  - pkg/hades/src/ticket/completion.rs
+  - pkg/hades/src/ticket/review.rs
+  - pkg/hermes/src/discuss/manager.rs
+  - pkg/zeus/src/chat/page/lifecycle.rs
+  - pkg/zeus/src/ticket/sonya_bar.rs
   - ../aves/crates/corv/src/messages.rs
   - ../aves/crates/corv/src/actor.rs
   - ../aves/crates/corv/src/session.rs
@@ -26,7 +26,7 @@ Interactive chat sessions are ordinary Corv Discuss sessions. Ticket does not mi
 
 ## Ticket interactive requires execution root
 
-`pkg/src/ticket/interactive_node.rs` shows `start_interactive_session` reads the persisted `execution_root` via `interactive_session_root` and passes `session_cwd: Some(execution_root)` to `NewSessionInput`. It is not optional — the execution root is required for ticket-driven interactive sessions. `INSERT_INTERACTIVE_SESSION` persists the execution root string so it can be retrieved on reconnect.
+`pkg/hades/src/ticket/interactive_node.rs` shows `start_interactive_session` reads the persisted `execution_root` via `interactive_session_root` and passes `session_cwd: Some(execution_root)` to `NewSessionInput`. It is not optional — the execution root is required for ticket-driven interactive sessions. `INSERT_INTERACTIVE_SESSION` persists the execution root string so it can be retrieved on reconnect.
 
 Other normal chat callers (not ticket-driven) pass `session_cwd: None` and let Discuss fall back to its configured `agents_workspace`.
 
@@ -36,12 +36,12 @@ Other normal chat callers (not ticket-driven) pass `session_cwd: None` and let D
 
 ## Ticket persists execution root for reconnect
 
-`pkg/src/ticket/interactive_node.rs` shows Ticket persists the execution root in its own database via `INSERT_INTERACTIVE_SESSION` and retrieves it via `INTERACTIVE_SESSION_ROOT`. `pkg/src/bridges/discuss/manager.rs` shows `DiscussBridge::ticket_session_root` queries the ticket service for the execution root. This is the Yach seam — the bridge queries Ticket for the root, not Discuss.
+`pkg/hades/src/ticket/interactive_node.rs` shows Ticket persists the execution root in its own database via `INSERT_INTERACTIVE_SESSION` and retrieves it via `INTERACTIVE_SESSION_ROOT`. `pkg/hermes/src/discuss/manager.rs` shows `DiscussBridge::ticket_session_root` queries the ticket service for the execution root. This is the Yach seam — the bridge queries Ticket for the root, not Discuss.
 
 There are two distinct recovery paths with different failure modes:
 
 - **Corv automatic recovery** — re-spawns persisted sessions with their stored `session_cwd` (see above).
-- **Yach explicit reconnect** — `chat_ui/page/lifecycle.rs` calls `bridge.ticket_session_root(id)`, which queries Ticket via `pkg/src/bridges/discuss/manager.rs`. A successful query returning `Ok(None)` (no Ticket record for this session) passes `None` through, and the ordinary Corv agents-workspace fallback is allowed. A Ticket service error propagates as `BridgeError`; a missing ticket service returns `BridgeError::ServiceUnavailable`. Reconnect fails closed and surfaces the error in `reconnect_errors` only on those error paths, not on `Ok(None)`.
+- **Yach explicit reconnect** — `chat/page/lifecycle.rs` calls `bridge.ticket_session_root(id)`, which queries Ticket via `pkg/hermes/src/discuss/manager.rs`. A successful query returning `Ok(None)` (no Ticket record for this session) passes `None` through, and the ordinary Corv agents-workspace fallback is allowed. A Ticket service error propagates as `BridgeError`; a missing ticket service returns `BridgeError::ServiceUnavailable`. Reconnect fails closed and surfaces the error in `reconnect_errors` only on those error paths, not on `Ok(None)`.
 
 This is not a promise of always-correct directory restoration — the two paths behave differently.
 
@@ -51,11 +51,11 @@ The persistent Discuss ACP anchor (the provider-side `acp_session_id`) is differ
 
 ## SessionReady relay path
 
-`pkg/src/ticket/completion.rs` shows the independent completion listener catches `DiscussBroadcast::SessionReady { discuss_session_id }` and sends `SequenceEvent::SessionReady(discuss_session_id)` into the Ticket actor. The Ticket actor then updates its retained state and broadcasts `TicketBroadcast::SessionChanged { session_id }` and `TicketBroadcast::TicketChanged { ticket_id }`. The relay is one-way: Discuss broadcasts SessionReady, the listener forwards it to Ticket, Ticket updates state and broadcasts its own changed events.
+`pkg/hades/src/ticket/completion.rs` shows the independent completion listener catches `DiscussBroadcast::SessionReady { discuss_session_id }` and sends `SequenceEvent::SessionReady(discuss_session_id)` into the Ticket actor. The Ticket actor then updates its retained state and broadcasts `TicketBroadcast::SessionChanged { session_id }` and `TicketBroadcast::TicketChanged { ticket_id }`. The relay is one-way: Discuss broadcasts SessionReady, the listener forwards it to Ticket, Ticket updates state and broadcasts its own changed events.
 
 ## SessionFailed is a stream event, not a broadcast
 
-`pkg/src/bridges/discuss/manager.rs` shows `DiscussStreamEvent::SessionFailed { discuss_session_id, error, .. }` is caught by the bridge's stream loop and forwarded to Ticket via `relay_session_failure`, which calls `TicketSudoService::record_interactive_failure`. It is not a broadcast — it is a typed stream event forwarded by the bridge router.
+`pkg/hermes/src/discuss/manager.rs` shows `DiscussStreamEvent::SessionFailed { discuss_session_id, error, .. }` is caught by the bridge's stream loop and forwarded to Ticket via `relay_session_failure`, which calls `TicketSudoService::record_interactive_failure`. It is not a broadcast — it is a typed stream event forwarded by the bridge router.
 
 ## The interactive stage ends on the user's approval
 
@@ -73,15 +73,15 @@ Before the stage's workspace is disposed — accepted or discarded — the write
 
 ## Bridge is a relay, not an owner
 
-`pkg/src/bridges/discuss/manager.rs` shows `DiscussBridge` holds `Arc<Mutex<State>>` for retained state and optional service references. It does not own the Discuss controller. `send_user_turn` (`pkg/src/bridges/discuss/manager.rs`) queries `dispatch_get_session_driver` to check if the session is harness-driven; if so, it rejects the send with `BridgeError::HarnessDrivenSession`. The bridge is a relay that queries the Ticket driver and gates the send path — it does not claim ownership of the session or the worker.
+`pkg/hermes/src/discuss/manager.rs` shows `DiscussBridge` holds `Arc<Mutex<State>>` for retained state and optional service references. It does not own the Discuss controller. `send_user_turn` (`pkg/hermes/src/discuss/manager.rs`) queries `dispatch_get_session_driver` to check if the session is harness-driven; if so, it rejects the send with `BridgeError::HarnessDrivenSession`. The bridge is a relay that queries the Ticket driver and gates the send path — it does not claim ownership of the session or the worker.
 
 There are no generic user guarantees about harness join takeover or worker stop. The bridge relays failures and queries drivers; it does not promise to observe a harness join when no producer is present.
 
 ## Sonya scope conversations
 
-- Each application, project and ticket scope has one Sonya conversation, recorded in `sonya_scope_sessions` (migration `0085`, unique per scope). The project bus operations are `EnsureSonyaScopeSession` (`Reserve` records the association; `Launch` also starts or moves the conversation), `ListSonyaScopeSessions` and `GetSonyaScopeForSession` (`pkg/src/project/messages.rs`).
+- Each application, project and ticket scope has one Sonya conversation, recorded in `sonya_scope_sessions` (migration `0085`, unique per scope). The project bus operations are `EnsureSonyaScopeSession` (`Reserve` records the association; `Launch` also starts or moves the conversation), `ListSonyaScopeSessions` and `GetSonyaScopeForSession` (`pkg/hades/src/project/messages.rs`).
 - Working directory: the application scope runs in Sonya's own local root. Project and ticket scopes run in the bound project root. A rootless project uses Sonya's folder.
-- A binding change moves the same conversation. `drive_sonya_binding_change` (`pkg/src/project/local_binding.rs`) re-ensures the project scope and each ticket scope of that project, outside the Project mailbox. The move is Corv's privileged `ChangeSessionWorkingDir`, reached through `DiscussStreamingService` (`pkg/src/project/sonya_session.rs`).
+- A binding change moves the same conversation. `drive_sonya_binding_change` (`pkg/hades/src/project/local_binding.rs`) re-ensures the project scope and each ticket scope of that project, outside the Project mailbox. The move is Corv's privileged `ChangeSessionWorkingDir`, reached through `DiscussStreamingService` (`pkg/hades/src/project/sonya_session.rs`).
 - A busy session defers the move (Corv `SessionBusy`, `discuss/sessions.rs`). A deferred scope refuses sends with `BridgeError::SonyaMovePending` until a launch completes, so a send never reaches the old directory.
 - Launch self-heals: a missing live session, or one without a provider anchor, is started again under the same association id, reusing the persisted anchor and launch context.
 - Provider order (`ticket/interactive_node.rs` `resolve_sonya_provider`): the stage's preferred provider, then the project scope's session, then the application scope's, then the user's selected provider.

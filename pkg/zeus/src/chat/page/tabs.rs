@@ -1,0 +1,389 @@
+use std::sync::Arc;
+
+use corv::{DiscussMcpStatus, DiscussSessionId};
+use gpui::{
+    AppContext as _, Context, IntoElement, MouseButton, ParentElement as _, Render, Styled as _, Window, div,
+    prelude::*, px, svg,
+};
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, button::ButtonVariants as _, tooltip::Tooltip};
+
+use super::{ChatPage, ChatPageEvent, SessionListLoad, session_title};
+use hades::utils::config::{ChatProviderSettings, load_chat_provider_settings, save_chat_tabs};
+use hades::utils::error::YachError;
+use hermes::BridgeError;
+use {
+    crate::components::Button, crate::components::Destination, crate::components::YACH_MARK,
+    crate::components::nav_button, crate::labels::chat as labels, crate::labels::tickets_ui as ticket_labels,
+};
+
+/// The group each tab registers so its close control shows on hover.
+const TAB_GROUP: &str = "chat-tab";
+
+/// Every conversation tab has this one width; longer titles truncate.
+const TAB_WIDTH: f32 = 200.0;
+
+#[derive(Default)]
+pub(super) struct TabState {
+    settings: ChatProviderSettings,
+    loaded: bool,
+    writing: bool,
+    dirty: bool,
+    error: Option<Arc<YachError>>,
+    task_failed: bool,
+    pending_open: Option<DiscussSessionId>,
+}
+
+struct TabDrag {
+    id: DiscussSessionId,
+    title: String,
+}
+
+impl Render for TabDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().child(self.title.clone())
+    }
+}
+
+impl ChatPage {
+    pub(super) fn load_tabs(&mut self, cx: &mut Context<Self>) {
+        let bus = self.bus.clone();
+        let task = self
+            .runtime
+            .spawn(async move { load_chat_provider_settings(&bus).await });
+        cx.spawn(async move |weak, app| {
+            let result = task.await;
+            let _ = weak.update(app, |this, cx| {
+                if this.embedded_session.is_some() {
+                    return;
+                }
+                match result {
+                    Ok(Ok(settings)) => {
+                        this.tabs.settings = settings;
+                        this.tabs.loaded = true;
+                        this.tabs.error = None;
+                        this.tabs.task_failed = false;
+                        if let Some(id) = this.tabs.pending_open.take() {
+                            this.tabs.settings.open_tab(id);
+                            this.persist_tabs(cx);
+                        }
+                        this.restore_selected_tab(cx);
+                    }
+                    Ok(Err(error)) => this.tabs.error = Some(Arc::new(error.into())),
+                    Err(_) => this.tabs.task_failed = true,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn restore_selected_tab(&mut self, cx: &mut Context<Self>) {
+        if !self.tabs.loaded
+            || self.embedded_session.is_some()
+            || self.requested_session.is_some()
+            || self.session_id.is_some()
+        {
+            return;
+        }
+        if let Some(id) = self.tabs.settings.selected_tab
+            && let Some(session) = self.session_info(id).cloned()
+        {
+            self.select_session(session, cx);
+        }
+    }
+
+    fn persist_tabs(&mut self, cx: &mut Context<Self>) {
+        if !self.tabs.loaded {
+            return;
+        }
+        self.tabs.dirty = true;
+        if self.tabs.writing {
+            return;
+        }
+        self.tabs.writing = true;
+        self.tabs.dirty = false;
+        let settings = self.tabs.settings.clone();
+        let bus = self.bus.clone();
+        let task = self.runtime.spawn(async move {
+            match save_chat_tabs(&bus, &settings).await {
+                Ok(()) => Ok(()),
+                Err(error) => Err((error, load_chat_provider_settings(&bus).await)),
+            }
+        });
+        cx.spawn(async move |weak, app| {
+            let result = task.await;
+            let _ = weak.update(app, |this, cx| {
+                this.tabs.writing = false;
+                match result {
+                    Ok(Ok(())) => {
+                        this.tabs.error = None;
+                        this.tabs.task_failed = false;
+                        if this.tabs.dirty {
+                            this.persist_tabs(cx);
+                        }
+                    }
+                    Ok(Err((error, durable))) => {
+                        this.tabs.error = Some(Arc::new(error));
+                        this.tabs.dirty = false;
+                        if let Ok(settings) = durable {
+                            this.tabs.settings = settings;
+                            this.sync_tab_selection(cx);
+                        } else {
+                            this.tabs.loaded = false;
+                        }
+                    }
+                    Err(_) => {
+                        this.tabs.task_failed = true;
+                        this.tabs.loaded = false;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn open_tab(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
+        if self.embedded_session.is_some() {
+            return;
+        }
+        if !self.tabs.loaded {
+            self.tabs.pending_open = Some(id);
+            return;
+        }
+        if self.tabs.settings.selected_tab == Some(id) && self.tabs.settings.open_tabs.contains(&id) {
+            return;
+        }
+        self.tabs.settings.open_tab(id);
+        self.persist_tabs(cx);
+    }
+
+    pub(super) fn remove_tab(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
+        if self.tabs.pending_open == Some(id) {
+            self.tabs.pending_open = None;
+        }
+        if self.embedded_session.is_some() || !self.tabs.loaded {
+            return;
+        }
+        self.tabs.settings.close_tab(&id);
+        self.sync_tab_selection(cx);
+        self.persist_tabs(cx);
+    }
+
+    fn sync_tab_selection(&mut self, cx: &mut Context<Self>) {
+        let cleanup_error = self
+            .action_error
+            .as_ref()
+            .filter(|error| matches!(error.as_ref(), BridgeError::SessionSettingsCleanup { .. }))
+            .cloned();
+        if let Some(id) = self.tabs.settings.selected_tab {
+            if let Some(session) = self.session_info(id).cloned() {
+                self.select_session(session, cx);
+            }
+        } else {
+            if let Some(id) = self.session_id {
+                self.retain_session_state(id);
+            }
+            self.session_id = None;
+            self.selecting_provider = false;
+        }
+        if cleanup_error.is_some() {
+            self.action_error = cleanup_error;
+        }
+    }
+
+    fn close_tab(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
+        self.tabs.settings.close_tab(&id);
+        self.sync_tab_selection(cx);
+        self.persist_tabs(cx);
+        cx.notify();
+    }
+
+    fn cycle_tab(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let tabs = &self.tabs.settings.open_tabs;
+        if tabs.is_empty() {
+            return;
+        }
+        let index = self
+            .tabs
+            .settings
+            .selected_tab
+            .and_then(|id| tabs.iter().position(|tab| *tab == id))
+            .unwrap_or(0);
+        let index = if forward {
+            (index + 1) % tabs.len()
+        } else {
+            (index + tabs.len() - 1) % tabs.len()
+        };
+        if let Some(session) = self.session_info(tabs[index]).cloned() {
+            self.select_session(session, cx);
+        }
+    }
+
+    pub(crate) fn next_tab(&mut self, cx: &mut Context<Self>) {
+        self.cycle_tab(true, cx);
+    }
+    pub(crate) fn previous_tab(&mut self, cx: &mut Context<Self>) {
+        self.cycle_tab(false, cx);
+    }
+
+    pub(super) fn render_tabs(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let snapshot = self.bridge.snapshot().ok();
+        let border = cx.theme().border;
+        let mut tabs = div()
+            .id("chat-tabs-scroll")
+            .h_full()
+            .flex()
+            .min_w_0()
+            .flex_1()
+            .overflow_x_scroll();
+        for (index, id) in self.tabs.settings.open_tabs.clone().into_iter().enumerate() {
+            let session = self.session_info(id);
+            let title = self
+                .session_info(id)
+                .map(session_title)
+                .unwrap_or(labels::DEFAULT_SESSION_NAME)
+                .to_owned();
+            let selected = self.tabs.settings.selected_tab == Some(id);
+            let live = snapshot
+                .as_ref()
+                .and_then(|snapshot| snapshot.sessions.iter().find(|item| item.id == id));
+            let status = live
+                .and_then(|item| {
+                    if !item.pending.is_empty() {
+                        Some((cx.theme().yellow, labels::STATUS_DECISION))
+                    } else if item.turn_active {
+                        Some((cx.theme().cyan, labels::STATUS_WORKING))
+                    } else if item.live_subagents() > 0 {
+                        Some((cx.theme().magenta, labels::STATUS_SUBAGENTS))
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| {
+                    (live.is_none() && session.is_some_and(|session| session.active_turn))
+                        .then_some((cx.theme().cyan, labels::STATUS_WORKING))
+                });
+            let drag = TabDrag {
+                id,
+                title: title.clone(),
+            };
+            let (mark_color, mark_tip) = match live.and_then(|item| item.mcp_status) {
+                Some(DiscussMcpStatus::Acp) => (cx.theme().primary, labels::YACH_TOOLS_CONNECTED),
+                Some(DiscussMcpStatus::Fallback) => (cx.theme().primary, labels::YACH_TOOLS_RELAY),
+                Some(DiscussMcpStatus::Off) => (cx.theme().muted_foreground, labels::YACH_TOOLS_OFF),
+                Some(DiscussMcpStatus::Broken) => (cx.theme().danger, labels::YACH_TOOLS_MISSING),
+                None => (cx.theme().muted_foreground, labels::YACH_TOOLS_NOT_LIVE),
+            };
+            // The Yach mark leads the title: on, turned off by request, or erroring.
+            let mark = div()
+                .id(("chat-tab-yach-tools", index))
+                .flex_none()
+                .tooltip(move |window, cx| Tooltip::new(mark_tip).build(window, cx))
+                .child(svg().data(YACH_MARK).size(px(14.0)).text_color(mark_color));
+            // Close appears only while the pointer is over the tab; it keeps its space so the tab never resizes.
+            let close = div()
+                .flex_none()
+                .invisible()
+                .group_hover(TAB_GROUP, |style| style.visible())
+                .child(
+                    Button::new(("chat-tab-close", index))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Close)
+                        .tooltip(labels::CLOSE_TAB)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.close_tab(id, cx);
+                        })),
+                );
+            let tab = div()
+                .id(("chat-tab", index))
+                .group(TAB_GROUP)
+                .h_full()
+                .w(px(TAB_WIDTH))
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap_2()
+                .pl_3()
+                .pr_1()
+                .border_r_1()
+                .border_color(border)
+                .cursor_pointer()
+                .when(selected, |tab| tab.bg(cx.theme().secondary))
+                .on_drag(drag, |drag, _, _, cx| {
+                    cx.new(|_| TabDrag {
+                        id: drag.id,
+                        title: drag.title.clone(),
+                    })
+                })
+                .on_drop(cx.listener(move |this, drag: &TabDrag, _, cx| {
+                    this.tabs.settings.reorder_tab(&drag.id, &id);
+                    this.persist_tabs(cx);
+                    cx.notify();
+                }))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !selected && let Some(session) = this.session_info(id).cloned() {
+                        this.select_session(session, cx);
+                    }
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _, _, cx| {
+                        // Right-click renames the conversation in place, selecting its tab first.
+                        if !selected && let Some(session) = this.session_info(id).cloned() {
+                            this.select_session(session, cx);
+                        }
+                        this.rename_open = true;
+                        this.rename_input_session = None;
+                        cx.notify();
+                    }),
+                )
+                .children(status.map(|(color, label)| {
+                    div()
+                        .id(("chat-tab-status", index))
+                        .size(px(8.0))
+                        .rounded_full()
+                        .bg(color)
+                        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+                }))
+                .child(mark)
+                .child(div().flex_1().min_w_0().truncate().child(title))
+                .child(close);
+            tabs = tabs.child(tab);
+        }
+        // Dashboard, then All conversations, with no rule between them; the tabs start after a rule.
+        let mut row = div()
+            .w_full()
+            .h_full()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                nav_button("chat-dashboard", Destination::Dashboard, ticket_labels::DASHBOARD)
+                    .ghost()
+                    .small()
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ChatPageEvent::OpenDashboard))),
+            )
+            .child(div().flex_shrink_0().child(self.render_sessions(cx)))
+            .child(tabs.ml_1().border_l_1().border_color(border));
+        if let Some(error) = &self.tabs.error {
+            row = row.child(labels::TABS_FAILED).child(error.to_string());
+        } else if self.tabs.task_failed {
+            row = row.child(labels::TABS_FAILED);
+        }
+        if !self.tabs.loaded && (self.tabs.error.is_some() || self.tabs.task_failed) {
+            row = row.child(
+                Button::new("chat-tabs-retry")
+                    .label(labels::RETRY_SESSIONS)
+                    .on_click(cx.listener(|this, _, _, cx| this.load_tabs(cx))),
+            );
+        }
+        if matches!(self.sessions, SessionListLoad::Loading) {
+            row = row.child(labels::SESSIONS_LOADING);
+        }
+        row
+    }
+}

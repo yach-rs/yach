@@ -2,7 +2,7 @@
 
 **Status:** in design (01.designing). Comps proposed; not reviewed by the user yet. Not implemented.
 
-Brings the live chat transcript (`pkg/src/chat_ui/`) back in line with the shipped chat comps (`03.shipped/product/2026-10-29-dashboard-fixed-values/main-refined.png`, `tools-thinking.png`). It also adds a rule that separates errors that happen **in chat** from errors that happen **on the session**.
+Brings the live chat transcript (`pkg/zeus/src/chat/`) back in line with the shipped chat comps (`03.shipped/product/2026-10-29-dashboard-fixed-values/main-refined.png`, `tools-thinking.png`). It also adds a rule that separates errors that happen **in chat** from errors that happen **on the session**.
 
 Anchors: `main-refined.png`, `tools-thinking.png`; `conversation-menu.png` for the Session details popover. The header follows the chat-header round: no Phase pill.
 
@@ -101,7 +101,7 @@ With the reading setting **Color** on, assistant Markdown uses the Tokyo Night M
 - `04`, `05`: Sonya's answer prose was invented by the image model and is off-product in places (`05` calls Yach a "coding harness" that "plans, runs, and verifies"). It is filler, not approved copy.
 - `06`: the transcript column is drawn narrower than usual. The popover overlays the transcript and does not change its width.
 - `07`: the Sonya speaker line is drawn as a boxed row with a sparkle icon. It must be the plain speaker line from `01`. Inline code also shows stray backticks, which must not render.
-- Copy for failure reasons is illustrative; real text comes from the provider's reason, mapped through `application_ui/labels/chat.rs`.
+- Copy for failure reasons is illustrative; real text comes from the provider's reason, mapped through `application/labels/chat.rs`.
 
 ## Open questions
 

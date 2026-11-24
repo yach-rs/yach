@@ -4,17 +4,17 @@ description: How the appearance owner initializes GPUI Kit, registers fonts and 
 type: reference
 updated: 2026-11-03
 references:
-  - pkg/src/application_ui/theme/mod.rs
-  - pkg/src/application_ui/theme/apply.rs
-  - pkg/src/application_ui/theme/fonts.rs
-  - pkg/src/application_ui/theme/themes.rs
-  - pkg/src/application_ui/shell/view.rs
-  - pkg/src/application_runtime/config.rs
+  - pkg/zeus/src/application/theme/mod.rs
+  - pkg/zeus/src/application/theme/apply.rs
+  - pkg/zeus/src/application/theme/fonts.rs
+  - pkg/zeus/src/application/theme/themes.rs
+  - pkg/zeus/src/application/shell/view.rs
+  - pkg/zeus/src/settings.rs
 ---
 
 This documents inherited appearance behavior. See [Design context](../../../DESIGN.md) for the distinction between source-app choices and Yach design approval.
 
-`application_ui/theme/` is the **sole** owner permitted to mutate Kit's global appearance. It initializes Kit, registers fonts and themes, applies the persisted choice at first window creation, and watches for further changes. No other module may call `Theme::update` or `Theme::change`; a `clippy.toml` deny plus narrow `#[expect(..., reason = "...")]` attributes at the theme-owner boundary enforce this.
+`application/theme/` is the **sole** owner permitted to mutate Kit's global appearance. It initializes Kit, registers fonts and themes, applies the persisted choice at first window creation, and watches for further changes. No other module may call `Theme::update` or `Theme::change`; a `clippy.toml` deny plus narrow `#[expect(..., reason = "...")]` attributes at the theme-owner boundary enforce this.
 
 ## One-time init
 
@@ -24,7 +24,7 @@ This documents inherited appearance behavior. See [Design context](../../../DESI
 
 1. `fonts::register(cx)` — bundles 12 TTF files (Lora, Nunito, Merriweather, Roboto, Prompt Regular, Prompt SemiBold, Source Serif 4, Literata, Geist, Geist Mono, Source Code Pro, Fira Code) into `cx.text_system().add_fonts(...)`. Stores an `ActiveTypography` default global.
 2. `gpui_kit::init(cx)` — initializes Kit's theme system.
-3. `themes::register(cx)` — loads `pkg/themes/themes.json` into Kit's `ThemeRegistry`.
+3. `themes::register(cx)` — loads `pkg/content/themes/themes.json` into Kit's `ThemeRegistry`.
 4. `Theme::change(ThemeMode::Dark, None, cx)` — sets the initial Kit theme mode to dark.
 5. `fonts::apply(cx, &AppearanceSettings::default().selected_typography)` — applies the fresh-boot pairing (`"readable"` → Lora / Nunito / Source Code Pro, because `AppearanceSettings::default().selected_typography == "readable"`). The id is **derived** from the default struct, not hard-coded. Failure is a `tracing::warn!`; there is **no application-level fallback selection and no system-font path**, but Kit is already initialized at step 2 with Dark mode applied at step 4, so that initialized Kit state (including third-party Kit defaults) remains.
 6. `apply_theme_and_typography(cx, &initial)` — applies whatever the persisted `AppearanceSettings` says. `themes::apply` runs before `fonts::apply` inside this helper, so a typography failure after a successful theme switch leaves the **new theme active with the boot font state**. A saved `selected_typography == "default"` still maps to `PAIRINGS[0]` (Literata / Geist / Geist Mono) — that id was never renamed and no migration runs. Each apply is independent; success of one does not guarantee success of the other.
@@ -44,7 +44,7 @@ Heading and reading fonts are applied via the owner's render helper `theme::font
 
 ### Bundled font assets
 
-`fonts::register(cx)` bundles **12** TTF files into `cx.text_system().add_fonts(...)` before Kit initialization: Lora, Nunito, Merriweather, Roboto, Prompt Regular, Prompt SemiBold, Source Serif 4, Literata, Geist, Geist Mono, Source Code Pro, Fira Code. The Source Code Pro and Geist Mono assets are variable-font files (`SourceCodePro-Variable.ttf`, `GeistMono-Variable.ttf`); the family name GPUI registers and that pairings reference is the metadata name — `"Source Code Pro"`, `"Geist Mono"` — not the file name. Pairings must use those exact strings; `available_families(cx)` is the authority for what GPUI actually sees. Redistribution notices live alongside the assets in `pkg/fonts/`.
+`fonts::register(cx)` bundles **12** TTF files into `cx.text_system().add_fonts(...)` before Kit initialization: Lora, Nunito, Merriweather, Roboto, Prompt Regular, Prompt SemiBold, Source Serif 4, Literata, Geist, Geist Mono, Source Code Pro, Fira Code. The Source Code Pro and Geist Mono assets are variable-font files (`SourceCodePro-Variable.ttf`, `GeistMono-Variable.ttf`); the family name GPUI registers and that pairings reference is the metadata name — `"Source Code Pro"`, `"Geist Mono"` — not the file name. Pairings must use those exact strings; `available_families(cx)` is the authority for what GPUI actually sees. Redistribution notices live alongside the assets in `pkg/content/fonts/`.
 
 ## Theme application — not `Theme::change`
 
@@ -60,11 +60,11 @@ This uses `Theme::update`, not `Theme::change`. `Theme::change` is reserved for 
 
 ## Watch updates
 
-When the user picks a new theme or typography in the Appearance area, `config_ui` writes to the `appearance` config section via the backend. The section's `on_change` callback pushes the new `AppearanceSettings` into the watch sender (registered in `config.rs::register_appearance_section`). The watcher spawned by `theme::init` wakes on the main thread via `cx.update` and re-applies.
+When the user picks a new theme or typography in the Appearance area, `config` writes to the `appearance` config section via the backend. The section's `on_change` callback pushes the new `AppearanceSettings` into the watch sender (registered in `config.rs::register_appearance_section`). The watcher spawned by `theme::init` wakes on the main thread via `cx.update` and re-applies.
 
 ## Assistant reading — a separate Config watch
 
-Assistant-content preferences (`typography`, `colorization`, `alignment`, `line_breaks`, five scales) are **not** part of `AppearanceSettings`. They live in a separate `assistant_reading` Config section (`ASSISTANT_READING_SECTION` in `application_runtime/config.rs`) with its own watch `ConfigWatches.assistant_reading`, consumed by `chat_ui/page.rs` and applied per-view via `TypographyPairing::assistant_content`. That path never calls `Theme::update` and never changes Kit's global appearance. See [Assistant reading preferences](../concepts/assistant-reading-preferences.md).
+Assistant-content preferences (`typography`, `colorization`, `alignment`, `line_breaks`, five scales) are **not** part of `AppearanceSettings`. They live in a separate `assistant_reading` Config section (`ASSISTANT_READING_SECTION` in `zeus/src/settings.rs`) with its own watch `ConfigWatches.assistant_reading`, consumed by `chat/page.rs` and applied per-view via `TypographyPairing::assistant_content`. That path never calls `Theme::update` and never changes Kit's global appearance. See [Assistant reading preferences](../concepts/assistant-reading-preferences.md).
 
 ## Failure handling
 

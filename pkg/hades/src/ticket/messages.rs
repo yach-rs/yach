@@ -1,0 +1,484 @@
+use aves::auth::MachineIssuerId;
+use aves::bus::BusRpcContext;
+use aves::flow::{FlowExecutionId, FlowId};
+use corv::{DiscussError, DiscussSessionId};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use tokio::sync::oneshot;
+
+use crate::gate::StageRunBasis;
+
+use super::capabilities::{CapabilitySubject, FlowPermissionGrant, PermissionRule, PermissionSet};
+use super::capture::TicketLandingCapture;
+use super::domain::TicketDomain;
+use super::join_results::JoinOutcome;
+use super::read_model::{TicketDetail, TicketReadView};
+use super::record_levels::TicketRecordView;
+use super::session::SessionDriver;
+use super::types::{
+    InteractiveConfig, PublicationContext, PublicationPin, SequenceDefinition, StageIdentity, StageLaunch, Ticket,
+    TicketError, TicketGroup, TicketId, TicketOrders, TicketState,
+};
+
+/// One upcoming definition and the stage identity it retains, if any.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct UpcomingStageEntry {
+    #[serde(default)]
+    pub origin: Option<u32>,
+    #[serde(flatten)]
+    pub definition: SequenceDefinition,
+}
+
+/// A ticket request delivered to the owning actor.
+pub struct TicketRequest {
+    pub payload: TicketRequestPayload,
+    pub reply_to: oneshot::Sender<Result<TicketResponse, TicketError>>,
+}
+
+/// Public ticket creation and read operations.
+#[aves::bus_requests(marker = TicketDomain, context = BusRpcContext, root_error = TicketError, domain_error = TicketError)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum TicketRequestPayload {
+    #[operation(name = "createTicket", kind = "mutation", response = TicketCreatedOutput, response_variant = "TicketCreated")]
+    CreateTicket {
+        project_id: String,
+        title: String,
+        entries: Vec<SequenceDefinition>,
+        #[serde(default)]
+        publication_pin: Option<PublicationPin>,
+        #[serde(default)]
+        creation_key: Option<String>,
+        #[serde(default)]
+        work_instruction: Option<String>,
+    },
+    #[operation(name = "createJustDoIt", kind = "mutation", response = JustDoItCreatedOutput, response_variant = "JustDoItCreated")]
+    CreateJustDoIt {
+        project_id: String,
+        title: String,
+        provider: String,
+        #[serde(default)]
+        creation_key: Option<String>,
+        #[serde(default)]
+        work_instruction: Option<String>,
+    },
+    #[operation(name = "setUpcomingStages", kind = "mutation", response = UpcomingStagesSetOutput, response_variant = "UpcomingStagesSet")]
+    SetUpcomingStages {
+        ticket_id: TicketId,
+        from_stage: u32,
+        entries: Vec<UpcomingStageEntry>,
+        /// The next_shape_revision value read with the draft.
+        #[serde(default)]
+        expected_revision: Option<i64>,
+    },
+    #[operation(name = "setStagePlacement", kind = "mutation", response = StagePlacementSetOutput, response_variant = "StagePlacementSet")]
+    SetStagePlacement {
+        ticket_id: TicketId,
+        stage_number: u32,
+        machine: Option<MachineIssuerId>,
+    },
+    #[operation(name = "renameTicket", kind = "mutation", response = TicketRenamedOutput, response_variant = "TicketRenamed")]
+    RenameTicket { ticket_id: TicketId, title: String },
+    #[operation(name = "renameStage", kind = "mutation", response = StageRenamedOutput, response_variant = "StageRenamed")]
+    RenameStage {
+        ticket_id: TicketId,
+        stage_number: u32,
+        name: String,
+    },
+    #[operation(name = "setTicketOrder", kind = "mutation", response = TicketOrderSetOutput, response_variant = "TicketOrderSet")]
+    SetTicketOrder {
+        project_id: String,
+        group: TicketGroup,
+        ticket_ids: Vec<TicketId>,
+    },
+    #[operation(name = "listTicketOrder", kind = "query", response = TicketOrderListedOutput, response_variant = "TicketOrderListed")]
+    ListTicketOrder { project_id: String },
+    #[operation(name = "refreshStageBase", kind = "mutation", response = StageBaseRefreshedOutput, response_variant = "StageBaseRefreshed")]
+    RefreshStageBase { ticket_id: TicketId, stage_number: u32 },
+    #[operation(name = "retryReview", kind = "mutation", response = ReviewRetriedOutput, response_variant = "ReviewRetried")]
+    RetryReview {
+        ticket_id: String,
+        stage_number: u32,
+        execution_id: FlowExecutionId,
+        member_key: String,
+    },
+    #[operation(name = "requestMessagingApproval", kind = "mutation", response = MessagingApprovalRequestedOutput, response_variant = "MessagingApprovalRequested")]
+    RequestMessagingApproval {
+        ticket_id: String,
+        stage_number: u32,
+        execution_id: FlowExecutionId,
+        connection_id: String,
+        provider: String,
+        destination: String,
+        duration_seconds: u64,
+    },
+    #[operation(name = "getTicket", kind = "query", response = TicketFoundOutput, response_variant = "TicketFound")]
+    GetTicket { ticket_id: TicketId },
+    #[operation(name = "currentGateTarget", kind = "query", response = CurrentGateTargetReadOutput, response_variant = "CurrentGateTargetRead")]
+    CurrentGateTarget { ticket_id: TicketId },
+    #[operation(name = "getTicketRecord", kind = "query", response = TicketRecordFoundOutput, response_variant = "TicketRecordFound")]
+    GetTicketRecord { ticket_id: TicketId },
+    #[operation(name = "listTickets", kind = "query", response = TicketsListedOutput, response_variant = "TicketsListed")]
+    ListTickets { project_id: Option<String> },
+    #[operation(name = "listTicketViews", kind = "query", response = TicketViewsListedOutput, response_variant = "TicketViewsListed")]
+    ListTicketViews { project_id: Option<String> },
+    #[operation(name = "getTicketDetail", kind = "query", response = TicketDetailFoundOutput, response_variant = "TicketDetailFound")]
+    GetTicketDetail { ticket_id: TicketId },
+    #[operation(name = "upsertTicketValue", kind = "mutation", response = TicketValueUpsertedOutput, response_variant = "TicketValueUpserted")]
+    UpsertTicketValue {
+        ticket_id: TicketId,
+        name: String,
+        value: Value,
+    },
+    #[privileged(reason = "Project captures durable ticket values for landing and canvas checks")]
+    #[serde(skip)]
+    CaptureTicketValues { ticket_id: TicketId },
+    #[privileged(reason = "Project captures a child landing through the Ticket owner")]
+    #[serde(skip)]
+    CaptureLanding {
+        flow_id: FlowId,
+        execution_id: FlowExecutionId,
+    },
+    #[privileged(reason = "Publishing verifies the actual ticket publication execution")]
+    #[serde(skip)]
+    ReadPublicationContext {
+        flow_id: FlowId,
+        execution_id: FlowExecutionId,
+    },
+    #[operation(name = "launchCurrentStage", kind = "mutation", response = StageLaunchedOutput, response_variant = "StageLaunched")]
+    LaunchCurrentStage { ticket_id: TicketId },
+    #[privileged(reason = "Startup safely recovers an absent child execution")]
+    #[serde(skip)]
+    RecoverMissingStage {
+        ticket_id: TicketId,
+        stage_number: u32,
+        flow_id: FlowId,
+        execution_id: FlowExecutionId,
+    },
+    #[privileged(reason = "Only the user may approve completed ticket work")]
+    #[serde(skip)]
+    ApproveStage {
+        ticket_id: TicketId,
+        stage_number: u32,
+        run: StageRunBasis,
+    },
+    #[privileged(reason = "Only the user may cancel a ticket's remaining work")]
+    #[serde(skip)]
+    CancelTicket { ticket_id: TicketId },
+    #[privileged(reason = "Only the user may cancel a ticket's remaining work")]
+    #[serde(skip)]
+    ArchiveTicket { ticket_id: TicketId },
+    #[privileged(reason = "Startup reconciles durable ticket execution state")]
+    #[serde(skip)]
+    ReconcileSequences,
+    #[operation(name = "getSessionDriver", kind = "query", response = SessionDriverFoundOutput, response_variant = "SessionDriverFound")]
+    GetSessionDriver { session_id: DiscussSessionId },
+    #[operation(name = "readSessionTicketState", kind = "query", response = SessionTicketStateReadOutput, response_variant = "SessionTicketStateRead")]
+    ReadSessionTicketState { session_id: DiscussSessionId },
+    #[operation(name = "listArchivedTicketSessions", kind = "query", response = ArchivedTicketSessionsListedOutput, response_variant = "ArchivedTicketSessionsListed")]
+    ListArchivedTicketSessions,
+    /// Every chat that belongs to one ticket: its Sonya, stage, interrupted, review and delegated sessions.
+    #[operation(name = "listTicketSessions", kind = "query", response = TicketSessionsListedOutput, response_variant = "TicketSessionsListed")]
+    ListTicketSessions { ticket_id: TicketId },
+    #[operation(name = "listPermissionSets", kind = "query", response = PermissionSetsListedOutput, response_variant = "PermissionSetsListed")]
+    ListPermissionSets,
+    #[operation(name = "addPermissionSet", kind = "mutation", response = PermissionSetAddedOutput, response_variant = "PermissionSetAdded")]
+    AddPermissionSet { id: String, name: String },
+    #[operation(name = "setPermissionRules", kind = "mutation", response = PermissionRulesSetOutput, response_variant = "PermissionRulesSet")]
+    SetPermissionRules {
+        project_id: Option<String>,
+        id: String,
+        rules: Vec<PermissionRule>,
+    },
+    #[operation(name = "setCapabilityReferences", kind = "mutation", response = CapabilityReferencesSetOutput, response_variant = "CapabilityReferencesSet")]
+    SetCapabilityReferences {
+        project_id: String,
+        set_id: String,
+        references: Vec<String>,
+    },
+    #[operation(name = "setGlobalCapabilityReferences", kind = "mutation", response = GlobalCapabilityReferencesSetOutput, response_variant = "GlobalCapabilityReferencesSet")]
+    SetGlobalCapabilityReferences { set_id: String, references: Vec<String> },
+    #[operation(name = "setCapabilityAssignment", kind = "mutation", response = CapabilityAssignmentSetOutput, response_variant = "CapabilityAssignmentSet")]
+    SetCapabilityAssignment {
+        project_id: String,
+        subject: CapabilitySubject,
+        set_ids: Vec<String>,
+    },
+    #[operation(name = "resolveCapabilityAssignment", kind = "query", response = CapabilityAssignmentResolvedOutput, response_variant = "CapabilityAssignmentResolved")]
+    ResolveCapabilityAssignment {
+        project_id: String,
+        subject: CapabilitySubject,
+    },
+    #[operation(name = "setFlowPermissionGrant", kind = "mutation", response = FlowPermissionGrantSetOutput, response_variant = "FlowPermissionGrantSet")]
+    SetFlowPermissionGrant {
+        flow_id: FlowId,
+        permission_set_id: String,
+        granted: bool,
+    },
+    #[operation(name = "grantPermissionSetToFlow", kind = "mutation", response = FlowPermissionGrantedOutput, response_variant = "FlowPermissionGranted")]
+    GrantPermissionSetToFlow { flow_id: FlowId, permission_set_id: String },
+    #[operation(name = "withholdPermissionSetFromFlow", kind = "mutation", response = FlowPermissionWithheldOutput, response_variant = "FlowPermissionWithheld")]
+    WithholdPermissionSetFromFlow { flow_id: FlowId, permission_set_id: String },
+    #[operation(name = "listFlowPermissionGrants", kind = "query", response = FlowPermissionGrantsListedOutput, response_variant = "FlowPermissionGrantsListed")]
+    ListFlowPermissionGrants { flow_id: FlowId },
+    #[operation(name = "resolveProjectCapabilities", kind = "query", response = ProjectCapabilitiesResolvedOutput, response_variant = "ProjectCapabilitiesResolved")]
+    ResolveProjectCapabilities { project_id: String },
+    #[privileged(reason = "Ticket attaches resolved capabilities when composing a child flow")]
+    #[serde(skip)]
+    AttachProjectCapabilities {
+        project_id: String,
+        flow_id: FlowId,
+        permission_set_ids: Vec<String>,
+    },
+    #[privileged(reason = "Only the user may hand session control to a harness")]
+    #[serde(skip)]
+    HandOverSession { session_id: DiscussSessionId },
+    #[privileged(reason = "Only the user may bring session control back to Yach")]
+    #[serde(skip)]
+    TakeBackSession { session_id: DiscussSessionId },
+    #[privileged(reason = "Join outcomes record internal session continuity evidence")]
+    #[serde(skip)]
+    RecordJoinOutcome { outcome: JoinOutcome },
+    #[privileged(reason = "Join outcomes are internal session continuity evidence")]
+    #[serde(skip)]
+    GetJoinOutcome { session_id: DiscussSessionId },
+    #[privileged(reason = "Project reads its ticket identities from the Ticket owner")]
+    #[serde(skip)]
+    ListProjectTicketIds { project_id: String },
+    #[privileged(reason = "User verifies the durable Just-do-it stage marker")]
+    #[serde(skip)]
+    IsJustDoItStage { ticket_id: TicketId, stage_number: u32 },
+    #[privileged(reason = "Only Flow may start an interactive stage session")]
+    #[serde(skip)]
+    StartInteractiveSession {
+        stage: StageIdentity,
+        flow_id: FlowId,
+        execution_id: FlowExecutionId,
+        config: InteractiveConfig,
+        execution_root: PathBuf,
+        leader_override: Option<String>,
+    },
+    #[privileged(reason = "Only Flow may tick an interactive stage session")]
+    #[serde(skip)]
+    TickInteractiveSession {
+        flow_id: FlowId,
+        execution_id: FlowExecutionId,
+    },
+    #[privileged(reason = "Only Flow may cancel an interactive stage session")]
+    #[serde(skip)]
+    CancelInteractiveSession {
+        flow_id: FlowId,
+        execution_id: FlowExecutionId,
+    },
+    #[privileged(reason = "The Discuss stream reports terminal session failures internally")]
+    #[serde(skip)]
+    RecordInteractiveFailure {
+        session_id: DiscussSessionId,
+        error: DiscussError,
+    },
+    #[privileged(reason = "Ticket session reconnect uses its recorded execution directory")]
+    #[serde(skip)]
+    GetInteractiveSessionRoot { session_id: DiscussSessionId },
+}
+
+#[expect(
+    clippy::disallowed_macros,
+    reason = "Aves-generated protocol diagnostics use format!"
+)]
+mod responses {
+    use super::{
+        BTreeMap, DiscussSessionId, FlowPermissionGrant, JoinOutcome, PathBuf, PermissionSet, PublicationContext,
+        SessionDriver, StageLaunch, Ticket, TicketDetail, TicketId, TicketLandingCapture, TicketOrders, TicketReadView,
+        TicketRecordView, TicketState, Value,
+    };
+    use serde::{Deserialize, Serialize};
+
+    /// Responses from the ticket actor.
+    #[aves::bus_responses]
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    pub enum TicketResponse {
+        PublicationContextRead {
+            context: PublicationContext,
+        },
+        TicketCreated {
+            ticket: Ticket,
+        },
+        JustDoItCreated {
+            ticket: Ticket,
+        },
+        UpcomingStagesSet {
+            ticket: Ticket,
+        },
+        TicketFound {
+            ticket: Ticket,
+        },
+        CurrentGateTargetRead {
+            stage_number: Option<u32>,
+        },
+        TicketRecordFound {
+            record: TicketRecordView,
+        },
+        TicketsListed {
+            tickets: Vec<Ticket>,
+        },
+        TicketViewsListed {
+            tickets: Vec<TicketReadView>,
+        },
+        TicketDetailFound {
+            detail: TicketDetail,
+        },
+        TicketValueUpserted,
+        StagePlacementSet,
+        StageRenamed,
+        TicketRenamed {
+            ticket: Ticket,
+        },
+        TicketOrderSet {
+            ticket_ids: Vec<TicketId>,
+        },
+        TicketOrderListed {
+            orders: TicketOrders,
+        },
+        StageBaseRefreshed,
+        ReviewRetried {
+            attempt_number: u32,
+        },
+        MessagingApprovalRequested {
+            request_id: String,
+            attempt_number: u32,
+            status: String,
+        },
+        TicketValuesCaptured {
+            values: BTreeMap<String, Value>,
+        },
+        LandingCaptured {
+            capture: Option<TicketLandingCapture>,
+        },
+        StageLaunched {
+            launch: StageLaunch,
+        },
+        StageApproved,
+        TicketCancellationRequested {
+            ticket: Ticket,
+        },
+        TicketArchiveRequested {
+            ticket_id: TicketId,
+            pending: bool,
+        },
+        SequencesReconciled,
+        ProjectTicketIdsListed {
+            ticket_ids: Vec<String>,
+        },
+        JustDoItStageChecked {
+            marked: bool,
+        },
+        SessionDriverFound {
+            driver: SessionDriver,
+        },
+        SessionTicketStateRead {
+            state: Option<TicketState>,
+        },
+        ArchivedTicketSessionsListed {
+            session_ids: Vec<DiscussSessionId>,
+        },
+        TicketSessionsListed {
+            session_ids: Vec<DiscussSessionId>,
+        },
+        PermissionSetsListed {
+            permission_sets: Vec<PermissionSet>,
+        },
+        PermissionSetAdded {
+            permission_set: PermissionSet,
+        },
+        PermissionRulesSet {
+            permission_set: PermissionSet,
+        },
+        CapabilityReferencesSet,
+        GlobalCapabilityReferencesSet,
+        CapabilityAssignmentSet,
+        CapabilityAssignmentResolved {
+            permission_sets: Vec<PermissionSet>,
+        },
+        FlowPermissionGrantSet {
+            grant: FlowPermissionGrant,
+        },
+        FlowPermissionGranted {
+            grant: FlowPermissionGrant,
+        },
+        FlowPermissionWithheld {
+            grant: FlowPermissionGrant,
+        },
+        FlowPermissionGrantsListed {
+            grants: Vec<FlowPermissionGrant>,
+        },
+        ProjectCapabilitiesResolved {
+            permission_sets: Vec<PermissionSet>,
+        },
+        ProjectCapabilitiesAttached {
+            grants: Vec<FlowPermissionGrant>,
+        },
+        SessionHandedOver,
+        SessionTakenBack,
+        JoinOutcomeRecorded,
+        JoinOutcomeFound {
+            outcome: Option<JoinOutcome>,
+        },
+        InteractiveSessionStarted {
+            session_id: DiscussSessionId,
+        },
+        InteractiveSessionTicked {
+            decision: Option<crate::gate::DecisionKind>,
+        },
+        InteractiveSessionCancelled,
+        InteractiveFailureRecorded,
+        InteractiveSessionRootFound {
+            execution_root: Option<PathBuf>,
+        },
+    }
+}
+
+pub use responses::{
+    ArchivedTicketSessionsListedOutput, CapabilityAssignmentResolvedOutput, CapabilityAssignmentSetOutput,
+    CapabilityReferencesSetOutput, CurrentGateTargetReadOutput, FlowPermissionGrantSetOutput,
+    FlowPermissionGrantedOutput, FlowPermissionGrantsListedOutput, FlowPermissionWithheldOutput,
+    GlobalCapabilityReferencesSetOutput, InteractiveFailureRecordedOutput, InteractiveSessionCancelledOutput,
+    InteractiveSessionRootFoundOutput, InteractiveSessionStartedOutput, InteractiveSessionTickedOutput,
+    JoinOutcomeFoundOutput, JoinOutcomeRecordedOutput, JustDoItCreatedOutput, JustDoItStageCheckedOutput,
+    LandingCapturedOutput, MessagingApprovalRequestedOutput, PermissionRulesSetOutput, PermissionSetAddedOutput,
+    PermissionSetsListedOutput, ProjectCapabilitiesAttachedOutput, ProjectCapabilitiesResolvedOutput,
+    ProjectTicketIdsListedOutput, PublicationContextReadOutput, ReviewRetriedOutput, SequencesReconciledOutput,
+    SessionDriverFoundOutput, SessionHandedOverOutput, SessionTakenBackOutput, SessionTicketStateReadOutput,
+    StageApprovedOutput, StageBaseRefreshedOutput, StageLaunchedOutput, StagePlacementSetOutput, StageRenamedOutput,
+    TicketArchiveRequestedOutput, TicketCancellationRequestedOutput, TicketCreatedOutput, TicketDetailFoundOutput,
+    TicketFoundOutput, TicketOrderListedOutput, TicketOrderSetOutput, TicketRecordFoundOutput, TicketRenamedOutput,
+    TicketResponse, TicketSessionsListedOutput, TicketValueUpsertedOutput, TicketValuesCapturedOutput,
+    TicketViewsListedOutput, TicketsListedOutput, UpcomingStagesSetOutput,
+};
+
+/// Changes to ticket records.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum TicketBroadcast {
+    /// A project's durable dashboard order changed.
+    TicketOrderChanged {
+        project_id: String,
+    },
+    TicketCreated {
+        ticket_id: TicketId,
+        project_id: String,
+    },
+    /// Durable ticket data changed; consumers should reread the ticket projection.
+    TicketChanged {
+        ticket_id: TicketId,
+    },
+    /// A session's control or continuity evidence changed.
+    SessionChanged {
+        session_id: DiscussSessionId,
+    },
+    /// A flow's capability grants changed.
+    FlowCapabilitiesChanged {
+        flow_id: FlowId,
+    },
+    /// User-wide capability definitions changed.
+    GlobalCapabilitiesChanged,
+}

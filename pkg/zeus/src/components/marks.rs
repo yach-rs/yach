@@ -1,0 +1,441 @@
+//! The one stage-state classifier and the marks every stage surface draws: ticket dots, flow pills, gate
+//! diamonds, the compact track and the drag grip.
+
+use std::sync::Arc;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, App, Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Stateful,
+    StatefulInteractiveElement as _, Styled as _, div, px, svg,
+};
+use gpui_kit::component::{ActiveTheme as _, tooltip::Tooltip};
+
+use crate::application::theme::mono_text;
+use crate::labels::{dashboard as labels, tickets_ui as ticket_labels};
+use hades::gate::{DecisionKind, GateEvaluation};
+use hades::ticket::{CurrentFactKind, EntryStatus, FinishedStage, GateReadView, SequenceDefinition, TicketReadView};
+use hades::todo::TodoProgress;
+
+/// Dashboard-local state and label key for solid marks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum MarkState {
+    Upcoming,
+    Running,
+    Waiting,
+    ApprovalDue,
+    DecisionDue,
+    Failed,
+    Landed,
+    CancelledNeverStarted,
+    Warning,
+    Unavailable,
+}
+
+/// The five states represented in the status bar legend, in cell order.
+pub(crate) const MARK_LEGEND_ORDER: [MarkState; 5] = [
+    MarkState::Upcoming,
+    MarkState::Running,
+    MarkState::DecisionDue,
+    MarkState::ApprovalDue,
+    MarkState::Landed,
+];
+
+impl MarkState {
+    /// The one role colour for this state, shared by every mark, pill, diamond and caption.
+    #[expect(
+        clippy::disallowed_types,
+        reason = "Every stage surface shares this one state-to-role mapping"
+    )]
+    pub(crate) fn color(self, cx: &App) -> gpui::Hsla {
+        let theme = cx.theme();
+        match self {
+            Self::Upcoming => theme.magenta,
+            Self::Running => theme.cyan,
+            Self::Waiting | Self::CancelledNeverStarted | Self::Unavailable => theme.muted_foreground,
+            Self::ApprovalDue => theme.primary,
+            Self::DecisionDue => theme.yellow,
+            Self::Failed => theme.danger,
+            Self::Landed => theme.colors.success,
+            Self::Warning => theme.colors.warning,
+        }
+    }
+
+    /// Build a solid mark using the active Kit theme.
+    pub(crate) fn mark(self, cx: &App) -> Div {
+        div().bg(self.color(cx))
+    }
+
+    /// Sort extra states alongside the nearest legend category without losing their own label keys.
+    pub(crate) fn order_key(self) -> u8 {
+        match self {
+            Self::Upcoming => 0,
+            Self::Running
+            | Self::Waiting
+            | Self::Failed
+            | Self::CancelledNeverStarted
+            | Self::Warning
+            | Self::Unavailable => 1,
+            Self::DecisionDue => 2,
+            Self::ApprovalDue => 3,
+            Self::Landed => 4,
+        }
+    }
+}
+
+/// Classify a gate independently of its flow: an override reads as passed, a decline as failed.
+pub(crate) fn gate_mark_state(gate: Option<&GateReadView>) -> MarkState {
+    match gate
+        .and_then(|gate| gate.history.last())
+        .map(|decision| decision.kind)
+    {
+        Some(DecisionKind::Override) => return MarkState::Landed,
+        Some(DecisionKind::Decline) => return MarkState::Failed,
+        _ => {}
+    }
+    match gate.and_then(|gate| gate.state) {
+        Some(GateEvaluation::WaitingForWork) => MarkState::Waiting,
+        Some(GateEvaluation::WaitingForApproval) => MarkState::ApprovalDue,
+        Some(GateEvaluation::Blocked) => MarkState::DecisionDue,
+        Some(GateEvaluation::Open) => MarkState::Landed,
+        None => MarkState::Upcoming,
+    }
+}
+
+/// Classify a flow on its own, for a pill: a finished stage reads as its settled outcome, a running one by
+/// its flow's completion evidence.
+pub(crate) fn flow_mark_state(status: &EntryStatus, gate: Option<&GateReadView>) -> MarkState {
+    match status {
+        EntryStatus::Running if gate.is_some_and(|gate| gate.flow_failed) => MarkState::Failed,
+        EntryStatus::Running if gate.is_some_and(|gate| gate.flow_completed) => MarkState::Landed,
+        EntryStatus::Running => MarkState::Running,
+        status => entry_mark_state(status, gate),
+    }
+}
+
+/// Classify one entry, using the gate once its running flow has completed.
+pub(crate) fn entry_mark_state(status: &EntryStatus, gate: Option<&GateReadView>) -> MarkState {
+    match status {
+        EntryStatus::Upcoming => MarkState::Upcoming,
+        EntryStatus::Running if gate.is_some_and(|gate| gate.flow_failed) => MarkState::Failed,
+        EntryStatus::Running
+            if gate.is_some_and(|gate| {
+                matches!(
+                    gate.state,
+                    Some(GateEvaluation::WaitingForApproval | GateEvaluation::Blocked)
+                )
+            }) =>
+        {
+            gate_mark_state(gate)
+        }
+        EntryStatus::Running if gate.is_some_and(|gate| gate.flow_completed) => match gate_mark_state(gate) {
+            MarkState::Upcoming => MarkState::Waiting,
+            state => state,
+        },
+        EntryStatus::Running => MarkState::Running,
+        EntryStatus::Finished {
+            outcome: FinishedStage::Completed,
+        } if gate.is_some_and(|gate| gate.flow_failed) => MarkState::Failed,
+        EntryStatus::Finished {
+            outcome: FinishedStage::Completed | FinishedStage::OverrideSettled,
+        } => MarkState::Landed,
+        EntryStatus::Finished {
+            outcome: FinishedStage::Declined | FinishedStage::Failed,
+        }
+        | EntryStatus::LaunchFailed => MarkState::Failed,
+        EntryStatus::NeverStartedDeclined | EntryStatus::NeverStartedCancelled => MarkState::CancelledNeverStarted,
+    }
+}
+
+/// Classify a ticket from its current fact and matching current-stage evidence.
+pub(crate) fn ticket_mark_state(view: &TicketReadView) -> MarkState {
+    let current = view
+        .ticket
+        .entries
+        .iter()
+        .position(|entry| entry.stage_number == view.ticket.current_stage);
+    let stage = current.map(|index| {
+        entry_mark_state(
+            &view.ticket.entries[index].status,
+            view.gates.get(index).and_then(Option::as_ref),
+        )
+    });
+    match view.current_fact.kind {
+        CurrentFactKind::Failure => MarkState::Failed,
+        CurrentFactKind::Closed => stage.unwrap_or(MarkState::Landed),
+        // A phase that has not started yet but needs you (workspace setup approval) reads as a decision.
+        CurrentFactKind::DecisionDue => match stage {
+            Some(MarkState::Upcoming) | None => MarkState::DecisionDue,
+            Some(state) => state,
+        },
+        CurrentFactKind::ActiveWork => MarkState::Running,
+        CurrentFactKind::Waiting => match stage {
+            Some(state @ (MarkState::Upcoming | MarkState::CancelledNeverStarted)) => state,
+            _ => MarkState::Waiting,
+        },
+    }
+}
+
+pub(crate) const DIAMOND_OUTLINE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><path d="M4.5 0.7 8.3 4.5 4.5 8.3 0.7 4.5Z" fill="none" stroke="currentColor"/></svg>"#;
+pub(crate) const DIAMOND_FILLED: &[u8] =
+    br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><path d="M4.5 0 9 4.5 4.5 9 0 4.5Z"/></svg>"#;
+
+fn state_label(state: MarkState) -> &'static str {
+    match state {
+        MarkState::Upcoming => labels::STATE_UPCOMING,
+        MarkState::Running => labels::STATE_CURRENT,
+        MarkState::Waiting => labels::STATE_WAITING,
+        MarkState::ApprovalDue => labels::STATE_APPROVAL,
+        MarkState::DecisionDue => labels::STATE_DECISION,
+        MarkState::Failed => labels::STATE_FAILED,
+        MarkState::Landed => labels::STATE_COMPLETED,
+        MarkState::CancelledNeverStarted => labels::STATE_CANCELLED,
+        MarkState::Warning => labels::STATE_WARNING,
+        MarkState::Unavailable => labels::STATE_UNAVAILABLE,
+    }
+}
+
+fn mark_name(view: &TicketReadView, stage: &str, state: MarkState) -> String {
+    labels::mark_accessible_name(&view.project_name, &view.ticket.title, stage, state_label(state))
+}
+
+fn connector(cx: &App) -> Div {
+    div()
+        .w(px(14.0))
+        .h(px(1.0))
+        .flex_shrink_0()
+        .bg(cx.theme().border)
+}
+
+/// The six-dot drag handle shared by every reorderable ticket list.
+pub(crate) fn grip_dots(cx: &App) -> Div {
+    let mut grip = div()
+        .w(px(8.0))
+        .h(px(14.0))
+        .flex()
+        .flex_col()
+        .justify_between();
+    for _ in 0..3 {
+        let dot = || {
+            div()
+                .size(px(2.0))
+                .rounded_full()
+                .bg(cx.theme().muted_foreground)
+        };
+        grip = grip.child(div().flex().justify_between().child(dot()).child(dot()));
+    }
+    grip
+}
+
+/// The ticket's state dot with its accessible name and tooltip.
+pub(crate) fn ticket_dot(view: &TicketReadView, cx: &App) -> Stateful<Div> {
+    let state = ticket_mark_state(view);
+    let stage = view
+        .ticket
+        .entries
+        .iter()
+        .find(|entry| entry.stage_number == view.ticket.current_stage)
+        .map(|entry| entry.definition.step_name(entry.stage_number))
+        .unwrap_or_default();
+    let name = mark_name(view, &stage, state);
+    let tip = name.clone();
+    state
+        .mark(cx)
+        .id(ElementId::NamedChild(
+            Arc::new(view.ticket.id.0.clone().into()),
+            "dot".into(),
+        ))
+        .focusable()
+        .tab_stop(true)
+        .aria_label(name)
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .size(px(8.0))
+        .rounded_full()
+        .flex_shrink_0()
+}
+
+/// The two sizes of the shared stage marks: rows and the chat overview, or the ticket strip.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum MarkSize {
+    Compact,
+    Full,
+}
+
+/// The one flow pill every stage surface draws: outlined and named in its state colour, filled while running;
+/// the full size adds a ✓ or ✗ for its result. Callers add identity, focus and clicks.
+pub(crate) fn stage_pill(name: &str, state: MarkState, size: MarkSize, cx: &App) -> Div {
+    let color = state.color(cx);
+    let running = state == MarkState::Running;
+    let pill = div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap_2()
+        .rounded_full()
+        .border_1()
+        .border_color(color)
+        .text_color(if running { cx.theme().background } else { color })
+        .when(running, |pill| pill.bg(color))
+        .child(mono_text(name.to_owned()));
+    match size {
+        MarkSize::Compact => pill.h(px(24.0)).px(px(10.0)).text_size(px(12.0)),
+        MarkSize::Full => pill.px(px(16.0)).py(px(4.0)).children(result_glyph(state)),
+    }
+}
+
+/// The one gate mark every stage surface draws: a diamond in its state colour, filled once decided and ringed
+/// while your approval is due; the full size sits in a pill named `gate` with a ✓ or ✗ for its result.
+pub(crate) fn gate_mark(state: MarkState, size: MarkSize, cx: &App) -> Div {
+    let color = state.color(cx);
+    let diamond = svg()
+        .data(if matches!(state, MarkState::Landed | MarkState::Failed) {
+            DIAMOND_FILLED
+        } else {
+            DIAMOND_OUTLINE
+        })
+        .size(px(9.0))
+        .text_color(color);
+    let mark = div().flex().flex_shrink_0().items_center().justify_center();
+    match size {
+        MarkSize::Compact => mark
+            .when(state == MarkState::ApprovalDue, |mark| {
+                mark.rounded_full()
+                    .border_1()
+                    .border_color(color)
+                    .p(px(2.0))
+            })
+            .child(diamond),
+        MarkSize::Full => mark
+            .gap_2()
+            .px(px(14.0))
+            .py(px(4.0))
+            .rounded_full()
+            .border_1()
+            .border_color(color)
+            .text_color(color)
+            .child(diamond)
+            .child(mono_text(ticket_labels::GATE_NAME))
+            .children(result_glyph(state)),
+    }
+}
+
+fn result_glyph(state: MarkState) -> Option<&'static str> {
+    match state {
+        MarkState::Landed => Some(ticket_labels::GLYPH_PASSED),
+        MarkState::Failed => Some(ticket_labels::GLYPH_FAILED),
+        _ => None,
+    }
+}
+
+/// The compact flow-and-gate track drawn on dashboard and project ticket rows.
+pub(crate) fn compact_track(view: &TicketReadView, cx: &App) -> Div {
+    join_track(track_nodes(view, cx).into_iter().map(|(_, node)| node), cx)
+}
+
+/// At most four nodes of the compact track — one before the entry at `here`, its own node, two after —
+/// where a flow pill and its gate diamond are separate nodes. `here` is an entry index.
+pub(crate) fn compact_track_window(view: &TicketReadView, here: usize, cx: &App) -> Div {
+    let nodes = track_nodes(view, cx);
+    let center = nodes
+        .iter()
+        .position(|(entry, _)| *entry == here)
+        .unwrap_or(0);
+    let start = center.saturating_sub(1);
+    join_track(
+        nodes
+            .into_iter()
+            .skip(start)
+            .take(center - start + 3)
+            .map(|(_, node)| node),
+        cx,
+    )
+}
+
+fn join_track(nodes: impl Iterator<Item = AnyElement>, cx: &App) -> Div {
+    let mut track = div().flex().items_center().flex_shrink_0();
+    for (index, node) in nodes.enumerate() {
+        if index > 0 {
+            track = track.child(connector(cx));
+        }
+        track = track.child(node);
+    }
+    track
+}
+
+/// Each entry's track nodes in order, tagged with the entry index: a flow pill then its gate diamond, or a
+/// publication's single mark.
+fn track_nodes(view: &TicketReadView, cx: &App) -> Vec<(usize, AnyElement)> {
+    let mut track = Vec::new();
+    for (index, entry) in view.ticket.entries.iter().enumerate() {
+        let gate = view.gates.get(index).and_then(Option::as_ref);
+        let flow_state = flow_mark_state(&entry.status, gate);
+        let name = entry.definition.step_name(entry.stage_number);
+        let accessible = mark_name(view, &name, flow_state);
+        let tooltip = accessible.clone();
+        let id = ElementId::NamedChild(
+            Arc::new(ElementId::NamedChild(
+                Arc::new(view.ticket.id.0.clone().into()),
+                "flow".into(),
+            )),
+            index.to_string().into(),
+        );
+        if matches!(entry.definition, SequenceDefinition::Publication { .. }) {
+            track.push((
+                index,
+                div()
+                    .id(id)
+                    .focusable()
+                    .tab_stop(true)
+                    .aria_label(accessible)
+                    .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                    .size(px(9.0))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(cx.theme().muted_foreground)
+                    .into_any_element(),
+            ));
+            continue;
+        }
+        let flow = stage_pill(&name, flow_state, MarkSize::Compact, cx)
+            .id(id)
+            .focusable()
+            .tab_stop(true)
+            .aria_label(accessible)
+            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx));
+        let gate_state = gate_mark_state(gate);
+        let gate_name = mark_name(view, &name, gate_state);
+        let gate_tip = gate_name.clone();
+        let gate_id = ElementId::NamedChild(
+            Arc::new(ElementId::NamedChild(
+                Arc::new(view.ticket.id.0.clone().into()),
+                "gate".into(),
+            )),
+            index.to_string().into(),
+        );
+        let diamond = gate_mark(gate_state, MarkSize::Compact, cx)
+            .id(gate_id)
+            .focusable()
+            .tab_stop(true)
+            .aria_label(gate_name)
+            .tooltip(move |window, cx| Tooltip::new(gate_tip.clone()).build(window, cx))
+            .mx(px(3.0));
+        track.push((index, flow.into_any_element()));
+        track.push((index, diamond.into_any_element()));
+    }
+    track
+}
+
+/// Resolves the current semantic color for a todo's progress.
+#[expect(
+    clippy::disallowed_types,
+    reason = "Every todo surface shares this one progress-to-role mapping"
+)]
+pub(crate) fn todo_progress_color(progress: TodoProgress, cx: &App) -> gpui::Hsla {
+    let theme = cx.theme();
+    match progress {
+        TodoProgress::Pending => theme.muted_foreground,
+        TodoProgress::Claimed => theme.cyan,
+        TodoProgress::Submitted => theme.magenta,
+        TodoProgress::Approved => theme.blue,
+        TodoProgress::Completed => theme.colors.success,
+    }
+}

@@ -4,9 +4,9 @@ description: Which grant or admission lets whom do what in project sharing — m
 type: concept
 updated: 2026-11-20
 references:
-  - pkg/src/project/remote_records.rs
-  - pkg/src/project/shared_records.rs
-  - pkg/src/publishing/providers/yach_share.rs
+  - pkg/hades/src/project/remote_records.rs
+  - pkg/hades/src/project/shared_records.rs
+  - pkg/hades/src/publishing/providers/yach_share.rs
   - pkg/migrations/0076_sharing_pairing.sql
   - ../aves/crates/aves/src/coordination/roster.rs
   - ../aves/crates/aves/src/coordination/signing.rs

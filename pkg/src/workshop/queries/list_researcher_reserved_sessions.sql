@@ -1,1 +1,0 @@
-SELECT s.session_id, CASE r.room WHEN 'stages' THEN 'stage-researcher' WHEN 'tasks' THEN 'task-researcher' WHEN 'publication' THEN 'publication-researcher' WHEN 'context' THEN 'context-researcher' WHEN 'terrain' THEN 'terrain-researcher' END FROM project_sonya_sessions s JOIN workshop_researchers r ON r.project_id = s.project_id WHERE r.room = ?1 AND s.purpose = ?2;

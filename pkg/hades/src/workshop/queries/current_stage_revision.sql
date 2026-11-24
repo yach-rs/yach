@@ -1,0 +1,1 @@
+SELECT r.payload_json FROM workshop_work_items i JOIN workshop_work_revisions r ON r.work_item_id = i.id AND r.revision = i.current_revision WHERE i.id = ?1 AND i.room = 'stages' AND i.state != 'deleted';

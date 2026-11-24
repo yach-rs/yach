@@ -4,14 +4,14 @@ description: End-to-end architecture of opt-in project sharing between Yach user
 type: architecture
 updated: 2026-11-20
 references:
-  - pkg/src/publishing/providers/yach_share.rs
-  - pkg/src/publishing/providers.rs
-  - pkg/src/publishing/operations.rs
-  - pkg/src/publishing/actor.rs
-  - pkg/src/project/remote_records.rs
-  - pkg/src/project/shared_records.rs
-  - pkg/src/user/actor.rs
-  - pkg/src/enclave/actor.rs
+  - pkg/hades/src/publishing/providers/yach_share.rs
+  - pkg/hades/src/publishing/providers.rs
+  - pkg/hades/src/publishing/operations.rs
+  - pkg/hades/src/publishing/actor.rs
+  - pkg/hades/src/project/remote_records.rs
+  - pkg/hades/src/project/shared_records.rs
+  - pkg/hades/src/user/actor.rs
+  - pkg/hades/src/enclave/actor.rs
   - pkg/migrations/0076_sharing_pairing.sql
   - pkg/migrations/0077_project_collective_bindings.sql
   - pkg/migrations/0078_sharing_invitations.sql
@@ -32,7 +32,7 @@ Related: [Coordination chains](coordination-chains.md), [Sharing trust model](..
 
 ## Chains
 
-- **Personal chain**, one per user, on the enclave's anchor domain. User initialization creates or joins it (`PersonalChainWork::initialize_chain`, `pkg/src/user/actor.rs`).
+- **Personal chain**, one per user, on the enclave's anchor domain. User initialization creates or joins it (`PersonalChainWork::initialize_chain`, `pkg/hades/src/user/actor.rs`).
 - **Collective chain**, one per shared project, created when the owner enables sharing. Its `DomainId` is persisted with the owner's binding (`pkg/migrations/0077_project_collective_bindings.sql`).
 - Both chains are hosted concurrently by one Coordination actor, keyed by `DomainId` (`ChainHost` and `HostEvent`, `coordination/actor.rs`).
 
@@ -41,7 +41,7 @@ Related: [Coordination chains](coordination-chains.md), [Sharing trust model](..
 | Owner | Responsibility |
 |---|---|
 | Aves Coordination | Authoritative chain state, admission, commits, submission status (`GetSubmissionStatus`, `ChainAdvanced`) |
-| Enclave | Root-authorized record signing (`pkg/src/enclave/actor.rs`) |
+| Enclave | Root-authorized record signing (`pkg/hades/src/enclave/actor.rs`) |
 | User | Personal-chain initialization across custody states |
 | Project | Collective binding, projected membership and grants, received-story store (`shared_records.rs`) |
 | Publishing / YachShare | Freeze, wrap, submit and reconcile a story publication (`yach_share.rs`) |
@@ -70,7 +70,7 @@ Reconciliation (`reconcile_submission`, `yach_share.rs`):
 - `Absent` → the stored signed bytes are resubmitted. The record is never re-signed.
 - `Pending` or missing data → `Uncertain`.
 
-Recovery runs at startup and on `ChainAdvanced` (`pkg/src/publishing/actor.rs`, `reconcile_shared` in `operations.rs`). The default provider reconcile is `Uncertain` (`providers.rs`), so only YachShare overrides it.
+Recovery runs at startup and on `ChainAdvanced` (`pkg/hades/src/publishing/actor.rs`, `reconcile_shared` in `operations.rs`). The default provider reconcile is `Uncertain` (`providers.rs`), so only YachShare overrides it.
 
 ## Receiver
 

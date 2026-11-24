@@ -1,0 +1,24 @@
+[package]
+name = "hermes"
+description = "Yach's shared client state: the Discuss bridge every interface reads."
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+hades = { workspace = true }
+aves = { workspace = true }
+corv = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+uuid = { workspace = true }
+aves = { workspace = true, features = ["test-support"] }
+hades = { workspace = true, features = ["test-support"] }

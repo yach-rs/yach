@@ -2,20 +2,23 @@
 title: Assistant Reading Preferences
 description: Separate assistant-reading settings for chat typography, scales, layout, and colorization without mutating the global application theme.
 type: concept
-updated: 2026-10-31
+updated: 2026-11-21
 references:
-  - pkg/src/application_runtime/config.rs
-  - pkg/src/application_ui/theme/fonts.rs
-  - pkg/src/chat_ui/reading.rs
-  - pkg/src/chat_ui/transcript.rs
+  - pkg/zeus/src/settings.rs
+  - pkg/zeus/src/application/theme/fonts.rs
+  - pkg/zeus/src/chat/reading.rs
+  - pkg/zeus/src/chat/transcript.rs
+  - pkg/zeus/src/chat/fullscreen.rs
 ---
 
-Assistant-content rendering preferences live in a separate Config section (`assistant_reading`, `ASSISTANT_READING_SECTION` in `application_runtime/config.rs`) from the global Appearance settings. They style **only** assistant turns in the chat transcript and never mutate Kit's global `Theme`.
+Assistant-content rendering preferences live in a separate Config section (`assistant_reading`, `ASSISTANT_READING_SECTION` in `pkg/zeus/src/settings.rs`) from the global Appearance settings. They style **only** assistant turns in the chat transcript and never mutate Kit's global `Theme`.
 
 ## Settings shape
 
 ```rust
 pub(crate) struct AssistantReadingSettings {
+    pub(crate) tool_calls: AssistantDisplayPreference, // Default | AlwaysShow | AlwaysHide
+    pub(crate) thinking: AssistantDisplayPreference,   // Default | AlwaysShow | AlwaysHide
     pub(crate) colorization: AssistantColorization,    // Color | Mono
     pub(crate) typography: AssistantTypography,        // default|readable|geist|warm|technical
     pub(crate) text_scale: f32,        // default 1.0
@@ -30,9 +33,15 @@ pub(crate) struct AssistantReadingSettings {
 
 The default `typography` is `AssistantTypography::Readable`, which resolves to the `readable` pairing (Lora / Nunito / Source Code Pro). DESIGN.md records Lora + Nunito + Source Code Pro as the user-selected new default; the typed `AssistantTypography::Readable` variant already carries it, so no runtime default migration is required.
 
+## Display preferences
+
+Tool calls and thinking each have a tri-state `AssistantDisplayPreference`: `Default` (a streaming turn shows them; finished turns open per turn), `AlwaysShow`, or `AlwaysHide`. `AlwaysHide` keeps them closed even on the streaming turn, but the turn's wrench or brain button still lets the reader peek (`transcript.rs` `display_visible` and `display_toggle_disabled`). Only `AlwaysShow`, or a streaming turn under `Default`, disables those buttons.
+
+Working feedback is separate from thought text. The turn header's Working chip (`transcript.rs`, `status_chip` with `Tone::Active`) shows while a streaming turn is active and uses Kit's `Spinner`. It does not depend on the thinking setting. `chat/` has no custom reduced-motion or static fallback; do not document one. `reading.rs` (`DisplayField`) renders these as segmented controls.
+
 ## Five stable pairings
 
-Defined in `application_ui/theme/fonts.rs::PAIRINGS`:
+Defined in `application/theme/fonts.rs::PAIRINGS`:
 
 | id | heading | reading | interface | code |
 |---|---|---|---|---|
@@ -55,7 +64,7 @@ Assistant turns wrap the Kit `TextView` in `TypographyPairing::assistant_content
 - Inline code uses Kit 0.8.1's `.with_inline_code_style(StyleRefinement::default().font_family(pairing.code_family))` — inline code family follows the pairing without changing the global `Theme::mono_font_family`
 - Mono colorization replaces `muted_foreground`, `link`, `table_head_foreground`, and inline-code color with `theme.foreground`; Color uses the semantic tokens
 
-The watch `ConfigWatches.assistant_reading` is observed by `chat_ui/page.rs` and pushed into `ChatPage.surface.assistant_reading`; transcript rendering in `chat_ui/transcript.rs::style_assistant_view` routes through `TypographyPairing::assistant_content` only for assistant turns.
+The watch `ConfigWatches.assistant_reading` is observed by `chat/page.rs` and pushed into `ChatPage.surface.assistant_reading`; transcript rendering in `chat/transcript.rs::style_assistant_view` routes through `TypographyPairing::assistant_content` only for assistant turns.
 
 ## Unimplemented controls
 
@@ -68,9 +77,9 @@ Do not document these controls as working. Do not file new fix requests for them
 
 ## View location
 
-`chat_ui/reading.rs::AssistantReadingView` owns the retained controls: typography select, Color/Mono toggle, five scale inputs, Left/Justified toggle, Standard/Preserve toggle, and the save status. Saves go through `save_assistant_reading_settings` on Tokio; failures restore the persisted snapshot and surface a retry button.
+`chat/reading.rs::AssistantReadingView` owns the retained controls: typography select, Color/Mono toggle, five scale inputs, Left/Justified toggle, Standard/Preserve toggle, and the save status. Saves go through `save_assistant_reading_settings` on Tokio; failures restore the persisted snapshot and surface a retry button.
 
 ## Related
 
 - [Appearance runtime](../architecture/appearance-runtime.md) — global Appearance (theme + interface/code font family) is the sibling Config watch.
-- Typography labels come from `application_ui/labels/settings` (see [Label rules](../../../pkg/src/application_ui/labels/AGENTS.md)).
+- Typography labels come from `application/labels/settings` (see [Label rules](../../../pkg/zeus/src/application/labels/AGENTS.md)).

@@ -3,23 +3,23 @@ title: Terminal Workspace
 type: architecture
 updated: 2026-11-19
 references:
-  - pkg/src/terminal_ui/mod.rs
-  - pkg/src/terminal_ui/page.rs
-  - pkg/src/terminal_ui/session.rs
-  - pkg/src/terminal_ui/view.rs
-  - pkg/src/terminal_ui/paint.rs
-  - pkg/src/terminal_ui/keys.rs
-  - pkg/src/terminal_ui/launch.rs
-  - pkg/src/application_ui/theme/terminal.rs
-  - pkg/src/application_ui/labels/terminal.rs
-  - pkg/src/application_runtime/config.rs
-  - pkg/src/config_ui/settings/terminal.rs
-  - pkg/src/application_ui/shell/view.rs
-  - pkg/src/application_ui/shell/workspace.rs
-  - pkg/src/application_ui/shell/last_view.rs
-  - pkg/src/application_ui/shell/presentation.rs
-  - pkg/src/application_ui/shell/interaction.rs
-  - pkg/src/application_ui/shell/services.rs
+  - pkg/zeus/src/terminal/mod.rs
+  - pkg/zeus/src/terminal/page.rs
+  - pkg/zeus/src/terminal/session.rs
+  - pkg/zeus/src/terminal/view.rs
+  - pkg/zeus/src/terminal/paint.rs
+  - pkg/zeus/src/terminal/keys.rs
+  - pkg/zeus/src/terminal/launch.rs
+  - pkg/zeus/src/application/theme/terminal.rs
+  - pkg/zeus/src/application/labels/terminal.rs
+  - pkg/zeus/src/settings.rs
+  - pkg/zeus/src/config/settings/terminal.rs
+  - pkg/zeus/src/application/shell/view.rs
+  - pkg/zeus/src/application/shell/workspace.rs
+  - pkg/zeus/src/application/shell/last_view.rs
+  - pkg/zeus/src/application/shell/presentation.rs
+  - pkg/zeus/src/application/shell/interaction.rs
+  - pkg/zeus/src/application/shell/services.rs
   - Cargo.toml
   - rust-toolchain.toml
   - AGENTS.md
@@ -35,17 +35,17 @@ Usage and operator steps: [Terminal workspace guide](../guides/terminal-workspac
 
 | Module | Owns |
 |---|---|
-| `terminal_ui/page.rs` | Retained page: settings load, session start, Starting/Running/Ended/Failed |
-| `terminal_ui/session.rs` | PTY machine, grid, Rio listener, `SessionEvent`, `TerminalError` |
-| `terminal_ui/view.rs` | GPUI entity: event loop, keys, mouse, selection, scroll, IME |
-| `terminal_ui/paint.rs` | Cell metrics, grid resize from bounds, cell painting, OSC-aware colors |
-| `terminal_ui/keys.rs` | Keystroke to PTY bytes |
-| `terminal_ui/launch.rs` | Shell and initial-command resolution (pure functions) |
-| `application_ui/theme/terminal.rs` | Kit theme colors and mono font to terminal RGB |
-| `application_runtime/config.rs` | `TerminalSettings` and registration of the `terminal` section |
-| `config_ui/settings/terminal.rs` | Settings area that edits the `terminal` section |
+| `terminal/page.rs` | Retained page: settings load, session start, Starting/Running/Ended/Failed |
+| `terminal/session.rs` | PTY machine, grid, Rio listener, `SessionEvent`, `TerminalError` |
+| `terminal/view.rs` | GPUI entity: event loop, keys, mouse, selection, scroll, IME |
+| `terminal/paint.rs` | Cell metrics, grid resize from bounds, cell painting, OSC-aware colors |
+| `terminal/keys.rs` | Keystroke to PTY bytes |
+| `terminal/launch.rs` | Shell and initial-command resolution (pure functions) |
+| `application/theme/terminal.rs` | Kit theme colors and mono font to terminal RGB |
+| `zeus/src/settings.rs` | `TerminalSettings` and registration of the `terminal` section |
+| `config/settings/terminal.rs` | Settings area that edits the `terminal` section |
 
-The terminal stack is Yach-owned code. It depends on `rio-vt` `=0.5.32` from crates.io (pinned in the root `Cargo.toml`). Parts of `terminal_ui/` are adapted from gpui-rio 0.1.0, Apache-2.0, with attribution headers in `session.rs`, `view.rs`, `paint.rs`, and `keys.rs`. gpui-rio is a reference only: there is no vendored copy and no dependency on it.
+The terminal stack is Yach-owned code. It depends on `rio-vt` `=0.5.32` from crates.io (pinned in the root `Cargo.toml`). Parts of `terminal/` are adapted from gpui-rio 0.1.0, Apache-2.0, with attribution headers in `session.rs`, `view.rs`, `paint.rs`, and `keys.rs`. gpui-rio is a reference only: there is no vendored copy and no dependency on it.
 
 ## Page lifecycle
 
@@ -107,7 +107,7 @@ Not present in this module: mouse reporting to applications, alternate-screen sc
 
 ## Window chrome
 
-Three `terminal` settings control chrome. All default to `true`: `show_status_bar`, `allow_menu_flyover`, and `allow_my_day_flyover` (`application_runtime/config.rs`, edited in Settings → Terminal).
+Three `terminal` settings control chrome. All default to `true`: `show_status_bar`, `allow_menu_flyover`, and `allow_my_day_flyover` (`zeus/src/settings.rs`, edited in Settings → Terminal).
 
 - On the Terminal workspace, the shell frame (`shell/presentation.rs`) draws its top and side strips only while `allow_menu_flyover` is on, and the status bar only while `show_status_bar` is on. Other finished workspaces always get the full frame.
 - With both of those off, the Terminal shows zero chrome.
@@ -120,7 +120,7 @@ Three `terminal` settings control chrome. All default to `true`: `show_status_ba
 
 ## Theme
 
-`application_ui/theme/terminal.rs` builds a `TerminalStyle` on each paint from the live Kit theme: background, foreground, the 16 ANSI slots, and the mono font family and size. Colors are blended over the background into opaque RGB. `terminal_paint` is the only raw GPUI color boundary. Indexes 16–231 are a derived 6×6×6 cube and 232–255 a gray ramp. OSC color overrides take precedence over the theme for indexes below 269. A theme change applies on the next frame without restarting the shell.
+`application/theme/terminal.rs` builds a `TerminalStyle` on each paint from the live Kit theme: background, foreground, the 16 ANSI slots, and the mono font family and size. Colors are blended over the background into opaque RGB. `terminal_paint` is the only raw GPUI color boundary. Indexes 16–231 are a derived 6×6×6 cube and 232–255 a gray ramp. OSC color overrides take precedence over the theme for indexes below 269. A theme change applies on the next frame without restarting the shell.
 
 ## Errors
 
@@ -134,7 +134,7 @@ Three `terminal` settings control chrome. All default to `true`: `show_status_ba
 | `Pty(io::Error)` | PTY creation | The shell could not be started |
 | `Machine(Box<dyn Error>)` | Rio machine or settings task join | The reader could not be started |
 
-Display text comes from `application_ui/labels/terminal.rs`. The page shows the error text in place of the terminal.
+Display text comes from `application/labels/terminal.rs`. The page shows the error text in place of the terminal.
 
 ## Verification boundary
 

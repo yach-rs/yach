@@ -1,0 +1,75 @@
+[package]
+name = "hades"
+description = "Yach's backend: bus domains, storage and the application facade."
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[features]
+# Developer QA harness error variant; enabled by Poseidon's `qa` feature.
+qa = []
+# Test factories other crates' tests use: dropped-receiver sudo services and the request types behind them.
+test-support = []
+
+[lints]
+workspace = true
+
+[dependencies]
+aves = { workspace = true }
+corv = { workspace = true }
+kea = { workspace = true }
+tyto = { workspace = true }
+aves-utils = { workspace = true }
+agent-client-protocol = { workspace = true }
+anyhow = { workspace = true }
+argon2 = { workspace = true }
+async-trait = { workspace = true }
+blake3 = { workspace = true }
+cap-fs-ext = { workspace = true }
+cap-std = { workspace = true }
+chrono = { workspace = true }
+croner = { workspace = true }
+chacha20poly1305 = { workspace = true }
+ctap-hid-fido2 = { workspace = true }
+ed25519-dalek = { workspace = true }
+gif = { workspace = true }
+getrandom = { workspace = true }
+arrow = { workspace = true }
+gix = { workspace = true }
+gix-pack = { workspace = true }
+grit-lib = { workspace = true }
+image = { workspace = true }
+image-webp = { workspace = true }
+iroh = { workspace = true }
+jsonschema = { workspace = true }
+jj-lib = { workspace = true }
+keyring = { workspace = true }
+keyring-core = { workspace = true }
+linkme = { workspace = true }
+url = { workspace = true }
+semver = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true }
+toml = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+turso = { workspace = true }
+parquet = { workspace = true }
+reqwest = { workspace = true }
+rhai = { workspace = true }
+rspc = { workspace = true }
+schemars = { workspace = true }
+sha2 = { workspace = true }
+specta = { workspace = true }
+tray-icon = { workspace = true }
+uuid = { workspace = true }
+zeroize = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { workspace = true }
+
+[dev-dependencies]
+aves = { workspace = true, features = ["test-support"] }

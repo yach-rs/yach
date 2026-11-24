@@ -2,38 +2,41 @@
 title: Ticket Domain
 description: Bus domain owning the durable ordered ticket sequence, its per-run child Flow identity, stage launch, gate review dispatch, and the settle/landing chain that hands finished work to Project.
 type: architecture
-updated: 2026-11-20
+updated: 2026-11-23
 references:
-  - pkg/src/ticket/domain.rs
-  - pkg/src/ticket/handle.rs
-  - pkg/src/ticket/messages.rs
-  - pkg/src/ticket/types.rs
-  - pkg/src/ticket/actor.rs
-  - pkg/src/ticket/launch.rs
-  - pkg/src/ticket/reconcile.rs
-  - pkg/src/ticket/completion.rs
-  - pkg/src/ticket/decisions.rs
-  - pkg/src/ticket/review.rs
-  - pkg/src/ticket/interactive_node.rs
-  - pkg/src/ticket/engine.rs
-  - pkg/src/ticket/settle.rs
-  - pkg/src/ticket/approve.rs
-  - pkg/src/ticket/session.rs
-  - pkg/src/ticket/values.rs
-  - pkg/src/ticket/capture.rs
-  - pkg/src/ticket/compose.rs
-  - pkg/src/ticket/shape.rs
-  - pkg/src/ticket/record_levels.rs
-  - pkg/src/ticket/read_model.rs
-  - pkg/src/ticket/placement.rs
-  - pkg/src/gate/policy.rs
-  - pkg/src/project/stage_review.rs
+  - pkg/hades/src/ticket/domain.rs
+  - pkg/hades/src/ticket/handle.rs
+  - pkg/hades/src/ticket/messages.rs
+  - pkg/hades/src/ticket/types.rs
+  - pkg/hades/src/ticket/actor.rs
+  - pkg/hades/src/ticket/launch.rs
+  - pkg/hades/src/ticket/reconcile.rs
+  - pkg/hades/src/ticket/completion.rs
+  - pkg/hades/src/ticket/decisions.rs
+  - pkg/hades/src/ticket/review.rs
+  - pkg/hades/src/ticket/interactive_node.rs
+  - pkg/hades/src/ticket/engine.rs
+  - pkg/hades/src/ticket/settle.rs
+  - pkg/hades/src/ticket/approve.rs
+  - pkg/hades/src/ticket/session.rs
+  - pkg/hades/src/ticket/values.rs
+  - pkg/hades/src/ticket/capture.rs
+  - pkg/hades/src/ticket/compose.rs
+  - pkg/hades/src/ticket/shape.rs
+  - pkg/hades/src/ticket/record_levels.rs
+  - pkg/hades/src/ticket/read_model.rs
+  - pkg/hades/src/ticket/placement.rs
+  - pkg/hades/src/gate/policy.rs
+  - pkg/hades/src/project/stage_review.rs
   - pkg/migrations/0067_gate_quorum.sql
-  - pkg/src/ticket/arrangement.rs
+  - pkg/hades/src/ticket/arrangement.rs
   - pkg/migrations/0073_ticket_arrangement.sql
   - pkg/migrations/0074_ticket_work_instruction.sql
   - pkg/migrations/0075_interactive_instruction_state.sql
   - pkg/migrations/0086_ticket_reconciliation_briefs.sql
+  - pkg/hades/src/todo/seam.rs
+  - pkg/hades/src/todo/messages.rs
+  - pkg/migrations/0094_todo_domain.sql
 ---
 
 Ticket is the Yach bus domain that owns a **durable ordered sequence of stages**. Each stage is a fixed (child Flow, gate) pair with no upper stage limit; the last entry may be an ungated publication. The ticket itself is **not** an Aves Flow and carries no wrapper node kinds. Aves Flow's runtime executes every stage as a regular child Flow.
@@ -50,11 +53,13 @@ Ticket is the Yach bus domain that owns a **durable ordered sequence of stages**
 
 ## Sequence shape
 
-`SequenceDefinition` is `Stage { stage: StageDefinition }` or `Publication { child: ChildSource }`. Publications have no gate and must be the final entry. A stage's gate is a **policy selection**, `GatePolicySelection::{UserOpen, Quorum { policy_id }}` — not a node kind and not a two-value rule. `ChildSource` is `Referenced { flow_id }` | `Agent { config }` | `Interactive { config }` | `Pinned { definition, provenance }` | `Conversation { config }` (a ticket-owned Sonya conversation that never launches a child Flow; `pkg/src/ticket/types.rs`). `Pinned` is how a Workshop stage link supplies its child: `compose_child` copies the pinned definition to a fresh child FlowId at revision 1 with `automatic_enabled = false` (`pkg/src/ticket/compose.rs`). See [Workshop links and adoption](../concepts/workshop-links-and-adoption.md). A publication's Workshop pin is stored in `tickets.publication_pin_json` (migration `0071_publication_pins.sql`).
+`SequenceDefinition` is `Stage { stage: StageDefinition }` or `Publication { child: ChildSource }`. Publications have no gate and must be the final entry. A stage's gate is a **policy selection**, `GatePolicySelection::{UserOpen, Quorum { policy_id }}` — not a node kind and not a two-value rule. `ChildSource` is `Referenced { flow_id }` | `Agent { config }` | `Interactive { config }` | `Pinned { definition, provenance }` | `Conversation { config }` (a ticket-owned Sonya conversation that never launches a child Flow; `pkg/hades/src/ticket/types.rs`). `Pinned` is how a Workshop stage link supplies its child: `compose_child` copies the pinned definition to a fresh child FlowId at revision 1 with `automatic_enabled = false` (`pkg/hades/src/ticket/compose.rs`). See [Workshop links and adoption](../concepts/workshop-links-and-adoption.md). A publication's Workshop pin is stored in `tickets.publication_pin_json` (migration `0071_publication_pins.sql`).
 
 `Ticket` is a plain struct with `id`, `project_id`, `title`, `state` (Active | Cancelling { request_id } | Closed), `current_stage` cursor, ordered `Vec<TicketEntry>`, and optional `work_instruction`. Each entry carries `stage_number`, `definition`, `status: EntryStatus` (Upcoming | Running | LaunchFailed | Finished { outcome } | NeverStartedDeclined | NeverStartedCancelled), optional `child_flow_id` and `execution_id`, optional `session_id` and `session_state`, optional `launch_failure`, optional `sequence_state`, optional `reopen_reason`.
 
-The stage list is replaceable only via `SetUpcomingStages` while stages are unstarted — running and finished stages are frozen. There is no live Flow-graph rebase or successor orchestration. An upcoming stage of an active ticket can be placed on an admitted paired machine; absent placement means local execution. Remote placement records the project's committed base. Placement is frozen once launch is claimed, and changing it is refused during an in-flight launch.
+The stage list is replaceable only via `SetUpcomingStages` while stages are unstarted — running and finished stages are frozen. Each entry is an `UpcomingStageEntry { origin, definition }`; `origin` keeps a stage's identity across a replacement. Duplicate, unknown and frozen origins are refused (`DuplicateStageOrigin`, `UnknownStageOrigin`, `FrozenStageOrigin`). When origins are used, `expected_revision` is required (`StageOriginRevisionRequired`), and a mismatch with the current `next_shape_revision` returns `StaleStageShape`.
+
+`shape::replace` classifies each new entry as Noop, Preserve, Fresh or Reopen. Preserve moves a stage's todo plan and todos to its new number; Fresh attaches the new stage's todo plan; a reopened stage re-pins its plan only when its definition changed. Todo owns those writes through its seam helpers, run on this transaction. There is no live Flow-graph rebase or successor orchestration. An upcoming stage of an active ticket can be placed on an admitted paired machine; absent placement means local execution. Remote placement records the project's committed base. Placement is frozen once launch is claimed, and changing it is refused during an in-flight launch.
 
 ## Who owns what
 
@@ -164,7 +169,7 @@ Neither child kind puts the instruction into a graph; both send it as a user tur
 
 ## Persistence summary
 
-Durable state lives in the shared Yach database and per-ticket Parquet shape files under `<config_dir>/ticket_shapes/<id>.parquet`. Key tables: `tickets` (including `work_instruction`), `ticket_arrangements`, `ticket_stages`, `ticket_stage_launches`, `ticket_stage_sequence_state`, `ticket_landing_dispositions`, `ticket_stage_settle`, `ticket_values`, `flow_permission_grants`, `ticket_interactive_sessions`, `ticket_reopen_sources`, `ticket_shape_history`, `session_tracker`, `session_join_outcomes`, `session_handoff_attempts`, `ticket_interrupted_runs`, `ticket_decision_delivery`, `flow_completions`, plus the gate tables `gate_roles`, `gate_role_assignments`, `gate_quorum_policies`, `gate_quorum_policy_rules`, `gate_votes`, `gate_openings`, `gate_instances` and the ticket-side `ticket_review_attempts`, `ticket_reconciliation_briefs`. `read_model.rs` joins these into `TicketReadView`, `TicketDetail`, and `TicketCanvasScripts`; `record_levels.rs` exposes `TicketRecordView`; `shape.rs` owns the Parquet writer and the unstarted-suffix replacement rules.
+Durable state lives in the shared Yach database and per-ticket Parquet shape files under `<config_dir>/ticket_shapes/<id>.parquet`. Key tables: `tickets` (including `work_instruction`), `todo_stage_plans`, `todo_todos`, `todo_dependencies` (Todo's tables, written only through its seam), `ticket_arrangements`, `ticket_stages`, `ticket_stage_launches`, `ticket_stage_sequence_state`, `ticket_landing_dispositions`, `ticket_stage_settle`, `ticket_values`, `flow_permission_grants`, `ticket_interactive_sessions`, `ticket_reopen_sources`, `ticket_shape_history`, `session_tracker`, `session_join_outcomes`, `session_handoff_attempts`, `ticket_interrupted_runs`, `ticket_decision_delivery`, `flow_completions`, plus the gate tables `gate_roles`, `gate_role_assignments`, `gate_quorum_policies`, `gate_quorum_policy_rules`, `gate_votes`, `gate_openings`, `gate_instances` and the ticket-side `ticket_review_attempts`, `ticket_reconciliation_briefs`. `read_model.rs` joins these into `TicketReadView`, `TicketDetail`, and `TicketCanvasScripts`; `record_levels.rs` exposes `TicketRecordView`; `shape.rs` owns the Parquet writer and the unstarted-suffix replacement rules.
 
 ## Failure boundary
 
@@ -174,6 +179,7 @@ Durable state lives in the shared Yach database and per-ticket Parquet shape fil
 
 - [Project domain](project-domain.md)
 - [Gate domain](gate-domain.md)
+- [Todo domain rules](../../../pkg/hades/src/todo/AGENTS.md)
 - [Gate quorum policies](../guides/gate-quorum-policies.md)
 - [Ticket–Flow integration](ticket-flow-integration.md)
 - [Ticket–Discuss integration](ticket-discuss-integration.md)

@@ -4,19 +4,19 @@ description: How accepted Workshop revisions reach projects through linked or co
 type: concept
 updated: 2026-11-19
 references:
-  - pkg/src/workshop/links.rs
-  - pkg/src/workshop/apply.rs
-  - pkg/src/workshop/apply_stages.rs
-  - pkg/src/workshop/apply_tasks.rs
-  - pkg/src/workshop/apply_publication.rs
-  - pkg/src/workshop/apply_context.rs
-  - pkg/src/workshop/apply_terrain.rs
-  - pkg/src/workshop/project_patch.rs
-  - pkg/src/workshop/queries/links_pending.sql
-  - pkg/src/workshop/queries/links_mark_pending.sql
-  - pkg/src/workshop/queries/links_success.sql
-  - pkg/src/project/task_revision.rs
-  - pkg/src/ticket/compose.rs
+  - pkg/hades/src/workshop/links.rs
+  - pkg/hades/src/workshop/apply.rs
+  - pkg/hades/src/workshop/apply_stages.rs
+  - pkg/hades/src/workshop/apply_tasks.rs
+  - pkg/hades/src/workshop/apply_publication.rs
+  - pkg/hades/src/workshop/apply_context.rs
+  - pkg/hades/src/workshop/apply_terrain.rs
+  - pkg/hades/src/workshop/project_patch.rs
+  - pkg/hades/src/workshop/queries/links_pending.sql
+  - pkg/hades/src/workshop/queries/links_mark_pending.sql
+  - pkg/hades/src/workshop/queries/links_success.sql
+  - pkg/hades/src/project/task_revision.rs
+  - pkg/hades/src/ticket/compose.rs
 ---
 
 # Workshop Links and Adoption
@@ -79,5 +79,5 @@ Project-owned values are not linked. A researcher or Sonya proposes a `ProjectPa
 ## Related
 
 - [Workshop domain](../architecture/workshop-domain.md)
-- [Workshop intents and trials](workshop-intents-and-trials.md)
+- [Workshop trials](workshop-trials.md)
 - [Workshop Context delivery](workshop-context-delivery.md)

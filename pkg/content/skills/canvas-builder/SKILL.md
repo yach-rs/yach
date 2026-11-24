@@ -5,19 +5,19 @@ description: Author and upload Yach ticket and project canvas layouts.
 
 # Canvas builder
 
-Use this skill to write Rhai canvas layouts for ticket tabs (Flows, River, Context), project tabs (Now, River, Context) and the four project flyover bodies (readiness, changes, actors, tasks). During first touch, author the defaults at runtime and upload them; no default script files ship with Yach. When asked, author a complete project override. Report validation or upload failures honestly and retry only with the user's agreement.
+Use this skill to write Rhai canvas layouts for the ticket Context tab, project tabs (Now, Context) and the four project flyover bodies (readiness, changes, actors, tasks). During first touch, author the defaults at runtime and upload them; no default script files ship with Yach. When asked, author a complete project override. Report validation or upload failures honestly and retry only with the user's agreement.
 
 ## Native surfaces
 
 These are native and not scriptable. Do not write scripts for them:
 
-- ticket Terrain and project Terrain
-- Machines and Network
+- ticket Changes and project Changes (stages, tickets, tasks and the change map)
+- ticket and project Manage (Sonya's conversation)
+- project Machines and Network
 - the six-section project flyover frame (Readiness, Changes, Machines, Actors, Network, Tasks)
 - the ticket and project headers
-- Sonya's bar
 
-Only the four flyover bodies (readiness, changes, actors, tasks) are script-supplied; the frame around them is native. Project Flows has no canvas script.
+Only the four flyover bodies (readiness, changes, actors, tasks) are script-supplied; the frame around them is native.
 
 ## Layout and inputs
 
@@ -69,15 +69,15 @@ canvas([
 
 ## Upload
 
-Upload a whole `ProjectCanvasScripts` set, version `3`:
+Upload a whole `ProjectCanvasScripts` set, version `4`:
 
-- Ticket `flows`, `river`, and `context`: each a `CanvasTabScripts` with a required nonempty `page` and optional `flyover` string. A missing ticket flyover falls back to its page. Ticket Terrain is native and absent from the set.
-- Optional `projectNow`, `projectRiver`, and `projectContext`: project tab page strings.
+- Ticket `context`: a `CanvasTabScripts` with a required nonempty `page` and optional `flyover` string. A missing flyover falls back to its page.
+- Optional `projectNow` and `projectContext`: project tab page strings.
 - Optional `projectFlyoverBodies`: an object with optional string `readiness`, `changes`, `actors`, and `tasks`. A missing body shows the existing no-layout state; do not write a replacement layout to fill it.
 
-There is no `projectFlyover`, `projectTerrain`, or ticket `terrain` field. Project Terrain is native.
+There is no ticket `flows`, `river` or `terrain` field, and no `projectRiver`, `projectFlyover` or `projectTerrain` field: those surfaces are native.
 
-Version 2 is retired. Do not upload it, and do not map its fields onto version 3. Uploads replace the whole set, not individual tabs; retain other desired scripts when changing one.
+Versions 2 and 3 are retired. Do not upload them, and do not map their fields onto version 4. Uploads replace the whole set, not individual tabs; retain other desired scripts when changing one.
 
 Use public Project `uploadGlobalCanvasScripts` with `scripts` and an explicit representative `project_context` whenever project scripts are included. Supply a real, appropriate `ProjectCanvasContext` with all its required fields; do not fabricate project facts. The global ticket check uses empty representative ticket facts, not an arbitrary real ticket. For a requested project override, use `uploadProjectCanvasScripts` with `project_id` and `scripts`; the service assembles the project check context and uses project slot defaults for the ticket check. The complete project set overrides the global set. `uploadTicketCanvasScripts` takes `project_id`, `ticket_id`, and `scripts` to check against that ticket's actual slot values; it also writes the project override, not a separate ticket layer.
 

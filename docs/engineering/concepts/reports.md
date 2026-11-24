@@ -3,22 +3,22 @@ title: Reports
 type: concept
 updated: 2026-11-19
 references:
-  - pkg/src/reports_ui/mod.rs
-  - pkg/src/reports_ui/page.rs
-  - pkg/src/reports_ui/queries.rs
-  - pkg/src/reports_ui/allowance.rs
-  - pkg/src/reports_ui/usage.rs
-  - pkg/src/reports_ui/velocity.rs
-  - pkg/src/reports_ui/velocity_model.rs
-  - pkg/src/application_ui/shell/interaction.rs
-  - pkg/src/application_ui/shell/navigation.rs
-  - pkg/src/application_ui/shell/last_view.rs
-  - pkg/src/application_ui/shell/frame.rs
-  - pkg/src/application_ui/shell/view.rs
-  - pkg/src/application_ui/shell/presentation.rs
-  - pkg/src/application_ui/overlays/workspace_selector.rs
-  - pkg/src/application_ui/commands/mod.rs
-  - pkg/src/application_ui/labels/reports.rs
+  - pkg/zeus/src/reports/mod.rs
+  - pkg/zeus/src/reports/page.rs
+  - pkg/zeus/src/reports/queries.rs
+  - pkg/zeus/src/reports/allowance.rs
+  - pkg/zeus/src/reports/usage.rs
+  - pkg/zeus/src/reports/velocity.rs
+  - pkg/zeus/src/reports/velocity_model.rs
+  - pkg/zeus/src/application/shell/interaction.rs
+  - pkg/zeus/src/application/shell/navigation.rs
+  - pkg/zeus/src/application/shell/last_view.rs
+  - pkg/zeus/src/application/shell/frame.rs
+  - pkg/zeus/src/application/shell/view.rs
+  - pkg/zeus/src/application/shell/presentation.rs
+  - pkg/zeus/src/application/overlays/workspace_selector.rs
+  - pkg/zeus/src/application/commands/mod.rs
+  - pkg/zeus/src/application/labels/reports.rs
 ---
 
 # Reports
@@ -73,6 +73,6 @@ Corv reads: `queries.rs` looks up `discuss.getTokenUsageReport`, `discuss.getAll
 ## Related
 
 - [Root agent index](../../../AGENTS.md) — peer feature UI modules.
-- [Shared UI rules](../../../pkg/src/application_ui/AGENTS.md)
+- [Shared UI rules](../../../pkg/zeus/src/application/AGENTS.md)
 - [Flow completion evidence](flow-completion-evidence.md)
 - [Job records](job-records.md)

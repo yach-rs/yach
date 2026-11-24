@@ -4,36 +4,36 @@ description: Bus domain owning user-handed-over Git projects, offline JSON-Schem
 type: architecture
 updated: 2026-11-20
 references:
-  - pkg/src/project/domain.rs
-  - pkg/src/project/handle.rs
-  - pkg/src/project/messages.rs
-  - pkg/src/project/types.rs
-  - pkg/src/project/actor.rs
-  - pkg/src/project/mod.rs
-  - pkg/src/project/scripts.rs
-  - pkg/src/project/stage_review.rs
-  - pkg/src/project/delegation/mod.rs
-  - pkg/src/project/delegation/store.rs
-  - pkg/src/project/delegation/results.rs
-  - pkg/src/project/delegation_ops.rs
-  - pkg/src/project/canvas/mod.rs
-  - pkg/src/project/canvas/version.rs
-  - pkg/src/project/canvas/engine.rs
+  - pkg/hades/src/project/domain.rs
+  - pkg/hades/src/project/handle.rs
+  - pkg/hades/src/project/messages.rs
+  - pkg/hades/src/project/types.rs
+  - pkg/hades/src/project/actor.rs
+  - pkg/hades/src/project/mod.rs
+  - pkg/hades/src/project/scripts.rs
+  - pkg/hades/src/project/stage_review.rs
+  - pkg/hades/src/project/delegation/mod.rs
+  - pkg/hades/src/project/delegation/store.rs
+  - pkg/hades/src/project/delegation/results.rs
+  - pkg/hades/src/project/delegation_ops.rs
+  - pkg/hades/src/project/canvas/mod.rs
+  - pkg/hades/src/project/canvas/version.rs
+  - pkg/hades/src/project/canvas/engine.rs
   - pkg/migrations/0014_canvas_scripts.sql
-  - pkg/src/project/queries/write_canvas_scripts.sql
-  - pkg/src/project/queries/read_canvas_scripts.sql
-  - pkg/src/project/workspace/hook.rs
-  - pkg/src/project/workspace/jj.rs
-  - pkg/src/project/workspace/git_link.rs
-  - pkg/src/project/workspace/record.rs
-  - pkg/src/project/workspace/commit_back.rs
-  - pkg/src/project/workspace/roots.rs
-  - pkg/src/project/workspace/intent.rs
-  - pkg/src/project/workspace/AGENTS.md
+  - pkg/hades/src/project/queries/write_canvas_scripts.sql
+  - pkg/hades/src/project/queries/read_canvas_scripts.sql
+  - pkg/hades/src/project/workspace/hook.rs
+  - pkg/hades/src/project/workspace/jj.rs
+  - pkg/hades/src/project/workspace/git_link.rs
+  - pkg/hades/src/project/workspace/record.rs
+  - pkg/hades/src/project/workspace/commit_back.rs
+  - pkg/hades/src/project/workspace/roots.rs
+  - pkg/hades/src/project/workspace/intent.rs
+  - pkg/hades/src/project/workspace/AGENTS.md
   - pkg/migrations/0067_gate_quorum.sql
   - pkg/migrations/0072_project_logo.sql
-  - pkg/src/project/local_binding.rs
-  - pkg/src/project/canvas_context.rs
+  - pkg/hades/src/project/local_binding.rs
+  - pkg/hades/src/project/canvas_context.rs
 ---
 
 Project is the Yach bus domain for a user-handed-over Git repository and the per-project metadata that flows, gates and canvases read. It owns the project record, the offline JSON-Schema slot catalogue, the permission-set catalogue, the two-layer canvas script store (global defaults and project overrides), and the workspace intent, root, checkpoint and Parquet landing artefacts that feed commit-back.
@@ -45,8 +45,8 @@ Four concerns live in the domain folder and share one actor and one database:
 - **Project record** — `id`, `name`, `root_path`, `created_at`. The `root_path` is the single canonical path the user explicitly handed over; it is validated, never searched.
 - **Slot and permission catalogues** — `ProjectSlotDefinition { name, schema }` validated offline with `jsonschema::options().offline().build(...)` and `ProjectPermissionSet { id, name, created_at }`. Both are project-scoped.
 - **Canvas scripts** — `ProjectCanvasScripts` with four tabs (`flows`, `river`, `context`, `terrain`), each a page and optional flyover. Two layers, stored in one `project_canvas_scripts` table keyed by `owner_key`: empty string for global defaults, project id for project overrides. `read_canvas_scripts.sql` resolves by `WHERE owner_key IN (?1, '') ORDER BY CASE WHEN owner_key = ?1 THEN 0 ELSE 1 END LIMIT 1`, so a project row wins when present and the global row is the fallback. `UploadTicketCanvasScripts` captures the ticket's slot values through Ticket's typed `capture_ticket_values` call for representative checking, but writes to the **project layer** — there is no ticket-level script store. A missing flyover falls back to its page script; missing everything yields `ResolvedCanvasScript::NoScript`.
-- **Workspace evidence** — `WorkspaceIntent`, `RootStore`, checkpoint rows, `JobRecordStore` Parquet landing, and the commit-back seam. Implementation is in `pkg/src/project/workspace/`. The archive directory is `<config_dir>/work/<execution_id>`; the `execution_root` itself is Aves-owned and passed through `FlowAppHookContext`.
-- **Delegated stages** — the delegation journal, the controller-side materialization of a returned execution, and the borrowed review roots. Implementation is in `pkg/src/project/delegation/`, `pkg/src/project/stage_review.rs`, and `pkg/src/project/delegation_ops.rs`.
+- **Workspace evidence** — `WorkspaceIntent`, `RootStore`, checkpoint rows, `JobRecordStore` Parquet landing, and the commit-back seam. Implementation is in `pkg/hades/src/project/workspace/`. The archive directory is `<config_dir>/work/<execution_id>`; the `execution_root` itself is Aves-owned and passed through `FlowAppHookContext`.
+- **Delegated stages** — the delegation journal, the controller-side materialization of a returned execution, and the borrowed review roots. Implementation is in `pkg/hades/src/project/delegation/`, `pkg/hades/src/project/stage_review.rs`, and `pkg/hades/src/project/delegation_ops.rs`.
 
 ## Public vs privileged operations
 
@@ -65,7 +65,7 @@ The privileged surface is where Ticket writes per-run workspace state and reads 
 
 The actor owns `mpsc::Receiver<ProjectRequest>`, `mpsc::Sender<ProjectBroadcast>`, a `ServiceReader<dyn TicketSudoService>`, and a `BusRpcContext`. One request path does not complete synchronously: `UploadTicketCanvasScripts` must capture the ticket's current slot values through Ticket's typed `capture_ticket_values` before the representative check can run.
 
-`handle_message` recognises this variant, clones the `BusRpcContext` and `ServiceReader<dyn TicketSudoService>`, then **spawns** a capture task into a `JoinSet<(ProjectRequest, Capture)>` where `Capture = Result<(Ticket, BTreeMap<String, Value>), ProjectError>`. Inside the spawned task (`pkg/src/project/actor.rs:622-644`): `dispatch_get_ticket` runs through the cloned context, validates project membership (`ticket.project_id == project_id`), then calls `capture_ticket_values` through the cloned service reader. The actor loop is free while these cross-domain calls complete. `run_actor` multiplexes with `tokio::select!` between the request channel and `captures.join_next()`, so new requests keep flowing while outstanding captures complete. The capture outcome is fed back through `finish_capture`, which runs the script upload and — only on success — sends `ProjectBroadcast::ProjectChanged`. This is the only request in the domain that spawns a parallel task; every other variant is handled inline in `handle_payload`.
+`handle_message` recognises this variant, clones the `BusRpcContext` and `ServiceReader<dyn TicketSudoService>`, then **spawns** a capture task into a `JoinSet<(ProjectRequest, Capture)>` where `Capture = Result<(Ticket, BTreeMap<String, Value>), ProjectError>`. Inside the spawned task (`pkg/hades/src/project/actor.rs:622-644`): `dispatch_get_ticket` runs through the cloned context, validates project membership (`ticket.project_id == project_id`), then calls `capture_ticket_values` through the cloned service reader. The actor loop is free while these cross-domain calls complete. `run_actor` multiplexes with `tokio::select!` between the request channel and `captures.join_next()`, so new requests keep flowing while outstanding captures complete. The capture outcome is fed back through `finish_capture`, which runs the script upload and — only on success — sends `ProjectBroadcast::ProjectChanged`. This is the only request in the domain that spawns a parallel task; every other variant is handled inline in `handle_payload`.
 
 The broadcast send is best-effort (the return is ignored with `let _ =`). Persistence is authoritative; the broadcast is a notification. An observer that misses the notification sees the new state on its next read.
 
@@ -84,7 +84,7 @@ For a stage that ran on another machine, `PrepareStageReviewWorkspace` resolves 
 
 **Logo.** The logo is a machine-local fact stored in `project_local_bindings.logo_path` (migration `0072`). The privileged `setProjectLogo { project_id, logo_path }` resolves the one explicitly chosen absolute file, including symlinks and paths outside the project. It accepts static PNG, JPEG, GIF and WebP, reusing Profile's bounded regular-file read and image normalization to write a PNG in the configuration directory before storing that path. The resolved file is opened without following a replacement symlink. Profile itself remains limited to PNG and JPEG. Refusal leaves the previous selection intact; `None` clears it. The native single-file chooser does not scan directories, and cancel makes no change.
 
-**Load.** The masthead (`dashboard_ui/masthead.rs`) reads the config-owned copy through `confined_logo` on refresh; it never rereads the selected source. Existing paths under the bound project root remain readable without importing or scanning them. The confined walk refuses symlinks, requires a regular file, caps bytes, and decodes one bounded frame. Missing, unsafe or undecodable images fall back to the monogram.
+**Load.** The masthead (`dashboard/masthead.rs`) reads the config-owned copy through `confined_logo` on refresh; it never rereads the selected source. Existing paths under the bound project root remain readable without importing or scanning them. The confined walk refuses symlinks, requires a regular file, caps bytes, and decodes one bounded frame. Missing, unsafe or undecodable images fall back to the monogram.
 
 **`readProjectChecks { project_id }`** returns `ProjectChecksRead { readiness, pushers, branch, comparison_base }`, assembled in `canvas_context.rs`. Each check is derived from its own source, not from the canvas context's hard-coded values:
 

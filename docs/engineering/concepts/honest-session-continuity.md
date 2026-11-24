@@ -4,9 +4,9 @@ description: Observed same-session join outcomes distinguish successful joins, f
 type: concept
 updated: 2026-11-10
 references:
-  - pkg/src/ticket/join_results.rs
-  - pkg/src/ticket/queries/session_join_outcome_record.sql
-  - pkg/src/ticket/queries/session_join_outcome_query.sql
+  - pkg/hades/src/ticket/join_results.rs
+  - pkg/hades/src/ticket/queries/session_join_outcome_record.sql
+  - pkg/hades/src/ticket/queries/session_join_outcome_query.sql
 ---
 
 Cached, observed join outcomes. Ticket can record an observed outcome, but the current harness UI does not supply an automatic observation; absent evidence remains unknown.

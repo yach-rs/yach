@@ -4,19 +4,19 @@ description: End-to-end path from an Enclave-held HTTPS credential to a publishe
 type: guide
 updated: 2026-11-17
 references:
-  - pkg/src/publishing/messages.rs
-  - pkg/src/publishing/profiles.rs
-  - pkg/src/publishing/providers.rs
-  - pkg/src/publishing/providers/git_https.rs
-  - pkg/src/publishing/providers/yach_share.rs
-  - pkg/src/publishing/operations.rs
-  - pkg/src/config_ui/settings/accounts/publishing.rs
-  - pkg/src/application_ui/labels/publishing.rs
-  - pkg/src/ticket/messages.rs
-  - pkg/src/ticket/actor.rs
-  - pkg/src/ticket/types.rs
-  - pkg/src/gate/policy.rs
-  - pkg/src/project/actor.rs
+  - pkg/hades/src/publishing/messages.rs
+  - pkg/hades/src/publishing/profiles.rs
+  - pkg/hades/src/publishing/providers.rs
+  - pkg/hades/src/publishing/providers/git_https.rs
+  - pkg/hades/src/publishing/providers/yach_share.rs
+  - pkg/hades/src/publishing/operations.rs
+  - pkg/zeus/src/config/settings/accounts/publishing.rs
+  - pkg/hades/src/labels/publishing.rs
+  - pkg/hades/src/ticket/messages.rs
+  - pkg/hades/src/ticket/actor.rs
+  - pkg/hades/src/ticket/types.rs
+  - pkg/hades/src/gate/policy.rs
+  - pkg/hades/src/project/actor.rs
   - pkg/content/agents/chief-of-staff.md
   - docs/engineering/architecture/publishing-domain.md
 ---
@@ -118,7 +118,7 @@ Flow runs the publication flow, which runs the pusher node. Publishing records t
 
 ## Adding a provider
 
-1. Add `pkg/src/publishing/providers/<name>.rs` implementing `PublishingProvider` (identity, display name, JSON schema, validate, materialize, facts, registration) and `ConfiguredPusher` (provider, destination, credential, push).
+1. Add `pkg/hades/src/publishing/providers/<name>.rs` implementing `PublishingProvider` (identity, display name, JSON schema, validate, materialize, facts, registration) and `ConfiguredPusher` (provider, destination, credential, push).
 2. Register it: `#[distributed_slice(PUBLISHING_PROVIDERS)] static <NAME>: &dyn PublishingProvider = &<Name>Provider;`, and add `mod <name>;` to `providers.rs`.
 3. Register its node kind through `flow_nodes::registration::<Config>("<NodeKind>", validate, build, handle)`.
 

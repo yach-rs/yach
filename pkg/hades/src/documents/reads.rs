@@ -5,8 +5,7 @@ use uuid::Uuid;
 use super::actor::DocumentsActor;
 use super::types::{
     BundleMatrixCell, BundleMatrixRow, BundleMatrixSlot, BundlePinState, BundleSlot, BundleSlotRead, DocumentId,
-    DocumentSnapshot, DocumentSummary, DocumentVersion, DocumentsError, StageFiling, TicketBundle, TicketDocument,
-    WriteOutcome,
+    DocumentSnapshot, DocumentSummary, DocumentVersion, DocumentsError, TicketBundle, TicketDocument,
 };
 use crate::ticket::TicketId;
 use crate::utils::database::open_local_db;
@@ -18,30 +17,8 @@ const DOCUMENT: &str = include_str!("queries/reads_document.sql");
 const VERSIONS: &str = include_str!("queries/reads_versions.sql");
 const SNAPSHOT: &str = include_str!("queries/reads_snapshot.sql");
 
-fn location(value: &str) -> Result<StageFiling, DocumentsError> {
-    match value {
-        "with_ticket" => Ok(StageFiling::WithTicket),
-        "in_project_docs" => Ok(StageFiling::InProjectDocs),
-        _ => Err(DocumentsError::SchemaUnavailable),
-    }
-}
-
-fn outcome(value: &str, error: Option<String>, at: Option<i64>) -> Result<WriteOutcome, DocumentsError> {
-    match value {
-        "none" => Ok(WriteOutcome::None),
-        "succeeded" => Ok(WriteOutcome::Succeeded),
-        "failed" => Ok(WriteOutcome::Failed { error, at }),
-        _ => Err(DocumentsError::SchemaUnavailable),
-    }
-}
-
 fn summary(row: &Row) -> Result<(String, DocumentSummary), DocumentsError> {
     let id: String = row.get(0)?;
-    let location: String = row.get(9)?;
-    let outcome: String = row.get(11)?;
-    let error: Option<String> = row.get(12)?;
-    let at: Option<i64> = row.get(13)?;
-    let write_outcome = self::outcome(&outcome, error, at)?;
     Ok((
         row.get(1)?,
         DocumentSummary {
@@ -53,10 +30,7 @@ fn summary(row: &Row) -> Result<(String, DocumentSummary), DocumentsError> {
             filer_provider: row.get(6)?,
             stage_number: row.get(7)?,
             updated_at: row.get(8)?,
-            filing_location: self::location(&location)?,
-            size_estimate: row.get(10)?,
-            last_project_revision: row.get(14)?,
-            write_outcome,
+            size_estimate: row.get(9)?,
         },
     ))
 }
@@ -109,11 +83,7 @@ impl DocumentsActor {
         let mut rows = connection
             .query(DOCUMENT, (ticket_id.0.as_str(), id.as_str()))
             .await?;
-        let row = rows.next().await?.ok_or(DocumentsError::DocumentNotFound)?;
-        let filing_location = location(&row.get::<String>(0)?)?;
-        let vault_backend_id = row.get(1)?;
-        let last_project_revision = row.get(2)?;
-        let write_outcome = outcome(&row.get::<String>(3)?, row.get(4)?, row.get(5)?)?;
+        rows.next().await?.ok_or(DocumentsError::DocumentNotFound)?;
         drop(rows);
         let mut rows = connection.query(VERSIONS, (id.as_str(),)).await?;
         let mut versions = Vec::new();
@@ -128,13 +98,7 @@ impl DocumentsActor {
                 size_estimate: row.get(6)?,
             });
         }
-        Ok(TicketDocument {
-            filing_location,
-            vault_backend_id,
-            last_project_revision,
-            write_outcome,
-            versions,
-        })
+        Ok(TicketDocument { versions })
     }
 
     pub(super) async fn read_ticket_document_versions(

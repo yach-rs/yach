@@ -24,6 +24,7 @@ const ATTACHMENTS: &str = include_str!("queries/catalog_attachments.sql");
 const ATTACHMENT: &str = include_str!("queries/catalog_attachment.sql");
 const APPLY: &str = include_str!("queries/catalog_apply.sql");
 const DETACH: &str = include_str!("queries/catalog_detach.sql");
+const ARCHIVE: &str = include_str!("queries/catalog_archive.sql");
 
 /// Validate schema input before opening a write transaction.
 pub(super) fn validate_schema(name: &str, slots: &[BundleSlot]) -> Result<(), DocumentsError> {
@@ -60,6 +61,7 @@ fn schema_from_row(row: &Row) -> Result<BundleSchema, DocumentsError> {
         current_revision: row.get(2)?,
         created_at: row.get(3)?,
         updated_at: row.get(4)?,
+        archived: row.get::<i64>(5)? != 0,
     })
 }
 
@@ -197,8 +199,10 @@ impl DocumentsActor {
         let database = open_local_db(&self.config_dir).await?;
         let mut connection = connect_database(&database).await?;
         let transaction = connection.transaction().await?;
-        if Self::read_schema(&transaction, id).await?.is_none() {
-            return Err(DocumentsError::SchemaUnavailable);
+        match Self::read_schema(&transaction, id).await? {
+            None => return Err(DocumentsError::SchemaUnavailable),
+            Some(schema) if schema.archived => return Err(DocumentsError::SchemaArchived),
+            Some(_) => (),
         }
         let attached_at = Utc::now().timestamp_millis();
         transaction
@@ -210,6 +214,28 @@ impl DocumentsActor {
             schema_id: id,
             attached_at,
         })
+    }
+
+    /// Archive or restore a schema; projects already using it keep it.
+    pub(super) async fn set_schema_archived(
+        &self,
+        id: BundleSchemaId,
+        archived: bool,
+    ) -> Result<BundleSchema, DocumentsError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let changed = connection
+            .execute(
+                ARCHIVE,
+                (id.0.to_string(), i64::from(archived), Utc::now().timestamp_millis()),
+            )
+            .await?;
+        if changed != 1 {
+            return Err(DocumentsError::SchemaUnavailable);
+        }
+        Self::read_schema(&connection, id)
+            .await?
+            .ok_or(DocumentsError::SchemaUnavailable)
     }
 
     pub(super) async fn detach_schema(&self, project: ProjectId) -> Result<(), DocumentsError> {

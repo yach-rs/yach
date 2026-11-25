@@ -2,12 +2,12 @@
 title: Sonya and the Profile
 description: How Sonya's project conversation, the saved My Day briefing, the Myself trust tree, and the Bills record fit together, and what the profile honestly cannot show.
 type: concept
-updated: 2026-11-20
+updated: 2026-11-25
 references:
   - pkg/migrations/0085_sonya_scope_sessions.sql
   - pkg/hades/src/project/sonya_session.rs
   - pkg/hades/src/project/agent_project.rs
-  - pkg/hades/src/project/my_day_task.rs
+  - pkg/hades/src/project/my_day_routine.rs
   - pkg/hades/src/user/types.rs
   - pkg/hades/src/user/actor.rs
   - pkg/zeus/src/profile/myself.rs
@@ -19,7 +19,7 @@ The profile is the user's own page. It shows who they are, which machines and ke
 
 ## Sonya has her own project
 
-Sonya, the chief of staff, has one conversation per scope, recorded in `sonya_scope_sessions` (migration `0085`): one application conversation, and one per project and per ticket. The application conversation runs in `<config>/agents/sonya`. Project and ticket conversations run in the bound project directory. Onboarding and the ongoing application Sonya are the same conversation. The profile never uses the adopted `UserState.sonya_project_id`, which can hold an id imported from another machine.
+Sonya, the chief of staff, has one conversation per scope, recorded in `sonya_scope_sessions` (migration `0085`): one application conversation, and one per project and per ticket. The application conversation defaults to **Chief of staff** and runs in the project of the same name at `<config>/agents/chief-of-staff`. Project and ticket conversations run in the bound project directory. Onboarding and the ongoing application Sonya are the same conversation. The profile never uses the adopted `UserState.sonya_project_id`, which can hold an id imported from another machine.
 
 Working directories, moves, and provider order are in [Ticket–Discuss integration](../architecture/ticket-discuss-integration.md#sonya-scope-conversations).
 
@@ -72,5 +72,5 @@ The profile shows a fact only when its owner reports it. Otherwise it says Unava
 
 - [My Profile architecture](../architecture/my-profile.md) — the built surfaces, owners, and known gaps.
 - [User domain](../architecture/user-domain.md) — Bills, scenes, and the briefing record.
-- [Project tasks](../architecture/project-tasks.md) — the scheduled-task substrate.
+- [Project routines](../architecture/project-routines.md) — the substrate behind routines.
 - [Enclave domain](../architecture/enclave-domain.md) — root state and rotation.

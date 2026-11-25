@@ -1,8 +1,8 @@
 [workspace]
-resolver = "3"
-members = ["pkg/hades", "pkg/hermes", "pkg/zeus", "pkg/poseidon", "pkg/uranus"]
 # The mobile interface builds through `make build_mobile`, not the desktop build.
 default-members = ["pkg/hades", "pkg/hermes", "pkg/zeus", "pkg/poseidon"]
+members = ["pkg/hades", "pkg/hermes", "pkg/zeus", "pkg/poseidon", "pkg/uranus"]
+resolver = "3"
 
 [workspace.package]
 edition = "2024"
@@ -14,25 +14,34 @@ disallowed_macros = "deny"
 disallowed_methods = "deny"
 disallowed_types = "deny"
 
-# The single dependency-version authority: every crate inherits these with `workspace = true`.
 [workspace.dependencies]
-# internal: `.cargo/local.toml` patches crates.io to a sibling Aves checkout when present.
-aves = { package = "aves", version = "=0.25.0" }
-corv = { package = "aves-corv", version = "=0.25.0" }
-kea = { package = "aves-kea", version = "=0.25.0" }
-tyto = { package = "aves-tyto", version = "=0.25.0" }
-aves-utils = { git = "https://github.com/aves-rs/aves", tag = "v0.25.0" }
+# internal
+hades = { path = "pkg/hades" }
+hermes = { path = "pkg/hermes" }
+zeus = { path = "pkg/zeus" }
+uranus = { path = "pkg/uranus" }
+
+# framework
+aves = { package = "aves", version = "=0.26.0" }
+corv = { package = "aves-corv", version = "=0.26.0" }
+kea = { package = "aves-kea", version = "=0.26.0" }
+tyto = { package = "aves-tyto", version = "=0.26.0" }
+aves-utils = { git = "https://github.com/aves-rs/aves", tag = "v0.26.0" }
+
+# external
 agent-client-protocol = { version = "=5.5.1", features = ["process", "schemars", "unstable_mcp_over_acp"] }
 anyhow = { version = "=1.0.105" }
 argon2 = { version = "=0.6.0" }
+arrow = { version = "=60.2.0" }
 async-trait = { version = "=0.1.92" }
+base64 = { version = "=0.23.1" }
 blake3 = { version = "=1.8.7" }
 cap-fs-ext = { version = "=4.0.3" }
 cap-std = { version = "=4.0.3" }
 chrono = { version = "=0.4.45", default-features = false, features = ["clock"] }
 croner = { version = "=5.0.0" }
 chacha20poly1305 = { version = "=0.11.0" }
-clap = { version = "=4.6.9", features = ["derive", "env", "string", "unicode", "wrap_help"] }
+clap = { version = "=4.6.10", features = ["derive", "env", "string", "unicode", "wrap_help"] }
 ctap-hid-fido2 = { version = "=3.6.1" }
 crossterm = { version = "=0.29.0", features = ["event-stream"] }
 data-url = { version = "=0.3.2" }
@@ -41,10 +50,9 @@ ed25519-dalek = { version = "=3.0.0" }
 gif = { version = "=0.14.2", default-features = false, features = ["std"] }
 futures-util = { version = "=0.3.34" }
 getrandom = { version = "=0.4.3" }
-arrow = { version = "=60.2.0" }
-gpui = { package = "gpui-pre", version = "=0.3.12" }
-gpui-kit = { version = "=0.10.0", features = ["tree-sitter-languages"] }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
+gpui = { package = "gpui-pre", version = "=0.3.14" }
+gpui-kit = { version = "=0.11.0", features = ["tree-sitter-languages"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
 gix = { version = "=0.90.0", default-features = false, features = ["blocking-network-client", "sha1", "sha256", "status", "parallel", "revision", "worktree-mutation"] } # reqd by jj-lib v0.47.1
 gix-pack = { version = "=0.77.0", features = ["generate", "streaming-input"] } # tied to gix 0.90.0
 grit-lib = { version = "=0.5.33", default-features = false, features = ["http-ureq"] }
@@ -58,41 +66,35 @@ keyring-core = { version = "=1.1.0" }
 layout-rs = { version = "=0.1.3" }
 linkme = { version = "=0.3.38" }
 log = { version = "=0.4.35" }
-url = { version = "=2.5.9" }
-semver = { version = "=1.0.28" }
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = { version = "=1.0.154" }
-thiserror = { version = "=2.0.21" }
-tempfile = { version = "=3.27.0" }
-tokio = { version = "=1.54.1", features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
-toml = { version = "=1.2.2" }
-tracing = { version = "=0.1.44" }
-tracing-subscriber = { version = "=0.3.23" }
-tracing-appender = { version = "=0.2.5" }
-turso = { version = "=0.8.4", default-features = false }
-turbovault-core = { version = "=4.1.0" }
 notify-rust = { version = "=4.19.0", features = ["images_no_default_features"] }
-base64 = { version = "=0.23.1" }
 parquet = { version = "=60.2.0", features = ["zstd"] }
 regex = { version = "=1.13.2" }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls"] }
-rio-vt = { version = "=0.5.32" }
 rhai = { version = "=1.27.0", features = ["internals"] }
+rio-vt = { version = "=0.5.32" }
 rspc = { version = "=0.4.1", features = ["typescript"] }
+semver = { version = "=1.0.28" }
 schemars = { version = "=1.2.3", features = ["uuid1"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = { version = "=1.0.154" }
 sha2 = { version = "=0.11.1" }
+slint = { version = "=1.19.1" }
+slint-build = { version = "=1.19.1" }
 specta = { version = "=2.0.0-rc.22", features = ["derive", "serde_json", "uuid"] }
+thiserror = { version = "=2.0.21" }
+tempfile = { version = "=3.27.0" }
+tokio = { version = "=1.54.1", features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+toml = { version = "=1.2.3" }
+tracing = { version = "=0.1.44" }
+tracing-subscriber = { version = "=0.3.23" }
+tracing-appender = { version = "=0.2.5" }
 tray-icon = { version = "=0.26.1", default-features = false, features = ["ksni"] }
+turso = { version = "=0.8.4", default-features = false }
+turbovault-core = { version = "=4.1.0" }
+url = { version = "=2.5.9" }
 uuid = { version = "=1.29.3", features = ["v4", "serde"] }
-yaml_serde = { version = "=0.10.7" }
-zeroize = { version = "=1.9.2" }
-zbus = { version = "=6.5.0" }
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }
 vergen-gitcl = { version = "=10.0.4" }
-slint = { version = "=1.19.0" }
-slint-build = { version = "=1.19.0" }
-
-hades = { path = "pkg/hades" }
-hermes = { path = "pkg/hermes" }
-zeus = { path = "pkg/zeus" }
-uranus = { path = "pkg/uranus" }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }
+yaml_serde = { version = "=0.10.7" }
+zbus = { version = "=6.5.0" }
+zeroize = { version = "=1.9.2" }

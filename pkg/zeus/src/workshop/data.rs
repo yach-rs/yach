@@ -20,11 +20,11 @@ use hades::project::Project;
 use hades::publishing::{ConfigurationFacts, ListProfilesInput, dispatch_list_profiles};
 use hades::ticket::CapabilitySubject;
 use hades::ticket::ProjectId;
-use hades::todo::{
-    CheckTodoSetupEligibilityInput, ListTodoListsInput, ListTodoSchemasInput, SaveTodoListInput, SaveTodoSchemaInput,
-    SetTodoSchemaAttachmentsInput, StageTodoSetup, TodoList, TodoSchema, TodoSchemaId, TodoSetupIssue,
-    dispatch_check_todo_setup_eligibility, dispatch_list_todo_lists, dispatch_list_todo_schemas,
-    dispatch_save_todo_list, dispatch_save_todo_schema, dispatch_set_todo_schema_attachments,
+use hades::tasks::{
+    CheckTaskSetupEligibilityInput, ListTaskListsInput, ListTaskSchemasInput, SaveTaskListInput, SaveTaskSchemaInput,
+    SetTaskSchemaAttachmentsInput, StageTaskSetup, TaskList, TaskSchema, TaskSchemaId, TaskSetupIssue,
+    dispatch_check_task_setup_eligibility, dispatch_list_task_lists, dispatch_list_task_schemas,
+    dispatch_save_task_list, dispatch_save_task_schema, dispatch_set_task_schema_attachments,
 };
 use hades::user::WorkshopRoom;
 use hades::utils::agents;
@@ -50,8 +50,8 @@ pub(super) struct WorkshopData {
     pub(super) machine_status: Result<MachineStatus, ()>,
     pub(super) publication_facts: HashMap<String, Result<Vec<(String, ConfigurationFacts)>, ()>>,
     pub(super) drafts: Result<Vec<StageDraftRow>, ()>,
-    pub(super) todo_schemas: Result<Vec<TodoSchema>, &'static str>,
-    pub(super) todo_lists: Result<Vec<TodoList>, &'static str>,
+    pub(super) todo_schemas: Result<Vec<TaskSchema>, &'static str>,
+    pub(super) todo_lists: Result<Vec<TaskList>, &'static str>,
     /// Global reviewer quorum policy IDs a phase's gate may select.
     pub(super) quorum_policies: Result<Vec<String>, ()>,
     /// Who an interactive session may run as: each installed provider's default, then its installed agents.
@@ -184,7 +184,7 @@ impl WorkshopState {
                             YachBroadcast::Workshop(_)
                             | YachBroadcast::Flow(_)
                             | YachBroadcast::Publishing(_)
-                            | YachBroadcast::Todo(_)
+                            | YachBroadcast::Task(_)
                             | YachBroadcast::Machine(_),
                         )
                         | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
@@ -217,27 +217,27 @@ impl WorkshopState {
 }
 
 impl WorkshopPage {
-    pub(super) fn save_todo_schema(
+    pub(super) fn save_task_schema(
         &mut self,
-        input: SaveTodoSchemaInput,
+        input: SaveTaskSchemaInput,
         cx: &mut Context<Self>,
-    ) -> Task<Result<TodoSchema, &'static str>> {
-        let task = self.data.domains.as_ref().map(|domains| {
+    ) -> Task<Result<TaskSchema, &'static str>> {
+        let spawned = self.data.domains.as_ref().map(|domains| {
             let requests = domains.requests.clone();
             domains.runtime.spawn(async move {
-                dispatch_save_todo_schema(&requests, input)
+                dispatch_save_task_schema(&requests, input)
                     .await
                     .map(|output| output.schema)
             })
         });
         cx.spawn(async move |weak, cx| {
-            let result = match task {
-                Some(task) => task
+            let result = match spawned {
+                Some(spawned) => spawned
                     .await
                     .ok()
                     .and_then(Result::ok)
-                    .ok_or(labels::TODO_SCHEMA_SAVE_FAILED),
-                None => Err(labels::TODO_SCHEMA_SAVE_FAILED),
+                    .ok_or(labels::TASK_SCHEMA_SAVE_FAILED),
+                None => Err(labels::TASK_SCHEMA_SAVE_FAILED),
             };
             if result.is_ok() {
                 let _ = weak.update(cx, |page, cx| page.refresh_floor(cx));
@@ -246,27 +246,27 @@ impl WorkshopPage {
         })
     }
 
-    pub(super) fn save_todo_list(
+    pub(super) fn save_task_list(
         &mut self,
-        input: SaveTodoListInput,
+        input: SaveTaskListInput,
         cx: &mut Context<Self>,
-    ) -> Task<Result<TodoList, &'static str>> {
-        let task = self.data.domains.as_ref().map(|domains| {
+    ) -> Task<Result<TaskList, &'static str>> {
+        let spawned = self.data.domains.as_ref().map(|domains| {
             let requests = domains.requests.clone();
             domains.runtime.spawn(async move {
-                dispatch_save_todo_list(&requests, input)
+                dispatch_save_task_list(&requests, input)
                     .await
                     .map(|output| output.list)
             })
         });
         cx.spawn(async move |weak, cx| {
-            let result = match task {
-                Some(task) => task
+            let result = match spawned {
+                Some(spawned) => spawned
                     .await
                     .ok()
                     .and_then(Result::ok)
-                    .ok_or(labels::TODO_LIST_SAVE_FAILED),
-                None => Err(labels::TODO_LIST_SAVE_FAILED),
+                    .ok_or(labels::TASK_LIST_SAVE_FAILED),
+                None => Err(labels::TASK_LIST_SAVE_FAILED),
             };
             if result.is_ok() {
                 let _ = weak.update(cx, |page, cx| page.refresh_floor(cx));
@@ -275,31 +275,31 @@ impl WorkshopPage {
         })
     }
 
-    pub(super) fn set_todo_schema_attachments(
+    pub(super) fn set_task_schema_attachments(
         &mut self,
-        schema_id: TodoSchemaId,
+        schema_id: TaskSchemaId,
         project_ids: Vec<ProjectId>,
         cx: &mut Context<Self>,
-    ) -> Task<Result<TodoSchema, &'static str>> {
-        let task = self.data.domains.as_ref().map(|domains| {
+    ) -> Task<Result<TaskSchema, &'static str>> {
+        let spawned = self.data.domains.as_ref().map(|domains| {
             let requests = domains.requests.clone();
             domains.runtime.spawn(async move {
-                dispatch_set_todo_schema_attachments(
+                dispatch_set_task_schema_attachments(
                     &requests,
-                    SetTodoSchemaAttachmentsInput { schema_id, project_ids },
+                    SetTaskSchemaAttachmentsInput { schema_id, project_ids },
                 )
                 .await
                 .map(|output| output.schema)
             })
         });
         cx.spawn(async move |weak, cx| {
-            let result = match task {
-                Some(task) => task
+            let result = match spawned {
+                Some(spawned) => spawned
                     .await
                     .ok()
                     .and_then(Result::ok)
-                    .ok_or(labels::TODO_SCHEMA_SAVE_FAILED),
-                None => Err(labels::TODO_SCHEMA_SAVE_FAILED),
+                    .ok_or(labels::TASK_SCHEMA_SAVE_FAILED),
+                None => Err(labels::TASK_SCHEMA_SAVE_FAILED),
             };
             if result.is_ok() {
                 let _ = weak.update(cx, |page, cx| page.refresh_floor(cx));
@@ -308,23 +308,23 @@ impl WorkshopPage {
         })
     }
 
-    pub(super) fn check_todo_setup_eligibility(
+    pub(super) fn check_task_setup_eligibility(
         &self,
         project_id: ProjectId,
-        setups: Vec<StageTodoSetup>,
+        setups: Vec<StageTaskSetup>,
         cx: &mut Context<Self>,
-    ) -> Task<Result<Vec<TodoSetupIssue>, ()>> {
-        let task = self.data.domains.as_ref().map(|domains| {
+    ) -> Task<Result<Vec<TaskSetupIssue>, ()>> {
+        let spawned = self.data.domains.as_ref().map(|domains| {
             let requests = domains.requests.clone();
             domains.runtime.spawn(async move {
-                dispatch_check_todo_setup_eligibility(&requests, CheckTodoSetupEligibilityInput { project_id, setups })
+                dispatch_check_task_setup_eligibility(&requests, CheckTaskSetupEligibilityInput { project_id, setups })
                     .await
                     .map(|output| output.issues)
                     .map_err(|_| ())
             })
         });
-        cx.spawn(async move |_, _| match task {
-            Some(task) => task.await.unwrap_or(Err(())),
+        cx.spawn(async move |_, _| match spawned {
+            Some(spawned) => spawned.await.unwrap_or(Err(())),
             None => Err(()),
         })
     }
@@ -349,7 +349,7 @@ impl WorkshopPage {
         let generation = self.data.generation;
         let requests = domains.requests.clone();
         let projects = ProjectStore::global(cx).and_then(|store| store.read(cx).projects().cloned());
-        let task = domains.runtime.spawn(async move {
+        let spawned = domains.runtime.spawn(async move {
             let trials = dispatch_list_workshop_trials(&requests, ListWorkshopTrialsInput {})
                 .await
                 .map_err(|_| ())?
@@ -455,14 +455,14 @@ impl WorkshopPage {
             })
             .map_err(|_| ());
             let session_agents = session_agents(&requests).await;
-            let todo_schemas = dispatch_list_todo_schemas(&requests, ListTodoSchemasInput {})
+            let todo_schemas = dispatch_list_task_schemas(&requests, ListTaskSchemasInput {})
                 .await
                 .map(|output| output.schemas)
-                .map_err(|_| labels::TODO_LOAD_FAILED);
-            let todo_lists = dispatch_list_todo_lists(&requests, ListTodoListsInput {})
+                .map_err(|_| labels::TASK_LOAD_FAILED);
+            let todo_lists = dispatch_list_task_lists(&requests, ListTaskListsInput {})
                 .await
                 .map(|output| output.lists)
-                .map_err(|_| labels::TODO_LOAD_FAILED);
+                .map_err(|_| labels::TASK_LOAD_FAILED);
             Ok(WorkshopData {
                 trials,
                 work,
@@ -480,12 +480,12 @@ impl WorkshopPage {
             })
         });
         cx.spawn(async move |weak, cx| {
-            let result = task.await.unwrap_or(Err(()));
+            let result = spawned.await.unwrap_or(Err(()));
             let _ = weak.update(cx, |page, cx| {
                 if page.data.generation == generation {
                     page.data.loading = false;
                     page.data.data = Some(result);
-                    page.clear_todo_eligibility();
+                    page.clear_task_eligibility();
                     if page.active && page.visible {
                         cx.notify();
                         if page.data.dirty {
@@ -512,7 +512,7 @@ impl WorkshopPage {
         };
         self.data.busy = true;
         self.data.dismiss_failed = false;
-        let task = domains.runtime.spawn(async move {
+        let spawned = domains.runtime.spawn(async move {
             service
                 .dismiss_suggestion(DismissSuggestionInput { suggestion_id })
                 .await
@@ -520,7 +520,7 @@ impl WorkshopPage {
                 .map_err(|_| ())
         });
         cx.spawn(async move |weak, cx| {
-            let ok = matches!(task.await, Ok(Ok(())));
+            let ok = matches!(spawned.await, Ok(Ok(())));
             let _ = weak.update(cx, |page, cx| {
                 page.data.busy = false;
                 page.data.dismiss_failed = !ok;

@@ -69,7 +69,7 @@ pub(crate) async fn run_landing_worker_with_results(
                         tracing::warn!(%error, "certificate rotation delivery deferred");
                     }
                     if let Some(peer) = &worker.peer
-                        && let Err(error) = crate::project::task_handoff::retry_pending(&config_dir, &bus, peer).await
+                        && let Err(error) = crate::project::routine_handoff::retry_pending(&config_dir, &bus, peer).await
                     {
                         tracing::warn!(%error, "task handoff recovery deferred");
                     }

@@ -14,7 +14,7 @@ use {
 
 const ROOMS: [(WorkshopRoom, &str, &str); 5] = [
     (WorkshopRoom::Stages, "stages", labels::STAGES),
-    (WorkshopRoom::Tasks, "tasks", labels::TASKS),
+    (WorkshopRoom::Tasks, "tasks", labels::ROUTINES),
     (WorkshopRoom::Publication, "publication", labels::PUBLICATION),
     (WorkshopRoom::Context, "context", labels::CONTEXT),
     (WorkshopRoom::Terrain, "terrain", labels::TERRAIN),
@@ -368,7 +368,7 @@ impl Render for ProjectEntry {
                     });
                     let offer = match room {
                         WorkshopRoom::Stages => labels::RESEARCHER_STAGES,
-                        WorkshopRoom::Tasks => labels::RESEARCHER_TASKS,
+                        WorkshopRoom::Tasks => labels::RESEARCHER_ROUTINES,
                         WorkshopRoom::Publication => labels::RESEARCHER_PUBLICATION,
                         WorkshopRoom::Context => labels::RESEARCHER_CONTEXT,
                         WorkshopRoom::Terrain => labels::RESEARCHER_TERRAIN,

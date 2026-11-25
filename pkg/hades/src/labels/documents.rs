@@ -25,6 +25,4 @@ pub(crate) const STORAGE: &str = "Could not read or write document storage.";
 pub(crate) const REQUEST: &str = "Could not deliver the documents request.";
 pub(crate) const RESPONSE: &str = "Could not receive the documents response.";
 pub(crate) const DOCUMENT_NOT_FOUND: &str = "The document was not found.";
-pub(crate) const PROJECT_WRITE_FAILED: &str =
-    "The document version was recorded, but writing it to project docs failed.";
-pub(crate) const PROJECT_ROOT_SYMLINK: &str = "The project docs root contains a symbolic link.";
+pub(crate) const SCHEMA_ARCHIVED: &str = "The schema is archived; restore it before applying it.";

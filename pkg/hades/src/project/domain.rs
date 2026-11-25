@@ -40,10 +40,13 @@ use super::messages::{
     TicketCommitResolvedOutput, UnbindProjectInput, ValidateProjectRootInput, WorkLocationReadOutput,
     WorkspaceCancelModeSetOutput, WorkspaceIntentSavedOutput, WorkspaceSetupApprovedOutput,
 };
-use super::messages::{DismissGapInput, GapDismissedOutput, ProjectPrivilegedDismissGap};
 use super::messages::{
     InterruptDelegatedStageInput, LandDelegatedStageInput, ProjectPrivilegedInterruptDelegatedStage,
     ProjectPrivilegedLandDelegatedStage,
+};
+use super::messages::{
+    MissingResearcherSessionHandledOutput, ProjectPrivilegedReplaceMissingResearcherSession,
+    ReplaceMissingResearcherSessionInput,
 };
 use super::messages::{
     PrepareStageReviewWorkspaceInput, ProjectPrivilegedPrepareStageReviewWorkspace, StageReviewWorkspacePreparedOutput,
@@ -75,6 +78,7 @@ aves::domain! {
         ApplyTaskRevision => TaskRevisionApplied,
         RestoreTaskRevision => TaskRevisionRestored,
         EnsureResearcherProject => ResearcherProjectEnsured,
+        ReplaceMissingResearcherSession => MissingResearcherSessionHandled,
         ReadPublicationContext => PublicationContextRead,
         ReadPublicationRecords => PublicationRecordsRead,
         StartMachineRemoval => MachineRemovalStarted,
@@ -93,7 +97,6 @@ aves::domain! {
         BindProjectRoot => ProjectBindingChanged,
         SetProjectLogo => ProjectBindingChanged,
         SetProjectVaultRoot => ProjectVaultRootSet,
-        DismissGap => GapDismissed,
         PromoteVaultNote => VaultNotePromoted,
         UnbindProject => ProjectBindingChanged,
         ApproveWorkspaceSetupCommand => WorkspaceSetupApproved,

@@ -1,11 +1,15 @@
-use gpui::{AppContext as _, Context, ParentElement as _, Styled as _, div};
-use gpui_kit::component::{Selectable as _, Sizable as _};
+use gpui::{
+    AppContext as _, Context, InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _,
+    Styled as _, div, rems,
+};
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, button::ButtonVariants as _};
 use kea::{
     SearchKnowledgeInput, SearchMode, VaultKnowledgeFilters, VaultSearchKnowledgeRequest, dispatch_search_knowledge,
 };
 use serde_json::Value;
 
-use super::{VaultSearchResult, WorkshopContext};
+use super::{VaultSearchResult, WorkshopContext, chips, note, panel};
+use crate::application::theme::mono_text;
 use crate::components::{Button, Input, InputState};
 use crate::labels::workshop as labels;
 
@@ -83,21 +87,36 @@ impl WorkshopContext {
         cx.notify();
     }
 
+    /// The bar's own control: opens the cross-vault search strip, or closes it and clears its results.
+    pub(super) fn render_search_toggle(&self, cx: &mut Context<Self>) -> Button {
+        let open = self.search_input.is_some();
+        Button::new("workshop-context-open-search")
+            .label(if open {
+                labels::CONTEXT_SEARCH_CLOSE
+            } else {
+                labels::CONTEXT_SEARCH
+            })
+            .outline()
+            .small()
+            .selected(open)
+            .on_click(cx.listener(|view, _, window, cx| {
+                if view.search_input.take().is_none() {
+                    view.search_input =
+                        Some(cx.new(|cx| InputState::new(window, cx).placeholder(labels::CONTEXT_SEARCH)));
+                } else {
+                    view.search_generation = view.search_generation.wrapping_add(1);
+                    view.search_results = None;
+                }
+                cx.notify();
+            }))
+    }
+
+    /// The cross-vault search strip under the section bar, with its results grouped by vault.
     pub(super) fn render_search(&self, cx: &mut Context<Self>) -> gpui::Div {
         let Some(input) = &self.search_input else {
-            return div().child(
-                Button::new("workshop-context-open-search")
-                    .label(labels::CONTEXT_SEARCH)
-                    .outline()
-                    .small()
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        view.search_input =
-                            Some(cx.new(|cx| InputState::new(window, cx).placeholder(labels::CONTEXT_SEARCH)));
-                        cx.notify();
-                    })),
-            );
+            return div();
         };
-        let mut modes = div().flex().gap_2();
+        let mut modes = chips();
         for (id, label, mode) in [
             (
                 "workshop-similarity",
@@ -118,8 +137,8 @@ impl WorkshopContext {
             modes = modes.child(
                 Button::new(id)
                     .label(label)
-                    .outline()
-                    .small()
+                    .ghost()
+                    .xsmall()
                     .selected(self.search_mode == mode)
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.search_mode = mode;
@@ -134,38 +153,68 @@ impl WorkshopContext {
             SearchMode::FrontMatter => labels::CONTEXT_SEARCH_FRONT_MATTER_HELP,
             SearchMode::FullText => labels::CONTEXT_SEARCH_FULL_TEXT_HELP,
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(modes)
-            .child(description)
-            .child(
-                div().flex().gap_2().child(Input::new(input)).child(
-                    Button::new("workshop-context-search")
-                        .label(labels::CONTEXT_SEARCH)
-                        .outline()
-                        .small()
-                        .on_click(cx.listener(|view, _, _, cx| view.search_knowledge(cx))),
+        let mut strip = panel(cx).mb_4().child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().child(Input::new(input)))
+                        .child(
+                            Button::new("workshop-context-search")
+                                .label(labels::CONTEXT_SEARCH)
+                                .outline()
+                                .small()
+                                .on_click(cx.listener(|view, _, _, cx| view.search_knowledge(cx))),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(modes)
+                        .child(note(description, cx)),
                 ),
-            )
-    }
-
-    pub(super) fn render_search_results(&self) -> gpui::Div {
-        let mut body = div().flex().flex_col().gap_1();
+        );
         if let Some(results) = &self.search_results {
+            let mut list = div()
+                .id("workshop-context-search-results")
+                .max_h(rems(18.0))
+                .overflow_y_scroll();
             for result in results {
-                body = body.child(result.vault_label.clone());
-                match &result.hits {
-                    Some(paths) => {
-                        for path in paths {
-                            body = body.child(path.clone());
-                        }
-                    }
-                    None => body = body.child(labels::CONTEXT_SEARCH_UNAVAILABLE),
-                }
+                let mut block = div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px_3()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(result.vault_label.clone()),
+                    );
+                block = match &result.hits {
+                    Some(paths) if paths.is_empty() => block.child(note(labels::CONTEXT_SEARCH_EMPTY, cx)),
+                    Some(paths) => block.children(
+                        paths
+                            .iter()
+                            .map(|path| div().text_sm().truncate().child(mono_text(path.clone()))),
+                    ),
+                    None => block.child(note(labels::CONTEXT_SEARCH_UNAVAILABLE, cx)),
+                };
+                list = list.child(block);
             }
+            strip = strip.child(list);
         }
-        body
+        strip
     }
 }

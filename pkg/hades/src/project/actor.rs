@@ -91,7 +91,9 @@ use super::messages::{
 };
 use super::messages::{GetProjectCanvasContextInput, dispatch_get_project_canvas_context};
 use super::messages::{LandingOutcome, ProjectBroadcast, ProjectRequest, ProjectRequestPayload, ProjectResponse};
-use super::sonya_session::{ScopeSessionSpec, ensure_scope_session, list_scope_sessions, scope_for_session};
+use super::sonya_session::{
+    ScopeSessionSpec, ensure_scope_session, list_scope_sessions, replace_missing_researcher_session, scope_for_session,
+};
 use super::types::{
     HandedOverProjectRoot, MemberMachineCertificationState, MemberParticipationStatus, Project, ProjectError,
     ProjectLocalBinding, ProjectMachineKind, ProjectMyCollectiveParticipation, ProjectSharingNotice,
@@ -108,7 +110,7 @@ use super::workspace::{
 };
 use super::{
     CREATE_PROJECT_SQL, GET_PROJECT_SQL, LIST_PROJECTS_SQL, RENAME_PROJECT_SQL, agent_project, remote_records, removal,
-    rotation_delivery, scripts, shared_records, stage_review, task_revision,
+    rotation_delivery, routine_revision, scripts, shared_records, stage_review,
 };
 
 const INSERT_COMPARISON_BASE_SQL: &str = include_str!("queries/insert_comparison_base.sql");
@@ -4565,6 +4567,10 @@ impl Actor {
                 .await?;
                 Ok(ProjectResponse::ResearcherProjectEnsured { project })
             }
+            ProjectRequestPayload::ReplaceMissingResearcherSession { session_id } => {
+                replace_missing_researcher_session(&self.config_dir, session_id).await?;
+                Ok(ProjectResponse::MissingResearcherSessionHandled)
+            }
             ProjectRequestPayload::StartMachineRemoval { machine } => self.start_machine_removal(machine).await,
             ProjectRequestPayload::ListMachineRemovals => Ok(ProjectResponse::MachineRemovalsListed {
                 removals: removal::statuses(&self.config_dir).await?,
@@ -4633,17 +4639,7 @@ impl Actor {
             ProjectRequestPayload::ListProjects => self.list_projects().await,
             ProjectRequestPayload::GetProject { project_id } => self.get_project(project_id).await,
             ProjectRequestPayload::GetProjectVault { project_id } => self.get_project_vault(&project_id).await,
-            ProjectRequestPayload::ListProjectGaps { .. } => Err(ProjectError::ContextUnavailable),
             ProjectRequestPayload::PromoteVaultNote { .. } => Err(ProjectError::ContextUnavailable),
-            ProjectRequestPayload::DismissGap {
-                project_id,
-                kind,
-                target,
-                fingerprint,
-            } => {
-                self.dismiss_gap(&project_id, &kind, &target, &fingerprint)
-                    .await
-            }
             ProjectRequestPayload::ListProjectInstructions { project_id, folder } => {
                 Ok(ProjectResponse::ProjectInstructionsListed {
                     inventory: self.instruction_inventory(&project_id, folder).await?,
@@ -5393,7 +5389,7 @@ impl Actor {
                         expected_revision,
                         definition,
                         schedule,
-                    } => task_revision::apply_revision(
+                    } => routine_revision::apply_revision(
                         &config_dir,
                         &context,
                         &project_id,
@@ -5412,7 +5408,7 @@ impl Actor {
                         task_flow_id,
                         revision,
                         schedule,
-                    } => task_revision::restore_revision(
+                    } => routine_revision::restore_revision(
                         &config_dir,
                         &context,
                         &project_id,
@@ -5507,17 +5503,6 @@ impl Actor {
                 let result = super::promotion::promote(&context, &project_id, source, path, target)
                     .await
                     .map(|path| ProjectResponse::VaultNotePromoted { path });
-                let _ = request.reply_to.send(result);
-            });
-        } else if let ProjectRequestPayload::ListProjectGaps { project_id } = &request.payload {
-            let project_id = project_id.clone();
-            let root = self.context_root(&project_id).await;
-            let vault = self.vault_root(&project_id).await;
-            let context = self.context.clone();
-            let config_dir = self.config_dir.clone();
-            reads.spawn(async move {
-                let result =
-                    async { Self::list_project_gaps(&project_id, root?, vault?, context, config_dir).await }.await;
                 let _ = request.reply_to.send(result);
             });
         } else if let ProjectRequestPayload::ReadProjectGitHistory { project_id } = &request.payload {

@@ -3,7 +3,6 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::DocumentsActor;
-use crate::documents::ProjectDocsError;
 use crate::documents::messages::{DocumentsRequestPayload, documents_operation_descriptors_with_root_error};
 use crate::documents::seam::pin_ticket_bundle;
 use crate::documents::types::{BundleSchemaId, BundleSchemaIssue, BundleSlot, DocumentsError};
@@ -408,11 +407,10 @@ fn filing_request(
     }
 }
 
-fn filing_origin(filing: crate::documents::StageFiling) -> crate::documents::types::FilingAttribution {
+fn filing_origin() -> crate::documents::types::FilingAttribution {
     crate::documents::types::FilingAttribution {
         ticket_id: TicketId("ticket".into()),
         stage_number: 1,
-        filing,
         session_id: "session".into(),
         provider: "provider".into(),
         agent: "agent".into(),
@@ -437,15 +435,11 @@ async fn prepare_filing(actor: &DocumentsActor, repeats: bool) {
 
 #[tokio::test]
 async fn filing_create_revise_stale_and_immutable_location() {
-    use crate::documents::StageFiling;
     use crate::documents::messages::DocumentsResponse;
     let (_directory, actor) = setup().await;
     prepare_filing(&actor, false).await;
     let first = actor
-        .write_document(
-            filing_request("first", None, None),
-            filing_origin(StageFiling::WithTicket),
-        )
+        .write_document(filing_request("first", None, None), filing_origin())
         .await
         .unwrap();
     let DocumentsResponse::TicketDocumentFiled { document_id, version } = first else {
@@ -457,26 +451,18 @@ async fn filing_create_revise_stale_and_immutable_location() {
         *kind = "other".into();
     }
     assert!(matches!(
-        actor
-            .write_document(other_kind, filing_origin(StageFiling::WithTicket))
-            .await,
+        actor.write_document(other_kind, filing_origin()).await,
         Err(DocumentsError::UnknownSlot)
     ));
     assert!(matches!(
         actor
-            .write_document(
-                filing_request("other", None, None),
-                filing_origin(StageFiling::WithTicket)
-            )
+            .write_document(filing_request("other", None, None), filing_origin())
             .await,
         Err(DocumentsError::SlotNotRepeatable)
     ));
     assert!(matches!(
         actor
-            .write_document(
-                filing_request("stale", Some(document_id), Some(0)),
-                filing_origin(StageFiling::WithTicket)
-            )
+            .write_document(filing_request("stale", Some(document_id), Some(0)), filing_origin())
             .await,
         Err(DocumentsError::VersionStale)
     ));
@@ -484,7 +470,7 @@ async fn filing_create_revise_stale_and_immutable_location() {
         actor
             .write_document(
                 filing_request("missing version", Some(document_id), None),
-                filing_origin(StageFiling::WithTicket)
+                filing_origin()
             )
             .await,
         Err(DocumentsError::VersionStale)
@@ -493,16 +479,13 @@ async fn filing_create_revise_stale_and_immutable_location() {
         actor
             .write_document(
                 filing_request("unknown", Some(crate::documents::DocumentId(Uuid::new_v4())), Some(1)),
-                filing_origin(StageFiling::WithTicket)
+                filing_origin()
             )
             .await,
         Err(DocumentsError::DocumentNotFound)
     ));
     let second = actor
-        .write_document(
-            filing_request("revised", Some(document_id), Some(1)),
-            filing_origin(StageFiling::InProjectDocs),
-        )
+        .write_document(filing_request("revised", Some(document_id), Some(1)), filing_origin())
         .await
         .unwrap();
     assert!(matches!(
@@ -510,17 +493,16 @@ async fn filing_create_revise_stale_and_immutable_location() {
         DocumentsResponse::TicketDocumentFiled { version: 2, .. }
     ));
     let conn = connection(&actor).await;
+    let conn = connection(&actor).await;
     let mut rows = conn
         .query(
-            "SELECT filing_location, current_version FROM ticket_documents WHERE id = ?1",
+            "SELECT current_version FROM ticket_documents WHERE id = ?1",
             (document_id.0.to_string(),),
         )
         .await
         .unwrap();
     let row = rows.next().await.unwrap().unwrap();
-    assert_eq!(row.get::<String>(0).unwrap(), "with_ticket");
-    assert_eq!(row.get::<i64>(1).unwrap(), 2);
-    drop(rows);
+    assert_eq!(row.get::<i64>(0).unwrap(), 2);
     let mut rows = conn.query("SELECT content, filer_agent_name, filer_provider, filer_session_id, stage_number FROM ticket_document_versions WHERE document_id = ?1 AND version = 2", (document_id.0.to_string(),)).await.unwrap();
     let row = rows.next().await.unwrap().unwrap();
     assert_eq!(row.get::<String>(0).unwrap(), "revised");
@@ -532,22 +514,15 @@ async fn filing_create_revise_stale_and_immutable_location() {
 
 #[tokio::test]
 async fn repeatable_slot_accepts_two_documents_and_unicode_excerpt() {
-    use crate::documents::StageFiling;
     let (_directory, actor) = setup().await;
     prepare_filing(&actor, true).await;
     let text = "é".repeat(300);
     actor
-        .write_document(
-            filing_request(&text, None, None),
-            filing_origin(StageFiling::WithTicket),
-        )
+        .write_document(filing_request(&text, None, None), filing_origin())
         .await
         .unwrap();
     actor
-        .write_document(
-            filing_request("another", None, None),
-            filing_origin(StageFiling::WithTicket),
-        )
+        .write_document(filing_request("another", None, None), filing_origin())
         .await
         .unwrap();
     let conn = connection(&actor).await;
@@ -561,11 +536,8 @@ async fn repeatable_slot_accepts_two_documents_and_unicode_excerpt() {
 
 #[tokio::test]
 async fn bundle_read_handles_pin_states_and_repeatable_documents() {
-    use crate::documents::{BundlePinState, StageFiling, WriteOutcome};
-    let (_directory, mut actor) = setup().await;
-    actor.project_docs = Some(std::sync::Arc::new(ProjectDocsMock::new(
-        _directory.path().join("vault"),
-    )));
+    use crate::documents::BundlePinState;
+    let (_directory, actor) = setup().await;
     let conn = connection(&actor).await;
     seed_ticket(&conn).await;
     let ticket = TicketId("ticket".into());
@@ -618,370 +590,35 @@ async fn bundle_read_handles_pin_states_and_repeatable_documents() {
             .is_empty()
     );
     actor
-        .write_document(
-            filing_request("1234", None, None),
-            filing_origin(StageFiling::InProjectDocs),
-        )
+        .write_document(filing_request("1234", None, None), filing_origin())
         .await
         .unwrap();
     actor
-        .write_document(
-            filing_request("12345678", None, None),
-            filing_origin(StageFiling::WithTicket),
-        )
+        .write_document(filing_request("12345678", None, None), filing_origin())
         .await
         .unwrap();
-    conn.execute("UPDATE ticket_documents SET last_project_revision = 1, latest_write_outcome = 'failed', latest_write_error = 'error', latest_write_at = 42 WHERE filing_location = 'in_project_docs'", ()).await.unwrap();
     let bundle = actor.get_ticket_bundle(ticket).await.unwrap();
     assert_eq!(bundle.slots[0].documents.len(), 2);
     assert_eq!(bundle.estimated_total, 3);
-    let failed = bundle.slots[0]
-        .documents
-        .iter()
-        .find(|doc| doc.filing_location == StageFiling::InProjectDocs)
-        .unwrap();
-    assert_eq!(failed.last_project_revision, Some(1));
-    assert_eq!(
-        failed.write_outcome,
-        WriteOutcome::Failed {
-            error: Some("error".into()),
-            at: Some(42)
-        }
-    );
 }
-
-struct ProjectDocsMock {
-    root: std::path::PathBuf,
-    calls: std::sync::Mutex<Vec<String>>,
-    suffix: bool,
-    failure: std::sync::Mutex<Option<kea::KnowledgeError>>,
-}
-
-impl ProjectDocsMock {
-    fn new(root: std::path::PathBuf) -> Self {
-        Self {
-            root,
-            calls: std::sync::Mutex::new(Vec::new()),
-            suffix: false,
-            failure: std::sync::Mutex::new(None),
-        }
-    }
-}
-
-#[async_trait::async_trait]
-impl crate::documents::project_docs::ProjectDocsWriter for ProjectDocsMock {
-    async fn vault_root(&self, _: &str) -> Result<(String, std::path::PathBuf), ProjectDocsError> {
-        Ok(("project".into(), self.root.clone()))
-    }
-    async fn create(&self, _: String, request: kea::VaultCreateKnowledgeRequest) -> Result<String, ProjectDocsError> {
-        let path = request.backend_id.unwrap();
-        self.calls.lock().unwrap().push(path.clone());
-        if let Some(error) = self.failure.lock().unwrap().take() {
-            return Err(error.into());
-        }
-        Ok(if self.suffix {
-            path.replace(".md", "-1.md")
-        } else {
-            path
-        })
-    }
-    async fn update(&self, _: String, request: kea::VaultUpdateKnowledgeRequest) -> Result<(), ProjectDocsError> {
-        self.calls.lock().unwrap().push(request.backend_id);
-        if let Some(error) = self.failure.lock().unwrap().take() {
-            return Err(error.into());
-        }
-        Ok(())
-    }
-}
-
-#[tokio::test]
-async fn project_filing_stores_collision_path_and_updates_it_from_another_stage() {
-    use crate::documents::{StageFiling, messages::DocumentsResponse};
-    let (directory, mut actor) = setup().await;
-    prepare_filing(&actor, false).await;
-    let mut mock = ProjectDocsMock::new(directory.path().join("vault"));
-    mock.suffix = true;
-    let mock = std::sync::Arc::new(mock);
-    actor.project_docs = Some(mock.clone());
-    let DocumentsResponse::TicketDocumentFiled { document_id, .. } = actor
-        .write_document(
-            filing_request("first", None, None),
-            filing_origin(StageFiling::InProjectDocs),
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("unexpected response")
-    };
-    let expected = ["tickets/ticket/plan-", &document_id.0.to_string(), ".md"].concat();
-    let stored = expected.replace(".md", "-1.md");
-    actor
-        .write_document(
-            filing_request("second", Some(document_id), Some(1)),
-            filing_origin(StageFiling::WithTicket),
-        )
-        .await
-        .unwrap();
-    assert_eq!(*mock.calls.lock().unwrap(), vec![expected, stored.clone()]);
-    let conn = connection(&actor).await;
-    let mut rows = conn
-        .query(
-            "SELECT vault_backend_id, last_project_revision, latest_write_outcome FROM ticket_documents WHERE id = ?1",
-            (document_id.0.to_string(),),
-        )
-        .await
-        .unwrap();
-    let row = rows.next().await.unwrap().unwrap();
-    assert_eq!(row.get::<String>(0).unwrap(), stored);
-    assert_eq!(row.get::<i64>(1).unwrap(), 2);
-    assert_eq!(row.get::<String>(2).unwrap(), "succeeded");
-}
-
-#[tokio::test]
-async fn project_filing_stores_unsuffixed_convention_path() {
-    use crate::documents::{StageFiling, messages::DocumentsResponse};
-    let (directory, mut actor) = setup().await;
-    prepare_filing(&actor, false).await;
-    let mock = std::sync::Arc::new(ProjectDocsMock::new(directory.path().join("vault")));
-    actor.project_docs = Some(mock.clone());
-    let DocumentsResponse::TicketDocumentFiled { document_id, .. } = actor
-        .write_document(
-            filing_request("first", None, None),
-            filing_origin(StageFiling::InProjectDocs),
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("unexpected response")
-    };
-    let expected = ["tickets/ticket/plan-", &document_id.0.to_string(), ".md"].concat();
-    let conn = connection(&actor).await;
-    let mut rows = conn
-        .query(
-            "SELECT vault_backend_id FROM ticket_documents WHERE id = ?1",
-            (document_id.0.to_string(),),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        rows.next()
-            .await
-            .unwrap()
-            .unwrap()
-            .get::<String>(0)
-            .unwrap(),
-        expected
-    );
-    assert_eq!(*mock.calls.lock().unwrap(), vec![expected]);
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn symlinked_vault_root_is_rejected_and_version_is_retained() {
-    use crate::documents::StageFiling;
-    let (directory, mut actor) = setup().await;
-    prepare_filing(&actor, false).await;
-    let outside = tempfile::tempdir().unwrap();
-    std::os::unix::fs::symlink(outside.path(), directory.path().join("link")).unwrap();
-    let mock = std::sync::Arc::new(ProjectDocsMock::new(directory.path().join("link").join("vault")));
-    actor.project_docs = Some(mock.clone());
-    assert!(matches!(
-        actor
-            .write_document(
-                filing_request("first", None, None),
-                filing_origin(StageFiling::InProjectDocs)
-            )
-            .await,
-        Err(DocumentsError::ProjectWriteFailed { version: 1, .. })
-    ));
-    assert!(mock.calls.lock().unwrap().is_empty());
-    let conn = connection(&actor).await;
-    let mut rows = conn
-        .query("SELECT current_version, latest_write_outcome FROM ticket_documents", ())
-        .await
-        .unwrap();
-    let row = rows.next().await.unwrap().unwrap();
-    assert_eq!(row.get::<i64>(0).unwrap(), 1);
-    assert_eq!(row.get::<String>(1).unwrap(), "failed");
-}
-
-#[tokio::test]
-async fn missing_note_and_unavailable_vault_leave_versions_and_last_success() {
-    use crate::documents::{StageFiling, messages::DocumentsResponse};
-    let (directory, mut actor) = setup().await;
-    prepare_filing(&actor, false).await;
-    let mock = std::sync::Arc::new(ProjectDocsMock::new(directory.path().join("vault")));
-    actor.project_docs = Some(mock.clone());
-    let DocumentsResponse::TicketDocumentFiled { document_id, .. } = actor
-        .write_document(
-            filing_request("first", None, None),
-            filing_origin(StageFiling::InProjectDocs),
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("unexpected response")
-    };
-    *mock.failure.lock().unwrap() = Some(kea::KnowledgeError::KnowledgeNotFound {
-        backend: "vault".into(),
-        identifier: "missing".into(),
-    });
-    assert!(matches!(
-        actor
-            .write_document(
-                filing_request("second", Some(document_id), Some(1)),
-                filing_origin(StageFiling::WithTicket)
-            )
-            .await,
-        Err(DocumentsError::ProjectWriteFailed {
-            version: 2,
-            source: ProjectDocsError::Knowledge(kea::KnowledgeError::KnowledgeNotFound { .. })
-        })
-    ));
-    *mock.failure.lock().unwrap() = Some(kea::KnowledgeError::VaultUnavailable {
-        vault_id: "project".into(),
-        message: "unavailable".into(),
-    });
-    assert!(matches!(
-        actor
-            .write_document(
-                filing_request("third", Some(document_id), Some(2)),
-                filing_origin(StageFiling::WithTicket)
-            )
-            .await,
-        Err(DocumentsError::ProjectWriteFailed {
-            version: 3,
-            source: ProjectDocsError::Knowledge(kea::KnowledgeError::VaultUnavailable { .. })
-        })
-    ));
-    let conn = connection(&actor).await;
-    let mut rows = conn
-        .query(
-            "SELECT current_version, last_project_revision, latest_write_outcome FROM ticket_documents WHERE id = ?1",
-            (document_id.0.to_string(),),
-        )
-        .await
-        .unwrap();
-    let row = rows.next().await.unwrap().unwrap();
-    assert_eq!(row.get::<i64>(0).unwrap(), 3);
-    assert_eq!(row.get::<i64>(1).unwrap(), 1);
-    assert_eq!(row.get::<String>(2).unwrap(), "failed");
-}
-
-#[tokio::test]
-async fn with_ticket_never_calls_project_docs() {
-    use crate::documents::StageFiling;
-    let (directory, mut actor) = setup().await;
-    prepare_filing(&actor, false).await;
-    let mock = std::sync::Arc::new(ProjectDocsMock::new(directory.path().join("vault")));
-    actor.project_docs = Some(mock.clone());
-    actor
-        .write_document(
-            filing_request("first", None, None),
-            filing_origin(StageFiling::WithTicket),
-        )
-        .await
-        .unwrap();
-    assert!(mock.calls.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn project_write_broadcast_follows_persisted_success_and_failure() {
-    use crate::documents::{
-        StageFiling,
-        messages::{DocumentsBroadcast, DocumentsResponse},
-    };
-    let directory = tempfile::tempdir().unwrap();
-    apply_all_migrations(directory.path()).await.unwrap();
-    let (sender, mut receiver) = mpsc::channel(16);
-    let mut actor = DocumentsActor::new(directory.path().to_owned(), sender);
-    prepare_filing(&actor, false).await;
-    let mock = std::sync::Arc::new(ProjectDocsMock::new(directory.path().join("vault")));
-    actor.project_docs = Some(mock.clone());
-    let result = actor
-        .write_document(
-            filing_request("first", None, None),
-            filing_origin(StageFiling::InProjectDocs),
-        )
-        .await;
-    let DocumentsResponse::TicketDocumentFiled { document_id, .. } = actor
-        .finish_filing(TicketId("ticket".into()), result)
-        .await
-        .unwrap()
-    else {
-        panic!("unexpected response")
-    };
-    assert!(matches!(
-        receiver.recv().await,
-        Some(DocumentsBroadcast::DocumentsChanged { .. })
-    ));
-    *mock.failure.lock().unwrap() = Some(kea::KnowledgeError::VaultUnavailable {
-        vault_id: "project".into(),
-        message: "unavailable".into(),
-    });
-    let result = actor
-        .write_document(
-            filing_request("second", Some(document_id), Some(1)),
-            filing_origin(StageFiling::WithTicket),
-        )
-        .await;
-    assert!(
-        actor
-            .finish_filing(TicketId("ticket".into()), result)
-            .await
-            .is_err()
-    );
-    assert!(matches!(
-        receiver.recv().await,
-        Some(DocumentsBroadcast::DocumentsChanged { .. })
-    ));
-    let conn = connection(&actor).await;
-    let mut rows = conn
-        .query(
-            "SELECT latest_write_outcome FROM ticket_documents WHERE id = ?1",
-            (document_id.0.to_string(),),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        rows.next()
-            .await
-            .unwrap()
-            .unwrap()
-            .get::<String>(0)
-            .unwrap(),
-        "failed"
-    );
-}
-
 #[tokio::test]
 async fn reader_compares_only_versions_of_the_selected_document() {
-    use crate::documents::StageFiling;
     use crate::documents::messages::DocumentsResponse;
     let (_directory, actor) = setup().await;
     prepare_filing(&actor, true).await;
     let DocumentsResponse::TicketDocumentFiled { document_id, .. } = actor
-        .write_document(
-            filing_request("first", None, None),
-            filing_origin(StageFiling::WithTicket),
-        )
+        .write_document(filing_request("first", None, None), filing_origin())
         .await
         .unwrap()
     else {
         panic!("unexpected response")
     };
     actor
-        .write_document(
-            filing_request("second", Some(document_id), Some(1)),
-            filing_origin(StageFiling::WithTicket),
-        )
+        .write_document(filing_request("second", Some(document_id), Some(1)), filing_origin())
         .await
         .unwrap();
     let DocumentsResponse::TicketDocumentFiled { document_id: other, .. } = actor
-        .write_document(
-            filing_request("other", None, None),
-            filing_origin(StageFiling::WithTicket),
-        )
+        .write_document(filing_request("other", None, None), filing_origin())
         .await
         .unwrap()
     else {
@@ -1015,7 +652,7 @@ async fn reader_compares_only_versions_of_the_selected_document() {
 
 #[tokio::test]
 async fn project_matrix_keeps_absent_slots_distinct_from_empty_and_counts_all_cells() {
-    use crate::documents::{BundlePinState, StageFiling};
+    use crate::documents::BundlePinState;
     let (_directory, actor) = setup().await;
     prepare_filing(&actor, true).await;
     let conn = connection(&actor).await;
@@ -1029,17 +666,11 @@ async fn project_matrix_keeps_absent_slots_distinct_from_empty_and_counts_all_ce
     .unwrap();
     conn.execute("INSERT INTO ticket_bundle_slots (ticket_id, kind, enabled, description, repeats, position) VALUES ('other', 'different', 1, '', 0, 0)", ()).await.unwrap();
     actor
-        .write_document(
-            filing_request("1234", None, None),
-            filing_origin(StageFiling::WithTicket),
-        )
+        .write_document(filing_request("1234", None, None), filing_origin())
         .await
         .unwrap();
     actor
-        .write_document(
-            filing_request("12345678", None, None),
-            filing_origin(StageFiling::WithTicket),
-        )
+        .write_document(filing_request("12345678", None, None), filing_origin())
         .await
         .unwrap();
     let rows = actor
@@ -1064,15 +695,11 @@ async fn project_matrix_keeps_absent_slots_distinct_from_empty_and_counts_all_ce
 
 #[tokio::test]
 async fn a_document_from_another_ticket_is_not_visible() {
-    use crate::documents::StageFiling;
     use crate::documents::messages::DocumentsResponse;
     let (_directory, actor) = setup().await;
     prepare_filing(&actor, true).await;
     let DocumentsResponse::TicketDocumentFiled { document_id, .. } = actor
-        .write_document(
-            filing_request("private", None, None),
-            filing_origin(StageFiling::WithTicket),
-        )
+        .write_document(filing_request("private", None, None), filing_origin())
         .await
         .unwrap()
     else {
@@ -1087,7 +714,7 @@ async fn a_document_from_another_ticket_is_not_visible() {
     .await
     .unwrap();
     conn.execute("INSERT INTO ticket_bundle_slots (ticket_id, kind, enabled, description, repeats, position) VALUES ('other', 'plan', 1, '', 1, 0)", ()).await.unwrap();
-    let mut origin = filing_origin(StageFiling::WithTicket);
+    let mut origin = filing_origin();
     origin.ticket_id = TicketId("other".into());
     assert!(matches!(
         actor
@@ -1099,30 +726,23 @@ async fn a_document_from_another_ticket_is_not_visible() {
 
 #[tokio::test]
 async fn filing_rejects_empty_and_oversized_content() {
-    use crate::documents::StageFiling;
     let (_directory, actor) = setup().await;
     assert!(matches!(
         actor
-            .write_document(filing_request("  ", None, None), filing_origin(StageFiling::WithTicket))
+            .write_document(filing_request("  ", None, None), filing_origin())
             .await,
         Err(DocumentsError::ContentEmpty)
     ));
     assert!(matches!(
         actor
-            .write_document(
-                filing_request(&"x".repeat(1_048_577), None, None),
-                filing_origin(StageFiling::WithTicket)
-            )
+            .write_document(filing_request(&"x".repeat(1_048_577), None, None), filing_origin())
             .await,
         Err(DocumentsError::ContentTooLarge)
     ));
     prepare_filing(&actor, false).await;
     assert!(
         actor
-            .write_document(
-                filing_request(&"x".repeat(1_048_576), None, None),
-                filing_origin(StageFiling::WithTicket)
-            )
+            .write_document(filing_request(&"x".repeat(1_048_576), None, None), filing_origin())
             .await
             .is_ok()
     );
@@ -1130,7 +750,6 @@ async fn filing_rejects_empty_and_oversized_content() {
 
 #[tokio::test]
 async fn attributed_failure_broadcasts_change() {
-    use crate::documents::StageFiling;
     use crate::documents::messages::DocumentsBroadcast;
     let directory = tempfile::tempdir().unwrap();
     let (sender, mut receiver) = mpsc::channel(16);
@@ -1138,7 +757,7 @@ async fn attributed_failure_broadcasts_change() {
     let result = actor
         .handle_message(DocumentsRequestPayload::AttributedFiling {
             payload: Box::new(filing_request("body", None, None)),
-            attribution: filing_origin(StageFiling::WithTicket),
+            attribution: filing_origin(),
         })
         .await;
     assert!(result.is_err());
@@ -1175,87 +794,13 @@ fn filing_rejects_archived_and_inactive_tickets() {
     ));
     assert!(guard_ticket(false, TicketState::Active).is_ok());
 }
-
-#[test]
-fn project_write_failure_preserves_recorded_version_and_knowledge_identity() {
-    let error = DocumentsError::ProjectWriteFailed {
-        version: 2,
-        source: ProjectDocsError::Knowledge(kea::KnowledgeError::KnowledgeNotFound {
-            backend: "vault".into(),
-            identifier: "tickets/ticket/plan.md".into(),
-        }),
-    };
-    assert_eq!(error.rpc_code(), "KnowledgeNotFound");
-    assert!(matches!(
-        error,
-        DocumentsError::ProjectWriteFailed {
-            version: 2,
-            source: ProjectDocsError::Knowledge(kea::KnowledgeError::KnowledgeNotFound { .. })
-        }
-    ));
-}
-
-#[tokio::test]
-async fn project_vault_lookup_failure_retains_version_and_rpc_code() {
-    use crate::documents::{StageFiling, project_docs::ProjectDocsWriter};
-    use crate::project::ProjectError;
-    use aves::runtime::GeneratedCallError;
-
-    struct FailedVaultLookup;
-
-    #[async_trait::async_trait]
-    impl ProjectDocsWriter for FailedVaultLookup {
-        async fn vault_root(&self, _: &str) -> Result<(String, std::path::PathBuf), ProjectDocsError> {
-            let error: GeneratedCallError<ProjectError> = GeneratedCallError::InputClosed;
-            Err(ProjectDocsError::Project(error.into()))
-        }
-
-        async fn create(&self, _: String, _: kea::VaultCreateKnowledgeRequest) -> Result<String, ProjectDocsError> {
-            panic!("vault lookup must precede create")
-        }
-
-        async fn update(&self, _: String, _: kea::VaultUpdateKnowledgeRequest) -> Result<(), ProjectDocsError> {
-            panic!("vault lookup must precede update")
-        }
-    }
-
-    let (_directory, mut actor) = setup().await;
-    prepare_filing(&actor, false).await;
-    actor.project_docs = Some(std::sync::Arc::new(FailedVaultLookup));
-    let error = actor
-        .write_document(
-            filing_request("first", None, None),
-            filing_origin(StageFiling::InProjectDocs),
-        )
-        .await
-        .unwrap_err();
-
-    assert_eq!(error.rpc_code(), "project_vault_lookup_failed");
-    assert!(matches!(
-        error,
-        DocumentsError::ProjectWriteFailed {
-            version: 1,
-            source: ProjectDocsError::Project(ProjectError::ChannelSend),
-        }
-    ));
-    let conn = connection(&actor).await;
-    let mut rows = conn
-        .query("SELECT current_version, latest_write_outcome FROM ticket_documents", ())
-        .await
-        .unwrap();
-    let row = rows.next().await.unwrap().unwrap();
-    assert_eq!(row.get::<i64>(0).unwrap(), 1);
-    assert_eq!(row.get::<String>(1).unwrap(), "failed");
-}
-
 #[tokio::test]
 async fn filing_rejects_missing_unavailable_unknown_and_disabled_slots() {
-    use crate::documents::StageFiling;
     let (_directory, actor) = setup().await;
     let conn = connection(&actor).await;
     seed_ticket(&conn).await;
     let request = || filing_request("content", None, None);
-    let origin = || filing_origin(StageFiling::WithTicket);
+    let origin = || filing_origin();
     assert!(matches!(
         actor.write_document(request(), origin()).await,
         Err(DocumentsError::NoSchemaSlots)
@@ -1316,7 +861,7 @@ mod filing_forwarder_tests {
     use super::filing_request;
     use crate::documents::forwarder::{StageResolver, attribute_filing};
     use crate::documents::messages::DocumentsRequestPayload;
-    use crate::documents::{DocumentsError, StageFiling, UnresolvedSessionClass};
+    use crate::documents::{DocumentsError, UnresolvedSessionClass};
     use crate::ticket::{SessionStageResolution, TicketId};
 
     const SESSION: &str = "00000000-0000-4000-8000-000000000001";
@@ -1398,7 +943,6 @@ mod filing_forwarder_tests {
             resolution: SessionStageResolution::Resolved {
                 ticket_id: TicketId("resolved-ticket".into()),
                 stage_number: 7,
-                filing: StageFiling::InProjectDocs,
             },
             calls: AtomicUsize::new(0),
         };
@@ -1416,7 +960,6 @@ mod filing_forwarder_tests {
         assert!(matches!(*payload, DocumentsRequestPayload::FileTicketDocument { .. }));
         assert_eq!(attribution.ticket_id.0, "resolved-ticket");
         assert_eq!(attribution.stage_number, 7);
-        assert_eq!(attribution.filing, StageFiling::InProjectDocs);
         assert_eq!(attribution.session_id, SESSION);
         assert_eq!(attribution.provider, "provider");
         assert_eq!(attribution.agent, "agent");
@@ -1428,7 +971,6 @@ mod filing_forwarder_tests {
             resolution: SessionStageResolution::Resolved {
                 ticket_id: TicketId("ticket".into()),
                 stage_number: 1,
-                filing: StageFiling::WithTicket,
             },
             calls: AtomicUsize::new(0),
         };
@@ -1449,11 +991,11 @@ mod filing_forwarder_tests {
 
 #[tokio::test]
 async fn revised_bundle_summary_uses_current_version_attribution() {
-    use crate::documents::{StageFiling, messages::DocumentsResponse};
+    use crate::documents::messages::DocumentsResponse;
 
     let (_directory, actor) = setup().await;
     prepare_filing(&actor, false).await;
-    let mut first_origin = filing_origin(StageFiling::WithTicket);
+    let mut first_origin = filing_origin();
     first_origin.agent = "agent-a".into();
     first_origin.provider = "provider-a".into();
     first_origin.session_id = "session-a".into();
@@ -1466,7 +1008,7 @@ async fn revised_bundle_summary_uses_current_version_attribution() {
     };
     assert_eq!(version, 1);
 
-    let mut second_origin = filing_origin(StageFiling::InProjectDocs);
+    let mut second_origin = filing_origin();
     second_origin.agent = "agent-b".into();
     second_origin.provider = "provider-b".into();
     second_origin.session_id = "session-b".into();
@@ -1485,7 +1027,6 @@ async fn revised_bundle_summary_uses_current_version_attribution() {
     assert_eq!(document.filer_agent, "agent-b");
     assert_eq!(document.filer_provider, "provider-b");
     assert_eq!(document.stage_number, 2);
-    assert_eq!(document.filing_location, StageFiling::WithTicket);
 
     let conn = connection(&actor).await;
     let mut rows = conn

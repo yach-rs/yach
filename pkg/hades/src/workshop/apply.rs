@@ -8,7 +8,7 @@ use aves::runtime::ServiceReader;
 use thiserror::Error;
 
 use crate::project::ProjectSudoService;
-use crate::todo::TodoError;
+use crate::tasks::TaskError;
 use crate::user::WorkshopRoom;
 
 pub(super) use super::types::AppliedTarget;
@@ -42,9 +42,9 @@ pub(super) enum ApplyFailure {
     #[error("A selected permission set is unavailable for this project")]
     UnknownPermissionSet,
     #[error("Workshop response could not be received")]
-    TodoEligibilityReadFailed(#[source] TodoError),
-    #[error("This phase set's todo schemas are not attached to this project")]
-    TodoSchemasUnattached,
+    TaskEligibilityReadFailed(#[source] TaskError),
+    #[error("This phase set's task schemas are not attached to this project")]
+    TaskSchemasUnattached,
     // --- terrain apply (subtask 12) ---
     #[error("Workshop input is invalid")]
     InvalidTerrain,

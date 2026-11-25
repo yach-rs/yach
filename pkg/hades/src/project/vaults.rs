@@ -8,7 +8,7 @@ use kea::{
 
 use super::actor::Actor;
 use super::messages::ProjectResponse;
-use super::types::ProjectError;
+use super::types::{ProjectError, ProjectMachineKind};
 use crate::utils::database::open_local_db;
 
 const GET_VAULT: &str = include_str!("queries/project_vault.sql");
@@ -89,6 +89,9 @@ impl Actor {
         let row = rows.next().await?.ok_or(ProjectError::NotFound)?;
         let root: Option<String> = row.get(0)?;
         let configured: Option<String> = row.get(1)?;
+        if row.get::<String>(2)? == "yach_agent" {
+            return Err(ProjectError::AgentProjectHasNoVault);
+        }
         let root = root.ok_or(ProjectError::LocalRootMissing)?;
         resolve_root(Path::new(&root), configured.as_deref().map(Path::new))
     }
@@ -112,6 +115,9 @@ impl Actor {
             .load_project(project_id)
             .await?
             .ok_or(ProjectError::NotFound)?;
+        if project.machine_kind == ProjectMachineKind::YachAgent {
+            return Err(ProjectError::AgentProjectHasNoVault);
+        }
         resolve_root(project.local_root()?, root.as_deref())?;
         let root = root
             .as_deref()
@@ -129,6 +135,7 @@ impl Actor {
     pub(super) async fn register_project_vault_best_effort(&self, project_id: &str) {
         let root = match self.vault_root(project_id).await {
             Ok(root) => root,
+            Err(ProjectError::AgentProjectHasNoVault) => return,
             Err(error) => {
                 tracing::warn!(%project_id, %error, "project vault registration deferred");
                 return;

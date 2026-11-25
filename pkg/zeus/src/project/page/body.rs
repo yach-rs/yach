@@ -103,7 +103,6 @@ impl ProjectView {
                     crate::project::context::Section::Docs => self.context_docs.clone().into_any_element(),
                     crate::project::context::Section::Planning => self.context_planning.clone().into_any_element(),
                     crate::project::context::Section::Bundles => self.context_bundles.clone().into_any_element(),
-                    crate::project::context::Section::Gaps => self.context_gaps.clone().into_any_element(),
                     crate::project::context::Section::Instructions => {
                         self.context_instructions.clone().into_any_element()
                     }

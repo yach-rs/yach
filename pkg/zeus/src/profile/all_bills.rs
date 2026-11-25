@@ -56,7 +56,7 @@ impl AlbumSlot {
             Self::Bill02r => Some(BillNumber::Bill02r),
             Self::Bill02c => Some(BillNumber::Bill02c),
             Self::Workshop(0) => Some(BillNumber::Bill03Stages),
-            Self::Workshop(1) => Some(BillNumber::Bill03Tasks),
+            Self::Workshop(1) => Some(BillNumber::Bill03Routines),
             Self::Workshop(2) => Some(BillNumber::Bill03Publication),
             Self::Workshop(3) => Some(BillNumber::Bill03Context),
             Self::Workshop(4) => Some(BillNumber::Bill03Terrain),

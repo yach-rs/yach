@@ -94,7 +94,7 @@ fn section_label(section: ProjectFlyoverSection) -> &'static str {
         ProjectFlyoverSection::Readiness => labels::FLYOVER_READINESS,
         ProjectFlyoverSection::Changes => labels::FLYOVER_CHANGES,
         ProjectFlyoverSection::Actors => labels::FLYOVER_ACTORS,
-        ProjectFlyoverSection::Tasks => labels::TASKS,
+        ProjectFlyoverSection::Tasks => labels::ROUTINES,
     }
 }
 

@@ -2,8 +2,8 @@ use gpui::{Context, EventEmitter, IntoElement, ParentElement as _, Render, Style
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::ButtonVariants as _};
 use hades::documents::{
     BundlePinState, DocumentSummary, DocumentsBroadcast, GetTicketBundleInput, GetTicketDocumentInput,
-    ReadTicketDocumentVersionsInput, StageFiling, TicketBundle, WriteOutcome, dispatch_get_ticket_bundle,
-    dispatch_get_ticket_document, dispatch_read_ticket_document_versions,
+    ReadTicketDocumentVersionsInput, TicketBundle, dispatch_get_ticket_bundle, dispatch_get_ticket_document,
+    dispatch_read_ticket_document_versions,
 };
 use hades::ticket::TicketId;
 use hades::utils::events::YachBroadcast;
@@ -253,19 +253,7 @@ impl ContextWall {
             .versions
             .iter()
             .find(|version| version.version == reader.version);
-        let location = match document.filing_location {
-            StageFiling::WithTicket => labels::DOCUMENT_WITH_TICKET,
-            StageFiling::InProjectDocs => labels::DOCUMENT_IN_PROJECT,
-        };
-        view = view.child(versions).child(location);
-        if document.filing_location == StageFiling::InProjectDocs {
-            view = view.child(
-                document
-                    .vault_backend_id
-                    .clone()
-                    .unwrap_or_else(|| labels::DOCUMENT_PATH_UNAVAILABLE.to_owned()),
-            );
-        }
+        view = view.child(versions);
         if let Some(meta) = meta {
             view = view
                 .child(labels::bundle_filing(
@@ -275,18 +263,6 @@ impl ContextWall {
                 ))
                 .child(labels::bundle_estimate(meta.size_estimate));
         }
-        if let Some(revision) = document.last_project_revision {
-            view = view.child(labels::document_project_revision(revision));
-        }
-        view = match &document.write_outcome {
-            WriteOutcome::None => view,
-            WriteOutcome::Succeeded => view.child(labels::DOCUMENT_WRITE_SUCCEEDED),
-            WriteOutcome::Failed {
-                error: Some(error),
-                at: Some(at),
-            } => view.child(labels::document_write_failure(error, *at)),
-            WriteOutcome::Failed { .. } => view.child(labels::DOCUMENT_WRITE_FAILED),
-        };
         let title = reader.summary.title.clone();
         view = view.child(
             Button::new("document-ask-sonya")

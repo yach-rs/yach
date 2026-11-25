@@ -12,11 +12,10 @@ use thiserror::Error;
 use turso::Error as TursoError;
 use uuid::Uuid;
 
-use crate::documents::StageFiling;
+use crate::documents::BundleSlot;
 use crate::gate::GatePolicySelection;
-use crate::project::ProjectVaultSelection;
 use crate::ticket::StageWorkspace;
-use crate::todo::StageTodoSetup;
+use crate::tasks::StageTaskSetup;
 use crate::utils::error::YachError;
 
 /// The supported version of serialized room payloads.
@@ -376,17 +375,10 @@ pub struct StageStep {
     pub child: FlowDefinition,
     pub gate: GatePolicySelection,
     pub permission_set_ids: Vec<String>,
-    #[serde(default)]
-    pub todo: StageTodoSetup,
-    /// Location used for documents first filed by this stage.
-    #[serde(default, skip_serializing_if = "stage_filing_is_default")]
-    pub filing: StageFiling,
+    #[serde(default, rename = "todo")]
+    pub task: StageTaskSetup,
     #[serde(default, skip_serializing_if = "StageWorkspace::is_agent")]
     pub workspace: StageWorkspace,
-}
-
-fn stage_filing_is_default(filing: &StageFiling) -> bool {
-    *filing == StageFiling::default()
 }
 
 /// An open phase-set or context-set draft from an agent, in one or more alternative shapes.
@@ -446,12 +438,22 @@ pub struct ContextPayload {
     pub knowledge_ids: Vec<String>,
 }
 
-/// A set a stage-set draft or save carries: a phase set or a context set.
+/// A proposed context-bundle schema: its name and slots. Saving it writes a Documents bundle schema.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaPayload {
+    pub payload_version: u32,
+    pub name: String,
+    pub slots: Vec<BundleSlot>,
+}
+
+/// A set a stage-set draft or save carries: a phase set, a context set or a bundle schema.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(untagged)]
 pub enum SetPayload {
     Stages(StagePayload),
     Context(ContextPayload),
+    Schema(SchemaPayload),
 }
 
 impl SetPayload {
@@ -459,7 +461,16 @@ impl SetPayload {
     pub fn room(&self) -> WorkshopRoom {
         match self {
             Self::Stages(_) => WorkshopRoom::Stages,
-            Self::Context(_) => WorkshopRoom::Context,
+            Self::Context(_) | Self::Schema(_) => WorkshopRoom::Context,
+        }
+    }
+
+    /// The payload version every shape carries.
+    pub(crate) fn payload_version(&self) -> u32 {
+        match self {
+            Self::Stages(payload) => payload.payload_version,
+            Self::Context(payload) => payload.payload_version,
+            Self::Schema(payload) => payload.payload_version,
         }
     }
 
@@ -472,13 +483,20 @@ impl SetPayload {
                         || !payload.guidance.is_empty()
                         || !payload.knowledge_ids.is_empty())
             }
+            Self::Schema(payload) => {
+                payload.payload_version == ROOM_PAYLOAD_VERSION
+                    && !payload.name.trim().is_empty()
+                    && !payload.slots.is_empty()
+            }
         }
     }
 
-    pub(crate) fn into_room_payload(self) -> RoomPayload {
+    /// The library payload this set saves as; a schema is saved by Documents, never as Workshop work.
+    pub(crate) fn into_room_payload(self) -> Option<RoomPayload> {
         match self {
-            Self::Stages(payload) => RoomPayload::Stages(payload),
-            Self::Context(payload) => RoomPayload::Context(payload),
+            Self::Stages(payload) => Some(RoomPayload::Stages(payload)),
+            Self::Context(payload) => Some(RoomPayload::Context(payload)),
+            Self::Schema(_) => None,
         }
     }
 }
@@ -586,26 +604,6 @@ pub enum ProjectPatch {
         target: PlacementTarget,
         expected_machine: Option<MachineIssuerId>,
         machine: Option<MachineIssuerId>,
-    },
-    ContextSlot {
-        project_id: String,
-        slot_name: String,
-        expected_value: Option<Value>,
-        value: Value,
-    },
-    /// Replace the contents of a project-vault note.
-    ContextDocFix {
-        project_id: String,
-        path: String,
-        content: String,
-        title: Option<String>,
-    },
-    /// Copy a note between the personal and project vaults.
-    ContextDocPromotion {
-        project_id: String,
-        source: ProjectVaultSelection,
-        path: String,
-        target: ProjectVaultSelection,
     },
 }
 
@@ -962,8 +960,8 @@ pub enum ApplyFailureReason {
     InvalidGate,
     PermissionReadFailed,
     UnknownPermissionSet,
-    TodoEligibilityReadFailed,
-    TodoSchemasUnattached,
+    TaskEligibilityReadFailed,
+    TaskSchemasUnattached,
     InvalidTerrain,
     MachineNotAdmitted,
     InvalidPublication,

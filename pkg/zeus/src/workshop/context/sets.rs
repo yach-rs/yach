@@ -1,9 +1,11 @@
 use gpui::{
-    AppContext as _, Context, Div, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window,
-    div,
+    App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
 };
 use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::component::{Disableable as _, Sizable as _};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, button::ButtonVariants as _,
+};
 use hades::documents::estimate_tokens;
 use hades::user::WorkshopRoom;
 use hades::workshop::{
@@ -16,9 +18,12 @@ use hades::workshop::{
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+use super::{ListSegment, chips, empty_row, group, note, panel, rail_list, row, segment_button};
 use crate::application::shell::services::DomainServices;
 use crate::components::Button;
+use crate::components::layout::loading_line;
 use crate::labels::workshop as labels;
+use crate::workshop::rooms::TeamState;
 
 #[derive(Clone, Copy)]
 enum SetAction {
@@ -49,6 +54,7 @@ pub(super) struct Sets {
     compare: Option<(String, i64, i64)>,
     updating: bool,
     error: Option<String>,
+    segment: ListSegment,
 }
 
 impl Sets {
@@ -65,6 +71,7 @@ impl Sets {
             compare: None,
             updating: false,
             error: None,
+            segment: ListSegment::Live,
         }
     }
 
@@ -433,104 +440,106 @@ impl Sets {
         })
         .detach();
     }
-    fn render_drafts(&self, mut body: Div, cx: &mut Context<Self>) -> Div {
-        body = body.child(labels::STAGES_DRAFTS);
+    fn render_drafts(&self, cx: &mut Context<Self>) -> Div {
+        let mut rows = Vec::new();
         for (index, draft) in self.drafts.iter().enumerate() {
-            let draft = draft.clone();
-            let description = draft.request.clone();
+            let chosen = self
+                .form
+                .as_ref()
+                .and_then(|form| form.draft)
+                .map(|id| id.to_string())
+                == Some(draft.id.clone());
             let status = if draft.ready {
                 labels::STAGES_DRAFT_READY
             } else {
                 labels::STAGES_DRAFTING
             };
-            body = body
-                .child(
-                    Button::new(("context-draft", index))
-                        .label(description)
-                        .outline()
-                        .small()
-                        .disabled(self.updating)
-                        .on_click(cx.listener(move |view, _, window, cx| view.edit_draft(draft.clone(), window, cx))),
+            let draft = draft.clone();
+            let name = div()
+                .truncate()
+                .child(draft.request.clone())
+                .into_any_element();
+            rows.push(
+                TeamState::library_row(("context-draft", index), name, status, chosen, cx)
+                    .when(!self.updating, |row| {
+                        row.cursor_pointer().on_click(
+                            cx.listener(move |view, _, window, cx| view.edit_draft(draft.clone(), window, cx)),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
+        rail_list(rows, cx)
+    }
+
+    fn render_sets(&self, state: WorkItemState, cx: &mut Context<Self>) -> Div {
+        let Some(work) = &self.work else {
+            return div().px_3().child(loading_line(labels::FLOOR_LOADING, cx));
+        };
+        let mut rows = Vec::new();
+        for (index, item) in work
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.state == state)
+        {
+            let name = item
+                .revisions
+                .iter()
+                .find(|revision| revision.revision == item.current_revision)
+                .and_then(|revision| match &revision.payload {
+                    RoomPayload::Context(payload) => payload
+                        .instructions
+                        .lines()
+                        .find(|line| !line.trim().is_empty()),
+                    _ => None,
+                })
+                .map_or_else(
+                    || labels::CONTEXT_SET_UNTITLED.to_owned(),
+                    |line| line.trim().to_owned(),
+                );
+            let chosen =
+                self.form.as_ref().is_some_and(|form| form.draft.is_none()) && self.selected.as_ref() == Some(&item.id);
+            let meta = labels::floor_revision(&item.id, item.current_revision);
+            let item = item.clone();
+            rows.push(
+                TeamState::library_row(
+                    ("context-set", index),
+                    div().truncate().child(name).into_any_element(),
+                    meta,
+                    chosen,
+                    cx,
                 )
-                .child(status);
+                .when(!self.updating, |row| {
+                    row.cursor_pointer()
+                        .on_click(cx.listener(move |view, _, window, cx| view.edit(item.clone(), window, cx)))
+                })
+                .into_any_element(),
+            );
         }
-        body
+        rail_list(rows, cx)
     }
 
-    fn render_sets(&self, mut body: Div, cx: &mut Context<Self>) -> Div {
-        if let Some(work) = &self.work {
-            for (state, heading) in [
-                (WorkItemState::Active, labels::STAGES_SETS),
-                (WorkItemState::Archived, labels::STAGES_ARCHIVED),
-            ] {
-                body = body.child(heading);
-                for (index, item) in work
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, item)| item.state == state)
-                {
-                    let item = item.clone();
-                    body = body.child(
-                        Button::new((
-                            if state == WorkItemState::Active {
-                                "context-active"
-                            } else {
-                                "context-archived"
-                            },
-                            index,
-                        ))
-                        .label(labels::floor_revision(&item.id, item.current_revision))
-                        .outline()
-                        .small()
-                        .disabled(self.updating)
-                        .on_click(cx.listener(move |view, _, window, cx| view.edit(item.clone(), window, cx))),
-                    );
-                }
-            }
-        } else {
-            body = body.child(labels::FLOOR_LOADING);
-        }
-        body
-    }
-
-    fn render_form(&self, mut body: Div, form: &Form, cx: &mut Context<Self>) -> Div {
+    fn render_form(&self, form: &Form, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let label = |text: &'static str| div().pt_2().text_sm().text_color(muted).child(text);
         let text = [
             form.instructions.read(cx).value().to_string(),
             form.guidance.read(cx).value().to_string(),
             form.knowledge.read(cx).value().to_string(),
         ]
         .join("\n");
-        body = body
-            .child(labels::ROOM_INSTRUCTIONS)
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(label(labels::ROOM_INSTRUCTIONS))
             .child(Textarea::new(&form.instructions))
-            .child(labels::REFINED_GUIDANCE)
+            .child(label(labels::REFINED_GUIDANCE))
             .child(Textarea::new(&form.guidance))
-            .child(labels::ROOM_KNOWLEDGE)
+            .child(label(labels::ROOM_KNOWLEDGE))
             .child(Textarea::new(&form.knowledge))
-            .child(labels::context_set_estimate(estimate_tokens(&text)));
-        for (index, (id, name)) in self.projects.iter().enumerate() {
-            let id = id.clone();
-            body = body.child(
-                Button::new(("context-set-project", index))
-                    .label(name.clone())
-                    .outline()
-                    .small()
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.project = Some(id.clone());
-                        cx.notify();
-                    })),
-            );
-        }
-        if form.draft.is_some() {
-            body = body.child(
-                Button::new("context-dismiss")
-                    .label(labels::STAGES_DISMISS)
-                    .outline()
-                    .small()
-                    .disabled(self.updating)
-                    .on_click(cx.listener(|view, _, _, cx| view.dismiss(cx))),
-            );
-        }
+            .child(note(labels::context_set_estimate(estimate_tokens(&text)), cx));
+        let mut actions = div().flex().flex_wrap().items_center().gap_2().pt_3();
         let state = self
             .work
             .as_ref()
@@ -539,30 +548,8 @@ impl Sets {
                     .find(|item| Some(&item.id) == self.selected.as_ref())
             })
             .map(|item| item.state);
-        if form.draft.is_none()
-            && let (Some(id), Some(state)) = (form.item, state)
-        {
-            let actions: &[(SetAction, &str)] = match state {
-                WorkItemState::Active => &[
-                    (SetAction::Move, labels::STAGES_MOVE_TO_DRAFTS),
-                    (SetAction::Archive, labels::STAGES_ARCHIVE),
-                ],
-                WorkItemState::Archived => &[(SetAction::Restore, labels::STAGES_RESTORE)],
-                _ => &[],
-            };
-            for (index, &(action, label)) in actions.iter().enumerate() {
-                body = body.child(
-                    Button::new(("context-action", index))
-                        .label(label)
-                        .outline()
-                        .small()
-                        .disabled(self.updating)
-                        .on_click(cx.listener(move |view, _, _, cx| view.change(id, action, cx))),
-                );
-            }
-        }
         if form.draft.is_some() || state == Some(WorkItemState::Active) {
-            body = body.child(
+            actions = actions.child(
                 Button::new("context-save")
                     .label(labels::STAGES_SAVE)
                     .outline()
@@ -571,155 +558,292 @@ impl Sets {
                     .on_click(cx.listener(|view, _, _, cx| view.save(cx))),
             );
         }
-        body
+        if form.draft.is_none()
+            && let (Some(id), Some(state)) = (form.item, state)
+        {
+            let set_actions: &[(SetAction, &str)] = match state {
+                WorkItemState::Active => &[
+                    (SetAction::Move, labels::STAGES_MOVE_TO_DRAFTS),
+                    (SetAction::Archive, labels::STAGES_ARCHIVE),
+                ],
+                WorkItemState::Archived => &[(SetAction::Restore, labels::STAGES_RESTORE)],
+                _ => &[],
+            };
+            for (index, &(action, label)) in set_actions.iter().enumerate() {
+                actions = actions.child(
+                    Button::new(("context-action", index))
+                        .label(label)
+                        .ghost()
+                        .small()
+                        .disabled(self.updating)
+                        .on_click(cx.listener(move |view, _, _, cx| view.change(id, action, cx))),
+                );
+            }
+        }
+        if form.draft.is_some() {
+            actions = actions.child(
+                Button::new("context-dismiss")
+                    .label(labels::STAGES_DISMISS)
+                    .ghost()
+                    .small()
+                    .disabled(self.updating)
+                    .on_click(cx.listener(|view, _, _, cx| view.dismiss(cx))),
+            );
+        }
+        body = body.child(actions);
+        let mut projects = chips();
+        for (index, (id, name)) in self.projects.iter().enumerate() {
+            let id = id.clone();
+            projects = projects.child(
+                Button::new(("context-set-project", index))
+                    .label(name.clone())
+                    .outline()
+                    .small()
+                    .selected(self.project.as_ref() == Some(&id))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.project = Some(id.clone());
+                        cx.notify();
+                    })),
+            );
+        }
+        body.child(label(labels::CONTEXT_SET_PROJECT))
+            .child(projects)
     }
 
-    fn render_usage(&self, mut body: Div, form: &Form, cx: &mut Context<Self>) -> Div {
-        body = body.child(labels::CONTEXT_SET_USAGE);
-        if let Some(item) = self.work.as_ref().and_then(|items| {
+    fn render_usage(&self, form: &Form, cx: &mut Context<Self>) -> Div {
+        let mut rows = panel(cx);
+        let mut view = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .pt_4()
+            .child(group(labels::CONTEXT_SET_USAGE, None));
+        let Some(item) = self.work.as_ref().and_then(|items| {
             items
                 .iter()
                 .find(|item| Some(&item.id) == self.selected.as_ref())
-        }) {
-            for (index, link) in self
-                .links
+        }) else {
+            return view.child(rows.child(empty_row(labels::CONTEXT_SET_UNUSED, cx)));
+        };
+        let links: Vec<_> = self
+            .links
+            .iter()
+            .filter(|link| !link.detached && link.work_item_id == item.id)
+            .collect();
+        if links.is_empty() {
+            rows = rows.child(empty_row(labels::CONTEXT_SET_UNUSED, cx));
+        }
+        let muted = cx.theme().muted_foreground;
+        for (index, link) in links.into_iter().enumerate() {
+            let name = self
+                .projects
                 .iter()
-                .filter(|link| !link.detached && link.work_item_id == item.id)
-                .enumerate()
-            {
-                let name = self
-                    .projects
-                    .iter()
-                    .find(|(id, _)| *id == link.project_id)
-                    .map_or(link.project_id.as_str(), |(_, name)| name.as_str());
-                let mut row = div()
+                .find(|(id, _)| *id == link.project_id)
+                .map_or(link.project_id.as_str(), |(_, name)| name.as_str());
+            let behind = link
+                .last_applied_revision
+                .is_some_and(|revision| revision < item.current_revision);
+            let mut meta = [
+                match link.mode {
+                    LinkMode::Linked => labels::ROOM_LINKED,
+                    LinkMode::Copied => labels::ROOM_COPIED,
+                }
+                .to_owned(),
+                labels::project_link_status(&link.work_item_id, link.last_applied_revision, item.current_revision),
+            ]
+            .join(" · ");
+            if behind && link.mode == LinkMode::Copied {
+                meta = [meta.as_str(), " · ", labels::CONTEXT_SET_DRIFT].concat();
+            }
+            let mut line = row(cx).child(
+                div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
-                    .gap_2()
+                    .flex_col()
                     .child(name.to_owned())
-                    .child(match link.mode {
-                        LinkMode::Linked => labels::ROOM_LINKED,
-                        LinkMode::Copied => labels::ROOM_COPIED,
-                    })
-                    .child(labels::project_link_status(
-                        &link.work_item_id,
-                        link.last_applied_revision,
-                        item.current_revision,
-                    ));
-                if link
-                    .last_applied_revision
-                    .is_some_and(|revision| revision < item.current_revision)
-                {
-                    if link.mode == LinkMode::Copied {
-                        row = row.child(labels::CONTEXT_SET_DRIFT);
-                    }
-                    if let (Ok(link_id), Ok(item_id), Some(old)) = (
-                        Uuid::parse_str(&link.id),
-                        Uuid::parse_str(&item.id),
-                        link.last_applied_revision,
-                    ) {
-                        let revision = item.current_revision;
-                        let selected = item.id.clone();
-                        let project = link.project_id.clone();
-                        let copy = link.mode == LinkMode::Copied;
-                        row = row.child(
-                            Button::new(("context-compare", index))
-                                .label(labels::CONTEXT_SET_COMPARE)
-                                .outline()
-                                .small()
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.compare = Some((selected.clone(), old, revision));
-                                    cx.notify();
-                                })),
-                        );
-                        row = row.child(
-                            Button::new(("context-update-copy", index))
-                                .label(if copy {
-                                    labels::CONTEXT_SET_UPDATE_COPY
-                                } else {
-                                    labels::CONTEXT_SET_SWITCH_CURRENT
-                                })
-                                .outline()
-                                .small()
-                                .disabled(self.updating || link.pending_revision.is_some())
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.update_link(link_id, item_id, project.clone(), revision, copy, cx)
-                                })),
-                        );
-                    }
-                }
-                body = body.child(row);
-            }
-            body = self.render_link_actions(body, form, item.current_revision, cx);
-        }
-        body
-    }
-
-    fn render_link_actions(&self, mut body: Div, form: &Form, revision: i64, cx: &mut Context<Self>) -> Div {
-        if let (Some(project), Some(id)) = (&self.project, form.item) {
-            let project = project.clone();
-            let copy_project = project.clone();
-            body = body.child(
-                Button::new("context-link")
-                    .label(labels::CONTEXT_SET_LINK)
-                    .outline()
-                    .small()
-                    .on_click(cx.listener(move |view, _, _, cx| view.link(id, revision, project.clone(), false, cx))),
+                    .child(div().text_xs().text_color(muted).truncate().child(meta)),
             );
-            body = body.child(
-                Button::new("context-copy")
-                    .label(labels::CONTEXT_SET_PROMOTE)
-                    .outline()
-                    .small()
-                    .on_click(
-                        cx.listener(move |view, _, _, cx| view.link(id, revision, copy_project.clone(), true, cx)),
-                    ),
-            );
-        }
-        body
-    }
-
-    fn render_compare(&self, mut body: Div) -> Div {
-        if let Some((id, old, new)) = &self.compare
-            && let Some(item) = self
-                .work
-                .as_ref()
-                .and_then(|work| work.iter().find(|item| &item.id == id))
-        {
-            for revision in item
-                .revisions
-                .iter()
-                .filter(|revision| revision.revision == *old || revision.revision == *new)
+            if behind
+                && let (Ok(link_id), Ok(item_id), Some(old)) = (
+                    Uuid::parse_str(&link.id),
+                    Uuid::parse_str(&item.id),
+                    link.last_applied_revision,
+                )
             {
-                body = body.child(labels::floor_revision(id, revision.revision));
-                if let RoomPayload::Context(payload) = &revision.payload {
-                    body = body
-                        .child(payload.instructions.clone())
-                        .child(payload.guidance.join("\n"))
-                        .child(payload.knowledge_ids.join("\n"));
-                }
+                let revision = item.current_revision;
+                let selected = item.id.clone();
+                let project = link.project_id.clone();
+                let copy = link.mode == LinkMode::Copied;
+                line = line
+                    .child(
+                        Button::new(("context-compare", index))
+                            .label(labels::CONTEXT_SET_COMPARE)
+                            .ghost()
+                            .small()
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.compare = Some((selected.clone(), old, revision));
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new(("context-update-copy", index))
+                            .label(if copy {
+                                labels::CONTEXT_SET_UPDATE_COPY
+                            } else {
+                                labels::CONTEXT_SET_SWITCH_CURRENT
+                            })
+                            .outline()
+                            .small()
+                            .disabled(self.updating || link.pending_revision.is_some())
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.update_link(link_id, item_id, project.clone(), revision, copy, cx)
+                            })),
+                    );
             }
+            rows = rows.child(line);
         }
-        body
+        view = view.child(rows);
+        view.children(self.render_link_actions(form, item.current_revision, cx))
+    }
+
+    fn render_link_actions(&self, form: &Form, revision: i64, cx: &mut Context<Self>) -> Option<Div> {
+        let (Some(project), Some(id)) = (&self.project, form.item) else {
+            return None;
+        };
+        let project = project.clone();
+        let copy_project = project.clone();
+        Some(
+            chips()
+                .gap_2()
+                .child(
+                    Button::new("context-link")
+                        .label(labels::CONTEXT_SET_LINK)
+                        .outline()
+                        .small()
+                        .on_click(
+                            cx.listener(move |view, _, _, cx| view.link(id, revision, project.clone(), false, cx)),
+                        ),
+                )
+                .child(
+                    Button::new("context-copy")
+                        .label(labels::CONTEXT_SET_PROMOTE)
+                        .outline()
+                        .small()
+                        .on_click(
+                            cx.listener(move |view, _, _, cx| view.link(id, revision, copy_project.clone(), true, cx)),
+                        ),
+                ),
+        )
+    }
+
+    fn render_compare(&self, cx: &App) -> Option<Div> {
+        let (id, old, new) = self.compare.as_ref()?;
+        let item = self
+            .work
+            .as_ref()
+            .and_then(|work| work.iter().find(|item| &item.id == id))?;
+        let mut columns = div().flex().gap_3();
+        for revision in item
+            .revisions
+            .iter()
+            .filter(|revision| revision.revision == *old || revision.revision == *new)
+        {
+            let mut column = panel(cx)
+                .flex_1()
+                .min_w_0()
+                .gap_1()
+                .p_3()
+                .child(note(labels::floor_revision(id, revision.revision), cx));
+            if let RoomPayload::Context(payload) = &revision.payload {
+                column = column
+                    .child(payload.instructions.clone())
+                    .child(payload.guidance.join("\n"))
+                    .child(payload.knowledge_ids.join("\n"));
+            }
+            columns = columns.child(column);
+        }
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .pt_4()
+                .child(group(labels::CONTEXT_SET_COMPARE, None))
+                .child(columns),
+        )
     }
 }
 
 impl Render for Sets {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut body = div()
+        let rail = match self.segment {
+            ListSegment::Drafts => self.render_drafts(cx),
+            ListSegment::Live => self.render_sets(WorkItemState::Active, cx),
+            ListSegment::Archived => self.render_sets(WorkItemState::Archived, cx),
+        };
+        let mut detail = div().flex().flex_col().gap_2().p_3();
+        if let Some(error) = &self.error {
+            detail = detail.child(div().text_color(cx.theme().danger).child(error.clone()));
+        }
+        detail = if let Some(form) = &self.form {
+            detail
+                .child(self.render_form(form, cx))
+                .child(self.render_usage(form, cx))
+                .children(self.render_compare(cx))
+        } else {
+            detail.child(note(labels::CONTEXT_SET_SELECT, cx))
+        };
+        let counts = self.work.as_ref().map(|work| {
+            [WorkItemState::Active, WorkItemState::Archived]
+                .map(|state| work.iter().filter(|item| item.state == state).count())
+        });
+        let [live, archived] = counts.unwrap_or_default();
+        let mut tabs = div().flex().items_center();
+        for (segment, count) in [
+            (ListSegment::Live, live),
+            (ListSegment::Drafts, self.drafts.len()),
+            (ListSegment::Archived, archived),
+        ] {
+            tabs = tabs.child(
+                segment_button("context-sets", segment, count, self.segment == segment).on_click(cx.listener(
+                    move |view, _, _, cx| {
+                        if view.segment != segment {
+                            view.segment = segment;
+                            view.form = None;
+                            view.selected = None;
+                            view.compare = None;
+                            cx.notify();
+                        }
+                    },
+                )),
+            );
+        }
+        div()
             .flex()
             .flex_col()
-            .gap_2()
-            .child(labels::ROOM_YOUR_CONTEXT);
-        if let Some(error) = &self.error {
-            body = body.child(error.clone());
-        }
-        body = self.render_drafts(body, cx);
-        body = self.render_sets(body, cx);
-        if let Some(form) = &self.form {
-            body = self.render_form(body, form, cx);
-            body = self.render_usage(body, form, cx);
-            body = self.render_compare(body);
-        }
-        body
+            .flex_1()
+            .min_h_0()
+            .gap_3()
+            .child(tabs)
+            .child(
+                div()
+                    .flex()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .child(TeamState::library_rail("context-sets-rail".into(), rail, cx))
+                    .child(
+                        div()
+                            .id("context-sets-detail")
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_y_scroll()
+                            .child(detail),
+                    ),
+            )
     }
 }

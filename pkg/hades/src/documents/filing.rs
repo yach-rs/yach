@@ -6,8 +6,7 @@ use uuid::Uuid;
 use super::actor::DocumentsActor;
 use super::estimate::estimate_tokens;
 use super::messages::{DocumentsRequestPayload, DocumentsResponse};
-use super::project_docs::ProjectDocumentWrite;
-use super::types::{DocumentId, DocumentsError, FilingAttribution, StageFiling};
+use super::types::{DocumentId, DocumentsError, FilingAttribution};
 use crate::ticket::{GetTicketDetailInput, TicketState, dispatch_get_ticket_detail};
 use crate::utils::database::open_local_db;
 
@@ -106,18 +105,17 @@ impl DocumentsActor {
 
         let id = document_id.unwrap_or_else(|| DocumentId(Uuid::new_v4()));
         let id_string = id.0.to_string();
-        let (version, location) = if document_id.is_some() {
+        let version = if document_id.is_some() {
             let mut rows = tx
                 .query(EXISTING, (id_string.as_str(), ticket, kind.as_str()))
                 .await?;
             let row = rows.next().await?.ok_or(DocumentsError::DocumentNotFound)?;
             let current: i64 = row.get(0)?;
-            let location: String = row.get(1)?;
             drop(rows);
             if expected_version != Some(current) {
                 return Err(DocumentsError::VersionStale);
             }
-            (current.checked_add(1).ok_or(DocumentsError::VersionStale)?, location)
+            current.checked_add(1).ok_or(DocumentsError::VersionStale)?
         } else {
             if repeats == 0 {
                 let mut rows = tx.query(COUNT, (ticket, kind.as_str())).await?;
@@ -126,14 +124,7 @@ impl DocumentsActor {
                     return Err(DocumentsError::SlotNotRepeatable);
                 }
             }
-            (
-                1,
-                match attribution.filing {
-                    StageFiling::WithTicket => "with_ticket",
-                    StageFiling::InProjectDocs => "in_project_docs",
-                }
-                .to_owned(),
-            )
+            1
         };
         let now = Utc::now().timestamp_millis();
         let excerpt: String = content.chars().take(280).collect();
@@ -148,7 +139,6 @@ impl DocumentsActor {
                     kind.as_str(),
                     title.as_str(),
                     content_type_json.as_str(),
-                    location.as_str(),
                     attribution.agent.as_str(),
                     attribution.provider.as_str(),
                     attribution.session_id.as_str(),
@@ -204,21 +194,6 @@ impl DocumentsActor {
             return Err(DocumentsError::VersionStale);
         }
         tx.commit().await?;
-        if location == "in_project_docs" {
-            self.project_docs_after_write(
-                ProjectDocumentWrite {
-                    ticket: &attribution.ticket_id,
-                    id,
-                    version,
-                    kind,
-                    title,
-                    content,
-                    content_type,
-                },
-                document_id.is_none(),
-            )
-            .await?;
-        }
         Ok(DocumentsResponse::TicketDocumentFiled {
             document_id: id,
             version,

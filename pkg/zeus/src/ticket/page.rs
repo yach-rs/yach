@@ -12,7 +12,7 @@ use gpui_kit::component::{
 use tokio::sync::watch;
 
 use super::context_wall::{ContextEvent, ContextWall};
-use super::todos::TodoGraph;
+use super::tasks::TaskGraph;
 use super::upcoming_stages::UpcomingStages;
 
 use crate::components::project_store::ProjectStore;
@@ -24,7 +24,7 @@ use hades::ticket::{
     RenameTicketInput, SequenceDefinition, Ticket, TicketDetail, TicketEntry, TicketError, TicketId, TicketState,
     dispatch_get_ticket_detail, dispatch_launch_current_stage, dispatch_rename_stage, dispatch_rename_ticket,
 };
-use hades::todo::{ListStageTodosInput, TodoBroadcast, dispatch_list_stage_todos};
+use hades::tasks::{ListStageTasksInput, TaskBroadcast, dispatch_list_stage_tasks};
 use hades::user::{GetUserStateInput, dispatch_get_user_state};
 use hades::utils::events::YachBroadcast;
 use hades::workshop::{LinkMode, ListWorkshopLinksInput, dispatch_list_workshop_links};
@@ -101,9 +101,9 @@ pub(crate) struct TicketPage {
     _session_observer: Subscription,
     /// Editor for the stages that have not started, shown on the Changes tab.
     upcoming: Entity<UpcomingStages>,
-    todos: TodoGraph,
-    todo_generation: u64,
-    _todo_watch: Task<()>,
+    tasks: TaskGraph,
+    task_generation: u64,
+    _task_watch: Task<()>,
     _watch: Task<()>,
 }
 
@@ -231,17 +231,17 @@ impl TicketPage {
         let upcoming = cx.new(|_| UpcomingStages::new(domains.clone()));
         let mut events = domains.subscribe();
         let watched_ticket = ticket_id.clone();
-        let todo_watch = cx.spawn(async move |weak, cx| {
+        let task_watch = cx.spawn(async move |weak, cx| {
             loop {
                 let refresh = match events.recv().await {
-                    Ok(YachBroadcast::Todo(TodoBroadcast::TodosChanged { ticket_id })) => ticket_id == watched_ticket,
+                    Ok(YachBroadcast::Task(TaskBroadcast::TasksChanged { ticket_id })) => ticket_id == watched_ticket,
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     _ => false,
                 };
                 if refresh
                     && weak
-                        .update(cx, |page: &mut Self, cx| page.refresh_todos(cx))
+                        .update(cx, |page: &mut Self, cx| page.refresh_tasks(cx))
                         .is_err()
                 {
                     break;
@@ -295,9 +295,9 @@ impl TicketPage {
             _canvas_events: canvas_events,
             _session_observer: session_observer,
             upcoming,
-            todos: TodoGraph::new(),
-            todo_generation: 0,
-            _todo_watch: todo_watch,
+            tasks: TaskGraph::new(),
+            task_generation: 0,
+            _task_watch: task_watch,
             _watch: watch,
         };
         page.refresh(cx);
@@ -395,12 +395,12 @@ impl TicketPage {
         }
         let requests = self.domains.requests.clone();
         let ticket_id = self.ticket_id.clone();
-        let task = self
+        let spawned = self
             .domains
             .runtime
             .spawn(async move { dispatch_rename_ticket(&requests, RenameTicketInput { ticket_id, title }).await });
         cx.spawn(async move |weak, cx| {
-            if matches!(task.await, Ok(Ok(_))) {
+            if matches!(spawned.await, Ok(Ok(_))) {
                 let _ = weak.update(cx, |page, cx| page.refresh(cx));
             }
         })
@@ -524,7 +524,7 @@ impl TicketPage {
         };
         let ticket_id = self.ticket_id.clone();
         let launch_ticket = ticket_id.clone();
-        let task = self.domains.runtime.spawn(async move {
+        let spawned = self.domains.runtime.spawn(async move {
             dispatch_launch_current_stage(
                 &requests,
                 LaunchCurrentStageInput {
@@ -534,7 +534,7 @@ impl TicketPage {
             .await
         });
         cx.spawn_in(window, async move |weak, cx| {
-            let result = task.await;
+            let result = spawned.await;
             let needs_approval = matches!(&result, Ok(Err(TicketError::SetupNotApproved)));
             let error = match result {
                 Ok(Ok(_)) => None,
@@ -568,12 +568,12 @@ impl TicketPage {
             stage_number,
             name,
         };
-        let task = self
+        let spawned = self
             .domains
             .runtime
             .spawn(async move { dispatch_rename_stage(&requests, input).await });
         cx.spawn(async move |weak, cx| {
-            let succeeded = matches!(task.await, Ok(Ok(_)));
+            let succeeded = matches!(spawned.await, Ok(Ok(_)));
             let _ = weak.update(cx, |page, cx| {
                 if succeeded {
                     page.refresh(cx);
@@ -592,7 +592,7 @@ impl TicketPage {
         let requests = self.domains.requests.clone();
         let ticket_id = self.ticket_id.clone();
         let domains = self.domains.clone();
-        let task = self.domains.runtime.spawn(async move {
+        let spawned = self.domains.runtime.spawn(async move {
             let detail = dispatch_get_ticket_detail(&requests, GetTicketDetailInput { ticket_id }).await;
             let linked_context = if let Ok(output) = &detail {
                 dispatch_list_workshop_links(
@@ -618,7 +618,7 @@ impl TicketPage {
             (detail, machine, certification, linked_context)
         });
         cx.spawn(async move |weak, cx| {
-            let result = task.await;
+            let result = spawned.await;
             let _ = weak.update(cx, |page, cx| {
                 if generation != page.generation {
                     return;
@@ -695,10 +695,10 @@ impl TicketPage {
                         if page.detail.as_ref().is_some_and(|previous| {
                             previous.view.ticket.current_stage != detail.view.ticket.current_stage
                         }) {
-                            page.todos.set(None);
+                            page.tasks.set(None);
                         }
                         page.detail = Some(detail);
-                        page.refresh_todos(cx);
+                        page.refresh_tasks(cx);
                         page.failed = false;
                         if let Some(panel) = &page.share_panel {
                             panel.update(cx, |panel, cx| panel.set_detail(panel_detail, cx));
@@ -719,7 +719,7 @@ impl TicketPage {
                         page.machine = None;
                         page.certification = machine_row::CertificationFacts::default();
                         page.detail = None;
-                        page.refresh_todos(cx);
+                        page.refresh_tasks(cx);
                         page.failed = true;
                     }
                 }
@@ -729,10 +729,10 @@ impl TicketPage {
         .detach();
     }
 
-    fn refresh_todos(&mut self, cx: &mut Context<Self>) {
-        self.todo_generation = self.todo_generation.wrapping_add(1);
-        let generation = self.todo_generation;
-        // The todos follow the selected phase, falling back to the current one.
+    fn refresh_tasks(&mut self, cx: &mut Context<Self>) {
+        self.task_generation = self.task_generation.wrapping_add(1);
+        let generation = self.task_generation;
+        // The tasks follow the selected phase, falling back to the current one.
         let shown = self.selected.as_ref().map(|selected| selected.stage_number);
         let stage = self.detail.as_ref().and_then(|detail| {
             let ticket = &detail.view.ticket;
@@ -749,16 +749,16 @@ impl TicketPage {
                 .map(|entry| entry.stage_number)
         });
         let Some(stage_number) = stage else {
-            self.todos.set(None);
+            self.tasks.set(None);
             cx.notify();
             return;
         };
         let requests = self.domains.requests.clone();
         let ticket_id = self.ticket_id.clone();
-        let task = self.domains.runtime.spawn(async move {
-            dispatch_list_stage_todos(
+        let spawned = self.domains.runtime.spawn(async move {
+            dispatch_list_stage_tasks(
                 &requests,
-                ListStageTodosInput {
+                ListStageTasksInput {
                     ticket_id,
                     stage_number,
                 },
@@ -766,14 +766,14 @@ impl TicketPage {
             .await
         });
         cx.spawn(async move |weak, cx| {
-            let result = task
+            let result = spawned
                 .await
                 .ok()
                 .and_then(Result::ok)
-                .map(|output| output.todos);
+                .map(|output| output.tasks);
             let _ = weak.update(cx, |page, cx| {
-                if page.todo_generation == generation {
-                    page.todos.set(result);
+                if page.task_generation == generation {
+                    page.tasks.set(result);
                     cx.notify();
                 }
             });
@@ -781,11 +781,11 @@ impl TicketPage {
         .detach();
     }
 
-    fn render_todos(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_tasks(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let weak = cx.weak_entity();
         let select = Rc::new(move |id, _: &mut Window, cx: &mut gpui::App| {
             let _ = weak.update(cx, |page, cx| {
-                page.todos.select(id);
+                page.tasks.select(id);
                 cx.notify();
             });
         });
@@ -799,7 +799,7 @@ impl TicketPage {
                 }
             });
         });
-        self.todos.render(self.surface, select, open, cx)
+        self.tasks.render(self.surface, select, open, cx)
     }
 
     /// Moves `step` tabs along, wrapping at either end (Ctrl+Tab, Ctrl+Shift+Tab).
@@ -828,7 +828,7 @@ impl TicketPage {
         self.sonya_generation = self.sonya_generation.wrapping_add(1);
         let generation = self.sonya_generation;
         let requests = self.domains.requests.clone();
-        let task = self.domains.runtime.spawn(async move {
+        let spawned = self.domains.runtime.spawn(async move {
             let user = dispatch_get_user_state(&requests, GetUserStateInput {})
                 .await
                 .ok()?;
@@ -847,7 +847,7 @@ impl TicketPage {
             .map(|output| output.session_id)
         });
         cx.spawn(async move |weak, cx| {
-            let result = task.await.ok().flatten();
+            let result = spawned.await.ok().flatten();
             let _ = weak.update(cx, |page, cx| {
                 if page.sonya_generation == generation {
                     page.sonya_bar.update(cx, |bar, cx| bar.bind(result, cx));
@@ -862,8 +862,8 @@ impl TicketPage {
         let changed_stage = self.selected.as_ref().map(|s| s.stage_number) != selected.as_ref().map(|s| s.stage_number);
         self.selected = selected;
         if changed_stage {
-            self.todos.set(None);
-            self.refresh_todos(cx);
+            self.tasks.set(None);
+            self.refresh_tasks(cx);
         }
         self.sync_canvas(cx);
         cx.notify();
@@ -1509,7 +1509,7 @@ impl Render for TicketPage {
                 .child(canvas)
                 .children(
                     (self.tab == Tab::Flows)
-                        .then(|| self.render_todos(cx))
+                        .then(|| self.render_tasks(cx))
                         .flatten(),
                 )
                 .when(page && self.tab == Tab::Flows && self.interactive(), |content| {

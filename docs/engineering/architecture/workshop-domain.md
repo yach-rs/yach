@@ -38,7 +38,7 @@ The Team room (`pkg/zeus/src/workshop/rooms/team/`) is a UI destination, not a s
 
 | Room | Work item payload | Trial mode |
 |---|---|---|
-| Stages | a named, ordered stage set; each stage a flow definition, gate policy, permission sets and todo setup | flow trial (one-stage sets only) |
+| Stages | a named, ordered stage set; each stage a flow definition, gate policy, permission sets and task setup | flow trial (one-stage sets only) |
 | Tasks | schedule and flow definition | flow trial (no cron firing) |
 | Publication | provider, destination, settings | read-only replay |
 | Context | instructions, guidance, knowledge ids | Corv custom leader and team |
@@ -114,7 +114,7 @@ Each room has a Bill 03 variant. Sonya submits evidence; `bill_verify.rs` checks
 
 ## Linked application
 
-Stage linking first checks todo schema eligibility through Todo's `checkTodoSetupEligibility` operation. Any issue (unknown or unattached schema or list) fails with `TodoSchemasUnattached`; a failed read fails with `TodoEligibilityReadFailed`. The Todos segment of the Phases tab (`todos_room.rs`) edits schemas and lists through Todo's public operations.
+Stage linking first checks task schema eligibility through the Tasks domain's `checkTaskSetupEligibility` operation. Any issue (unknown or unattached schema or list) fails with `TaskSchemasUnattached`; a failed read fails with `TaskEligibilityReadFailed`. The Tasks segment of the Phases tab (`tasks_room.rs`) edits schemas and lists through the Tasks domain's public operations.
 
 Accepted work reaches projects by link or copy. Each room has its own applier (`apply_*.rs`) that records an `AppliedTarget` and journals progress in `workshop_links`. Context teams are composed at launch from the linked and copied skills. See [Workshop links and adoption](../concepts/workshop-links-and-adoption.md) and [Workshop Context delivery](../concepts/workshop-context-delivery.md).
 
@@ -128,7 +128,7 @@ Accepted work reaches projects by link or copy. Each room has its own applier (`
 
 These are recorded decisions, not defects being fixed:
 
-- The phase editor's Agent row sits between Todos and Gate for phases with interactive steps (`stages_room.rs`). Accepted; not fixed.
+- The phase editor's Agent row sits between Tasks and Gate for phases with interactive steps (`stages_room.rs`). Accepted; not fixed.
 - Terrain linked placement covers stages only.
 - Refined Terrain live work is local only.
 - Plain-provider stages (subject `None`, including Just do it) get no Context, and the UI says so.
@@ -147,4 +147,4 @@ These are recorded decisions, not defects being fixed:
 - [Workshop UI rules](../../../pkg/hades/src/workshop/AGENTS.md)
 - [Publishing domain](publishing-domain.md) — publication pins and operation outcomes.
 - [User domain](user-domain.md) — Bill awards.
-- [Todo domain](todo-domain.md) — stage todo schemas, lists and eligibility at linking.
+- [Tasks domain](tasks-domain.md) — stage task schemas, lists and eligibility at linking.

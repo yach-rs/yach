@@ -7,190 +7,11 @@ use tempfile::tempdir;
 use tokio::sync::mpsc;
 
 use super::Actor;
-use crate::todo::StageTodoSetup;
+use crate::tasks::StageTaskSetup;
 use crate::user::WorkshopRoom;
 use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
 use crate::workshop::messages::{WorkshopRequestPayload, WorkshopResponse};
 use crate::workshop::types::{RoomPayload, WorkshopError};
-
-#[tokio::test]
-async fn context_document_patches_approve_or_dismiss_without_extra_calls() {
-    use crate::project::ProjectVaultSelection;
-    use crate::workshop::project_patch::{Current, PatchOwner};
-    use crate::workshop::types::{Attribution, ProjectPatch, ProjectPatchStatus};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    struct Owner(AtomicUsize);
-    #[async_trait::async_trait]
-    impl PatchOwner for Owner {
-        async fn current(&self, _: &ProjectPatch) -> Result<Current, WorkshopError> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            Ok(Current::ContextDocument)
-        }
-        async fn apply(&self, _: &ProjectPatch, _: Current) -> Result<(), WorkshopError> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        }
-    }
-    let dir = tempdir().unwrap();
-    apply_all_migrations(dir.path()).await.unwrap();
-    let actor = actor(dir.path());
-    let owner = Owner(AtomicUsize::new(0));
-    let patches = [
-        ProjectPatch::ContextDocFix {
-            project_id: "project".into(),
-            path: "note.md".into(),
-            content: "fixed".into(),
-            title: None,
-        },
-        ProjectPatch::ContextDocPromotion {
-            project_id: "project".into(),
-            source: ProjectVaultSelection::Personal,
-            path: "note.md".into(),
-            target: ProjectVaultSelection::Project,
-        },
-    ];
-    for (index, patch) in patches.into_iter().enumerate() {
-        let attribution = Attribution {
-            session_id: Some("session".into()),
-            provider: None,
-            agent: None,
-        };
-        let approved = actor
-            .propose_project_patch(
-                WorkshopRoom::Context,
-                patch.clone(),
-                "reason".into(),
-                attribution.clone(),
-            )
-            .await
-            .unwrap();
-        actor
-            .approve_project_patch_with(&owner, approved)
-            .await
-            .unwrap();
-        assert_eq!(owner.0.load(Ordering::SeqCst), (index + 1) * 2);
-        let dismissed = actor
-            .propose_project_patch(WorkshopRoom::Context, patch, "reason".into(), attribution)
-            .await
-            .unwrap();
-        actor.dismiss_project_patch(dismissed).await.unwrap();
-        assert!(matches!(
-            actor.approve_project_patch_with(&owner, dismissed).await,
-            Err(WorkshopError::InvalidTransition)
-        ));
-        assert_eq!(owner.0.load(Ordering::SeqCst), (index + 1) * 2);
-        let rows = actor
-            .list_project_patches(Some("project"), None)
-            .await
-            .unwrap();
-        assert!(
-            rows.iter()
-                .any(|row| row.id == approved && matches!(row.status, ProjectPatchStatus::Applied))
-        );
-        assert!(
-            rows.iter()
-                .any(|row| row.id == dismissed && matches!(row.status, ProjectPatchStatus::Dismissed))
-        );
-    }
-}
-
-#[tokio::test]
-async fn context_document_patch_validation_rejects_unsafe_proposals() {
-    use crate::project::ProjectVaultSelection;
-    use crate::workshop::types::{Attribution, ProjectPatch};
-
-    let dir = tempdir().unwrap();
-    apply_all_migrations(dir.path()).await.unwrap();
-    let actor = actor(dir.path());
-    let attribution = Attribution {
-        session_id: None,
-        provider: None,
-        agent: None,
-    };
-    for path in ["", "/absolute.md", "../escape.md", "folder/../escape.md"] {
-        let patch = ProjectPatch::ContextDocFix {
-            project_id: "project".into(),
-            path: path.into(),
-            content: "text".into(),
-            title: None,
-        };
-        assert!(matches!(
-            actor
-                .propose_project_patch(WorkshopRoom::Context, patch, "reason".into(), attribution.clone())
-                .await,
-            Err(WorkshopError::InvalidInput)
-        ));
-    }
-    let patch = ProjectPatch::ContextDocFix {
-        project_id: "project".into(),
-        path: "note.md".into(),
-        content: "x".repeat(1024 * 1024 + 1),
-        title: None,
-    };
-    assert!(matches!(
-        actor
-            .propose_project_patch(WorkshopRoom::Context, patch, "reason".into(), attribution.clone())
-            .await,
-        Err(WorkshopError::InvalidInput)
-    ));
-    let patch = ProjectPatch::ContextDocPromotion {
-        project_id: "project".into(),
-        source: ProjectVaultSelection::Project,
-        path: "note.md".into(),
-        target: ProjectVaultSelection::Project,
-    };
-    assert!(matches!(
-        actor
-            .propose_project_patch(WorkshopRoom::Context, patch, "reason".into(), attribution)
-            .await,
-        Err(WorkshopError::InvalidInput)
-    ));
-}
-
-#[tokio::test]
-async fn failed_context_document_patch_records_failed_status() {
-    use crate::workshop::project_patch::{Current, PatchOwner};
-    use crate::workshop::types::{Attribution, ProjectPatch, ProjectPatchStatus};
-
-    struct FailingOwner;
-    #[async_trait::async_trait]
-    impl PatchOwner for FailingOwner {
-        async fn current(&self, _: &ProjectPatch) -> Result<Current, WorkshopError> {
-            Ok(Current::ContextDocument)
-        }
-        async fn apply(&self, _: &ProjectPatch, _: Current) -> Result<(), WorkshopError> {
-            Err(WorkshopError::InvalidInput)
-        }
-    }
-    let dir = tempdir().unwrap();
-    apply_all_migrations(dir.path()).await.unwrap();
-    let actor = actor(dir.path());
-    let patch = ProjectPatch::ContextDocFix {
-        project_id: "project".into(),
-        path: "note.md".into(),
-        content: "text".into(),
-        title: None,
-    };
-    let attribution = Attribution {
-        session_id: None,
-        provider: None,
-        agent: None,
-    };
-    let id = actor
-        .propose_project_patch(WorkshopRoom::Context, patch, "reason".into(), attribution)
-        .await
-        .unwrap();
-    assert!(matches!(
-        actor.approve_project_patch_with(&FailingOwner, id).await,
-        Err(WorkshopError::InvalidInput)
-    ));
-    let rows = actor
-        .list_project_patches(Some("project"), Some(ProjectPatchStatus::Failed))
-        .await
-        .unwrap();
-    assert!(rows.iter().any(|row| row.id == id));
-}
 
 #[tokio::test]
 async fn context_launch_is_recorded_before_session_and_retry_is_idempotent() {
@@ -266,15 +87,15 @@ async fn proposed_patch_is_listed_and_dismissal_blocks_approval() {
     let dir = tempdir().unwrap();
     apply_all_migrations(dir.path()).await.unwrap();
     let actor = actor(dir.path());
-    let patch = ProjectPatch::ContextSlot {
+    let patch = ProjectPatch::Profile {
         project_id: "project".into(),
-        slot_name: "slot".into(),
-        expected_value: None,
-        value: serde_json::json!(1),
+        profile_id: uuid::Uuid::nil(),
+        expected_settings: serde_json::json!({}),
+        settings: serde_json::json!({"a": 1}),
     };
     let id = actor
         .propose_project_patch(
-            WorkshopRoom::Context,
+            WorkshopRoom::Publication,
             patch,
             "why".into(),
             Attribution {
@@ -331,7 +152,7 @@ mod bill_evidence_tests {
     use crate::project::workspace::WorkspaceOwnerKind;
     use crate::publishing::OperationRecord;
     use crate::ticket::{ChildSource, SequenceDefinition, StageDefinition, TicketDetail, TicketId, WorkshopProvenance};
-    use crate::todo::StageTodoSetup;
+    use crate::tasks::StageTaskSetup;
     use crate::user::WorkshopRoom;
     use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
     use crate::workshop::bill_evidence::{BillAwards, RoomBillEvidence, award_if_needed};
@@ -430,8 +251,7 @@ mod bill_evidence_tests {
             },
             gate: GatePolicySelection::UserOpen,
             permission_set_ids: vec![],
-            todo: StageTodoSetup::Unconfigured,
-            filing: Default::default(),
+            task: StageTaskSetup::Unconfigured,
             workspace: Default::default(),
         };
         let sequence = SequenceDefinition::Stage { stage };
@@ -470,8 +290,7 @@ mod bill_evidence_tests {
                 child: flow.clone(),
                 gate: GatePolicySelection::UserOpen,
                 permission_set_ids: vec![],
-                todo: StageTodoSetup::Unconfigured,
-                filing: Default::default(),
+                task: StageTaskSetup::Unconfigured,
                 workspace: Default::default(),
             }],
         });
@@ -1109,7 +928,7 @@ async fn copied_terrain_is_available_until_unlinked() {
 async fn linked_stage_read_pins_last_applied_and_excludes_detached() {
     use crate::gate::GatePolicySelection;
     use crate::ticket::ChildSource;
-    use crate::todo::TodoSchemaId;
+    use crate::tasks::TaskSchemaId;
     use crate::workshop::types::{StagePayload, StageStep};
     use aves::flow::{FlowDefinition, FlowId};
     use serde_json::json;
@@ -1127,8 +946,8 @@ async fn linked_stage_read_pins_last_applied_and_excludes_detached() {
         graph: serde_json::from_value(json!({"version":1,"root":{"type":"Leaf","node":{"node_kind":"EchoNode","id":Uuid::from_u128(2),"label":"echo","constraints":{"runtime":{},"capabilities":[]},"data_space":{"code_paths":[],"state_paths":[]},"configuration":{},"inputs":[],"outputs":[]}}})).unwrap(),
         blackboard_defaults: json!({}), editor_metadata: json!({}), automatic_enabled: false, workspace_mappings: Vec::new(),
     };
-    let todo = StageTodoSetup::Dynamic {
-        schema_id: TodoSchemaId(Uuid::from_u128(3)),
+    let task = StageTaskSetup::Dynamic {
+        schema_id: TaskSchemaId(Uuid::from_u128(3)),
     };
     let payload = |name: &str| {
         serde_json::to_string(&RoomPayload::Stages(StagePayload {
@@ -1139,8 +958,7 @@ async fn linked_stage_read_pins_last_applied_and_excludes_detached() {
                 child: flow.clone(),
                 gate: GatePolicySelection::UserOpen,
                 permission_set_ids: vec![],
-                todo: todo.clone(),
-                filing: Default::default(),
+                task: task.clone(),
                 workspace: Default::default(),
             }],
         }))
@@ -1167,7 +985,7 @@ async fn linked_stage_read_pins_last_applied_and_excludes_detached() {
         .collect::<Vec<_>>();
     assert_eq!(definitions.len(), 1);
     assert_eq!(definitions[0].name.as_deref(), Some("applied"));
-    assert_eq!(definitions[0].todo, todo);
+    assert_eq!(definitions[0].task, task);
     let ChildSource::Pinned {
         provenance: Some(provenance),
         ..
@@ -1182,7 +1000,7 @@ async fn linked_stage_read_pins_last_applied_and_excludes_detached() {
     struct Reads {
         gate_ok: bool,
         sets: Vec<String>,
-        issues: Vec<crate::todo::TodoSetupIssue>,
+        issues: Vec<crate::tasks::TaskSetupIssue>,
     }
     #[async_trait::async_trait]
     impl crate::workshop::apply_stages::StageReads for Reads {
@@ -1200,16 +1018,16 @@ async fn linked_stage_read_pins_last_applied_and_excludes_detached() {
         async fn permission_ids(&self, _: &str) -> Result<Vec<String>, crate::workshop::apply::ApplyFailure> {
             Ok(self.sets.clone())
         }
-        async fn check_todo_setup_eligibility(
+        async fn check_task_setup_eligibility(
             &self,
             project: &str,
-            setups: Vec<StageTodoSetup>,
-        ) -> Result<Vec<crate::todo::TodoSetupIssue>, crate::workshop::apply::ApplyFailure> {
+            setups: Vec<StageTaskSetup>,
+        ) -> Result<Vec<crate::tasks::TaskSetupIssue>, crate::workshop::apply::ApplyFailure> {
             assert!(project == "p" || project == "copy-project");
             assert_eq!(
                 setups,
-                vec![StageTodoSetup::Dynamic {
-                    schema_id: TodoSchemaId(Uuid::from_u128(3))
+                vec![StageTaskSetup::Dynamic {
+                    schema_id: TaskSchemaId(Uuid::from_u128(3))
                 }]
             );
             Ok(self.issues.clone())
@@ -1274,13 +1092,13 @@ async fn linked_stage_read_pins_last_applied_and_excludes_detached() {
     let ineligible = Reads {
         gate_ok: true,
         sets: vec![],
-        issues: vec![crate::todo::TodoSetupIssue::UnattachedSchema {
-            schema_id: TodoSchemaId(Uuid::from_u128(3)),
+        issues: vec![crate::tasks::TaskSetupIssue::UnattachedSchema {
+            schema_id: TaskSchemaId(Uuid::from_u128(3)),
         }],
     };
     assert!(matches!(
         apply_with(&ineligible, &link_row, &revision).await,
-        Err(ApplyFailure::TodoSchemasUnattached)
+        Err(ApplyFailure::TaskSchemasUnattached)
     ));
 
     struct FakeApplier(Reads);
@@ -1973,12 +1791,12 @@ mod forwarder_tests {
                 baseline: None,
             },
             WorkshopRequestPayload::ProposeProjectPatch {
-                room: WorkshopRoom::Context,
-                patch: ProjectPatch::ContextSlot {
+                room: WorkshopRoom::Publication,
+                patch: ProjectPatch::Profile {
                     project_id: "p".into(),
-                    slot_name: "guidance".into(),
-                    expected_value: None,
-                    value: serde_json::json!("new guidance"),
+                    profile_id: uuid::Uuid::nil(),
+                    expected_settings: serde_json::json!({}),
+                    settings: serde_json::json!({"a": 1}),
                 },
                 rationale: "improve guidance".into(),
             },
@@ -2772,8 +2590,7 @@ fn room_payload_maps_each_room() {
                     child: flow.clone(),
                     gate: GatePolicySelection::UserOpen,
                     permission_set_ids: Vec::new(),
-                    todo: StageTodoSetup::Unconfigured,
-                    filing: Default::default(),
+                    task: StageTaskSetup::Unconfigured,
                     workspace: Default::default(),
                 }],
             }),
@@ -3416,7 +3233,6 @@ mod readiness_tests {
 
 mod stage_set_lifecycle {
     use super::*;
-    use crate::documents::StageFiling;
     use crate::gate::GatePolicySelection;
     use crate::workshop::types::{Attribution, ContextPayload, SetPayload, StagePayload, StageStep, WorkItemState};
     use aves::flow::{FlowDefinition, FlowId};
@@ -3437,8 +3253,7 @@ mod stage_set_lifecycle {
                 child,
                 gate: GatePolicySelection::UserOpen,
                 permission_set_ids: Vec::new(),
-                todo: StageTodoSetup::Unconfigured,
-                filing: Default::default(),
+                task: StageTaskSetup::Unconfigured,
                 workspace: Default::default(),
             }],
         }
@@ -3579,62 +3394,6 @@ mod stage_set_lifecycle {
             .into_iter()
             .find(|item| item.id == id.to_string())
             .map(|item| item.state)
-    }
-
-    #[test]
-    fn old_stage_step_defaults_to_with_ticket_and_omits_filing() {
-        let mut old = serde_json::to_value(&payload().stages[0]).unwrap();
-        old.as_object_mut().unwrap().remove("filing");
-        let step: StageStep = serde_json::from_value(old.clone()).unwrap();
-        assert_eq!(step.filing, StageFiling::WithTicket);
-        assert_eq!(serde_json::to_value(step).unwrap(), old);
-    }
-
-    #[tokio::test]
-    async fn project_docs_filing_survives_draft_save_and_linked_stage_conversion() {
-        let dir = tempdir().unwrap();
-        apply_all_migrations(dir.path()).await.unwrap();
-        let actor = super::actor(dir.path());
-        let mut shape = payload();
-        shape.stages[0].filing = StageFiling::InProjectDocs;
-        let draft = actor
-            .propose_stage_draft(
-                None,
-                "Plan".into(),
-                vec![shape.clone().into()],
-                true,
-                None,
-                crate::workshop::types::Attribution {
-                    session_id: None,
-                    provider: None,
-                    agent: None,
-                },
-            )
-            .await
-            .unwrap();
-        let SetPayload::Stages(draft_shape) = &draft.shapes[0] else {
-            panic!("expected stage payload")
-        };
-        assert_eq!(draft_shape.stages[0].filing, StageFiling::InProjectDocs);
-        let (item, _, _) = actor
-            .save_stage_set(Some(draft.id.parse().unwrap()), None, shape.into(), None)
-            .await
-            .unwrap();
-        let items = actor.list_work(Some(WorkshopRoom::Stages)).await.unwrap();
-        let saved = items.iter().find(|row| row.id == item.to_string()).unwrap();
-        let RoomPayload::Stages(saved_payload) = &saved.revisions[0].payload else {
-            panic!("expected stage payload");
-        };
-        assert_eq!(saved_payload.stages[0].filing, StageFiling::InProjectDocs);
-        let connection = connect_database(&open_local_db(dir.path()).await.unwrap())
-            .await
-            .unwrap();
-        connection.execute(
-            "INSERT INTO workshop_links (id, work_item_id, project_id, mode, last_applied_revision, created_at, updated_at, detached) VALUES (?1, ?2, 'p', 'linked', 1, 1, 1, 0)",
-            (Uuid::new_v4().to_string(), item.to_string()),
-        ).await.unwrap();
-        let sets = actor.list_linked_stage_sets("p").await.unwrap();
-        assert_eq!(sets[0].stages[0].filing, StageFiling::InProjectDocs);
     }
 
     #[tokio::test]

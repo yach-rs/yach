@@ -5,6 +5,7 @@ use corv::{
     DiscussSessionInfo, Effect, LaunchLimitation, LaunchLimitationReason, LaunchLimitationSubject,
     LaunchPermissionOutcome, Operation,
 };
+use hades::utils::agents;
 
 pub(crate) const TITLE: &str = "Chat";
 pub(crate) const ACTIVITY_SPINNER_HAS_ID: &str = "activity spinner has an id";
@@ -226,6 +227,14 @@ pub(crate) const PERSISTED_LIVE_BOUNDARY: &str = "Reconnected · some messages m
 pub(crate) const HISTORY_BOUNDARY: &str = "Earlier messages aren't shown here";
 pub(crate) const RECONNECTED_BOUNDARY: &str = "Reconnected";
 pub(crate) const PROJECTION_LIMIT: &str = "Earlier messages aren't shown here";
+pub(crate) const PROVIDER: &str = "Provider";
+pub(crate) const PROVIDER_SEARCH: &str = "Switch providers";
+pub(crate) const PROVIDER_UNAVAILABLE: &str = "Provider can't be changed right now";
+
+/// The divider after a conversation moved to another provider.
+pub(crate) fn provider_changed(provider: &str) -> String {
+    format!("Provider changed to {provider}")
+}
 pub(crate) const TOOL_INPUT: &str = "Input";
 pub(crate) const TOOL_OUTPUT: &str = "Output";
 pub(crate) const TOOL_LOCATION: &str = "Reported location";
@@ -502,23 +511,27 @@ pub(crate) fn percent(value_percent: f32) -> String {
     format!("{}%", value_percent.round() as i32)
 }
 
-pub(crate) fn agent_label(key: &str) -> String {
-    match key {
-        "" => DEFAULT_AGENT_NAME.to_owned(),
-        "chief-of-staff" => "Sonya".to_owned(),
-        other => other.to_owned(),
-    }
+pub(crate) fn agent_label(id: &str, provider_label: &str) -> String {
+    let fallback = if provider_label.is_empty() {
+        DEFAULT_AGENT_NAME
+    } else {
+        provider_label
+    };
+    agents::library()
+        .agents_for()
+        .find(|agent| agent.id.as_ref() == id)
+        .map_or(fallback, |agent| agent.name)
+        .to_owned()
 }
 
 /// Display name of the session's agent, resolved from its team leader, then its agent key.
 pub(crate) fn agent_display_name(session: &DiscussSessionInfo) -> String {
-    agent_label(
-        session
-            .team_leader_id
-            .as_deref()
-            .filter(|leader| !leader.is_empty())
-            .unwrap_or(&session.agent_name),
-    )
+    let id = session
+        .team_leader_id
+        .as_deref()
+        .filter(|leader| !leader.is_empty())
+        .unwrap_or(&session.agent_name);
+    agent_label(id, id)
 }
 
 fn turn_time_at(at_ms: i64, now: DateTime<Local>) -> String {
@@ -588,10 +601,17 @@ mod tests {
     }
 
     #[test]
-    fn agent_label_maps_the_chief_of_staff_and_falls_back() {
-        assert_eq!(agent_label("chief-of-staff"), "Sonya");
-        assert_eq!(agent_label("x-researcher"), "x-researcher");
-        assert_eq!(agent_label(""), "Assistant");
+    fn agent_label_uses_catalog_names_for_built_ins() {
+        assert_eq!(agent_label("chief-of-staff", "chief-of-staff"), "Sonya");
+        assert_eq!(agent_label("phase-researcher", "phase-researcher"), "Vera");
+        assert_eq!(agent_label("context-researcher", "context-researcher"), "Clara");
+        assert_eq!(agent_label("machines-researcher", "machines-researcher"), "Mira");
+    }
+
+    #[test]
+    fn agent_label_preserves_provider_labels_for_other_modes() {
+        assert_eq!(agent_label("custom", "phase-researcher"), "phase-researcher");
+        assert_eq!(agent_label("", ""), "Assistant");
     }
 
     #[test]

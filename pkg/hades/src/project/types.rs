@@ -410,12 +410,9 @@ pub enum ProjectError {
     /// A context document or its service cannot be read.
     #[error("{}", crate::labels::project::CONTEXT_UNAVAILABLE)]
     ContextUnavailable,
-    /// The project has no repository to inspect.
-    #[error("{}", crate::labels::project::GAP_NO_REPOSITORY)]
-    GapNoRepository,
-    /// The repository cannot be safely inspected.
-    #[error("{}", crate::labels::project::GAP_UNSUPPORTED_REPOSITORY)]
-    GapUnsupportedRepository,
+    /// Built-in agent projects are not part of the project vault system.
+    #[error("{}", crate::labels::project::AGENT_PROJECT_HAS_NO_VAULT)]
+    AgentProjectHasNoVault,
     /// The project vault is missing or not a directory.
     #[error("{}", crate::labels::project::GAP_VAULT_MISSING)]
     GapVaultMissing,
@@ -790,8 +787,7 @@ impl ProjectError {
             Self::PromotionKnowledge(_) => "promotion_knowledge",
             Self::InvalidContextPath => "invalid_context_path",
             Self::ContextUnavailable => "context_unavailable",
-            Self::GapNoRepository => "gap_no_repository",
-            Self::GapUnsupportedRepository => "gap_unsupported_repository",
+            Self::AgentProjectHasNoVault => "agent_project_has_no_vault",
             Self::GapVaultMissing => "gap_vault_missing",
             Self::InvalidFrontmatter => "invalid_frontmatter",
             Self::InvalidVaultRoot => "invalid_vault_root",

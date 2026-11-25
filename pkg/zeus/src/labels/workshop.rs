@@ -22,30 +22,13 @@ pub(crate) const CONTEXT_DELIVERY_UNAVAILABLE: &str = "Context delivery is unava
 pub(crate) const TITLE: &str = "Workshop";
 pub(crate) const DASHBOARD: &str = "Dashboard";
 pub(crate) const STAGES: &str = "Phases";
-pub(crate) const TASKS: &str = "Tasks";
+pub(crate) const ROUTINES: &str = "Routines";
 pub(crate) const PUBLICATION: &str = "Publication";
 pub(crate) const CONTEXT: &str = "Context";
-pub(crate) const CONTEXT_OVERVIEW: &str = "Overview";
 pub(crate) const CONTEXT_SETS: &str = "Sets";
 pub(crate) const CONTEXT_SCHEMAS: &str = "Schemas";
-pub(crate) const CONTEXT_RESEARCH: &str = "Research";
-pub(crate) const CONTEXT_GAPS: &str = "Gaps";
-pub(crate) const CONTEXT_RESEARCH_SENTENCE: &str = "Start from a sentence";
-pub(crate) const CONTEXT_PROMOTE_WORKS: &str = "Promote what works";
-pub(crate) const CONTEXT_RULE_SUGGESTION: &str = "Suggestion: promote this repeated rule to a shared set";
-pub(crate) const CONTEXT_ALL_PROJECTS: &str = "All projects";
-pub(crate) const CONTEXT_ALL_KINDS: &str = "All kinds";
-pub(crate) const CONTEXT_DECLINE: &str = "Decline";
-pub(crate) const CONTEXT_PATCH_FIX: &str = "Document fix";
-pub(crate) const CONTEXT_PATCH_PROMOTION: &str = "Document promotion";
-pub(crate) const CONTEXT_PATCH_SOURCE: &str = "From";
-pub(crate) const CONTEXT_PATCH_TARGET: &str = "To";
-pub(crate) fn context_gap_objective(project: &str, evidence: &str) -> String {
-    format!("Investigate this context gap in {project}: {evidence}")
-}
 pub(crate) const CONTEXT_EDITOR_UNAVAILABLE: &str = "This editor is unavailable.";
 pub(crate) const CONTEXT_SCHEMA_NEW_TICKETS: &str = "Schema changes apply to new tickets only.";
-pub(crate) const CONTEXT_SCHEMA_START_TEMPLATE: &str = "Start from template";
 pub(crate) const CONTEXT_SCHEMA_ADD_SLOT: &str = "+ Add slot";
 pub(crate) const CONTEXT_SCHEMA_EDIT: &str = "Edit schema";
 pub(crate) const CONTEXT_SCHEMA_NEW: &str = "New schema";
@@ -68,7 +51,6 @@ pub(crate) fn context_set_estimate(tokens: usize) -> String {
     format!("~{tokens} tokens (estimate)")
 }
 pub(crate) const CONTEXT_DOCS: &str = "Docs";
-pub(crate) const CONTEXT_FIGURES_UNAVAILABLE: &str = "Unavailable";
 pub(crate) const CONTEXT_PROMOTE: &str = "Promote to…";
 pub(crate) const CONTEXT_PERSONAL: &str = "Personal vault";
 pub(crate) const CONTEXT_BACK_TO_VAULTS: &str = "All vaults";
@@ -84,14 +66,33 @@ pub(crate) const CONTEXT_SEARCH_FULL_TEXT_HELP: &str = "Word-level matching with
 pub(crate) const CONTEXT_SEARCH_INVALID: &str = "Enter a front-matter key and value separated by =.";
 pub(crate) const CONTEXT_SEARCH_UNAVAILABLE: &str = "Vault unavailable.";
 
-pub(crate) fn context_vault_count(count: &str) -> String {
-    format!("Vaults: {count}")
+pub(crate) const CONTEXT_SEARCH_CLOSE: &str = "Close search";
+pub(crate) const CONTEXT_SEARCH_EMPTY: &str = "No matching documents.";
+pub(crate) const CONTEXT_VAULTS: &str = "Vaults";
+pub(crate) const CONTEXT_VAULTS_LOADING: &str = "Reading vaults…";
+pub(crate) const CONTEXT_PROJECT_VAULT: &str = "Project vault";
+pub(crate) const CONTEXT_PERSONAL_KIND: &str = "Yours, across every project";
+pub(crate) const CONTEXT_DOCUMENTS_UNAVAILABLE: &str = "Documents can't be counted";
+pub(crate) const CONTEXT_PROMOTE_TO: &str = "Promote to";
+pub(crate) const CONTEXT_NONE: &str = "None yet.";
+pub(crate) const CONTEXT_LIVE: &str = "Live";
+pub(crate) const CONTEXT_SET_UNTITLED: &str = "Untitled set";
+pub(crate) const CONTEXT_SET_PROJECT: &str = "Project";
+pub(crate) const CONTEXT_SET_UNUSED: &str = "Not linked or copied into any project.";
+pub(crate) const CONTEXT_SET_SELECT: &str = "Choose a set or draft to edit it.";
+pub(crate) const CONTEXT_SCHEMA_SELECT: &str = "Choose a schema or draft, or start one from a template.";
+pub(crate) const CONTEXT_SCHEMA_UNATTACHED: &str = "Not applied to a project";
+pub(crate) const CONTEXT_SCHEMA_DISABLED: &str = "Off";
+pub(crate) const CONTEXT_SCHEMA_NAME: &str = "Name";
+pub(crate) const CONTEXT_SCHEMA_SLOTS: &str = "Slots";
+pub(crate) fn context_vault_total(count: &str) -> String {
+    format!("{count} vaults")
 }
-pub(crate) fn context_document_count(count: &str) -> String {
-    format!("Documents: {count}")
+pub(crate) fn context_documents(count: &str) -> String {
+    format!("{count} documents")
 }
-pub(crate) fn context_gap_count(count: &str) -> String {
-    format!("Gaps: {count}")
+pub(crate) fn context_from_template(name: &str) -> String {
+    format!("{name} template")
 }
 pub(crate) const TERRAIN: &str = "Machines";
 pub(crate) const TEAM: &str = "Team";
@@ -109,6 +110,7 @@ pub(crate) const TEAM_INSTALLATION: &str = "Installed for";
 pub(crate) const TEAM_NOT_INSTALLED: &str = "Not installed";
 pub(crate) const TEAM_UNINSTALL: &str = "Uninstall";
 pub(crate) const TEAM_LEADER: &str = "Leader";
+pub(crate) const TEAM_ROLE_FOLLOWER: &str = "Follower";
 pub(crate) const TEAM_SUBAGENT: &str = "Subagent";
 pub(crate) const TEAM_SUBAGENTS: &str = "Subagents";
 pub(crate) const TEAM_CHOOSE_LEADER: &str = "Choose a leader";
@@ -155,7 +157,7 @@ pub(crate) const TEAM_LOAD_FAILED: &str = "Custom entries could not be loaded.";
 pub(crate) const TEAM_LOADING: &str = "Loading custom entries…";
 pub(crate) const TEAM_RETRY: &str = "Try again";
 pub(crate) const TEAM_BUILT_IN: &str = "Built-in";
-pub(crate) const TEAM_CUSTOM: &str = "Yours";
+pub(crate) const TEAM_CUSTOM: &str = "Custom";
 pub(crate) const TEAM_SYSTEM_PROMPT: &str = "System prompt";
 pub(crate) const TEAM_SYSTEM_PROMPT_NOTE: &str = "The built-in agent's instructions · read-only";
 pub(crate) const TEAM_CUSTOMIZATIONS: &str = "Your customizations";
@@ -196,7 +198,7 @@ pub(crate) const UNLOCK_ALL: &str = "Unlock all";
 pub(crate) const UNLOCK_ALL_REQUEST: &str = "Unlock every Workshop room for me.";
 pub(crate) const WORKSHOP_LOCKED: &str = "Workshop opens after you earn Bill 02s, Bill 02r and Bill 02c.";
 pub(crate) const RESEARCHER_STAGES: &str = "Ask the Phases researcher";
-pub(crate) const RESEARCHER_TASKS: &str = "Ask the Tasks researcher";
+pub(crate) const RESEARCHER_ROUTINES: &str = "Ask the Routines researcher";
 pub(crate) const RESEARCHER_PUBLICATION: &str = "Ask the Publication researcher";
 pub(crate) const RESEARCHER_CONTEXT: &str = "Ask the Context researcher";
 pub(crate) const RESEARCHER_TERRAIN: &str = "Ask the Machines researcher";
@@ -248,8 +250,8 @@ pub(crate) const ROOM_INSTRUCTIONS: &str = "Instructions";
 pub(crate) const ROOM_KNOWLEDGE: &str = "Knowledge";
 pub(crate) const ROOM_MACHINE: &str = "Machine";
 pub(crate) const ROOM_SCOPE_STAGES: &str = "Scope: phases";
-pub(crate) const ROOM_SCOPE_TASKS: &str = "Scope: tasks";
-pub(crate) const ROOM_SCOPE_BOTH: &str = "Scope: phases and tasks";
+pub(crate) const ROOM_SCOPE_ROUTINES: &str = "Scope: routines";
+pub(crate) const ROOM_SCOPE_BOTH: &str = "Scope: phases and routines";
 pub(crate) const ROOM_EVIDENCE: &str = "Trial evidence";
 pub(crate) const ROOM_NO_PUBLISH: &str = "This trial intentionally did not publish.";
 pub(crate) const ROOM_CHECK_READINESS: &str = "Check readiness";
@@ -335,7 +337,6 @@ pub(crate) fn project_confirmation(project: &str, item: &str, revision: i64) -> 
 // --- refined surfaces (subtask 20) ---
 pub(crate) const REFINED_GUIDANCE: &str = "Guidance";
 pub(crate) const REFINED_TERRAIN: &str = "Refined Machines";
-pub(crate) const CONTEXT_LINKS_UNAVAILABLE: &str = "Linked Context is unavailable.";
 pub(crate) const REFINED_REACHABILITY: &str = "Reachability unavailable";
 pub(crate) const REFINED_ROOT_REMOTE: &str = "Root is not held on this machine";
 pub(crate) const REFINED_ROOT_PLAINTEXT: &str = "Root held in plaintext";
@@ -359,7 +360,7 @@ pub(crate) fn refined_stage(ticket: &str, stage: u32) -> String {
 
 // --- room layouts ---
 pub(crate) const ROOM_YOUR_STAGES: &str = "Your phases";
-pub(crate) const ROOM_YOUR_TASKS: &str = "Your tasks";
+pub(crate) const ROOM_YOUR_ROUTINES: &str = "Your routines";
 pub(crate) const ROOM_YOUR_PUBLICATIONS: &str = "Your publications";
 pub(crate) const ROOM_YOUR_CONTEXT: &str = "Your context sets";
 pub(crate) const ROOM_YOUR_RULES: &str = "Your rules";
@@ -370,7 +371,7 @@ pub(crate) const ROOM_PUSHER_PERMISSIONS: &str = "Pusher and permissions";
 pub(crate) const ROOM_LAST_JOBS: &str = "Last jobs";
 pub(crate) const ROOM_JOBS_UNAVAILABLE: &str = "Job history is not available here.";
 pub(crate) const ROOM_NO_JOBS: &str = "No recorded scheduled executions.";
-pub(crate) const ROOM_TASK_NOT_ADOPTED: &str = "No applied task adoption is recorded.";
+pub(crate) const ROOM_ROUTINE_NOT_ADOPTED: &str = "No applied routine adoption is recorded.";
 pub(crate) const ROOM_JOB_ABORTED: &str = "Aborted";
 pub(crate) const ROOM_TIMER: &str = "Timer";
 pub(crate) const ROOM_GATE_POLICY: &str = "Gate policy";
@@ -420,11 +421,6 @@ pub(crate) const STAGES_WORKSPACE: &str = "Workspace";
 pub(crate) const STAGES_WORKSPACE_NOTE: &str = "Where this phase's flow runs.";
 pub(crate) const STAGES_WORKSPACE_AGENT: &str = "Agent workspace";
 pub(crate) const STAGES_WORKSPACE_USER: &str = "User workspace";
-pub(crate) const STAGES_FILING: &str = "Filing";
-pub(crate) const STAGES_FILING_NOTE: &str =
-    "Where a new document is first filed. Later versions stay where they started.";
-pub(crate) const STAGES_FILING_TICKET: &str = "With ticket";
-pub(crate) const STAGES_FILING_PROJECT_DOCS: &str = "In project docs";
 pub(crate) const STAGES_NO_POLICIES: &str = "No reviewer quorum policies yet.";
 pub(crate) const STAGES_ARROW: &str = "→";
 pub(crate) const STAGES_CONTINUES: &str = "Continues on failure";
@@ -485,46 +481,46 @@ pub(crate) const STAGES_CHAT_OPENING: &str = "Connecting to the phase researcher
 pub(crate) const STAGES_RUN: &str = "Run trial";
 pub(crate) const STAGES_ACCEPT: &str = "Accept";
 
-// --- Todos configuration ---
-pub(crate) const TODOS: &str = "Todos";
-pub(crate) const TODO_LISTS: &str = "Todo lists";
-pub(crate) const TODO_SCHEMAS: &str = "Schemas";
-pub(crate) const TODO_NEW_LIST: &str = "New list";
-pub(crate) const TODO_NEW_SCHEMA: &str = "New schema";
-pub(crate) const TODO_NO_LISTS: &str = "No todo lists yet.";
-pub(crate) const TODO_NO_SCHEMAS: &str = "No schemas yet.";
-pub(crate) const TODO_FIELD: &str = "Field";
-pub(crate) const TODO_TYPE: &str = "Type";
-pub(crate) const TODO_REQUIRED: &str = "Required";
-pub(crate) const TODO_TYPE_TEXT: &str = "Text";
-pub(crate) const TODO_TYPE_AGENT: &str = "Agent";
-pub(crate) const TODO_TYPE_FILE_LIST: &str = "File list";
-pub(crate) const TODO_ADD_FIELD: &str = "Add field";
-pub(crate) const TODO_FIELD_NAME_PLACEHOLDER: &str = "Field name";
-pub(crate) const TODO_SCHEMA_NAME_PLACEHOLDER: &str = "Schema name";
-pub(crate) const TODO_ATTACH_TO_PROJECTS: &str = "Attach to projects";
-pub(crate) const TODO_REMOVE_FIELD: &str = "Remove field";
-pub(crate) const TODO_SCHEMA: &str = "Schema";
-pub(crate) const TODO_ENTRIES: &str = "Entries";
-pub(crate) const TODO_ADD_ENTRY: &str = "Add entry";
-pub(crate) const TODO_TITLE: &str = "Title";
-pub(crate) const TODO_DEPENDS_ON: &str = "Depends on";
-pub(crate) const TODO_REMOVE_ENTRY: &str = "Remove entry";
-pub(crate) const TODO_ENTRY_TITLE_PLACEHOLDER: &str = "Entry title";
-pub(crate) const TODO_LOAD_FAILED: &str = "Todos could not be loaded.";
-pub(crate) const TODO_SCHEMA_SAVE_FAILED: &str = "Could not save the schema. Try again.";
-pub(crate) const TODO_LIST_SAVE_FAILED: &str = "Could not save the list. Try again.";
-pub(crate) const PHASE_TODOS_NONE: &str = "None";
-pub(crate) const PHASE_TODOS_DYNAMIC: &str = "Dynamic";
-pub(crate) const PHASE_TODOS_AFFIXED: &str = "Affixed";
-pub(crate) const PHASE_TODOS_HYBRID: &str = "Hybrid";
-pub(crate) const PHASE_TODOS_DYNAMIC_SCHEMA: &str = "Dynamic schema";
-pub(crate) const PHASE_TODOS_AFFIXED_LIST: &str = "Affixed todo list";
-pub(crate) const PHASE_TODOS_NOTE: &str = "How this phase tracks its work as todos.";
-pub(crate) fn todo_schema_used_by(list_names: &str) -> String {
+// --- Tasks configuration ---
+pub(crate) const TASKS: &str = "Tasks";
+pub(crate) const TASK_LISTS: &str = "Task lists";
+pub(crate) const TASK_SCHEMAS: &str = "Schemas";
+pub(crate) const TASK_NEW_LIST: &str = "New list";
+pub(crate) const TASK_NEW_SCHEMA: &str = "New schema";
+pub(crate) const TASK_NO_LISTS: &str = "No task lists yet.";
+pub(crate) const TASK_NO_SCHEMAS: &str = "No schemas yet.";
+pub(crate) const TASK_FIELD: &str = "Field";
+pub(crate) const TASK_TYPE: &str = "Type";
+pub(crate) const TASK_REQUIRED: &str = "Required";
+pub(crate) const TASK_TYPE_TEXT: &str = "Text";
+pub(crate) const TASK_TYPE_AGENT: &str = "Agent";
+pub(crate) const TASK_TYPE_FILE_LIST: &str = "File list";
+pub(crate) const TASK_ADD_FIELD: &str = "Add field";
+pub(crate) const TASK_FIELD_NAME_PLACEHOLDER: &str = "Field name";
+pub(crate) const TASK_SCHEMA_NAME_PLACEHOLDER: &str = "Schema name";
+pub(crate) const TASK_ATTACH_TO_PROJECTS: &str = "Attach to projects";
+pub(crate) const TASK_REMOVE_FIELD: &str = "Remove field";
+pub(crate) const TASK_SCHEMA: &str = "Schema";
+pub(crate) const TASK_ENTRIES: &str = "Entries";
+pub(crate) const TASK_ADD_ENTRY: &str = "Add entry";
+pub(crate) const TASK_TITLE: &str = "Title";
+pub(crate) const TASK_DEPENDS_ON: &str = "Depends on";
+pub(crate) const TASK_REMOVE_ENTRY: &str = "Remove entry";
+pub(crate) const TASK_ENTRY_TITLE_PLACEHOLDER: &str = "Entry title";
+pub(crate) const TASK_LOAD_FAILED: &str = "Tasks could not be loaded.";
+pub(crate) const TASK_SCHEMA_SAVE_FAILED: &str = "Could not save the schema. Try again.";
+pub(crate) const TASK_LIST_SAVE_FAILED: &str = "Could not save the list. Try again.";
+pub(crate) const PHASE_TASKS_NONE: &str = "None";
+pub(crate) const PHASE_TASKS_DYNAMIC: &str = "Dynamic";
+pub(crate) const PHASE_TASKS_AFFIXED: &str = "Affixed";
+pub(crate) const PHASE_TASKS_HYBRID: &str = "Hybrid";
+pub(crate) const PHASE_TASKS_DYNAMIC_SCHEMA: &str = "Dynamic schema";
+pub(crate) const PHASE_TASKS_AFFIXED_LIST: &str = "Affixed task list";
+pub(crate) const PHASE_TASKS_NOTE: &str = "How this phase tracks its work as tasks.";
+pub(crate) fn task_schema_used_by(list_names: &str) -> String {
     format!("Also uses {list_names}")
 }
-pub(crate) fn phase_todos_uses_schema(schema: &str) -> String {
+pub(crate) fn phase_tasks_uses_schema(schema: &str) -> String {
     format!("Uses {schema} schema")
 }
 /// A phase's caption in the phase map: its number and how its gate opens.
@@ -618,15 +614,15 @@ pub fn apply_failure_reason(reason: &hades::workshop::ApplyFailureReason) -> &st
         Reason::InvalidGate => "The selected gate policy is unavailable for this project",
         Reason::PermissionReadFailed => "Project permission sets could not be read",
         Reason::UnknownPermissionSet => "A selected permission set is unavailable for this project",
-        Reason::TodoEligibilityReadFailed => "Workshop response could not be received",
-        Reason::TodoSchemasUnattached => "This phase set's todo schemas are not attached to this project",
+        Reason::TaskEligibilityReadFailed => "Workshop response could not be received",
+        Reason::TaskSchemasUnattached => "This phase set's task schemas are not attached to this project",
         Reason::MachineNotAdmitted => "Machine is not admitted or is unavailable",
         Reason::PublicationNameTaken => "A publication profile with this name already exists",
         Reason::PublicationUnavailable => "The publication profile could not be applied",
-        Reason::TaskUnavailable => "Task unavailable",
+        Reason::TaskUnavailable => "Routine unavailable",
         Reason::RevisionNotApplied => "Revision not applied",
-        Reason::TaskNotOwnerLocal => "Task is not owned by this machine",
-        Reason::TaskHandoffInProgress => "Task handoff is in progress",
+        Reason::TaskNotOwnerLocal => "Routine is not owned by this machine",
+        Reason::TaskHandoffInProgress => "Routine handoff is in progress",
         Reason::Legacy(text) => text,
     }
 }
@@ -650,24 +646,3 @@ pub fn researcher_name(researcher: hades::user::Researcher) -> &'static str {
 }
 
 pub(crate) const CONTEXT_SCHEMA_SLOT_PREVIEW: &str = "Slot preview";
-
-pub(crate) use super::context::{
-    GAP_DOCS_TRUNCATED, GAP_FILES_TRUNCATED, GAP_HISTORY_TRUNCATED, STALE_REFERENCES, UNREFERENCED_CODE, gap_counts,
-    stale_evidence,
-};
-
-// Context research draft presentation.
-pub(crate) const CONTEXT_RESEARCH_REFRESH: &str = "Refresh";
-pub(crate) const CONTEXT_DRAFT_OPEN: &str = "Inspect";
-pub(crate) const CONTEXT_DRAFT_REVISION: &str = "Revises a set";
-pub(crate) const CONTEXT_DRAFT_NEW: &str = "New set";
-pub(crate) fn context_draft_attribution(agent: Option<&str>, provider: Option<&str>, session: Option<&str>) -> String {
-    let parts: Vec<_> = [agent, provider, session].into_iter().flatten().collect();
-    if parts.is_empty() {
-        "Drafter unavailable".to_owned()
-    } else {
-        parts.join(" · ")
-    }
-}
-
-pub(crate) const CONTEXT_DRAFT_MARK: &str = "•";

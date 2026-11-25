@@ -202,7 +202,7 @@ mod tests {
     use crate::ticket::types::{
         ChildSource, CloseReason, EntryStatus, SequenceDefinition, StageDefinition, TicketId, TicketState,
     };
-    use crate::todo::StageTodoSetup;
+    use crate::tasks::StageTaskSetup;
     use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
 
     async fn seed(path: &std::path::Path, state: TicketState) {
@@ -220,8 +220,7 @@ mod tests {
                 },
                 gate: GatePolicySelection::UserOpen,
                 permission_set_ids: Vec::new(),
-                todo: StageTodoSetup::Unconfigured,
-                filing: Default::default(),
+                task: StageTaskSetup::Unconfigured,
                 workspace: Default::default(),
             },
         };
@@ -577,11 +576,16 @@ mod tests {
             "INSERT INTO gate_votes (vote_id, ticket_id, stage_number, execution_id, identity_kind, decision, recorded_at, discuss_session_id) VALUES ('vote', 'ticket-1', 1, 'run', 'user', 'yes', 1, ?1)",
             (session.as_str(),),
         ).await.unwrap();
-        let state = TicketState::Closed { reason: CloseReason::Completed };
-        connection.execute(
-            "UPDATE tickets SET state = ?1 WHERE id = 'ticket-1'",
-            (serde_json::to_string(&state).unwrap(),),
-        ).await.unwrap();
+        let state = TicketState::Closed {
+            reason: CloseReason::Completed,
+        };
+        connection
+            .execute(
+                "UPDATE tickets SET state = ?1 WHERE id = 'ticket-1'",
+                (serde_json::to_string(&state).unwrap(),),
+            )
+            .await
+            .unwrap();
         let id = TicketId("ticket-1".to_owned());
         assert!(request(dir.path(), &id).await.unwrap());
         assert!(cleanup(dir.path(), None, &id).await.unwrap());

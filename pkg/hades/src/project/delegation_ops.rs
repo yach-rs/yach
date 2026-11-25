@@ -129,11 +129,11 @@ impl Actor {
             };
             let result = match root {
                 Ok(root) => {
-                    super::tasks::adopt_project_task(
+                    super::routines::adopt_project_task(
                         &config_dir,
                         &context,
                         &project_id,
-                        super::tasks::Adoption {
+                        super::routines::Adoption {
                             task_id,
                             definition,
                             schedule,
@@ -166,7 +166,7 @@ impl Actor {
         let peer = self.delegation_peer.clone();
         reads.spawn(async move {
             let result = match peer {
-                Some(peer) => super::task_handoff::handoff(&config_dir, &context, &peer, &project_id, task_id, target)
+                Some(peer) => super::routine_handoff::handoff(&config_dir, &context, &peer, &project_id, task_id, target)
                     .await
                     .map(|()| ProjectResponse::ProjectTaskHandedOff),
                 None => Err(ProjectError::RemoteUnavailable),

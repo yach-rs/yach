@@ -12,12 +12,12 @@ use uuid::Uuid;
 
 use crate::project::{CreateProjectInput, ListProjectsInput, dispatch_create_project, dispatch_list_projects};
 use crate::ticket::{CreateJustDoItInput, ProjectId, dispatch_create_just_do_it};
-use crate::todo::{
-    AddStageTodoInput, ListStageTodosInput, SaveTodoListInput, SaveTodoSchemaInput, SetTodoProgressInput,
-    SetTodoSchemaAttachmentsInput, StageTodoSetup, TodoEntryDependency, TodoEntryId, TodoError, TodoField,
-    TodoFieldKind, TodoListEntry, TodoProgress, attach_stage_todos, dispatch_add_stage_todo, dispatch_list_stage_todos,
-    dispatch_save_todo_list, dispatch_save_todo_schema, dispatch_set_todo_progress,
-    dispatch_set_todo_schema_attachments,
+use crate::tasks::{
+    AddStageTaskInput, ListStageTasksInput, SaveTaskListInput, SaveTaskSchemaInput, SetTaskProgressInput,
+    SetTaskSchemaAttachmentsInput, StageTaskSetup, TaskEntryDependency, TaskEntryId, TaskError, TaskField,
+    TaskFieldKind, TaskListEntry, TaskProgress, attach_stage_tasks, dispatch_add_stage_task, dispatch_list_stage_tasks,
+    dispatch_save_task_list, dispatch_save_task_schema, dispatch_set_task_progress,
+    dispatch_set_task_schema_attachments,
 };
 use crate::user::{
     GetUserStateInput, GrantEverythingInput, UserState, dispatch_get_user_state, dispatch_grant_everything,
@@ -55,8 +55,8 @@ pub(super) enum Profile {
     Everything,
     /// Everything, plus a seeded stage set, an open draft and two intents that gather items, for Workshop QA.
     Workshop,
-    /// Everything, plus a todo schema, a todo list, and a Just do it ticket whose stage has dynamic todos, for todo QA.
-    Todos,
+    /// Everything, plus a task schema, a task list, and a Just do it ticket whose stage has dynamic tasks, for task QA.
+    Tasks,
 }
 
 impl Profile {
@@ -66,7 +66,7 @@ impl Profile {
             Self::Onboarded => onboarded(config_dir, requests).await,
             Self::DashboardStates => dashboard_states(config_dir, requests).await,
             Self::Everything => everything(config_dir, requests).await,
-            Self::Todos => todos(config_dir, requests).await,
+            Self::Tasks => tasks(config_dir, requests).await,
             Self::Workshop => {
                 everything(config_dir, requests).await?;
                 crate::workshop::write_qa_workshop(config_dir).await?;
@@ -76,7 +76,7 @@ impl Profile {
     }
 }
 
-async fn todos(config_dir: &Path, requests: &BusRpcContext) -> Result<(), YachError> {
+async fn tasks(config_dir: &Path, requests: &BusRpcContext) -> Result<(), YachError> {
     // Just do it tickets come from the built-in set, which needs a harness.
     crate::workshop::dispatch_set_just_do_it_provider(
         requests,
@@ -107,25 +107,25 @@ async fn todos(config_dir: &Path, requests: &BusRpcContext) -> Result<(), YachEr
             )
         })?;
     let project_id = ProjectId(project.id.clone());
-    let schema_id = dispatch_save_todo_schema(
+    let schema_id = dispatch_save_task_schema(
         requests,
-        SaveTodoSchemaInput {
+        SaveTaskSchemaInput {
             id: None,
             name: "Session subtask".to_owned(),
             fields: vec![
-                TodoField {
+                TaskField {
                     name: "acceptance criteria".to_owned(),
-                    kind: TodoFieldKind::Text,
+                    kind: TaskFieldKind::Text,
                     required: true,
                 },
-                TodoField {
+                TaskField {
                     name: "suggested agent".to_owned(),
-                    kind: TodoFieldKind::Agent,
+                    kind: TaskFieldKind::Agent,
                     required: false,
                 },
-                TodoField {
+                TaskField {
                     name: "files affected".to_owned(),
-                    kind: TodoFieldKind::FileList,
+                    kind: TaskFieldKind::FileList,
                     required: false,
                 },
             ],
@@ -134,17 +134,17 @@ async fn todos(config_dir: &Path, requests: &BusRpcContext) -> Result<(), YachEr
     .await?
     .schema
     .id;
-    dispatch_set_todo_schema_attachments(
+    dispatch_set_task_schema_attachments(
         requests,
-        SetTodoSchemaAttachmentsInput {
+        SetTaskSchemaAttachmentsInput {
             schema_id,
             project_ids: vec![project_id.clone()],
         },
     )
     .await?;
-    let guide = TodoEntryId(Uuid::new_v4());
-    let decisions = TodoEntryId(Uuid::new_v4());
-    let links = TodoEntryId(Uuid::new_v4());
+    let guide = TaskEntryId(Uuid::new_v4());
+    let decisions = TaskEntryId(Uuid::new_v4());
+    let links = TaskEntryId(Uuid::new_v4());
     let entries = [
         (guide, "Update the user guide", "Guide matches shipped behavior."),
         (
@@ -155,20 +155,20 @@ async fn todos(config_dir: &Path, requests: &BusRpcContext) -> Result<(), YachEr
         (links, "Check documentation links", "No broken links."),
     ]
     .into_iter()
-    .map(|(id, title, acceptance)| TodoListEntry {
+    .map(|(id, title, acceptance)| TaskListEntry {
         id,
         title: title.to_owned(),
-        payload: todo_payload(acceptance, &[], None),
+        payload: task_payload(acceptance, &[], None),
     })
     .collect();
-    dispatch_save_todo_list(
+    dispatch_save_task_list(
         requests,
-        SaveTodoListInput {
+        SaveTaskListInput {
             id: None,
             name: "Documentation checklist".to_owned(),
             schema_id,
             entries,
-            dependencies: vec![TodoEntryDependency {
+            dependencies: vec![TaskEntryDependency {
                 entry_id: links,
                 depends_on: guide,
             }],
@@ -179,7 +179,7 @@ async fn todos(config_dir: &Path, requests: &BusRpcContext) -> Result<(), YachEr
         requests,
         CreateJustDoItInput {
             project_id: project.id.clone(),
-            title: "PRD 1019: Todo Management".to_owned(),
+            title: "PRD 1019: Task Management".to_owned(),
             creation_key: None,
             work_instruction: None,
         },
@@ -193,19 +193,19 @@ async fn todos(config_dir: &Path, requests: &BusRpcContext) -> Result<(), YachEr
         .transaction()
         .await
         .map_err(DatabaseError::from)?;
-    attach_stage_todos(&tx, &project_id, &ticket_id, 1, &StageTodoSetup::Dynamic { schema_id }).await?;
+    attach_stage_tasks(&tx, &project_id, &ticket_id, 1, &StageTaskSetup::Dynamic { schema_id }).await?;
     tx.commit().await.map_err(DatabaseError::from)?;
-    let plan_id = dispatch_list_stage_todos(
+    let plan_id = dispatch_list_stage_tasks(
         requests,
-        ListStageTodosInput {
+        ListStageTasksInput {
             ticket_id: ticket_id.clone(),
             stage_number: 1,
         },
     )
     .await?
-    .todos
+    .tasks
     .plan
-    .ok_or(TodoError::StageNotEnabled)?
+    .ok_or(TaskError::StageNotEnabled)?
     .plan_id;
     let mut ids = Vec::new();
     for (title, acceptance, files, agent, dependency) in [
@@ -233,33 +233,33 @@ async fn todos(config_dir: &Path, requests: &BusRpcContext) -> Result<(), YachEr
             Some(1),
         ),
     ] {
-        let todo = dispatch_add_stage_todo(
+        let task = dispatch_add_stage_task(
             requests,
-            AddStageTodoInput {
+            AddStageTaskInput {
                 ticket_id: ticket_id.clone(),
                 stage_number: 1,
                 plan_id,
                 title: title.to_owned(),
-                payload: todo_payload(acceptance, files, agent),
+                payload: task_payload(acceptance, files, agent),
                 depends_on: dependency.map(|index| vec![ids[index]]).unwrap_or_default(),
             },
         )
         .await?
-        .todo;
-        ids.push(todo.id);
+        .task;
+        ids.push(task.id);
     }
-    for (todo_id, progress) in ids.into_iter().zip([
-        TodoProgress::Completed,
-        TodoProgress::Claimed,
-        TodoProgress::Submitted,
-        TodoProgress::Approved,
+    for (task_id, progress) in ids.into_iter().zip([
+        TaskProgress::Completed,
+        TaskProgress::Claimed,
+        TaskProgress::Submitted,
+        TaskProgress::Approved,
     ]) {
-        dispatch_set_todo_progress(requests, SetTodoProgressInput { todo_id, progress }).await?;
+        dispatch_set_task_progress(requests, SetTaskProgressInput { task_id, progress }).await?;
     }
     Ok(())
 }
 
-fn todo_payload(acceptance: &str, files: &[&str], agent: Option<&str>) -> BTreeMap<String, Value> {
+fn task_payload(acceptance: &str, files: &[&str], agent: Option<&str>) -> BTreeMap<String, Value> {
     let mut payload = BTreeMap::from([("acceptance criteria".to_owned(), json!(acceptance))]);
     if !files.is_empty() {
         payload.insert("files affected".to_owned(), json!(files));

@@ -27,13 +27,13 @@ use corv::DiscussError;
 use kea::KnowledgeError;
 use tyto::MessagingError;
 
-use crate::documents::{DocumentsError, ProjectDocsError};
+use crate::documents::DocumentsError;
 use crate::enclave::EnclaveError;
 use crate::gate::GateError;
 use crate::project::ProjectError;
 use crate::publishing::PublishingError;
 use crate::ticket::{TicketError, TicketStorageError};
-use crate::todo::TodoError;
+use crate::tasks::TaskError;
 use crate::user::UserError;
 use crate::utils::credentials::MessagingCredentialsError;
 use crate::workshop::WorkshopError;
@@ -107,9 +107,9 @@ pub enum YachError {
     /// A Ticket operation failed.
     #[error(transparent)]
     Ticket(#[from] TicketError),
-    /// A Todo operation failed.
+    /// A Task operation failed.
     #[error(transparent)]
-    Todo(#[from] TodoError),
+    Task(#[from] TaskError),
     /// A documents operation failed.
     #[error(transparent)]
     Documents(#[from] DocumentsError),
@@ -187,7 +187,7 @@ pub(crate) fn client_error_details(error: &YachError) -> Value {
         YachError::Gate(error) => ("gate", error.rpc_code()),
         YachError::Publishing(error) => ("publishing", error.rpc_code()),
         YachError::Ticket(error) => ("ticket", error.rpc_code()),
-        YachError::Todo(error) => ("todo", error.rpc_code()),
+        YachError::Task(error) => ("ticket_tasks", error.rpc_code()),
         YachError::Documents(error) => ("documents", error.rpc_code()),
         YachError::User(error) => ("user", error.rpc_code()),
         YachError::Workshop(error) => ("workshop", error.rpc_code()),
@@ -209,24 +209,17 @@ pub(crate) fn client_error_details(error: &YachError) -> Value {
     #[error("{0} operation failed")]
     struct OperationFailed(&'static str);
     let mut details = json!({"domain": domain, "code": code, "message": OperationFailed(domain).to_string()});
-    if let YachError::Documents(DocumentsError::ProjectWriteFailed { version, source }) = error {
-        details["version"] = json!(version);
-        if let ProjectDocsError::Knowledge(source) = source {
-            let (code, knowledge_details) = source.rpc_identity();
-            details["knowledge"] = json!({ "code": code, "details": knowledge_details });
-        }
-    }
-    if let Some(issues) = todo_issues::project(error) {
+    if let Some(issues) = task_issues::project(error) {
         details["issues"] = json!(issues);
     }
     details
 }
 
-mod todo_issues {
+mod task_issues {
     use serde_json::{Value, json};
 
     use super::YachError;
-    use crate::todo::{TodoError, TodoSetupIssue, TodoValidationCode};
+    use crate::tasks::{TaskError, TaskSetupIssue, TaskValidationCode};
 
     #[derive(Debug, thiserror::Error)]
     enum Guidance<'a> {
@@ -238,17 +231,17 @@ mod todo_issues {
         NotAllowed(&'a str),
         #[error("Correct field '{0}' to match this stage's schema.")]
         Invalid(&'a str),
-        #[error("Choose an existing todo schema; schema {0} was not found.")]
+        #[error("Choose an existing task schema; schema {0} was not found.")]
         UnknownSchema(String),
-        #[error("Choose an existing todo list; list {0} was not found.")]
+        #[error("Choose an existing task list; list {0} was not found.")]
         UnknownList(String),
-        #[error("Attach todo schema {0} to this project before using it.")]
+        #[error("Attach task schema {0} to this project before using it.")]
         UnattachedSchema(String),
     }
 
     pub(super) fn project(error: &YachError) -> Option<Vec<Value>> {
         match error {
-            YachError::Todo(TodoError::SchemaValidation { issues }) => Some(
+            YachError::Task(TaskError::SchemaValidation { issues }) => Some(
                 issues
                     .iter()
                     .map(|issue| {
@@ -256,30 +249,30 @@ mod todo_issues {
                             "field": issue.field,
                             "code": issue.code.as_str(),
                             "guidance": match issue.code {
-                                TodoValidationCode::Missing => Guidance::Missing(&issue.field),
-                                TodoValidationCode::WrongType => Guidance::WrongType(&issue.field),
-                                TodoValidationCode::NotAllowed => Guidance::NotAllowed(&issue.field),
-                                TodoValidationCode::Invalid => Guidance::Invalid(&issue.field),
+                                TaskValidationCode::Missing => Guidance::Missing(&issue.field),
+                                TaskValidationCode::WrongType => Guidance::WrongType(&issue.field),
+                                TaskValidationCode::NotAllowed => Guidance::NotAllowed(&issue.field),
+                                TaskValidationCode::Invalid => Guidance::Invalid(&issue.field),
                             }.to_string(),
                         })
                     })
                     .collect::<Vec<_>>(),
             ),
-            YachError::Todo(TodoError::SetupRejected { issues }) => Some(
+            YachError::Task(TaskError::SetupRejected { issues }) => Some(
                 issues
                     .iter()
                     .map(|issue| {
                         let (reference, code) = match issue {
-                            TodoSetupIssue::UnknownSchema { schema_id } => (schema_id.0, "unknown_schema"),
-                            TodoSetupIssue::UnknownList { list_id } => (list_id.0, "unknown_list"),
-                            TodoSetupIssue::UnattachedSchema { schema_id } => (schema_id.0, "unattached_schema"),
+                            TaskSetupIssue::UnknownSchema { schema_id } => (schema_id.0, "unknown_schema"),
+                            TaskSetupIssue::UnknownList { list_id } => (list_id.0, "unknown_list"),
+                            TaskSetupIssue::UnattachedSchema { schema_id } => (schema_id.0, "unattached_schema"),
                         };
                         let guidance = match issue {
-                            TodoSetupIssue::UnknownSchema { schema_id } => {
+                            TaskSetupIssue::UnknownSchema { schema_id } => {
                                 Guidance::UnknownSchema(schema_id.0.to_string())
                             }
-                            TodoSetupIssue::UnknownList { list_id } => Guidance::UnknownList(list_id.0.to_string()),
-                            TodoSetupIssue::UnattachedSchema { schema_id } => {
+                            TaskSetupIssue::UnknownList { list_id } => Guidance::UnknownList(list_id.0.to_string()),
+                            TaskSetupIssue::UnattachedSchema { schema_id } => {
                                 Guidance::UnattachedSchema(schema_id.0.to_string())
                             }
                         };
@@ -308,7 +301,7 @@ mod tests {
 
     use super::YachError;
     use crate::project::ProjectError;
-    use crate::todo::{TodoError, TodoListId, TodoSchemaId, TodoSetupIssue};
+    use crate::tasks::{TaskError, TaskListId, TaskSchemaId, TaskSetupIssue};
 
     #[test]
     fn serialization_uses_project_error_identity() {
@@ -331,9 +324,9 @@ mod tests {
     }
 
     #[test]
-    fn todo_validation_projects_safe_guidance() {
+    fn task_validation_projects_safe_guidance() {
         let payload = json!({"summary": "secret payload value"});
-        let error: YachError = TodoError::SchemaValidation {
+        let error: YachError = TaskError::SchemaValidation {
             issues: vec![
                 serde_json::from_value(json!({"field": "summary", "code": "wrongType"}))
                     .expect("deserialize validation issue"),
@@ -341,7 +334,7 @@ mod tests {
         }
         .into();
         let projection = serde_json::to_value(error).expect("serialize error");
-        assert_eq!(projection["domain"], "todo");
+        assert_eq!(projection["domain"], "ticket_tasks");
         assert_eq!(projection["code"], "schema_validation");
         assert_eq!(
             projection["issues"][0],
@@ -358,19 +351,19 @@ mod tests {
     }
 
     #[test]
-    fn todo_setup_projects_each_reference_and_guidance() {
-        let schema = TodoSchemaId(Uuid::nil());
-        let list = TodoListId(Uuid::nil());
-        let error: YachError = TodoError::SetupRejected {
+    fn task_setup_projects_each_reference_and_guidance() {
+        let schema = TaskSchemaId(Uuid::nil());
+        let list = TaskListId(Uuid::nil());
+        let error: YachError = TaskError::SetupRejected {
             issues: vec![
-                TodoSetupIssue::UnknownSchema { schema_id: schema },
-                TodoSetupIssue::UnknownList { list_id: list },
-                TodoSetupIssue::UnattachedSchema { schema_id: schema },
+                TaskSetupIssue::UnknownSchema { schema_id: schema },
+                TaskSetupIssue::UnknownList { list_id: list },
+                TaskSetupIssue::UnattachedSchema { schema_id: schema },
             ],
         }
         .into();
         let projection = serde_json::to_value(error).expect("serialize error");
-        assert_eq!(projection["domain"], "todo");
+        assert_eq!(projection["domain"], "ticket_tasks");
         assert_eq!(projection["code"], "setup_rejected");
         for (index, code) in ["unknown_schema", "unknown_list", "unattached_schema"]
             .iter()
@@ -390,16 +383,16 @@ mod tests {
     }
 
     #[test]
-    fn todo_storage_projection_hides_source() {
+    fn task_storage_projection_hides_source() {
         let source = DatabaseError::CreateDirectory {
             path: "private storage path".into(),
             source: IoError::other("secret source text"),
         };
-        let error: YachError = TodoError::Storage(source).into();
+        let error: YachError = TaskError::Storage(source).into();
         let projection = serde_json::to_value(error).expect("serialize error");
         assert_eq!(
             projection,
-            json!({"domain": "todo", "code": "database", "message": "todo operation failed"})
+            json!({"domain": "ticket_tasks", "code": "database", "message": "ticket_tasks operation failed"})
         );
         assert!(!projection.to_string().contains("secret source text"));
         assert!(!projection.to_string().contains("private storage path"));

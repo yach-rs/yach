@@ -3,21 +3,22 @@ mod agent_project;
 mod canvas_context;
 mod delegation_ops;
 mod doc_inspector;
-mod gap_reads;
-mod gaps;
 mod instructions;
 mod local_binding;
 mod machine_ops;
 mod move_here;
-mod my_day_task;
+mod my_day_routine;
 mod planning_tree;
 mod promotion;
 mod prompts;
 mod sonya_session;
 pub use agent_project::ensure_sonya_project;
-pub use my_day_task::ensure_my_day_task;
+pub use my_day_routine::ensure_my_day_task;
 pub use sonya_session::{EnsureMode, SonyaScope};
-pub use sonya_session::{bootstrap_nudges, ensure_researcher_session, project_sonya_provider};
+pub use sonya_session::{
+    bootstrap_nudges, ensure_researcher_session, list_builtin_agent_sessions, project_sonya_provider,
+    switch_agent_provider,
+};
 pub mod canvas;
 pub mod delegation;
 mod domain;
@@ -38,9 +39,9 @@ pub(crate) use schema_history::{ProjectSchemaSnapshot, read_active_schema_snapsh
 mod scripts;
 mod settings_ops;
 mod stage_review;
-mod task_handoff;
-mod task_revision;
-mod tasks;
+mod routine_handoff;
+mod routine_revision;
+mod routines;
 pub(crate) mod transfer;
 mod types;
 mod vaults;
@@ -71,7 +72,6 @@ pub fn unavailable_test_service() -> TestService {
 }
 
 pub use doc_inspector::{DocClassification, DocInspection, DocReference, ProjectVaultSelection};
-pub use gaps::{GapChange, GapEvidence, ProjectGap, ProjectGaps};
 pub use instructions::{InstructionEntry, InstructionInventory, InstructionKind, ProjectText};
 pub use messages::BindProjectRootInput;
 pub(crate) use messages::CheckRecordDependencyInput;
@@ -84,6 +84,7 @@ pub(crate) use messages::PrepareStageReviewWorkspaceInput;
 pub use messages::PromoteVaultNoteInput;
 pub use messages::ReadDelegationForFlowInput;
 pub(crate) use messages::ReadDelegationReviewInput;
+pub use messages::ReplaceMissingResearcherSessionInput;
 pub(crate) use messages::ResolveTicketCommitInput;
 pub use messages::SetProjectLogoInput;
 pub use messages::StagePairingAdoptionInput;
@@ -104,7 +105,6 @@ pub use messages::{
     dispatch_register_member_machine, dispatch_remove_sharing_member, dispatch_set_chain_policy,
     dispatch_set_member_power, dispatch_set_my_validator_split, dispatch_set_share_grant,
 };
-pub use messages::{DismissGapInput, ListProjectGapsInput, dispatch_list_project_gaps};
 pub use messages::{
     DismissReceivedStoryNoticeInput, ListReceivedStoriesInput, ListReceivedStoryNoticesInput, OpenReceivedStoryInput,
     dispatch_dismiss_received_story_notice, dispatch_list_received_stories, dispatch_list_received_story_notices,
@@ -135,7 +135,7 @@ pub use messages::{
     dispatch_list_project_permission_sets, dispatch_list_project_slot_definitions,
     project_operation_descriptors_with_root_error,
 };
-pub use messages::{ListProjectTasksInput, dispatch_list_project_tasks};
+pub use messages::{ListProjectTasksInput, dispatch_list_project_routines};
 pub use messages::{ListSharingReceiptsInput, dispatch_list_sharing_receipts};
 pub use messages::{ReadProjectChecksInput, dispatch_read_project_checks};
 pub use messages::{ReadProjectDirtyCountInput, dispatch_read_project_dirty_count};
@@ -144,12 +144,7 @@ pub use planning_tree::{PlanningPrd, PlanningStage, PlanningTree};
 pub use types::SharingInvitationResponse;
 pub use workspace::{SetupFile, SetupHook, WorkspaceSetupCommand};
 // --- tasks apply (subtask 09) ---
-pub(crate) use messages::{AttachProjectTaskInput, dispatch_attach_project_task};
-// --- project patch (subtask 13) ---
-pub(crate) use messages::{
-    ListProjectSlotValuesInput, UpsertProjectSlotValueInput, dispatch_list_project_slot_values,
-    dispatch_upsert_project_slot_value,
-};
+pub(crate) use messages::{AttachProjectTaskInput, dispatch_attach_project_routine};
 pub(crate) use messages::{ListProjectTicketsInput, dispatch_list_project_tickets};
 pub(crate) use messages::{ReadCurrentScriptsInput, ReadLandingColumnsInput};
 pub use messages::{ResolveCanvasScriptInput, dispatch_resolve_canvas_script};

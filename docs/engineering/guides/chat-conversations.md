@@ -77,10 +77,10 @@ Use close to clear your tab bar. Use remove only when you want the record gone. 
 - **Respond** opens saved responses. Enter inserts one at the caret. The platform primary modifier with Enter sends it immediately without touching your draft.
 - To save a message as a response, click the star on one of your own messages. It opens a save dialog.
 
-## Subagents and stage todos
+## Subagents and stage tasks
 
-- **Subagents** appear in the footer only when the agent reports them. The composer has no Todos control.
-- In the stage overview, the **TODO** action after Approve opens the stage's todos in the supplemental rail: the plan, each todo's progress, and its dependencies.
+- **Subagents** appear in the footer only when the agent reports them. The composer has no Tasks control.
+- In the stage overview, the **Tasks** action after Approve opens the stage's tasks in the supplemental rail: the plan, each task's progress, and its dependencies.
 - **Open inspector** opens a subagent read-only. An inspector accepts no input.
 
 ## Reading the status icons

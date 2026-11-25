@@ -5,7 +5,7 @@ mod fullscreen;
 mod page;
 mod reading;
 mod requests;
-mod todos_rail;
+mod tasks_rail;
 mod tool_rail;
 mod transcript;
 mod transcript_rows;

@@ -7,7 +7,7 @@ use tokio::sync::watch;
 
 use crate::application::shell::services::DomainServices;
 use crate::chat::{ChatPage, ChatPageEvent};
-use crate::labels::{first_touch as labels, session_names};
+use crate::labels::first_touch as labels;
 use crate::settings::store::AssistantReadingSettings;
 use hermes::DiscussBridge;
 
@@ -141,7 +141,6 @@ impl WelcomeScreen {
         let chat = cx.new(|cx| {
             let mut chat = ChatPage::new_embedded(bridge, domains, reading, id, false, window, cx);
             chat.open_with(labels::WELCOME_OPENING);
-            chat.fix_title(session_names::agent(session_names::SONYA, &[session_names::WELCOME]));
             chat
         });
         let chat_events = cx.subscribe(&chat, |_, _, event: &ChatPageEvent, cx| cx.emit(event.clone()));

@@ -12,7 +12,7 @@ use crate::labels::project_view as labels;
 use crate::settings::store::Workspace;
 use hades::project::{
     BindProjectRootInput, HandOffProjectTaskInput, ListProjectTasksInput, ProjectError, ProjectTaskView,
-    dispatch_list_project_tasks,
+    dispatch_list_project_routines,
 };
 use {
     crate::components::Button, crate::components::Input, crate::components::InputState,
@@ -117,7 +117,7 @@ impl Command for HandOffTask {
         "yach.project.hand-off-task"
     }
     fn label(&self) -> &'static str {
-        machine_labels::TASK_MOVE_TITLE
+        machine_labels::ROUTINE_MOVE_TITLE
     }
     fn scope(&self) -> CommandScope {
         CommandScope::Project
@@ -156,14 +156,14 @@ impl Command for HandOffTask {
         let body = chooser.clone();
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
-                .title(machine_labels::TASK_MOVE_TITLE)
+                .title(machine_labels::ROUTINE_MOVE_TITLE)
                 .centered()
                 .child(body.clone())
         });
         let weak = chooser.downgrade();
         let requests = domains.requests.clone();
         let task = domains.runtime.spawn(async move {
-            let tasks = dispatch_list_project_tasks(&requests, ListProjectTasksInput { project_id })
+            let tasks = dispatch_list_project_routines(&requests, ListProjectTasksInput { project_id })
                 .await
                 .map_err(|_| ())?
                 .tasks;
@@ -187,7 +187,7 @@ impl Command for HandOffTask {
                         view.tasks = Some(tasks);
                         view.machines = machines;
                     }
-                    Err(()) => view.error = Some(machine_labels::TASK_MOVE_LOAD_FAILED.to_owned()),
+                    Err(()) => view.error = Some(machine_labels::ROUTINE_MOVE_LOAD_FAILED.to_owned()),
                 }
                 cx.notify();
             });
@@ -251,10 +251,10 @@ impl Render for TaskChooser {
         if self.tasks.is_none() && self.error.is_none() {
             body = body.child(machine_labels::LOADING);
         } else if self.selected.is_none() {
-            body = body.child(machine_labels::TASK_MOVE_SELECT);
+            body = body.child(machine_labels::ROUTINE_MOVE_SELECT);
             if let Some(tasks) = &self.tasks {
                 if tasks.is_empty() {
-                    body = body.child(machine_labels::TASK_MOVE_EMPTY);
+                    body = body.child(machine_labels::ROUTINE_MOVE_EMPTY);
                 }
                 for (index, task) in tasks.iter().enumerate() {
                     let id = task.flow_id;
@@ -269,7 +269,7 @@ impl Render for TaskChooser {
                 }
             }
         } else {
-            body = body.child(machine_labels::TASK_MOVE_MACHINE);
+            body = body.child(machine_labels::ROUTINE_MOVE_MACHINE);
             if self.machines.is_empty() {
                 body = body.child(machine_labels::NO_PEERS);
             }
@@ -287,7 +287,7 @@ impl Render for TaskChooser {
             body = body.child(error.clone());
         }
         if self.saved {
-            body = body.child(machine_labels::TASK_MOVE_SAVED);
+            body = body.child(machine_labels::ROUTINE_MOVE_SAVED);
         }
         body
     }

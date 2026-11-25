@@ -22,6 +22,10 @@ use crate::application::{shell::services::DomainServices, theme};
 use crate::labels::reports as labels;
 use hades::utils::acp_registry::display_name;
 
+/// A chrono date from the date picker's civil year, month and day.
+pub(super) fn naive_date(year: i16, month: i8, day: i8) -> Option<NaiveDate> {
+    NaiveDate::from_ymd_opt(i32::from(year), u32::try_from(month).ok()?, u32::try_from(day).ok()?)
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum UsagePreset {
     Days7,
@@ -135,8 +139,13 @@ impl UsageState {
         let picker = cx.new(|cx| DatePickerState::range(window, cx));
         let subscription = cx.subscribe_in(&picker, window, |page, _, event: &DatePickerEvent, _, cx| {
             let DatePickerEvent::Change(value) = event;
-            if let (Some(from), Some(to)) = (value.start(), value.end()) {
-                page.usage.set_custom_range(from.date(), to.date(), cx);
+            if let (Some(from), Some(to)) = (value.start(), value.end())
+                && let (Some(from), Some(to)) = (
+                    naive_date(from.year(), from.month(), from.day()),
+                    naive_date(to.year(), to.month(), to.day()),
+                )
+            {
+                page.usage.set_custom_range(from, to, cx);
             }
         });
         self.picker = Some(picker);

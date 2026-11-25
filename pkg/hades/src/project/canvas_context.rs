@@ -28,8 +28,8 @@ use super::canvas::{
 };
 use super::knowledge_summary::read_knowledge_summary;
 use super::messages::{
-    ListProjectSlotValuesInput, ListProjectTasksInput, ProjectRequest, ProjectResponse,
-    dispatch_list_project_slot_values, dispatch_list_project_tasks,
+    ListProjectSlotValuesInput, ListProjectTasksInput, ProjectRequest, ProjectResponse, dispatch_list_project_routines,
+    dispatch_list_project_slot_values,
 };
 use super::types::{
     HandedOverProjectRoot, Project, ProjectChecksRead, ProjectError, ProjectLandingState, ProjectTicketCommit,
@@ -398,7 +398,7 @@ impl Actor {
                     },
                     async {
                         Ok(
-                            dispatch_list_project_tasks(&context, ListProjectTasksInput { project_id: id.clone() })
+                            dispatch_list_project_routines(&context, ListProjectTasksInput { project_id: id.clone() })
                                 .await?
                                 .tasks,
                         )

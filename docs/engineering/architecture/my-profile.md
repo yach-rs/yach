@@ -26,10 +26,10 @@ references:
   - pkg/hades/src/user/types.rs
   - pkg/hades/src/user/actor.rs
   - pkg/hades/src/user/messages.rs
-  - pkg/hades/src/project/my_day_task.rs
-  - pkg/hades/src/project/tasks.rs
-  - pkg/hades/src/project/task_handoff.rs
-  - pkg/hades/src/project/queries/list_project_tasks.sql
+  - pkg/hades/src/project/my_day_routine.rs
+  - pkg/hades/src/project/routines.rs
+  - pkg/hades/src/project/routine_handoff.rs
+  - pkg/hades/src/project/queries/list_project_routines.sql
   - pkg/hades/src/project/agent_project.rs
   - pkg/poseidon/src/desktop/application.rs
   - pkg/migrations/0068_system_task_purpose.sql
@@ -47,7 +47,7 @@ Built architecture for the profile surfaces. Designs and scope: [1009 My profile
 | All Bills | `profile/all_bills.rs` | Right flyover over `GetUserState` |
 | My Day | `profile/my_day.rs` | Left overlay over the saved briefing, ticket reads, reply bridge |
 | Bill art | `application/components/bill_art.rs` | `BillScene` to `pkg/content/logos/bill/` path |
-| Briefing task | `project/my_day_task.rs`, `project/tasks.rs` | Singleton provisioning |
+| Briefing task | `project/my_day_routine.rs`, `project/routines.rs` | Singleton provisioning |
 
 ## Myself page
 
@@ -119,7 +119,7 @@ Attach failures are typed `ReplyIssue` values and offer Retry. Sends go through 
 
 ## Sonya briefing task
 
-`project/my_day_task.rs::ensure_my_day_task` provisions the task. It runs at startup (`application.rs`, detached after bus start) and when first touch completes (`shell/launch.rs`). On `Provisioned` the shell calls `DomainServices::invalidate()`.
+`project/my_day_routine.rs::ensure_my_day_task` provisions the task. It runs at startup (`application.rs`, detached after bus start) and when first touch completes (`shell/launch.rs`). On `Provisioned` the shell calls `DomainServices::invalidate()`.
 
 **Inputs.**
 
@@ -130,7 +130,7 @@ Attach failures are typed `ReplyIssue` values and offer Retry. Sends go through 
 
 **Timezone limit.** The Aves cron checkout has no timezone field: a search for `timezone` in `aves/crates/aves/src/flow` finds none. The schedule is fixed UTC. A DST change therefore shifts the local firing hour. `ensure_system_task` never rewrites a provisioned task, so the shift persists until the row is changed by hand. This is the accepted limitation; a timezone-aware cron is not built.
 
-**Singleton ensure** (`project/tasks.rs::ensure_system_task`, serialized by `SYSTEM_TASK_LOCK`):
+**Singleton ensure** (`project/routines.rs::ensure_system_task`, serialized by `SYSTEM_TASK_LOCK`):
 
 1. Read by `(project_id, purpose)`.
 2. If absent, reserve with `INSERT OR IGNORE`, pinning `flow_id` and `trigger_id`, then re-read. An existing row's identity wins.
@@ -146,8 +146,8 @@ Migration `0068_system_task_purpose.sql` adds nullable `purpose` and `provision_
 
 **Visibility and handoff.**
 
-- `queries/list_project_tasks.sql` shows a row only when `purpose IS NULL OR provision_state = 'provisioned'`. Ordinary broken rows still reach the existing error path.
-- `HandOffProjectTask` refuses the My Day purpose with `ProjectError::SystemTaskHandoffUnavailable` (`project/task_handoff.rs`). The task is machine-local, so its semantics cannot be carried across machines. The receiving machine provisions its own.
+- `queries/list_project_routines.sql` shows a row only when `purpose IS NULL OR provision_state = 'provisioned'`. Ordinary broken rows still reach the existing error path.
+- `HandOffProjectTask` refuses the My Day purpose with `ProjectError::SystemTaskHandoffUnavailable` (`project/routine_handoff.rs`). The task is machine-local, so its semantics cannot be carried across machines. The receiving machine provisions its own.
 
 ## Shell wiring
 
@@ -171,6 +171,6 @@ Migration `0068_system_task_purpose.sql` adds nullable `purpose` and `provision_
 
 - [Sonya and the profile](../concepts/sonya-and-the-profile.md) — how the pieces fit together.
 - [User domain](user-domain.md) — Bills, scenes, and `saveDayBriefing`.
-- [Project tasks](project-tasks.md) — the scheduled-task substrate the briefing uses.
+- [Project routines](project-routines.md) — the substrate behind the routines the briefing uses.
 - [Enclave domain](enclave-domain.md) — root state, mechanisms, and rotation.
 - [Overlay lifecycle](overlay-lifecycle.md) — retained overlays and transitions.

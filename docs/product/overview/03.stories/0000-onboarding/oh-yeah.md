@@ -158,7 +158,7 @@ Sonya decides who, if anyone, to suggest, and writes the invitation herself. For
 
 **Persona:** [small team](../../02.personas/small-team.md). **Room:** Tasks, with the task researcher. **Bill:** 03 for Tasks, then Bill 04.
 
-{{< gallery(src="03.oh-yeah/small-team-tasks.png", width=1586, height=992, title="Storyboard: the small team in the Tasks room") >}}
+{{< gallery(src="03.oh-yeah/small-team-tasks.png", width=1586, height=992, title="Storyboard: the small team in the Routines room") >}}
 
 ### The story
 
@@ -169,7 +169,7 @@ Sonya decides who, if anyone, to suggest, and writes the invitation herself. For
 5. **Rule (in Tasks):** an `organize-docs` task, one flow on a timer and never a gate, owns `docs/`. Tickets propose changes there; the task is the single writer that reconciles them. Where its output can go depends on the capabilities on its flow, such as a pusher.
 6. **Accept:** the task is built in the Workshop and adopted by the project.
 7. **What you won:** *docs stay current, with nobody assigned.* Drift comments drop from 9 to 0.
-8. **Bill 03 and the Tasks room opens.**
+8. **Bill 03 and the Routines room opens.**
 9. **Bill 04 opens:** Sonya drafts an invitation for someone of the next generation.
 
 ### The hour, as a journey

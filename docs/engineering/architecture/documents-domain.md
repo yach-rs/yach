@@ -47,39 +47,27 @@ Filing maps pin states to errors:
 4. Revision: `expected_version` must equal the stored `current_version`, otherwise `VersionStale`. Missing or unknown document: `DocumentNotFound`.
 5. Write the row, excerpt (first 280 characters), `size_estimate` and attribution, then commit.
 
-Only after that commit does the Project mirror run for `in_project_docs` documents (below). The database version is therefore committed before any Kea call. If the mirror fails, the committed version stays and the failure is recorded in `latest_write_outcome` and `latest_write_error`.
-
-A new document starts at version 1. Each successful revision adds 1. A revision updates the title, content type, excerpt, size, version, and the filer's agent, provider, session and stage number. It never changes `filing_location`.
+A new document starts at version 1. Each successful revision adds 1. A revision updates the title, content type, excerpt, size, version, and the filer's agent, provider, session and stage number.
 
 Sizes are estimates: `estimate_tokens` counts Unicode characters and rounds up at four per token (`estimate.rs`). The UI labels them as estimates; they are not model-window consumption.
 
-## Filing location
+## Location
 
-`filing_location` is `with_ticket` or `in_project_docs`, taken from the stage's `filing` setting on **first filing only**. Revisions from a later phase keep the original location. Callers never supply a path.
-
-- `with_ticket`: the document lives in the ticket's own store.
-- `in_project_docs`: the document is also mirrored into the Project vault (below).
+Ticket documents live only in the ticket's own store. Callers never supply a path, and this domain never writes into a project vault; an agent that wants a note in project docs writes it with the knowledge tools. Migration `0100_remove_document_filing.sql` dropped the former per-phase filing choice and its project-vault mirror.
 
 ## Attribution
 
-`FilingAttribution` (ticket, stage number, filing, session, provider, agent) is built only by `forwarder.rs` from the verified session. `ticket/session.rs` `resolve_stage` maps sessions as follows:
+`FilingAttribution` (ticket, stage number, session, provider, agent) is built only by `forwarder.rs` from the verified session. `ticket/session.rs` `resolve_stage` maps sessions as follows:
 
-- An **interactive-stage** session or a **delegation-root** session resolves to its stage and that stage's `filing`.
+- An **interactive-stage** session or a **delegation-root** session resolves to its stage.
 - A **Flow node** caller is rejected: the forwarder returns `StageUnresolved` with `ReviewerFlowAgent`.
 - **Ticket Sonya cannot file.** Its session is not a stage session, and the Conversation stage was removed in the Just do it rebase. Ticket Manage no longer exists.
 - Other sessions get an `UnresolvedSessionClass` (`ProjectOrApplicationSonya`, `WorkshopResearcher`, or `Unrecorded`). Unvoted gate reviewers, ad-hoc chats and delegated-harness subagents are `Unrecorded`.
 
-## Project vault mirror
-
-`ProjectDocsWriter` mirrors `in_project_docs` documents into the project's vault. The first create (a first filing of that document) writes the note at `tickets/<ticket>/<kind>-<document id>.md`. Later revisions update that note. `project_docs_success.sql` stores `vault_backend_id` with `COALESCE`, so the first backend id is kept.
-
-Writer errors are typed: `ProjectDocsError { Project, Knowledge }` keeps the source. The RPC projection for Knowledge errors is unchanged; the Project case uses `project_vault_lookup_failed`.
-
-Known limitation (accepted, not fixed): if the first create fails, `vault_backend_id` stays `NULL`, and later revisions take the update path, which fails with `KnowledgeNotFound`. No retry creates the note. See [context bundles guide](../guides/context-bundles.md#limitations).
-
 ## Migrations
 
-- `0098_documents_domain.sql`: `bundle_schemas`, `bundle_schema_revisions`, `bundle_schema_projects`, `ticket_bundle_pins`, `ticket_bundle_slots`, `ticket_documents` (with `filing_location`, versioning and write-outcome columns).
+- `0098_documents_domain.sql`: `bundle_schemas`, `bundle_schema_revisions`, `bundle_schema_projects`, `ticket_bundle_pins`, `ticket_bundle_slots`, `ticket_documents` with versioning columns.
+- `0100_remove_document_filing.sql`: drops `ticket_documents.filing_location` and the project-mirror columns (`vault_backend_id`, `last_project_revision`, `latest_write_*`).
 - `0099_project_vault_and_gap_dismissals.sql`: `projects.vault_root` and `project_gap_dismissals`.
 
 ## Access

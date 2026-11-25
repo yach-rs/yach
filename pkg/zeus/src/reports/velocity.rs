@@ -22,6 +22,7 @@ use {
 
 use super::page::{ReportsCompletion, ReportsPage};
 use super::queries::ReportRange;
+use super::usage::naive_date;
 use super::velocity_model::{self, GateRead, Segment, SegmentKind, VelocityReport, VelocityRow};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -103,8 +104,13 @@ impl VelocityState {
         let picker = cx.new(|cx| DatePickerState::range(window, cx));
         let subscription = cx.subscribe(&picker, |page: &mut ReportsPage, _, event: &DatePickerEvent, cx| {
             let DatePickerEvent::Change(value) = event;
-            if let (Some(from), Some(to)) = (value.start(), value.end()) {
-                page.velocity.set_custom_range(from.date(), to.date(), cx);
+            if let (Some(from), Some(to)) = (value.start(), value.end())
+                && let (Some(from), Some(to)) = (
+                    naive_date(from.year(), from.month(), from.day()),
+                    naive_date(to.year(), to.month(), to.day()),
+                )
+            {
+                page.velocity.set_custom_range(from, to, cx);
             }
         });
         self.picker = Some(picker);

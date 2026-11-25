@@ -18,7 +18,6 @@ use gpui_kit::component::{
 
 use super::data::{SessionAgent, WorkshopData};
 use super::{WorkshopPage, WorkshopPageEvent};
-use hades::documents::StageFiling;
 use hades::gate::GatePolicySelection;
 use hades::project::ProjectMachineKind;
 use hades::ticket::{CapabilitySubject, InteractiveConfig, ProjectId, StageWorkspace};
@@ -65,8 +64,7 @@ enum SetAction {
 enum PhaseSetting {
     Agent,
     Workspace,
-    Filing,
-    Todos,
+    Tasks,
     Gate,
 }
 
@@ -181,7 +179,7 @@ fn session_agent_label(config: Option<&InteractiveConfig>, choices: &[SessionAge
 /// An upward notch tying the phase card to the selected phase.
 const NOTCH_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 12" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M0 12 L12 1 L24 12"/></svg>"##;
 
-/// One stage being edited, including its todo setup in `step` and a remembered quorum policy.
+/// One stage being edited, including its task setup in `step` and a remembered quorum policy.
 #[derive(Clone)]
 pub(super) struct EditStage {
     pub(super) step: StageStep,
@@ -569,7 +567,7 @@ impl WorkshopPage {
                         .iter()
                         .filter_map(|shape| match shape {
                             SetPayload::Stages(payload) => Some(edit_stages(payload)),
-                            SetPayload::Context(_) => None,
+                            SetPayload::Context(_) | SetPayload::Schema(_) => None,
                         })
                         .collect::<Vec<_>>(),
                 )
@@ -608,7 +606,7 @@ impl WorkshopPage {
         if self.stages.examined.as_ref() != Some(&examined) {
             self.stages.examined = Some(examined);
             self.stages.edit = None;
-            self.stages.open_setting = Some(PhaseSetting::Todos);
+            self.stages.open_setting = Some(PhaseSetting::Tasks);
             self.stages.error = None;
             self.refresh_floor(cx);
         }
@@ -627,7 +625,7 @@ impl WorkshopPage {
                         .first()
                         .and_then(|shape| match shape {
                             SetPayload::Stages(payload) => Some(payload.name.clone()),
-                            SetPayload::Context(_) => None,
+                            SetPayload::Context(_) | SetPayload::Schema(_) => None,
                         })
                         .filter(|name| !name.trim().is_empty())
                         .unwrap_or_else(|| labels::STAGES_DRAFTING.to_owned());
@@ -980,7 +978,7 @@ impl WorkshopPage {
         let setups = edit
             .shapes
             .get(edit.shape)
-            .map(|(_, stages)| stages.iter().map(|stage| stage.step.todo.clone()).collect())
+            .map(|(_, stages)| stages.iter().map(|stage| stage.step.task.clone()).collect())
             .unwrap_or_default();
         let key = (
             match &edit.source {
@@ -989,7 +987,7 @@ impl WorkshopPage {
             edit.stamp,
             edit.shape,
         );
-        let eligible = self.todo_eligible_projects(key, setups, &data.projects, cx);
+        let eligible = self.task_eligible_projects(key, setups, &data.projects, cx);
         let projects: Vec<_> = data
             .projects
             .iter()
@@ -1017,7 +1015,7 @@ impl WorkshopPage {
                 let _ = open_target.update(cx, |page, cx| {
                     page.stages.link_menu_open = *open;
                     if !open {
-                        page.clear_todo_eligibility();
+                        page.clear_task_eligibility();
                     }
                     cx.notify();
                 });
@@ -1249,18 +1247,9 @@ impl WorkshopPage {
             workspace_label(stage.step.workspace).to_owned(),
         ));
         rows.push((
-            PhaseSetting::Filing,
-            labels::STAGES_FILING,
-            match stage.step.filing {
-                StageFiling::WithTicket => labels::STAGES_FILING_TICKET,
-                StageFiling::InProjectDocs => labels::STAGES_FILING_PROJECT_DOCS,
-            }
-            .to_owned(),
-        ));
-        rows.push((
-            PhaseSetting::Todos,
-            labels::TODOS,
-            super::todos_room::phase_todos_mode_label(&stage.step.todo).to_owned(),
+            PhaseSetting::Tasks,
+            labels::TASKS,
+            super::tasks_room::phase_tasks_mode_label(&stage.step.task).to_owned(),
         ));
         rows.push((
             PhaseSetting::Gate,
@@ -1317,8 +1306,7 @@ impl WorkshopPage {
                 let body = match setting {
                     PhaseSetting::Agent => self.stages_agent(data, &steps, index, cx),
                     PhaseSetting::Workspace => self.stages_workspace(stage, index, cx),
-                    PhaseSetting::Filing => self.stages_filing(stage, index, cx),
-                    PhaseSetting::Todos => self.render_phase_todos(index, &stage.step.todo, cx),
+                    PhaseSetting::Tasks => self.render_phase_tasks(index, &stage.step.task, cx),
                     PhaseSetting::Gate => self.stages_gate(data, stage, index, cx),
                 };
                 list = list.child(
@@ -1404,35 +1392,6 @@ impl WorkshopPage {
             [choice_group(None, options, None, cx)],
             cx,
         )
-    }
-
-    /// Where documents first filed by this phase are kept.
-    fn stages_filing(&self, stage: &EditStage, index: usize, cx: &mut Context<Self>) -> Div {
-        let mut options = div();
-        for (id, label, filing) in [
-            (
-                "stage-filing-ticket",
-                labels::STAGES_FILING_TICKET,
-                StageFiling::WithTicket,
-            ),
-            (
-                "stage-filing-project-docs",
-                labels::STAGES_FILING_PROJECT_DOCS,
-                StageFiling::InProjectDocs,
-            ),
-        ] {
-            options = options.child(
-                Button::new(id)
-                    .label(label)
-                    .outline()
-                    .selected(stage.step.filing == filing)
-                    .disabled(self.stages.busy)
-                    .on_click(cx.listener(move |page, _, _, cx| {
-                        page.edit_stage(index, cx, |stage| stage.step.filing = filing);
-                    })),
-            );
-        }
-        setting_body(labels::STAGES_FILING_NOTE, [choice_group(None, options, None, cx)], cx)
     }
 
     pub(super) fn edit_stage(&mut self, index: usize, cx: &mut Context<Self>, change: impl FnOnce(&mut EditStage)) {
@@ -1623,7 +1582,7 @@ impl WorkshopPage {
         let requests = domains.requests.clone();
         self.stages.busy = true;
         self.stages.error = None;
-        let task = domains.runtime.spawn(async move {
+        let spawned = domains.runtime.spawn(async move {
             match action {
                 SetAction::MoveToDrafts => {
                     dispatch_move_stage_set_to_drafts(&requests, MoveStageSetToDraftsInput { work_item_id })
@@ -1639,7 +1598,7 @@ impl WorkshopPage {
             }
         });
         cx.spawn(async move |weak, cx| {
-            let result = task.await;
+            let result = spawned.await;
             let _ = weak.update(cx, |page, cx| {
                 page.stages.busy = false;
                 match result {
@@ -1700,9 +1659,9 @@ impl WorkshopPage {
         };
         self.stages.busy = true;
         self.stages.error = None;
-        let task = domains.runtime.spawn(async move { action(service).await });
+        let spawned = domains.runtime.spawn(async move { action(service).await });
         cx.spawn(async move |weak, cx| {
-            let result = task.await;
+            let result = spawned.await;
             let _ = weak.update(cx, |page, cx| {
                 page.stages.busy = false;
                 match result {

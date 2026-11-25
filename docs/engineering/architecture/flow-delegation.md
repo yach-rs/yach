@@ -18,7 +18,7 @@ references:
   - pkg/hades/src/project/delegation/queries/materialization_ready.sql
   - pkg/hades/src/project/delegation_ops.rs
   - pkg/hades/src/project/stage_review.rs
-  - pkg/hades/src/project/task_handoff.rs
+  - pkg/hades/src/project/routine_handoff.rs
   - pkg/hades/src/project/workspace/hook.rs
   - pkg/hades/src/project/workspace/intent.rs
   - pkg/hades/src/project/workspace/queries/ensure_workspace_intent.sql

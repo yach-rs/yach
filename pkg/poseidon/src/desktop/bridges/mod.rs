@@ -35,7 +35,8 @@ impl Bridges {
         let broadcasts = connection.bus_broadcasts;
 
         let discuss_bridge = DiscussBridge::new(Some(app.discuss_streaming_service()), Some(connection.bus_requests))
-            .with_ticket_service(app.ticket_sudo_service());
+            .with_ticket_service(app.ticket_sudo_service())
+            .with_project_service(app.project_sudo_service());
         let discuss_router = discuss_bridge.clone();
         let (shutdown, receiver) = watch::channel(false);
         let discuss_stream = executor.spawn(async move {

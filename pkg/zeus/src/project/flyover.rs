@@ -85,7 +85,7 @@ impl FlyoverSection {
             Self::Machines => project_view::FLYOVER_MACHINES,
             Self::Actors => project_view::FLYOVER_ACTORS,
             Self::Network => project_view::FLYOVER_NETWORK,
-            Self::Tasks => project_view::TASKS,
+            Self::Tasks => project_view::ROUTINES,
         }
     }
 }

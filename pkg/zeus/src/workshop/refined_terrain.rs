@@ -281,7 +281,7 @@ impl Render for RefinedTerrain {
                     row = row.child(labels::FLYOVER_UNAVAILABLE);
                 }
             }
-            row = row.child(labels::TASKS);
+            row = row.child(labels::ROUTINES);
             for project in contexts {
                 for task in &project.tasks {
                     if task.owner_machine.as_deref() == Some(key.as_str()) {

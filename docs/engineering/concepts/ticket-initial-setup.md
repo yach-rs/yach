@@ -70,7 +70,7 @@ No shipped default script. `CanvasView::render` with `script: None` returns the 
 ## What is not installed
 
 - Built-in `AssetLibrary` — Sonya, five Workshop researchers and two skills; no Lexomis personas or commands.
-- No scheduled project tasks (the Aves Tasks domain is a runtime fact, not a user-facing scheduler).
+- No routines (the Aves Tasks domain is a runtime fact, not a user-facing scheduler).
 - No harness-driven session starts — Just do it is user-initiated.
 - `first_launch_complete` is a persisted boolean, not an onboarding milestone.
 

@@ -11,22 +11,12 @@ const ENSURE_AGENT_PROJECT_SQL: &str = include_str!("queries/ensure_agent_projec
 const GET_AGENT_PROJECT_SQL: &str = include_str!("queries/get_agent_project.sql");
 const INSERT_COMPARISON_BASE_SQL: &str = include_str!("queries/insert_comparison_base.sql");
 const UPSERT_LOCAL_BINDING_SQL: &str = include_str!("queries/upsert_local_binding.sql");
+pub(super) const CHIEF_OF_STAFF_DIRECTORY: &str = "chief-of-staff";
+pub(super) const CHIEF_OF_STAFF_ROLE: &str = "Chief of staff";
 
 /// Ensures Sonya's local project and returns its durable identity for onboarding.
 pub async fn ensure_sonya_project(config_dir: &Path) -> Result<Project, ProjectError> {
-    ensure_agent_project(config_dir, "sonya", AgentProjectIdentity::Sonya.stable_name()).await
-}
-
-enum AgentProjectIdentity {
-    Sonya,
-}
-
-impl AgentProjectIdentity {
-    const fn stable_name(&self) -> &'static str {
-        match self {
-            Self::Sonya => "Sonya",
-        }
-    }
+    ensure_agent_project(config_dir, CHIEF_OF_STAFF_DIRECTORY, CHIEF_OF_STAFF_ROLE).await
 }
 
 pub(crate) async fn ensure_agent_project(

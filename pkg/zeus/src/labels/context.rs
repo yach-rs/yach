@@ -4,40 +4,10 @@ use chrono::{Local, TimeZone as _};
 pub(crate) const DOCS: &str = "Docs";
 pub(crate) const OVERVIEW: &str = "Overview";
 pub(crate) const BUNDLES: &str = "Bundles";
-pub(crate) const GAPS_SECTION: &str = "Gaps";
 pub(crate) const EDIT_WORKSHOP: &str = "Edit in Workshop";
-pub(crate) const REFRESH: &str = "Refresh";
-pub(crate) const STALE_REFERENCES: &str = "Stale references";
-pub(crate) const UNREFERENCED_CODE: &str = "Unreferenced code";
-pub(crate) const ASK_FIX: &str = "Ask Sonya to fix";
-pub(crate) const DISMISS: &str = "Dismiss";
-pub(crate) const GAP_FILES_TRUNCATED: &str = "The tracked file scan was truncated.";
-pub(crate) const GAP_HISTORY_TRUNCATED: &str = "The history scan was truncated.";
-pub(crate) const GAP_DOCS_TRUNCATED: &str = "The document scan was truncated.";
 pub(crate) const FIGURE_UNAVAILABLE: &str = "Unavailable";
-pub(crate) fn gap_counts(dismissed: usize, missing: usize) -> String {
-    format!("{dismissed} dismissed · {missing} missing references")
-}
-pub(crate) fn stale_evidence(
-    doc: &str,
-    reference: &str,
-    doc_time: i64,
-    doc_commit: &str,
-    ref_time: i64,
-    ref_commit: &str,
-) -> String {
-    let doc_time = context_date(doc_time);
-    let ref_time = context_date(ref_time);
-    format!("{doc} → {reference} · document {doc_time} ({doc_commit}) · reference {ref_time} ({ref_commit})")
-}
-pub(crate) fn ask_gap(evidence: &str) -> String {
-    format!("Please investigate and fix this context gap: {evidence}")
-}
 pub(crate) fn figure(value: usize) -> String {
     value.to_string()
-}
-pub(crate) fn gap_figure(stale: usize, code: usize) -> String {
-    format!("{stale} stale references · {code} unreferenced code paths")
 }
 pub(crate) const PLANNING: &str = "Planning";
 pub(crate) const INSTRUCTIONS: &str = "Instructions";
@@ -115,7 +85,6 @@ pub(crate) const PULLABLE: &str = "Pullable";
 pub(crate) const REFERENCES: &str = "References";
 pub(crate) const REFERENCES_TRUNCATED: &str = "Some references are not shown.";
 pub(crate) const INSPECT_FAILED: &str = "Document inspection is unavailable.";
-pub(crate) const GAPS: &str = "See staleness in Gaps";
 pub(crate) const START_HERE: &str = "Start here";
 pub(crate) const REMOTE_UNAVAILABLE: &str = "Context is unavailable for a shared project on another machine.";
 

@@ -16,7 +16,7 @@ use uuid::Uuid;
 use crate::documents::pin_ticket_bundle;
 use crate::gate::{GateError, GateSudoService};
 use crate::project::{GetProjectInput, ProjectError, ProjectSudoService, dispatch_get_project};
-use crate::todo::attach_stage_todos;
+use crate::tasks::attach_stage_tasks;
 use crate::utils::database::open_local_db;
 use crate::workshop::{GetJustDoItSetInput, dispatch_get_just_do_it_set};
 
@@ -762,12 +762,12 @@ impl Actor {
                 )
                 .await?;
             if let SequenceDefinition::Stage { stage } = &entry.definition {
-                attach_stage_todos(
+                attach_stage_tasks(
                     &transaction,
                     &ticket.project_id,
                     &ticket.id,
                     entry.stage_number,
-                    &stage.todo,
+                    &stage.task,
                 )
                 .await?;
             }

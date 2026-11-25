@@ -1,0 +1,220 @@
+use std::collections::HashSet;
+
+use aves::utils::database::connect_database;
+use chrono::Utc;
+use turso::{Connection, Row, transaction::TransactionBehavior};
+use uuid::Uuid;
+
+use crate::ticket::TicketId;
+use crate::utils::database::open_local_db;
+
+use super::actor::TaskActor;
+use super::catalog::validate_payload;
+use super::messages::{AddStageTaskInput, ListStageTasksInput, SetTaskProgressInput, TaskBroadcast};
+use super::seam::{AffixedSnapshot, SchemaSnapshot};
+use super::types::{
+    StagePlanSummary, StageTask, StageTasks, TaskDependency, TaskError, TaskId, TaskKind, TaskPlanId, TaskPlanMode,
+    TaskProgress,
+};
+
+const PLAN: &str = include_str!("queries/runtime_plan.sql");
+const TASKS: &str = include_str!("queries/runtime_tasks.sql");
+const DEPENDENCIES: &str = include_str!("queries/runtime_dependencies.sql");
+const DEPENDENCY_EXISTS: &str = include_str!("queries/runtime_dependency_exists.sql");
+const INSERT: &str = include_str!("queries/runtime_insert.sql");
+const INSERT_DEPENDENCY: &str = include_str!("queries/runtime_insert_dependency.sql");
+const UPDATE: &str = include_str!("queries/runtime_update.sql");
+const TASK: &str = include_str!("queries/runtime_task.sql");
+
+struct Plan {
+    summary: StagePlanSummary,
+    dynamic: Option<SchemaSnapshot>,
+}
+
+impl TaskActor {
+    pub(super) async fn list_stage_tasks(&self, input: ListStageTasksInput) -> Result<StageTasks, TaskError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let key = (input.ticket_id.0.as_str(), i64::from(input.stage_number));
+        let plan = Self::read_plan(&connection, &input.ticket_id, input.stage_number)
+            .await?
+            .map(|p| p.summary);
+        let mut rows = connection.query(TASKS, key).await?;
+        let mut tasks = Vec::new();
+        while let Some(row) = rows.next().await? {
+            tasks.push(Self::read_task(&row)?);
+        }
+        drop(rows);
+        let mut rows = connection.query(DEPENDENCIES, key).await?;
+        let mut dependencies = Vec::new();
+        while let Some(row) = rows.next().await? {
+            dependencies.push(TaskDependency {
+                task_id: Self::task_id(&row.get::<String>(0)?)?,
+                depends_on: Self::task_id(&row.get::<String>(1)?)?,
+            });
+        }
+        Ok(StageTasks {
+            ticket_id: input.ticket_id,
+            stage_number: input.stage_number,
+            plan,
+            tasks,
+            dependencies,
+        })
+    }
+
+    pub(super) async fn add_stage_task(&self, input: AddStageTaskInput) -> Result<StageTask, TaskError> {
+        let title = input.title.trim().to_owned();
+        if title.is_empty() {
+            return Err(TaskError::TitleRequired);
+        }
+        let database = open_local_db(&self.config_dir).await?;
+        let mut connection = connect_database(&database).await?;
+        let tx = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        let plan = Self::read_plan(&tx, &input.ticket_id, input.stage_number)
+            .await?
+            .ok_or(TaskError::StageNotEnabled)?;
+        if plan.summary.plan_id != input.plan_id {
+            return Err(TaskError::PlanStale);
+        }
+        if !matches!(plan.summary.mode, TaskPlanMode::Dynamic | TaskPlanMode::Hybrid) {
+            return Err(TaskError::DynamicWritesRefused);
+        }
+        validate_payload(&plan.dynamic.ok_or(TaskError::InvalidInput)?.document, &input.payload)?;
+        let mut dependencies = HashSet::new();
+        for id in input.depends_on {
+            if dependencies.insert(id) {
+                let mut rows = tx
+                    .query(
+                        DEPENDENCY_EXISTS,
+                        (
+                            id.0.to_string(),
+                            input.ticket_id.0.as_str(),
+                            i64::from(input.stage_number),
+                        ),
+                    )
+                    .await?;
+                if rows.next().await?.is_none() {
+                    return Err(TaskError::DependencyNotAllowed);
+                }
+            }
+        }
+        let id = TaskId(Uuid::new_v4());
+        let now = Utc::now().timestamp_millis();
+        let count = tx
+            .execute(
+                INSERT,
+                (
+                    id.0.to_string(),
+                    input.ticket_id.0.as_str(),
+                    i64::from(input.stage_number),
+                    title.as_str(),
+                    serde_json::to_string(&input.payload)?,
+                    now,
+                    input.plan_id.0.to_string(),
+                ),
+            )
+            .await?;
+        if count == 0 {
+            let current = Self::read_plan(&tx, &input.ticket_id, input.stage_number).await?;
+            return Err(if current.is_some_and(|p| p.summary.plan_id != input.plan_id) {
+                TaskError::PlanStale
+            } else {
+                TaskError::StageNotEnabled
+            });
+        }
+        for target in dependencies {
+            tx.execute(INSERT_DEPENDENCY, (id.0.to_string(), target.0.to_string()))
+                .await?;
+        }
+        tx.commit().await?;
+        let _ = self
+            .broadcasts
+            .send(TaskBroadcast::TasksChanged {
+                ticket_id: input.ticket_id,
+            })
+            .await;
+        Ok(StageTask {
+            id,
+            kind: TaskKind::Dynamic,
+            title,
+            payload: input.payload,
+            progress: TaskProgress::Pending,
+            created_at: now,
+            updated_at: now,
+        })
+    }
+
+    pub(super) async fn set_task_progress(&self, input: SetTaskProgressInput) -> Result<StageTask, TaskError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let mut connection = connect_database(&database).await?;
+        let tx = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        let count = tx
+            .execute(
+                UPDATE,
+                (
+                    input.progress.as_str(),
+                    Utc::now().timestamp_millis(),
+                    input.task_id.0.to_string(),
+                ),
+            )
+            .await?;
+        let mut rows = tx.query(TASK, (input.task_id.0.to_string(),)).await?;
+        let row = rows.next().await?.ok_or(TaskError::NotFound)?;
+        if count == 0 {
+            return Err(TaskError::StageNotEnabled);
+        }
+        let task = Self::read_task(&row)?;
+        let ticket_id = TicketId(row.get(7)?);
+        drop(rows);
+        tx.commit().await?;
+        let _ = self
+            .broadcasts
+            .send(TaskBroadcast::TasksChanged { ticket_id })
+            .await;
+        Ok(task)
+    }
+
+    async fn read_plan(connection: &Connection, ticket_id: &TicketId, stage: u32) -> Result<Option<Plan>, TaskError> {
+        let mut rows = connection
+            .query(PLAN, (ticket_id.0.as_str(), i64::from(stage)))
+            .await?;
+        let Some(row) = rows.next().await? else { return Ok(None) };
+        let dynamic: Option<SchemaSnapshot> = row
+            .get::<Option<String>>(2)?
+            .map(|s| serde_json::from_str(&s))
+            .transpose()?;
+        let affixed: Option<AffixedSnapshot> = row
+            .get::<Option<String>>(3)?
+            .map(|s| serde_json::from_str(&s))
+            .transpose()?;
+        let summary = StagePlanSummary {
+            plan_id: TaskPlanId(Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| TaskError::InvalidInput)?),
+            mode: TaskPlanMode::from_db(&row.get::<String>(1)?)?,
+            dynamic_fields: dynamic.as_ref().map(|s| s.fields.clone()),
+            affixed_fields: affixed.map(|s| s.schema.fields),
+        };
+        Ok(Some(Plan { summary, dynamic }))
+    }
+
+    fn task_id(value: &str) -> Result<TaskId, TaskError> {
+        Uuid::parse_str(value)
+            .map(TaskId)
+            .map_err(|_| TaskError::InvalidInput)
+    }
+
+    fn read_task(row: &Row) -> Result<StageTask, TaskError> {
+        Ok(StageTask {
+            id: Self::task_id(&row.get::<String>(0)?)?,
+            kind: TaskKind::from_db(&row.get::<String>(1)?)?,
+            title: row.get(2)?,
+            payload: serde_json::from_str(&row.get::<String>(3)?)?,
+            progress: TaskProgress::from_db(&row.get::<String>(4)?)?,
+            created_at: row.get(5)?,
+            updated_at: row.get(6)?,
+        })
+    }
+}

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
@@ -5,25 +6,26 @@ use aves::bus::BusRpcContext;
 use aves::utils::database::connect_database;
 use corv::{
     DiscussError, DiscussSessionId, DiscussSessionSetup, DiscussStreamingService, EnsureAttachedSessionInput,
-    EnsureAttachedSessionOutcome, InstallTeamAndStartSessionInput, LoadSessionInput, SessionLaunchConfig,
-    dispatch_install_team_and_start_session, dispatch_load_session,
+    EnsureAttachedSessionOutcome, InstallTeamAndStartSessionInput, LoadSessionInput, RemoveSessionInput,
+    SessionLaunchConfig, dispatch_install_team_and_start_session, dispatch_load_session, dispatch_remove_session,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, OnceCell};
 use turso::transaction::TransactionBehavior;
 use turso::{Connection, Row};
 
-use crate::documents::StageFiling;
 use crate::gate::GatePolicySelection;
 use crate::ticket::{
     CapabilityStore, CapabilitySubject, ChildSource, CreateTicketInput, EntryStatus, InteractiveConfig,
     LaunchCurrentStageInput, ProjectId, SequenceDefinition, StageDefinition, StageWorkspace, TicketError, TicketId,
     compose_project_chat_tooling, dispatch_create_ticket, dispatch_launch_current_stage,
 };
-use crate::todo::StageTodoSetup;
+use crate::tasks::StageTaskSetup;
+use crate::user::{Researcher, WorkshopRoom};
 use crate::utils::{database::open_local_db, error::YachError};
 
-use super::messages::SonyaScopeSession;
+use super::agent_project::{CHIEF_OF_STAFF_DIRECTORY, CHIEF_OF_STAFF_ROLE};
+use super::messages::{EnsureSonyaScopeSessionInput, SonyaScopeSession, dispatch_ensure_sonya_scope_session};
 use super::{GET_PROJECT_SQL, ProjectError, ensure_sonya_project};
 
 const RESERVE_SESSION: &str = include_str!("queries/reserve_sonya_session.sql");
@@ -32,20 +34,14 @@ const GET_PROJECT_PROVIDER: &str = include_str!("queries/get_sonya_provider.sql"
 const RESERVE_SCOPE_SESSION: &str = include_str!("queries/reserve_sonya_scope_session.sql");
 const GET_SCOPE_SESSION: &str = include_str!("queries/get_sonya_scope_session.sql");
 const GET_TICKET_PROJECT: &str = include_str!("queries/get_sonya_ticket_project.sql");
+const GET_BUILTIN_PROJECT: &str = include_str!("queries/get_builtin_agent_project.sql");
+const LIST_BUILTIN_SESSIONS: &str = include_str!("queries/list_builtin_agent_sessions.sql");
+const REPLACE_MISSING_RESEARCHER_SESSION: &str = include_str!("queries/replace_missing_researcher_session.sql");
+const SET_SCOPE_PROVIDER: &str = include_str!("queries/set_sonya_scope_provider.sql");
+const GET_RESEARCHER_SESSION: &str = include_str!("queries/get_researcher_session.sql");
+const SET_RESEARCHER_PROVIDER: &str = include_str!("queries/set_researcher_provider.sql");
+const RESEARCHERS: [Researcher; 3] = [Researcher::Phases, Researcher::Context, Researcher::Machines];
 const LEADER: &str = "chief-of-staff";
-enum AgentSessionName {
-    Sonya,
-    Welcome,
-}
-
-impl AgentSessionName {
-    const fn stable_name(&self) -> &'static str {
-        match self {
-            Self::Sonya => "Sonya",
-            Self::Welcome => "Welcome Aboard",
-        }
-    }
-}
 
 enum NudgeName {
     Welcome,
@@ -124,7 +120,34 @@ struct PendingScopeEnsure {
 
 /// Reserve and optionally launch the scope's pinned Sonya conversation.
 /// An absent Corv anchor launches under the same ID, whether reserved or removed.
-pub(crate) async fn ensure_scope_session(spec: ScopeSessionSpec<'_>) -> Result<ScopeSession, YachError> {
+pub(crate) async fn ensure_scope_session(mut spec: ScopeSessionSpec<'_>) -> Result<ScopeSession, YachError> {
+    if let SonyaScope::Project { project_id } = &spec.scope {
+        let database = open_local_db(spec.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let mut rows = connection
+            .query(GET_BUILTIN_PROJECT, (project_id.0.as_str(),))
+            .await
+            .map_err(ProjectError::from)?;
+        let root = rows
+            .next()
+            .await
+            .map_err(ProjectError::from)?
+            .map(|row| row.get::<Option<String>>(0).map_err(ProjectError::from))
+            .transpose()?
+            .flatten();
+        drop(rows);
+        if let Some(root) = root.as_deref().map(Path::new) {
+            let agents = spec.config_dir.join("agents");
+            if root == agents.join(CHIEF_OF_STAFF_DIRECTORY) {
+                spec.scope = SonyaScope::Application;
+            } else if let Some(researcher) = RESEARCHERS
+                .into_iter()
+                .find(|agent| root == agents.join(agent.agent_id()))
+            {
+                return ensure_researcher_scope(&spec, researcher, &project_id.0).await;
+            }
+        }
+    }
     let Ok(tooling) = serde_json::to_value(spec.tooling) else {
         return ensure_scope_session_once(spec).await;
     };
@@ -260,7 +283,11 @@ async fn ensure_scope_session_once(spec: ScopeSessionSpec<'_>) -> Result<ScopeSe
         compose_agent_tooling(spec.config_dir, spec.context, &project_id, LEADER, spec.tooling).await?,
     );
     let configured = launch.is_some();
-    let name = Some(agent_session_name(AgentSessionName::Sonya.stable_name(), &project_name));
+    let name = Some(if matches!(spec.scope, SonyaScope::Application) {
+        CHIEF_OF_STAFF_ROLE.to_owned()
+    } else {
+        agent_session_name(CHIEF_OF_STAFF_ROLE, &project_name)
+    });
     match start_agent_team(
         spec.context,
         &result.provider,
@@ -321,8 +348,7 @@ pub async fn bootstrap_nudges(
         },
         gate: GatePolicySelection::UserOpen,
         permission_set_ids: Vec::new(),
-        todo: StageTodoSetup::Unconfigured,
-        filing: StageFiling::WithTicket,
+        task: StageTaskSetup::Unconfigured,
         workspace: StageWorkspace::User,
     };
     for (key, title) in nudges {
@@ -360,10 +386,11 @@ pub async fn bootstrap_nudges(
     Ok(tickets)
 }
 
+/// Open the researcher's durable conversation for Workshop.
 pub async fn ensure_researcher_session(
     config_dir: &Path,
     context: &BusRpcContext,
-    room: crate::user::WorkshopRoom,
+    room: WorkshopRoom,
     project_id: &str,
     provider: &str,
     tooling: &SessionLaunchConfig,
@@ -374,13 +401,74 @@ pub async fn ensure_researcher_session(
         context,
         project_id,
         provider,
-        purpose: researcher.purpose(),
-        agent_id: researcher.agent_id(),
-        display_name: researcher.stable_name(),
+        researcher,
         tooling,
-        fallback_without_config: false,
+        mode: EnsureMode::Launch,
     })
     .await
+    .map(|session| session.session_id)
+}
+
+async fn ensure_researcher_scope(
+    spec: &ScopeSessionSpec<'_>,
+    researcher: Researcher,
+    project_id: &str,
+) -> Result<ScopeSession, YachError> {
+    ensure_session(SessionSpec {
+        config_dir: spec.config_dir,
+        context: spec.context,
+        project_id,
+        provider: spec.provider,
+        researcher,
+        tooling: spec.tooling,
+        mode: spec.mode,
+    })
+    .await
+}
+
+/// The persisted built-in conversations that cannot be removed from Chat.
+pub async fn list_builtin_agent_sessions(config_dir: &Path) -> Result<HashSet<DiscussSessionId>, ProjectError> {
+    if config_dir.as_os_str().is_empty() {
+        return Err(ProjectError::InvalidRoot);
+    }
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let [phases, context, machines] = RESEARCHERS.map(Researcher::purpose);
+    let mut rows = connection
+        .query(LIST_BUILTIN_SESSIONS, (phases, context, machines))
+        .await?;
+    let mut ids = HashSet::new();
+    while let Some(row) = rows.next().await? {
+        ids.insert(
+            row.get::<String>(0)?
+                .parse()
+                .map_err(|_| ProjectError::TaskDataInvalid)?,
+        );
+    }
+    Ok(ids)
+}
+
+/// Reserve a fresh conversation only if the failed ID is still the current researcher session.
+pub(super) async fn replace_missing_researcher_session(
+    config_dir: &Path,
+    failed_id: DiscussSessionId,
+) -> Result<(), ProjectError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let [phases, context, machines] = RESEARCHERS.map(Researcher::purpose);
+    connection
+        .execute(
+            REPLACE_MISSING_RESEARCHER_SESSION,
+            (
+                failed_id.to_string(),
+                DiscussSessionId::new().to_string(),
+                phases,
+                context,
+                machines,
+            ),
+        )
+        .await?;
+    Ok(())
 }
 
 struct SessionSpec<'a> {
@@ -388,25 +476,23 @@ struct SessionSpec<'a> {
     context: &'a BusRpcContext,
     project_id: &'a str,
     provider: &'a str,
-    purpose: &'a str,
-    agent_id: &'a str,
-    display_name: &'a str,
+    researcher: Researcher,
     tooling: &'a SessionLaunchConfig,
-    fallback_without_config: bool,
+    mode: EnsureMode,
 }
 
-async fn ensure_session(spec: SessionSpec<'_>) -> Result<DiscussSessionId, YachError> {
+async fn ensure_session(spec: SessionSpec<'_>) -> Result<ScopeSession, YachError> {
     let SessionSpec {
         config_dir,
         context,
         project_id,
         provider,
-        purpose,
-        agent_id,
-        display_name,
+        researcher,
         tooling,
-        fallback_without_config,
+        mode,
     } = spec;
+    let purpose = researcher.purpose();
+    let agent_id = researcher.agent_id();
     let _guard = START_LOCK.lock().await;
     let database = open_local_db(config_dir).await?;
     let mut connection = connect_database(&database).await?;
@@ -423,33 +509,41 @@ async fn ensure_session(spec: SessionSpec<'_>) -> Result<DiscussSessionId, YachE
         .await
         .map_err(ProjectError::from)?
         .ok_or(ProjectError::NotFound)?;
-    let project_name: String = row.get(1).map_err(ProjectError::from)?;
     let root: Option<String> = row.get(2).map_err(ProjectError::from)?;
     drop(projects);
-    if !fallback_without_config && root.is_none() {
-        return Err(ProjectError::InvalidRoot.into());
-    }
-    let candidate = DiscussSessionId::new();
-    tx.execute(RESERVE_SESSION, (project_id, provider, purpose, candidate.to_string()))
-        .await
-        .map_err(ProjectError::from)?;
+    let root = root.ok_or(ProjectError::InvalidRoot)?;
     let mut rows = tx
-        .query(GET_SESSION, (project_id, provider, purpose))
+        .query(GET_SESSION, (project_id, purpose))
         .await
         .map_err(ProjectError::from)?;
-    let stored: String = rows
-        .next()
-        .await
-        .map_err(ProjectError::from)?
-        .ok_or(ProjectError::NotFound)?
-        .get(0)
-        .map_err(ProjectError::from)?;
+    let saved = rows.next().await.map_err(ProjectError::from)?;
     drop(rows);
+    let (id, provider) = if let Some(row) = saved {
+        let id = row
+            .get::<String>(0)
+            .map_err(ProjectError::from)?
+            .parse()
+            .map_err(|_| ProjectError::TaskDataInvalid)?;
+        (id, row.get(1).map_err(ProjectError::from)?)
+    } else {
+        let id = DiscussSessionId::new();
+        tx.execute(RESERVE_SESSION, (project_id, provider, purpose, id.to_string()))
+            .await
+            .map_err(ProjectError::from)?;
+        (id, provider.to_owned())
+    };
     tx.commit().await.map_err(ProjectError::from)?;
-    let id: DiscussSessionId = stored.parse().map_err(|_| ProjectError::TaskDataInvalid)?;
+    let result = ScopeSession {
+        session_id: id,
+        provider,
+        deferred: false,
+    };
+    if mode == EnsureMode::Reserve {
+        return Ok(result);
+    }
 
     match dispatch_load_session(context, LoadSessionInput { discuss_session_id: id }).await {
-        Ok(output) if has_provider_session(output.session.acp_session_id.as_deref()) => return Ok(id),
+        Ok(output) if has_provider_session(output.session.acp_session_id.as_deref()) => return Ok(result),
         // Corv's atomic launch checks its worker registry before spawning, so an
         // in-flight connection is retained while an orphaned anchor is retried.
         Ok(_) => {}
@@ -458,42 +552,17 @@ async fn ensure_session(spec: SessionSpec<'_>) -> Result<DiscussSessionId, YachE
     }
 
     let launch_config = compose_agent_tooling(config_dir, context, project_id, agent_id, tooling).await?;
-    let launch_config = if fallback_without_config {
-        sonya_launch_config(launch_config)
-    } else {
-        launch_config
-    };
-    // With a project root Corv writes the Team into `<root>/.opencode` and launches there; a rootless
-    // project starts in Corv's discuss folder, which already holds the installed Team, as Sluice does.
-    let (launch_config, session_cwd) = match root {
-        Some(root) => (Some(launch_config.unwrap_or_default()), Some(PathBuf::from(root))),
-        None => (launch_config, None),
-    };
-    let configured = launch_config.is_some();
-    let scope = if purpose == "welcome" {
-        AgentSessionName::Welcome.stable_name()
-    } else {
-        &project_name
-    };
-    let name = Some(agent_session_name(display_name, scope));
-    match start_agent_team(
+    start_agent_team(
         context,
-        provider,
+        &result.provider,
         id,
         agent_id,
-        name.clone(),
-        launch_config,
-        session_cwd,
+        Some(researcher.stable_name().to_owned()),
+        Some(launch_config.unwrap_or_default()),
+        Some(PathBuf::from(root)),
     )
-    .await
-    {
-        Ok(()) => Ok(id),
-        Err(error) if fallback_without_config && configured && launch_config_unsupported(&error) => {
-            start_agent_team(context, provider, id, agent_id, name, None, None).await?;
-            Ok(id)
-        }
-        Err(error) => Err(error.into()),
-    }
+    .await?;
+    Ok(result)
 }
 
 async fn compose_agent_tooling(
@@ -532,7 +601,7 @@ async fn compose_agent_tooling(
     Ok(compose_project_chat_tooling(config_dir, context, project_id, None, &launch).await?)
 }
 
-/// Find a provider reserved for the project's Sonya session.
+/// Find the application Sonya provider, falling back to her legacy project reservation.
 pub async fn project_sonya_provider(config_dir: &Path, project_id: &str) -> Result<Option<String>, YachError> {
     let database = open_local_db(config_dir).await?;
     let connection = connect_database(&database).await?;
@@ -546,6 +615,90 @@ pub async fn project_sonya_provider(config_dir: &Path, project_id: &str) -> Resu
         .map(|row| row.get(0).map_err(ProjectError::from))
         .transpose()
         .map_err(Into::into)
+}
+
+/// Move a built-in agent's conversation to another provider. The conversation keeps its identity, but its
+/// provider session is replaced, so the new provider starts without the earlier history.
+pub async fn switch_agent_provider(
+    config_dir: &Path,
+    context: &BusRpcContext,
+    session_id: DiscussSessionId,
+    provider: &str,
+) -> Result<(), YachError> {
+    let id = session_id.to_string();
+    let scope = scope_for_session(config_dir, session_id).await?;
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let researcher = if scope.is_some() {
+        connection
+            .execute(SET_SCOPE_PROVIDER, (id.as_str(), provider))
+            .await
+            .map_err(ProjectError::from)?;
+        None
+    } else {
+        let mut rows = connection
+            .query(GET_RESEARCHER_SESSION, (id.as_str(),))
+            .await
+            .map_err(ProjectError::from)?;
+        let row = rows
+            .next()
+            .await
+            .map_err(ProjectError::from)?
+            .ok_or(ProjectError::NotFound)?;
+        let project_id: String = row.get(0).map_err(ProjectError::from)?;
+        let purpose: String = row.get(1).map_err(ProjectError::from)?;
+        drop(rows);
+        let researcher = RESEARCHERS
+            .into_iter()
+            .find(|researcher| researcher.purpose() == purpose)
+            .ok_or(ProjectError::NotFound)?;
+        connection
+            .execute(SET_RESEARCHER_PROVIDER, (id.as_str(), provider))
+            .await
+            .map_err(ProjectError::from)?;
+        Some((project_id, researcher))
+    };
+    drop(connection);
+    match dispatch_remove_session(
+        context,
+        RemoveSessionInput {
+            discuss_session_id: session_id,
+        },
+    )
+    .await
+    {
+        Ok(_) | Err(DiscussError::SessionNotFound { .. }) => {}
+        Err(error) => return Err(error.into()),
+    }
+    let tooling = SessionLaunchConfig::default();
+    match (scope, researcher) {
+        (Some(scope), _) => {
+            dispatch_ensure_sonya_scope_session(
+                context,
+                EnsureSonyaScopeSessionInput {
+                    scope,
+                    mode: EnsureMode::Launch,
+                    provider: provider.to_owned(),
+                    tooling,
+                },
+            )
+            .await?;
+        }
+        (None, Some((project_id, researcher))) => {
+            ensure_session(SessionSpec {
+                config_dir,
+                context,
+                project_id: &project_id,
+                provider,
+                researcher,
+                tooling: &tooling,
+                mode: EnsureMode::Launch,
+            })
+            .await?;
+        }
+        (None, None) => return Err(ProjectError::NotFound.into()),
+    }
+    Ok(())
 }
 
 /// Installs Sonya's Team for the provider and starts her session on it.
@@ -599,9 +752,69 @@ fn sonya_launch_config(config: Option<SessionLaunchConfig>) -> Option<SessionLau
 
 #[cfg(test)]
 mod tests {
-    use corv::SessionLaunchConfig;
+    use aves::bus::BusRpcContext;
+    use aves::utils::database::connect_database;
+    use corv::{DiscussSessionId, SessionLaunchConfig};
+    use tempfile::tempdir;
 
-    use super::{has_provider_session, sonya_launch_config};
+    use super::{
+        EnsureMode, ScopeSessionSpec, SonyaScope, ensure_scope_session, has_provider_session,
+        list_builtin_agent_sessions, sonya_launch_config,
+    };
+    use crate::ticket::ProjectId;
+    use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
+
+    #[tokio::test]
+    async fn built_in_projects_reserve_existing_agent_conversations() {
+        let dir = tempdir().unwrap();
+        apply_all_migrations(dir.path()).await.unwrap();
+        let database = open_local_db(dir.path()).await.unwrap();
+        let db = connect_database(&database).await.unwrap();
+        db.execute("INSERT INTO projects (id, name, created_at, machine_kind) VALUES ('sonya', 'Renamed', 0, 'yach_agent'), ('phase', 'Phases', 0, 'yach_agent')", ()).await.unwrap();
+        let root = dir.path().join("agents/chief-of-staff");
+        let phase_root = dir.path().join("agents/phase-researcher");
+        db.execute(
+            "INSERT INTO project_local_bindings (project_id, root_path) VALUES ('sonya', ?1), ('phase', ?2)",
+            (root.to_str().unwrap(), phase_root.to_str().unwrap()),
+        )
+        .await
+        .unwrap();
+        let phase = DiscussSessionId::new();
+        db.execute("INSERT INTO project_sonya_sessions (project_id, provider, purpose, session_id) VALUES ('phase', 'pinned', 'researcher-phases', ?1)", (phase.to_string(),)).await.unwrap();
+
+        let context = BusRpcContext::unavailable();
+        let tooling = SessionLaunchConfig::default();
+        let reserve = |scope| {
+            ensure_scope_session(ScopeSessionSpec {
+                config_dir: dir.path(),
+                context: &context,
+                discuss: None,
+                scope,
+                mode: EnsureMode::Reserve,
+                provider: "selected",
+                tooling: &tooling,
+            })
+        };
+        let app = reserve(SonyaScope::Application).await.unwrap();
+        let sonya = reserve(SonyaScope::Project {
+            project_id: ProjectId("sonya".to_owned()),
+        })
+        .await
+        .unwrap();
+        let researcher = reserve(SonyaScope::Project {
+            project_id: ProjectId("phase".to_owned()),
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(sonya.session_id, app.session_id);
+        assert_eq!(researcher.session_id, phase);
+        assert_eq!(researcher.provider, "pinned");
+        let protected = list_builtin_agent_sessions(dir.path()).await.unwrap();
+        assert_eq!(protected.len(), 2);
+        assert!(protected.contains(&app.session_id));
+        assert!(protected.contains(&phase));
+    }
     #[test]
     fn failed_anchor_requires_retry_but_provider_session_is_retained() {
         assert!(!has_provider_session(None));

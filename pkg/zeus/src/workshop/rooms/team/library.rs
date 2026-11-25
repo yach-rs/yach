@@ -35,7 +35,16 @@ struct TeamEntry {
     member_overrides: Option<MemberOverrides>,
     theme_color: Option<AgentThemeColor>,
     definition_available: bool,
+    definition_kind: TeamDefinitionKind,
     members: Option<Vec<TeamMember>>,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum TeamDefinitionKind {
+    Builtin,
+    Custom,
+    Unavailable,
 }
 
 #[derive(Deserialize)]
@@ -76,6 +85,14 @@ struct TeamsState {
     busy: bool,
     menu: Option<String>,
     error: Option<&'static str>,
+}
+
+impl TeamsState {
+    fn visible_teams(&self) -> impl Iterator<Item = &TeamEntry> {
+        self.entries
+            .iter()
+            .filter(|team| team.definition_kind != TeamDefinitionKind::Builtin)
+    }
 }
 
 fn team_picker(
@@ -154,7 +171,7 @@ fn render_teams(header: Div, page: &WorkshopPage, cx: &mut Context<WorkshopPage>
             })),
     );
     let mut rail = div().flex().flex_col();
-    for (index, team) in state.entries.iter().enumerate() {
+    for (index, team) in state.visible_teams().enumerate() {
         let id = team.leader_id.clone();
         let name = team.name.as_ref().unwrap_or(&id).clone();
         let meta = team
@@ -196,8 +213,7 @@ fn render_teams(header: Div, page: &WorkshopPage, cx: &mut Context<WorkshopPage>
         detail = detail.child(if let Some(draft) = &state.draft {
             render_team_draft(page, draft, cx)
         } else if let Some(team) = state
-            .entries
-            .iter()
+            .visible_teams()
             .find(|entry| Some(&entry.leader_id) == state.selected.as_ref())
         {
             render_team_group(page, team, cx)
@@ -576,6 +592,7 @@ pub(super) struct LibraryEntry {
     pub(super) origin: EntryOrigin,
     pub(super) id: String,
     pub(super) name: String,
+    pub(super) job_title: Option<String>,
     pub(super) customized: bool,
 }
 
@@ -610,6 +627,7 @@ impl Default for TeamState {
                 origin: EntryOrigin::BuiltIn,
                 id: entry.id.as_ref().to_owned(),
                 name: entry.name.to_owned(),
+                job_title: Some(entry.job_title.to_owned()),
                 customized: false,
             })
             .collect();
@@ -620,6 +638,7 @@ impl Default for TeamState {
                 origin: EntryOrigin::BuiltIn,
                 id: entry.id.as_ref().to_owned(),
                 name: entry.name.to_owned(),
+                job_title: None,
                 customized: false,
             })
             .collect();
@@ -644,6 +663,8 @@ impl Default for TeamState {
 struct CustomEntry {
     id: String,
     name: String,
+    #[serde(rename = "jobTitle")]
+    job_title: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -659,6 +680,7 @@ fn custom_entries(entries: Vec<CustomEntry>, kind: EntryKind) -> Vec<LibraryEntr
             origin: EntryOrigin::Custom,
             id: entry.id,
             name: entry.name,
+            job_title: entry.job_title,
             customized: false,
         })
         .collect()
@@ -752,23 +774,64 @@ pub(in crate::workshop) fn library_row(
     chosen: bool,
     cx: &App,
 ) -> Stateful<Div> {
+    library_row_with_roles(id, name, meta, chosen, None, cx)
+}
+
+fn library_row_with_roles(
+    id: impl Into<ElementId>,
+    name: AnyElement,
+    meta: impl Into<SharedString>,
+    chosen: bool,
+    roles: Option<Div>,
+    cx: &App,
+) -> Stateful<Div> {
     div()
         .id(id)
         .w_full()
         .flex()
-        .flex_col()
+        .items_center()
+        .gap_2()
         .px_3()
         .py_2()
         .border_b_1()
         .border_color(cx.theme().border)
         .when(chosen, |row| row.bg(cx.theme().list_active))
-        .child(name)
         .child(
             div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(meta.into()),
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(name)
+                .child(
+                    div()
+                        .when(roles.is_some(), |meta| meta.truncate())
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(meta.into()),
+                ),
         )
+        .children(roles)
+}
+
+fn team_role_pill(leader: bool, cx: &App) -> Div {
+    let theme = cx.theme();
+    let (label, color) = if leader {
+        (labels::TEAM_LEADER, theme.primary)
+    } else {
+        (labels::TEAM_ROLE_FOLLOWER, theme.magenta)
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .px_2()
+        .rounded_full()
+        .bg(theme.secondary)
+        .text_color(theme.foreground)
+        .text_xs()
+        .child(div().size(rems(0.3)).flex_none().rounded_full().bg(color))
+        .child(label)
 }
 
 pub(in crate::workshop) fn library_rail(id: ElementId, contents: Div, cx: &App) -> impl gpui::IntoElement + use<> {
@@ -808,7 +871,7 @@ pub(super) fn render(segment: TeamSegment, page: &WorkshopPage, cx: &mut Context
         (
             "team-teams",
             labels::TEAM_TEAMS,
-            page.team.teams.entries.len(),
+            page.team.teams.visible_teams().count(),
             TeamSegment::Teams,
         ),
         (
@@ -889,8 +952,31 @@ pub(super) fn render(segment: TeamSegment, page: &WorkshopPage, cx: &mut Context
         TeamSegment::Skills => &page.team.skills,
         TeamSegment::Teams | TeamSegment::Responses => &[],
     };
+    let mut entries: Vec<_> = entries
+        .iter()
+        .map(|entry| {
+            let teams = &page.team.teams.entries;
+            let leader = entry.kind == EntryKind::Agent && teams.iter().any(|team| team.leader_id == entry.id);
+            let follower = entry.kind == EntryKind::Agent
+                && teams
+                    .iter()
+                    .filter(|team| team.leader_id != entry.id)
+                    .filter_map(|team| team.members.as_ref())
+                    .flatten()
+                    .any(|member| member.agent_id == entry.id);
+            (entry, leader, follower)
+        })
+        .collect();
+    if segment == TeamSegment::Agents {
+        entries.sort_by_cached_key(|(entry, leader, member)| match (entry.origin, *leader, *member) {
+            (EntryOrigin::BuiltIn, _, _) => (0, String::new()),
+            (EntryOrigin::Custom, true, _) => (1, entry.name.to_lowercase()),
+            (EntryOrigin::Custom, false, true) => (2, entry.name.to_lowercase()),
+            (EntryOrigin::Custom, false, false) => (3, entry.name.to_lowercase()),
+        });
+    }
     let mut rail = div().flex().flex_col();
-    for (index, entry) in entries.iter().enumerate() {
+    for (index, (entry, leader, member)) in entries.iter().copied().enumerate() {
         let chosen = page.team.selected.as_ref().is_some_and(|selected| {
             selected.kind == entry.kind && selected.origin == entry.origin && selected.id == entry.id
         });
@@ -899,15 +985,7 @@ pub(super) fn render(segment: TeamSegment, page: &WorkshopPage, cx: &mut Context
             .flex()
             .items_center()
             .gap_1()
-            .child(
-                if entry.kind == EntryKind::Agent && entry.id.contains("researcher")
-                    || entry.origin == EntryOrigin::Custom
-                {
-                    div().child(theme::mono_text(entry.id.clone()))
-                } else {
-                    div().child(entry.name.clone())
-                },
-            )
+            .child(div().min_w_0().truncate().child(entry.name.clone()))
             .when(entry.customized, |name| {
                 name.child(Icon::default().data(PENCIL).small()).child(
                     div()
@@ -922,16 +1000,22 @@ pub(super) fn render(segment: TeamSegment, page: &WorkshopPage, cx: &mut Context
                 EntryOrigin::BuiltIn => labels::TEAM_BUILT_IN,
                 EntryOrigin::Custom => labels::TEAM_CUSTOM,
             },
-            (entry.origin == EntryOrigin::BuiltIn && entry.kind == EntryKind::Agent)
-                .then(|| {
-                    agents::library()
-                        .agents_for()
-                        .find(|agent| agent.id.as_ref() == entry.id)
-                        .map(|agent| agent.job_title)
-                })
-                .flatten(),
+            entry
+                .job_title
+                .as_deref()
+                .filter(|title| !title.trim().is_empty()),
         );
-        let row = library_row(("team-entry", index), name, meta, chosen, cx).on_click(cx.listener(
+        let roles = (leader || member).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .items_end()
+                .flex_none()
+                .gap_1()
+                .when(leader, |roles| roles.child(team_role_pill(true, cx)))
+                .when(member, |roles| roles.child(team_role_pill(false, cx)))
+        });
+        let row = library_row_with_roles(("team-entry", index), name, meta, chosen, roles, cx).on_click(cx.listener(
             move |page, _, window, cx| {
                 page.team.selected = Some(selected.clone());
                 if selected.origin == EntryOrigin::BuiltIn {

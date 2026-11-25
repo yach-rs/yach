@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
+    time::Duration,
 };
 
 use aves::bus::BusRpcContext;
@@ -21,6 +22,7 @@ use hades::ticket::{
     dispatch_list_ticket_views,
 };
 
+use super::agent_menu::load_team_leaders;
 use super::{ChatPage, ConfigOptionsLoad, ProviderLoad, SessionListLoad, SessionSurface};
 use hades::{
     utils::acp_registry,
@@ -35,6 +37,10 @@ use {
     crate::components::project_store::ProjectStore, crate::labels::chat as labels,
     crate::settings::store::AssistantReadingSettings,
 };
+
+/// Attempts to select a Yach team leader after writing its files, while the provider picks them up.
+const TEAM_SELECT_RETRIES: usize = 3;
+const TEAM_SELECT_DELAY: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Eq, PartialEq)]
 enum ProviderStartSelection {
@@ -116,6 +122,10 @@ impl ChatPage {
             sessions: SessionListLoad::Loading,
             tabs: super::tabs::TabState::default(),
             archived_sessions: HashSet::new(),
+            config_dir: domains.config_dir.clone(),
+            builtin_sessions: None,
+            team_leaders: Vec::new(),
+            switching_provider: false,
             session_menu_open: false,
             session_search: None,
             session_search_subscription: None,
@@ -123,7 +133,6 @@ impl ChatPage {
             requested_session: None,
             requested_session_missing: false,
             embedded_session: None,
-            fixed_title: None,
             embedded_read_only: false,
             composer_window: None,
             histories: HashMap::new(),
@@ -221,11 +230,6 @@ impl ChatPage {
     /// Opens a never-prompted session with `line`, sent once the saved history proves it empty.
     pub(crate) fn open_with(&mut self, line: &'static str) {
         self.opening_line = Some(line);
-    }
-
-    /// Shows `title` for this chat in place of the session's stored or provider-suggested name.
-    pub(crate) fn fix_title(&mut self, title: String) {
-        self.fixed_title = Some(title);
     }
 
     /// The harness released this session: attach to it again so the input works.
@@ -375,9 +379,14 @@ impl ChatPage {
         }
         let bus = self.bus.clone();
         let runtime = self.runtime.clone();
+        let config_dir = self.config_dir.clone();
         let projects = ProjectStore::global(cx).and_then(|store| store.read(cx).projects().cloned());
         let task = runtime.spawn(async move {
             let sessions = dispatch_list_sessions(&bus, ListSessionsInput {}).await;
+            let builtin = hades::project::list_builtin_agent_sessions(&config_dir)
+                .await
+                .ok();
+            let leaders = load_team_leaders(&bus).await;
             let associations = dispatch_list_sonya_scope_sessions(&bus, ListSonyaScopeSessionsInput {}).await;
             // Ticket views name each stage's session; a failed read only leaves sessions unlinked.
             let tickets = dispatch_list_ticket_views(&bus, ListTicketViewsInput { project_id: None }).await;
@@ -394,16 +403,22 @@ impl ChatPage {
                 associations.ok().map(|output| output.sessions),
                 projects.and_then(Result::ok),
                 archived,
+                (builtin, leaders),
             )
         });
         cx.spawn(async move |weak, app| {
-            if let Ok((result, tickets, image_dirs, associations, projects, archived)) = task.await {
+            if let Ok((result, tickets, image_dirs, associations, projects, archived, (builtin, leaders))) = task.await
+            {
                 let _ = weak.update(app, |this, cx| {
                     if this.sessions_generation != generation {
                         return;
                     }
                     if let Some(archived) = archived {
                         this.archived_sessions = archived;
+                    }
+                    this.builtin_sessions = builtin;
+                    if let Some(leaders) = leaders {
+                        this.team_leaders = leaders;
                     }
                     if let Some(image_dirs) = image_dirs {
                         this.image_dirs = image_dirs;
@@ -1170,6 +1185,12 @@ impl ChatPage {
         let agent_id = self.agent_config_option_id.clone();
         let selected = options.iter().find(|option| option.id == config_id);
         let agent = agent_id.as_deref() == Some(config_id.as_str());
+        let advertised = selected.is_some_and(|option| option.options.iter().any(|choice| choice.value == value));
+        // A Yach team leader the provider doesn't offer yet gets its files written where the session works.
+        let install = provider
+            .clone()
+            .filter(|_| agent && !advertised && self.team_leaders.iter().any(|leader| leader.value == value))
+            .map(|provider| (provider, value.clone()));
         let model_change = selected.is_some_and(is_model);
         let effort = selected.is_some_and(|option| is_effort(option, agent_id.as_deref()));
         let model = options
@@ -1200,17 +1221,29 @@ impl ChatPage {
         let bus = self.bus.clone();
         let bridge = self.bridge.clone();
         let runtime = self.runtime.clone();
+        let config_dir = self.config_dir.clone();
         let task = runtime.spawn(async move {
             bridge.require_active_ticket_session(&bus, id).await?;
-            let saved = dispatch_set_config_option(
-                &bus,
-                SetConfigOptionInput {
-                    discuss_session_id: id,
-                    config_id,
-                    value,
-                },
-            )
-            .await;
+            let request = || SetConfigOptionInput {
+                discuss_session_id: id,
+                config_id: config_id.clone(),
+                value: value.clone(),
+            };
+            let mut saved = dispatch_set_config_option(&bus, request()).await;
+            if saved.is_err()
+                && let Some((provider, leader)) = &install
+            {
+                bridge
+                    .install_team_for_session(&bus, &config_dir, id, provider, leader)
+                    .await?;
+                for _ in 0..TEAM_SELECT_RETRIES {
+                    tokio::time::sleep(TEAM_SELECT_DELAY).await;
+                    saved = dispatch_set_config_option(&bus, request()).await;
+                    if saved.is_ok() {
+                        break;
+                    }
+                }
+            }
             let preference_failed = if saved.is_ok() && !restoring_defaults {
                 if let Some(provider) = save_provider {
                     if agent {
@@ -1448,12 +1481,78 @@ impl ChatPage {
         .detach();
     }
 
+    /// Moves an agent-owned conversation to another provider: a fresh provider session for the same agent,
+    /// with the earlier messages left above a divider in this view only.
+    pub(super) fn switch_agent_provider(&mut self, id: DiscussSessionId, provider: String, cx: &mut Context<Self>) {
+        if self.switching_provider {
+            return;
+        }
+        self.switching_provider = true;
+        self.action_error = None;
+        let (bus, bridge, config_dir) = (self.bus.clone(), self.bridge.clone(), self.config_dir.clone());
+        let target = provider.clone();
+        let task = self.runtime.spawn(async move {
+            if let Err(error) = bridge.reset_session(id).await {
+                tracing::warn!(%error, %id, "Switching providers could not cancel the old worker");
+            }
+            hades::project::switch_agent_provider(&config_dir, &bus, id, &target).await?;
+            Ok::<_, BridgeError>(
+                dispatch_load_session(&bus, LoadSessionInput { discuss_session_id: id })
+                    .await?
+                    .session,
+            )
+        });
+        cx.spawn(async move |weak, app| {
+            let result = task
+                .await
+                .unwrap_or_else(|_| Err(BridgeError::ServiceUnavailable));
+            let _ = weak.update(app, |this, cx| {
+                this.switching_provider = false;
+                match result {
+                    Ok(session) => {
+                        let name = acp_registry::display_name(&provider)
+                            .map(crate::labels::providers::provider_name)
+                            .unwrap_or(provider);
+                        this.transcripts
+                            .entry(id)
+                            .or_default()
+                            .mark_provider_changed(name);
+                        this.replace_session_info(session);
+                        this.reconnect(id, cx);
+                    }
+                    Err(error) => this.action_error = Some(Arc::new(error)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn can_remove_session(&self, id: DiscussSessionId) -> bool {
+        self.builtin_sessions
+            .as_ref()
+            .is_some_and(|sessions| !sessions.contains(&id))
+    }
+
     pub(super) fn remove_session(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
+        if !self.can_remove_session(id) {
+            return;
+        }
         let bus = self.bus.clone();
         let bridge = self.bridge.clone();
+        let config_dir = self.config_dir.clone();
         let runtime = self.runtime.clone();
         let weak = cx.weak_entity();
         let task = runtime.spawn(async move {
+            match hades::project::list_builtin_agent_sessions(&config_dir).await {
+                Ok(sessions) if !sessions.contains(&id) => {}
+                Ok(_) => return None,
+                Err(error) => {
+                    tracing::warn!(%error, %id, "Could not check whether the conversation can be removed");
+                    return None;
+                }
+            }
             let result = dispatch_remove_session(&bus, RemoveSessionInput { discuss_session_id: id }).await;
             let dismissal = result.as_ref().ok().map(|_| bridge.dismiss(id));
             if let Some(Err(error)) = &dismissal {
@@ -1464,10 +1563,10 @@ impl ChatPage {
             } else {
                 None
             };
-            (result, dismissal, settings)
+            Some((result, dismissal, settings))
         });
         cx.spawn(async move |_, app| {
-            if let Ok((result, dismissal, settings)) = task.await {
+            if let Ok(Some((result, dismissal, settings))) = task.await {
                 let _ = weak.update(app, |this, cx| {
                     match result {
                         Ok(_) => {

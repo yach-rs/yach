@@ -29,9 +29,9 @@ pub(crate) const PHASE_FAILED_DESCRIPTION: &str = "A phase could not start, its 
 pub(crate) const SESSION_FAILED_TITLE: &str = "Agent session failed";
 pub(crate) const SESSION_FAILED_DESCRIPTION: &str = "An agent session stopped with an error.";
 pub(crate) const FLOW_SUCCEEDED_TITLE: &str = "Flow succeeded";
-pub(crate) const FLOW_SUCCEEDED_DESCRIPTION: &str = "A flow run, such as a scheduled task, completed successfully.";
+pub(crate) const FLOW_SUCCEEDED_DESCRIPTION: &str = "A flow run, such as a routine, completed successfully.";
 pub(crate) const FLOW_FAILED_TITLE: &str = "Flow failed";
-pub(crate) const FLOW_FAILED_DESCRIPTION: &str = "A flow run, such as a scheduled task, failed.";
+pub(crate) const FLOW_FAILED_DESCRIPTION: &str = "A flow run, such as a routine, failed.";
 
 pub const ACTION_OPEN: &str = "Open";
 pub const ACTION_ALLOW_ONCE: &str = "Allow once";

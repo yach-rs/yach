@@ -72,7 +72,7 @@ pub(crate) const MANAGE_PROVIDER_REQUIRED: &str = "Choose a provider to talk to 
 pub(crate) const TICKETS: &str = "Tickets";
 pub(crate) const LOADING: &str = "Loading project…";
 pub(crate) const LOADING_TICKETS: &str = "Loading tickets…";
-pub(crate) const LOADING_TASKS: &str = "Loading tasks…";
+pub(crate) const LOADING_ROUTINES: &str = "Loading routines…";
 pub(crate) const LOADING_CHANGE_MAP: &str = "Loading the change map…";
 /// Names the tab or section of a project page that is still loading.
 pub(crate) fn loading(what: &str) -> String {
@@ -93,7 +93,7 @@ pub(crate) const FILTER_ALL: &str = "All";
 pub(crate) const FILTER_NEEDS_ME: &str = "Needs me";
 pub(crate) const FILTER_RUNNING: &str = "Running";
 pub(crate) const FILTER_LANDED: &str = "Landed";
-pub(crate) const TASKS: &str = "Tasks";
+pub(crate) const ROUTINES: &str = "Routines";
 pub(crate) const FLYOVER_READINESS: &str = "Readiness";
 pub(crate) const FLYOVER_CHANGES: &str = "Changes";
 pub(crate) const FLYOVER_MACHINES: &str = "Machines";
@@ -124,8 +124,8 @@ pub(crate) fn admitted_peers(count: usize) -> String {
     format!("Admitted peers: {count}")
 }
 pub(crate) const NO_MATCHES: &str = "No matching tickets.";
-pub(crate) const NO_TASKS: &str = "No matching tasks.";
-pub(crate) const TASKS_FAILED: &str = "Could not load tasks.";
+pub(crate) const NO_ROUTINES: &str = "No matching routines.";
+pub(crate) const ROUTINES_FAILED: &str = "Could not load routines.";
 pub(crate) const CANVAS_FAILED: &str = "Could not load this project layout or its data.";
 pub(crate) const TASK_SUCCEEDED: &str = "Succeeded";
 pub(crate) const TASK_FAILED: &str = "Failed";

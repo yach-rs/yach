@@ -81,7 +81,7 @@ Verification: established by source reading only. The canonical gate was not rer
 
 ## Footer layout
 
-Left: Agent, Model, then Subagents when present. Stage todos are not in the footer; they open from the stage overview's TODO action. Right: dispatch or retry status, Attach, Command, Respond, Send, and Cancel only while a turn is busy (`composer.rs` `render`). Command and Respond are picker buttons; Enter inside the input submits, Shift+Enter inserts a newline, and the input grows to 7 lines.
+Left: Agent, Model, then Subagents when present. Stage tasks are not in the footer; they open from the stage overview's Tasks action. Right: dispatch or retry status, Attach, Command, Respond, Send, and Cancel only while a turn is busy (`composer.rs` `render`). Command and Respond are picker buttons; Enter inside the input submits, Shift+Enter inserts a newline, and the input grows to 7 lines.
 
 ## Inspectors and background work
 

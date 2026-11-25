@@ -15,7 +15,7 @@ references:
   - pkg/hades/src/workshop/queries/links_pending.sql
   - pkg/hades/src/workshop/queries/links_mark_pending.sql
   - pkg/hades/src/workshop/queries/links_success.sql
-  - pkg/hades/src/project/task_revision.rs
+  - pkg/hades/src/project/routine_revision.rs
   - pkg/hades/src/ticket/compose.rs
 ---
 
@@ -60,7 +60,7 @@ A **link** connects one Workshop work item to one project. A **copy** is a link 
 
 ## Task cutover
 
-`project/task_revision.rs` applies a revision in this order, so the schedule never fires against a half-written flow:
+`project/routine_revision.rs` applies a revision in this order, so the schedule never fires against a half-written flow:
 
 1. Read the flow revision. If it equals the expected revision, disable the cron trigger and update the flow to the next revision with `automatic_enabled = false`. If the revision already matches the target, skip the update.
 2. Enable the flow.

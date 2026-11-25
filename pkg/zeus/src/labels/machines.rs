@@ -45,12 +45,12 @@ pub(crate) const REFRESH: &str = "Check again";
 pub(crate) const PLACE_TITLE: &str = "Move phase to";
 pub(crate) const PLACE_FAILED: &str = "The phase couldn't be moved. Try again.";
 pub(crate) const PLACE_SAVED: &str = "Placement saved. Close this dialog to continue.";
-pub(crate) const TASK_MOVE_TITLE: &str = "Move task to another machine";
-pub(crate) const TASK_MOVE_SELECT: &str = "Choose a task";
-pub(crate) const TASK_MOVE_MACHINE: &str = "Choose an admitted machine";
-pub(crate) const TASK_MOVE_EMPTY: &str = "No tasks are available.";
-pub(crate) const TASK_MOVE_LOAD_FAILED: &str = "Tasks or machines could not be loaded.";
-pub(crate) const TASK_MOVE_SAVED: &str = "Task moved. Close this dialog to continue.";
+pub(crate) const ROUTINE_MOVE_TITLE: &str = "Move routine to another machine";
+pub(crate) const ROUTINE_MOVE_SELECT: &str = "Choose a routine";
+pub(crate) const ROUTINE_MOVE_MACHINE: &str = "Choose an admitted machine";
+pub(crate) const ROUTINE_MOVE_EMPTY: &str = "No routines are available.";
+pub(crate) const ROUTINE_MOVE_LOAD_FAILED: &str = "Routines or machines could not be loaded.";
+pub(crate) const ROUTINE_MOVE_SAVED: &str = "Routine moved. Close this dialog to continue.";
 
 pub(crate) fn peer_label(key: &str) -> String {
     format!("Machine {}", &key[..key.len().min(8)])

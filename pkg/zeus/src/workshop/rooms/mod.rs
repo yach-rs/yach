@@ -62,11 +62,7 @@ pub(super) fn render(
     };
     let view = render_accepted(view, room, page, &data, window.bounds().size.width.as_f32() < 900.0, cx);
     let view = render_link_confirmation(view, page, &data, cx);
-    let view = if room == WorkshopRoom::Context {
-        view
-    } else {
-        render_patches(view, room, page, &data, cx)
-    };
+    let view = render_patches(view, room, page, &data, cx);
     let view = render_links(view, room, page, &data, cx);
     render_trials(view, room, page, &data, cx)
 }
@@ -89,31 +85,7 @@ fn render_accepted(
             .min_w_0()
             .child(theme::section_heading(room_heading(room)))
             .child(labels::ROOM_NO_WORK);
-        return if room == WorkshopRoom::Context {
-            let proposals = render_patches(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .flex_1()
-                    .min_w_0()
-                    .when(!narrow, |panel| {
-                        panel.pl_4().border_l_1().border_color(cx.theme().border)
-                    }),
-                room,
-                page,
-                data,
-                cx,
-            );
-            view.child(
-                div()
-                    .flex()
-                    .when(narrow, |layout| layout.flex_col())
-                    .gap_4()
-                    .child(empty)
-                    .child(proposals),
-            )
-        } else if room == WorkshopRoom::Terrain {
+        return if room == WorkshopRoom::Terrain {
             view.child(
                 div()
                     .flex()
@@ -222,43 +194,7 @@ fn render_accepted(
         .flex()
         .when(narrow, |layout| layout.flex_col())
         .gap_4();
-    if room == WorkshopRoom::Context {
-        let proposals = render_patches(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .flex_1()
-                .min_w_0()
-                .when(!narrow, |panel| {
-                    panel.pl_4().border_l_1().border_color(cx.theme().border)
-                }),
-            room,
-            page,
-            data,
-            cx,
-        );
-        layout = layout
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .flex_1()
-                    .min_w_0()
-                    .child(rail)
-                    .child(
-                        div()
-                            .border_1()
-                            .rounded(px(4.0))
-                            .border_color(cx.theme().border)
-                            .p_3()
-                            .child(card),
-                    ),
-            )
-            .child(proposals);
-        return view.child(layout);
-    } else if room == WorkshopRoom::Terrain {
+    if room == WorkshopRoom::Terrain {
         let map = render_terrain_map(page, cx);
         layout = layout.child(map).child(
             div()
@@ -358,7 +294,7 @@ fn render_accepted(
                         .child(payload.machine.to_string())
                         .child(match payload.scope {
                             TerrainScope::Stages => labels::ROOM_SCOPE_STAGES,
-                            TerrainScope::Tasks => labels::ROOM_SCOPE_TASKS,
+                            TerrainScope::Tasks => labels::ROOM_SCOPE_ROUTINES,
                             TerrainScope::StagesAndTasks => labels::ROOM_SCOPE_BOTH,
                         });
                 }
@@ -471,7 +407,7 @@ fn render_task_jobs(mut panel: Div, data: &WorkshopData, item_id: &str, cx: &Con
         })
         .collect();
     if targets.is_empty() {
-        panel = panel.child(labels::ROOM_TASK_NOT_ADOPTED);
+        panel = panel.child(labels::ROOM_ROUTINE_NOT_ADOPTED);
     }
     panel = panel
         .child(room_rule(cx))
@@ -1166,7 +1102,7 @@ impl WorkshopPage {
 fn room_heading(room: WorkshopRoom) -> &'static str {
     match room {
         WorkshopRoom::Stages => labels::ROOM_YOUR_STAGES,
-        WorkshopRoom::Tasks => labels::ROOM_YOUR_TASKS,
+        WorkshopRoom::Tasks => labels::ROOM_YOUR_ROUTINES,
         WorkshopRoom::Publication => labels::ROOM_YOUR_PUBLICATIONS,
         WorkshopRoom::Context => labels::ROOM_YOUR_CONTEXT,
         WorkshopRoom::Terrain => labels::ROOM_YOUR_RULES,
@@ -1366,7 +1302,7 @@ fn payload_summary(value: &RoomPayload, data: &WorkshopData, cx: &mut Context<Wo
                     )
                     .child(match payload.scope {
                         TerrainScope::Stages => labels::ROOM_SCOPE_STAGES,
-                        TerrainScope::Tasks => labels::ROOM_SCOPE_TASKS,
+                        TerrainScope::Tasks => labels::ROOM_SCOPE_ROUTINES,
                         TerrainScope::StagesAndTasks => labels::ROOM_SCOPE_BOTH,
                     }),
             )

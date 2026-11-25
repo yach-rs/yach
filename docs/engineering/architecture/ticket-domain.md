@@ -34,8 +34,8 @@ references:
   - pkg/migrations/0074_ticket_work_instruction.sql
   - pkg/migrations/0075_interactive_instruction_state.sql
   - pkg/migrations/0086_ticket_reconciliation_briefs.sql
-  - pkg/hades/src/todo/seam.rs
-  - pkg/hades/src/todo/messages.rs
+  - pkg/hades/src/tasks/seam.rs
+  - pkg/hades/src/tasks/messages.rs
   - pkg/migrations/0094_todo_domain.sql
 ---
 
@@ -59,7 +59,7 @@ Ticket is the Yach bus domain that owns a **durable ordered sequence of stages**
 
 The stage list is replaceable only via `SetUpcomingStages` while stages are unstarted — running and finished stages are frozen. Each entry is an `UpcomingStageEntry { origin, definition }`; `origin` keeps a stage's identity across a replacement. Duplicate, unknown and frozen origins are refused (`DuplicateStageOrigin`, `UnknownStageOrigin`, `FrozenStageOrigin`). When origins are used, `expected_revision` is required (`StageOriginRevisionRequired`), and a mismatch with the current `next_shape_revision` returns `StaleStageShape`.
 
-`shape::replace` classifies each new entry as Noop, Preserve, Fresh or Reopen. Preserve moves a stage's todo plan and todos to its new number; Fresh attaches the new stage's todo plan; a reopened stage re-pins its plan only when its definition changed. Todo owns those writes through its seam helpers, run on this transaction. There is no live Flow-graph rebase or successor orchestration. An upcoming stage of an active ticket can be placed on an admitted paired machine; absent placement means local execution. Remote placement records the project's committed base. Placement is frozen once launch is claimed, and changing it is refused during an in-flight launch.
+`shape::replace` classifies each new entry as Noop, Preserve, Fresh or Reopen. Preserve moves a stage's task plan and tasks to its new number; Fresh attaches the new stage's task plan; a reopened stage re-pins its plan only when its definition changed. The Tasks domain owns those writes through its seam helpers, run on this transaction. There is no live Flow-graph rebase or successor orchestration. An upcoming stage of an active ticket can be placed on an admitted paired machine; absent placement means local execution. Remote placement records the project's committed base. Placement is frozen once launch is claimed, and changing it is refused during an in-flight launch.
 
 ## Who owns what
 
@@ -169,7 +169,7 @@ Neither child kind puts the instruction into a graph; both send it as a user tur
 
 ## Persistence summary
 
-Durable state lives in the shared Yach database and per-ticket Parquet shape files under `<config_dir>/ticket_shapes/<id>.parquet`. Key tables: `tickets` (including `work_instruction`), `todo_stage_plans`, `todo_todos`, `todo_dependencies` (Todo's tables, written only through its seam), `ticket_arrangements`, `ticket_stages`, `ticket_stage_launches`, `ticket_stage_sequence_state`, `ticket_landing_dispositions`, `ticket_stage_settle`, `ticket_values`, `flow_permission_grants`, `ticket_interactive_sessions`, `ticket_reopen_sources`, `ticket_shape_history`, `session_tracker`, `session_join_outcomes`, `session_handoff_attempts`, `ticket_interrupted_runs`, `ticket_decision_delivery`, `flow_completions`, plus the gate tables `gate_roles`, `gate_role_assignments`, `gate_quorum_policies`, `gate_quorum_policy_rules`, `gate_votes`, `gate_openings`, `gate_instances` and the ticket-side `ticket_review_attempts`, `ticket_reconciliation_briefs`. `read_model.rs` joins these into `TicketReadView`, `TicketDetail`, and `TicketCanvasScripts`; `record_levels.rs` exposes `TicketRecordView`; `shape.rs` owns the Parquet writer and the unstarted-suffix replacement rules.
+Durable state lives in the shared Yach database and per-ticket Parquet shape files under `<config_dir>/ticket_shapes/<id>.parquet`. Key tables: `tickets` (including `work_instruction`), `todo_stage_plans`, `todo_todos`, `todo_dependencies` (the Tasks domain's tables, written only through its seam), `ticket_arrangements`, `ticket_stages`, `ticket_stage_launches`, `ticket_stage_sequence_state`, `ticket_landing_dispositions`, `ticket_stage_settle`, `ticket_values`, `flow_permission_grants`, `ticket_interactive_sessions`, `ticket_reopen_sources`, `ticket_shape_history`, `session_tracker`, `session_join_outcomes`, `session_handoff_attempts`, `ticket_interrupted_runs`, `ticket_decision_delivery`, `flow_completions`, plus the gate tables `gate_roles`, `gate_role_assignments`, `gate_quorum_policies`, `gate_quorum_policy_rules`, `gate_votes`, `gate_openings`, `gate_instances` and the ticket-side `ticket_review_attempts`, `ticket_reconciliation_briefs`. `read_model.rs` joins these into `TicketReadView`, `TicketDetail`, and `TicketCanvasScripts`; `record_levels.rs` exposes `TicketRecordView`; `shape.rs` owns the Parquet writer and the unstarted-suffix replacement rules.
 
 ## Failure boundary
 
@@ -179,7 +179,7 @@ Durable state lives in the shared Yach database and per-ticket Parquet shape fil
 
 - [Project domain](project-domain.md)
 - [Gate domain](gate-domain.md)
-- [Todo domain rules](../../../pkg/hades/src/todo/AGENTS.md)
+- [Tasks domain rules](../../../pkg/hades/src/tasks/AGENTS.md)
 - [Gate quorum policies](../guides/gate-quorum-policies.md)
 - [Ticket–Flow integration](ticket-flow-integration.md)
 - [Ticket–Discuss integration](ticket-discuss-integration.md)

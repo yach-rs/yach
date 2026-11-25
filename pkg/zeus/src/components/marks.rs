@@ -14,7 +14,7 @@ use crate::application::theme::mono_text;
 use crate::labels::{dashboard as labels, tickets_ui as ticket_labels};
 use hades::gate::{DecisionKind, GateEvaluation};
 use hades::ticket::{CurrentFactKind, EntryStatus, FinishedStage, GateReadView, SequenceDefinition, TicketReadView};
-use hades::todo::TodoProgress;
+use hades::tasks::TaskProgress;
 
 /// Dashboard-local state and label key for solid marks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -424,24 +424,24 @@ fn track_nodes(view: &TicketReadView, cx: &App) -> Vec<(usize, AnyElement)> {
     track
 }
 
-/// A todo's progress in the stage states every surface shares: not started is upcoming, claimed is current,
+/// A task's progress in the stage states every surface shares: not started is upcoming, claimed is current,
 /// submitted waits for approval, and approved or completed reads as done.
-pub(crate) fn todo_mark_state(progress: TodoProgress) -> MarkState {
+pub(crate) fn task_mark_state(progress: TaskProgress) -> MarkState {
     match progress {
-        TodoProgress::Pending => MarkState::Upcoming,
-        TodoProgress::Claimed => MarkState::Running,
-        TodoProgress::Submitted => MarkState::ApprovalDue,
-        TodoProgress::Approved | TodoProgress::Completed => MarkState::Landed,
+        TaskProgress::Pending => MarkState::Upcoming,
+        TaskProgress::Claimed => MarkState::Running,
+        TaskProgress::Submitted => MarkState::ApprovalDue,
+        TaskProgress::Approved | TaskProgress::Completed => MarkState::Landed,
     }
 }
 
-/// Resolves the current semantic color for a todo's progress, from the shared stage states.
+/// Resolves the current semantic color for a task's progress, from the shared stage states.
 #[expect(
     clippy::disallowed_types,
-    reason = "Every todo surface shares this one progress-to-role mapping"
+    reason = "Every task surface shares this one progress-to-role mapping"
 )]
-pub(crate) fn todo_progress_color(progress: TodoProgress, cx: &App) -> gpui::Hsla {
-    todo_mark_state(progress).color(cx)
+pub(crate) fn task_progress_color(progress: TaskProgress, cx: &App) -> gpui::Hsla {
+    task_mark_state(progress).color(cx)
 }
 
 /// One legend entry: a mark exactly as drawn, then its label, as in the status bar's legend.

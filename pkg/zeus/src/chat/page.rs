@@ -37,7 +37,7 @@ use {
     crate::application::theme::ticket_heading, crate::chat::composer::Composer, crate::chat::composer::ComposerEvent,
     crate::chat::fullscreen::FullscreenContent, crate::chat::fullscreen::FullscreenEvent,
     crate::chat::fullscreen::FullscreenView, crate::chat::reading::AssistantReadingView,
-    crate::chat::requests::RequestsEvent, crate::chat::requests::RequestsView, crate::chat::todos_rail::TodosRail,
+    crate::chat::requests::RequestsEvent, crate::chat::requests::RequestsView, crate::chat::tasks_rail::TasksRail,
     crate::chat::tool_rail::PanelClick, crate::chat::tool_rail::SubagentSide, crate::chat::tool_rail::SubagentSwitch,
     crate::chat::tool_rail::render_panel, crate::chat::tool_rail::render_tool_details,
     crate::chat::transcript::HistoryLoad, crate::chat::transcript::TranscriptAction,
@@ -75,7 +75,7 @@ const SIDEBAR_OUTSIDE_BELOW: f32 = 0.6;
 const SIDEBAR_EDGE: f32 = 8.0;
 
 struct SessionSurface {
-    todos: HashMap<DiscussSessionId, Entity<TodosRail>>,
+    tasks: HashMap<DiscussSessionId, Entity<TasksRail>>,
     bridge: DiscussBridge,
     runtime: Handle,
     requests: Option<Entity<RequestsView>>,
@@ -95,17 +95,24 @@ struct SessionSurface {
 }
 
 fn session_title(session: &DiscussSessionInfo) -> &str {
-    let title = session
+    if let Some(title) = session
         .display_title
         .as_deref()
         .filter(|title| !title.is_empty())
-        .unwrap_or(&session.session_name);
+    {
+        return title;
+    }
+    let title = session.session_name.as_str();
+    if matches!(title, "Sonya" | "Sonya | Sonya") && session.team_leader_id.as_deref() == Some("chief-of-staff") {
+        return crate::labels::session_names::CHIEF_OF_STAFF;
+    }
     for researcher in [
         hades::user::Researcher::Phases,
         hades::user::Researcher::Context,
         hades::user::Researcher::Machines,
     ] {
-        if title == researcher.stable_name() {
+        let name = researcher.stable_name();
+        if title == name || title.split_once(" | ") == Some((name, name)) {
             return crate::labels::workshop::researcher_name(researcher);
         }
     }
@@ -146,7 +153,7 @@ impl SessionSurface {
             }
         });
         Self {
-            todos: HashMap::new(),
+            tasks: HashMap::new(),
             bridge,
             runtime,
             requests: None,
@@ -341,6 +348,12 @@ pub(crate) struct ChatPage {
     tabs: tabs::TabState,
     /// Chats of archived tickets, left out of the conversations list.
     archived_sessions: HashSet<DiscussSessionId>,
+    config_dir: PathBuf,
+    builtin_sessions: Option<HashSet<DiscussSessionId>>,
+    /// The user's own team leaders, offered in work-owned conversations' agent menu.
+    team_leaders: Vec<OptionChoice>,
+    /// An agent-owned conversation is moving to another provider.
+    switching_provider: bool,
     session_menu_open: bool,
     session_search: Option<Entity<InputState>>,
     session_search_subscription: Option<Subscription>,
@@ -349,7 +362,6 @@ pub(crate) struct ChatPage {
     requested_session_missing: bool,
     embedded_session: Option<DiscussSessionId>,
     /// A name that always replaces the session's own, e.g. for the onboarding chat.
-    fixed_title: Option<String>,
     embedded_read_only: bool,
     composer_window: Option<AsyncWindowContext>,
     histories: HashMap<DiscussSessionId, HistoryLoad>,
@@ -781,7 +793,7 @@ impl ChatPage {
 
     fn close_sidebar_panels(&mut self) {
         if let Some(id) = self.session_id {
-            self.surface.todos.remove(&id);
+            self.surface.tasks.remove(&id);
         }
         self.project_panel = None;
         self._project_panel_events = None;
@@ -965,18 +977,18 @@ impl ChatPage {
             let number = entry.stage_number;
             let name = stage.name.clone().unwrap_or_default();
             overview = overview.child(rule()).child(
-                Button::new("chat-todos-rail")
+                Button::new("chat-tasks-rail")
                     .outline()
                     .small()
-                    .label(crate::labels::todo::RAIL_BUTTON)
-                    .selected(self.surface.todos.contains_key(&session))
+                    .label(crate::labels::tasks::RAIL_BUTTON)
+                    .selected(self.surface.tasks.contains_key(&session))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.surface.todos.remove(&session).is_none() {
+                        if this.surface.tasks.remove(&session).is_none() {
                             this.clear_sidebar_for_panel(cx);
                             if let Some(domains) = this.workshop_domains.clone() {
                                 let rail =
-                                    cx.new(|cx| TodosRail::new(ticket.clone(), number, name.clone(), domains, cx));
-                                this.surface.todos.insert(session, rail);
+                                    cx.new(|cx| TasksRail::new(ticket.clone(), number, name.clone(), domains, cx));
+                                this.surface.tasks.insert(session, rail);
                             }
                         }
                         cx.notify();
@@ -1002,7 +1014,7 @@ impl ChatPage {
         self.approving = Some(ticket.clone());
         self.approve_error = None;
         let id = ticket.clone();
-        let task = domains.runtime.clone().spawn(async move {
+        let spawned = domains.runtime.clone().spawn(async move {
             let detail = dispatch_get_ticket_detail(&domains.requests, GetTicketDetailInput { ticket_id: id.clone() })
                 .await
                 .map_err(|_| command_labels::LOAD_FAILED)?
@@ -1039,7 +1051,7 @@ impl ChatPage {
                 .map_err(|_| command_labels::DECISION_FAILED)
         });
         cx.spawn(async move |weak, cx| {
-            let result = task.await.unwrap_or(Err(command_labels::DECISION_FAILED));
+            let result = spawned.await.unwrap_or(Err(command_labels::DECISION_FAILED));
             let _ = weak.update(cx, |this, cx| {
                 this.approving = None;
                 this.approve_error = result.err().map(|reason| (ticket, reason));
@@ -1402,6 +1414,9 @@ impl ChatPage {
     }
 
     fn open_remove_confirmation(&mut self, id: DiscussSessionId, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_remove_session(id) {
+            return;
+        }
         let weak = cx.weak_entity();
         let (confirmed, confirmation) = oneshot::channel();
         let confirmed = Arc::new(Mutex::new(Some(confirmed)));
@@ -1537,7 +1552,7 @@ impl ChatPage {
                 {
                     let value = value.clone();
                     let bus = this.bus.clone();
-                    let task = this.runtime.spawn(async move {
+                    let spawned = this.runtime.spawn(async move {
                         dispatch_set_session_mode(
                             &bus,
                             SetSessionModeInput {
@@ -1549,7 +1564,7 @@ impl ChatPage {
                         .map(|_| value)
                     });
                     cx.spawn(async move |weak, app| {
-                        let result = task.await;
+                        let result = spawned.await;
                         let _ = weak.update(app, |this, cx| {
                             match result {
                                 Ok(Ok(value)) => {
@@ -1610,11 +1625,7 @@ impl ChatPage {
                     .iter()
                     .map(|choice| OptionChoice {
                         value: choice.value.clone(),
-                        label: if self.agent_config_option_id.as_deref() == Some(option.id.as_str()) {
-                            labels::agent_label(&choice.label).into()
-                        } else {
-                            choice.label.clone().into()
-                        },
+                        label: choice.label.clone().into(),
                     })
                     .collect();
                 let current_label = option
@@ -1747,16 +1758,16 @@ impl ChatPage {
         // Supplemental content (tool details, a subagent inspector, the save-response form, project details)
         // shares one sidebar.
         let mut sidebar: Vec<AnyElement> = Vec::new();
-        if let Some(rail) = self.surface.todos.get(&id) {
+        if let Some(rail) = self.surface.tasks.get(&id) {
             let weak = cx.weak_entity();
             let close: PanelClick = Box::new(move |_, _, cx| {
                 let _ = weak.update(cx, |page, cx| {
-                    page.surface.todos.remove(&id);
+                    page.surface.tasks.remove(&id);
                     cx.notify();
                 });
             });
             sidebar.push(render_panel(
-                crate::labels::todo::RAIL_TITLE,
+                crate::labels::tasks::RAIL_TITLE,
                 None,
                 None,
                 close,
@@ -1878,9 +1889,8 @@ impl ChatPage {
             let limitation_icon = self.render_launch_limitations(id, cx);
             let has_limitations = limitation_icon.is_some();
             let title = self
-                .fixed_title
-                .as_deref()
-                .or_else(|| self.session_info(id).map(session_title))
+                .session_info(id)
+                .map(session_title)
                 .unwrap_or(labels::TITLE)
                 .to_owned();
             let mut row = div()

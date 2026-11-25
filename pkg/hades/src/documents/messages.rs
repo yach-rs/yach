@@ -95,6 +95,11 @@ pub enum DocumentsRequestPayload {
     #[serde(skip)]
     #[operation(name = "detachBundleSchema", kind = "mutation", response = BundleSchemaDetachedOutput, response_variant = "BundleSchemaDetached")]
     DetachBundleSchema { project_id: ProjectId },
+    /// Archive or restore a schema.
+    #[privileged(reason = "Only the user may archive bundle schemas")]
+    #[serde(skip)]
+    #[operation(name = "setBundleSchemaArchived", kind = "mutation", response = BundleSchemaArchiveChangedOutput, response_variant = "BundleSchemaArchiveChanged")]
+    SetBundleSchemaArchived { schema_id: BundleSchemaId, archived: bool },
 }
 
 #[expect(
@@ -152,13 +157,16 @@ mod responses {
             attachment: BundleSchemaAttachment,
         },
         BundleSchemaDetached {},
+        BundleSchemaArchiveChanged {
+            schema: BundleSchema,
+        },
     }
 }
 
 pub use responses::{
-    BundleSchemaAppliedOutput, BundleSchemaAttachmentsListedOutput, BundleSchemaDetachedOutput,
-    BundleSchemaEligibilityCheckedOutput, BundleSchemaRetrievedOutput, BundleSchemaSavedOutput,
-    BundleSchemaTemplatesListedOutput, BundleSchemasListedOutput, DocumentsResponse,
+    BundleSchemaAppliedOutput, BundleSchemaArchiveChangedOutput, BundleSchemaAttachmentsListedOutput,
+    BundleSchemaDetachedOutput, BundleSchemaEligibilityCheckedOutput, BundleSchemaRetrievedOutput,
+    BundleSchemaSavedOutput, BundleSchemaTemplatesListedOutput, BundleSchemasListedOutput, DocumentsResponse,
     ProjectBundleMatrixRetrievedOutput, TicketBundleRetrievedOutput, TicketDocumentFiledOutput,
     TicketDocumentRetrievedOutput, TicketDocumentVersionsReadOutput,
 };

@@ -12,7 +12,7 @@ Owns the delivery dashboard: a project-led page over the Ticket and Project read
 ## Data
 
 - Ticket groups and row marks come from `ListTicketViews`. Needs you holds `DecisionDue` tickets only. In flight holds every other `Active` or `Cancelling` ticket, failures included: a failed flow is not by itself a human move.
-- Masthead figures come from `readProjectChecks`, `listProjectTasks` and `compareProjectUserCopy`. The path and name come from the already-loaded project list.
+- Masthead figures come from `readProjectChecks`, `listProjectRoutines` and `compareProjectUserCopy`. The path and name come from the already-loaded project list.
 - The masthead never calls `getProjectCanvasContext`. That read re-reads ticket views, slot values, knowledge and ref comparisons the dashboard does not need.
 - Recently landed comes from `listExecutionRecords`. Landing times are epoch milliseconds from the job record. A completed or published ticket with no accepted landing row shows a "landing time unavailable" label, never a guessed time.
 - A failed read leaves the affected figure at its unavailable label. Never show a stale value as fresh.

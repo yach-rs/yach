@@ -78,9 +78,9 @@ pub(crate) use types::StageNodeKinds;
 pub use types::{
     AppliedTarget, ApplyFailureReason, ComparisonOutcome, ContextPayload, LinkMode, LinkRow, LinkedContextTeam,
     LinkedStageSet, MissingInput, ProjectPatch, ProjectPatchRow, ProjectPatchStatus, PublicationBaseline,
-    ROOM_PAYLOAD_VERSION, ReadinessCheck, ReadinessReport, RoomPayload, SetPayload, StageDraftRow, StagePayload,
-    StageStep, SuggestionKind, SuggestionRow, SuggestionState, TerrainScope, TrialRow, TrialSource, TrialStatus,
-    WorkItemRow, WorkItemState, WorkshopError,
+    ROOM_PAYLOAD_VERSION, ReadinessCheck, ReadinessReport, RoomPayload, SchemaPayload, SetPayload, StageDraftRow,
+    StagePayload, StageStep, SuggestionKind, SuggestionRow, SuggestionState, TerrainScope, TrialRow, TrialSource,
+    TrialStatus, WorkItemRow, WorkItemState, WorkshopError,
 };
 
 #[cfg(feature = "qa")]
@@ -88,7 +88,7 @@ use crate::gate::GatePolicySelection;
 #[cfg(feature = "qa")]
 use crate::ticket::{StageWorkspace, qa_single_node};
 #[cfg(feature = "qa")]
-use crate::todo::StageTodoSetup;
+use crate::tasks::StageTaskSetup;
 #[cfg(feature = "qa")]
 use crate::utils::database::open_local_db;
 #[cfg(feature = "qa")]
@@ -261,8 +261,7 @@ fn qa_stage(name: &str, nodes: &[(&str, &str)]) -> Result<StageStep, WorkshopErr
         child,
         gate: GatePolicySelection::UserOpen,
         permission_set_ids: Vec::new(),
-        todo: StageTodoSetup::Unconfigured,
-        filing: Default::default(),
+        task: StageTaskSetup::Unconfigured,
         workspace: StageWorkspace::Agent,
     })
 }

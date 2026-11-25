@@ -2,8 +2,8 @@ use gpui::{Context, EventEmitter, IntoElement, ParentElement as _, Render, Style
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::ButtonVariants as _};
 use hades::documents::{BundlePinState, GetProjectBundleMatrixInput, dispatch_get_project_bundle_matrix};
 use hades::project::{
-    ListProjectGapsInput, ListProjectInstructionsInput, ListProjectPlanningInput, dispatch_list_project_gaps,
-    dispatch_list_project_instructions, dispatch_list_project_planning,
+    ListProjectInstructionsInput, ListProjectPlanningInput, dispatch_list_project_instructions,
+    dispatch_list_project_planning,
 };
 use hades::ticket::ProjectId;
 use kea::{GetVaultStatsInput, dispatch_get_vault_stats};
@@ -16,7 +16,7 @@ use crate::labels::context as labels;
 pub(crate) struct Overview {
     id: ProjectId,
     domains: DomainServices,
-    figures: [Option<String>; 5],
+    figures: [Option<String>; 4],
     personal_documents: Option<String>,
     generation: u64,
 }
@@ -43,7 +43,7 @@ impl Overview {
         let project_id = self.id.clone();
         let task = self.domains.runtime.spawn(async move {
             let id = project_id.0.clone();
-            let (docs, personal, planning, bundles, gaps, instructions) = tokio::join!(
+            let (docs, personal, planning, bundles, instructions) = tokio::join!(
                 dispatch_get_vault_stats(
                     &requests,
                     GetVaultStatsInput {
@@ -53,7 +53,6 @@ impl Overview {
                 dispatch_get_vault_stats(&requests, GetVaultStatsInput { vault: None }),
                 dispatch_list_project_planning(&requests, ListProjectPlanningInput { project_id: id.clone() }),
                 dispatch_get_project_bundle_matrix(&requests, GetProjectBundleMatrixInput { project_id }),
-                dispatch_list_project_gaps(&requests, ListProjectGapsInput { project_id: id.clone() }),
                 dispatch_list_project_instructions(
                     &requests,
                     ListProjectInstructionsInput {
@@ -90,10 +89,6 @@ impl Overview {
                                     .count(),
                             )
                         })
-                        .unwrap_or_else(|_| labels::FIGURE_UNAVAILABLE.to_owned()),
-                ),
-                Some(
-                    gaps.map(|v| labels::gap_figure(v.gaps.stale_references.len(), v.gaps.unreferenced_code.len()))
                         .unwrap_or_else(|_| labels::FIGURE_UNAVAILABLE.to_owned()),
                 ),
                 Some(
@@ -138,7 +133,6 @@ impl Render for Overview {
             Section::Docs,
             Section::Planning,
             Section::Bundles,
-            Section::Gaps,
             Section::Instructions,
         ]
         .into_iter()

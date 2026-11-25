@@ -41,7 +41,7 @@ use crate::project::{GET_PROJECT_SQL, ProjectBroadcast};
 use crate::ticket::TicketSudoService;
 use crate::utils::database::open_local_db;
 
-const TASK_PLACEMENT_SQL: &str = include_str!("queries/task_placement_by_flow.sql");
+const TASK_PLACEMENT_SQL: &str = include_str!("queries/routine_placement_by_flow.sql");
 
 /// Returns the canonical content URI carried by an execution landing record.
 pub(crate) fn canonical_execution_blob_uri(hash: &[u8; 32]) -> String {

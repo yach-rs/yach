@@ -8,7 +8,7 @@ mod labels;
 pub mod project;
 pub mod publishing;
 pub mod ticket;
-pub mod todo;
+pub mod tasks;
 pub mod user;
 pub mod utils;
 pub mod workshop;

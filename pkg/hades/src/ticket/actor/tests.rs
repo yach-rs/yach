@@ -2,7 +2,7 @@ use super::TicketRequestPayload;
 use crate::ticket::TicketId;
 use crate::ticket::settle::record_cancel_request;
 use crate::ticket::types::{CloseReason, TicketState};
-use crate::todo::StageTodoSetup;
+use crate::tasks::StageTaskSetup;
 use crate::utils::database::open_local_db;
 use crate::utils::migrations::apply_all_migrations;
 use aves::utils::database::connect_database;
@@ -21,7 +21,7 @@ use uuid::Uuid;
 const SEED_ACTIVE_TICKET: &str = "INSERT INTO tickets (id, project_id, title, state, current_stage, shape_path) VALUES ('ticket-1', 'project-1', 'ticket', '\"active\"', 1, '')";
 
 #[test]
-fn legacy_upcoming_stage_decodes_without_origin_or_todo_setup() {
+fn legacy_upcoming_stage_decodes_without_origin_or_task_setup() {
     use crate::ticket::messages::UpcomingStageEntry;
     use crate::ticket::types::SequenceDefinition;
 
@@ -33,15 +33,11 @@ fn legacy_upcoming_stage_decodes_without_origin_or_todo_setup() {
     let SequenceDefinition::Stage { stage } = entry.definition else {
         panic!("expected a stage");
     };
-    assert!(matches!(stage.todo, StageTodoSetup::Unconfigured));
-    assert_eq!(stage.filing, crate::documents::StageFiling::WithTicket);
-    let serialized = serde_json::to_value(&stage).unwrap();
-    assert!(serialized.get("filing").is_none());
+    assert!(matches!(stage.task, StageTaskSetup::Unconfigured));
 }
 
 #[tokio::test]
-async fn session_stage_resolution_uses_the_session_stage_and_filing() {
-    use crate::documents::StageFiling;
+async fn session_stage_resolution_uses_the_session_stage() {
     use crate::ticket::session::{SessionStageResolution, SessionStore};
     use corv::DiscussSessionId;
 
@@ -50,10 +46,7 @@ async fn session_stage_resolution_uses_the_session_stage_and_filing() {
     let db = open_local_db(dir.path()).await.unwrap();
     let connection = connect_database(&db).await.unwrap();
     connection.execute(SEED_ACTIVE_TICKET, ()).await.unwrap();
-    let mut definition = todo_stage("plan");
-    if let crate::ticket::SequenceDefinition::Stage { stage } = &mut definition {
-        stage.filing = StageFiling::InProjectDocs;
-    }
+    let definition = task_stage("plan");
     let json = serde_json::to_string(&definition).unwrap();
     connection.execute("INSERT INTO ticket_stages (ticket_id, stage_number, definition, status) VALUES ('ticket-1', 1, ?1, '\"running\"')", (json,)).await.unwrap();
     let id = DiscussSessionId::new();
@@ -62,7 +55,7 @@ async fn session_stage_resolution_uses_the_session_stage_and_filing() {
         config_dir: dir.path().to_path_buf(),
     };
     assert!(
-        matches!(store.resolve_stage(id).await.unwrap(), SessionStageResolution::Resolved { ticket_id, stage_number: 1, filing: StageFiling::InProjectDocs } if ticket_id.0 == "ticket-1")
+        matches!(store.resolve_stage(id).await.unwrap(), SessionStageResolution::Resolved { ticket_id, stage_number: 1 } if ticket_id.0 == "ticket-1")
     );
     assert!(matches!(
         store.resolve_stage(DiscussSessionId::new()).await.unwrap(),
@@ -81,7 +74,7 @@ async fn session_stage_resolution_uses_the_session_stage_and_filing() {
         .unwrap();
     connection.execute("INSERT INTO delegated_sessions (delegation_id, flow_id, execution_id, discuss_session_id, execution_root) VALUES ('delegation', 'flow', 'execution', ?1, '')", (delegated.to_string(),)).await.unwrap();
     assert!(
-        matches!(store.resolve_stage(delegated).await.unwrap(), SessionStageResolution::Resolved { ticket_id, stage_number: 1, filing: StageFiling::InProjectDocs } if ticket_id.0 == "ticket-1")
+        matches!(store.resolve_stage(delegated).await.unwrap(), SessionStageResolution::Resolved { ticket_id, stage_number: 1 } if ticket_id.0 == "ticket-1")
     );
 
     let sonya = DiscussSessionId::new();
@@ -134,7 +127,7 @@ async fn session_stage_resolution_uses_the_session_stage_and_filing() {
     ));
 }
 
-fn todo_test_actor(directory: &Path) -> super::Actor {
+fn task_test_actor(directory: &Path) -> super::Actor {
     use aves::bus::BusRpcContext;
     use aves::runtime::ServiceReader;
     use std::sync::Arc;
@@ -158,7 +151,7 @@ fn todo_test_actor(directory: &Path) -> super::Actor {
     )
 }
 
-async fn seed_todo_catalog(connection: &turso::Connection, attached: bool) {
+async fn seed_task_catalog(connection: &turso::Connection, attached: bool) {
     connection
         .execute(
             "INSERT INTO todo_schemas VALUES ('00000000-0000-0000-0000-000000000001', 'schema', 1, 0, 0)",
@@ -183,9 +176,9 @@ async fn seed_todo_catalog(connection: &turso::Connection, attached: bool) {
     }
 }
 
-fn todo_stage(name: &str) -> crate::ticket::types::SequenceDefinition {
+fn task_stage(name: &str) -> crate::ticket::types::SequenceDefinition {
     use crate::ticket::types::{ChildSource, SequenceDefinition, StageDefinition};
-    use crate::todo::TodoListId;
+    use crate::tasks::TaskListId;
     SequenceDefinition::Stage {
         stage: StageDefinition {
             name: Some(name.to_owned()),
@@ -194,16 +187,15 @@ fn todo_stage(name: &str) -> crate::ticket::types::SequenceDefinition {
             },
             gate: crate::gate::GatePolicySelection::UserOpen,
             permission_set_ids: Vec::new(),
-            todo: StageTodoSetup::Affixed {
-                list_id: TodoListId(Uuid::from_u128(2)),
+            task: StageTaskSetup::Affixed {
+                list_id: TaskListId(Uuid::from_u128(2)),
             },
-            filing: Default::default(),
             workspace: Default::default(),
         },
     }
 }
 
-async fn todo_rows(connection: &turso::Connection, sql: &str) -> Vec<Vec<String>> {
+async fn task_rows(connection: &turso::Connection, sql: &str) -> Vec<Vec<String>> {
     let mut rows = connection.query(sql, ()).await.unwrap();
     let mut result = Vec::new();
     while let Some(row) = rows.next().await.unwrap() {
@@ -212,7 +204,7 @@ async fn todo_rows(connection: &turso::Connection, sql: &str) -> Vec<Vec<String>
     result
 }
 
-async fn replace_todo_shape(
+async fn replace_task_shape(
     actor: &super::Actor,
     id: &TicketId,
     origins: Vec<(Option<u32>, crate::ticket::types::SequenceDefinition)>,
@@ -243,10 +235,10 @@ async fn replace_todo_shape(
 async fn ticket_creation_records_unattached_bundle_pin() {
     let directory = tempdir().unwrap();
     apply_all_migrations(directory.path()).await.unwrap();
-    let actor = todo_test_actor(directory.path());
-    let mut stage = todo_stage("one");
+    let actor = task_test_actor(directory.path());
+    let mut stage = task_stage("one");
     if let crate::ticket::SequenceDefinition::Stage { stage } = &mut stage {
-        stage.todo = StageTodoSetup::Unconfigured;
+        stage.task = StageTaskSetup::Unconfigured;
     }
     let ticket = actor
         .create_ticket("project-1".into(), "ticket".into(), vec![stage], None, None, None)
@@ -275,18 +267,18 @@ async fn ticket_creation_records_unattached_bundle_pin() {
 #[tokio::test]
 async fn affixed_creation_copies_entries_and_rejects_unattached_schema_atomically() {
     use crate::ticket::types::TicketError;
-    use crate::todo::TodoError;
+    use crate::tasks::TaskError;
     let directory = tempdir().unwrap();
     apply_all_migrations(directory.path()).await.unwrap();
     let db = open_local_db(directory.path()).await.unwrap();
     let connection = connect_database(&db).await.unwrap();
-    seed_todo_catalog(&connection, false).await;
-    let actor = todo_test_actor(directory.path());
+    seed_task_catalog(&connection, false).await;
+    let actor = task_test_actor(directory.path());
     let result = actor
         .create_ticket(
             "project-1".into(),
             "ticket".into(),
-            vec![todo_stage("one")],
+            vec![task_stage("one")],
             None,
             None,
             None,
@@ -294,7 +286,7 @@ async fn affixed_creation_copies_entries_and_rejects_unattached_schema_atomicall
         .await;
     assert!(matches!(
         result,
-        Err(TicketError::Todo(TodoError::SetupRejected { .. }))
+        Err(TicketError::Task(TaskError::SetupRejected { .. }))
     ));
     for sql in [
         "SELECT id FROM tickets",
@@ -302,7 +294,7 @@ async fn affixed_creation_copies_entries_and_rejects_unattached_schema_atomicall
         "SELECT id FROM todo_todos",
         "SELECT todo_id FROM todo_dependencies",
     ] {
-        assert!(todo_rows(&connection, sql).await.is_empty());
+        assert!(task_rows(&connection, sql).await.is_empty());
     }
     connection
         .execute(
@@ -315,7 +307,7 @@ async fn affixed_creation_copies_entries_and_rejects_unattached_schema_atomicall
         .create_ticket(
             "project-1".into(),
             "ticket".into(),
-            vec![todo_stage("one")],
+            vec![task_stage("one")],
             None,
             None,
             None,
@@ -323,7 +315,7 @@ async fn affixed_creation_copies_entries_and_rejects_unattached_schema_atomicall
         .await
         .unwrap();
     assert_eq!(
-        todo_rows(
+        task_rows(
             &connection,
             "SELECT plan_id FROM todo_stage_plans WHERE mode = 'affixed' AND affixed IS NOT NULL"
         )
@@ -332,7 +324,7 @@ async fn affixed_creation_copies_entries_and_rejects_unattached_schema_atomicall
         1
     );
     assert_eq!(
-        todo_rows(
+        task_rows(
             &connection,
             "SELECT id FROM todo_todos WHERE kind = 'affixed' AND progress = 'pending'"
         )
@@ -341,7 +333,7 @@ async fn affixed_creation_copies_entries_and_rejects_unattached_schema_atomicall
         2
     );
     assert_eq!(
-        todo_rows(&connection, "SELECT todo_id FROM todo_dependencies")
+        task_rows(&connection, "SELECT todo_id FROM todo_dependencies")
             .await
             .len(),
         1
@@ -349,18 +341,18 @@ async fn affixed_creation_copies_entries_and_rejects_unattached_schema_atomicall
 }
 
 #[tokio::test]
-async fn origin_edits_preserve_move_reauthor_and_remove_todos() {
+async fn origin_edits_preserve_move_reauthor_and_remove_tasks() {
     let directory = tempdir().unwrap();
     apply_all_migrations(directory.path()).await.unwrap();
     let db = open_local_db(directory.path()).await.unwrap();
     let connection = connect_database(&db).await.unwrap();
-    seed_todo_catalog(&connection, true).await;
-    let actor = todo_test_actor(directory.path());
+    seed_task_catalog(&connection, true).await;
+    let actor = task_test_actor(directory.path());
     let ticket = actor
         .create_ticket(
             "project-1".into(),
             "ticket".into(),
-            vec![todo_stage("one"), todo_stage("two")],
+            vec![task_stage("one"), task_stage("two")],
             None,
             None,
             None,
@@ -381,22 +373,22 @@ async fn origin_edits_preserve_move_reauthor_and_remove_todos() {
         )
         .await
         .unwrap();
-    let first = todo_rows(
+    let first = task_rows(
         &connection,
         "SELECT plan_id FROM todo_stage_plans WHERE stage_number = 1",
     )
     .await;
-    let ids = todo_rows(
+    let ids = task_rows(
         &connection,
         "SELECT id FROM todo_todos WHERE stage_number = 1 ORDER BY id",
     )
     .await;
-    let stage = todo_rows(
+    let stage = task_rows(
         &connection,
         "SELECT definition FROM ticket_stages WHERE stage_number = 1",
     )
     .await;
-    replace_todo_shape(
+    replace_task_shape(
         &actor,
         &ticket.id,
         vec![
@@ -409,7 +401,7 @@ async fn origin_edits_preserve_move_reauthor_and_remove_todos() {
     .unwrap();
     assert_eq!(
         stage,
-        todo_rows(
+        task_rows(
             &connection,
             "SELECT definition FROM ticket_stages WHERE stage_number = 1"
         )
@@ -417,7 +409,7 @@ async fn origin_edits_preserve_move_reauthor_and_remove_todos() {
     );
     assert_eq!(
         ids,
-        todo_rows(
+        task_rows(
             &connection,
             "SELECT id FROM todo_todos WHERE stage_number = 1 ORDER BY id"
         )
@@ -425,13 +417,13 @@ async fn origin_edits_preserve_move_reauthor_and_remove_todos() {
     );
     assert_eq!(
         first,
-        todo_rows(
+        task_rows(
             &connection,
             "SELECT plan_id FROM todo_stage_plans WHERE stage_number = 1"
         )
         .await
     );
-    replace_todo_shape(
+    replace_task_shape(
         &actor,
         &ticket.id,
         vec![
@@ -444,7 +436,7 @@ async fn origin_edits_preserve_move_reauthor_and_remove_todos() {
     .unwrap();
     assert_eq!(
         first,
-        todo_rows(
+        task_rows(
             &connection,
             "SELECT plan_id FROM todo_stage_plans WHERE stage_number = 2"
         )
@@ -452,14 +444,14 @@ async fn origin_edits_preserve_move_reauthor_and_remove_todos() {
     );
     assert_eq!(
         ids,
-        todo_rows(
+        task_rows(
             &connection,
             "SELECT id FROM todo_todos WHERE stage_number = 2 ORDER BY id"
         )
         .await
     );
     assert_eq!(
-        todo_rows(
+        task_rows(
             &connection,
             "SELECT id FROM todo_todos WHERE stage_number = 2 AND progress = 'completed'"
         )
@@ -467,31 +459,31 @@ async fn origin_edits_preserve_move_reauthor_and_remove_todos() {
         .len(),
         1
     );
-    replace_todo_shape(&actor, &ticket.id, vec![(Some(2), todo_stage("changed"))], Some(3))
+    replace_task_shape(&actor, &ticket.id, vec![(Some(2), task_stage("changed"))], Some(3))
         .await
         .unwrap();
     assert_ne!(
         first,
-        todo_rows(
+        task_rows(
             &connection,
             "SELECT plan_id FROM todo_stage_plans WHERE stage_number = 1"
         )
         .await
     );
     assert_eq!(
-        todo_rows(&connection, "SELECT plan_id FROM todo_stage_plans")
+        task_rows(&connection, "SELECT plan_id FROM todo_stage_plans")
             .await
             .len(),
         1
     );
     assert_eq!(
-        todo_rows(&connection, "SELECT id FROM todo_todos")
+        task_rows(&connection, "SELECT id FROM todo_todos")
             .await
             .len(),
         2
     );
     assert_eq!(
-        todo_rows(&connection, "SELECT todo_id FROM todo_dependencies")
+        task_rows(&connection, "SELECT todo_id FROM todo_dependencies")
             .await
             .len(),
         1
@@ -499,19 +491,19 @@ async fn origin_edits_preserve_move_reauthor_and_remove_todos() {
 }
 
 #[tokio::test]
-async fn invalid_origins_and_stale_revisions_leave_todos_unchanged() {
+async fn invalid_origins_and_stale_revisions_leave_tasks_unchanged() {
     use crate::ticket::types::TicketError;
     let directory = tempdir().unwrap();
     apply_all_migrations(directory.path()).await.unwrap();
     let db = open_local_db(directory.path()).await.unwrap();
     let connection = connect_database(&db).await.unwrap();
-    seed_todo_catalog(&connection, true).await;
-    let actor = todo_test_actor(directory.path());
+    seed_task_catalog(&connection, true).await;
+    let actor = task_test_actor(directory.path());
     let ticket = actor
         .create_ticket(
             "project-1".into(),
             "ticket".into(),
-            vec![todo_stage("one")],
+            vec![task_stage("one")],
             None,
             None,
             None,
@@ -519,23 +511,23 @@ async fn invalid_origins_and_stale_revisions_leave_todos_unchanged() {
         .await
         .unwrap();
     let definition = ticket.entries[0].definition.clone();
-    let plans = todo_rows(&connection, "SELECT plan_id FROM todo_stage_plans ORDER BY plan_id").await;
-    let todos = todo_rows(&connection, "SELECT id FROM todo_todos ORDER BY id").await;
+    let plans = task_rows(&connection, "SELECT plan_id FROM todo_stage_plans ORDER BY plan_id").await;
+    let tasks = task_rows(&connection, "SELECT id FROM todo_todos ORDER BY id").await;
     let duplicate = vec![(Some(1), definition.clone()), (Some(1), definition.clone())];
     assert!(matches!(
-        replace_todo_shape(&actor, &ticket.id, duplicate, Some(1)).await,
+        replace_task_shape(&actor, &ticket.id, duplicate, Some(1)).await,
         Err(TicketError::DuplicateStageOrigin)
     ));
     assert!(matches!(
-        replace_todo_shape(&actor, &ticket.id, vec![(Some(9), definition.clone())], Some(1)).await,
+        replace_task_shape(&actor, &ticket.id, vec![(Some(9), definition.clone())], Some(1)).await,
         Err(TicketError::UnknownStageOrigin)
     ));
     assert!(matches!(
-        replace_todo_shape(&actor, &ticket.id, vec![(Some(1), definition.clone())], None).await,
+        replace_task_shape(&actor, &ticket.id, vec![(Some(1), definition.clone())], None).await,
         Err(TicketError::StageOriginRevisionRequired)
     ));
     assert!(matches!(
-        replace_todo_shape(&actor, &ticket.id, vec![(Some(1), definition.clone())], Some(0)).await,
+        replace_task_shape(&actor, &ticket.id, vec![(Some(1), definition.clone())], Some(0)).await,
         Err(TicketError::StaleStageShape)
     ));
     connection
@@ -546,16 +538,16 @@ async fn invalid_origins_and_stale_revisions_leave_todos_unchanged() {
         .await
         .unwrap();
     assert!(matches!(
-        replace_todo_shape(&actor, &ticket.id, vec![(Some(1), definition.clone())], Some(1)).await,
+        replace_task_shape(&actor, &ticket.id, vec![(Some(1), definition.clone())], Some(1)).await,
         Err(TicketError::FrozenStageOrigin)
     ));
     assert_eq!(
         plans,
-        todo_rows(&connection, "SELECT plan_id FROM todo_stage_plans ORDER BY plan_id").await
+        task_rows(&connection, "SELECT plan_id FROM todo_stage_plans ORDER BY plan_id").await
     );
     assert_eq!(
-        todos,
-        todo_rows(&connection, "SELECT id FROM todo_todos ORDER BY id").await
+        tasks,
+        task_rows(&connection, "SELECT id FROM todo_todos ORDER BY id").await
     );
     connection
         .execute(
@@ -564,36 +556,36 @@ async fn invalid_origins_and_stale_revisions_leave_todos_unchanged() {
         )
         .await
         .unwrap();
-    replace_todo_shape(&actor, &ticket.id, vec![(None, definition)], None)
+    replace_task_shape(&actor, &ticket.id, vec![(None, definition)], None)
         .await
         .unwrap();
     assert_ne!(
         plans,
-        todo_rows(&connection, "SELECT plan_id FROM todo_stage_plans ORDER BY plan_id").await
+        task_rows(&connection, "SELECT plan_id FROM todo_stage_plans ORDER BY plan_id").await
     );
 }
 
 #[tokio::test]
-async fn launch_failed_retry_retains_todo_identities() {
+async fn launch_failed_retry_retains_task_identities() {
     let directory = tempdir().unwrap();
     apply_all_migrations(directory.path()).await.unwrap();
     let db = open_local_db(directory.path()).await.unwrap();
     let connection = connect_database(&db).await.unwrap();
-    seed_todo_catalog(&connection, true).await;
-    let actor = todo_test_actor(directory.path());
+    seed_task_catalog(&connection, true).await;
+    let actor = task_test_actor(directory.path());
     let ticket = actor
         .create_ticket(
             "project-1".into(),
             "ticket".into(),
-            vec![todo_stage("one")],
+            vec![task_stage("one")],
             None,
             None,
             None,
         )
         .await
         .unwrap();
-    let plans = todo_rows(&connection, "SELECT plan_id FROM todo_stage_plans").await;
-    let todos = todo_rows(&connection, "SELECT id FROM todo_todos ORDER BY id").await;
+    let plans = task_rows(&connection, "SELECT plan_id FROM todo_stage_plans").await;
+    let tasks = task_rows(&connection, "SELECT id FROM todo_todos ORDER BY id").await;
     connection
         .execute(
             "UPDATE ticket_stages SET status = '\"launchFailed\"' WHERE ticket_id = ?1",
@@ -601,7 +593,7 @@ async fn launch_failed_retry_retains_todo_identities() {
         )
         .await
         .unwrap();
-    replace_todo_shape(
+    replace_task_shape(
         &actor,
         &ticket.id,
         vec![(Some(1), ticket.entries[0].definition.clone())],
@@ -611,14 +603,14 @@ async fn launch_failed_retry_retains_todo_identities() {
     .unwrap();
     assert_eq!(
         plans,
-        todo_rows(&connection, "SELECT plan_id FROM todo_stage_plans").await
+        task_rows(&connection, "SELECT plan_id FROM todo_stage_plans").await
     );
     assert_eq!(
-        todos,
-        todo_rows(&connection, "SELECT id FROM todo_todos ORDER BY id").await
+        tasks,
+        task_rows(&connection, "SELECT id FROM todo_todos ORDER BY id").await
     );
     assert_eq!(
-        todo_rows(&connection, "SELECT status FROM ticket_stages").await,
+        task_rows(&connection, "SELECT status FROM ticket_stages").await,
         vec![vec!["\"upcoming\"".to_owned()]]
     );
 }
@@ -631,13 +623,13 @@ async fn origin_existing_only_on_another_ticket_is_rejected_atomically() {
     apply_all_migrations(directory.path()).await.unwrap();
     let db = open_local_db(directory.path()).await.unwrap();
     let connection = connect_database(&db).await.unwrap();
-    seed_todo_catalog(&connection, true).await;
-    let actor = todo_test_actor(directory.path());
+    seed_task_catalog(&connection, true).await;
+    let actor = task_test_actor(directory.path());
     let a = actor
         .create_ticket(
             "project-1".into(),
             "A".into(),
-            vec![todo_stage("one")],
+            vec![task_stage("one")],
             None,
             None,
             None,
@@ -648,7 +640,7 @@ async fn origin_existing_only_on_another_ticket_is_rejected_atomically() {
         .create_ticket(
             "project-1".into(),
             "B".into(),
-            vec![todo_stage("one"), todo_stage("two")],
+            vec![task_stage("one"), task_stage("two")],
             None,
             None,
             None,
@@ -656,27 +648,27 @@ async fn origin_existing_only_on_another_ticket_is_rejected_atomically() {
         .await
         .unwrap();
     assert_eq!(b.entries[1].stage_number, 2);
-    let stages = todo_rows(&connection, "SELECT ticket_id || ':' || stage_number || ':' || definition || ':' || status FROM ticket_stages ORDER BY ticket_id, stage_number").await;
-    let plans = todo_rows(&connection, "SELECT ticket_id || ':' || stage_number || ':' || plan_id FROM todo_stage_plans ORDER BY ticket_id, stage_number").await;
-    let todos = todo_rows(
+    let stages = task_rows(&connection, "SELECT ticket_id || ':' || stage_number || ':' || definition || ':' || status FROM ticket_stages ORDER BY ticket_id, stage_number").await;
+    let plans = task_rows(&connection, "SELECT ticket_id || ':' || stage_number || ':' || plan_id FROM todo_stage_plans ORDER BY ticket_id, stage_number").await;
+    let tasks = task_rows(
         &connection,
         "SELECT id || ':' || ticket_id || ':' || stage_number || ':' || progress FROM todo_todos ORDER BY id",
     )
     .await;
-    let dependencies = todo_rows(
+    let dependencies = task_rows(
         &connection,
-        "SELECT todo_id || ':' || depends_on FROM todo_dependencies ORDER BY todo_id, depends_on",
+        "SELECT task_id || ':' || depends_on FROM todo_dependencies ORDER BY task_id, depends_on",
     )
     .await;
     assert!(matches!(
-        replace_todo_shape(&actor, &a.id, vec![(Some(2), b.entries[1].definition.clone())], Some(1)).await,
+        replace_task_shape(&actor, &a.id, vec![(Some(2), b.entries[1].definition.clone())], Some(1)).await,
         Err(TicketError::UnknownStageOrigin)
     ));
-    assert_eq!(stages, todo_rows(&connection, "SELECT ticket_id || ':' || stage_number || ':' || definition || ':' || status FROM ticket_stages ORDER BY ticket_id, stage_number").await);
-    assert_eq!(plans, todo_rows(&connection, "SELECT ticket_id || ':' || stage_number || ':' || plan_id FROM todo_stage_plans ORDER BY ticket_id, stage_number").await);
+    assert_eq!(stages, task_rows(&connection, "SELECT ticket_id || ':' || stage_number || ':' || definition || ':' || status FROM ticket_stages ORDER BY ticket_id, stage_number").await);
+    assert_eq!(plans, task_rows(&connection, "SELECT ticket_id || ':' || stage_number || ':' || plan_id FROM todo_stage_plans ORDER BY ticket_id, stage_number").await);
     assert_eq!(
-        todos,
-        todo_rows(
+        tasks,
+        task_rows(
             &connection,
             "SELECT id || ':' || ticket_id || ':' || stage_number || ':' || progress FROM todo_todos ORDER BY id"
         )
@@ -684,27 +676,27 @@ async fn origin_existing_only_on_another_ticket_is_rejected_atomically() {
     );
     assert_eq!(
         dependencies,
-        todo_rows(
+        task_rows(
             &connection,
-            "SELECT todo_id || ':' || depends_on FROM todo_dependencies ORDER BY todo_id, depends_on"
+            "SELECT task_id || ':' || depends_on FROM todo_dependencies ORDER BY task_id, depends_on"
         )
         .await
     );
 }
 
 #[tokio::test]
-async fn adoption_reset_clears_ticket_todos_but_preserves_catalog_and_attachments() {
+async fn adoption_reset_clears_ticket_tasks_but_preserves_catalog_and_attachments() {
     let directory = tempdir().unwrap();
     apply_all_migrations(directory.path()).await.unwrap();
     let db = open_local_db(directory.path()).await.unwrap();
     let connection = connect_database(&db).await.unwrap();
-    seed_todo_catalog(&connection, true).await;
-    let actor = todo_test_actor(directory.path());
+    seed_task_catalog(&connection, true).await;
+    let actor = task_test_actor(directory.path());
     actor
         .create_ticket(
             "project-1".into(),
             "ticket".into(),
-            vec![todo_stage("one")],
+            vec![task_stage("one")],
             None,
             None,
             None,
@@ -720,16 +712,16 @@ async fn adoption_reset_clears_ticket_todos_but_preserves_catalog_and_attachment
         "SELECT id FROM todo_todos",
         "SELECT todo_id FROM todo_dependencies",
     ] {
-        assert!(todo_rows(&connection, sql).await.is_empty());
+        assert!(task_rows(&connection, sql).await.is_empty());
     }
     assert_eq!(
-        todo_rows(&connection, "SELECT id FROM todo_schemas")
+        task_rows(&connection, "SELECT id FROM todo_schemas")
             .await
             .len(),
         1
     );
     assert_eq!(
-        todo_rows(&connection, "SELECT schema_id FROM todo_schema_projects")
+        task_rows(&connection, "SELECT schema_id FROM todo_schema_projects")
             .await
             .len(),
         1
@@ -765,8 +757,7 @@ async fn renaming_a_running_stage_preserves_its_execution_definition() {
             },
             gate: GatePolicySelection::UserOpen,
             permission_set_ids: Vec::new(),
-            todo: StageTodoSetup::Unconfigured,
-            filing: Default::default(),
+            task: StageTaskSetup::Unconfigured,
             workspace: Default::default(),
         },
     })
@@ -904,8 +895,7 @@ fn pinned_stage_round_trips_with_and_without_provenance() {
                 },
                 gate: GatePolicySelection::UserOpen,
                 permission_set_ids: Vec::new(),
-                todo: StageTodoSetup::Unconfigured,
-                filing: Default::default(),
+                task: StageTaskSetup::Unconfigured,
                 workspace: Default::default(),
             },
         };
@@ -1232,8 +1222,7 @@ async fn publication_context_reads_and_validates_the_durable_launch() {
             },
             gate: GatePolicySelection::UserOpen,
             permission_set_ids: Vec::new(),
-            todo: StageTodoSetup::Unconfigured,
-            filing: Default::default(),
+            task: StageTaskSetup::Unconfigured,
             workspace: Default::default(),
         },
     };
@@ -1396,8 +1385,7 @@ fn step_names_fill_trim_and_default_for_old_records() {
             child: child(),
             gate: GatePolicySelection::UserOpen,
             permission_set_ids: Vec::new(),
-            todo: StageTodoSetup::Unconfigured,
-            filing: Default::default(),
+            task: StageTaskSetup::Unconfigured,
             workspace: Default::default(),
         },
     };
@@ -1464,8 +1452,7 @@ fn stage_sessions_are_named_project_ticket_step() {
                         child: child(),
                         gate: GatePolicySelection::UserOpen,
                         permission_set_ids: Vec::new(),
-                        todo: StageTodoSetup::Unconfigured,
-                        filing: Default::default(),
+                        task: StageTaskSetup::Unconfigured,
                         workspace: Default::default(),
                     },
                 },
@@ -1539,8 +1526,7 @@ async fn publication_pin_is_validated_and_returned_from_the_durable_context() {
                 },
                 gate: GatePolicySelection::UserOpen,
                 permission_set_ids: Vec::new(),
-                todo: StageTodoSetup::Unconfigured,
-                filing: Default::default(),
+                task: StageTaskSetup::Unconfigured,
                 workspace: Default::default(),
             },
         },

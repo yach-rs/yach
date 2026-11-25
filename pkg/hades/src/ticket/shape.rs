@@ -18,8 +18,8 @@ use crate::gate::{GatePolicySelection, ValidatePolicySelectionInput, dispatch_va
 use crate::project::{
     ProjectLandingState, ProjectTicketCommit, ReadLandingColumnsInput, ReadStageLandingInput, ResolveTicketCommitInput,
 };
-use crate::todo::{
-    HeldStageTodos, attach_stage_todos, detach_stage_todos, reset_stage_todos, restore_stage_todos, take_stage_todos,
+use crate::tasks::{
+    HeldStageTasks, attach_stage_tasks, detach_stage_tasks, reset_stage_tasks, restore_stage_tasks, take_stage_tasks,
 };
 use crate::utils::database::open_local_db;
 
@@ -533,7 +533,7 @@ async fn rewrite_suffix(
     actions: &[Replacement],
 ) -> Result<(), TicketError> {
     let new_entries = &ticket.entries[retained..];
-    let mut held: Vec<(u32, HeldStageTodos)> = Vec::new();
+    let mut held: Vec<(u32, HeldStageTasks)> = Vec::new();
     if !closed {
         for old in &original.entries[retained..] {
             let destination = actions.iter().position(|action| matches!(action, Replacement::Noop(n) | Replacement::Preserve(n) | Replacement::Reopen(n) if *n == old.stage_number));
@@ -544,16 +544,16 @@ async fn rewrite_suffix(
                     if !same_definition(&old.definition, &new.definition)?
                         && let SequenceDefinition::Stage { stage } = &new.definition
                     {
-                        reset_stage_todos(tx, &ticket.project_id, &ticket.id, new.stage_number, &stage.todo).await?;
+                        reset_stage_tasks(tx, &ticket.project_id, &ticket.id, new.stage_number, &stage.task).await?;
                     }
                     continue;
                 }
                 Some((Replacement::Preserve(_), new)) => {
-                    if let Some(todos) = take_stage_todos(tx, &ticket.id, old.stage_number).await? {
-                        held.push((new.stage_number, todos));
+                    if let Some(tasks) = take_stage_tasks(tx, &ticket.id, old.stage_number).await? {
+                        held.push((new.stage_number, tasks));
                     }
                 }
-                _ => detach_stage_todos(tx, &ticket.id, old.stage_number).await?,
+                _ => detach_stage_tasks(tx, &ticket.id, old.stage_number).await?,
             }
             guarded_old_stage(tx, &ticket.id, old, None).await?;
         }
@@ -575,11 +575,11 @@ async fn rewrite_suffix(
         if matches!(action, Replacement::Fresh)
             && let SequenceDefinition::Stage { stage } = &entry.definition
         {
-            attach_stage_todos(tx, &ticket.project_id, &ticket.id, entry.stage_number, &stage.todo).await?;
+            attach_stage_tasks(tx, &ticket.project_id, &ticket.id, entry.stage_number, &stage.task).await?;
         }
     }
-    for (number, todos) in held {
-        restore_stage_todos(tx, &ticket.id, number, todos).await?;
+    for (number, tasks) in held {
+        restore_stage_tasks(tx, &ticket.id, number, tasks).await?;
     }
     Ok(())
 }

@@ -43,7 +43,7 @@ use crate::project::{
 };
 use crate::publishing::{PublishingDomain, PublishingSudoService, publishing_operation_descriptors_with_root_error};
 use crate::ticket::{ProjectId, TicketDomain, TicketSudoService, ticket_operation_descriptors_with_root_error};
-use crate::todo::{TodoDomain, todo_operation_descriptors_with_root_error};
+use crate::tasks::{TaskDomain, task_operation_descriptors_with_root_error};
 use crate::user::{LocalSonyaProjectId, UserDomain, UserSudoService, user_operation_descriptors_with_root_error};
 use crate::utils::agents as content_registry;
 use crate::utils::database::maintain_database;
@@ -178,9 +178,9 @@ pub(crate) const REMOTE_PROJECT_NAMES: &[&str] = &[
     "interruptDelegation",
     "landDelegation",
     "listProjectTickets",
-    "attachProjectTask",
-    "adoptProjectTask",
-    "listProjectTasks",
+    "attachProjectRoutine",
+    "adoptProjectRoutine",
+    "listProjectRoutines",
     "listDelegatedExecutionRecords",
     "openDelegatedExecutionRecord",
     "readProjectGitHistory",
@@ -217,8 +217,8 @@ static USER_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, Y
     LazyLock::new(user_operation_descriptors_with_root_error::<YachError>);
 static WORKSHOP_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
     LazyLock::new(workshop_operation_descriptors_with_root_error::<YachError>);
-static TODO_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
-    LazyLock::new(todo_operation_descriptors_with_root_error::<YachError>);
+static TASK_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
+    LazyLock::new(task_operation_descriptors_with_root_error::<YachError>);
 static DOCUMENTS_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
     LazyLock::new(documents_operation_descriptors_with_root_error::<YachError>);
 fn domains() -> Vec<DomainDescriptor<EventBus<YachBroadcast>>> {
@@ -237,7 +237,7 @@ fn domains() -> Vec<DomainDescriptor<EventBus<YachBroadcast>>> {
         DomainDescriptor::for_domain::<ProjectDomain>("project"),
         DomainDescriptor::for_domain::<TicketDomain>("ticket"),
         DomainDescriptor::for_domain::<GateDomain>("gate"),
-        DomainDescriptor::for_domain::<TodoDomain>("todo"),
+        DomainDescriptor::for_domain::<TaskDomain>("ticket_tasks"),
         DomainDescriptor::for_domain::<DocumentsDomain>("documents"),
         DomainDescriptor::for_domain::<UserDomain>("user"),
         DomainDescriptor::for_domain::<EnclaveDomain>("enclave"),
@@ -262,7 +262,7 @@ fn agent_publications() -> Vec<DomainPublication<BusRpcContext, YachError>> {
         ("yach gate", "gate", GATE_OPERATIONS.as_slice()),
         ("yach publishing", "publishing", PUBLISHING_OPERATIONS.as_slice()),
         ("yach workshop", "workshop", WORKSHOP_OPERATIONS.as_slice()),
-        ("yach todo", "todo", TODO_OPERATIONS.as_slice()),
+        ("yach tasks", "ticket_tasks", TASK_OPERATIONS.as_slice()),
         ("yach documents", "documents", DOCUMENTS_OPERATIONS.as_slice()),
         ("yach user", "user", USER_OPERATIONS.as_slice()),
         ("yach scripts", "scripts", &[]),
@@ -284,7 +284,7 @@ fn remote_operations() -> Vec<&'static [RequestOperationDescriptor<BusRpcContext
                 REMOTE_PROJECT_OPERATIONS.as_slice()
             } else if domain.route_slug == "knowledge" {
                 REMOTE_KNOWLEDGE_OPERATIONS.as_slice()
-            } else if domain.route_slug == "workshop" || domain.route_slug == "todo" || domain.route_slug == "documents"
+            } else if domain.route_slug == "workshop" || domain.route_slug == "ticket_tasks" || domain.route_slug == "documents"
             {
                 &[]
             } else {

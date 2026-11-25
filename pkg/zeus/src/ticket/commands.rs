@@ -492,7 +492,10 @@ fn archive(
         return;
     };
     let task = domains.runtime.spawn(async move {
-        domains.ticket.archive_ticket(ArchiveTicketInput { ticket_id }).await
+        domains
+            .ticket
+            .archive_ticket(ArchiveTicketInput { ticket_id })
+            .await
     });
     cx.spawn(async move |shell, cx| {
         let result = task.await;

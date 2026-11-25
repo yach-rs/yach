@@ -101,14 +101,6 @@ struct SlotElement {
     slots: ActivitySlots,
 }
 
-impl IntoElement for SlotElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for SlotElement {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -185,14 +177,6 @@ impl Render for ActivityLayer {
 }
 
 struct ActivityOverlay(ActivitySlots);
-
-impl IntoElement for ActivityOverlay {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
 
 impl Element for ActivityOverlay {
     type RequestLayoutState = ();
@@ -276,14 +260,6 @@ impl Render for ActivitySpinner {
 
 /// Defers the animated subtree's layout until its bounds intersect the viewport.
 struct VisibleActivitySpinner(ElementId);
-
-impl IntoElement for VisibleActivitySpinner {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
 
 impl Element for VisibleActivitySpinner {
     type RequestLayoutState = ();

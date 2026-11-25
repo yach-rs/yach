@@ -1,11 +1,9 @@
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use aves::bus::BusRpcContext;
 use tokio::sync::mpsc;
 
 use super::messages::{DocumentsBroadcast, DocumentsRequest, DocumentsRequestPayload, DocumentsResponse};
-use super::project_docs::ProjectDocsWriter;
 use super::templates::templates;
 use super::types::{DocumentsError, UnresolvedSessionClass};
 use crate::ticket::TicketId;
@@ -16,7 +14,6 @@ pub(super) struct DocumentsActor {
     pub(super) config_dir: PathBuf,
     broadcasts: mpsc::Sender<DocumentsBroadcast>,
     pub(super) context: Option<BusRpcContext>,
-    pub(super) project_docs: Option<Arc<dyn ProjectDocsWriter>>,
 }
 
 impl DocumentsActor {
@@ -25,12 +22,10 @@ impl DocumentsActor {
             config_dir,
             broadcasts,
             context: None,
-            project_docs: None,
         }
     }
 
     pub(super) fn with_context(mut self, context: BusRpcContext) -> Self {
-        self.project_docs = Some(Arc::new(context.clone()));
         self.context = Some(context);
         self
     }
@@ -134,6 +129,14 @@ impl DocumentsActor {
                     .send(DocumentsBroadcast::BundleSchemaCatalogChanged)
                     .await;
                 Ok(DocumentsResponse::BundleSchemaDetached {})
+            }
+            DocumentsRequestPayload::SetBundleSchemaArchived { schema_id, archived } => {
+                let schema = self.set_schema_archived(schema_id, archived).await?;
+                let _ = self
+                    .broadcasts
+                    .send(DocumentsBroadcast::BundleSchemaCatalogChanged)
+                    .await;
+                Ok(DocumentsResponse::BundleSchemaArchiveChanged { schema })
             }
         }
     }

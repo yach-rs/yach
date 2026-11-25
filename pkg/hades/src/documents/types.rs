@@ -9,7 +9,6 @@ use thiserror::Error;
 use turso::Error as TursoError;
 use uuid::Uuid;
 
-use super::project_docs::ProjectDocsError;
 use crate::labels::documents as labels;
 use crate::ticket::{ProjectId, TicketError, TicketId};
 
@@ -28,7 +27,6 @@ pub struct DocumentId(pub Uuid);
 pub struct FilingAttribution {
     pub ticket_id: TicketId,
     pub stage_number: u32,
-    pub filing: StageFiling,
     pub session_id: String,
     pub provider: String,
     pub agent: String,
@@ -53,6 +51,9 @@ pub struct BundleSchema {
     pub current_revision: i64,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Archived schemas cannot be applied to a project; projects already using one keep it.
+    #[serde(default)]
+    pub archived: bool,
 }
 
 /// An immutable snapshot of a bundle schema.
@@ -90,15 +91,6 @@ pub enum BundleSchemaIssue {
     UnknownSchema { schema_id: BundleSchemaId },
 }
 
-/// Location chosen by the stage that first files a document.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum StageFiling {
-    #[default]
-    WithTicket,
-    InProjectDocs,
-}
-
 /// State of the immutable bundle schema pin.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -106,15 +98,6 @@ pub enum BundlePinState {
     Pinned,
     Unattached,
     Unavailable,
-}
-
-/// Most recent project document delivery attempt.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
-pub enum WriteOutcome {
-    None,
-    Succeeded,
-    Failed { error: Option<String>, at: Option<i64> },
 }
 
 /// Current document metadata without its content.
@@ -130,9 +113,6 @@ pub struct DocumentSummary {
     pub stage_number: i64,
     pub updated_at: i64,
     pub size_estimate: i64,
-    pub filing_location: StageFiling,
-    pub last_project_revision: Option<i64>,
-    pub write_outcome: WriteOutcome,
 }
 
 /// One pinned slot and its current documents.
@@ -166,14 +146,10 @@ pub struct DocumentVersion {
     pub size_estimate: i64,
 }
 
-/// Document location and history, without content.
+/// Document history, without content.
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TicketDocument {
-    pub filing_location: StageFiling,
-    pub vault_backend_id: Option<String>,
-    pub last_project_revision: Option<i64>,
-    pub write_outcome: WriteOutcome,
     pub versions: Vec<DocumentVersion>,
 }
 
@@ -243,14 +219,6 @@ pub enum DocumentsError {
     #[error("{}", labels::TICKET_OPERATION_FAILED)]
     #[specta(skip)]
     Ticket(#[from] TicketError),
-    /// The immutable version was recorded, but the project vault write failed.
-    #[error("{}", labels::PROJECT_WRITE_FAILED)]
-    #[specta(skip)]
-    ProjectWriteFailed {
-        version: i64,
-        #[source]
-        source: ProjectDocsError,
-    },
     /// A slot kind has an invalid form.
     #[error("{}", labels::INVALID_SLOT_KIND)]
     InvalidSlotKind,
@@ -270,6 +238,9 @@ pub enum DocumentsError {
     /// The selected schema is unavailable.
     #[error("{}", labels::SCHEMA_UNAVAILABLE)]
     SchemaUnavailable,
+    /// The selected schema is archived.
+    #[error("{}", labels::SCHEMA_ARCHIVED)]
+    SchemaArchived,
     /// The ticket has no schema slots.
     #[error("{}", labels::NO_SCHEMA_SLOTS)]
     NoSchemaSlots,
@@ -371,16 +342,13 @@ impl DocumentsError {
         match self {
             Self::DocumentNotFound => "document_not_found",
             Self::IdentityResolution(_) | Self::Ticket(_) => "infrastructure",
-            Self::ProjectWriteFailed { source, .. } => match source {
-                ProjectDocsError::Knowledge(source) => source.rpc_identity().0,
-                ProjectDocsError::Project(_) => "project_vault_lookup_failed",
-            },
             Self::InvalidSlotKind => "invalid_slot_kind",
             Self::DuplicateSlotKind => "duplicate_slot_kind",
             Self::SchemaNameEmpty => "schema_name_empty",
             Self::SchemaNameExists => "schema_name_exists",
             Self::Json(_) => "database",
             Self::SchemaUnavailable => "schema_unavailable",
+            Self::SchemaArchived => "schema_archived",
             Self::NoSchemaSlots => "no_schema_slots",
             Self::UnknownSlot => "unknown_slot",
             Self::SlotDisabled => "slot_disabled",

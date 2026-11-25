@@ -240,6 +240,9 @@ pub enum ProjectRequestPayload {
     #[privileged(reason = "Only the Workshop domain may provision its application-owned researcher projects")]
     #[serde(skip)]
     EnsureResearcherProject { room: WorkshopRoom },
+    #[privileged(reason = "Only the local Discuss bridge may report a definitively missing provider session")]
+    #[serde(skip)]
+    ReplaceMissingResearcherSession { session_id: DiscussSessionId },
     #[operation(name = "readPairingBundle", kind = "mutation", response = PairingBundleReadOutput, response_variant = "PairingBundleRead")]
     ReadPairingBundle {
         requester: MachineIssuerId,
@@ -316,18 +319,6 @@ pub enum ProjectRequestPayload {
     /// Read the machine-local vault registration without opening it.
     #[operation(name = "getProjectVault", kind = "query", response = ProjectVaultFoundOutput, response_variant = "ProjectVaultFound")]
     GetProjectVault { project_id: String },
-    /// Compute evidence-backed gaps for a local project.
-    #[operation(name = "listProjectGaps", kind = "query", response = ProjectGapsListedOutput, response_variant = "ProjectGapsListed")]
-    ListProjectGaps { project_id: String },
-    /// Only the user may dismiss a particular evidence fingerprint.
-    #[privileged(reason = "Only the user may dismiss project gaps")]
-    #[serde(skip)]
-    DismissGap {
-        project_id: String,
-        kind: String,
-        target: String,
-        fingerprint: String,
-    },
     /// Preview applicable instruction files for a project folder.
     #[operation(name = "listProjectInstructions", kind = "query", response = ProjectInstructionsListedOutput, response_variant = "ProjectInstructionsListed")]
     ListProjectInstructions {
@@ -479,7 +470,7 @@ pub enum ProjectRequestPayload {
     #[privileged(reason = "Only the user may approve a command that runs in every workspace")]
     #[serde(skip)]
     ApproveWorkspaceSetupCommand { project_id: String, command: String },
-    #[operation(name = "attachProjectTask", kind = "mutation", response = ProjectTaskAttachedOutput, response_variant = "ProjectTaskAttached")]
+    #[operation(name = "attachProjectRoutine", kind = "mutation", response = ProjectTaskAttachedOutput, response_variant = "ProjectTaskAttached")]
     AttachProjectTask {
         project_id: String,
         name: String,
@@ -503,7 +494,7 @@ pub enum ProjectRequestPayload {
         revision: i64,
         schedule: String,
     },
-    #[operation(name = "adoptProjectTask", kind = "mutation", response = TaskAdoptedOutput, response_variant = "TaskAdopted")]
+    #[operation(name = "adoptProjectRoutine", kind = "mutation", response = TaskAdoptedOutput, response_variant = "TaskAdopted")]
     AdoptProjectTask {
         controller: MachineIssuerId,
         project_id: String,
@@ -514,7 +505,7 @@ pub enum ProjectRequestPayload {
         last_fired_at: Option<FlowTimestamp>,
         fence_generation: u64,
     },
-    #[operation(name = "listProjectTasks", kind = "query", response = ProjectTasksListedOutput, response_variant = "ProjectTasksListed")]
+    #[operation(name = "listProjectRoutines", kind = "query", response = ProjectTasksListedOutput, response_variant = "ProjectTasksListed")]
     ListProjectTasks { project_id: String },
     #[privileged(reason = "Only the user may move a scheduled task to another machine")]
     #[serde(skip)]
@@ -705,7 +696,6 @@ pub enum ProjectRequestPayload {
 )]
 mod responses {
     use super::super::delegation::DelegationRecord;
-    use super::super::gaps::ProjectGaps;
     use super::super::records::DelegatedExecutionRecord;
     use super::super::records::{ProjectExecutionRecord, PublicationSnapshot};
     use super::super::removal::RemovalStatus;
@@ -822,6 +812,7 @@ mod responses {
         ResearcherProjectEnsured {
             project: Project,
         },
+        MissingResearcherSessionHandled,
         PublicationContextRead {
             context: PublicationProjectContext,
         },
@@ -865,10 +856,6 @@ mod responses {
             exists: bool,
         },
         ProjectVaultRootSet,
-        ProjectGapsListed {
-            gaps: ProjectGaps,
-        },
-        GapDismissed,
         ProjectInstructionsListed {
             inventory: InstructionInventory,
         },
@@ -1024,20 +1011,20 @@ pub use responses::{
     AddressedSharingStatusReadOutput, CanvasScriptResolvedOutput, ConnectionConfirmedOutput, CurrentScriptsReadOutput,
     DelegatedExecutionRecordOpenedOutput, DelegatedExecutionRecordsListedOutput, DelegatedStageLandedOutput,
     DelegationForFlowReadOutput, DelegationReviewReadOutput, DelegationUpdatedOutput, ExecutionRecordOpenedOutput,
-    ExecutionRecordsListedOutput, GapDismissedOutput, GlobalCanvasScriptsUploadedOutput, KnownProjectRegisteredOutput,
+    ExecutionRecordsListedOutput, GlobalCanvasScriptsUploadedOutput, KnownProjectRegisteredOutput,
     LandingColumnsReadOutput, LandingExecutedOutput, MachineRemovalStartedOutput, MachineRemovalsListedOutput,
-    MachineUnbindingAppliedOutput, MemberMachineRegisteredOutput, MyCollectiveParticipationReadOutput,
-    MyValidatorSplitSetOutput, PairingAdoptionStagedOutput, PairingBundleReadOutput, ProjectBindingChangedOutput,
-    ProjectCanvasContextFoundOutput, ProjectCanvasScriptsUploadedOutput, ProjectChecksReadOutput, ProjectCreatedOutput,
-    ProjectDirtyCountReadOutput, ProjectDocInspectedOutput, ProjectFoundOutput, ProjectGapsListedOutput,
-    ProjectGitHistoryReadOutput, ProjectInstructionReadOutput, ProjectInstructionsListedOutput,
-    ProjectPermissionSetDefinedOutput, ProjectPermissionSetsListedOutput, ProjectPlanningDocReadOutput,
-    ProjectPlanningListedOutput, ProjectRenamedOutput, ProjectResponse, ProjectRootValidatedOutput,
-    ProjectSharingReadOutput, ProjectSlotDefinitionUpsertedOutput, ProjectSlotDefinitionsListedOutput,
-    ProjectSlotValueUpsertedOutput, ProjectSlotValuesListedOutput, ProjectTaskAttachedOutput,
-    ProjectTaskHandedOffOutput, ProjectTasksListedOutput, ProjectTicketRefComparedOutput, ProjectTicketsListedOutput,
-    ProjectUserCopyComparedOutput, ProjectVaultFoundOutput, ProjectVaultRootSetOutput, ProjectsListedOutput,
-    PublicationContextReadOutput, PublicationRecordsReadOutput, ReceivedStoriesListedOutput,
+    MachineUnbindingAppliedOutput, MemberMachineRegisteredOutput, MissingResearcherSessionHandledOutput,
+    MyCollectiveParticipationReadOutput, MyValidatorSplitSetOutput, PairingAdoptionStagedOutput,
+    PairingBundleReadOutput, ProjectBindingChangedOutput, ProjectCanvasContextFoundOutput,
+    ProjectCanvasScriptsUploadedOutput, ProjectChecksReadOutput, ProjectCreatedOutput, ProjectDirtyCountReadOutput,
+    ProjectDocInspectedOutput, ProjectFoundOutput, ProjectGitHistoryReadOutput, ProjectInstructionReadOutput,
+    ProjectInstructionsListedOutput, ProjectPermissionSetDefinedOutput, ProjectPermissionSetsListedOutput,
+    ProjectPlanningDocReadOutput, ProjectPlanningListedOutput, ProjectRenamedOutput, ProjectResponse,
+    ProjectRootValidatedOutput, ProjectSharingReadOutput, ProjectSlotDefinitionUpsertedOutput,
+    ProjectSlotDefinitionsListedOutput, ProjectSlotValueUpsertedOutput, ProjectSlotValuesListedOutput,
+    ProjectTaskAttachedOutput, ProjectTaskHandedOffOutput, ProjectTasksListedOutput, ProjectTicketRefComparedOutput,
+    ProjectTicketsListedOutput, ProjectUserCopyComparedOutput, ProjectVaultFoundOutput, ProjectVaultRootSetOutput,
+    ProjectsListedOutput, PublicationContextReadOutput, PublicationRecordsReadOutput, ReceivedStoriesListedOutput,
     ReceivedStoryDeletedOutput, ReceivedStoryNoticeDismissedOutput, ReceivedStoryNoticesListedOutput,
     ReceivedStoryOpenedOutput, RecordDependencyCheckedOutput, RepositoryPackPublishedOutput,
     ResearcherProjectEnsuredOutput, RotatedCertificatesAppliedOutput, RotationDeliveriesListedOutput,

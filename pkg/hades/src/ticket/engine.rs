@@ -715,7 +715,7 @@ mod tests {
         ChildSource, CloseReason, EntryStatus, FinishedStage, ProjectId, SequenceDefinition, StageDefinition,
         StageLandingState, Ticket, TicketEntry, TicketError, TicketId, TicketState,
     };
-    use crate::todo::StageTodoSetup;
+    use crate::tasks::StageTaskSetup;
     use crate::utils::database::open_local_db;
     use crate::utils::migrations::apply_all_migrations;
 
@@ -840,8 +840,7 @@ mod tests {
                 child: ChildSource::Referenced { flow_id },
                 gate: GatePolicySelection::UserOpen,
                 permission_set_ids: Vec::new(),
-                todo: StageTodoSetup::Unconfigured,
-                filing: Default::default(),
+                task: StageTaskSetup::Unconfigured,
                 workspace: Default::default(),
             },
         };

@@ -6,10 +6,11 @@ use corv::DiscussIdentityService;
 
 use super::handle;
 use super::messages::{
-    ApplyBundleSchemaToProjectInput, BundleSchemaAppliedOutput, BundleSchemaDetachedOutput, BundleSchemaSavedOutput,
-    DetachBundleSchemaInput, DocumentsBroadcast, DocumentsPrivilegedApplyBundleSchemaToProject,
-    DocumentsPrivilegedDetachBundleSchema, DocumentsPrivilegedSaveBundleSchema, DocumentsRequest,
-    DocumentsRequestPayload, DocumentsSudoServicePrivilegeMapping, SaveBundleSchemaInput,
+    ApplyBundleSchemaToProjectInput, BundleSchemaAppliedOutput, BundleSchemaArchiveChangedOutput,
+    BundleSchemaDetachedOutput, BundleSchemaSavedOutput, DetachBundleSchemaInput, DocumentsBroadcast,
+    DocumentsPrivilegedApplyBundleSchemaToProject, DocumentsPrivilegedDetachBundleSchema,
+    DocumentsPrivilegedSaveBundleSchema, DocumentsPrivilegedSetBundleSchemaArchived, DocumentsRequest,
+    DocumentsRequestPayload, DocumentsSudoServicePrivilegeMapping, SaveBundleSchemaInput, SetBundleSchemaArchivedInput,
 };
 use super::types::DocumentsError;
 use crate::utils::events::YachBroadcast;
@@ -28,6 +29,7 @@ aves::domain! {
         SaveBundleSchema => BundleSchemaSaved,
         ApplyBundleSchemaToProject => BundleSchemaApplied,
         DetachBundleSchema => BundleSchemaDetached,
+        SetBundleSchemaArchived => BundleSchemaArchiveChanged,
     }
     outbound DocumentsBroadcast => DocumentsBroadcast {
         DocumentsChanged { ticket_id } => DocumentsChanged { ticket_id },

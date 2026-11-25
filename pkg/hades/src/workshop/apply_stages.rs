@@ -6,8 +6,8 @@ use aves::bus::BusRpcContext;
 use crate::gate::{GatePolicySelection, ValidatePolicySelectionInput, dispatch_validate_policy_selection};
 use crate::project::{ListProjectPermissionSetsInput, dispatch_list_project_permission_sets};
 use crate::ticket::{ChildSource, ProjectId, StageDefinition, WorkshopProvenance};
-use crate::todo::{
-    CheckTodoSetupEligibilityInput, StageTodoSetup, TodoSetupIssue, dispatch_check_todo_setup_eligibility,
+use crate::tasks::{
+    CheckTaskSetupEligibilityInput, StageTaskSetup, TaskSetupIssue, dispatch_check_task_setup_eligibility,
 };
 use crate::user::WorkshopRoom;
 
@@ -34,11 +34,11 @@ impl RoomApplier for StagesApplier {
 pub(super) trait StageReads: Sync {
     async fn validate_gate(&self, project: &str, selection: &GatePolicySelection) -> Result<(), ApplyFailure>;
     async fn permission_ids(&self, project: &str) -> Result<Vec<String>, ApplyFailure>;
-    async fn check_todo_setup_eligibility(
+    async fn check_task_setup_eligibility(
         &self,
         project: &str,
-        setups: Vec<StageTodoSetup>,
-    ) -> Result<Vec<TodoSetupIssue>, ApplyFailure>;
+        setups: Vec<StageTaskSetup>,
+    ) -> Result<Vec<TaskSetupIssue>, ApplyFailure>;
 }
 
 #[async_trait]
@@ -68,20 +68,20 @@ impl StageReads for BusRpcContext {
         Ok(sets.permission_sets.into_iter().map(|set| set.id).collect())
     }
 
-    async fn check_todo_setup_eligibility(
+    async fn check_task_setup_eligibility(
         &self,
         project: &str,
-        setups: Vec<StageTodoSetup>,
-    ) -> Result<Vec<TodoSetupIssue>, ApplyFailure> {
-        let result = dispatch_check_todo_setup_eligibility(
+        setups: Vec<StageTaskSetup>,
+    ) -> Result<Vec<TaskSetupIssue>, ApplyFailure> {
+        let result = dispatch_check_task_setup_eligibility(
             self,
-            CheckTodoSetupEligibilityInput {
+            CheckTaskSetupEligibilityInput {
                 project_id: ProjectId(project.to_owned()),
                 setups,
             },
         )
         .await
-        .map_err(ApplyFailure::TodoEligibilityReadFailed)?;
+        .map_err(ApplyFailure::TaskEligibilityReadFailed)?;
         Ok(result.issues)
     }
 }
@@ -109,14 +109,14 @@ pub(super) async fn apply_with(
     let setups = payload
         .stages
         .iter()
-        .map(|stage| stage.todo.clone())
+        .map(|stage| stage.task.clone())
         .collect();
     if !reads
-        .check_todo_setup_eligibility(&link.project_id, setups)
+        .check_task_setup_eligibility(&link.project_id, setups)
         .await?
         .is_empty()
     {
-        return Err(ApplyFailure::TodoSchemasUnattached);
+        return Err(ApplyFailure::TaskSchemasUnattached);
     }
     Ok(AppliedTarget::Stages {
         revision: revision.revision,
@@ -171,8 +171,7 @@ impl Actor {
                         },
                         gate: stage.gate,
                         permission_set_ids: stage.permission_set_ids,
-                        todo: stage.todo,
-                        filing: stage.filing,
+                        task: stage.task,
                         workspace: stage.workspace,
                     })
                     .collect(),

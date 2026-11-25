@@ -50,7 +50,7 @@ What we build technically, and who owns it. Each build PRD carries its release r
 | Corv | **Discuss** (changed) | Harness sessions with one controller, Yach tools via MCP, permissions per flow, continuity |
 | Corv | **Decide** (new) | Decision nodes: typed questions answered by decision models from several providers with their own API keys, every decision recorded; always separate from Discuss |
 
-**Shipped and unchanged:** Aves Config, Aves Scripts (the Aves Tasks domain, not user-facing project tasks), Kea Knowledge and Tyto Messaging. Flow, Auth and Discuss are shipped too, and change as above.
+**Shipped and unchanged:** Aves Config, Aves Scripts (the Aves Tasks domain, not user-facing project routines), Kea Knowledge and Tyto Messaging. Flow, Auth and Discuss are shipped too, and change as above.
 
 ## Application integration
 

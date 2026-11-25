@@ -7,6 +7,7 @@ use tokio::time::error::Elapsed;
 
 use hades::project::ProjectError;
 use hades::ticket::TicketError;
+use hades::utils::error::YachError;
 
 #[derive(Debug, Error)]
 pub enum BridgeError {
@@ -31,6 +32,9 @@ pub enum BridgeError {
     Ticket(#[from] TicketError),
     #[error(transparent)]
     Discuss(#[from] DiscussError),
+    /// An application failure while moving a conversation to another provider.
+    #[error(transparent)]
+    Application(#[from] YachError),
     /// A configuration write associated with a session action failed.
     #[error("Conversation removed, but its saved settings could not be cleaned up: {source}")]
     SessionSettingsCleanup {

@@ -16,8 +16,7 @@ use crate::components::layout;
 use crate::components::project_store::ProjectStore;
 use crate::components::sonya_bar::SonyaBar;
 use crate::project::context::{
-    Bundles, BundlesEvent, Gaps, GapsEvent, Instructions, Overview, Planning, PlanningEvent, ProjectDocs,
-    ProjectDocsEvent, Section,
+    Bundles, BundlesEvent, Instructions, Overview, Planning, PlanningEvent, ProjectDocs, ProjectDocsEvent, Section,
 };
 use crate::settings::store::Workspace;
 use crate::ticket::page::Tab as TicketTab;
@@ -200,7 +199,6 @@ pub(crate) struct ProjectView {
     workshop_entry: Entity<ProjectEntry>,
     context_docs: Entity<ProjectDocs>,
     context_bundles: Entity<Bundles>,
-    context_gaps: Entity<Gaps>,
     context_overview: Entity<Overview>,
     context_planning: Entity<Planning>,
     context_instructions: Entity<Instructions>,
@@ -208,7 +206,6 @@ pub(crate) struct ProjectView {
     _context_events: Subscription,
     _planning_events: Subscription,
     _bundles_events: Subscription,
-    _gaps_events: Subscription,
     _overview_events: Subscription,
     sonya_session: Option<corv::DiscussSessionId>,
     open_sonya_when_ready: bool,
@@ -228,7 +225,6 @@ impl ProjectView {
                     .context_overview
                     .update(cx, |view, cx| view.refresh(cx)),
                 Section::Bundles => self.context_bundles.update(cx, |view, cx| view.refresh(cx)),
-                Section::Gaps => self.context_gaps.update(cx, |view, cx| view.refresh(cx)),
                 _ => {}
             }
             cx.notify();
@@ -324,7 +320,6 @@ impl ProjectView {
             view.refresh(cx);
             view
         });
-        let context_gaps = cx.new(|_| Gaps::new(project_id.0.clone(), domains.clone()));
         let context_overview = cx.new(|cx| {
             let mut view = Overview::new(project_id.clone(), domains.clone());
             view.refresh(cx);
@@ -335,16 +330,6 @@ impl ProjectView {
                 room: Some(WorkshopRoom::Context),
                 schemas: true,
             }),
-        });
-        let gaps_events = cx.subscribe(&context_gaps, |view: &mut Self, _, event, cx| match event {
-            GapsEvent::AskSonya(text) => {
-                view.ask_sonya(text.clone(), cx);
-                if let Some(id) = view.sonya_session {
-                    cx.emit(ProjectViewEvent::OpenSession(id));
-                } else {
-                    view.open_sonya_when_ready = true;
-                }
-            }
         });
         let overview_events = cx.subscribe(&context_overview, |view: &mut Self, _, section, cx| {
             view.select_context_section(*section, cx)
@@ -424,7 +409,6 @@ impl ProjectView {
             workshop_entry,
             context_docs,
             context_bundles,
-            context_gaps,
             context_overview,
             context_planning,
             context_instructions,
@@ -432,7 +416,6 @@ impl ProjectView {
             _context_events: context_events,
             _planning_events: planning_events,
             _bundles_events: bundles_events,
-            _gaps_events: gaps_events,
             _overview_events: overview_events,
             sonya_session: None,
             open_sonya_when_ready: false,
@@ -783,9 +766,6 @@ impl ProjectView {
         }
         self.records = None;
         self.records_generation = self.records_generation.wrapping_add(1);
-        if tab == ProjectTab::Context && self.tab != tab && self.context_section == Section::Gaps {
-            self.context_gaps.update(cx, |view, cx| view.refresh(cx));
-        }
         self.tab = tab;
         cx.notify();
     }
@@ -1012,18 +992,18 @@ impl ProjectView {
         let mut tasks = div()
             .flex()
             .flex_col()
-            .child(layout::section_header(labels::TASKS, cx));
+            .child(layout::section_header(labels::ROUTINES, cx));
         if self.tasks_failed {
-            tasks = tasks.child(note(labels::TASKS_FAILED));
+            tasks = tasks.child(note(labels::ROUTINES_FAILED));
         } else if let Some(items) = &self.tasks {
             if !items.iter().any(|task| self.filter.matches_task(task)) {
-                tasks = tasks.child(note(labels::NO_TASKS));
+                tasks = tasks.child(note(labels::NO_ROUTINES));
             }
             for task in items.iter().filter(|task| self.filter.matches_task(task)) {
                 tasks = tasks.child(task_row(task, cx));
             }
         } else {
-            tasks = tasks.child(layout::loading_line(labels::LOADING_TASKS, cx));
+            tasks = tasks.child(layout::loading_line(labels::LOADING_ROUTINES, cx));
         }
         div()
             .flex()

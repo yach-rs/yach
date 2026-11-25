@@ -16,7 +16,7 @@ use crate::gate::GateBroadcast;
 use crate::project::ProjectBroadcast;
 use crate::publishing::PublishingBroadcast;
 use crate::ticket::TicketBroadcast;
-use crate::todo::TodoBroadcast;
+use crate::tasks::TaskBroadcast;
 use crate::user::UserBroadcast;
 use crate::workshop::WorkshopBroadcast;
 
@@ -47,8 +47,8 @@ pub enum YachBroadcast {
     Publishing(PublishingBroadcast),
     /// Durable ticket changes.
     Ticket(TicketBroadcast),
-    /// Ticket stage todo changes.
-    Todo(TodoBroadcast),
+    /// Ticket stage task changes.
+    Task(TaskBroadcast),
     /// Ticket document bundle changes.
     Documents(DocumentsBroadcast),
     /// Per-user unlock changes.
@@ -144,9 +144,9 @@ impl From<TicketBroadcast> for YachBroadcast {
     }
 }
 
-impl From<TodoBroadcast> for YachBroadcast {
-    fn from(event: TodoBroadcast) -> Self {
-        Self::Todo(event)
+impl From<TaskBroadcast> for YachBroadcast {
+    fn from(event: TaskBroadcast) -> Self {
+        Self::Task(event)
     }
 }
 

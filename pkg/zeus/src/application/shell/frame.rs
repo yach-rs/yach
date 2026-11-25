@@ -392,7 +392,7 @@ fn bill_tab(number: BillNumber) -> Option<ProjectTab> {
         BillNumber::Bill02s => Some(ProjectTab::Context),
         BillNumber::Bill02c => Some(ProjectTab::Machines),
         BillNumber::Bill03Stages
-        | BillNumber::Bill03Tasks
+        | BillNumber::Bill03Routines
         | BillNumber::Bill03Publication
         | BillNumber::Bill03Context
         | BillNumber::Bill03Terrain => None,

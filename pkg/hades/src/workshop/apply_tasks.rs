@@ -13,7 +13,7 @@ pub(super) use super::types::TaskTarget;
 use super::types::{LaunchType, LinkRow, RoomPayload, TaskPayload, WorkRevision};
 use crate::project::{
     ApplyTaskRevisionInput, AttachProjectTaskInput, ProjectError, RestoreTaskRevisionInput,
-    dispatch_attach_project_task,
+    dispatch_attach_project_routine,
 };
 use crate::utils::database::open_local_db;
 
@@ -65,7 +65,7 @@ fn task_error(error: ProjectError) -> TaskError {
 #[async_trait]
 impl TaskRuntime for BusTasks<'_, '_> {
     async fn attach(&self, project: &str, payload: &TaskPayload) -> Result<(FlowId, Uuid), TaskError> {
-        let attached = dispatch_attach_project_task(
+        let attached = dispatch_attach_project_routine(
             self.0.bus_context,
             AttachProjectTaskInput {
                 project_id: project.to_owned(),

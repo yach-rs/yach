@@ -59,14 +59,9 @@ expected_version: 1
 
 The result is version 2. If `expected_version` is not the current version, the call fails with `VersionStale` and nothing changes. Read the current version first, then retry.
 
-### Filing location
+### Location
 
-The location comes from the stage's `filing` setting, read on **first filing only**:
-
-- `WithTicket` (default, and the fallback when no choice is configured, including Just do it and older phases): the document stays in the ticket.
-- `InProjectDocs`: the document is also mirrored into the Project vault at `tickets/<ticket>/<kind>-<id>.md`.
-
-A revision from a phase configured differently keeps the original location. The filer's agent, provider, session and stage are updated on each revision.
+A filed document stays with the ticket. To put a note in the project's docs, write it with the knowledge tools (`createKnowledge` with the project as the vault). The filer's agent, provider, session and stage are updated on each revision.
 
 ### Errors
 
@@ -118,7 +113,6 @@ What is **not** built in this build:
 
 Known issues, accepted and not fixed:
 
-- **First project create failure (F3)**: if the first `in_project_docs` create fails, the document's `vault_backend_id` stays `NULL`. Later revisions take the update path and fail with `KnowledgeNotFound`, so the note is never created. The Ticket copy and version history are kept.
 - **Project matrix dates (A4)**: the review reported that the project matrix mixes millisecond and second timestamps. Source confirms the mismatch: filing writes millisecond timestamps (`filing.rs:138`), while the Zeus bundle labels format stored timestamps as seconds (`labels/context.rs:72-77`). Not fixed in this build.
 - **Remote vault selectors (F1)**: remote peers may pass a `vault` selector on the legacy Knowledge operations. See [project vaults](../architecture/project-vaults.md#remote-boundary).
 

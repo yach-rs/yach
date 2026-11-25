@@ -6,7 +6,7 @@ use gpui_kit::component::button::ButtonVariants as _;
 
 use hades::project::{
     GetProjectCanvasContextInput, GetProjectInput, ListProjectTasksInput, ProjectError, dispatch_get_project,
-    dispatch_get_project_canvas_context, dispatch_list_project_tasks,
+    dispatch_get_project_canvas_context, dispatch_list_project_routines,
 };
 use hades::ticket::{
     GetTicketDetailInput, ListTicketViewsInput, dispatch_get_ticket_detail, dispatch_list_ticket_views,
@@ -33,7 +33,7 @@ impl ProjectView {
         let project_id = self.project_id.0.clone();
         let domains = self.domains.clone();
         let task = self.domains.runtime.spawn(async move {
-            let tasks = dispatch_list_project_tasks(
+            let tasks = dispatch_list_project_routines(
                 &requests,
                 ListProjectTasksInput {
                     project_id: project_id.clone(),

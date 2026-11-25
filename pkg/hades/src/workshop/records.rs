@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::project::{
     ListExecutionRecordsInput, ListProjectTasksInput, ListProjectsInput, ProjectExecutionRecord, ProjectTaskView,
-    dispatch_list_execution_records, dispatch_list_project_tasks, dispatch_list_projects,
+    dispatch_list_execution_records, dispatch_list_project_routines, dispatch_list_projects,
 };
 use crate::ticket::{
     GetTicketDetailInput, ListTicketViewsInput, TicketDetail, TicketId, TicketReadView, TicketState,
@@ -91,7 +91,7 @@ impl FinishedWorkSource for BusFinishedWorkSource<'_> {
     }
 
     async fn tasks(&self, project_id: &str) -> Result<Vec<ProjectTaskView>, WorkshopError> {
-        Ok(dispatch_list_project_tasks(
+        Ok(dispatch_list_project_routines(
             self.0,
             ListProjectTasksInput {
                 project_id: project_id.to_owned(),

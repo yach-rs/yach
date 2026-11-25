@@ -11,11 +11,11 @@ check:
 build:
 	direnv exec . cargo build --features=poseidon/qa,poseidon/profiler --profile=dev
 
-build_prod:
-	direnv exec . cargo build --profile=release
-
 build_mobile:
-	direnv exec . cargo build --package uranus --profile=dev
+	direnv exec . cargo build --package=uranus --profile=release
+
+build_desktop:
+	direnv exec . cargo build --profile=release
 
 lint:
 	direnv exec . cargo clippy --workspace -- --deny warnings

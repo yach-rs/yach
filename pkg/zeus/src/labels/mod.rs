@@ -36,6 +36,6 @@ pub(crate) mod terminal;
 pub(crate) mod ticket;
 pub(crate) mod tickets_commands;
 pub(crate) mod tickets_ui;
-pub(crate) mod todo;
+pub(crate) mod tasks;
 pub mod tray;
 pub(crate) mod workshop;

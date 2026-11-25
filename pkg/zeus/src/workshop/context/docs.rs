@@ -1,16 +1,132 @@
-use gpui::{AppContext as _, Context, ParentElement as _, Styled as _, Window, div};
-use gpui_kit::component::{Sizable as _, button::ButtonVariants as _};
+use gpui::{
+    AppContext as _, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, Window, div, rems,
+};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::ButtonVariants as _};
 use hades::project::{ProjectVaultSelection, PromoteVaultNoteInput};
-use kea::SearchMode;
+use kea::{GetVaultStatsInput, SearchMode, dispatch_get_vault_stats};
 
-use super::{WorkshopContext, WorkshopContextEvent};
+use super::{WorkshopContext, WorkshopContextEvent, chips, group, note, panel, row};
+use crate::components::layout::loading_line;
 use crate::components::project_store::ProjectStore;
 use crate::components::{Button, DocsBrowser, DocsBrowserEvent, DocsLoad};
 use crate::labels::workshop as labels;
 use crate::utils::{load_vault_tree, read_vault_document, search_vault_docs};
 
+/// One vault and its document count; `id` is `None` for the personal vault.
+pub(super) struct ProjectFigures {
+    id: Option<String>,
+    name: String,
+    documents: Option<usize>,
+}
+
 impl WorkshopContext {
-    fn open_vault(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Takes the user's own projects (built-in agent projects are not vaults) and reloads the vault figures.
+    pub(in crate::workshop) fn refresh(&mut self, projects: Vec<(String, String)>, cx: &mut Context<Self>) {
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        self.vault_count = Some(projects.len() + 1);
+        self.projects = projects.clone();
+        if let Some(sets) = &self.sets {
+            sets.update(cx, |view, cx| view.set_projects(projects.clone(), cx));
+        }
+        if let Some(schemas) = &self.schemas {
+            schemas.update(cx, |view, cx| view.set_projects(projects.clone(), cx));
+        }
+        self.search_generation = self.search_generation.wrapping_add(1);
+        self.search_results = None;
+        self.figures = None;
+        let Some(domains) = self.domains.clone() else {
+            cx.notify();
+            return;
+        };
+        let requests = domains.requests.clone();
+        let task = domains.runtime.spawn(async move {
+            let mut vaults = vec![(None, labels::CONTEXT_PERSONAL.to_owned())];
+            vaults.extend(projects.into_iter().map(|(id, name)| (Some(id), name)));
+            let mut figures = Vec::with_capacity(vaults.len());
+            for (id, name) in vaults {
+                let documents = dispatch_get_vault_stats(&requests, GetVaultStatsInput { vault: id.clone() })
+                    .await
+                    .ok()
+                    .and_then(|output| usize::try_from(output.stats.document_count).ok());
+                figures.push(ProjectFigures { id, name, documents });
+            }
+            figures
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |view, cx| {
+                if view.generation == generation {
+                    view.figures = result.ok();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// One row per vault with its document count; each row opens that vault.
+    fn render_vaults(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let count = self.vault_count.map(|count| count.to_string());
+        let heading = group(
+            labels::CONTEXT_VAULTS,
+            count.map(|count| note(labels::context_vault_total(&count), cx).into_any_element()),
+        );
+        let mut rows = panel(cx);
+        let Some(figures) = &self.figures else {
+            return div().flex().flex_col().gap_2().child(heading).child(
+                rows.child(
+                    div()
+                        .px_3()
+                        .child(loading_line(labels::CONTEXT_VAULTS_LOADING, cx)),
+                ),
+            );
+        };
+        let muted = cx.theme().muted_foreground;
+        let hover = cx.theme().secondary.opacity(0.5);
+        for (index, figure) in figures.iter().enumerate() {
+            let documents = figure.documents.map_or_else(
+                || labels::CONTEXT_DOCUMENTS_UNAVAILABLE.to_owned(),
+                |count| labels::context_documents(&count.to_string()),
+            );
+            let kind = if figure.id.is_some() {
+                labels::CONTEXT_PROJECT_VAULT
+            } else {
+                labels::CONTEXT_PERSONAL_KIND
+            };
+            let id = figure.id.clone();
+            rows = rows.child(
+                row(cx)
+                    .id(("workshop-context-vault", index))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(hover))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().truncate().child(figure.name.clone()))
+                            .child(div().text_xs().text_color(muted).child(kind)),
+                    )
+                    .child(
+                        div()
+                            .w(rems(12.0))
+                            .flex()
+                            .flex_none()
+                            .justify_end()
+                            .text_sm()
+                            .text_color(muted)
+                            .child(documents),
+                    )
+                    .on_click(cx.listener(move |view, _, window, cx| view.open_vault(id.clone(), window, cx))),
+            );
+        }
+        div().flex().flex_col().gap_2().child(heading).child(rows)
+    }
+    pub(super) fn open_vault(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if self.domains.is_none() {
             return;
         }
@@ -211,109 +327,87 @@ impl WorkshopContext {
         cx.notify();
     }
 
-    pub(super) fn render_docs(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut body = div().flex().flex_col().gap_3();
-        if let Some(browser) = &self.browser {
-            body = body.child(
-                Button::new("workshop-context-vaults")
-                    .label(labels::CONTEXT_BACK_TO_VAULTS)
-                    .ghost()
-                    .small()
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.browser = None;
-                        view.browser_subscription = None;
-                        view.browser_generation = view.browser_generation.wrapping_add(1);
-                        view.browser_read_generation = view.browser_read_generation.wrapping_add(1);
-                        view.browser_search_generation = view.browser_search_generation.wrapping_add(1);
-                        view.promotion = None;
-                        cx.notify();
-                    })),
-            );
-            if let Some((source, _)) = &self.promotion {
-                match source {
-                    ProjectVaultSelection::Project => {
-                        if let Some(id) = &self.browser_project {
-                            let id = id.clone();
-                            body = body.child(
-                                Button::new("promote-personal")
-                                    .label(labels::CONTEXT_PERSONAL)
-                                    .outline()
-                                    .small()
-                                    .on_click(cx.listener(move |view, _, _, cx| {
-                                        view.promote(id.clone(), ProjectVaultSelection::Personal, cx)
-                                    })),
-                            );
-                        }
+    pub(super) fn render_docs(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let Some(browser) = self.browser.clone() else {
+            return self.render_vaults(cx);
+        };
+        let mut bar = div().flex().items_center().gap_3().mb_2().child(
+            Button::new("workshop-context-vaults")
+                .label(labels::CONTEXT_BACK_TO_VAULTS)
+                .ghost()
+                .small()
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.browser = None;
+                    view.browser_subscription = None;
+                    view.browser_generation = view.browser_generation.wrapping_add(1);
+                    view.browser_read_generation = view.browser_read_generation.wrapping_add(1);
+                    view.browser_search_generation = view.browser_search_generation.wrapping_add(1);
+                    view.promotion = None;
+                    cx.notify();
+                })),
+        );
+        let vault_name = match (&self.browser_vault, &self.browser_project) {
+            (ProjectVaultSelection::Personal, _) => Some(labels::CONTEXT_PERSONAL.to_owned()),
+            (ProjectVaultSelection::Project, Some(id)) => self
+                .projects
+                .iter()
+                .find(|(project, _)| project == id)
+                .map(|(_, name)| name.clone()),
+            (ProjectVaultSelection::Project, None) => None,
+        };
+        bar = bar.children(vault_name.map(|name| note(name, cx)));
+        let mut promote = chips().ml_auto();
+        if let Some((source, _)) = &self.promotion {
+            promote = promote.child(note(labels::CONTEXT_PROMOTE_TO, cx));
+            match source {
+                ProjectVaultSelection::Project => {
+                    if let Some(id) = &self.browser_project {
+                        let id = id.clone();
+                        promote = promote.child(
+                            Button::new("promote-personal")
+                                .label(labels::CONTEXT_PERSONAL)
+                                .outline()
+                                .small()
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.promote(id.clone(), ProjectVaultSelection::Personal, cx)
+                                })),
+                        );
                     }
-                    ProjectVaultSelection::Personal => {
-                        if let Some((id, name)) = self
-                            .projects
-                            .iter()
-                            .find(|(id, _)| Some(id) == self.browser_project.as_ref())
-                        {
-                            let id = id.clone();
-                            body = body.child(
-                                Button::new("promote-selected-project")
-                                    .label(name.clone())
-                                    .outline()
-                                    .small()
-                                    .on_click(cx.listener(move |view, _, _, cx| {
-                                        view.promote(id.clone(), ProjectVaultSelection::Project, cx)
-                                    })),
-                            );
-                        }
+                }
+                ProjectVaultSelection::Personal => {
+                    if let Some((id, name)) = self
+                        .projects
+                        .iter()
+                        .find(|(id, _)| Some(id) == self.browser_project.as_ref())
+                    {
+                        let id = id.clone();
+                        promote = promote.child(
+                            Button::new("promote-selected-project")
+                                .label(name.clone())
+                                .outline()
+                                .small()
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.promote(id.clone(), ProjectVaultSelection::Project, cx)
+                                })),
+                        );
                     }
                 }
             }
-            if let Some(ok) = self.promotion_status {
-                body = body.child(if ok {
+        }
+        if let Some(ok) = self.promotion_status {
+            promote = promote.child(note(
+                if ok {
                     labels::CONTEXT_PROMOTION_DONE
                 } else {
                     labels::CONTEXT_PROMOTION_FAILED
-                });
-            }
-            return body.child(browser.clone());
+                },
+                cx,
+            ));
         }
-        if let Some(figures) = &self.figures {
-            for (index, figure) in figures.iter().enumerate() {
-                let id = figure.id.clone();
-                let documents = figure.documents.map_or_else(
-                    || labels::CONTEXT_FIGURES_UNAVAILABLE.to_owned(),
-                    |value| value.to_string(),
-                );
-                let gaps = figure.gaps.map_or_else(
-                    || labels::CONTEXT_FIGURES_UNAVAILABLE.to_owned(),
-                    |value| value.to_string(),
-                );
-                let row = div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        Button::new(("workshop-project-vault", index))
-                            .label(figure.name.clone())
-                            .outline()
-                            .small()
-                            .on_click(cx.listener(move |view, _, window, cx| view.open_vault(id.clone(), window, cx))),
-                    )
-                    .child(labels::context_document_count(&documents));
-                body = body.child(if figure.id.is_some() {
-                    row.child(labels::context_gap_count(&gaps))
-                } else {
-                    row
-                });
-            }
-        } else {
-            body = body
-                .child(
-                    Button::new("workshop-personal-vault")
-                        .label(labels::CONTEXT_PERSONAL)
-                        .outline()
-                        .small()
-                        .on_click(cx.listener(|view, _, window, cx| view.open_vault(None, window, cx))),
-                )
-                .child(labels::CONTEXT_FIGURES_UNAVAILABLE);
-        }
-        body
+        div()
+            .flex()
+            .flex_col()
+            .child(bar.child(promote))
+            .child(div().flex().flex_1().min_h_0().child(browser))
     }
 }

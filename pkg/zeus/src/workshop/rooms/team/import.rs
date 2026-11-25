@@ -147,6 +147,7 @@ pub(super) fn open(page: &mut WorkshopPage, window: &mut Window, cx: &mut Contex
                 origin: EntryOrigin::Custom,
                 id: id.clone(),
                 name: id.clone(),
+                job_title: None,
                 customized: false,
             });
             let segment = match kind {
@@ -331,6 +332,7 @@ impl IntakeDialog {
                             origin: EntryOrigin::Custom,
                             id: id.clone(),
                             name: id.clone(),
+                            job_title: None,
                             customized: false,
                         });
                     }

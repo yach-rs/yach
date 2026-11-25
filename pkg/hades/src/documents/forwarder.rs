@@ -56,12 +56,11 @@ pub(super) async fn attribute_filing(
         .map_err(DocumentsError::IdentityResolution)?;
     reject_flow_node(resolved.node_execution_id.is_some())?;
     let session_id = resolved.discuss_session_id;
-    let (ticket_id, stage_number, filing) = match stages.resolve_stage(session_id).await? {
+    let (ticket_id, stage_number) = match stages.resolve_stage(session_id).await? {
         SessionStageResolution::Resolved {
             ticket_id,
             stage_number,
-            filing,
-        } => (ticket_id, stage_number, filing),
+        } => (ticket_id, stage_number),
         SessionStageResolution::Absent { class } => return Err(DocumentsError::StageUnresolved(class)),
     };
     Ok(DocumentsRequestPayload::AttributedFiling {
@@ -69,7 +68,6 @@ pub(super) async fn attribute_filing(
         attribution: FilingAttribution {
             ticket_id,
             stage_number,
-            filing,
             session_id: session_id.to_string(),
             provider: resolved.agent_provider,
             agent: resolved.agent_name,
@@ -134,7 +132,8 @@ pub(super) async fn forward(
             | DocumentsRequestPayload::ListBundleSchemaTemplates { .. }
             | DocumentsRequestPayload::SaveBundleSchema { .. }
             | DocumentsRequestPayload::ApplyBundleSchemaToProject { .. }
-            | DocumentsRequestPayload::DetachBundleSchema { .. } => false,
+            | DocumentsRequestPayload::DetachBundleSchema { .. }
+            | DocumentsRequestPayload::SetBundleSchemaArchived { .. } => false,
         };
         if !expected {
             if let Err(error) = forwarded.send((request, projection)).await {

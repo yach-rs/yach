@@ -160,7 +160,9 @@ pub enum BillNumber {
     Bill02r,
     Bill02c,
     Bill03Stages,
-    Bill03Tasks,
+    /// Earlier saves name it after the room's former "Tasks" title.
+    #[serde(alias = "bill03Tasks")]
+    Bill03Routines,
     Bill03Publication,
     Bill03Context,
     Bill03Terrain,
@@ -184,7 +186,7 @@ impl WorkshopRoom {
     pub fn of_bill(bill: BillNumber) -> Option<Self> {
         match bill {
             BillNumber::Bill03Stages => Some(Self::Stages),
-            BillNumber::Bill03Tasks => Some(Self::Tasks),
+            BillNumber::Bill03Routines => Some(Self::Tasks),
             BillNumber::Bill03Publication => Some(Self::Publication),
             BillNumber::Bill03Context => Some(Self::Context),
             BillNumber::Bill03Terrain => Some(Self::Terrain),
@@ -196,7 +198,7 @@ impl WorkshopRoom {
     pub fn bill(self) -> BillNumber {
         match self {
             Self::Stages => BillNumber::Bill03Stages,
-            Self::Tasks => BillNumber::Bill03Tasks,
+            Self::Tasks => BillNumber::Bill03Routines,
             Self::Publication => BillNumber::Bill03Publication,
             Self::Context => BillNumber::Bill03Context,
             Self::Terrain => BillNumber::Bill03Terrain,
@@ -309,7 +311,7 @@ impl BillNumber {
             Self::Bill02r => 3,
             Self::Bill02c => 4,
             Self::Bill03Stages => 5,
-            Self::Bill03Tasks => 6,
+            Self::Bill03Routines => 6,
             Self::Bill03Publication => 7,
             Self::Bill03Context => 8,
             Self::Bill03Terrain => 9,
@@ -323,7 +325,7 @@ impl BillNumber {
             Self::Bill02r => BillUnlock::View(ViewKey::River),
             Self::Bill02c => BillUnlock::View(ViewKey::Terrain),
             Self::Bill03Stages
-            | Self::Bill03Tasks
+            | Self::Bill03Routines
             | Self::Bill03Publication
             | Self::Bill03Context
             | Self::Bill03Terrain => BillUnlock::Room,

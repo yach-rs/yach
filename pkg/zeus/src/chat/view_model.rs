@@ -256,6 +256,7 @@ pub(crate) enum BoundaryReason {
     HistoryTruncated { skipped_events: u64 },
     Reconnected { generation: u64 },
     ProjectionLimit { dropped_items: usize },
+    ProviderChanged { provider: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -675,9 +676,32 @@ pub(crate) struct TranscriptProjection {
     timings: Vec<TimingResult>,
     starts: Vec<TimingStart>,
     dispatch_users: HashMap<(u64, u64), TurnIdentity>,
+    /// Everything shown before the latest provider change, ending with its divider.
+    earlier: VecDeque<TranscriptItem>,
 }
 
 impl TranscriptProjection {
+    /// Keep what is shown as earlier messages under a provider-change divider; the fresh provider
+    /// session's history follows it.
+    pub(crate) fn mark_provider_changed(&mut self, provider: String) {
+        let mut earlier = std::mem::take(&mut self.items);
+        earlier.push_back(TranscriptItem::Boundary(BoundaryReason::ProviderChanged { provider }));
+        trim_items(&mut earlier);
+        self.items = earlier.clone();
+        self.earlier = earlier;
+        if let Some(session) = self.session {
+            self.persisted.retain(|(owner, _), _| *owner != session);
+        }
+        self.generation = None;
+        self.next_offset = 0;
+        self.has_live = false;
+        self.pending_echoes.clear();
+        self.problems.clear();
+        self.current_mode = None;
+        self.starts.clear();
+        self.dispatch_users.clear();
+    }
+
     pub(super) fn record_start(&mut self, start: TimingStart) {
         if self.session == Some(start.session) && self.generation == Some(start.generation) {
             self.starts.push(start);
@@ -965,7 +989,11 @@ impl TranscriptProjection {
         self.select_session(session);
         if self.generation != Some(generation) {
             self.starts.clear();
-            if self.generation.is_some() || epoch_start_offset > 0 {
+            let after_provider_change = matches!(
+                self.items.back(),
+                Some(TranscriptItem::Boundary(BoundaryReason::ProviderChanged { .. }))
+            );
+            if (self.generation.is_some() || epoch_start_offset > 0) && !after_provider_change {
                 self.push(TranscriptItem::Boundary(BoundaryReason::Reconnected { generation }));
             }
             self.next_offset = epoch_start_offset;
@@ -1217,11 +1245,22 @@ impl TranscriptProjection {
             .collect();
         persisted.sort_by_key(|((_, position), _)| *position);
         let has_persisted = !persisted.is_empty();
-        let mut rebuilt: VecDeque<_> = persisted
-            .into_iter()
-            .map(|(_, turn)| TranscriptItem::Turn(turn.clone()))
+        let mut rebuilt: VecDeque<_> = self
+            .earlier
+            .iter()
+            .cloned()
+            .chain(
+                persisted
+                    .into_iter()
+                    .map(|(_, turn)| TranscriptItem::Turn(turn.clone())),
+            )
             .collect();
-        if dropped_before > 0 {
+        let live_start = self
+            .items
+            .iter()
+            .rposition(|item| matches!(item, TranscriptItem::Boundary(BoundaryReason::ProviderChanged { .. })))
+            .map_or(0, |index| index + 1);
+        if dropped_before > 0 && self.earlier.is_empty() {
             rebuilt.push_front(TranscriptItem::Boundary(BoundaryReason::ProjectionLimit {
                 dropped_items: dropped_before,
             }));
@@ -1233,6 +1272,7 @@ impl TranscriptProjection {
             rebuilt.extend(
                 self.items
                     .iter()
+                    .skip(live_start)
                     .filter(|item| {
                         matches!(
                             item,
@@ -1258,6 +1298,7 @@ impl TranscriptProjection {
             self.next_offset = 0;
             self.has_live = false;
             self.items.clear();
+            self.earlier.clear();
             self.pending_echoes.clear();
             self.problems.clear();
             self.context = None;

@@ -817,10 +817,11 @@ pub(super) fn plan_markdown(entries: &[PlanEntry]) -> String {
 /// A full-width rule with one centred muted line, marking a break in continuity.
 fn render_boundary(reason: &BoundaryReason, cx: &App) -> impl IntoElement {
     let label = match reason {
-        BoundaryReason::PersistedLiveOverlapUnknown => labels::PERSISTED_LIVE_BOUNDARY,
-        BoundaryReason::HistoryTruncated { .. } => labels::HISTORY_BOUNDARY,
-        BoundaryReason::Reconnected { .. } => labels::RECONNECTED_BOUNDARY,
-        BoundaryReason::ProjectionLimit { .. } => labels::PROJECTION_LIMIT,
+        BoundaryReason::PersistedLiveOverlapUnknown => labels::PERSISTED_LIVE_BOUNDARY.to_owned(),
+        BoundaryReason::HistoryTruncated { .. } => labels::HISTORY_BOUNDARY.to_owned(),
+        BoundaryReason::Reconnected { .. } => labels::RECONNECTED_BOUNDARY.to_owned(),
+        BoundaryReason::ProjectionLimit { .. } => labels::PROJECTION_LIMIT.to_owned(),
+        BoundaryReason::ProviderChanged { provider } => labels::provider_changed(provider),
     };
     let theme = cx.theme();
     div()

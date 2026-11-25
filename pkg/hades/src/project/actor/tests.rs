@@ -158,136 +158,6 @@ async fn promotion_rejects_identical_vaults() {
     assert!(mock.created.lock().unwrap().is_empty());
 }
 
-#[tokio::test]
-async fn gap_evidence_uses_repository_history_and_persisted_dismissal() {
-    use crate::project::gap_reads::{read_last_changes, read_tracked_files};
-    use crate::project::gaps::{GapDocument, GapInputs, compute, gap_references};
-    use gix::object::tree::EntryKind;
-    use std::collections::BTreeSet;
-    use std::path::PathBuf;
-
-    let project = TempDir::new().unwrap();
-    std::fs::create_dir_all(project.path().join("docs")).unwrap();
-    std::fs::create_dir_all(project.path().join("src")).unwrap();
-    std::fs::write(
-        project.path().join("docs/example.md"),
-        "---\nreferences:\n  - src/main.rs\n---\n",
-    )
-    .unwrap();
-    std::fs::write(project.path().join("src/main.rs"), "changed").unwrap();
-    let repo = gix::init(project.path()).unwrap();
-    let first_blob = repo.write_blob(b"initial").unwrap().detach();
-    let doc_blob = repo
-        .write_blob(b"---\nreferences:\n  - src/main.rs\n---\n")
-        .unwrap()
-        .detach();
-    let mut tree = repo
-        .edit_tree(gix::ObjectId::empty_tree(repo.object_hash()))
-        .unwrap();
-    tree.upsert("src/main.rs", EntryKind::Blob, first_blob)
-        .unwrap();
-    tree.upsert("docs/example.md", EntryKind::Blob, doc_blob)
-        .unwrap();
-    let first_tree = tree.write().unwrap().detach();
-    let first_signature = gix::actor::SignatureRef {
-        name: "Fixture".into(),
-        email: "fixture@example.invalid".into(),
-        time: "1700000000 +0000",
-    };
-    let first = repo
-        .commit_as(
-            first_signature,
-            first_signature,
-            "HEAD",
-            "doc",
-            first_tree,
-            std::iter::empty::<gix::ObjectId>(),
-        )
-        .unwrap()
-        .detach();
-    let second_blob = repo.write_blob(b"changed").unwrap().detach();
-    let mut tree = repo.edit_tree(first_tree).unwrap();
-    tree.upsert("src/main.rs", EntryKind::Blob, second_blob)
-        .unwrap();
-    let second_tree = tree.write().unwrap().detach();
-    let second_signature = gix::actor::SignatureRef {
-        name: "Fixture".into(),
-        email: "fixture@example.invalid".into(),
-        time: "1700000100 +0000",
-    };
-    repo.commit_as(second_signature, second_signature, "HEAD", "code", second_tree, [first])
-        .unwrap();
-    drop(repo);
-
-    let paths = vec![PathBuf::from("docs/example.md"), PathBuf::from("src/main.rs")];
-    let history = read_last_changes(project.path().to_path_buf(), paths, 5000)
-        .await
-        .unwrap();
-    let files = read_tracked_files(project.path().to_path_buf(), 2000)
-        .await
-        .unwrap();
-    let (refs, truncated, missing) = gap_references(project.path(), &json!({"references": ["src/main.rs"]})).unwrap();
-    assert!(!truncated);
-    assert_eq!(missing, 0);
-    let document = || GapDocument {
-        path: "docs/example.md".into(),
-        references: refs.clone(),
-    };
-    let make_inputs = |dismissed| GapInputs {
-        documents: vec![document()],
-        changes: history.changes.clone(),
-        files: files.files.clone(),
-        dismissed,
-        excluded_roots: vec!["docs".into()],
-        history_truncated: history.truncated,
-        missing_references: 0,
-        docs_truncated: false,
-    };
-    let initial = compute(make_inputs(BTreeSet::new()), 2000);
-    assert_eq!(initial.stale_references.len(), 1);
-    let gap = &initial.stale_references[0];
-
-    let config = TempDir::new().unwrap();
-    apply_all_migrations(config.path()).await.unwrap();
-    let database = open_local_db(config.path()).await.unwrap();
-    let connection = connect_database(&database).await.unwrap();
-    connection
-        .execute(
-            "INSERT INTO projects (id, name, created_at) VALUES (?1, ?2, ?3)",
-            ("project-1", "Project", 1_i64),
-        )
-        .await
-        .unwrap();
-    connection
-        .execute(
-            include_str!("../queries/gap_dismissals.sql"),
-            (
-                "project-1",
-                gap.kind.as_str(),
-                gap.target.as_str(),
-                gap.fingerprint.as_str(),
-                1_i64,
-            ),
-        )
-        .await
-        .unwrap();
-    let mut rows = connection
-        .query(include_str!("../queries/list_gap_dismissals.sql"), ("project-1",))
-        .await
-        .unwrap();
-    let mut dismissed = BTreeSet::new();
-    while let Some(row) = rows.next().await.unwrap() {
-        dismissed.insert((
-            row.get::<String>(0).unwrap(),
-            row.get::<String>(1).unwrap(),
-            row.get::<String>(2).unwrap(),
-        ));
-    }
-    let result = compute(make_inputs(dismissed), 2000);
-    assert!(result.stale_references.is_empty());
-    assert_eq!(result.dismissed_count, 1);
-}
-
 #[derive(Default)]
 struct VaultMock {
     calls: std::sync::Mutex<Vec<(String, Option<std::path::PathBuf>)>>,
@@ -485,7 +355,6 @@ fn remote_project_allowlist_preserves_previous_operations() {
                         | "listExecutionRecords"
                         | "openExecutionRecord"
                         | "getProjectVault"
-                        | "listProjectGaps"
                         | "listProjectInstructions"
                         | "readProjectInstruction"
                         | "listProjectPlanning"
@@ -498,7 +367,6 @@ fn remote_project_allowlist_preserves_previous_operations() {
     expected.sort_unstable();
     assert_eq!(actual, expected);
     assert!(!actual.contains(&"setProjectVaultRoot"));
-    assert!(!actual.contains(&"listProjectGaps"));
 }
 
 #[tokio::test]
@@ -3144,11 +3012,11 @@ async fn task_adoption_rejects_stale_and_replays_completed_generation() {
     let (sender, _bus) = MockBus::new(4);
     let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned()));
     let root = HandedOverProjectRoot::new(temp.path()).unwrap();
-    let stale = super::super::tasks::adopt_project_task(
+    let stale = super::super::routines::adopt_project_task(
         temp.path(),
         &context,
         "project-1",
-        super::super::tasks::Adoption {
+        super::super::routines::Adoption {
             task_id,
             definition: adoption_definition(task_id),
             schedule: "* * * * *".into(),
@@ -3160,11 +3028,11 @@ async fn task_adoption_rejects_stale_and_replays_completed_generation() {
     )
     .await;
     assert!(matches!(stale, Err(ProjectError::StaleTaskGeneration)));
-    let replay = super::super::tasks::adopt_project_task(
+    let replay = super::super::routines::adopt_project_task(
         temp.path(),
         &context,
         "project-1",
-        super::super::tasks::Adoption {
+        super::super::routines::Adoption {
             task_id,
             definition: adoption_definition(task_id),
             schedule: "* * * * *".into(),

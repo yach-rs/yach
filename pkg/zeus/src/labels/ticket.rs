@@ -145,17 +145,6 @@ pub(crate) const DOCUMENT_FAILED: &str = "The document could not be read.";
 pub(crate) const DOCUMENT_COMPARE: &str = "Compare";
 pub(crate) const DOCUMENT_ASK_SONYA: &str = "Ask Sonya";
 pub(crate) const DOCUMENT_READ_PAGE: &str = "Read on the ticket page ›";
-pub(crate) const DOCUMENT_WITH_TICKET: &str = "With the ticket";
-pub(crate) const DOCUMENT_IN_PROJECT: &str = "In project docs";
-pub(crate) const DOCUMENT_PATH_UNAVAILABLE: &str = "Vault path unavailable";
-pub(crate) const DOCUMENT_WRITE_FAILED: &str = "Latest project-file write failed";
-pub(crate) const DOCUMENT_WRITE_SUCCEEDED: &str = "Latest project-file write succeeded";
-pub(crate) fn document_project_revision(revision: i64) -> String {
-    format!("Last successful project-file revision: v{revision}")
-}
-pub(crate) fn document_write_failure(error: &str, at: i64) -> String {
-    format!("Latest project-file write failed · {at} · {error}")
-}
 pub(crate) fn document_ask(title: &str) -> String {
     format!("Please help me with the ticket document ‘{title}’.")
 }

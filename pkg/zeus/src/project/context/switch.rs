@@ -8,18 +8,16 @@ pub(crate) enum Section {
     Docs,
     Planning,
     Bundles,
-    Gaps,
     Instructions,
 }
 
 impl Section {
     /// Extend this list when another section is implemented.
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 5] = [
         Self::Overview,
         Self::Docs,
         Self::Planning,
         Self::Bundles,
-        Self::Gaps,
         Self::Instructions,
     ];
 
@@ -29,7 +27,6 @@ impl Section {
             Self::Docs => "project-context-docs",
             Self::Planning => "project-context-planning",
             Self::Bundles => "project-context-bundles",
-            Self::Gaps => "project-context-gaps",
             Self::Instructions => "project-context-instructions",
         }
     }
@@ -40,7 +37,6 @@ impl Section {
             Self::Docs => labels::DOCS,
             Self::Planning => labels::PLANNING,
             Self::Bundles => labels::BUNDLES,
-            Self::Gaps => labels::GAPS_SECTION,
             Self::Instructions => labels::INSTRUCTIONS,
         }
     }

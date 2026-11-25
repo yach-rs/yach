@@ -22,7 +22,7 @@ use hades::project::canvas::{ProjectCanvasAvailability, ProjectCanvasReadiness};
 use hades::project::{
     CompareProjectUserCopyInput, ListProjectTasksInput, Project, ProjectChecksRead, ProjectRefComparison,
     ProjectTaskView, ReadProjectChecksInput, SetProjectLogoInput, dispatch_compare_project_user_copy,
-    dispatch_list_project_tasks, dispatch_read_project_checks,
+    dispatch_list_project_routines, dispatch_read_project_checks,
 };
 use {
     crate::application::page_heading, crate::application::shell::services::DomainServices,
@@ -143,7 +143,7 @@ impl Masthead {
                 if !figures {
                     return None;
                 }
-                dispatch_list_project_tasks(&requests, ListProjectTasksInput { project_id: id.clone() })
+                dispatch_list_project_routines(&requests, ListProjectTasksInput { project_id: id.clone() })
                     .await
                     .ok()
                     .map(|result| result.tasks)
@@ -768,7 +768,7 @@ impl Render for Masthead {
                         cx,
                     ))
                     .child(figure(
-                        labels::NEXT_TASK,
+                        labels::NEXT_ROUTINE,
                         next_task(self.tasks.as_deref(), cx),
                         true,
                         cx,

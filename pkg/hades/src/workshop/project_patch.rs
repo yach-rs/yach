@@ -1,12 +1,9 @@
 //! User-approved changes to one project-owned target.
 // --- project patch (subtask 13) ---
-use std::path::{Component, Path};
-
 use async_trait::async_trait;
 use aves::bus::BusRpcContext;
 use aves::runtime::ServiceReader;
 use aves::utils::database::connect_database;
-use kea::{UpdateKnowledgeInput, VaultUpdateKnowledgeRequest, dispatch_update_knowledge};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -15,9 +12,8 @@ use super::types::{
     Attribution, PlacementTarget, ProjectPatch, ProjectPatchRow, ProjectPatchStatus, WorkshopError, WorkshopRoom,
 };
 use crate::project::{
-    ApplyTaskRevisionInput, HandOffProjectTaskInput, ListProjectSlotValuesInput, ListProjectTasksInput, ProjectError,
-    ProjectSudoService, PromoteVaultNoteInput, UpsertProjectSlotValueInput, dispatch_list_project_slot_values,
-    dispatch_list_project_tasks, dispatch_upsert_project_slot_value,
+    ApplyTaskRevisionInput, HandOffProjectTaskInput, ListProjectTasksInput, ProjectError, ProjectSudoService,
+    dispatch_list_project_routines,
 };
 use crate::publishing::{ListProfilesInput, UpdateProfileInput, dispatch_list_profiles, dispatch_update_profile};
 use crate::ticket::{
@@ -38,8 +34,6 @@ pub(super) enum Current {
     TaskRevision,
     Profile { name: String, settings: Value },
     Placement { machine: Option<String> },
-    Slot(Option<Value>),
-    ContextDocument,
 }
 
 #[async_trait]
@@ -58,9 +52,6 @@ impl PatchOwner for BusOwner<'_> {
     async fn current(&self, patch: &ProjectPatch) -> Result<Current, WorkshopError> {
         match patch {
             ProjectPatch::Task { .. } => Ok(Current::TaskRevision),
-            ProjectPatch::ContextDocFix { .. } | ProjectPatch::ContextDocPromotion { .. } => {
-                Ok(Current::ContextDocument)
-            }
             ProjectPatch::Profile {
                 project_id, profile_id, ..
             } => {
@@ -83,7 +74,7 @@ impl PatchOwner for BusOwner<'_> {
                 target: PlacementTarget::Task { task_flow_id },
                 ..
             } => {
-                let tasks = dispatch_list_project_tasks(
+                let tasks = dispatch_list_project_routines(
                     self.context,
                     ListProjectTasksInput {
                         project_id: project_id.clone(),
@@ -130,70 +121,11 @@ impl PatchOwner for BusOwner<'_> {
                     machine: stage.placement_machine.as_ref().map(ToString::to_string),
                 })
             }
-            ProjectPatch::ContextSlot {
-                project_id, slot_name, ..
-            } => {
-                let values = dispatch_list_project_slot_values(
-                    self.context,
-                    ListProjectSlotValuesInput {
-                        project_id: project_id.clone(),
-                    },
-                )
-                .await?
-                .values;
-                Ok(Current::Slot(values.get(slot_name).cloned()))
-            }
         }
     }
 
     async fn apply(&self, patch: &ProjectPatch, current: Current) -> Result<(), WorkshopError> {
         match (patch, current) {
-            (
-                ProjectPatch::ContextDocFix {
-                    project_id,
-                    path,
-                    content,
-                    title,
-                },
-                Current::ContextDocument,
-            ) => {
-                dispatch_update_knowledge(
-                    self.context,
-                    UpdateKnowledgeInput {
-                        vault: Some(project_id.clone()),
-                        request: VaultUpdateKnowledgeRequest {
-                            backend_id: path.clone(),
-                            path: None,
-                            title: title.clone(),
-                            content: Some(content.clone()),
-                            content_type: None,
-                            frontmatter: None,
-                            tags: None,
-                        },
-                    },
-                )
-                .await?;
-            }
-            (
-                ProjectPatch::ContextDocPromotion {
-                    project_id,
-                    source,
-                    path,
-                    target,
-                },
-                Current::ContextDocument,
-            ) => {
-                self.project
-                    .get()
-                    .ok_or(WorkshopError::ResearcherUnavailable)?
-                    .promote_vault_note(PromoteVaultNoteInput {
-                        project_id: project_id.clone(),
-                        source: *source,
-                        path: path.clone(),
-                        target: *target,
-                    })
-                    .await?;
-            }
             (
                 ProjectPatch::Task {
                     project_id,
@@ -274,25 +206,6 @@ impl PatchOwner for BusOwner<'_> {
                 )
                 .await?;
             }
-            (
-                ProjectPatch::ContextSlot {
-                    project_id,
-                    slot_name,
-                    value,
-                    ..
-                },
-                Current::Slot(_),
-            ) => {
-                dispatch_upsert_project_slot_value(
-                    self.context,
-                    UpsertProjectSlotValueInput {
-                        project_id: project_id.clone(),
-                        name: slot_name.clone(),
-                        value: value.clone(),
-                    },
-                )
-                .await?;
-            }
             _ => return Err(WorkshopError::InvalidInput),
         }
         Ok(())
@@ -303,10 +216,7 @@ fn project_id(patch: &ProjectPatch) -> &str {
     match patch {
         ProjectPatch::Task { project_id, .. }
         | ProjectPatch::Profile { project_id, .. }
-        | ProjectPatch::Placement { project_id, .. }
-        | ProjectPatch::ContextSlot { project_id, .. }
-        | ProjectPatch::ContextDocFix { project_id, .. }
-        | ProjectPatch::ContextDocPromotion { project_id, .. } => project_id,
+        | ProjectPatch::Placement { project_id, .. } => project_id,
     }
 }
 
@@ -324,16 +234,12 @@ async fn apply_patch(owner: &dyn PatchOwner, patch: &ProjectPatch) -> Result<(),
     let current = owner.current(patch).await?;
     let stale = match (patch, &current) {
         (ProjectPatch::Task { .. }, Current::TaskRevision) => false,
-        (ProjectPatch::ContextDocFix { .. } | ProjectPatch::ContextDocPromotion { .. }, Current::ContextDocument) => {
-            false
-        }
         (ProjectPatch::Profile { expected_settings, .. }, Current::Profile { settings, .. }) => {
             expected_settings != settings
         }
         (ProjectPatch::Placement { expected_machine, .. }, Current::Placement { machine }) => {
             expected_machine.as_ref().map(ToString::to_string) != *machine
         }
-        (ProjectPatch::ContextSlot { expected_value, .. }, Current::Slot(value)) => expected_value != value,
         _ => return Err(WorkshopError::InvalidInput),
     };
     if stale {
@@ -351,23 +257,6 @@ impl Actor {
         attribution: Attribution,
     ) -> Result<Uuid, WorkshopError> {
         if rationale.trim().is_empty() {
-            return Err(WorkshopError::InvalidInput);
-        }
-        let (path, valid) = match &patch {
-            ProjectPatch::ContextDocFix { path, content, .. } => (Some(path), content.len() <= 1024 * 1024),
-            ProjectPatch::ContextDocPromotion {
-                path, source, target, ..
-            } => (Some(path), source != target),
-            _ => (None, true),
-        };
-        if !valid
-            || path.is_some_and(|path| {
-                path.trim().is_empty()
-                    || Path::new(path)
-                        .components()
-                        .any(|part| !matches!(part, Component::Normal(_)))
-            })
-        {
             return Err(WorkshopError::InvalidInput);
         }
         let id = Uuid::new_v4();
@@ -579,16 +468,6 @@ mod tests {
                 Current::Placement {
                     machine: Some("other".into()),
                 },
-            ),
-            (
-                ProjectPatch::ContextSlot {
-                    project_id: "p".into(),
-                    slot_name: "slot".into(),
-                    expected_value: None,
-                    value: json!(2),
-                },
-                Current::Slot(None),
-                Current::Slot(Some(json!(1))),
             ),
         ]
     }

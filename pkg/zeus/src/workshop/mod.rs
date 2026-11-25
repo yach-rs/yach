@@ -5,7 +5,7 @@ mod project_entry;
 mod refined_terrain;
 mod rooms;
 mod stages_room;
-mod todos_room;
+mod tasks_room;
 
 pub(crate) use project_entry::{ProjectEntry, ProjectEntryEvent};
 pub(crate) use refined_terrain::RefinedTerrain;
@@ -22,6 +22,7 @@ use crate::application::shell::services::DomainServices;
 use crate::chat::EmbeddedChatInputs;
 use crate::components::layout;
 use crate::components::project_store::ProjectStore;
+use hades::project::ProjectMachineKind;
 use hades::user::WorkshopRoom;
 use {
     crate::components::Button, crate::components::Destination, crate::components::nav_button,
@@ -36,14 +37,14 @@ use {
 pub(crate) enum WorkshopDestination {
     /// A room's own tab: Stages, Tasks and Publication share the Phases tab.
     Researcher(WorkshopRoom),
-    Todos(TodoSegment),
+    Tasks(TaskSegment),
     Team(TeamSegment),
     /// The researchers' conversations.
     Manage,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) enum TodoSegment {
+pub(crate) enum TaskSegment {
     #[default]
     Lists,
     Schemas,
@@ -73,7 +74,7 @@ pub(crate) enum WorkshopPageEvent {
 /// The rooms the Phases tab switches between.
 const PHASE_ROOMS: [(WorkshopRoom, &str, &str); 3] = [
     (WorkshopRoom::Stages, "workshop-phases-sets", labels::PHASE_SETS),
-    (WorkshopRoom::Tasks, "workshop-phases-tasks", labels::TASKS),
+    (WorkshopRoom::Tasks, "workshop-phases-tasks", labels::ROUTINES),
     (
         WorkshopRoom::Publication,
         "workshop-phases-publication",
@@ -105,7 +106,7 @@ pub(crate) struct WorkshopPage {
     researcher_error: Option<String>,
     manage: manage::Manage,
     stages: stages_room::StagesRoom,
-    todos: todos_room::TodosRoom,
+    tasks: tasks_room::TasksRoom,
     team: rooms::TeamState,
 }
 
@@ -152,7 +153,7 @@ impl WorkshopPage {
             manage: manage::Manage::new(domains.clone(), chat_inputs, cx),
             researcher_error: None,
             stages: stages_room::StagesRoom::default(),
-            todos: Default::default(),
+            tasks: Default::default(),
             team: rooms::TeamState::default(),
         };
         page.refresh_floor(cx);
@@ -167,11 +168,16 @@ impl WorkshopPage {
         let Some(Ok(projects)) = ProjectStore::global(cx).and_then(|store| store.read(cx).projects().cloned()) else {
             return;
         };
+        let vaults = projects
+            .iter()
+            .filter(|project| project.machine_kind == ProjectMachineKind::UserRepository)
+            .map(|project| (project.id.clone(), project.name.clone()))
+            .collect();
         self.terrain_projects = projects
             .into_iter()
             .map(|project| (project.id, project.name))
             .collect();
-        let projects = self.terrain_projects.clone();
+        let projects = vaults;
         self.context
             .update(cx, |view, cx| view.refresh(projects, cx));
         cx.notify();
@@ -254,7 +260,7 @@ impl WorkshopPage {
 
     /// The room the Phases tab opens: the current or last phase room if open, else the first open one.
     fn phases_destination(&self) -> Option<WorkshopDestination> {
-        if let WorkshopDestination::Todos(_) = self.selection {
+        if let WorkshopDestination::Tasks(_) = self.selection {
             return Some(self.selection);
         }
         let preferred = match self.selection {
@@ -266,7 +272,7 @@ impl WorkshopPage {
             .chain(PHASE_ROOMS.iter().map(|(room, _, _)| *room))
             .find(|room| self.unlocked_rooms[room_index(*room)])
             .map(WorkshopDestination::Researcher)
-            .or(Some(WorkshopDestination::Todos(TodoSegment::Lists)))
+            .or(Some(WorkshopDestination::Tasks(TaskSegment::Lists)))
     }
 
     /// The Workshop's tabs in order, each as the destination it opens; `None` when locked.
@@ -287,7 +293,7 @@ impl WorkshopPage {
         match selection {
             WorkshopDestination::Team(_) => 0,
             WorkshopDestination::Researcher(room) if is_phase_room(room) => 1,
-            WorkshopDestination::Todos(_) => 1,
+            WorkshopDestination::Tasks(_) => 1,
             WorkshopDestination::Researcher(WorkshopRoom::Context) => 2,
             WorkshopDestination::Researcher(_) => 3,
             WorkshopDestination::Manage => 4,
@@ -346,7 +352,7 @@ fn permitted_selection(
 ) -> WorkshopDestination {
     match selection {
         WorkshopDestination::Researcher(room) if visible && unlocked_rooms[room_index(room)] => selection,
-        WorkshopDestination::Team(_) | WorkshopDestination::Todos(_) | WorkshopDestination::Manage if visible => {
+        WorkshopDestination::Team(_) | WorkshopDestination::Tasks(_) | WorkshopDestination::Manage if visible => {
             selection
         }
         _ => WorkshopDestination::Team(TeamSegment::default()),
@@ -382,7 +388,7 @@ impl Render for WorkshopPage {
             && matches!(
                 self.selection,
                 WorkshopDestination::Manage
-                    | WorkshopDestination::Todos(_)
+                    | WorkshopDestination::Tasks(_)
                     | WorkshopDestination::Researcher(WorkshopRoom::Stages)
             );
         let body = self.selected_body(window, cx);
@@ -481,20 +487,25 @@ impl WorkshopPage {
         match self.selection {
             WorkshopDestination::Team(segment) => rooms::render_team(segment, self, cx),
             WorkshopDestination::Manage => self.render_manage(window, cx),
-            WorkshopDestination::Todos(segment) => div()
+            WorkshopDestination::Tasks(segment) => div()
                 .flex_1()
                 .min_h_0()
                 .flex()
                 .flex_col()
                 .child(self.phase_segments(None, cx))
-                .child(todos_room::render_todos_room(segment, self, cx)),
+                .child(tasks_room::render_tasks_room(segment, self, cx)),
             WorkshopDestination::Researcher(room) => {
                 let body = if !self.unlocked_rooms[room_index(room)] {
                     div().child(labels::ROOM_LOCKED)
                 } else if room == WorkshopRoom::Stages {
                     self.render_stages_room(window, cx)
                 } else if room == WorkshopRoom::Context {
-                    div().flex().flex_col().child(self.context.clone())
+                    div()
+                        .flex()
+                        .flex_col()
+                        .h_full()
+                        .min_h_0()
+                        .child(self.context.clone())
                 } else {
                     rooms::render(room, self, window, cx)
                 };
@@ -532,13 +543,13 @@ impl WorkshopPage {
             segments = segments.child(button);
             if room == WorkshopRoom::Stages {
                 segments = segments.child(
-                    Button::new("workshop-phases-todos")
-                        .label(labels::TODOS)
+                    Button::new("workshop-phases-tasks")
+                        .label(labels::TASKS)
                         .outline()
                         .small()
-                        .selected(matches!(self.selection, WorkshopDestination::Todos(_)))
+                        .selected(matches!(self.selection, WorkshopDestination::Tasks(_)))
                         .on_click(cx.listener(|page, _, _, cx| {
-                            page.select(WorkshopDestination::Todos(TodoSegment::Lists), cx)
+                            page.select(WorkshopDestination::Tasks(TaskSegment::Lists), cx)
                         })),
                 );
             }
@@ -566,7 +577,7 @@ impl WorkshopPage {
     fn researcher_room(&self) -> Option<WorkshopRoom> {
         match self.selection {
             WorkshopDestination::Researcher(room) => Some(room),
-            WorkshopDestination::Team(_) | WorkshopDestination::Todos(_) | WorkshopDestination::Manage => None,
+            WorkshopDestination::Team(_) | WorkshopDestination::Tasks(_) | WorkshopDestination::Manage => None,
         }
     }
 }

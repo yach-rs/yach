@@ -238,7 +238,7 @@ fn session_list(page: &ChatPage, sessions: &SavedSessions, query: &str, weak: &W
                         .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
                 }))
                 .child(text.flex_1())
-                .child(
+                .children(page.can_remove_session(id).then(|| {
                     Button::new(labels::session_remove_id(id))
                         .ghost()
                         .small()
@@ -250,8 +250,8 @@ fn session_list(page: &ChatPage, sessions: &SavedSessions, query: &str, weak: &W
                                 this.session_menu_open = false;
                                 this.open_remove_confirmation(id, window, cx);
                             });
-                        }),
-                )
+                        })
+                }))
                 .on_click(move |_, window, cx| {
                     let _ = open.update(cx, |this, cx| {
                         this.session_menu_open = false;
@@ -769,6 +769,7 @@ impl ChatPage {
     ) -> AnyElement {
         let weak = cx.weak_entity();
         let on_open = weak.clone();
+        let removable = self.can_remove_session(id);
         Popover::new("chat-conversation-menu")
             .anchor(Anchor::TopRight)
             .open(self.conversation_menu_open)
@@ -813,13 +814,13 @@ impl ChatPage {
                             let _ = reset.update(cx, |this, cx| this.reset_session(id, cx));
                         }),
                     )
-                    .child(
+                    .children(removable.then(|| {
                         menu_item("chat-remove", labels::REMOVE_SESSION, None, cx)
                             .text_color(danger)
                             .on_click(move |_, window, cx| {
                                 let _ = remove.update(cx, |this, cx| this.open_remove_confirmation(id, window, cx));
-                            }),
-                    )
+                            })
+                    }))
                     .into_any_element()
             })
             .into_any_element()

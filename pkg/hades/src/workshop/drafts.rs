@@ -9,14 +9,13 @@ use uuid::Uuid;
 use super::actor::Actor;
 use super::messages::WorkshopResponse;
 use super::types::{
-    Attribution, LinkMode, LinkRow, LinkedStageSet, ROOM_PAYLOAD_VERSION, RoomPayload, StageDraftRow, StagePayload,
-    StageStep, WorkItemState, WorkshopError, WorkshopRoom,
+    Attribution, LinkMode, LinkRow, LinkedStageSet, ROOM_PAYLOAD_VERSION, RoomPayload, SetPayload, StageDraftRow,
+    StagePayload, StageStep, WorkItemState, WorkshopError, WorkshopRoom,
 };
-use crate::documents::StageFiling;
 use crate::gate::GatePolicySelection;
 use crate::labels::workshop as labels;
 use crate::ticket::{ChildSource, InteractiveConfig, StageDefinition, StageWorkspace, interactive_child};
-use crate::todo::StageTodoSetup;
+use crate::tasks::StageTaskSetup;
 use crate::user::{GetUserStateInput, dispatch_get_user_state};
 use crate::utils::database::open_local_db;
 use aves::flow::GraphNode;
@@ -114,8 +113,7 @@ impl Actor {
                     },
                     gate: stage.gate,
                     permission_set_ids: stage.permission_set_ids,
-                    todo: stage.todo,
-                    filing: stage.filing,
+                    task: stage.task,
                     workspace: stage.workspace,
                 })
                 .collect(),
@@ -131,14 +129,13 @@ impl Actor {
         work_item_id: Option<Uuid>,
         attribution: Attribution,
     ) -> Result<StageDraftRow, WorkshopError> {
+        let first = shapes.first().map(std::mem::discriminant);
         let room = shapes.first().map(SetPayload::room);
         let shapes_valid = room.is_some()
             && shapes.iter().all(|shape| {
-                let version = match shape {
-                    SetPayload::Stages(payload) => payload.payload_version,
-                    SetPayload::Context(payload) => payload.payload_version,
-                };
-                Some(shape.room()) == room && version == ROOM_PAYLOAD_VERSION && (!ready || shape.is_complete())
+                Some(std::mem::discriminant(shape)) == first
+                    && shape.payload_version() == ROOM_PAYLOAD_VERSION
+                    && (!ready || shape.is_complete())
             });
         if request.trim().is_empty() || !shapes_valid {
             return Err(WorkshopError::InvalidInput);
@@ -348,7 +345,11 @@ impl Actor {
             return Err(WorkshopError::InvalidInput);
         }
         let room = payload.room();
-        let payload_json = serde_json::to_string(&payload.into_room_payload())?;
+        let payload_json = serde_json::to_string(
+            &payload
+                .into_room_payload()
+                .ok_or(WorkshopError::InvalidInput)?,
+        )?;
         let database = open_local_db(&self.config_dir).await?;
         let mut connection = connect_database(&database).await?;
         let transaction = connection
@@ -468,8 +469,7 @@ fn just_do_it_payload(provider: &str) -> Result<StagePayload, WorkshopError> {
             child,
             gate: GatePolicySelection::UserOpen,
             permission_set_ids: Vec::new(),
-            todo: StageTodoSetup::Unconfigured,
-            filing: StageFiling::WithTicket,
+            task: StageTaskSetup::Unconfigured,
             workspace: StageWorkspace::User,
         }],
     })

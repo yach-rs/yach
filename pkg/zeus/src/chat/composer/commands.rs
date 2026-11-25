@@ -8,7 +8,6 @@ use gpui_kit::component::{
 
 use super::Composer;
 use crate::chat::view_model::AdvertisedCommand;
-use hades::user::SavedResponse;
 use crate::labels::chat as labels;
 use hades::user::SavedResponse;
 

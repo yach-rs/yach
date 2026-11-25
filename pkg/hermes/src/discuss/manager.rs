@@ -1,23 +1,27 @@
 use std::collections::HashMap;
 use std::future::Future;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aves::bus::BusRpcContext;
+use aves::config::{GetConfigSectionInput, dispatch_get_config_section};
 use tokio::sync::{Mutex as AsyncMutex, broadcast, broadcast::error::RecvError, mpsc, watch};
 use tokio::time::timeout;
 
 use corv::{
     AnswerElicitationInput, AnswerPermissionInput, CancelElicitationInput, CancelSessionInput, CancelTurnInput,
     DiscussBroadcast, DiscussConfigOption, DiscussElicitationAnswer, DiscussError, DiscussImageAttachment,
-    DiscussResourceLink, DiscussSessionId, DiscussSessionInfo, DiscussStreamEvent, DiscussStreamingService,
-    DisposeInspectorInput, GetConfigOptionsInput, InspectorBinding, NewSessionInput, ReserveInspectorInput,
-    SendUserTurnInput, SessionLaunchConfig, StartInspectorInput, dispatch_get_config_options, send_new_session,
+    DiscussResourceLink, DiscussSessionId, DiscussSessionInfo, DiscussSettings, DiscussStreamEvent,
+    DiscussStreamingService, DisposeInspectorInput, GetConfigOptionsInput, InspectorBinding, InstallTeamInput,
+    NewSessionInput, ReserveInspectorInput, SendUserTurnInput, SessionLaunchConfig, StartInspectorInput,
+    dispatch_get_config_options, dispatch_install_team, send_new_session,
 };
 
 use hades::project::{
     EnsureMode, EnsureSonyaScopeSessionInput, GetSonyaScopeForSessionInput, ListSonyaScopeSessionsInput, ProjectError,
-    dispatch_ensure_sonya_scope_session, dispatch_get_sonya_scope_for_session, dispatch_list_sonya_scope_sessions,
+    ProjectSudoService, ReplaceMissingResearcherSessionInput, dispatch_ensure_sonya_scope_session,
+    dispatch_get_sonya_scope_for_session, dispatch_list_sonya_scope_sessions,
 };
 use hades::ticket::{
     GetInteractiveSessionRootInput, GetSessionDriverInput, ReadSessionTicketStateInput, RecordInteractiveFailureInput,
@@ -26,6 +30,9 @@ use hades::ticket::{
 use hades::utils::events::YachBroadcast;
 
 use super::super::BridgeError;
+
+/// Discuss's configuration section, also the default name of its shared agents workspace under the config dir.
+const DISCUSS_SECTION: &str = "discuss";
 use super::state::{SessionIssue, SessionRevision, SessionSnapshot, Snapshot, State};
 
 #[derive(Clone)]
@@ -35,6 +42,7 @@ pub struct DiscussBridge {
     service: Option<Arc<dyn DiscussStreamingService>>,
     bus_requests: Option<BusRpcContext>,
     ticket_service: Option<Arc<dyn TicketSudoService>>,
+    project_service: Option<Arc<dyn ProjectSudoService>>,
     pub(super) changed: watch::Sender<u64>,
     /// Requests and failures a person may need to hear about, for desktop notifications.
     notices: broadcast::Sender<Arc<DiscussStreamEvent>>,
@@ -145,6 +153,48 @@ impl DiscussBridge {
         result
     }
 
+    /// Writes a team's files where the session works so its provider can offer the leader: the session's own
+    /// root, or else Discuss's shared agents workspace. No installation is recorded.
+    pub async fn install_team_for_session(
+        &self,
+        bus: &BusRpcContext,
+        config_dir: &Path,
+        id: DiscussSessionId,
+        provider: &str,
+        leader_id: &str,
+    ) -> Result<(), BridgeError> {
+        let root = match self.ticket_session_root(id).await? {
+            Some(root) => root,
+            None => {
+                let section = dispatch_get_config_section(
+                    bus,
+                    GetConfigSectionInput {
+                        section: DISCUSS_SECTION.into(),
+                    },
+                )
+                .await
+                .map_err(|_| BridgeError::ServiceUnavailable)?;
+                let settings: DiscussSettings =
+                    serde_json::from_value(section.value).map_err(|_| BridgeError::ServiceUnavailable)?;
+                settings
+                    .agents_workspace
+                    .unwrap_or_else(|| config_dir.join(DISCUSS_SECTION))
+            }
+        };
+        dispatch_install_team(
+            bus,
+            InstallTeamInput {
+                leader_id: leader_id.to_owned(),
+                provider_name: provider.to_owned(),
+                member_overrides: Default::default(),
+                theme_color: None,
+                root: Some(root),
+            },
+        )
+        .await?;
+        Ok(())
+    }
+
     /// Rejects provider mutations for sessions belonging to an inactive ticket.
     pub async fn require_active_ticket_session(
         &self,
@@ -171,6 +221,7 @@ impl DiscussBridge {
             service,
             bus_requests,
             ticket_service: None,
+            project_service: None,
         }
     }
 
@@ -181,6 +232,12 @@ impl DiscussBridge {
 
     pub fn with_ticket_service(mut self, service: Arc<dyn TicketSudoService>) -> Self {
         self.ticket_service = Some(service);
+        self
+    }
+
+    /// Attach the owner of the built-in researcher conversation associations.
+    pub fn with_project_service(mut self, service: Arc<dyn ProjectSudoService>) -> Self {
+        self.project_service = Some(service);
         self
     }
 
@@ -337,6 +394,16 @@ impl DiscussBridge {
     }
 
     async fn relay_session_failure(&self, input: RecordInteractiveFailureInput) {
+        if matches!(input.error, DiscussError::ProviderSessionNotFound)
+            && let Some(service) = &self.project_service
+            && let Err(error) = service
+                .replace_missing_researcher_session(ReplaceMissingResearcherSessionInput {
+                    session_id: input.session_id,
+                })
+                .await
+        {
+            tracing::warn!(%error, session_id = %input.session_id, "Could not reserve replacement researcher conversation");
+        }
         let result = match &self.ticket_service {
             Some(service) => service.record_interactive_failure(input).await.map(|_| ()),
             None => {

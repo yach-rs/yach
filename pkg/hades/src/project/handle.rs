@@ -30,7 +30,7 @@ use super::messages::{ProjectBroadcast, ProjectRequest, ProjectRequestPayload};
 use super::types::ProjectError;
 use super::workspace::{YachWorkspaceHook, run_landing_worker_with_results};
 
-const LIST_TASK_PROJECTS_SQL: &str = include_str!("queries/list_task_projects.sql");
+const LIST_TASK_PROJECTS_SQL: &str = include_str!("queries/list_routine_projects.sql");
 
 async fn forward_project_requests(
     mut requests: mpsc::Receiver<(ProjectRequest, AuthProjection)>,
@@ -114,7 +114,7 @@ where
         let config = config_dir.clone();
         let bus = context.clone();
         tokio::spawn(async move {
-            if let Err(error) = super::task_handoff::retry_pending(&config, &bus, &peer).await {
+            if let Err(error) = super::routine_handoff::retry_pending(&config, &bus, &peer).await {
                 tracing::warn!(%error, "task handoff startup recovery deferred");
             }
         });
@@ -223,7 +223,7 @@ where
                         tracing::warn!(%error, "certificate rotation delivery deferred");
                     }
                     if let Some(peer) = &peer
-                        && let Err(error) = super::task_handoff::retry_pending(&config, &bus, peer).await
+                        && let Err(error) = super::routine_handoff::retry_pending(&config, &bus, peer).await
                     {
                         tracing::warn!(%error, "task handoff recovery deferred");
                     }

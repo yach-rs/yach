@@ -27,7 +27,7 @@ pub(crate) const OPEN_AGENT: &str = "Open agent";
 // Masthead figures and check names.
 pub(crate) const CHECKS_ON_THIS_MACHINE: &str = "Checks on this machine";
 pub(crate) const PUBLISHES_TO: &str = "Publishes to";
-pub(crate) const NEXT_TASK: &str = "Next task";
+pub(crate) const NEXT_ROUTINE: &str = "Next routine";
 pub(crate) const CHECK_PROJECT_ROOT: &str = "project root";
 pub(crate) const CHECK_COMPARISON_BASE: &str = "comparison base";
 pub(crate) const CHECK_MACHINE: &str = "machine";

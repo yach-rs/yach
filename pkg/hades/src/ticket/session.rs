@@ -5,7 +5,7 @@ use aves::utils::database::connect_database;
 use corv::DiscussSessionId;
 use serde::{Deserialize, Serialize};
 
-use crate::documents::{StageFiling, UnresolvedSessionClass};
+use crate::documents::UnresolvedSessionClass;
 use crate::utils::database::open_local_db;
 
 use super::storage_error::TicketStorageError;
@@ -21,14 +21,8 @@ const UNRESOLVED_SESSION_CLASS_SQL: &str = include_str!("queries/unresolved_sess
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum SessionStageResolution {
-    Resolved {
-        ticket_id: TicketId,
-        stage_number: u32,
-        filing: StageFiling,
-    },
-    Absent {
-        class: UnresolvedSessionClass,
-    },
+    Resolved { ticket_id: TicketId, stage_number: u32 },
+    Absent { class: UnresolvedSessionClass },
 }
 
 pub(super) struct SessionStore {
@@ -77,13 +71,12 @@ impl SessionStore {
             let stage_number = u32::try_from(row.get::<i64>(1)?).map_err(|_| TicketError::StageNumberInvalid)?;
             let definition: SequenceDefinition = serde_json::from_str(&row.get::<String>(2)?)?;
             let kind: String = row.get(4)?;
-            if let SequenceDefinition::Stage { stage } = definition
+            if let SequenceDefinition::Stage { .. } = definition
                 && kind != "ticket_sonya"
             {
                 return Ok(SessionStageResolution::Resolved {
                     ticket_id,
                     stage_number,
-                    filing: stage.filing,
                 });
             }
             return Ok(SessionStageResolution::Absent {

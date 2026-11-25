@@ -126,7 +126,6 @@ impl WorkshopPage {
     fn researcher_unlocked(&self, researcher: Researcher) -> bool {
         [
             WorkshopRoom::Stages,
-            WorkshopRoom::Tasks,
             WorkshopRoom::Publication,
             WorkshopRoom::Context,
             WorkshopRoom::Terrain,

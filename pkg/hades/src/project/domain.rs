@@ -119,6 +119,7 @@ aves::domain! {
         ProjectCreated { project_id } => ProjectCreated { project_id },
         ProjectRenamed { project_id, name } => ProjectRenamed { project_id, name },
         ProjectChanged { project_id } => ProjectChanged { project_id },
+        TicketOrderChanged { project_id } => TicketOrderChanged { project_id },
         GlobalCanvasChanged => GlobalCanvasChanged,
     }
 }

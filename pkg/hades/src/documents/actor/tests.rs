@@ -5,8 +5,8 @@ use uuid::Uuid;
 use super::DocumentsActor;
 use crate::documents::messages::{DocumentsRequestPayload, documents_operation_descriptors_with_root_error};
 use crate::documents::seam::pin_ticket_bundle;
-use crate::documents::types::{BundleSchemaId, BundleSchemaIssue, BundleSlot, DocumentsError};
-use crate::ticket::{ProjectId, TicketId};
+use crate::documents::types::{DocumentsError, WorkbookEntry, WorkbookSchemaId};
+use crate::ticket::TicketId;
 use crate::utils::database::open_local_db;
 use crate::utils::error::YachError;
 use crate::utils::migrations::apply_all_migrations;
@@ -19,8 +19,8 @@ async fn setup() -> (tempfile::TempDir, DocumentsActor) {
     (directory, actor)
 }
 
-fn slot(kind: &str) -> BundleSlot {
-    BundleSlot {
+fn slot(kind: &str) -> WorkbookEntry {
+    WorkbookEntry {
         kind: kind.to_owned(),
         enabled: true,
         description: String::new(),
@@ -37,9 +37,9 @@ async fn seed_ticket(connection: &turso::Connection) {
     connection.execute("INSERT INTO tickets (id, project_id, title, state, current_stage, shape_path) VALUES ('ticket', 'project', 'Ticket', '\"active\"', 1, 'shape')", ()).await.unwrap();
 }
 
-async fn pin(connection: &mut turso::Connection) {
+async fn pin(connection: &mut turso::Connection, workbooks: &[WorkbookSchemaId]) {
     let tx = connection.transaction().await.unwrap();
-    pin_ticket_bundle(&tx, &TicketId("ticket".into()), &ProjectId("project".into()), 42)
+    pin_ticket_bundle(&tx, &TicketId("ticket".into()), workbooks, 42)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -73,11 +73,11 @@ async fn pinned_slots(connection: &turso::Connection) -> Vec<(String, i64, Strin
 }
 
 #[tokio::test]
-async fn unattached_project_pins_empty() {
+async fn ticket_without_workbooks_pins_empty() {
     let (_directory, actor) = setup().await;
     let mut conn = connection(&actor).await;
     seed_ticket(&conn).await;
-    pin(&mut conn).await;
+    pin(&mut conn, &[]).await;
     assert_eq!(pin_row(&conn).await, ("unattached".into(), None, None));
     assert!(pinned_slots(&conn).await.is_empty());
 }
@@ -90,29 +90,19 @@ async fn pinned_slots_are_ordered_and_immutable_after_catalog_changes() {
     second.description = "Plan details".into();
     second.repeats = true;
     let schema = actor
-        .save_schema(None, "Original".into(), vec![slot("requirements"), second])
-        .await
-        .unwrap();
-    let project = ProjectId("project".into());
-    actor
-        .apply_schema(project.clone(), schema.id)
+        .save_workbook_schema(None, "Original".into(), vec![slot("requirements"), second])
         .await
         .unwrap();
     let mut conn = connection(&actor).await;
     seed_ticket(&conn).await;
-    pin(&mut conn).await;
+    pin(&mut conn, &[schema.id]).await;
     actor
-        .save_schema(Some(schema.id), "Original".into(), vec![slot("changed")])
+        .save_workbook_schema(Some(schema.id), "Original".into(), vec![slot("changed")])
         .await
         .unwrap();
-    let replacement = actor
-        .save_schema(None, "Replacement".into(), vec![slot("other")])
-        .await
-        .unwrap();
-    actor.apply_schema(project, replacement.id).await.unwrap();
     assert_eq!(
         pin_row(&conn).await,
-        ("pinned".into(), Some(schema.id.0.to_string()), Some(1))
+        ("pinned".into(), Some(schema.id.0.to_string()), None)
     );
     assert_eq!(
         pinned_slots(&conn).await,
@@ -128,17 +118,11 @@ async fn missing_schema_is_unavailable() {
     let (_directory, actor) = setup().await;
     let mut conn = connection(&actor).await;
     seed_ticket(&conn).await;
-    conn.execute("PRAGMA foreign_keys = OFF", ()).await.unwrap();
-    conn.execute(
-        "INSERT INTO bundle_schema_projects (project_id, schema_id, attached_at) VALUES ('project', 'missing', 1)",
-        (),
-    )
-    .await
-    .unwrap();
-    pin(&mut conn).await;
+    let missing = WorkbookSchemaId(Uuid::new_v4());
+    pin(&mut conn, &[missing]).await;
     assert_eq!(
         pin_row(&conn).await,
-        ("unavailable".into(), Some("missing".into()), None)
+        ("unavailable".into(), Some(missing.0.to_string()), None)
     );
     assert!(pinned_slots(&conn).await.is_empty());
 }
@@ -147,11 +131,7 @@ async fn missing_schema_is_unavailable() {
 async fn malformed_slots_are_unavailable() {
     let (_directory, actor) = setup().await;
     let schema = actor
-        .save_schema(None, "Schema".into(), vec![slot("plan")])
-        .await
-        .unwrap();
-    actor
-        .apply_schema(ProjectId("project".into()), schema.id)
+        .save_workbook_schema(None, "Schema".into(), vec![slot("plan")])
         .await
         .unwrap();
     let mut conn = connection(&actor).await;
@@ -162,7 +142,7 @@ async fn malformed_slots_are_unavailable() {
     )
     .await
     .unwrap();
-    pin(&mut conn).await;
+    pin(&mut conn, &[schema.id]).await;
     assert_eq!(
         pin_row(&conn).await,
         ("unavailable".into(), Some(schema.id.0.to_string()), None)
@@ -180,7 +160,7 @@ async fn storage_error_rolls_back_ticket_transaction() {
     let tx = conn.transaction().await.unwrap();
     seed_ticket(&tx).await;
     assert!(
-        pin_ticket_bundle(&tx, &TicketId("ticket".into()), &ProjectId("project".into()), 42)
+        pin_ticket_bundle(&tx, &TicketId("ticket".into()), &[], 42)
             .await
             .is_err()
     );
@@ -211,19 +191,19 @@ async fn legacy_ticket_is_not_retroactively_pinned() {
 async fn revisions_are_append_only() {
     let (_directory, actor) = setup().await;
     let first = actor
-        .save_schema(None, "Planning".into(), vec![slot("requirements")])
+        .save_workbook_schema(None, "Planning".into(), vec![slot("requirements")])
         .await
         .unwrap();
     let second = actor
-        .save_schema(Some(first.id), "Planning".into(), vec![slot("plan")])
+        .save_workbook_schema(Some(first.id), "Planning".into(), vec![slot("plan")])
         .await
         .unwrap();
-    let (head, revisions) = actor.get_schema(first.id).await.unwrap();
+    let (head, revisions) = actor.get_workbook_schema(first.id).await.unwrap();
     assert_eq!(second.current_revision, 2);
     assert_eq!(head, second);
     assert_eq!(revisions.len(), 2);
-    assert_eq!(revisions[0].slots, vec![slot("requirements")]);
-    assert_eq!(revisions[1].slots, vec![slot("plan")]);
+    assert_eq!(revisions[0].entries, vec![slot("requirements")]);
+    assert_eq!(revisions[1].entries, vec![slot("plan")]);
 }
 
 #[tokio::test]
@@ -231,85 +211,28 @@ async fn validates_kinds_and_names() {
     let (_directory, actor) = setup().await;
     assert!(
         actor
-            .save_schema(None, "Good".into(), vec![slot("a-12")])
+            .save_workbook_schema(None, "Good".into(), vec![slot("a-12")])
             .await
             .is_ok()
     );
     for kind in ["", "Upper", "a_b", "../x", "é", "a b"] {
         assert!(matches!(
             actor
-                .save_schema(None, "Bad".into(), vec![slot(kind)])
+                .save_workbook_schema(None, "Bad".into(), vec![slot(kind)])
                 .await,
-            Err(DocumentsError::InvalidSlotKind)
+            Err(DocumentsError::InvalidEntryKind)
         ));
     }
     assert!(matches!(
         actor
-            .save_schema(None, "Bad".into(), vec![slot("same"), slot("same")])
+            .save_workbook_schema(None, "Bad".into(), vec![slot("same"), slot("same")])
             .await,
-        Err(DocumentsError::DuplicateSlotKind)
+        Err(DocumentsError::DuplicateEntryKind)
     ));
     assert!(matches!(
-        actor.save_schema(None, "  ".into(), vec![]).await,
-        Err(DocumentsError::SchemaNameEmpty)
+        actor.save_workbook_schema(None, "  ".into(), vec![]).await,
+        Err(DocumentsError::WorkbookNameEmpty)
     ));
-}
-
-#[tokio::test]
-async fn project_attachments_can_be_replaced_and_detached() {
-    let (_directory, actor) = setup().await;
-    let a = actor
-        .save_schema(None, "A".into(), vec![slot("a")])
-        .await
-        .unwrap();
-    let b = actor
-        .save_schema(None, "B".into(), vec![slot("b")])
-        .await
-        .unwrap();
-    let project = ProjectId("project".into());
-    assert_eq!(
-        actor.check_eligibility(project.clone()).await.unwrap(),
-        vec![BundleSchemaIssue::NoAttachment]
-    );
-    actor.apply_schema(project.clone(), a.id).await.unwrap();
-    actor.apply_schema(project.clone(), b.id).await.unwrap();
-    let attachments = actor.list_attachments().await.unwrap();
-    assert_eq!(attachments.len(), 1);
-    assert_eq!(attachments[0].schema_id, b.id);
-    assert!(
-        actor
-            .check_eligibility(project.clone())
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    actor.detach_schema(project.clone()).await.unwrap();
-    assert!(actor.list_attachments().await.unwrap().is_empty());
-    assert_eq!(
-        actor.check_eligibility(project).await.unwrap(),
-        vec![BundleSchemaIssue::NoAttachment]
-    );
-}
-
-#[tokio::test]
-async fn unknown_schema_does_not_replace_attachment() {
-    let (_directory, actor) = setup().await;
-    let schema = actor
-        .save_schema(None, "A".into(), vec![slot("a")])
-        .await
-        .unwrap();
-    let project = ProjectId("project".into());
-    actor
-        .apply_schema(project.clone(), schema.id)
-        .await
-        .unwrap();
-    assert!(matches!(
-        actor
-            .apply_schema(project, BundleSchemaId(Uuid::new_v4()))
-            .await,
-        Err(DocumentsError::SchemaUnavailable)
-    ));
-    assert_eq!(actor.list_attachments().await.unwrap()[0].schema_id, schema.id);
 }
 
 #[tokio::test]
@@ -319,16 +242,16 @@ async fn successful_catalog_write_emits_change() {
     let (sender, mut receiver) = mpsc::channel(16);
     let actor = DocumentsActor::new(directory.path().to_owned(), sender);
     actor
-        .handle_message(DocumentsRequestPayload::SaveBundleSchema {
+        .handle_message(DocumentsRequestPayload::SaveWorkbookSchema {
             id: None,
             name: "A".into(),
-            slots: vec![slot("a")],
+            entries: vec![slot("a")],
         })
         .await
         .unwrap();
     assert!(matches!(
         receiver.recv().await,
-        Some(crate::documents::messages::DocumentsBroadcast::BundleSchemaCatalogChanged)
+        Some(crate::documents::messages::DocumentsBroadcast::WorkbookCatalogChanged)
     ));
 }
 
@@ -336,15 +259,15 @@ async fn successful_catalog_write_emits_change() {
 async fn templates_are_listed() {
     let (_directory, actor) = setup().await;
     let response = actor
-        .handle_message(DocumentsRequestPayload::ListBundleSchemaTemplates {})
+        .handle_message(DocumentsRequestPayload::ListWorkbookSchemaTemplates {})
         .await
         .unwrap();
     match response {
-        crate::documents::messages::DocumentsResponse::BundleSchemaTemplatesListed { templates } => {
+        crate::documents::messages::DocumentsResponse::WorkbookSchemaTemplatesListed { templates } => {
             assert_eq!(templates.len(), 2);
             assert_eq!(
                 templates[0]
-                    .slots
+                    .entries
                     .iter()
                     .map(|slot| slot.kind.as_str())
                     .collect::<Vec<_>>(),
@@ -356,40 +279,15 @@ async fn templates_are_listed() {
 }
 
 #[test]
-fn schema_writes_are_privileged_and_not_published() {
-    let id = BundleSchemaId(Uuid::nil());
-    let project_id = ProjectId("project".into());
-    for request in [
-        DocumentsRequestPayload::SaveBundleSchema {
-            id: None,
-            name: "Schema".into(),
-            slots: vec![],
-        },
-        DocumentsRequestPayload::ApplyBundleSchemaToProject {
-            project_id: project_id.clone(),
-            schema_id: id,
-        },
-        DocumentsRequestPayload::DetachBundleSchema { project_id },
-    ] {
-        assert!(serde_json::to_string(&request).is_err());
-    }
+fn workbook_schema_operations_are_published() {
     let descriptors = documents_operation_descriptors_with_root_error::<YachError>();
-    for name in [
-        "documents.saveBundleSchema",
-        "documents.applyBundleSchemaToProject",
-        "documents.detachBundleSchema",
-    ] {
+    for name in ["documents.listWorkbookSchemas", "documents.saveWorkbookSchema"] {
         assert!(
-            !descriptors
+            descriptors
                 .iter()
                 .any(|descriptor| descriptor.qualified_operation == name)
         );
     }
-    assert!(
-        descriptors
-            .iter()
-            .any(|descriptor| descriptor.qualified_operation == "documents.listBundleSchemas")
-    );
 }
 
 fn filing_request(
@@ -421,16 +319,12 @@ async fn prepare_filing(actor: &DocumentsActor, repeats: bool) {
     let mut value = slot("plan");
     value.repeats = repeats;
     let schema = actor
-        .save_schema(None, "Filing".into(), vec![value])
-        .await
-        .unwrap();
-    actor
-        .apply_schema(ProjectId("project".into()), schema.id)
+        .save_workbook_schema(None, "Filing".into(), vec![value])
         .await
         .unwrap();
     let mut conn = connection(actor).await;
     seed_ticket(&conn).await;
-    pin(&mut conn).await;
+    pin(&mut conn, &[schema.id]).await;
 }
 
 #[tokio::test]
@@ -492,7 +386,6 @@ async fn filing_create_revise_stale_and_immutable_location() {
         second,
         DocumentsResponse::TicketDocumentFiled { version: 2, .. }
     ));
-    let conn = connection(&actor).await;
     let conn = connection(&actor).await;
     let mut rows = conn
         .query(
@@ -651,49 +544,6 @@ async fn reader_compares_only_versions_of_the_selected_document() {
 }
 
 #[tokio::test]
-async fn project_matrix_keeps_absent_slots_distinct_from_empty_and_counts_all_cells() {
-    use crate::documents::BundlePinState;
-    let (_directory, actor) = setup().await;
-    prepare_filing(&actor, true).await;
-    let conn = connection(&actor).await;
-    conn.execute("INSERT INTO ticket_bundle_slots (ticket_id, kind, enabled, description, repeats, position) VALUES ('ticket', 'empty', 1, 'Empty', 0, 1)", ()).await.unwrap();
-    conn.execute("INSERT INTO tickets (id, project_id, title, state, current_stage, shape_path) VALUES ('other', 'project', 'Other', '\"active\"', 1, 'shape')", ()).await.unwrap();
-    conn.execute(
-        "INSERT INTO ticket_bundle_pins (ticket_id, pin_state, pinned_at) VALUES ('other', 'pinned', 1)",
-        (),
-    )
-    .await
-    .unwrap();
-    conn.execute("INSERT INTO ticket_bundle_slots (ticket_id, kind, enabled, description, repeats, position) VALUES ('other', 'different', 1, '', 0, 0)", ()).await.unwrap();
-    actor
-        .write_document(filing_request("1234", None, None), filing_origin())
-        .await
-        .unwrap();
-    actor
-        .write_document(filing_request("12345678", None, None), filing_origin())
-        .await
-        .unwrap();
-    let rows = actor
-        .get_project_bundle_matrix(vec![
-            (TicketId("ticket".into()), "Ticket".into()),
-            (TicketId("other".into()), "Other".into()),
-        ])
-        .await
-        .unwrap();
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].pin_state, BundlePinState::Pinned);
-    assert_eq!(rows[0].slots[0].slot.kind, "plan");
-    assert_eq!(rows[0].slots[0].cells.len(), 2);
-    assert_eq!(rows[0].slots[1].slot.kind, "empty");
-    assert!(rows[0].slots[1].cells.is_empty());
-    assert_eq!(rows[0].estimated_total, 3);
-    assert_eq!(rows[1].slots.len(), 1);
-    assert_eq!(rows[1].slots[0].slot.kind, "different");
-    assert!(rows[1].slots[0].cells.is_empty());
-    assert_eq!(rows[1].estimated_total, 0);
-}
-
-#[tokio::test]
 async fn a_document_from_another_ticket_is_not_visible() {
     use crate::documents::messages::DocumentsResponse;
     let (_directory, actor) = setup().await;
@@ -803,7 +653,7 @@ async fn filing_rejects_missing_unavailable_unknown_and_disabled_slots() {
     let origin = || filing_origin();
     assert!(matches!(
         actor.write_document(request(), origin()).await,
-        Err(DocumentsError::NoSchemaSlots)
+        Err(DocumentsError::NoWorkbookEntries)
     ));
     conn.execute(
         "INSERT INTO ticket_bundle_pins (ticket_id, pin_state, pinned_at) VALUES ('ticket', 'unattached', 1)",
@@ -813,7 +663,7 @@ async fn filing_rejects_missing_unavailable_unknown_and_disabled_slots() {
     .unwrap();
     assert!(matches!(
         actor.write_document(request(), origin()).await,
-        Err(DocumentsError::NoSchemaSlots)
+        Err(DocumentsError::NoWorkbookEntries)
     ));
     conn.execute("DELETE FROM ticket_bundle_pins WHERE ticket_id = 'ticket'", ())
         .await
@@ -826,7 +676,7 @@ async fn filing_rejects_missing_unavailable_unknown_and_disabled_slots() {
     .unwrap();
     assert!(matches!(
         actor.write_document(request(), origin()).await,
-        Err(DocumentsError::SchemaUnavailable)
+        Err(DocumentsError::WorkbookUnavailable)
     ));
     conn.execute(
         "UPDATE ticket_bundle_pins SET pin_state = 'pinned' WHERE ticket_id = 'ticket'",

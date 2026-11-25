@@ -6,7 +6,6 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::TaskActor;
-use crate::ticket::{ProjectId, TicketId};
 use crate::tasks::messages::{
     AddStageTaskInput, CheckTaskSetupEligibilityInput, ListStageTasksInput, SaveTaskListInput, SaveTaskSchemaInput,
     SetTaskProgressInput, SetTaskSchemaAttachmentsInput, TaskBroadcast,
@@ -18,6 +17,7 @@ use crate::tasks::types::{
     StageTaskSetup, TaskEntryDependency, TaskEntryId, TaskError, TaskField, TaskFieldKind, TaskId, TaskList,
     TaskListEntry, TaskListId, TaskPlanId, TaskProgress, TaskSchema, TaskSetupIssue, TaskValidationCode,
 };
+use crate::ticket::{ProjectId, TicketId};
 use crate::utils::database::open_local_db;
 use crate::utils::migrations::apply_all_migrations;
 

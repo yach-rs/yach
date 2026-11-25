@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -7,7 +7,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, canvas, div, px,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, scroll::ScrollableElement as _, tooltip::Tooltip,
+    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, scroll::ScrollableElement as _, tooltip::Tooltip,
 };
 use layout::core::base::Orientation;
 use layout::core::format::{ClipHandle, RenderBackend};
@@ -17,19 +17,26 @@ use layout::std_shapes::shapes::{Arrow, Element, LineEndKind, ShapeKind};
 use layout::topo::layout::VisualGraph;
 
 use crate::application::theme;
+use crate::components::Button;
 use crate::components::marks;
 use crate::components::marks::legend_entry;
+use crate::components::task_workbooks::{TaskWorkbookChoices, task_workbook_ids, workbook_labels};
 use crate::labels::status_bar as status_labels;
 use crate::labels::tasks as labels;
+use hades::project::WorkbookLevel;
 use hades::project::canvas::CanvasSurface;
-use hades::tasks::{StageTask, StageTasks, TaskId, TaskProgress};
+use hades::tasks::{StageTask, StageTasks, TaskFieldKind, TaskId, TaskKind, TaskProgress};
+use serde_json::Value;
 
 pub(crate) type OnSelectTask = Rc<dyn Fn(TaskId, &mut Window, &mut App)>;
 pub(crate) type OnOpenTasks = Rc<dyn Fn(&mut Window, &mut App)>;
+/// Replaces a task's field values; the task graph uses it to change which workbooks a task names.
+pub(crate) type OnSetPayload = Rc<dyn Fn(TaskId, BTreeMap<String, Value>, &mut Window, &mut App)>;
 
 pub(crate) struct TaskGraph {
     tasks: Option<StageTasks>,
     selected: Option<TaskId>,
+    workbooks: TaskWorkbookChoices,
 }
 
 impl TaskGraph {
@@ -37,7 +44,13 @@ impl TaskGraph {
         Self {
             tasks: None,
             selected: None,
+            workbooks: TaskWorkbookChoices::default(),
         }
+    }
+
+    /// The project's workbooks, for task labels and the sidebar's workbook choice.
+    pub(crate) fn set_workbooks(&mut self, workbooks: TaskWorkbookChoices) {
+        self.workbooks = workbooks;
     }
 
     pub(crate) fn set(&mut self, tasks: Option<StageTasks>) {
@@ -64,6 +77,7 @@ impl TaskGraph {
         surface: CanvasSurface,
         on_select: OnSelectTask,
         on_open: OnOpenTasks,
+        on_payload: OnSetPayload,
         cx: &App,
     ) -> Option<AnyElement> {
         let stage = self
@@ -77,11 +91,11 @@ impl TaskGraph {
             .filter(|task| task.progress == TaskProgress::Completed)
             .count();
         let theme = cx.theme();
-        let graph = graph(stage, self.selected, vertical, on_select, cx);
+        let graph = graph(stage, self.selected, vertical, &self.workbooks, on_select, cx);
         let details = self
             .selected
             .and_then(|id| stage.tasks.iter().find(|task| task.id == id))
-            .map(|task| detail(stage, task, vertical, cx));
+            .map(|task| detail(stage, task, vertical, &self.workbooks, on_payload, cx));
         // Side by side, the graph takes the room left and scrolls; the details keep a fixed, wrapping column.
         let mut body = div().w_full().flex().gap_4();
         if vertical {
@@ -136,6 +150,7 @@ fn graph(
     stage: &StageTasks,
     selected: Option<TaskId>,
     vertical: bool,
+    workbooks: &TaskWorkbookChoices,
     on_select: OnSelectTask,
     cx: &App,
 ) -> AnyElement {
@@ -163,6 +178,7 @@ fn graph(
                 stage,
                 &stage.tasks[index],
                 selected,
+                workbooks,
                 on_select.clone(),
                 cx,
             )));
@@ -179,7 +195,7 @@ fn graph(
     if !isolated.is_empty() {
         let mut group = div().flex().flex_wrap().gap_2();
         for task in isolated {
-            group = group.child(node(stage, task, selected, on_select.clone(), cx));
+            group = group.child(node(stage, task, selected, workbooks, on_select.clone(), cx));
         }
         graph = graph
             .child(
@@ -483,6 +499,7 @@ fn node(
     stage: &StageTasks,
     task: &StageTask,
     selected: Option<TaskId>,
+    workbooks: &TaskWorkbookChoices,
     on_select: OnSelectTask,
     cx: &App,
 ) -> Stateful<Div> {
@@ -576,6 +593,15 @@ fn node(
                 .text_color(theme.muted_foreground)
                 .child(status)
         }))
+        .children(
+            workbook_labels(&task_workbook_ids(stage, task), workbooks, cx).map(|marks| {
+                div()
+                    .pl(px(18.0))
+                    .overflow_hidden()
+                    .h(px(18.0))
+                    .child(marks)
+            }),
+        )
         .on_click(move |_, window, cx| on_select(id, window, cx))
 }
 
@@ -625,7 +651,90 @@ fn progress_text(progress: TaskProgress, cx: &App) -> Div {
     div().text_color(marks::task_progress_color(progress, cx))
 }
 
-fn detail(stage: &StageTasks, task: &StageTask, vertical: bool, cx: &App) -> Div {
+/// The selected task's Workbooks choice, saved straight to the task: the ticket workbook, global and project
+/// workbooks for a dynamic task; global workbooks only for a list task.
+fn workbook_choice(
+    stage: &StageTasks,
+    task: &StageTask,
+    workbooks: &TaskWorkbookChoices,
+    on_payload: OnSetPayload,
+    cx: &App,
+) -> Option<Div> {
+    let field = stage
+        .fields_for(task.kind)
+        .iter()
+        .find(|field| field.kind == TaskFieldKind::Workbooks)?;
+    let current = task_workbook_ids(stage, task);
+    let mut options: Vec<(String, String)> = Vec::new();
+    if task.kind == TaskKind::Dynamic
+        && let Some(ticket) = workbooks.ticket_workbook
+    {
+        options.push((ticket.to_string(), labels::TICKET_WORKBOOK.to_owned()));
+    }
+    options.extend(
+        workbooks
+            .workbooks
+            .iter()
+            .filter(|workbook| task.kind == TaskKind::Dynamic || workbook.level == WorkbookLevel::Global)
+            .map(|workbook| (workbook.id.to_string(), workbook.name.clone())),
+    );
+    let mut choices = div().flex().flex_wrap().gap_1();
+    for (index, (id, name)) in options.iter().enumerate() {
+        let id = id.clone();
+        let held = current.contains(&id);
+        let mut next: Vec<String> = current
+            .iter()
+            .filter(|other| **other != id)
+            .cloned()
+            .collect();
+        if !held {
+            next.push(id);
+        }
+        let mut payload = task.payload.clone();
+        payload.insert(
+            field.name.clone(),
+            Value::Array(next.into_iter().map(Value::String).collect()),
+        );
+        let task_id = task.id;
+        let on_payload = on_payload.clone();
+        choices = choices.child(
+            Button::new(("task-workbook", index))
+                .label(name.clone())
+                .outline()
+                .xsmall()
+                .selected(held)
+                .on_click(move |_, window, cx| on_payload(task_id, payload.clone(), window, cx)),
+        );
+    }
+    if options.is_empty() {
+        choices = choices.child(
+            div()
+                .text_color(cx.theme().muted_foreground)
+                .child(labels::NO_PROJECT_WORKBOOKS),
+        );
+    }
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(field.name.clone()),
+            )
+            .child(choices),
+    )
+}
+
+fn detail(
+    stage: &StageTasks,
+    task: &StageTask,
+    vertical: bool,
+    workbooks: &TaskWorkbookChoices,
+    on_payload: OnSetPayload,
+    cx: &App,
+) -> Div {
     let theme = cx.theme();
     let mut detail = div()
         .flex()
@@ -639,7 +748,11 @@ fn detail(stage: &StageTasks, task: &StageTask, vertical: bool, cx: &App) -> Div
         .child(theme::section_heading(task.title.clone()))
         .child(progress_text(task.progress, cx).child(labels::progress_label(task.progress)))
         .child(div().w_full().h(px(1.0)).bg(theme.border));
-    for field in stage.fields_for(task.kind) {
+    for field in stage
+        .fields_for(task.kind)
+        .iter()
+        .filter(|field| field.kind != TaskFieldKind::Workbooks)
+    {
         if let Some(value) = task.payload.get(&field.name) {
             detail = detail
                 .child(
@@ -650,7 +763,7 @@ fn detail(stage: &StageTasks, task: &StageTask, vertical: bool, cx: &App) -> Div
                 .child(labels::payload_text(value));
         }
     }
-    detail
+    detail.children(workbook_choice(stage, task, workbooks, on_payload, cx))
 }
 
 #[cfg(test)]

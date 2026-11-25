@@ -7,6 +7,7 @@ use hades::project::{
     ReceivedAttestation, ReceivedCacheState, ReceivedStory, dispatch_list_received_stories,
     dispatch_open_received_story, dispatch_read_project_sharing,
 };
+use hermes::Scope;
 use {crate::application::theme, crate::components::Button, crate::labels::project_view as project_labels};
 
 use {crate::project::page::ProjectView, crate::project::page::RecordsView};
@@ -46,23 +47,30 @@ impl ProjectView {
         self.shared_stories.generation = self.shared_stories.generation.wrapping_add(1);
         let generation = self.shared_stories.generation;
         self.shared_stories.view = SharedStoriesView::Loading;
-        let requests = self.domains.requests.clone();
+        let store = self.domains.store.clone();
         let project_id = self.project_id.0.clone();
         let task = self.domains.runtime.spawn(async move {
-            let sharing = dispatch_read_project_sharing(
-                &requests,
-                ReadProjectSharingInput {
-                    project_id: project_id.clone(),
-                },
-            )
-            .await
-            .map_err(|_| ())?;
+            let sharing = store
+                .query(Scope::Project, &project_id, "", |requests| {
+                    let project_id = project_id.clone();
+                    async move {
+                        dispatch_read_project_sharing(&requests, ReadProjectSharingInput { project_id }).await
+                    }
+                })
+                .await
+                .map_err(|_| ())?;
             let ProjectSharingState::Enabled { .. } = sharing.state else {
                 return Ok(None);
             };
-            dispatch_list_received_stories(&requests, ListReceivedStoriesInput { project_id })
+            store
+                .query(Scope::Project, &project_id, "", |requests| {
+                    let project_id = project_id.clone();
+                    async move {
+                        dispatch_list_received_stories(&requests, ListReceivedStoriesInput { project_id }).await
+                    }
+                })
                 .await
-                .map(|output| Some(output.stories))
+                .map(|output| Some(output.stories.clone()))
                 .map_err(|_| ())
         });
         cx.spawn(async move |weak, cx| {

@@ -228,7 +228,6 @@ impl ChatPage {
     }
 
     pub(super) fn render_tabs(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let snapshot = self.bridge.snapshot().ok();
         let border = cx.theme().border;
         let mut tabs = div()
             .id("chat-tabs-scroll")
@@ -245,16 +244,14 @@ impl ChatPage {
                 .unwrap_or(labels::DEFAULT_SESSION_NAME)
                 .to_owned();
             let selected = self.tabs.settings.selected_tab == Some(id);
-            let live = snapshot
-                .as_ref()
-                .and_then(|snapshot| snapshot.sessions.iter().find(|item| item.id == id));
+            let live = self.session_facts.get(&id);
             let status = live
                 .and_then(|item| {
-                    if !item.pending.is_empty() {
+                    if item.has_pending {
                         Some((cx.theme().yellow, labels::STATUS_DECISION))
                     } else if item.turn_active {
                         Some((cx.theme().cyan, labels::STATUS_WORKING))
-                    } else if item.live_subagents() > 0 {
+                    } else if item.live_subagents > 0 {
                         Some((cx.theme().magenta, labels::STATUS_SUBAGENTS))
                     } else {
                         None

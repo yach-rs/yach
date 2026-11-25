@@ -1,13 +1,6 @@
 use std::path::Path;
 
-use crate::ticket::CapabilitySubject;
-use crate::user::WorkshopRoom;
-use crate::workshop::{
-    GetLinkedContextTeamInput, ListWorkshopWorkInput, RoomPayload, dispatch_get_linked_context_team,
-    dispatch_list_workshop_work,
-};
 use aves::auth::MachineIssuerId;
-use aves::bus::BusRpcContext;
 use aves::flow::FlowId;
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 use tokio::task::JoinSet;
@@ -166,9 +159,11 @@ impl Actor {
         let peer = self.delegation_peer.clone();
         reads.spawn(async move {
             let result = match peer {
-                Some(peer) => super::routine_handoff::handoff(&config_dir, &context, &peer, &project_id, task_id, target)
-                    .await
-                    .map(|()| ProjectResponse::ProjectTaskHandedOff),
+                Some(peer) => {
+                    super::routine_handoff::handoff(&config_dir, &context, &peer, &project_id, task_id, target)
+                        .await
+                        .map(|()| ProjectResponse::ProjectTaskHandedOff)
+                }
                 None => Err(ProjectError::RemoteUnavailable),
             };
             let _ = request.reply_to.send(result);
@@ -700,11 +695,6 @@ impl Actor {
                 let old = super::delegation::read(&config_dir, delegation_id)
                     .await
                     .map_err(|_| ProjectError::TaskDataInvalid)?;
-                let delegated_context = if let Some(record) = &old {
-                    record.manifest.context.clone()
-                } else {
-                    capture_delegated_context(&context, &project_id, interactive_subject.as_ref()).await?
-                };
                 let transfer_id = old
                     .as_ref()
                     .and_then(|record| record.manifest.transfer_grants.first())
@@ -720,7 +710,6 @@ impl Actor {
                     definition,
                     interactive_launch,
                     interactive_subject,
-                    context: delegated_context,
                     session_name,
                     transfer_grants: vec![super::delegation::TransferGrant {
                         transfer_id,
@@ -785,59 +774,4 @@ impl Actor {
             let _ = request.reply_to.send(result);
         });
     }
-}
-
-async fn capture_delegated_context(
-    context: &BusRpcContext,
-    project: &str,
-    subject: Option<&CapabilitySubject>,
-) -> Result<Option<super::delegation::DelegatedContext>, ProjectError> {
-    let Some(CapabilitySubject::Team(leader)) = subject else {
-        return Ok(None);
-    };
-    let team = dispatch_get_linked_context_team(
-        context,
-        GetLinkedContextTeamInput {
-            project_id: project.to_owned(),
-            base_leader_id: leader.clone(),
-        },
-    )
-    .await
-    .map_err(|_| ProjectError::TaskDataInvalid)?
-    .team;
-    let Some(team) = team else { return Ok(None) };
-    let items = dispatch_list_workshop_work(
-        context,
-        ListWorkshopWorkInput {
-            room: Some(WorkshopRoom::Context),
-        },
-    )
-    .await
-    .map_err(|_| ProjectError::TaskDataInvalid)?
-    .items;
-    let mut skills = Vec::with_capacity(team.skills.len());
-    for skill in team.skills {
-        let revision = items
-            .iter()
-            .find(|item| item.id == skill.work_item_id)
-            .and_then(|item| {
-                item.revisions
-                    .iter()
-                    .find(|revision| revision.revision == skill.revision)
-            })
-            .ok_or(ProjectError::TaskDataInvalid)?;
-        let RoomPayload::Context(payload) = revision.payload.clone() else {
-            return Err(ProjectError::TaskDataInvalid);
-        };
-        skills.push(super::delegation::DelegatedContextSkill {
-            work_item_id: skill.work_item_id,
-            revision: skill.revision,
-            skill_id: skill.skill_id,
-            payload,
-        });
-    }
-    Ok(Some(super::delegation::DelegatedContext {
-        leader_base: leader.clone(),
-        skills,
-    }))
 }

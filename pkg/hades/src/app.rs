@@ -34,7 +34,7 @@ use tyto::{
     messaging_trigger_registry,
 };
 
-use crate::documents::{DocumentsDomain, DocumentsSudoService, documents_operation_descriptors_with_root_error};
+use crate::documents::{DocumentsDomain, documents_operation_descriptors_with_root_error};
 use crate::enclave::{EnclaveCredentialService, EnclaveDomain, EnclaveManagementService, LoadRootInput};
 use crate::gate::{GateDomain, GateSudoService, gate_operation_descriptors_with_root_error};
 use crate::project::workspace::YachWorkspaceHook;
@@ -42,8 +42,8 @@ use crate::project::{
     ProjectDomain, ProjectSudoService, ensure_sonya_project, project_operation_descriptors_with_root_error,
 };
 use crate::publishing::{PublishingDomain, PublishingSudoService, publishing_operation_descriptors_with_root_error};
-use crate::ticket::{ProjectId, TicketDomain, TicketSudoService, ticket_operation_descriptors_with_root_error};
 use crate::tasks::{TaskDomain, task_operation_descriptors_with_root_error};
+use crate::ticket::{ProjectId, TicketDomain, TicketSudoService, ticket_operation_descriptors_with_root_error};
 use crate::user::{LocalSonyaProjectId, UserDomain, UserSudoService, user_operation_descriptors_with_root_error};
 use crate::utils::agents as content_registry;
 use crate::utils::database::maintain_database;
@@ -284,7 +284,9 @@ fn remote_operations() -> Vec<&'static [RequestOperationDescriptor<BusRpcContext
                 REMOTE_PROJECT_OPERATIONS.as_slice()
             } else if domain.route_slug == "knowledge" {
                 REMOTE_KNOWLEDGE_OPERATIONS.as_slice()
-            } else if domain.route_slug == "workshop" || domain.route_slug == "ticket_tasks" || domain.route_slug == "documents"
+            } else if domain.route_slug == "workshop"
+                || domain.route_slug == "ticket_tasks"
+                || domain.route_slug == "documents"
             {
                 &[]
             } else {
@@ -551,14 +553,6 @@ impl YachBackend {
             .service_reader::<dyn WorkshopSudoService>()
             .get()
             .expect("Workshop service could not be published")
-    }
-
-    /// Returns the user-only documents management service.
-    pub fn documents_sudo_service(&self) -> Arc<dyn DocumentsSudoService> {
-        self.runtime
-            .service_reader::<dyn DocumentsSudoService>()
-            .get()
-            .expect("Documents service could not be published")
     }
 
     /// Returns the Ticket service for internal lifecycle events.

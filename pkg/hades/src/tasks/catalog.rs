@@ -97,7 +97,9 @@ impl TaskActor {
             }
             let definition = match field.kind {
                 TaskFieldKind::Text | TaskFieldKind::Agent => json!({"type": "string"}),
-                TaskFieldKind::FileList => json!({"type": "array", "items": {"type": "string"}}),
+                TaskFieldKind::FileList | TaskFieldKind::Workbooks => {
+                    json!({"type": "array", "items": {"type": "string"}})
+                }
             };
             properties.insert(field.name.clone(), definition);
             if field.required {

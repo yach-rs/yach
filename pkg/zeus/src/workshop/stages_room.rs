@@ -1,7 +1,7 @@
 //! The Workshop's Stages room: the library of stage sets and drafts, the set being examined, and the
 //! stage workspace. The first visit is a single box that starts the conversation.
 
-use crate::components::layout;
+use crate::components::{layout, library};
 use aves::flow::{FlowNodeId, GraphNode};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -20,6 +20,7 @@ use super::data::{SessionAgent, WorkshopData};
 use super::{WorkshopPage, WorkshopPageEvent};
 use hades::gate::GatePolicySelection;
 use hades::project::ProjectMachineKind;
+use hades::tasks::StageTaskSetup;
 use hades::ticket::{CapabilitySubject, InteractiveConfig, ProjectId, StageWorkspace};
 use hades::user::WorkshopRoom;
 use hades::workshop::{
@@ -43,14 +44,6 @@ enum Examined {
     Set(String),
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum StagesSegment {
-    #[default]
-    Sets,
-    Drafts,
-    Archived,
-}
-
 /// A library-management action on the examined saved set.
 #[derive(Clone, Copy)]
 enum SetAction {
@@ -65,6 +58,8 @@ enum PhaseSetting {
     Agent,
     Workspace,
     Tasks,
+    Workbook,
+    GlobalWorkbooks,
     Gate,
 }
 
@@ -202,9 +197,6 @@ struct Edit {
 pub(super) struct StagesRoom {
     examined: Option<Examined>,
     edit: Option<Edit>,
-    segment: StagesSegment,
-    segment_initialized: bool,
-    segment_user_chosen: bool,
     link_menu_open: bool,
     /// The interactive step whose agent menu is open, by position in the selected phase.
     agent_menu_open: Option<usize>,
@@ -261,6 +253,11 @@ fn sets_in(data: &WorkshopData, state: WorkItemState) -> Vec<(&WorkItemRow, &Sta
         .into_iter()
         .filter(|(item, _)| item.state == state)
         .collect()
+}
+
+/// Every phase set the lens lists: saved, drafted and archived.
+pub(super) fn phase_set_count(data: &WorkshopData) -> usize {
+    stage_sets(data).len() + drafts(data).len()
 }
 
 fn drafts(data: &WorkshopData) -> Vec<&StageDraftRow> {
@@ -416,19 +413,6 @@ impl WorkshopPage {
             Some(Err(())) => return div().child(labels::FLOOR_FAILED),
             Some(Ok(data)) => data,
         };
-        if !self.stages.segment_initialized {
-            self.stages.segment_initialized = true;
-            if sets_in(&data, WorkItemState::Active).is_empty() && !drafts(&data).is_empty() {
-                self.stages.segment = StagesSegment::Drafts;
-            }
-        }
-        if !self.stages.segment_user_chosen
-            && self.stages.examined.is_none()
-            && sets_in(&data, WorkItemState::Active).is_empty()
-            && !drafts(&data).is_empty()
-        {
-            self.stages.segment = StagesSegment::Drafts;
-        }
         self.sync_stages_edit(&data);
         let input = self
             .stages
@@ -452,87 +436,42 @@ impl WorkshopPage {
                     ),
             );
         }
-        let mut tabs = div().flex().items_center();
-        for (id, label, count, choice) in [
-            (
-                "stages-sets",
-                labels::STAGES_SETS,
-                sets_in(&data, WorkItemState::Active).len(),
-                StagesSegment::Sets,
-            ),
-            (
-                "stages-drafts",
-                labels::STAGES_DRAFTS,
-                drafts(&data).len(),
-                StagesSegment::Drafts,
-            ),
-            (
-                "stages-archived",
-                labels::STAGES_ARCHIVED,
-                sets_in(&data, WorkItemState::Archived).len(),
-                StagesSegment::Archived,
-            ),
-        ] {
-            let button = Button::new(id)
-                .label(labels::team_count(label, count))
-                .outline();
-            let button = if self.stages.segment == choice {
-                button.primary()
-            } else {
-                button
-            };
-            tabs = tabs.child(button.on_click(cx.listener(move |page, _, _, cx| {
-                page.stages.segment_user_chosen = true;
-                if page.stages.segment != choice {
-                    page.stages.segment = choice;
-                    page.stages.examined = None;
-                    page.stages.edit = None;
-                    cx.notify();
-                }
-            })));
-        }
-        let header = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(tabs)
-            .child(div().flex_1())
-            .child(
-                Button::new("stages-open-researcher-chat")
-                    .label(labels::STAGES_OPEN_RESEARCHER_CHAT)
-                    .outline()
-                    .on_click(cx.listener(|page, _, _, cx| page.open_manage(WorkshopRoom::Stages, cx))),
-            );
-        let header = if let Some(edit) = self.stages.edit.clone() {
-            header.child(self.stages_link_menu(&data, &edit, cx))
-        } else {
-            header.child(
-                Button::new("stages-link-disabled")
-                    .label(labels::ROOM_LINK)
-                    .outline()
-                    .disabled(true),
-            )
-        };
         div()
             .h_full()
             .min_h_0()
             .w_full()
             .flex()
             .flex_col()
-            .gap_3()
-            .child(header)
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .child(self.stages_library(&data, cx))
-                    .child(self.stages_examined(&data, cx)),
+            .child(library::frame(
+                self.stages_library(&data, cx),
+                self.stages_examined(&data, cx),
+                cx,
+            ))
+    }
+
+    /// Phase sets' actions on the Phases lens row: Open researcher chat, then Link to project; none while the
+    /// lens shows its first-use box.
+    pub(super) fn stages_actions(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+        let data = self.data.data.clone()?.ok()?;
+        if drafts(&data).is_empty() && stage_sets(&data).is_empty() && !self.stages.started {
+            return None;
+        }
+        let actions = div().flex().items_center().gap_2().child(
+            Button::new("stages-open-researcher-chat")
+                .label(labels::STAGES_OPEN_RESEARCHER_CHAT)
+                .outline()
+                .on_click(cx.listener(|page, _, _, cx| page.open_manage(WorkshopRoom::Stages, cx))),
+        );
+        Some(if let Some(edit) = self.stages.edit.clone() {
+            actions.child(self.stages_link_menu(&data, &edit, cx))
+        } else {
+            actions.child(
+                Button::new("stages-link-disabled")
+                    .label(labels::ROOM_LINK)
+                    .outline()
+                    .disabled(true),
             )
+        })
     }
 
     /// Pick something to examine and keep the working copy in step with what is stored.
@@ -565,9 +504,8 @@ impl WorkshopPage {
                     draft
                         .shapes
                         .iter()
-                        .filter_map(|shape| match shape {
-                            SetPayload::Stages(payload) => Some(edit_stages(payload)),
-                            SetPayload::Context(_) | SetPayload::Schema(_) => None,
+                        .map(|shape| match shape {
+                            SetPayload::Stages(payload) => edit_stages(payload),
                         })
                         .collect::<Vec<_>>(),
                 )
@@ -613,80 +551,81 @@ impl WorkshopPage {
         cx.notify();
     }
 
+    /// Every phase set in one list: saved ones, then drafts, then archived ones, each with its state as a pill.
     fn stages_library(&self, data: &WorkshopData, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mut rows = div().flex().flex_col();
-        match self.stages.segment {
-            StagesSegment::Drafts => {
-                for draft in drafts(data) {
-                    let examined = Examined::Draft(draft.id.clone());
-                    let selected = self.stages.examined.as_ref() == Some(&examined);
-                    let name = draft
-                        .shapes
-                        .first()
-                        .and_then(|shape| match shape {
-                            SetPayload::Stages(payload) => Some(payload.name.clone()),
-                            SetPayload::Context(_) | SetPayload::Schema(_) => None,
-                        })
-                        .filter(|name| !name.trim().is_empty())
-                        .unwrap_or_else(|| labels::STAGES_DRAFTING.to_owned());
-                    let name = div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(theme::mono_text(name))
-                        .when(!draft.ready, |row| row.child(layout::loading_line("", cx)))
-                        .into_any_element();
-                    let meta = if draft.ready {
-                        labels::STAGES_DRAFT_READY
-                    } else {
-                        labels::STAGES_DRAFTING
-                    };
-                    rows = rows.child(
-                        super::rooms::TeamState::library_row(
-                            gpui::ElementId::Name(["draft-", &draft.id].concat().into()),
-                            name,
-                            meta,
-                            selected,
-                            cx,
-                        )
-                        .on_click(cx.listener(move |page, _, _, cx| page.examine(examined.clone(), cx))),
-                    );
-                }
-                if drafts(data).is_empty() {
-                    rows = rows.child(div().px_3().py_2().child(labels::STAGES_LIBRARY_EMPTY));
-                }
-            }
-            StagesSegment::Sets | StagesSegment::Archived => {
-                let state = if self.stages.segment == StagesSegment::Archived {
-                    WorkItemState::Archived
-                } else {
-                    WorkItemState::Active
-                };
-                let sets = sets_in(data, state);
-                for (item, payload) in &sets {
-                    let examined = Examined::Set(item.id.clone());
-                    let selected = self.stages.examined.as_ref() == Some(&examined);
-                    let name = div()
-                        .child(theme::mono_text(payload.name.clone()))
-                        .into_any_element();
-                    let meta = labels::stage_set_summary(payload.stages.len(), &linked_projects(data, &item.id));
-                    rows = rows.child(
-                        super::rooms::TeamState::library_row(
-                            gpui::ElementId::Name(["set-", &item.id].concat().into()),
-                            name,
-                            meta,
-                            selected,
-                            cx,
-                        )
-                        .on_click(cx.listener(move |page, _, _, cx| page.examine(examined.clone(), cx))),
-                    );
-                }
-                if sets.is_empty() {
-                    rows = rows.child(div().px_3().py_2().child(labels::STAGES_LIBRARY_EMPTY));
-                }
-            }
+        let (live, drafted, drafting, archived) = {
+            let colors = cx.theme();
+            (colors.primary, colors.yellow, colors.cyan, colors.muted_foreground)
+        };
+        let set_row = |item: &WorkItemRow, payload: &StagePayload, pill: Div, cx: &mut Context<Self>| {
+            let examined = Examined::Set(item.id.clone());
+            let selected = self.stages.examined.as_ref() == Some(&examined);
+            let name = div()
+                .child(theme::mono_text(payload.name.clone()))
+                .into_any_element();
+            let meta = labels::stage_set_summary(payload.stages.len(), &linked_projects(data, &item.id));
+            library::row(
+                gpui::ElementId::Name(["set-", &item.id].concat().into()),
+                name,
+                meta,
+                selected,
+                Some(pill),
+                cx,
+            )
+            .on_click(cx.listener(move |page, _, _, cx| page.examine(examined.clone(), cx)))
+        };
+        for (item, payload) in sets_in(data, WorkItemState::Active) {
+            let pill = library::pill(labels::STAGES_STATE_LIVE, live, cx);
+            rows = rows.child(set_row(item, payload, pill, cx));
         }
-        super::rooms::TeamState::library_rail("stages-library-scroll".into(), rows, cx)
+        for draft in drafts(data) {
+            let examined = Examined::Draft(draft.id.clone());
+            let selected = self.stages.examined.as_ref() == Some(&examined);
+            let name = draft
+                .shapes
+                .first()
+                .map(|SetPayload::Stages(payload)| payload.name.clone())
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| labels::STAGES_DRAFTING.to_owned());
+            let name = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(theme::mono_text(name))
+                .when(!draft.ready, |row| row.child(layout::loading_line("", cx)))
+                .into_any_element();
+            let (meta, pill) = if draft.ready {
+                (
+                    labels::STAGES_DRAFT_READY,
+                    library::pill(labels::STAGES_STATE_DRAFT, drafted, cx),
+                )
+            } else {
+                (
+                    labels::STAGES_DRAFTING,
+                    library::pill(labels::STAGES_STATE_DRAFTING, drafting, cx),
+                )
+            };
+            rows = rows.child(
+                library::row(
+                    gpui::ElementId::Name(["draft-", &draft.id].concat().into()),
+                    name,
+                    meta,
+                    selected,
+                    Some(pill),
+                    cx,
+                )
+                .on_click(cx.listener(move |page, _, _, cx| page.examine(examined.clone(), cx))),
+            );
+        }
+        for (item, payload) in sets_in(data, WorkItemState::Archived) {
+            let pill = library::pill(labels::STAGES_STATE_ARCHIVED, archived, cx);
+            rows = rows.child(set_row(item, payload, pill, cx));
+        }
+        if phase_set_count(data) == 0 {
+            rows = rows.child(div().px_3().py_2().child(labels::STAGES_LIBRARY_EMPTY));
+        }
+        library::list("stages-library-scroll", rows, cx)
     }
 
     fn stages_bring_box(&self, input: &Entity<InputState>, cx: &mut Context<Self>) -> Div {
@@ -778,9 +717,9 @@ impl WorkshopPage {
     }
 
     fn stages_examined(&self, data: &WorkshopData, cx: &mut Context<Self>) -> Div {
-        let mut pane = div().flex().flex_col().flex_1().min_w_0().min_h_0().p_3();
+        let mut pane = library::panel().flex_1().min_w_0().min_h_0();
         let Some(edit) = &self.stages.edit else {
-            return pane.child(labels::STAGES_SELECT);
+            return pane.child(library::muted(labels::STAGES_SELECT, cx));
         };
         let Some((name, stages)) = edit.shapes.get(edit.shape) else {
             return pane.child(layout::loading_line(labels::STAGES_DRAFTING, cx));
@@ -829,21 +768,21 @@ impl WorkshopPage {
         }
         let header = div()
             .flex()
-            .items_center()
-            .gap_3()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .pb_2()
-            .child(theme::section_heading(name.clone()))
-            .child(div().text_color(cx.theme().muted_foreground).child(meta))
-            .child(shapes)
-            .child(div().flex_1())
-            .children(self.stages_trial_action(data, edit, cx));
+            .flex_col()
+            .gap_1()
+            .child(library::heading(
+                name.clone(),
+                Some(
+                    div()
+                        .child(shapes)
+                        .children(self.stages_trial_action(data, edit, cx)),
+                ),
+            ))
+            .child(library::muted(meta, cx));
         let stages_section = div()
             .flex()
             .flex_col()
             .gap_1()
-            .pt_2()
             .child(theme::ticket_heading(labels::STAGES))
             .child(
                 div()
@@ -1252,6 +1191,22 @@ impl WorkshopPage {
             super::tasks_room::phase_tasks_mode_label(&stage.step.task).to_owned(),
         ));
         rows.push((
+            PhaseSetting::Workbook,
+            labels::WORKBOOK_PHASE,
+            super::workbooks_room::phase_workbook_summary(
+                stage.step.workbook.as_ref(),
+                data.workbook_schemas.as_deref().unwrap_or_default(),
+            ),
+        ));
+        rows.push((
+            PhaseSetting::GlobalWorkbooks,
+            labels::WORKBOOK_PHASE_GLOBALS,
+            super::workbooks_room::phase_globals_summary(
+                &stage.step.global_workbooks,
+                data.global_workbooks.as_deref().unwrap_or_default(),
+            ),
+        ));
+        rows.push((
             PhaseSetting::Gate,
             labels::STAGES_GATE,
             gate_label(&stage.step.gate).to_owned(),
@@ -1307,6 +1262,13 @@ impl WorkshopPage {
                     PhaseSetting::Agent => self.stages_agent(data, &steps, index, cx),
                     PhaseSetting::Workspace => self.stages_workspace(stage, index, cx),
                     PhaseSetting::Tasks => self.render_phase_tasks(index, &stage.step.task, cx),
+                    PhaseSetting::Workbook => self.render_phase_workbook(index, stage.step.workbook.as_ref(), cx),
+                    PhaseSetting::GlobalWorkbooks => self.render_phase_globals(
+                        index,
+                        &stage.step.global_workbooks,
+                        matches!(stage.step.task, StageTaskSetup::Unconfigured),
+                        cx,
+                    ),
                     PhaseSetting::Gate => self.stages_gate(data, stage, index, cx),
                 };
                 list = list.child(
@@ -1587,14 +1549,14 @@ impl WorkshopPage {
                 SetAction::MoveToDrafts => {
                     dispatch_move_stage_set_to_drafts(&requests, MoveStageSetToDraftsInput { work_item_id })
                         .await
-                        .map(|output| (StagesSegment::Drafts, Some(Examined::Draft(output.draft.id))))
+                        .map(|output| Some(Examined::Draft(output.draft.id)))
                 }
                 SetAction::Archive => dispatch_archive_stage_set(&requests, ArchiveStageSetInput { work_item_id })
                     .await
-                    .map(|_| (StagesSegment::Archived, Some(Examined::Set(id)))),
+                    .map(|_| Some(Examined::Set(id))),
                 SetAction::Restore => dispatch_restore_stage_set(&requests, RestoreStageSetInput { work_item_id })
                     .await
-                    .map(|_| (StagesSegment::Sets, Some(Examined::Set(id)))),
+                    .map(|_| Some(Examined::Set(id))),
             }
         });
         cx.spawn(async move |weak, cx| {
@@ -1602,9 +1564,7 @@ impl WorkshopPage {
             let _ = weak.update(cx, |page, cx| {
                 page.stages.busy = false;
                 match result {
-                    Ok(Ok((segment, examined))) => {
-                        page.stages.segment = segment;
-                        page.stages.segment_user_chosen = true;
+                    Ok(Ok(examined)) => {
                         page.stages.edit = None;
                         page.stages.awaiting = examined.clone();
                         page.stages.examined = examined;
@@ -1667,7 +1627,6 @@ impl WorkshopPage {
                 match result {
                     Ok(Ok(Some(item))) => {
                         let saved = Examined::Set(item.to_string());
-                        page.stages.segment = StagesSegment::Sets;
                         page.stages.examined = Some(saved.clone());
                         page.stages.awaiting = Some(saved);
                         if let Some(edit) = &mut page.stages.edit {

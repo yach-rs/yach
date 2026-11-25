@@ -69,10 +69,10 @@ specta = { workspace = true }
 tray-icon = { workspace = true }
 uuid = { workspace = true }
 zeroize = { workspace = true }
-yaml_serde = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { workspace = true }
 
 [dev-dependencies]
+yaml_serde = { workspace = true }
 aves = { workspace = true, features = ["test-support"] }

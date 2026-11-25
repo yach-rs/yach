@@ -5,11 +5,11 @@ use tokio::sync::oneshot;
 
 use super::domain::DocumentsDomain;
 use super::types::{
-    BundleMatrixRow, BundleSchema, BundleSchemaAttachment, BundleSchemaId, BundleSchemaIssue, BundleSchemaRevision,
-    BundleSchemaTemplate, BundleSlot, DocumentId, DocumentSnapshot, DocumentsError, FilingAttribution, TicketBundle,
-    TicketDocument,
+    DocumentId, DocumentSnapshot, DocumentsError, FiledDocumentText, FilingAttribution, TicketBundle, TicketDocument,
+    WorkbookEntry, WorkbookSchema, WorkbookSchemaId, WorkbookSchemaRevision, WorkbookSchemaTemplate,
 };
-use crate::ticket::{ProjectId, TicketId};
+use crate::ticket::TicketId;
+use uuid::Uuid;
 
 /// Documents actor request routed over the application bus.
 pub struct DocumentsRequest {
@@ -17,7 +17,7 @@ pub struct DocumentsRequest {
     pub reply_to: oneshot::Sender<Result<DocumentsResponse, DocumentsError>>,
 }
 
-/// Bundle schema catalog operations.
+/// Ticket documents and workbook catalog operations.
 #[aves::bus_requests(marker = DocumentsDomain, context = BusRpcContext, root_error = DocumentsError, domain_error = DocumentsError)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum DocumentsRequestPayload {
@@ -38,11 +38,6 @@ pub enum DocumentsRequestPayload {
         version: i64,
         compare_with: Option<i64>,
     },
-    /// Read the project matrix over its non-archived tickets.
-    #[operation(name = "getProjectBundleMatrix", kind = "query", response = ProjectBundleMatrixRetrievedOutput, response_variant = "ProjectBundleMatrixRetrieved")]
-    GetProjectBundleMatrix { project_id: ProjectId },
-    #[serde(skip)]
-    ResolvedProjectBundleMatrix { tickets: Vec<(TicketId, String)> },
     /// File or revise a document in the caller's ticket.
     #[operation(name = "fileTicketDocument", kind = "mutation", response = TicketDocumentFiledOutput, response_variant = "TicketDocumentFiled")]
     FileTicketDocument {
@@ -58,48 +53,29 @@ pub enum DocumentsRequestPayload {
         payload: Box<DocumentsRequestPayload>,
         attribution: FilingAttribution,
     },
-    /// List schema heads.
-    #[operation(name = "listBundleSchemas", kind = "query", response = BundleSchemasListedOutput, response_variant = "BundleSchemasListed")]
-    ListBundleSchemas {},
-    /// Read a schema and its immutable revisions.
-    #[operation(name = "getBundleSchema", kind = "query", response = BundleSchemaRetrievedOutput, response_variant = "BundleSchemaRetrieved")]
-    GetBundleSchema { schema_id: BundleSchemaId },
-    /// List current project attachments.
-    #[operation(name = "listBundleSchemaAttachments", kind = "query", response = BundleSchemaAttachmentsListedOutput, response_variant = "BundleSchemaAttachmentsListed")]
-    ListBundleSchemaAttachments {},
-    /// Report informational attachment issues.
-    #[operation(name = "checkBundleSchemaEligibility", kind = "query", response = BundleSchemaEligibilityCheckedOutput, response_variant = "BundleSchemaEligibilityChecked")]
-    CheckBundleSchemaEligibility { project_id: ProjectId },
-    /// List built-in starting points.
-    #[operation(name = "listBundleSchemaTemplates", kind = "query", response = BundleSchemaTemplatesListedOutput, response_variant = "BundleSchemaTemplatesListed")]
-    ListBundleSchemaTemplates {},
-    /// Create or revise a schema.
-    #[privileged(reason = "Only the user may edit bundle schemas")]
-    #[serde(skip)]
-    #[operation(name = "saveBundleSchema", kind = "mutation", response = BundleSchemaSavedOutput, response_variant = "BundleSchemaSaved")]
-    SaveBundleSchema {
-        id: Option<BundleSchemaId>,
+    /// List workbook schemas: the entry kinds ticket workbooks hold.
+    #[operation(name = "listWorkbookSchemas", kind = "query", response = WorkbookSchemasListedOutput, response_variant = "WorkbookSchemasListed")]
+    ListWorkbookSchemas {},
+    /// Read a workbook schema and its immutable revisions.
+    #[operation(name = "getWorkbookSchema", kind = "query", response = WorkbookSchemaRetrievedOutput, response_variant = "WorkbookSchemaRetrieved")]
+    GetWorkbookSchema { schema_id: WorkbookSchemaId },
+    /// List built-in starting points for workbook schemas.
+    #[operation(name = "listWorkbookSchemaTemplates", kind = "query", response = WorkbookSchemaTemplatesListedOutput, response_variant = "WorkbookSchemaTemplatesListed")]
+    ListWorkbookSchemaTemplates {},
+    /// Create (omit id) or revise a workbook schema.
+    #[operation(name = "saveWorkbookSchema", kind = "mutation", response = WorkbookSchemaSavedOutput, response_variant = "WorkbookSchemaSaved")]
+    SaveWorkbookSchema {
+        id: Option<WorkbookSchemaId>,
         name: String,
-        slots: Vec<BundleSlot>,
+        entries: Vec<WorkbookEntry>,
     },
-    /// Select the schema for new tickets in a project.
-    #[privileged(reason = "Only the user may change project bundle schemas")]
-    #[serde(skip)]
-    #[operation(name = "applyBundleSchemaToProject", kind = "mutation", response = BundleSchemaAppliedOutput, response_variant = "BundleSchemaApplied")]
-    ApplyBundleSchemaToProject {
-        project_id: ProjectId,
-        schema_id: BundleSchemaId,
+    /// Return the current text of every document filed in a ticket's workbook when the ticket's workbook id is
+    /// among the given ids; otherwise nothing.
+    #[operation(name = "resolveTicketWorkbook", kind = "query", response = TicketWorkbookResolvedOutput, response_variant = "TicketWorkbookResolved")]
+    ResolveTicketWorkbook {
+        ticket_id: TicketId,
+        workbook_ids: Vec<Uuid>,
     },
-    /// Remove a project's selection.
-    #[privileged(reason = "Only the user may change project bundle schemas")]
-    #[serde(skip)]
-    #[operation(name = "detachBundleSchema", kind = "mutation", response = BundleSchemaDetachedOutput, response_variant = "BundleSchemaDetached")]
-    DetachBundleSchema { project_id: ProjectId },
-    /// Archive or restore a schema.
-    #[privileged(reason = "Only the user may archive bundle schemas")]
-    #[serde(skip)]
-    #[operation(name = "setBundleSchemaArchived", kind = "mutation", response = BundleSchemaArchiveChangedOutput, response_variant = "BundleSchemaArchiveChanged")]
-    SetBundleSchemaArchived { schema_id: BundleSchemaId, archived: bool },
 }
 
 #[expect(
@@ -108,8 +84,8 @@ pub enum DocumentsRequestPayload {
 )]
 mod responses {
     use super::{
-        BundleMatrixRow, BundleSchema, BundleSchemaAttachment, BundleSchemaIssue, BundleSchemaRevision,
-        BundleSchemaTemplate, DocumentId, DocumentSnapshot, TicketBundle, TicketDocument,
+        DocumentId, DocumentSnapshot, FiledDocumentText, TicketBundle, TicketDocument, WorkbookSchema,
+        WorkbookSchemaRevision, WorkbookSchemaTemplate,
     };
     use serde::{Deserialize, Serialize};
 
@@ -127,48 +103,33 @@ mod responses {
             version: DocumentSnapshot,
             compare_with: Option<DocumentSnapshot>,
         },
-        ProjectBundleMatrixRetrieved {
-            rows: Vec<BundleMatrixRow>,
-        },
         TicketDocumentFiled {
             document_id: DocumentId,
             version: i64,
         },
-        BundleSchemasListed {
-            schemas: Vec<BundleSchema>,
+        WorkbookSchemasListed {
+            schemas: Vec<WorkbookSchema>,
         },
-        BundleSchemaRetrieved {
-            schema: BundleSchema,
-            revisions: Vec<BundleSchemaRevision>,
+        WorkbookSchemaRetrieved {
+            schema: WorkbookSchema,
+            revisions: Vec<WorkbookSchemaRevision>,
         },
-        BundleSchemaAttachmentsListed {
-            attachments: Vec<BundleSchemaAttachment>,
+        WorkbookSchemaTemplatesListed {
+            templates: Vec<WorkbookSchemaTemplate>,
         },
-        BundleSchemaEligibilityChecked {
-            issues: Vec<BundleSchemaIssue>,
+        WorkbookSchemaSaved {
+            schema: WorkbookSchema,
         },
-        BundleSchemaTemplatesListed {
-            templates: Vec<BundleSchemaTemplate>,
-        },
-        BundleSchemaSaved {
-            schema: BundleSchema,
-        },
-        BundleSchemaApplied {
-            attachment: BundleSchemaAttachment,
-        },
-        BundleSchemaDetached {},
-        BundleSchemaArchiveChanged {
-            schema: BundleSchema,
+        TicketWorkbookResolved {
+            documents: Vec<FiledDocumentText>,
         },
     }
 }
 
 pub use responses::{
-    BundleSchemaAppliedOutput, BundleSchemaArchiveChangedOutput, BundleSchemaAttachmentsListedOutput,
-    BundleSchemaDetachedOutput, BundleSchemaEligibilityCheckedOutput, BundleSchemaRetrievedOutput,
-    BundleSchemaSavedOutput, BundleSchemaTemplatesListedOutput, BundleSchemasListedOutput, DocumentsResponse,
-    ProjectBundleMatrixRetrievedOutput, TicketBundleRetrievedOutput, TicketDocumentFiledOutput,
-    TicketDocumentRetrievedOutput, TicketDocumentVersionsReadOutput,
+    DocumentsResponse, TicketBundleRetrievedOutput, TicketDocumentFiledOutput, TicketDocumentRetrievedOutput,
+    TicketDocumentVersionsReadOutput, TicketWorkbookResolvedOutput, WorkbookSchemaRetrievedOutput,
+    WorkbookSchemaSavedOutput, WorkbookSchemaTemplatesListedOutput, WorkbookSchemasListedOutput,
 };
 
 /// Outbound bundle changes.
@@ -177,6 +138,6 @@ pub enum DocumentsBroadcast {
     DocumentsChanged {
         ticket_id: TicketId,
     },
-    /// Bundle schema catalog or attachment changed.
-    BundleSchemaCatalogChanged,
+    /// The workbook schema catalog changed.
+    WorkbookCatalogChanged,
 }

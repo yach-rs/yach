@@ -47,7 +47,8 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for TaskDomain {
                 .expect("Task requires a configuration directory.")
                 .0
                 .clone();
-            let future = handle::new(facade.bus_mut(), config_dir);
+            let context = facade.root_context().clone();
+            let future = handle::new(facade.bus_mut(), config_dir, context);
             Box::pin(async move {
                 let handler = future.await;
                 tokio::spawn(async move { handler.run().await });

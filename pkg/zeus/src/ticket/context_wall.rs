@@ -1,16 +1,17 @@
-use gpui::{Context, EventEmitter, IntoElement, ParentElement as _, Render, Styled as _, Task, Window, div};
+use gpui::{Context, EventEmitter, IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window, div};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::ButtonVariants as _};
 use hades::documents::{
-    BundlePinState, DocumentSummary, DocumentsBroadcast, GetTicketBundleInput, GetTicketDocumentInput,
-    ReadTicketDocumentVersionsInput, TicketBundle, dispatch_get_ticket_bundle, dispatch_get_ticket_document,
-    dispatch_read_ticket_document_versions,
+    BundlePinState, DocumentSummary, GetTicketDocumentInput, ReadTicketDocumentVersionsInput, TicketBundle,
+    dispatch_get_ticket_document, dispatch_read_ticket_document_versions,
 };
 use hades::ticket::TicketId;
-use hades::utils::events::YachBroadcast;
+use hermes::Scope;
 
 use super::context_reader::Reader;
 use crate::application::shell::services::DomainServices;
 use crate::components::Button;
+use crate::components::project_store::ProjectStore;
+use crate::components::task_workbooks::stored_bundle;
 use crate::labels::ticket as labels;
 
 pub(super) enum ContextEvent {
@@ -34,34 +35,15 @@ pub(super) struct ContextWall {
     expanded: Option<hades::documents::DocumentId>,
     flyover: bool,
     breakdown: bool,
-    _watch: Task<()>,
+    _watch: Option<Subscription>,
 }
 
 impl EventEmitter<ContextEvent> for ContextWall {}
 
 impl ContextWall {
     pub(super) fn new(ticket_id: TicketId, domains: DomainServices, cx: &mut Context<Self>) -> Self {
-        let mut events = domains.subscribe();
-        let watched = ticket_id.clone();
-        let watch = cx.spawn(async move |weak, cx| {
-            loop {
-                let refresh = match events.recv().await {
-                    Ok(YachBroadcast::Documents(DocumentsBroadcast::DocumentsChanged { ticket_id })) => {
-                        ticket_id == watched
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                    _ => false,
-                };
-                if refresh
-                    && weak
-                        .update(cx, |view: &mut Self, cx| view.refresh(cx))
-                        .is_err()
-                {
-                    break;
-                }
-            }
-        });
+        // The store holds the ticket's documents and announces the ticket when they change.
+        let watch = ProjectStore::watch_ticket(&ticket_id, cx, |view: &mut Self, cx| view.refresh(cx));
         let mut view = Self {
             ticket_id,
             domains,
@@ -99,27 +81,50 @@ impl ContextWall {
         reader.snapshot = None;
         reader.comparison = None;
         reader.failed = false;
-        let requests = self.domains.requests.clone();
+        let store = self.domains.store.clone();
         let ticket_id = self.ticket_id.clone();
         let task = self.domains.runtime.spawn(async move {
-            let document = dispatch_get_ticket_document(
-                &requests,
-                GetTicketDocumentInput {
-                    ticket_id: ticket_id.clone(),
-                    document_id: id,
-                },
-            )
-            .await;
-            let snapshots = dispatch_read_ticket_document_versions(
-                &requests,
-                ReadTicketDocumentVersionsInput {
-                    ticket_id,
-                    document_id: id,
-                    version,
-                    compare_with,
-                },
-            )
-            .await;
+            // One held answer per document, and one per pair of versions read from it.
+            let document_key = id.0.to_string();
+            let mut versions_key = document_key.clone();
+            for part in [Some(version), compare_with] {
+                versions_key.push('/');
+                if let Some(part) = part {
+                    versions_key.push_str(&part.to_string());
+                }
+            }
+            let document = store
+                .query(Scope::Ticket, &ticket_id.0, &document_key, |requests| {
+                    let ticket_id = ticket_id.clone();
+                    async move {
+                        dispatch_get_ticket_document(
+                            &requests,
+                            GetTicketDocumentInput {
+                                ticket_id,
+                                document_id: id,
+                            },
+                        )
+                        .await
+                    }
+                })
+                .await;
+            let snapshots = store
+                .query(Scope::Ticket, &ticket_id.0, &versions_key, |requests| {
+                    let ticket_id = ticket_id.clone();
+                    async move {
+                        dispatch_read_ticket_document_versions(
+                            &requests,
+                            ReadTicketDocumentVersionsInput {
+                                ticket_id,
+                                document_id: id,
+                                version,
+                                compare_with,
+                            },
+                        )
+                        .await
+                    }
+                })
+                .await;
             (document, snapshots)
         });
         cx.spawn(async move |weak, cx| {
@@ -131,9 +136,9 @@ impl ContextWall {
                 }
                 match result {
                     Ok((Ok(document), Ok(snapshots))) => {
-                        reader.document = Some(document.document);
-                        reader.snapshot = Some(snapshots.version);
-                        reader.comparison = snapshots.compare_with;
+                        reader.document = Some(document.document.clone());
+                        reader.snapshot = Some(snapshots.version.clone());
+                        reader.comparison = snapshots.compare_with.clone();
                     }
                     _ => reader.failed = true,
                 }
@@ -150,12 +155,12 @@ impl ContextWall {
         }
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
-        let requests = self.domains.requests.clone();
+        let store = self.domains.store.clone();
         let ticket_id = self.ticket_id.clone();
         let task = self
             .domains
             .runtime
-            .spawn(async move { dispatch_get_ticket_bundle(&requests, GetTicketBundleInput { ticket_id }).await });
+            .spawn(async move { stored_bundle(&store, &ticket_id).await });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |view, cx| {
@@ -163,7 +168,7 @@ impl ContextWall {
                     return;
                 }
                 view.load = match result {
-                    Ok(Ok(output)) => Load::Ready(output.bundle),
+                    Ok(Some(bundle)) => Load::Ready(bundle),
                     _ => Load::Failed,
                 };
                 cx.notify();

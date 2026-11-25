@@ -3,9 +3,9 @@ use std::{collections::HashMap, sync::Arc};
 use corv::DiscussSessionId;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AppContext as _, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathPromptOptions, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    Window, div, px,
+    AppContext as _, Context, Div, ElementId, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    ParentElement as _, PathPromptOptions, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, px,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, button::ButtonVariants as _, tooltip::Tooltip,
@@ -17,11 +17,9 @@ use crate::components::frame::cycled;
 use crate::components::marks::{MarkState, ticket_mark_state};
 use crate::components::masthead::Masthead;
 use crate::ticket::just_do_it::SeededCompletion;
-use hades::project::{
-    CreateProjectInput, Project, ProjectExecutionRecord, ProjectMachineKind, dispatch_create_project,
-};
+use hades::project::{CreateProjectInput, Project, ProjectMachineKind, dispatch_create_project};
 use hades::ticket::ProjectId;
-use hades::ticket::{ListTicketViewsInput, TicketId, TicketState, dispatch_list_ticket_views};
+use hades::ticket::{TicketId, TicketState};
 use {
     crate::application::shell::services::DomainServices, crate::components::Button,
     crate::components::layout::page_header, crate::components::project_store::ProjectStore,
@@ -60,16 +58,8 @@ pub(crate) struct Dashboard {
     /// The project collection shown.
     machine_kind: ProjectMachineKind,
     failed: bool,
-    generation: u64,
     pub(crate) order: Vec<TicketId>,
-    pub(crate) order_generation: u64,
-    pub(crate) order_loading: bool,
-    pub(crate) order_dirty: bool,
-    pub(crate) order_writing: bool,
-    pub(crate) order_ready: bool,
     pub(crate) order_read_failed: bool,
-    pub(crate) order_write_failed: Option<ProjectId>,
-    pub(crate) focus: HashMap<TicketId, FocusHandle>,
     pub(crate) row_errors: HashMap<TicketId, &'static str>,
     pub(crate) selected_project: Option<ProjectId>,
     masthead: Entity<Masthead>,
@@ -77,39 +67,30 @@ pub(crate) struct Dashboard {
     _build_box_events: Option<Subscription>,
     build_box_project: Option<(ProjectId, String)>,
     reset_build_box: bool,
-    pub(crate) landing_records: Option<(ProjectId, Result<Vec<ProjectExecutionRecord>, ()>)>,
-    pub(crate) landing_loading: bool,
-    pub(crate) landing_dirty: bool,
-    pub(crate) landing_generation: u64,
     adding: bool,
     add_failed: Option<String>,
-    _watch: Option<Task<()>>,
     _project_store: Option<Subscription>,
+    _tickets_unit: Option<Subscription>,
+    /// Follows the selected project's unit of the store: its masthead figures and ticket order.
+    _project_unit: Option<Subscription>,
+    unit_project: Option<ProjectId>,
 }
 
 impl EventEmitter<DashboardEvent> for Dashboard {}
 
 impl Dashboard {
     pub(crate) fn with_domains(domains: Option<DomainServices>, cx: &mut Context<Self>) -> Self {
-        let watch = domains.as_ref().map(|domains| {
-            let mut updates = domains.generation();
-            cx.spawn(async move |weak, cx| {
-                while updates.changed().await.is_ok() {
-                    if weak
-                        .update(cx, |view: &mut Self, cx| view.refresh(cx))
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            })
-        });
-        let masthead = cx.new(|_| Masthead::new(domains.clone()));
         let store = ProjectStore::global(cx);
+        let masthead = cx.new(|_| Masthead::new(domains.clone()));
         let projects = store
             .as_ref()
             .and_then(|store| store.read(cx).projects().cloned());
         // The shared store owns the project list; the dashboard follows each new read.
+        // Tickets come from the store too: any ticket change is taken from it without a read.
+        let tickets_unit = ProjectStore::watch_tickets(cx, |view: &mut Self, cx| {
+            view.sync_tickets(cx);
+            cx.notify();
+        });
         let project_store = store.map(|store| {
             cx.observe(&store, |view: &mut Self, store, cx| {
                 view.projects = store.read(cx).projects().cloned();
@@ -123,16 +104,8 @@ impl Dashboard {
             projects,
             machine_kind: ProjectMachineKind::UserRepository,
             failed: false,
-            generation: 0,
             order: Vec::new(),
-            order_generation: 0,
-            order_loading: false,
-            order_dirty: false,
-            order_writing: false,
-            order_ready: false,
             order_read_failed: false,
-            order_write_failed: None,
-            focus: HashMap::new(),
             row_errors: HashMap::new(),
             selected_project: None,
             masthead,
@@ -140,14 +113,12 @@ impl Dashboard {
             _build_box_events: None,
             build_box_project: None,
             reset_build_box: false,
-            landing_records: None,
-            landing_loading: false,
-            landing_dirty: false,
-            landing_generation: 0,
             adding: false,
             add_failed: None,
-            _watch: watch,
             _project_store: project_store,
+            _tickets_unit: tickets_unit,
+            _project_unit: None,
+            unit_project: None,
         };
         dashboard.refresh(cx);
         dashboard
@@ -162,7 +133,6 @@ impl Dashboard {
                 self.selected_project = None;
                 cx.emit(DashboardEvent::ProjectSelected(None));
                 self.sync_masthead(cx);
-                self.refresh_landings(cx);
                 self.refresh_order(cx);
             }
             self.sync_selection(cx);
@@ -348,7 +318,6 @@ impl Dashboard {
             self.selected_project = next.clone();
             self.reset_build_box = true;
             cx.emit(DashboardEvent::ProjectSelected(next));
-            self.refresh_landings(cx);
             self.refresh_order(cx);
         }
         self.sync_masthead(cx);
@@ -360,7 +329,6 @@ impl Dashboard {
             self.reset_build_box = true;
             cx.emit(DashboardEvent::ProjectSelected(Some(id)));
             self.sync_masthead(cx);
-            self.refresh_landings(cx);
             self.refresh_order(cx);
         }
         cx.notify();
@@ -394,6 +362,22 @@ impl Dashboard {
     }
 
     fn sync_masthead(&mut self, cx: &mut Context<Self>) {
+        if self.unit_project != self.selected_project {
+            self.unit_project = self.selected_project.clone();
+            self._project_unit = self
+                .selected_project
+                .clone()
+                .zip(ProjectStore::global(cx))
+                .map(|(id, store)| {
+                    let unit = store.update(cx, |store, cx| store.project_unit(&id.0, cx));
+                    cx.observe(&unit, |view: &mut Self, _, cx| {
+                        view.masthead
+                            .update(cx, |masthead, cx| masthead.store_changed(cx));
+                        view.refresh_order(cx);
+                        cx.notify();
+                    })
+                });
+        }
         let project = self.selected_project_record();
         self.masthead
             .update(cx, |masthead, cx| masthead.set_project(project, cx));
@@ -496,57 +480,38 @@ impl Dashboard {
         .detach();
     }
 
+    /// Shows what the store holds: the masthead figures, the ticket order and the tickets.
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         self.masthead
             .update(cx, |masthead, cx| masthead.refresh(cx));
-        self.refresh_landings(cx);
-        self.refresh_order(cx);
+        self.sync_tickets(cx);
+    }
+
+    /// Takes the tickets from the store, which already holds them.
+    fn sync_tickets(&mut self, cx: &mut Context<Self>) {
         let Some(domains) = &self.domains else {
             self.failed = true;
             return;
         };
-        self.generation = self.generation.wrapping_add(1);
-        let generation = self.generation;
-        let requests = domains.requests.clone();
-        let task = domains.runtime.spawn(async move {
-            let tickets = dispatch_list_ticket_views(&requests, ListTicketViewsInput { project_id: None })
-                .await
-                .map_err(|_| ())?
-                .tickets;
-            Ok::<_, ()>(
-                tickets
+        match domains.store.tickets() {
+            Some(Ok(tickets)) => {
+                let rows = tickets
                     .into_iter()
-                    .map(|view| TicketRow { view })
-                    .collect::<Vec<_>>(),
-            )
-        });
-        cx.spawn(async move |weak, cx| {
-            let result = task.await;
-            let _ = weak.update(cx, |view, cx| {
-                if view.generation != generation {
-                    return;
-                }
-                match result {
-                    Ok(Ok(tickets)) => {
-                        view.focus
-                            .retain(|id, _| tickets.iter().any(|ticket| &ticket.view.ticket.id == id));
-                        view.row_errors
-                            .retain(|id, _| tickets.iter().any(|ticket| &ticket.view.ticket.id == id));
-                        for ticket in &tickets {
-                            view.focus
-                                .entry(ticket.view.ticket.id.clone())
-                                .or_insert_with(|| cx.focus_handle());
-                        }
-                        view.tickets = Some(tickets);
-                        view.refresh_order(cx);
-                        view.failed = false;
-                    }
-                    _ => view.failed = true,
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+                    .map(|ticket| TicketRow { view: ticket.view })
+                    .collect();
+                self.apply_tickets(rows, cx);
+            }
+            Some(Err(())) => self.failed = true,
+            None => self.refresh_order(cx),
+        }
+    }
+
+    fn apply_tickets(&mut self, tickets: Vec<TicketRow>, cx: &mut Context<Self>) {
+        self.row_errors
+            .retain(|id, _| tickets.iter().any(|ticket| &ticket.view.ticket.id == id));
+        self.tickets = Some(tickets);
+        self.refresh_order(cx);
+        self.failed = false;
     }
 }
 

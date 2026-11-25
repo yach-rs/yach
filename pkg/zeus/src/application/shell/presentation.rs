@@ -1,7 +1,7 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, Window, div,
-    px, svg,
+    AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, StyleRefinement,
+    Styled as _, Window, div, px, svg,
 };
 use gpui_kit::component::{ActiveTheme as _, button::ButtonVariants as _};
 
@@ -89,7 +89,7 @@ impl YachUserInterface {
                         .bg(muted)
                         .border_t_1()
                         .border_color(border)
-                        .when_some(self.status_bar.clone(), |slot, bar| slot.child(bar)),
+                        .when_some(self.status_bar.clone(), |slot, bar| slot.child(bar.cached(full()))),
                 )
             })
             .into_any_element()
@@ -167,19 +167,19 @@ impl YachUserInterface {
             .child(match self.workspace {
                 Workspace::Dashboard => div()
                     .size_full()
-                    .child(self.dashboard.clone())
+                    .child(self.dashboard.clone().cached(full()))
                     .into_any_element(),
                 Workspace::Chat => div()
                     .size_full()
-                    .when_some(self.chat.clone(), |this, chat| this.child(chat))
+                    .when_some(self.chat.clone(), |this, chat| this.child(chat.cached(full())))
                     .into_any_element(),
                 Workspace::Project => div()
                     .size_full()
-                    .when_some(self.project_view.clone(), |this, page| this.child(page))
+                    .when_some(self.project_view.clone(), |this, page| this.child(page.cached(full())))
                     .into_any_element(),
                 Workspace::Ticket => div()
                     .size_full()
-                    .when_some(self.ticket_page.clone(), |this, page| this.child(page))
+                    .when_some(self.ticket_page.clone(), |this, page| this.child(page.cached(full())))
                     .when(self.ticket_page.is_none(), |this| this.child(labels::NO_TICKET))
                     .into_any_element(),
                 Workspace::Terminal => div()
@@ -188,11 +188,11 @@ impl YachUserInterface {
                     .into_any_element(),
                 Workspace::Workshop => div()
                     .size_full()
-                    .when_some(self.workshop.clone(), |this, page| this.child(page))
+                    .when_some(self.workshop.clone(), |this, page| this.child(page.cached(full())))
                     .into_any_element(),
                 Workspace::Reports => div()
                     .size_full()
-                    .when_some(self.reports.clone(), |this, page| this.child(page))
+                    .when_some(self.reports.clone(), |this, page| this.child(page.cached(full())))
                     .into_any_element(),
                 Workspace::Welcome => div().into_any_element(),
             })
@@ -298,4 +298,10 @@ pub(crate) fn launch_splash(
         .child(body)
         .child(strip)
         .into_any_element()
+}
+
+/// Layout of a retained page or bar drawn as a cached view: it fills its slot, so a frame in which
+/// only another view changed reuses its last drawing.
+fn full() -> StyleRefinement {
+    StyleRefinement::default().size_full()
 }

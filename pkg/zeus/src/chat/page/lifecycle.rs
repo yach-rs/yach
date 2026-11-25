@@ -6,21 +6,18 @@ use std::{
 
 use aves::bus::BusRpcContext;
 use corv::{
-    DiscussConfigOption, DiscussSessionId, DiscussSessionInfo, DiscussSessionSetup, GetConfigOptionsInput,
-    GetSessionModesInput, ListProvidersInput, ListSessionsInput, LoadSessionInput, NewSessionInput, RemoveSessionInput,
-    RenameSessionInput, SetConfigOptionInput, dispatch_get_config_options, dispatch_get_session_modes,
-    dispatch_list_providers, dispatch_list_sessions, dispatch_load_session, dispatch_remove_session,
-    dispatch_rename_session, dispatch_set_config_option,
+    DiscussConfigOption, DiscussSessionId, DiscussSessionInfo, DiscussSessionSetup, DiscussTranscriptPage,
+    GetConfigOptionsInput, GetSessionModesInput, ListProvidersInput, ListSessionsInput, LoadSessionInput,
+    NewSessionInput, RemoveSessionInput, RenameSessionInput, SetConfigOptionInput, dispatch_get_config_options,
+    dispatch_get_session_modes, dispatch_list_providers, dispatch_list_sessions, dispatch_load_session,
+    dispatch_remove_session, dispatch_rename_session, dispatch_set_config_option,
 };
 use gpui::{AppContext as _, Context, VisualContext as _, Window};
 use tokio::{runtime::Handle, sync::watch};
 
 use crate::utils::bus_watch::watch_bridge_with;
 use hades::project::{ListSonyaScopeSessionsInput, SonyaScope, dispatch_list_sonya_scope_sessions};
-use hades::ticket::{
-    ListArchivedTicketSessionsInput, ListTicketViewsInput, dispatch_list_archived_ticket_sessions,
-    dispatch_list_ticket_views,
-};
+use hades::ticket::{ListArchivedTicketSessionsInput, dispatch_list_archived_ticket_sessions};
 
 use super::agent_menu::load_team_leaders;
 use super::{ChatPage, ConfigOptionsLoad, ProviderLoad, SessionListLoad, SessionSurface};
@@ -31,14 +28,17 @@ use hades::{
         remove_chat_session_settings, save_provider_agent, save_provider_model_effort,
     },
 };
-use hermes::{BridgeError, DiscussBridge};
+use hermes::{BridgeError, DiscussBridge, Scope};
 use {
-    crate::application::shell::services::DomainServices, crate::chat::transcript::HistoryLoad,
+    crate::application::shell::services::DomainServices, crate::chat::transcript::EarlierHistory,
+    crate::chat::transcript::HistoryLoad, crate::chat::view_model::decode_persisted,
     crate::components::project_store::ProjectStore, crate::labels::chat as labels,
     crate::settings::store::AssistantReadingSettings,
 };
 
 /// Attempts to select a Yach team leader after writing its files, while the provider picks them up.
+/// How many saved transcript entries the chat asks Corv for at a time.
+const HISTORY_PAGE: u32 = 200;
 const TEAM_SELECT_RETRIES: usize = 3;
 const TEAM_SELECT_DELAY: Duration = Duration::from_secs(1);
 
@@ -106,7 +106,13 @@ impl ChatPage {
     ) -> Self {
         let bridge_watch = watch_bridge_with(&bridge, cx, |page, cx| page.bridge_changed(cx));
         let project_store =
-            ProjectStore::global(cx).map(|store| cx.observe(&store, |page: &mut Self, _, cx| page.load_sessions(cx)));
+            ProjectStore::global(cx).map(|store| cx.observe(&store, |page: &mut Self, _, cx| page.read_sessions(cx)));
+        let tickets_unit = ProjectStore::watch_tickets(cx, |page: &mut Self, cx| {
+            page.sync_ticket_links(cx);
+            cx.notify();
+        });
+        // The store holds the session list and announces when it may have changed.
+        let sessions_unit = ProjectStore::watch_sessions(cx, |page: &mut Self, cx| page.read_sessions(cx));
         let surface = SessionSurface::new(bridge.clone(), runtime.clone(), bus.clone(), assistant_reading, cx);
         let mut page = Self {
             bridge,
@@ -118,6 +124,9 @@ impl ChatPage {
             observed_provider_names: HashSet::new(),
             observed_ready_generations: HashMap::new(),
             session_revisions: HashMap::new(),
+            session_facts: HashMap::new(),
+            runtime_providers: Vec::new(),
+            bridge_issue: None,
             active_transcript_sessions: HashSet::new(),
             sessions: SessionListLoad::Loading,
             tabs: super::tabs::TabState::default(),
@@ -136,6 +145,7 @@ impl ChatPage {
             embedded_read_only: false,
             composer_window: None,
             histories: HashMap::new(),
+            earlier_history: HashMap::new(),
             transcripts: HashMap::new(),
             transcript_controls: HashMap::new(),
             transcript_panes: HashMap::new(),
@@ -195,6 +205,8 @@ impl ChatPage {
             approve_error: None,
             _bridge_watch: bridge_watch,
             _project_store: project_store,
+            _tickets_unit: tickets_unit,
+            _sessions_unit: sessions_unit,
         };
         page.load_providers(cx);
         page.load_sessions(cx);
@@ -370,7 +382,36 @@ impl ChatPage {
         self.load_sessions(cx);
     }
 
+    /// Takes each phase session's ticket from the store.
+    fn sync_ticket_links(&mut self, _: &mut Context<Self>) {
+        let tickets = self
+            .workshop_domains
+            .as_ref()
+            .and_then(|domains| domains.store.tickets());
+        if let Some(Ok(tickets)) = tickets {
+            self.session_links = super::header::session_links(tickets.into_iter().map(|ticket| ticket.view).collect());
+        }
+    }
+
+    /// Reads the conversations list anew after this page changed it, or when asked to retry: the store's
+    /// held sessions are asked for again.
     pub(super) fn load_sessions(&mut self, cx: &mut Context<Self>) {
+        if let Some(domains) = &self.workshop_domains {
+            domains.store.invalidate(Scope::Sessions, "");
+        }
+        self.read_sessions(cx);
+    }
+
+    /// Shows the conversations list the store holds.
+    fn read_sessions(&mut self, cx: &mut Context<Self>) {
+        let Some(store) = self
+            .workshop_domains
+            .as_ref()
+            .map(|domains| domains.store.clone())
+        else {
+            return;
+        };
+        self.sync_ticket_links(cx);
         self.sessions_generation = self.sessions_generation.wrapping_add(1);
         let generation = self.sessions_generation;
         // A loaded list stays on screen while it reloads.
@@ -380,35 +421,42 @@ impl ChatPage {
         let bus = self.bus.clone();
         let runtime = self.runtime.clone();
         let config_dir = self.config_dir.clone();
-        let projects = ProjectStore::global(cx).and_then(|store| store.read(cx).projects().cloned());
+        let projects = store.projects();
         let task = runtime.spawn(async move {
-            let sessions = dispatch_list_sessions(&bus, ListSessionsInput {}).await;
+            let sessions = store
+                .query(Scope::Sessions, "", "", |bus| async move {
+                    dispatch_list_sessions(&bus, ListSessionsInput {}).await
+                })
+                .await;
             let builtin = hades::project::list_builtin_agent_sessions(&config_dir)
                 .await
                 .ok();
             let leaders = load_team_leaders(&bus).await;
-            let associations = dispatch_list_sonya_scope_sessions(&bus, ListSonyaScopeSessionsInput {}).await;
-            // Ticket views name each stage's session; a failed read only leaves sessions unlinked.
-            let tickets = dispatch_list_ticket_views(&bus, ListTicketViewsInput { project_id: None }).await;
+            let associations = store
+                .query(Scope::Sessions, "", "", |bus| async move {
+                    dispatch_list_sonya_scope_sessions(&bus, ListSonyaScopeSessionsInput {}).await
+                })
+                .await;
             let image_dirs = load_provider_image_dirs(&bus).await;
             // A failed read keeps the previous set rather than showing archived chats again.
-            let archived = dispatch_list_archived_ticket_sessions(&bus, ListArchivedTicketSessionsInput {})
+            let archived = store
+                .query(Scope::Sessions, "", "", |bus| async move {
+                    dispatch_list_archived_ticket_sessions(&bus, ListArchivedTicketSessionsInput {}).await
+                })
                 .await
                 .ok()
-                .map(|output| output.session_ids.into_iter().collect::<HashSet<_>>());
+                .map(|output| output.session_ids.iter().copied().collect::<HashSet<_>>());
             (
                 sessions,
-                tickets.ok().map(|output| output.tickets),
                 image_dirs.ok(),
-                associations.ok().map(|output| output.sessions),
+                associations.ok().map(|output| output.sessions.clone()),
                 projects.and_then(Result::ok),
                 archived,
                 (builtin, leaders),
             )
         });
         cx.spawn(async move |weak, app| {
-            if let Ok((result, tickets, image_dirs, associations, projects, archived, (builtin, leaders))) = task.await
-            {
+            if let Ok((result, image_dirs, associations, projects, archived, (builtin, leaders))) = task.await {
                 let _ = weak.update(app, |this, cx| {
                     if this.sessions_generation != generation {
                         return;
@@ -423,9 +471,6 @@ impl ChatPage {
                     if let Some(image_dirs) = image_dirs {
                         this.image_dirs = image_dirs;
                     }
-                    if let Some(tickets) = tickets {
-                        this.session_links = super::header::session_links(tickets);
-                    }
                     if let (Some(associations), Some(projects)) = (associations, projects) {
                         this.project_links = associations
                             .into_iter()
@@ -439,7 +484,7 @@ impl ChatPage {
                             .collect();
                     }
                     this.sessions = match result {
-                        Ok(output) => SessionListLoad::Ready(this.listed(output.sessions)),
+                        Ok(output) => SessionListLoad::Ready(this.listed(output.sessions.clone())),
                         Err(error) => SessionListLoad::Failed(Arc::new(error)),
                     };
                     this.restore_selected_tab(cx);
@@ -713,10 +758,21 @@ impl ChatPage {
         let runtime = self.runtime.clone();
         let task = runtime.spawn(async move {
             let settings = load_chat_provider_settings(&bus).await;
-            let loaded = dispatch_load_session(&bus, LoadSessionInput { discuss_session_id: id }).await;
+            let loaded = dispatch_load_session(
+                &bus,
+                LoadSessionInput {
+                    discuss_session_id: id,
+                    page: Some(DiscussTranscriptPage {
+                        part_limit: HISTORY_PAGE,
+                        before: None,
+                    }),
+                },
+            )
+            .await;
             match loaded {
                 Err(error) => Err(error),
                 Ok(output) => {
+                    let decoded = decode_persisted(&output.turns);
                     // A harness-driven session stays with the harness; attaching here would fight it.
                     let harness = bridge.is_harness_driven(id).await;
                     let mut reconnect_session = output.session.clone();
@@ -730,7 +786,7 @@ impl ChatPage {
                             .reconnect_saved_session(&bus, id, &reconnect_session)
                             .await
                     };
-                    Ok((output, generation, recovery_error, harness, settings))
+                    Ok((output, decoded, generation, recovery_error, harness, settings))
                 }
             }
         });
@@ -743,7 +799,7 @@ impl ChatPage {
                     this.with_session_state(id, cx, |this, cx| {
                         this.history_requests.remove(&id);
                         match result {
-                            Ok((output, reconnect_generation, reconnect_error, harness, settings)) => {
+                            Ok((output, decoded, reconnect_generation, reconnect_error, harness, settings)) => {
                                 if reconnect_generation.is_some_and(|generation| {
                                     this.bridge
                                         .session_snapshot(id)
@@ -772,7 +828,6 @@ impl ChatPage {
                                 } else {
                                     this.harness_driven.remove(&id);
                                 }
-                                let bounded_window = output.turns.len() == 10;
                                 let turn_count = output.turns.len();
                                 if let Some(composer) = this.composers.get(&id) {
                                     composer
@@ -780,15 +835,26 @@ impl ChatPage {
                                         .update(cx, |view, cx| view.merge_retained_subagents(output.subagents, cx));
                                 }
                                 this.replace_session_info(output.session);
-                                this.transcripts
-                                    .entry(id)
-                                    .or_default()
-                                    .refresh_persisted(id, &output.turns);
+                                let transcript = this.transcripts.entry(id).or_default();
+                                transcript.apply_persisted(id, decoded);
+                                let bounded_window = output.earlier.is_none()
+                                    && transcript
+                                        .oldest_persisted_position()
+                                        .is_some_and(|position| position > 0);
+                                match output.earlier {
+                                    Some(cursor) => this.earlier_history.insert(id, cursor),
+                                    None => this.earlier_history.remove(&id),
+                                };
                                 this.histories.insert(
                                     id,
                                     HistoryLoad::Ready {
                                         turn_count,
                                         bounded_window,
+                                        earlier: if output.earlier.is_some() {
+                                            EarlierHistory::Available
+                                        } else {
+                                            EarlierHistory::None
+                                        },
                                     },
                                 );
                                 if let Some(error) = reconnect_error {
@@ -831,6 +897,90 @@ impl ChatPage {
                     }
                 });
             }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Loads the page of saved history before what `id` shows and puts it above; one page at a time.
+    pub(super) fn load_earlier(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
+        let Some(cursor) = self.earlier_history.get(&id).copied() else {
+            return;
+        };
+        let Some(HistoryLoad::Ready {
+            turn_count,
+            earlier: EarlierHistory::Available,
+            ..
+        }) = self.histories.get(&id).cloned()
+        else {
+            return;
+        };
+        let ready = move |bounded_window, earlier| HistoryLoad::Ready {
+            turn_count,
+            bounded_window,
+            earlier,
+        };
+        self.histories
+            .insert(id, ready(false, EarlierHistory::Loading));
+        let bus = self.bus.clone();
+        let task = self.runtime.spawn(async move {
+            let output = dispatch_load_session(
+                &bus,
+                LoadSessionInput {
+                    discuss_session_id: id,
+                    page: Some(DiscussTranscriptPage {
+                        part_limit: HISTORY_PAGE,
+                        before: Some(cursor),
+                    }),
+                },
+            )
+            .await?;
+            Ok::<_, BridgeError>((decode_persisted(&output.turns), output.earlier))
+        });
+        cx.spawn(async move |weak, app| {
+            let result = task.await.ok().and_then(Result::ok);
+            let _ = weak.update(app, |this, cx| {
+                // A reload since the request replaced what this page would have gone above.
+                let waiting = matches!(
+                    this.histories.get(&id),
+                    Some(HistoryLoad::Ready {
+                        earlier: EarlierHistory::Loading,
+                        ..
+                    })
+                );
+                if !waiting || this.earlier_history.get(&id) != Some(&cursor) {
+                    return;
+                }
+                let Some((decoded, earlier)) = result else {
+                    this.histories
+                        .insert(id, ready(false, EarlierHistory::Available));
+                    cx.notify();
+                    return;
+                };
+                let transcript = this.transcripts.entry(id).or_default();
+                let moved = transcript.prepend_persisted(id, decoded);
+                let bounded_window = earlier.is_none()
+                    && transcript
+                        .oldest_persisted_position()
+                        .is_some_and(|position| position > 0);
+                let controls = this.transcript_controls.entry(id).or_default();
+                for (turn, added) in &moved {
+                    controls.shift_parts(turn, *added);
+                }
+                match earlier {
+                    Some(cursor) => {
+                        this.earlier_history.insert(id, cursor);
+                        this.histories
+                            .insert(id, ready(false, EarlierHistory::Available));
+                    }
+                    None => {
+                        this.earlier_history.remove(&id);
+                        this.histories
+                            .insert(id, ready(bounded_window, EarlierHistory::None));
+                    }
+                }
+                cx.notify();
+            });
         })
         .detach();
         cx.notify();
@@ -1419,6 +1569,10 @@ impl ChatPage {
         let display_title_for_ui = display_title.clone();
         let bus = self.bus.clone();
         let runtime = self.runtime.clone();
+        let store = self
+            .workshop_domains
+            .as_ref()
+            .map(|domains| domains.store.clone());
         let task = runtime.spawn(async move {
             let renamed = dispatch_rename_session(
                 &bus,
@@ -1428,7 +1582,21 @@ impl ChatPage {
                 },
             )
             .await;
-            let sessions = dispatch_list_sessions(&bus, ListSessionsInput {}).await;
+            // The rename changed the list, so the store's held sessions are asked for again.
+            let sessions = match &store {
+                Some(store) => {
+                    store.invalidate(Scope::Sessions, "");
+                    store
+                        .query(Scope::Sessions, "", "", |bus| async move {
+                            dispatch_list_sessions(&bus, ListSessionsInput {}).await
+                        })
+                        .await
+                        .map(|output| output.sessions.clone())
+                }
+                None => dispatch_list_sessions(&bus, ListSessionsInput {})
+                    .await
+                    .map(|output| output.sessions),
+            };
             (renamed, sessions)
         });
         cx.spawn(async move |weak, app| {
@@ -1445,8 +1613,8 @@ impl ChatPage {
                                 session.display_title = Some(display_title_for_ui);
                             }
                             match loaded_sessions {
-                                Ok(output) => {
-                                    this.sessions = SessionListLoad::Ready(this.listed(output.sessions));
+                                Ok(sessions) => {
+                                    this.sessions = SessionListLoad::Ready(this.listed(sessions));
                                     this.rename_open = false;
                                 }
                                 Err(error) => this.action_error = Some(Arc::new(BridgeError::from(error))),
@@ -1497,9 +1665,15 @@ impl ChatPage {
             }
             hades::project::switch_agent_provider(&config_dir, &bus, id, &target).await?;
             Ok::<_, BridgeError>(
-                dispatch_load_session(&bus, LoadSessionInput { discuss_session_id: id })
-                    .await?
-                    .session,
+                dispatch_load_session(
+                    &bus,
+                    LoadSessionInput {
+                        discuss_session_id: id,
+                        page: None,
+                    },
+                )
+                .await?
+                .session,
             )
         });
         cx.spawn(async move |weak, app| {

@@ -10,9 +10,7 @@ use gpui_kit::component::{
 use tyto::{ConnectionRecord, ListConnectionsInput, ListenerType, dispatch_list_connections};
 
 use hades::gate::{DecisionKind, DecisionSigner, GateIdentity, VoteDecision};
-use hades::ticket::{
-    GateReadView, GetTicketDetailInput, ReconciliationStatus, ReviewPurpose, ReviewStatus, dispatch_get_ticket_detail,
-};
+use hades::ticket::{GateReadView, ReconciliationStatus, ReviewPurpose, ReviewStatus};
 use {
     crate::application::shell::YachUserInterface, crate::application::theme, crate::commands::CommandContext,
     crate::components::Button, crate::components::Input, crate::components::InputState,
@@ -306,12 +304,14 @@ pub(crate) fn begin(
         return;
     }
     let requests = domains.requests.clone();
+    let store = domains.store.clone();
     let active = ticket_id.clone();
     let task = domains.runtime.spawn(async move {
-        let detail = dispatch_get_ticket_detail(&requests, GetTicketDetailInput { ticket_id })
+        // A fresh read: the request names the run it asks about, which must not rest on a held ticket.
+        let detail = store
+            .fresh_ticket_detail(&ticket_id)
             .await
-            .map_err(|_| ())?
-            .detail;
+            .map_err(|_| ())?;
         let stage = detail.view.ticket.current_stage;
         let execution = detail
             .view

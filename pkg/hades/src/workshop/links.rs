@@ -9,6 +9,7 @@ use super::actor::Actor;
 use super::apply::{ApplyContext, ApplyFailure, RoomApplier, applier};
 use super::messages::WorkshopResponse;
 use super::types::{ApplyFailureReason, LinkMode, LinkRow, WorkshopError};
+use crate::user::WorkshopRoom;
 use crate::utils::database::open_local_db;
 
 const ITEM: &str = include_str!("queries/links_item.sql");
@@ -40,6 +41,9 @@ impl Actor {
         let item_id = item.to_string();
         let mut rows = transaction.query(ITEM, (item_id.as_str(),)).await?;
         let row = rows.next().await?.ok_or(WorkshopError::NotFound)?;
+        if row.get::<String>(0)? == WorkshopRoom::Tasks.as_str() {
+            return Err(WorkshopError::InvalidInput);
+        }
         if row.get::<i64>(1)? != revision {
             return Err(WorkshopError::StaleRevision);
         }
@@ -91,6 +95,9 @@ impl Actor {
                 .into_iter()
                 .find(|item| item.id == link.work_item_id)
                 .ok_or(WorkshopError::NotFound)?;
+            if item.room == WorkshopRoom::Tasks {
+                return Ok(());
+            }
             let revision = item
                 .revisions
                 .iter()
@@ -153,10 +160,7 @@ impl Actor {
             }
             Err(failure) => {
                 let code = match failure {
-                    ApplyFailure::InvalidContext => ApplyFailureReason::InvalidContext,
-                    ApplyFailure::UnknownKnowledge => ApplyFailureReason::UnknownKnowledge,
-                    ApplyFailure::KnowledgeUnavailable => ApplyFailureReason::KnowledgeUnavailable,
-                    ApplyFailure::ContextUnavailable => ApplyFailureReason::ContextUnavailable,
+                    ApplyFailure::NoLibraryWork => ApplyFailureReason::NoLibraryWork,
                     ApplyFailure::InvalidStage => ApplyFailureReason::InvalidStage,
                     ApplyFailure::InvalidGate => ApplyFailureReason::InvalidGate,
                     ApplyFailure::PermissionReadFailed => ApplyFailureReason::PermissionReadFailed,

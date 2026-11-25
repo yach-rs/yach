@@ -3,13 +3,17 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, div, rems,
 };
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::ButtonVariants as _};
-use hades::project::{ProjectVaultSelection, PromoteVaultNoteInput};
+use hades::project::{
+    ListWorkbooksInput, ProjectVaultSelection, PromoteVaultNoteInput, SetDocumentWorkbooksInput,
+    dispatch_list_workbooks, dispatch_set_document_workbooks,
+};
 use kea::{GetVaultStatsInput, SearchMode, dispatch_get_vault_stats};
+use uuid::Uuid;
 
 use super::{WorkshopContext, WorkshopContextEvent, chips, group, note, panel, row};
 use crate::components::layout::loading_line;
 use crate::components::project_store::ProjectStore;
-use crate::components::{Button, DocsBrowser, DocsBrowserEvent, DocsLoad};
+use crate::components::{Button, DocsBrowser, DocsBrowserEvent, DocsLoad, WorkbookPicker};
 use crate::labels::workshop as labels;
 use crate::utils::{load_vault_tree, read_vault_document, search_vault_docs};
 
@@ -27,12 +31,6 @@ impl WorkshopContext {
         let generation = self.generation;
         self.vault_count = Some(projects.len() + 1);
         self.projects = projects.clone();
-        if let Some(sets) = &self.sets {
-            sets.update(cx, |view, cx| view.set_projects(projects.clone(), cx));
-        }
-        if let Some(schemas) = &self.schemas {
-            schemas.update(cx, |view, cx| view.set_projects(projects.clone(), cx));
-        }
         self.search_generation = self.search_generation.wrapping_add(1);
         self.search_results = None;
         self.figures = None;
@@ -165,6 +163,11 @@ impl WorkshopContext {
                 view.promotion_status = None;
                 cx.notify();
             }
+            DocsBrowserEvent::SetWorkbooks {
+                vault,
+                path,
+                workbook_ids,
+            } => view.set_document_workbooks(vault.clone(), path.clone(), workbook_ids.clone(), cx),
         }));
         self.browser_project = Some(project);
         self.browser_root = root;
@@ -172,6 +175,81 @@ impl WorkshopContext {
         self.promotion = None;
         self.refresh_browser(vault, cx);
         cx.notify();
+    }
+
+    /// Offers global workbooks, then every project's grouped by project, to the open document's "Add to
+    /// workbooks" control.
+    fn offer_workbooks(&mut self, cx: &mut Context<Self>) {
+        let (Some(domains), Some(browser)) = (self.domains.clone(), self.browser.clone()) else {
+            return;
+        };
+        let doc_vault = (self.browser_vault == ProjectVaultSelection::Project)
+            .then(|| self.browser_project.clone())
+            .flatten();
+        let projects = self.projects.clone();
+        let requests = domains.requests.clone();
+        let task = domains.runtime.spawn(async move {
+            dispatch_list_workbooks(
+                &requests,
+                ListWorkbooksInput {
+                    level: None,
+                    project_id: None,
+                },
+            )
+            .await
+        });
+        cx.spawn(async move |_, cx| {
+            let Ok(Ok(output)) = task.await else { return };
+            let globals = output
+                .workbooks
+                .iter()
+                .filter(|workbook| workbook.project_id.is_none())
+                .cloned()
+                .collect::<Vec<_>>();
+            let groups = std::iter::once((Some(labels::CONTEXT_GLOBAL_WORKBOOKS.to_owned()), globals))
+                .chain(projects.into_iter().map(|(id, name)| {
+                    let workbooks = output
+                        .workbooks
+                        .iter()
+                        .filter(|workbook| workbook.project_id.as_deref() == Some(id.as_str()))
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    (Some(name), workbooks)
+                }))
+                .collect();
+            browser.update(cx, |browser, cx| {
+                browser.set_workbooks(Some(WorkbookPicker { doc_vault, groups }), cx)
+            });
+        })
+        .detach();
+    }
+
+    fn set_document_workbooks(
+        &mut self,
+        vault: Option<String>,
+        path: String,
+        workbook_ids: Vec<Uuid>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(domains) = self.domains.clone() else { return };
+        let requests = domains.requests.clone();
+        let task = domains.runtime.spawn(async move {
+            dispatch_set_document_workbooks(
+                &requests,
+                SetDocumentWorkbooksInput {
+                    project_id: None,
+                    vault,
+                    path,
+                    workbook_ids,
+                },
+            )
+            .await
+        });
+        cx.spawn(async move |weak, cx| {
+            let _ = task.await;
+            let _ = weak.update(cx, |view, cx| view.offer_workbooks(cx));
+        })
+        .detach();
     }
 
     fn refresh_browser(&mut self, vault: ProjectVaultSelection, cx: &mut Context<Self>) {
@@ -201,6 +279,7 @@ impl WorkshopContext {
         if remote {
             return;
         }
+        self.offer_workbooks(cx);
         let generation = self.browser_generation;
         let requests = domains.requests.clone();
         let task = domains

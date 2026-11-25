@@ -6,6 +6,7 @@ mod refined_terrain;
 mod rooms;
 mod stages_room;
 mod tasks_room;
+mod workbooks_room;
 
 pub(crate) use project_entry::{ProjectEntry, ProjectEntryEvent};
 pub(crate) use refined_terrain::RefinedTerrain;
@@ -16,7 +17,7 @@ use gpui::{
     AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
-use gpui_kit::component::{Disableable as _, Icon, Selectable as _, Sizable as _};
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _, button::ButtonVariants as _};
 
 use crate::application::shell::services::DomainServices;
 use crate::chat::EmbeddedChatInputs;
@@ -38,9 +39,19 @@ pub(crate) enum WorkshopDestination {
     /// A room's own tab: Stages, Tasks and Publication share the Phases tab.
     Researcher(WorkshopRoom),
     Tasks(TaskSegment),
+    /// Phases → Global workbooks or Ticket workbooks.
+    Workbooks(WorkbookSegment),
     Team(TeamSegment),
     /// The researchers' conversations.
     Manage,
+}
+
+/// The two workbook lenses on the Phases tab: global workbooks and the schemas ticket workbooks follow.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum WorkbookSegment {
+    #[default]
+    Global,
+    Ticket,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -71,22 +82,102 @@ pub(crate) enum WorkshopPageEvent {
     Chat(crate::chat::ChatPageEvent),
 }
 
-/// The rooms the Phases tab switches between.
-const PHASE_ROOMS: [(WorkshopRoom, &str, &str); 3] = [
-    (WorkshopRoom::Stages, "workshop-phases-sets", labels::PHASE_SETS),
-    (WorkshopRoom::Tasks, "workshop-phases-tasks", labels::ROUTINES),
+/// The Workshop's tabs in order: Team's and Phases' tabs take Work's hue; Manage holds the researchers' chats.
+const TABS: [(&str, &str, TabIcon, WorkshopDestination); 13] = [
     (
-        WorkshopRoom::Publication,
-        "workshop-phases-publication",
+        "workshop-teams",
+        labels::TEAM_TEAMS,
+        TabIcon::Changes,
+        WorkshopDestination::Team(TeamSegment::Teams),
+    ),
+    (
+        "workshop-agents",
+        labels::TEAM_AGENTS,
+        TabIcon::Changes,
+        WorkshopDestination::Team(TeamSegment::Agents),
+    ),
+    (
+        "workshop-skills",
+        labels::TEAM_SKILLS,
+        TabIcon::Changes,
+        WorkshopDestination::Team(TeamSegment::Skills),
+    ),
+    (
+        "workshop-responses",
+        labels::TEAM_RESPONSES,
+        TabIcon::Changes,
+        WorkshopDestination::Team(TeamSegment::Responses),
+    ),
+    (
+        "workshop-phases",
+        labels::PHASES,
+        TabIcon::Changes,
+        WorkshopDestination::Researcher(WorkshopRoom::Stages),
+    ),
+    (
+        "workshop-task-lists",
+        labels::TASK_LISTS,
+        TabIcon::Changes,
+        WorkshopDestination::Tasks(TaskSegment::Lists),
+    ),
+    (
+        "workshop-task-schemas",
+        labels::TASK_SCHEMAS,
+        TabIcon::Changes,
+        WorkshopDestination::Tasks(TaskSegment::Schemas),
+    ),
+    (
+        "workshop-global-workbooks",
+        labels::GLOBAL_WORKBOOKS,
+        TabIcon::Changes,
+        WorkshopDestination::Workbooks(WorkbookSegment::Global),
+    ),
+    (
+        "workshop-ticket-workbooks",
+        labels::TICKET_WORKBOOKS,
+        TabIcon::Changes,
+        WorkshopDestination::Workbooks(WorkbookSegment::Ticket),
+    ),
+    (
+        "workshop-publication",
         labels::PUBLICATION,
+        TabIcon::Changes,
+        WorkshopDestination::Researcher(WorkshopRoom::Publication),
+    ),
+    (
+        "workshop-context",
+        labels::CONTEXT,
+        TabIcon::Context,
+        WorkshopDestination::Researcher(WorkshopRoom::Context),
+    ),
+    (
+        "workshop-machines",
+        labels::MACHINES,
+        TabIcon::Machines,
+        WorkshopDestination::Researcher(WorkshopRoom::Terrain),
+    ),
+    (
+        "workshop-manage",
+        labels::MANAGE,
+        TabIcon::Manage,
+        WorkshopDestination::Manage,
     ),
 ];
 
+/// The row above a tab's list holding only its actions, on the right; kept at button height when empty so every
+/// tab's list starts at the same place.
+pub(super) fn action_row(actions: Option<gpui::Div>) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_end()
+        .gap_2()
+        .min_h_8()
+        .children(actions.map(|actions| actions.flex().items_center().gap_2()))
+}
+
 fn is_phase_room(room: WorkshopRoom) -> bool {
-    matches!(
-        room,
-        WorkshopRoom::Stages | WorkshopRoom::Tasks | WorkshopRoom::Publication
-    )
+    matches!(room, WorkshopRoom::Stages | WorkshopRoom::Publication)
 }
 
 pub(crate) struct WorkshopPage {
@@ -107,6 +198,7 @@ pub(crate) struct WorkshopPage {
     manage: manage::Manage,
     stages: stages_room::StagesRoom,
     tasks: tasks_room::TasksRoom,
+    workbooks: Entity<workbooks_room::WorkbooksRoom>,
     team: rooms::TeamState,
 }
 
@@ -154,6 +246,11 @@ impl WorkshopPage {
             researcher_error: None,
             stages: stages_room::StagesRoom::default(),
             tasks: Default::default(),
+            workbooks: cx.new(|cx| {
+                let mut room = workbooks_room::WorkbooksRoom::new(domains.clone(), cx);
+                room.refresh(cx);
+                room
+            }),
             team: rooms::TeamState::default(),
         };
         page.refresh_floor(cx);
@@ -208,6 +305,9 @@ impl WorkshopPage {
         if self.selection == WorkshopDestination::Manage {
             self.refresh_suggestions(cx);
         }
+        if let WorkshopDestination::Workbooks(segment) = self.selection {
+            self.workbooks.update(cx, |view, cx| view.show(segment, cx));
+        }
         cx.notify();
     }
 
@@ -232,13 +332,6 @@ impl WorkshopPage {
         cx.notify();
     }
 
-    pub(crate) fn open_context_schemas(&mut self, project_id: String, cx: &mut Context<Self>) {
-        if self.selection == WorkshopDestination::Researcher(WorkshopRoom::Context) {
-            self.context
-                .update(cx, |view, cx| view.open_schemas(project_id, cx));
-        }
-    }
-
     pub(crate) fn hide(&mut self, cx: &mut Context<Self>) {
         self.active = false;
         self.data.dirty = false;
@@ -258,46 +351,19 @@ impl WorkshopPage {
         cx.notify();
     }
 
-    /// The room the Phases tab opens: the current or last phase room if open, else the first open one.
-    fn phases_destination(&self) -> Option<WorkshopDestination> {
-        if let WorkshopDestination::Tasks(_) = self.selection {
-            return Some(self.selection);
-        }
-        let preferred = match self.selection {
-            WorkshopDestination::Researcher(room) if is_phase_room(room) => Some(room),
-            _ => is_phase_room(self.manage.room).then_some(self.manage.room),
-        };
-        preferred
-            .into_iter()
-            .chain(PHASE_ROOMS.iter().map(|(room, _, _)| *room))
-            .find(|room| self.unlocked_rooms[room_index(*room)])
-            .map(WorkshopDestination::Researcher)
-            .or(Some(WorkshopDestination::Tasks(TaskSegment::Lists)))
-    }
-
-    /// The Workshop's tabs in order, each as the destination it opens; `None` when locked.
-    fn tab_destinations(&self) -> [Option<WorkshopDestination>; 5] {
-        let room =
-            |room: WorkshopRoom| self.unlocked_rooms[room_index(room)].then_some(WorkshopDestination::Researcher(room));
-        [
-            Some(WorkshopDestination::Team(TeamSegment::default())),
-            self.phases_destination(),
-            room(WorkshopRoom::Context),
-            room(WorkshopRoom::Terrain),
-            Some(WorkshopDestination::Manage),
-        ]
+    /// The Workshop's tabs in order, each as the destination it opens; `None` when its room is locked.
+    fn tab_destinations(&self) -> [Option<WorkshopDestination>; 13] {
+        TABS.map(|(_, _, _, target)| match target {
+            WorkshopDestination::Researcher(room) => self.unlocked_rooms[room_index(room)].then_some(target),
+            _ => Some(target),
+        })
     }
 
     /// Which tab a destination belongs to.
     fn tab_of(selection: WorkshopDestination) -> usize {
-        match selection {
-            WorkshopDestination::Team(_) => 0,
-            WorkshopDestination::Researcher(room) if is_phase_room(room) => 1,
-            WorkshopDestination::Tasks(_) => 1,
-            WorkshopDestination::Researcher(WorkshopRoom::Context) => 2,
-            WorkshopDestination::Researcher(_) => 3,
-            WorkshopDestination::Manage => 4,
-        }
+        TABS.iter()
+            .position(|(_, _, _, target)| *target == selection)
+            .unwrap_or_default()
     }
 
     /// Moves `step` tabs along, skipping locked ones (Ctrl+Tab, Ctrl+Shift+Tab).
@@ -321,8 +387,14 @@ impl WorkshopPage {
         }
         let previous = self.selection;
         self.selection = selection;
+        if matches!(selection, WorkshopDestination::Team(_)) && previous != selection {
+            self.team.clear_selection();
+        }
         if matches!(selection, WorkshopDestination::Team(_)) && !matches!(previous, WorkshopDestination::Team(_)) {
             self.refresh_team(cx);
+        }
+        if let WorkshopDestination::Workbooks(segment) = selection {
+            self.workbooks.update(cx, |view, cx| view.show(segment, cx));
         }
         if let WorkshopDestination::Researcher(room) = selection {
             self.manage.room = room;
@@ -351,8 +423,17 @@ fn permitted_selection(
     unlocked_rooms: [bool; 5],
 ) -> WorkshopDestination {
     match selection {
-        WorkshopDestination::Researcher(room) if visible && unlocked_rooms[room_index(room)] => selection,
-        WorkshopDestination::Team(_) | WorkshopDestination::Tasks(_) | WorkshopDestination::Manage if visible => {
+        WorkshopDestination::Researcher(room)
+            if room != WorkshopRoom::Tasks && visible && unlocked_rooms[room_index(room)] =>
+        {
+            selection
+        }
+        WorkshopDestination::Team(_)
+        | WorkshopDestination::Tasks(_)
+        | WorkshopDestination::Workbooks(_)
+        | WorkshopDestination::Manage
+            if visible =>
+        {
             selection
         }
         _ => WorkshopDestination::Team(TeamSegment::default()),
@@ -364,17 +445,7 @@ impl Render for WorkshopPage {
         let mut nav = tab_group(cx);
         let destinations = self.tab_destinations();
         let current = Self::tab_of(self.selection);
-        // Team and Phases staff and shape the work, so both take Work's hue; Manage holds the researchers' chats.
-        for (position, (id, label, role)) in [
-            ("workshop-team", labels::TEAM, TabIcon::Changes),
-            ("workshop-phases", labels::PHASES, TabIcon::Changes),
-            ("workshop-context", labels::CONTEXT, TabIcon::Context),
-            ("workshop-machines", labels::MACHINES, TabIcon::Machines),
-            ("workshop-manage", labels::MANAGE, TabIcon::Manage),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (position, (id, label, role, _)) in TABS.into_iter().enumerate() {
             let target = destinations[position].filter(|_| self.visible);
             let selected = position == current;
             let first = position == 0;
@@ -389,7 +460,9 @@ impl Render for WorkshopPage {
                 self.selection,
                 WorkshopDestination::Manage
                     | WorkshopDestination::Tasks(_)
+                    | WorkshopDestination::Workbooks(_)
                     | WorkshopDestination::Researcher(WorkshopRoom::Stages)
+                    | WorkshopDestination::Researcher(WorkshopRoom::Publication)
             );
         let body = self.selected_body(window, cx);
         let toolbar = self.toolbar(cx);
@@ -487,15 +560,24 @@ impl WorkshopPage {
         match self.selection {
             WorkshopDestination::Team(segment) => rooms::render_team(segment, self, cx),
             WorkshopDestination::Manage => self.render_manage(window, cx),
-            WorkshopDestination::Tasks(segment) => div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .child(self.phase_segments(None, cx))
-                .child(tasks_room::render_tasks_room(segment, self, cx)),
+            WorkshopDestination::Tasks(segment) => {
+                let body = tasks_room::render_tasks_room(segment, self, cx);
+                let actions = tasks_room::tasks_actions(segment, self, cx);
+                self.phase_page(Some(actions), body, cx)
+            }
+            WorkshopDestination::Workbooks(segment) => {
+                let actions = self.workbook_actions(segment, cx);
+                let body = div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(self.workbooks.clone());
+                self.phase_page(Some(actions), body, cx)
+            }
             WorkshopDestination::Researcher(room) => {
-                let body = if !self.unlocked_rooms[room_index(room)] {
+                let unlocked = self.unlocked_rooms[room_index(room)];
+                let body = if !unlocked {
                     div().child(labels::ROOM_LOCKED)
                 } else if room == WorkshopRoom::Stages {
                     self.render_stages_room(window, cx)
@@ -512,54 +594,75 @@ impl WorkshopPage {
                 if !is_phase_room(room) {
                     return body;
                 }
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .child(self.phase_segments(Some(room), cx))
-                    .child(body)
+                let actions = (unlocked && room == WorkshopRoom::Stages)
+                    .then(|| self.stages_actions(cx))
+                    .flatten();
+                self.phase_page(actions, body, cx)
             }
         }
     }
 
-    /// Phase sets, Tasks and Publication: the three parts of the Phases tab, each locked by its own Bill.
-    fn phase_segments(&self, current: Option<WorkshopRoom>, cx: &mut Context<Self>) -> gpui::Div {
-        let mut segments = div().flex().items_center().gap_2().mb_3();
-        for (room, id, label) in PHASE_ROOMS {
-            let enabled = self.unlocked_rooms[room_index(room)];
-            let button = Button::new(id)
-                .label(label)
-                .outline()
-                .small()
-                .selected(Some(room) == current)
-                .disabled(!enabled);
-            let button = if enabled {
-                button
-                    .on_click(cx.listener(move |page, _, _, cx| page.select(WorkshopDestination::Researcher(room), cx)))
-            } else {
-                button.icon(lock_icon())
-            };
-            segments = segments.child(button);
-            if room == WorkshopRoom::Stages {
-                segments = segments.child(
-                    Button::new("workshop-phases-tasks")
-                        .label(labels::TASKS)
+    /// A Phases tab: its action row, then its body.
+    fn phase_page(&self, actions: Option<gpui::Div>, body: gpui::Div, _: &mut Context<Self>) -> gpui::Div {
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(action_row(actions))
+            .child(body)
+    }
+
+    /// The workbook lenses' actions: New workbook for global workbooks; templates and New schema for ticket ones.
+    fn workbook_actions(&self, segment: WorkbookSegment, cx: &mut Context<Self>) -> gpui::Div {
+        let room = self.workbooks.clone();
+        let mut actions = div().flex().items_center().gap_2();
+        match segment {
+            WorkbookSegment::Global => {
+                actions = actions.child(
+                    Button::new("workbook-global-new")
+                        .label(labels::WORKBOOK_GLOBAL_NEW)
                         .outline()
-                        .small()
-                        .selected(matches!(self.selection, WorkshopDestination::Tasks(_)))
-                        .on_click(cx.listener(|page, _, _, cx| {
-                            page.select(WorkshopDestination::Tasks(TaskSegment::Lists), cx)
-                        })),
+                        .on_click(move |_, window, cx| room.update(cx, |room, cx| room.new_global(window, cx))),
+                );
+            }
+            WorkbookSegment::Ticket => {
+                for (index, template) in self.workbooks.read(cx).templates().iter().enumerate() {
+                    let name = template.name.clone();
+                    let room = room.clone();
+                    actions = actions.child(
+                        Button::new(("workbook-template", index))
+                            .label(labels::workbook_from_template(&template.name))
+                            .ghost()
+                            .on_click(move |_, window, cx| {
+                                room.update(cx, |room, cx| room.start_from_template(&name, window, cx))
+                            }),
+                    );
+                }
+                actions = actions.child(
+                    Button::new("workbook-schema-new")
+                        .label(labels::WORKBOOK_SCHEMA_NEW)
+                        .outline()
+                        .on_click(move |_, window, cx| room.update(cx, |room, cx| room.new_schema(window, cx))),
                 );
             }
         }
-        segments
+        actions
     }
 
     /// Unlock all, shown while any room is locked; Sonya grants it from the app-level conversation.
     fn toolbar(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        if !self.visible || self.unlocked_rooms.iter().all(|unlocked| *unlocked) {
+        if !self.visible
+            || [
+                WorkshopRoom::Stages,
+                WorkshopRoom::Publication,
+                WorkshopRoom::Context,
+                WorkshopRoom::Terrain,
+            ]
+            .into_iter()
+            .all(|room| self.unlocked_rooms[room_index(room)])
+        {
             return None;
         }
         Some(
@@ -577,7 +680,10 @@ impl WorkshopPage {
     fn researcher_room(&self) -> Option<WorkshopRoom> {
         match self.selection {
             WorkshopDestination::Researcher(room) => Some(room),
-            WorkshopDestination::Team(_) | WorkshopDestination::Tasks(_) | WorkshopDestination::Manage => None,
+            WorkshopDestination::Team(_)
+            | WorkshopDestination::Tasks(_)
+            | WorkshopDestination::Workbooks(_)
+            | WorkshopDestination::Manage => None,
         }
     }
 }

@@ -711,11 +711,11 @@ mod tests {
         StageOutcomeEvidence,
     };
     use crate::project::{LandingOutcome, ProjectLandingState};
+    use crate::tasks::StageTaskSetup;
     use crate::ticket::types::{
         ChildSource, CloseReason, EntryStatus, FinishedStage, ProjectId, SequenceDefinition, StageDefinition,
         StageLandingState, Ticket, TicketEntry, TicketError, TicketId, TicketState,
     };
-    use crate::tasks::StageTaskSetup;
     use crate::utils::database::open_local_db;
     use crate::utils::migrations::apply_all_migrations;
 
@@ -841,6 +841,8 @@ mod tests {
                 gate: GatePolicySelection::UserOpen,
                 permission_set_ids: Vec::new(),
                 task: StageTaskSetup::Unconfigured,
+                workbook: None,
+                global_workbooks: Vec::new(),
                 workspace: Default::default(),
             },
         };
@@ -863,6 +865,7 @@ mod tests {
                 sequence_state: None,
                 reopen_reason: None,
             }],
+            closed_at: None,
         }
     }
 

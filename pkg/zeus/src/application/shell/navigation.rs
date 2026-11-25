@@ -11,10 +11,11 @@ use crate::dashboard::DashboardEvent;
 use crate::profile::{MyselfEvent, MyselfPage};
 use crate::reports::{ReportsPage, ReportsPageEvent};
 use crate::terminal::TerminalPage;
-use crate::workshop::{TeamSegment, WorkshopDestination, WorkshopPage, WorkshopPageEvent};
+use crate::workshop::{TeamSegment, WorkbookSegment, WorkshopDestination, WorkshopPage, WorkshopPageEvent};
 use hades::project::{EnsureMode, EnsureSonyaScopeSessionInput, SonyaScope, dispatch_ensure_sonya_scope_session};
 use hades::ticket::{ProjectId, Ticket};
 use hades::user::{UserState, WorkshopRoom};
+use hermes::Scope;
 use {
     crate::project::page::ProjectView, crate::project::page::ProjectViewEvent, crate::ticket::TicketPage,
     crate::ticket::TicketPageEvent,
@@ -29,9 +30,15 @@ async fn deliver_workshop_message(
     let Some(text) = text else {
         return Ok(Some(id));
     };
-    let loaded = corv::dispatch_load_session(&domains.requests, corv::LoadSessionInput { discuss_session_id: id })
-        .await
-        .map_err(|error| error.to_string())?;
+    let loaded = corv::dispatch_load_session(
+        &domains.requests,
+        corv::LoadSessionInput {
+            discuss_session_id: id,
+            page: None,
+        },
+    )
+    .await
+    .map_err(|error| error.to_string())?;
     if inputs.bridge.is_harness_driven(id).await {
         return Err(crate::labels::workshop::FLYOVER_HARNESS_OWNED.to_owned());
     }
@@ -267,20 +274,29 @@ impl YachUserInterface {
             .and_then(|state| state.first_touch.selected_provider.clone());
         let runtime = domains.runtime.clone();
         let task = runtime.spawn(async move {
-            let sessions = corv::dispatch_list_sessions(&domains.requests, corv::ListSessionsInput {})
+            let sessions = domains
+                .store
+                .query(Scope::Sessions, "", "", |requests| async move {
+                    corv::dispatch_list_sessions(&requests, corv::ListSessionsInput {}).await
+                })
                 .await
                 .map_err(|error| error.to_string())?;
             // Never reopen a chat that belongs to an archived ticket.
-            let archived = hades::ticket::dispatch_list_archived_ticket_sessions(
-                &domains.requests,
-                hades::ticket::ListArchivedTicketSessionsInput {},
-            )
-            .await
-            .map(|output| output.session_ids)
-            .unwrap_or_default();
+            let archived = domains
+                .store
+                .query(Scope::Sessions, "", "", |requests| async move {
+                    hades::ticket::dispatch_list_archived_ticket_sessions(
+                        &requests,
+                        hades::ticket::ListArchivedTicketSessionsInput {},
+                    )
+                    .await
+                })
+                .await
+                .map(|output| output.session_ids.clone())
+                .unwrap_or_default();
             if let Some(session) = sessions
                 .sessions
-                .into_iter()
+                .iter()
                 .find(|session| !session.is_task_session && !archived.contains(&session.discuss_session_id))
             {
                 return Ok(session.discuss_session_id);
@@ -638,6 +654,23 @@ impl YachUserInterface {
             .project_view
             .as_ref()
             .is_some_and(|view| view.read(cx).project_id() == &project_id);
+        // A page left for another project is kept, so coming back shows it at once instead of loading again.
+        if !reuse && let (Some(view), Some(events)) = (self.project_view.take(), self.project_view_events.take()) {
+            let key = view.read(cx).project_id().0.clone();
+            view.update(cx, |view, cx| view.set_shown(false, cx));
+            self.kept_project_views.insert(key, (view, events));
+        }
+        let kept = if reuse {
+            None
+        } else {
+            self.kept_project_views.remove(&project_id.0)
+        };
+        let reuse = reuse || kept.is_some();
+        if let Some((view, events)) = kept {
+            view.update(cx, |view, cx| view.set_shown(true, cx));
+            self.project_view = Some(view);
+            self.project_view_events = Some(events);
+        }
         if !reuse && let Some(domains) = self.runtime_services.domains.clone() {
             let inputs = self.project_chat_inputs.clone();
             let view = cx.new(|cx| ProjectView::new(project_id.clone(), domains, inputs, None, window, cx));
@@ -667,20 +700,17 @@ impl YachUserInterface {
                         ))
                     }
                     ProjectViewEvent::OpenWorkshop { room, schemas } => {
-                        shell.open_workshop(
+                        let destination = if *schemas {
+                            WorkshopDestination::Workbooks(WorkbookSegment::Ticket)
+                        } else {
                             room.map_or(
                                 WorkshopDestination::Team(TeamSegment::default()),
                                 WorkshopDestination::Researcher,
-                            ),
-                            cx,
-                        );
+                            )
+                        };
+                        shell.open_workshop(destination, cx);
                         if let Some(page) = &shell.workshop {
-                            page.update(cx, |page, cx| {
-                                page.select_refined_project(workshop_project.clone(), cx);
-                                if *schemas {
-                                    page.open_context_schemas(workshop_project.clone(), cx);
-                                }
-                            });
+                            page.update(cx, |page, cx| page.select_refined_project(workshop_project.clone(), cx));
                         }
                     }
                     ProjectViewEvent::CallWorkshopResearcher { room } => shell.call_workshop_researcher(*room, cx),

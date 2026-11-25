@@ -1,24 +1,36 @@
-//! The desktop's view of Hermes's shared project list, plus one identity block per project (logo, name, path
-//! and branch) so project and ticket bars draw complete on their first frame.
+//! The desktop's signals for Hermes's shared store, which every surface reads through its domain services: the
+//! project list, one change signal per project, per ticket, for all tickets and for the chat sessions, and one
+//! identity block per project (logo, name, path and branch) so project and ticket bars draw complete on their
+//! first frame. A surface observes the unit it shows and is redrawn only when that unit changes.
 
 use std::collections::HashMap;
 
-use gpui::{App, AppContext as _, Context, Entity, Global, Task};
+use gpui::{App, AppContext as _, Context, Entity, Global, Subscription, Task};
+use tokio::sync::broadcast::error::RecvError;
 
 use crate::application::shell::services::DomainServices;
 use crate::components::masthead::Masthead;
 use hades::project::Project;
-use hermes::{CanvasContext, ProjectList, SharedProjects};
+use hades::ticket::TicketId;
+use hermes::{ProjectList, SharedProjects, StoreChange};
 
-/// Every surface reads projects and their identity blocks from here instead of listing them itself.
+/// Holds the project list and the identity blocks, and turns each store change into a notification of exactly
+/// the units it concerns. Observing the store itself follows the project list only.
 pub(crate) struct ProjectStore {
     domains: Option<DomainServices>,
     shared: Option<SharedProjects>,
     projects: Option<ProjectList>,
     identities: HashMap<String, Entity<Masthead>>,
+    project_units: HashMap<String, Entity<StoreUnit>>,
+    ticket_units: HashMap<TicketId, Entity<StoreUnit>>,
+    tickets_unit: Entity<StoreUnit>,
+    sessions_unit: Entity<StoreUnit>,
     _watch: Option<Task<()>>,
-    _context_watch: Option<Task<()>>,
 }
+
+/// The change signal of one unit of the store; it carries no data. A surface observes the units it shows and
+/// reads their current state from the store when notified.
+pub(crate) struct StoreUnit;
 
 struct InstalledProjectStore(Entity<ProjectStore>);
 
@@ -39,29 +51,25 @@ impl ProjectStore {
     }
 
     fn new(domains: Option<DomainServices>, cx: &mut Context<Self>) -> Self {
-        let shared = domains.as_ref().map(|domains| {
-            SharedProjects::start(domains.requests.clone(), domains.runtime.clone(), domains.generation())
-        });
+        let shared = domains.as_ref().map(|domains| domains.store.clone());
         let watch = shared.as_ref().map(|shared| {
-            let mut changes = shared.subscribe_changes();
-            // The first read may finish before this subscription exists; pull once regardless.
-            changes.mark_changed();
+            let mut changes = shared.subscribe();
             cx.spawn(async move |weak, cx| {
-                while changes.changed().await.is_ok() {
-                    if weak.update(cx, |store, cx| store.pull(cx)).is_err() {
+                // A read may finish before this subscription exists, so everything is taken once first; a
+                // lagging subscription takes everything again.
+                let mut change = None;
+                loop {
+                    if weak
+                        .update(cx, |store, cx| store.changed(change.take(), cx))
+                        .is_err()
+                    {
                         break;
                     }
-                }
-            })
-        });
-        // Canvas contexts live in Hermes; a change only tells observers to read them again.
-        let context_watch = shared.as_ref().map(|shared| {
-            let mut changes = shared.subscribe_context_changes();
-            cx.spawn(async move |weak, cx| {
-                while changes.changed().await.is_ok() {
-                    if weak.update(cx, |_, cx| cx.notify()).is_err() {
-                        break;
-                    }
+                    change = match changes.recv().await {
+                        Ok(change) => Some(change),
+                        Err(RecvError::Lagged(_)) => None,
+                        Err(RecvError::Closed) => break,
+                    };
                 }
             })
         });
@@ -71,15 +79,105 @@ impl ProjectStore {
             shared,
             projects,
             identities: HashMap::new(),
+            project_units: HashMap::new(),
+            ticket_units: HashMap::new(),
+            tickets_unit: cx.new(|_| StoreUnit),
+            sessions_unit: cx.new(|_| StoreUnit),
             _watch: watch,
-            _context_watch: context_watch,
         }
+    }
+
+    /// Runs `changed` whenever the project's tickets, ticket order, context or held answers change.
+    pub(crate) fn watch_project<V: 'static>(
+        project_id: &str,
+        cx: &mut Context<V>,
+        mut changed: impl FnMut(&mut V, &mut Context<V>) + 'static,
+    ) -> Option<Subscription> {
+        let store = Self::global(cx)?;
+        let unit = store.update(cx, |store, cx| store.project_unit(project_id, cx));
+        Some(cx.observe(&unit, move |view, _, cx| changed(view, cx)))
+    }
+
+    /// Runs `changed` whenever the ticket or one of its held answers changes.
+    pub(crate) fn watch_ticket<V: 'static>(
+        ticket_id: &TicketId,
+        cx: &mut Context<V>,
+        mut changed: impl FnMut(&mut V, &mut Context<V>) + 'static,
+    ) -> Option<Subscription> {
+        let store = Self::global(cx)?;
+        let unit = store.update(cx, |store, cx| store.ticket_unit(ticket_id, cx));
+        Some(cx.observe(&unit, move |view, _, cx| changed(view, cx)))
+    }
+
+    /// Runs `changed` whenever any ticket changes.
+    pub(crate) fn watch_tickets<V: 'static>(
+        cx: &mut Context<V>,
+        mut changed: impl FnMut(&mut V, &mut Context<V>) + 'static,
+    ) -> Option<Subscription> {
+        let unit = Self::global(cx)?.read(cx).tickets_unit.clone();
+        Some(cx.observe(&unit, move |view, _, cx| changed(view, cx)))
+    }
+
+    /// Runs `changed` whenever the chat sessions, their Sonya associations or the archived ones may have changed.
+    pub(crate) fn watch_sessions<V: 'static>(
+        cx: &mut Context<V>,
+        mut changed: impl FnMut(&mut V, &mut Context<V>) + 'static,
+    ) -> Option<Subscription> {
+        let unit = Self::global(cx)?.read(cx).sessions_unit.clone();
+        Some(cx.observe(&unit, move |view, _, cx| changed(view, cx)))
     }
 
     /// Asks Hermes to re-read the list; the current list stays readable until the new one arrives.
     pub(crate) fn refresh(&mut self, _: &mut Context<Self>) {
         if let Some(shared) = &self.shared {
             shared.refresh();
+        }
+    }
+
+    /// Notifies exactly the units a store change concerns; `None` means every unit.
+    fn changed(&mut self, change: Option<StoreChange>, cx: &mut Context<Self>) {
+        match change {
+            Some(StoreChange::Projects) => self.pull(cx),
+            Some(StoreChange::Project(project_id)) => self.notify_project(&project_id, cx),
+            Some(StoreChange::Ticket { ticket_id, project_id }) => {
+                if let Some(unit) = self.ticket_units.get(&ticket_id) {
+                    unit.update(cx, |_, cx| cx.notify());
+                }
+                if let Some(project_id) = project_id {
+                    self.notify_project(&project_id, cx);
+                }
+                self.tickets_unit.update(cx, |_, cx| cx.notify());
+            }
+            Some(StoreChange::Tickets | StoreChange::All) => self.notify_tickets(cx),
+            Some(StoreChange::Sessions) => self.sessions_unit.update(cx, |_, cx| cx.notify()),
+            None => {
+                self.pull(cx);
+                self.notify_tickets(cx);
+                self.sessions_unit.update(cx, |_, cx| cx.notify());
+            }
+        }
+    }
+
+    fn notify_project(&self, project_id: &str, cx: &mut Context<Self>) {
+        if let Some(unit) = self.project_units.get(project_id) {
+            unit.update(cx, |_, cx| cx.notify());
+        }
+        if let Some(identity) = self.identities.get(project_id) {
+            identity.update(cx, |identity, cx| identity.store_changed(cx));
+        }
+    }
+
+    fn notify_tickets(&self, cx: &mut Context<Self>) {
+        for unit in self
+            .project_units
+            .values()
+            .chain(self.ticket_units.values())
+            .chain([&self.tickets_unit])
+        {
+            unit.update(cx, |_, cx| cx.notify());
+        }
+        for identity in self.identities.values() {
+            identity.update(cx, |identity, cx| identity.store_changed(cx));
         }
     }
 
@@ -129,10 +227,20 @@ impl ProjectStore {
             .find(|project| project.id == id)
     }
 
-    /// A project's shared canvas context; `None` until its first read finishes. Asking starts that read, and the
-    /// store notifies its observers whenever a context changes.
-    pub(crate) fn canvas_context(&self, id: &str) -> Option<CanvasContext> {
-        self.shared.as_ref()?.canvas_context(id)
+    /// Notified when the project's tickets, ticket order or canvas context change.
+    pub(crate) fn project_unit(&mut self, project_id: &str, cx: &mut Context<Self>) -> Entity<StoreUnit> {
+        self.project_units
+            .entry(project_id.to_owned())
+            .or_insert_with(|| cx.new(|_| StoreUnit))
+            .clone()
+    }
+
+    /// Notified when the ticket changes.
+    pub(crate) fn ticket_unit(&mut self, ticket_id: &TicketId, cx: &mut Context<Self>) -> Entity<StoreUnit> {
+        self.ticket_units
+            .entry(ticket_id.clone())
+            .or_insert_with(|| cx.new(|_| StoreUnit))
+            .clone()
     }
 
     /// The shared identity block for a loaded project.

@@ -1,12 +1,6 @@
-use std::io::{Cursor, ErrorKind, Read, Result as IoResult};
-use std::path::{Component, Path};
+use std::io::Cursor;
 use std::sync::Arc;
 
-use cap_fs_ext::{DirExt as _, FollowSymlinks, OpenOptionsFollowExt as _, OpenOptionsSyncExt as _};
-use cap_std::{
-    ambient_authority,
-    fs::{Dir, OpenOptions},
-};
 use chrono::DateTime;
 use gif::{ColorOutput, DecodeOptions};
 use gpui::prelude::FluentBuilder as _;
@@ -19,11 +13,7 @@ use image::{DynamicImage, Frame, ImageDecoder as _, ImageFormat, ImageReader, Li
 
 use crate::components::marks::MarkState;
 use hades::project::canvas::{ProjectCanvasAvailability, ProjectCanvasReadiness};
-use hades::project::{
-    CompareProjectUserCopyInput, ListProjectTasksInput, Project, ProjectChecksRead, ProjectRefComparison,
-    ProjectTaskView, ReadProjectChecksInput, SetProjectLogoInput, dispatch_compare_project_user_copy,
-    dispatch_list_project_routines, dispatch_read_project_checks,
-};
+use hades::project::{Project, ProjectChecksRead, ProjectRefComparison, ProjectTaskView, SetProjectLogoInput};
 use {
     crate::application::page_heading, crate::application::shell::services::DomainServices,
     crate::application::theme::mono_text, crate::application::theme::ticket_heading, crate::components::Button,
@@ -32,11 +22,13 @@ use {
 
 const MAX_LOGO_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_LOGO_PIXELS_BYTES: usize = 64 * 1024 * 1024;
-/// Project-scoped masthead facts and image, refreshed by the dashboard's generation watch.
+/// Project-scoped masthead figures and image; the figures come from the store's unit for the project.
 /// The identity-only form heads project and ticket pages with the same tile and name.
 pub(crate) struct Masthead {
     identity_only: bool,
     domains: Option<DomainServices>,
+    /// The logo bytes the shown image was decoded from, so an unchanged logo is never decoded or cleared again.
+    logo_source: Option<Arc<[u8]>>,
     project: Option<Project>,
     checks: Option<ProjectChecksRead>,
     tasks: Option<Vec<ProjectTaskView>>,
@@ -56,6 +48,7 @@ impl Masthead {
         Self {
             identity_only: false,
             domains,
+            logo_source: None,
             project: None,
             checks: None,
             tasks: None,
@@ -76,6 +69,37 @@ impl Masthead {
             identity_only: true,
             ..Self::new(Some(domains))
         }
+    }
+
+    /// The shown project's unit of the store changed: takes its figures again.
+    pub(crate) fn store_changed(&mut self, cx: &mut Context<Self>) {
+        self.take_facts();
+        cx.notify();
+    }
+
+    /// Takes the figures from the store. Nothing is read here beyond the store's own re-read of figures a
+    /// change has made stale.
+    fn take_facts(&mut self) {
+        let (Some(domains), Some(project)) = (&self.domains, &self.project) else {
+            return;
+        };
+        match domains.store.facts(&project.id) {
+            Some(Ok(facts)) => {
+                self.checks = facts.checks.clone();
+                self.tasks = facts.routines.clone();
+                self.comparison = facts.comparison.clone();
+            }
+            Some(Err(())) => {
+                self.checks = None;
+                self.tasks = None;
+                self.comparison = None;
+            }
+            None => {}
+        }
+    }
+
+    fn logo_bytes(&self) -> Option<Arc<[u8]>> {
+        self.project.as_ref()?.local_binding.as_ref()?.logo.clone()
     }
 
     /// The project's abbreviated path and short checked-out branch; the status bar shows them for page bars.
@@ -115,74 +139,44 @@ impl Masthead {
             self.chooser_task = None;
             self.choosing = false;
             self.refused = false;
+            let other = self.project.as_ref().map(|project| &project.id) != project.as_ref().map(|project| &project.id);
             self.project = project;
-            self.checks = None;
-            self.tasks = None;
-            self.comparison = None;
-            self.logo = None;
+            if other {
+                self.checks = None;
+                self.tasks = None;
+                self.comparison = None;
+            }
+            // The shown image stays while the logo is unchanged, so a changed record never blanks it.
+            if self.logo_bytes() != self.logo_source {
+                self.logo = None;
+                self.logo_source = None;
+            }
             self.refresh(cx);
         }
     }
 
-    /// Re-reads all facts and reopens the logo when the domain generation changes; the shown facts stay until
-    /// the new ones arrive.
+    /// Takes the figures from the store and decodes the logo when it changed.
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.revision = self.revision.wrapping_add(1);
-        let revision = self.revision;
-        self.task = None;
-        let (Some(domains), Some(project)) = (self.domains.clone(), self.project.clone()) else {
+        self.take_facts();
+        cx.notify();
+        let source = self.logo_bytes();
+        if source == self.logo_source {
+            return;
+        }
+        let Some((domains, project)) = self.domains.clone().zip(self.project.clone()) else {
             return;
         };
-        let requests = domains.requests.clone();
-        let id = project.id.clone();
-        let config_dir = domains.config_dir.clone();
-        let figures = !self.identity_only;
-        let task = domains.runtime.spawn(async move {
-            let logo = tokio::task::spawn_blocking(move || load_logo(&project, &config_dir));
-            let tasks = async {
-                if !figures {
-                    return None;
-                }
-                dispatch_list_project_routines(&requests, ListProjectTasksInput { project_id: id.clone() })
-                    .await
-                    .ok()
-                    .map(|result| result.tasks)
-            };
-            let comparison = async {
-                if !figures {
-                    return None;
-                }
-                dispatch_compare_project_user_copy(&requests, CompareProjectUserCopyInput { project_id: id.clone() })
-                    .await
-                    .ok()
-                    .map(|result| result.comparison)
-            };
-            let (checks, tasks, comparison, logo) = tokio::join!(
-                dispatch_read_project_checks(&requests, ReadProjectChecksInput { project_id: id.clone() }),
-                tasks,
-                comparison,
-                logo,
-            );
-            (
-                checks.ok().map(|result| result.checks),
-                tasks,
-                comparison,
-                logo.ok().flatten(),
-            )
-        });
+        self.revision = self.revision.wrapping_add(1);
+        let revision = self.revision;
+        let task = domains.runtime.spawn_blocking(move || load_logo(&project));
         self.task = Some(cx.spawn(async move |weak, cx| {
-            let result = task.await;
+            let logo = task.await.ok().flatten();
             let _ = weak.update(cx, |view, cx| {
-                if view.revision != revision {
-                    return;
-                }
-                if let Ok((checks, tasks, comparison, logo)) = result {
-                    view.checks = checks;
-                    view.tasks = tasks;
-                    view.comparison = comparison;
+                if view.revision == revision {
                     view.logo = logo;
+                    view.logo_source = source;
+                    cx.notify();
                 }
-                cx.notify();
             });
         }));
     }
@@ -264,69 +258,13 @@ impl Masthead {
     }
 }
 
-/// Opens a directory path without following replacement symlinks.
-fn open_logo_root(root: &Path) -> IoResult<Dir> {
-    let filesystem_root = root
-        .ancestors()
-        .last()
-        .filter(|path| path.is_absolute())
-        .ok_or(ErrorKind::InvalidInput)?;
-    let mut dir = Dir::open_ambient_dir(filesystem_root, ambient_authority())?;
-    for component in root
-        .strip_prefix(filesystem_root)
-        .map_err(|_| ErrorKind::InvalidInput)?
-        .components()
-    {
-        let Component::Normal(name) = component else {
-            return Err(ErrorKind::InvalidInput.into());
-        };
-        dir = dir.open_dir_nofollow(name)?;
-    }
-    Ok(dir)
-}
-
-/// Opens each path component without following replacement symlinks.
-fn confined_logo(root: &Path, path: &Path) -> IoResult<Vec<u8>> {
-    let mut dir = open_logo_root(root)?;
-    let relative = path
-        .strip_prefix(root)
-        .map_err(|_| ErrorKind::InvalidInput)?;
-    let mut components = relative.components().peekable();
-    while let Some(component) = components.next() {
-        let Component::Normal(name) = component else {
-            return Err(ErrorKind::InvalidInput.into());
-        };
-        if components.peek().is_some() {
-            dir = dir.open_dir_nofollow(name)?;
-        } else {
-            let mut options = OpenOptions::new();
-            options.read(true).follow(FollowSymlinks::No).nonblock(true);
-            let file = dir.open_with(name, &options)?;
-            if !file.metadata()?.is_file() {
-                return Err(ErrorKind::InvalidData.into());
-            }
-            let mut bytes = Vec::new();
-            file.take(MAX_LOGO_BYTES + 1).read_to_end(&mut bytes)?;
-            if bytes.len() as u64 > MAX_LOGO_BYTES {
-                return Err(ErrorKind::InvalidData.into());
-            }
-            return Ok(bytes);
-        }
-    }
-    Err(ErrorKind::InvalidInput.into())
-}
-
 /// Decode one bounded raster frame away from the UI executor.
-fn load_logo(project: &Project, config_dir: &Path) -> Option<Arc<RenderImage>> {
-    let binding = project.local_binding.as_ref()?;
-    let path = binding.logo.as_deref()?;
-    let root = if path.starts_with(config_dir) {
-        config_dir
-    } else {
-        binding.root.as_deref()?
-    };
-    let bytes = confined_logo(root, path).ok()?;
-    let reader = ImageReader::new(Cursor::new(&bytes))
+fn load_logo(project: &Project) -> Option<Arc<RenderImage>> {
+    let bytes = project.local_binding.as_ref()?.logo.clone()?;
+    if bytes.len() as u64 > MAX_LOGO_BYTES {
+        return None;
+    }
+    let reader = ImageReader::new(Cursor::new(&*bytes))
         .with_guessed_format()
         .ok()?;
     let format = reader.format()?;

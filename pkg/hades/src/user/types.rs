@@ -407,9 +407,9 @@ impl UserState {
             .all(|number| self.bills.iter().any(|bill| bill.number == number))
     }
 
-    /// A room is unlocked exactly when its Bill 03 has been earned.
+    /// An active room is unlocked exactly when its Bill 03 has been earned.
     pub fn room_unlocked(&self, room: WorkshopRoom) -> bool {
-        self.bills.iter().any(|bill| bill.number == room.bill())
+        room != WorkshopRoom::Tasks && self.bills.iter().any(|bill| bill.number == room.bill())
     }
 }
 

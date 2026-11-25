@@ -5,10 +5,10 @@ use aves::bus::BusRpcContext;
 
 use crate::gate::{GatePolicySelection, ValidatePolicySelectionInput, dispatch_validate_policy_selection};
 use crate::project::{ListProjectPermissionSetsInput, dispatch_list_project_permission_sets};
-use crate::ticket::{ChildSource, ProjectId, StageDefinition, WorkshopProvenance};
 use crate::tasks::{
     CheckTaskSetupEligibilityInput, StageTaskSetup, TaskSetupIssue, dispatch_check_task_setup_eligibility,
 };
+use crate::ticket::{ChildSource, ProjectId, StageDefinition, WorkshopProvenance};
 use crate::user::WorkshopRoom;
 
 use super::actor::Actor;
@@ -173,6 +173,8 @@ impl Actor {
                         permission_set_ids: stage.permission_set_ids,
                         task: stage.task,
                         workspace: stage.workspace,
+                        workbook: stage.workbook,
+                        global_workbooks: stage.global_workbooks,
                     })
                     .collect(),
             });

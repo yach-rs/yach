@@ -15,21 +15,24 @@ use crate::chat::{ChatPage, ChatPageEvent};
 use crate::components::layout;
 use crate::components::project_store::ProjectStore;
 use crate::components::sonya_bar::SonyaBar;
-use crate::project::context::{
-    Bundles, BundlesEvent, Instructions, Overview, Planning, PlanningEvent, ProjectDocs, ProjectDocsEvent, Section,
-};
+use crate::components::workbook_editor::WorkbookEditor;
+use crate::project::context::{Instructions, ProjectDocs, ProjectDocsEvent, Section};
 use crate::settings::store::Workspace;
 use crate::ticket::page::Tab as TicketTab;
 use crate::workshop::{ProjectEntry, ProjectEntryEvent};
 use hades::enclave::RootStatus;
-use hades::project::canvas::{CanvasSelection, CanvasSelectionKind, CanvasSession, CanvasSurface};
+use hades::project::canvas::{
+    CanvasSelection, CanvasSelectionKind, CanvasSession, CanvasSurface, ProjectCanvasContext,
+};
 use hades::project::{
     CanvasTab, EnsureMode, EnsureSonyaScopeSessionInput, ExecutionDisposition, ListExecutionRecordsInput,
     OpenExecutionRecordInput, Project, ProjectExecutionRecord, ProjectTaskView, RecordColumns, ScriptSurface,
-    SonyaScope, dispatch_ensure_sonya_scope_session, dispatch_list_execution_records, dispatch_open_execution_record,
+    SetProjectTicketOrderInput, SonyaScope, dispatch_ensure_sonya_scope_session, dispatch_list_execution_records,
+    dispatch_open_execution_record, dispatch_set_project_ticket_order,
 };
 use hades::ticket::{CloseReason, ProjectId, Ticket, TicketDetail, TicketId, TicketReadView, TicketState};
 use hades::user::{GetUserStateInput, MarkViewVisitedInput, UserState, ViewKey, WorkshopRoom, dispatch_get_user_state};
+use hermes::Scope;
 use {
     crate::application::shell::services::DomainServices, crate::application::theme, crate::chat::EmbeddedChatInputs,
     crate::commands::CommandContext, crate::components::Button, crate::components::Destination,
@@ -115,10 +118,10 @@ pub(crate) enum ProjectTab {
 }
 
 const ALL_TABS: [ProjectTab; 5] = [
-    ProjectTab::Now,
     ProjectTab::Changes,
     ProjectTab::Context,
     ProjectTab::Machines,
+    ProjectTab::Now,
     ProjectTab::Manage,
 ];
 
@@ -177,13 +180,17 @@ pub(crate) struct ProjectView {
     pub(crate) focus: HashMap<TicketId, FocusHandle>,
     pub(crate) generation: u64,
     pub(crate) failed: bool,
+    /// False while the shell keeps this page for a later visit; a kept page reads nothing.
+    pub(crate) shown: bool,
+    /// A change arrived while the page was kept; it refreshes once when shown again.
+    pub(crate) stale: bool,
+    /// The store context the rows, routines and repository facts were last taken from.
+    pub(crate) store_context: Option<Arc<ProjectCanvasContext>>,
     user: Option<UserState>,
     user_failed: bool,
     user_generation: u64,
     tab: ProjectTab,
     pending_tab: Option<ProjectTab>,
-    /// True until the user or a caller picks a tab; the first view lands on Now when it has a layout.
-    landing: bool,
     chat_inputs: Option<EmbeddedChatInputs>,
     manage_chat: Option<Entity<ChatPage>>,
     manage_chat_events: Option<Subscription>,
@@ -194,24 +201,19 @@ pub(crate) struct ProjectView {
     /// Delivers canvas and shell "Ask Sonya" requests into the project's Sonya session; never rendered.
     sonya_bar: Option<Entity<SonyaBar>>,
     _project_store: Option<Subscription>,
+    _project_unit: Option<Subscription>,
     pub(crate) canvases: [Entity<ProjectCanvas>; 2],
     _canvas_events: Vec<Subscription>,
     workshop_entry: Entity<ProjectEntry>,
     context_docs: Entity<ProjectDocs>,
-    context_bundles: Entity<Bundles>,
-    context_overview: Entity<Overview>,
-    context_planning: Entity<Planning>,
+    context_workbooks: Entity<WorkbookEditor>,
     context_instructions: Entity<Instructions>,
     context_section: Section,
     _context_events: Subscription,
-    _planning_events: Subscription,
-    _bundles_events: Subscription,
-    _overview_events: Subscription,
     sonya_session: Option<corv::DiscussSessionId>,
     open_sonya_when_ready: bool,
     _workshop_entry_events: Subscription,
     _watch: Task<()>,
-    _sharing_watch: Task<()>,
 }
 
 impl EventEmitter<ProjectViewEvent> for ProjectView {}
@@ -221,11 +223,13 @@ impl ProjectView {
         if self.context_section != section {
             self.context_section = section;
             match section {
-                Section::Overview => self
-                    .context_overview
+                Section::Workbooks => self
+                    .context_workbooks
                     .update(cx, |view, cx| view.refresh(cx)),
-                Section::Bundles => self.context_bundles.update(cx, |view, cx| view.refresh(cx)),
-                _ => {}
+                Section::Docs => self
+                    .context_docs
+                    .update(cx, |view, cx| view.refresh_workbooks(cx)),
+                Section::Instructions => {}
             }
             cx.notify();
         }
@@ -247,32 +251,13 @@ impl ProjectView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // The user's own state decides which tabs are unlocked; everything about the project comes through
+        // the store's unit for it.
         let mut updates = domains.generation();
-        let mut sharing_events = domains.subscribe();
-        let watched_project = project_id.0.clone();
-        let sharing_watch = cx.spawn(async move |weak, cx| {
-            loop {
-                let refresh = match sharing_events.recv().await {
-                    Ok(hades::utils::events::YachBroadcast::Project(
-                        hades::project::ProjectBroadcast::ProjectChanged { project_id },
-                    )) => project_id == watched_project,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                    Ok(_) => false,
-                };
-                if refresh
-                    && weak
-                        .update(cx, |view: &mut Self, cx| view.refresh_shared_stories_if_visible(cx))
-                        .is_err()
-                {
-                    break;
-                }
-            }
-        });
         let watch = cx.spawn(async move |weak, cx| {
             while updates.changed().await.is_ok() {
                 if weak
-                    .update(cx, |view: &mut Self, cx| view.refresh(cx))
+                    .update(cx, |view: &mut Self, cx| view.refresh_user(cx))
                     .is_err()
                 {
                     break;
@@ -291,61 +276,37 @@ impl ProjectView {
         let canvas_events = canvases
             .iter()
             .map(|canvas| {
-                cx.subscribe(canvas, |view: &mut Self, canvas, event, cx| match event {
+                cx.subscribe(canvas, |view: &mut Self, _, event, cx| match event {
                     ProjectCanvasEvent::ExecuteCommand(id, context) => {
                         cx.emit(ProjectViewEvent::ExecuteCommand(id, context.clone()))
                     }
                     ProjectCanvasEvent::AskSonya(text) => view.ask_sonya(text.clone(), cx),
-                    // A project lands on Now only while Now has a layout to show; otherwise on Changes.
-                    ProjectCanvasEvent::Resolved { populated } => {
-                        if view.landing && canvas == view.canvases[0] {
-                            view.landing = false;
-                            if !populated && view.tab == ProjectTab::Now {
-                                view.tab = ProjectTab::Changes;
-                                cx.notify();
-                            }
-                        }
-                    }
                 })
             })
             .collect();
         let sonya_bar = chat_inputs
             .as_ref()
             .map(|inputs| cx.new(|cx| SonyaBar::new(inputs.bridge.clone(), domains.runtime.clone(), window, cx)));
-        let project_store = ProjectStore::global(cx).map(|store| cx.observe(&store, |_, _, cx| cx.notify()));
+        // The project list names the project itself.
+        let project_store = ProjectStore::global(cx).map(|store| {
+            cx.observe(&store, |view: &mut Self, _, cx| {
+                view.sync_store(cx);
+                cx.notify();
+            })
+        });
+        // The page follows its own project's unit, so another project's changes never redraw it.
+        let project_unit = ProjectStore::watch_project(&project_id.0, cx, |view: &mut Self, cx| {
+            view.store_changed(cx);
+            cx.notify();
+        });
         let workshop_entry = cx.new(|cx| ProjectEntry::new(project_id.0.clone(), domains.clone(), cx));
         let context_docs = cx.new(|cx| ProjectDocs::new(project_id.0.clone(), domains.clone(), window, cx));
-        let context_bundles = cx.new(|cx| {
-            let mut view = Bundles::new(project_id.clone(), domains.clone());
+        let context_workbooks = cx.new(|cx| {
+            let mut view = WorkbookEditor::new(Some(project_id.0.clone()), domains.clone());
             view.refresh(cx);
             view
         });
-        let context_overview = cx.new(|cx| {
-            let mut view = Overview::new(project_id.clone(), domains.clone());
-            view.refresh(cx);
-            view
-        });
-        let bundles_events = cx.subscribe(&context_bundles, |_: &mut Self, _, event, cx| match event {
-            BundlesEvent::EditWorkshop => cx.emit(ProjectViewEvent::OpenWorkshop {
-                room: Some(WorkshopRoom::Context),
-                schemas: true,
-            }),
-        });
-        let overview_events = cx.subscribe(&context_overview, |view: &mut Self, _, section, cx| {
-            view.select_context_section(*section, cx)
-        });
-        let context_planning = cx.new(|_| Planning::new(project_id.0.clone(), domains.clone()));
         let context_instructions = cx.new(|cx| Instructions::new(project_id.0.clone(), domains.clone(), window, cx));
-        let planning_events = cx.subscribe(&context_planning, |view: &mut Self, _, event, cx| match event {
-            PlanningEvent::AskSonya(text) => {
-                view.ask_sonya(text.clone(), cx);
-                if let Some(id) = view.sonya_session {
-                    cx.emit(ProjectViewEvent::OpenSession(id));
-                } else {
-                    view.open_sonya_when_ready = true;
-                }
-            }
-        });
         let context_events = cx.subscribe(&context_docs, |view: &mut Self, _, event, cx| match event {
             ProjectDocsEvent::AskSonya(text) => {
                 view.ask_sonya(text.clone(), cx);
@@ -389,11 +350,13 @@ impl ProjectView {
             focus: HashMap::new(),
             generation: 0,
             failed: false,
+            shown: true,
+            stale: false,
+            store_context: None,
             user: None,
             user_failed: false,
             user_generation: 0,
             tab: ProjectTab::Changes,
-            landing: true,
             pending_tab: None,
             chat_inputs,
             manage_chat: None,
@@ -404,26 +367,22 @@ impl ProjectView {
             manage_provider: None,
             sonya_bar,
             _project_store: project_store,
+            _project_unit: project_unit,
             canvases,
             _canvas_events: canvas_events,
             workshop_entry,
             context_docs,
-            context_bundles,
-            context_overview,
-            context_planning,
+            context_workbooks,
             context_instructions,
             context_section: Section::default(),
             _context_events: context_events,
-            _planning_events: planning_events,
-            _bundles_events: bundles_events,
-            _overview_events: overview_events,
             sonya_session: None,
             open_sonya_when_ready: false,
             _workshop_entry_events: workshop_entry_events,
             _watch: watch,
-            _sharing_watch: sharing_watch,
         };
         view.refresh(cx);
+        view.refresh_user(cx);
         if let Some(provider) = provider {
             view.bind_manage_provider(provider, cx);
         }
@@ -525,7 +484,6 @@ impl ProjectView {
     }
 
     pub(crate) fn open_tab(&mut self, tab: ProjectTab, cx: &mut Context<Self>) {
-        self.landing = false;
         self.records = None;
         self.records_generation = self.records_generation.wrapping_add(1);
         if self.user.is_none() && tab.view().is_some() {
@@ -542,10 +500,17 @@ impl ProjectView {
         self.records_generation = self.records_generation.wrapping_add(1);
         let generation = self.records_generation;
         self.records = Some(RecordsView::Loading);
-        let requests = self.domains.requests.clone();
+        let store = self.domains.store.clone();
         let project_id = self.project_id.0.clone();
         let task = self.domains.runtime.spawn(async move {
-            dispatch_list_execution_records(&requests, ListExecutionRecordsInput { project_id }).await
+            store
+                .query(Scope::Project, &project_id, "", |requests| {
+                    let project_id = project_id.clone();
+                    async move {
+                        dispatch_list_execution_records(&requests, ListExecutionRecordsInput { project_id }).await
+                    }
+                })
+                .await
         });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
@@ -555,9 +520,9 @@ impl ProjectView {
                 }
                 view.records = Some(match result {
                     Ok(Ok(output)) => {
-                        view.records_unavailable_peers = output.unavailable_peers;
+                        view.records_unavailable_peers = output.unavailable_peers.clone();
                         view.records_truncated = output.truncated;
-                        RecordsView::List(output.records)
+                        RecordsView::List(output.records.clone())
                     }
                     _ => RecordsView::Failed,
                 });
@@ -705,16 +670,6 @@ impl ProjectView {
                         }
                         if let Some(tab) = view.pending_tab.take() {
                             view.select_tab(tab, cx);
-                        } else if view.landing {
-                            let now = view
-                                .user
-                                .as_ref()
-                                .is_some_and(|user| user.unlocked_views.contains(&ViewKey::Now));
-                            if now {
-                                view.select_tab(ProjectTab::Now, cx);
-                            } else {
-                                view.landing = false;
-                            }
                         }
                     }
                     _ => view.user_failed = true,
@@ -738,7 +693,6 @@ impl ProjectView {
             })
             .collect::<Vec<_>>();
         if let Some(tab) = crate::components::frame::cycled(&open, Some(&self.tab), step) {
-            self.landing = false;
             self.select_tab(tab, cx);
         }
     }
@@ -781,7 +735,7 @@ impl ProjectView {
             return;
         };
         self.order.swap(index, target);
-        cx.notify();
+        self.save_order(cx);
     }
 
     fn move_before(&mut self, source: &TicketId, target: &TicketId, cx: &mut Context<Self>) {
@@ -799,6 +753,30 @@ impl ProjectView {
             to -= 1;
         }
         self.order.insert(to, id);
+        self.save_order(cx);
+    }
+
+    /// Saves the shown order as the project's one ticket order, which every view segments. The store takes it
+    /// at once; a failed save leaves the saved order to come back on the next store change.
+    fn save_order(&mut self, cx: &mut Context<Self>) {
+        let (store, requests) = (self.domains.store.clone(), self.domains.requests.clone());
+        let project_id = self.project_id.0.clone();
+        let ticket_ids = self.order.clone();
+        store.put_ticket_order(&project_id, ticket_ids.clone());
+        self.domains.runtime.spawn(async move {
+            if let Err(error) = dispatch_set_project_ticket_order(
+                &requests,
+                SetProjectTicketOrderInput {
+                    project_id: project_id.clone(),
+                    ticket_ids,
+                },
+            )
+            .await
+            {
+                tracing::warn!(%error, %project_id, "The project's ticket order could not be saved");
+                store.reload_ticket_order(&project_id);
+            }
+        });
         cx.notify();
     }
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -869,7 +847,6 @@ impl ProjectView {
     fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mut tabs = frame::tab_group(cx);
         for (index, (id, label, tab, icon)) in [
-            ("now", labels::NOW, ProjectTab::Now, frame::TabIcon::Now),
             ("changes", labels::CHANGES, ProjectTab::Changes, frame::TabIcon::Changes),
             ("context", labels::CONTEXT, ProjectTab::Context, frame::TabIcon::Context),
             (
@@ -878,6 +855,7 @@ impl ProjectView {
                 ProjectTab::Machines,
                 frame::TabIcon::Machines,
             ),
+            ("now", labels::NOW, ProjectTab::Now, frame::TabIcon::Now),
             ("manage", labels::MANAGE, ProjectTab::Manage, frame::TabIcon::Manage),
         ]
         .into_iter()
@@ -896,10 +874,7 @@ impl ProjectView {
             });
             let mut item = frame::tab_segment(id, label, icon, enabled, self.tab == tab, index == 0, cx);
             if enabled {
-                item = item.on_click(cx.listener(move |view, _, _, cx| {
-                    view.landing = false;
-                    view.select_tab(tab, cx)
-                }));
+                item = item.on_click(cx.listener(move |view, _, _, cx| view.select_tab(tab, cx)));
             } else {
                 item = item.child(Icon::default().data(LOCK_ICON));
             }
@@ -989,10 +964,16 @@ impl ProjectView {
         } else {
             tickets = tickets.child(layout::loading_line(labels::LOADING_TICKETS, cx));
         }
-        let mut tasks = div()
-            .flex()
-            .flex_col()
-            .child(layout::section_header(labels::ROUTINES, cx));
+        let mut tasks = div().flex().flex_col().child(layout::section_header_with(
+            labels::ROUTINES,
+            Some(
+                Button::new("project-new-routine")
+                    .label(labels::NEW_ROUTINE)
+                    .outline()
+                    .on_click(cx.listener(|view, _, window, cx| view.open_new_routine(window, cx))),
+            ),
+            cx,
+        ));
         if self.tasks_failed {
             tasks = tasks.child(note(labels::ROUTINES_FAILED));
         } else if let Some(items) = &self.tasks {
@@ -1011,10 +992,7 @@ impl ProjectView {
             .gap(px(28.0))
             .child(tickets)
             .child(tasks)
-            .child(self.workshop_section(
-                &[WorkshopRoom::Stages, WorkshopRoom::Tasks, WorkshopRoom::Publication],
-                cx,
-            ))
+            .child(self.workshop_section(&[WorkshopRoom::Stages, WorkshopRoom::Publication], cx))
     }
 
     /// The Workshop links that belong to the current tab, one line per room under one section header.
@@ -1373,8 +1351,6 @@ impl Render for ProjectView {
             let remote = root.is_none();
             self.context_docs
                 .update(cx, |view, cx| view.set_project_root(root.clone(), remote, cx));
-            self.context_planning
-                .update(cx, |view, cx| view.set_project_root(root.clone(), cx));
             self.context_instructions
                 .update(cx, |view, cx| view.set_project_root(root, cx));
         }

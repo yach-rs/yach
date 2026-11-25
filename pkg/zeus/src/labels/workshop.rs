@@ -25,32 +25,15 @@ pub(crate) const STAGES: &str = "Phases";
 pub(crate) const ROUTINES: &str = "Routines";
 pub(crate) const PUBLICATION: &str = "Publication";
 pub(crate) const CONTEXT: &str = "Context";
-pub(crate) const CONTEXT_SETS: &str = "Sets";
-pub(crate) const CONTEXT_SCHEMAS: &str = "Schemas";
-pub(crate) const CONTEXT_EDITOR_UNAVAILABLE: &str = "This editor is unavailable.";
-pub(crate) const CONTEXT_SCHEMA_NEW_TICKETS: &str = "Schema changes apply to new tickets only.";
-pub(crate) const CONTEXT_SCHEMA_ADD_SLOT: &str = "+ Add slot";
-pub(crate) const CONTEXT_SCHEMA_EDIT: &str = "Edit schema";
-pub(crate) const CONTEXT_SCHEMA_NEW: &str = "New schema";
-pub(crate) const CONTEXT_SCHEMA_KIND: &str = "Kind";
-pub(crate) const CONTEXT_SCHEMA_ENABLED: &str = "Enabled";
-pub(crate) const CONTEXT_SCHEMA_REPEATS: &str = "Repeats";
-pub(crate) const CONTEXT_SCHEMA_DESCRIPTION: &str = "Description";
-pub(crate) const CONTEXT_SCHEMA_PROJECTS: &str = "Apply to projects";
-pub(crate) const CONTEXT_SCHEMA_NO_ATTACHMENT: &str = "No schema attached";
-pub(crate) const CONTEXT_SCHEMA_DETACH: &str = "Detach";
-pub(crate) const CONTEXT_SCHEMA_APPLY: &str = "Apply";
-pub(crate) const CONTEXT_SET_USAGE: &str = "Where it's used";
-pub(crate) const CONTEXT_SET_COMPARE: &str = "Compare";
-pub(crate) const CONTEXT_SET_UPDATE_COPY: &str = "Update copy";
-pub(crate) const CONTEXT_SET_SWITCH_CURRENT: &str = "Switch to current";
-pub(crate) const CONTEXT_SET_DRIFT: &str = "Copy is behind the current revision.";
-pub(crate) const CONTEXT_SET_LINK: &str = "Link into a project…";
-pub(crate) const CONTEXT_SET_PROMOTE: &str = "Promote to…";
-pub(crate) fn context_set_estimate(tokens: usize) -> String {
-    format!("~{tokens} tokens (estimate)")
-}
-pub(crate) const CONTEXT_DOCS: &str = "Docs";
+pub(crate) const WORKBOOK_EDITOR_UNAVAILABLE: &str = "This editor is unavailable.";
+pub(crate) const WORKBOOK_NOTE: &str =
+    "A schema names the entries a ticket workbook holds. Each phase chooses which it writes and which it only reads.";
+pub(crate) const WORKBOOK_ADD_ENTRY: &str = "+ Add entry";
+pub(crate) const WORKBOOK_EDIT: &str = "Edit schema";
+pub(crate) const WORKBOOK_KIND: &str = "Kind";
+pub(crate) const WORKBOOK_ENABLED: &str = "Enabled";
+pub(crate) const WORKBOOK_REPEATS: &str = "Repeats";
+pub(crate) const WORKBOOK_DESCRIPTION: &str = "Description";
 pub(crate) const CONTEXT_PROMOTE: &str = "Promote to…";
 pub(crate) const CONTEXT_PERSONAL: &str = "Personal vault";
 pub(crate) const CONTEXT_BACK_TO_VAULTS: &str = "All vaults";
@@ -75,29 +58,29 @@ pub(crate) const CONTEXT_PERSONAL_KIND: &str = "Yours, across every project";
 pub(crate) const CONTEXT_DOCUMENTS_UNAVAILABLE: &str = "Documents can't be counted";
 pub(crate) const CONTEXT_PROMOTE_TO: &str = "Promote to";
 pub(crate) const CONTEXT_NONE: &str = "None yet.";
-pub(crate) const CONTEXT_LIVE: &str = "Live";
-pub(crate) const CONTEXT_SET_UNTITLED: &str = "Untitled set";
-pub(crate) const CONTEXT_SET_PROJECT: &str = "Project";
-pub(crate) const CONTEXT_SET_UNUSED: &str = "Not linked or copied into any project.";
-pub(crate) const CONTEXT_SET_SELECT: &str = "Choose a set or draft to edit it.";
-pub(crate) const CONTEXT_SCHEMA_SELECT: &str = "Choose a schema or draft, or start one from a template.";
-pub(crate) const CONTEXT_SCHEMA_UNATTACHED: &str = "Not applied to a project";
-pub(crate) const CONTEXT_SCHEMA_DISABLED: &str = "Off";
-pub(crate) const CONTEXT_SCHEMA_NAME: &str = "Name";
-pub(crate) const CONTEXT_SCHEMA_SLOTS: &str = "Slots";
+pub(crate) const CONTEXT_GLOBAL_WORKBOOKS: &str = "Global";
+pub(crate) const WORKBOOK_SCHEMA_NEW: &str = "New schema";
+pub(crate) const WORKBOOK_GLOBAL_NEW: &str = "New workbook";
+pub(crate) const GLOBAL_WORKBOOKS: &str = "Global workbooks";
+pub(crate) const TICKET_WORKBOOKS: &str = "Ticket workbooks";
+pub(crate) fn workbook_schema_revision(revision: i64) -> String {
+    format!("revision {revision}")
+}
+pub(crate) const WORKBOOK_SELECT: &str = "Choose a schema, or start one from a template.";
+pub(crate) const WORKBOOK_ENTRY_OFF: &str = "Off";
+pub(crate) const WORKBOOK_NAME: &str = "Name";
+pub(crate) const WORKBOOK_ENTRIES: &str = "Entries";
 pub(crate) fn context_vault_total(count: &str) -> String {
     format!("{count} vaults")
 }
 pub(crate) fn context_documents(count: &str) -> String {
     format!("{count} documents")
 }
-pub(crate) fn context_from_template(name: &str) -> String {
+pub(crate) fn workbook_from_template(name: &str) -> String {
     format!("{name} template")
 }
 pub(crate) const TERRAIN: &str = "Machines";
-pub(crate) const TEAM: &str = "Team";
 pub(crate) const PHASES: &str = "Phases";
-pub(crate) const PHASE_SETS: &str = "Phase sets";
 pub(crate) const MACHINES: &str = "Machines";
 pub(crate) const MANAGE: &str = "Manage";
 pub(crate) const MANAGE_OPENING: &str = "Opening the researcher…";
@@ -246,8 +229,6 @@ pub(crate) const ROOM_GATE_QUORUM: &str = "Gate: reviewer quorum";
 pub(crate) const ROOM_SCHEDULE: &str = "Schedule";
 pub(crate) const ROOM_PROVIDER: &str = "Provider";
 pub(crate) const ROOM_DESTINATION: &str = "Destination";
-pub(crate) const ROOM_INSTRUCTIONS: &str = "Instructions";
-pub(crate) const ROOM_KNOWLEDGE: &str = "Knowledge";
 pub(crate) const ROOM_MACHINE: &str = "Machine";
 pub(crate) const ROOM_SCOPE_STAGES: &str = "Scope: phases";
 pub(crate) const ROOM_SCOPE_ROUTINES: &str = "Scope: routines";
@@ -335,7 +316,6 @@ pub(crate) fn project_confirmation(project: &str, item: &str, revision: i64) -> 
 }
 
 // --- refined surfaces (subtask 20) ---
-pub(crate) const REFINED_GUIDANCE: &str = "Guidance";
 pub(crate) const REFINED_TERRAIN: &str = "Refined Machines";
 pub(crate) const REFINED_REACHABILITY: &str = "Reachability unavailable";
 pub(crate) const REFINED_ROOT_REMOTE: &str = "Root is not held on this machine";
@@ -411,8 +391,10 @@ pub(crate) const STAGES_BRING_HINT: &str =
     "e.g. “plan with me, then build, then run our CI in .github/workflows/ci.yml”";
 pub(crate) const STAGES_SEND: &str = "Send";
 pub(crate) const STAGES_OPEN_RESEARCHER_CHAT: &str = "Open researcher chat";
-pub(crate) const STAGES_SETS: &str = "Sets";
-pub(crate) const STAGES_DRAFTS: &str = "Drafts";
+pub(crate) const STAGES_STATE_LIVE: &str = "Live";
+pub(crate) const STAGES_STATE_DRAFT: &str = "Draft";
+pub(crate) const STAGES_STATE_DRAFTING: &str = "Drafting";
+pub(crate) const STAGES_STATE_ARCHIVED: &str = "Archived";
 pub(crate) const STAGES_SELECT: &str = "Choose a phase set to view it.";
 pub(crate) const STAGES_FLOW_NOTE: &str = "The steps this phase runs.";
 pub(crate) const STAGES_GATE: &str = "Gate";
@@ -469,7 +451,6 @@ pub(crate) const STAGES_MOVE_RIGHT: &str = "Move right";
 pub(crate) const STAGES_REMOVE: &str = "Remove";
 pub(crate) const STAGES_SAVE: &str = "Save";
 pub(crate) const STAGES_DISMISS: &str = "Dismiss draft";
-pub(crate) const STAGES_ARCHIVED: &str = "Archived";
 pub(crate) const STAGES_MOVE_TO_DRAFTS: &str = "Move to drafts";
 pub(crate) const STAGES_ARCHIVE: &str = "Archive";
 pub(crate) const STAGES_RESTORE: &str = "Restore";
@@ -484,17 +465,40 @@ pub(crate) const STAGES_ACCEPT: &str = "Accept";
 // --- Tasks configuration ---
 pub(crate) const TASKS: &str = "Tasks";
 pub(crate) const TASK_LISTS: &str = "Task lists";
-pub(crate) const TASK_SCHEMAS: &str = "Schemas";
+pub(crate) const TASK_SCHEMAS: &str = "Task schemas";
 pub(crate) const TASK_NEW_LIST: &str = "New list";
 pub(crate) const TASK_NEW_SCHEMA: &str = "New schema";
 pub(crate) const TASK_NO_LISTS: &str = "No task lists yet.";
 pub(crate) const TASK_NO_SCHEMAS: &str = "No schemas yet.";
-pub(crate) const TASK_FIELD: &str = "Field";
-pub(crate) const TASK_TYPE: &str = "Type";
+pub(crate) const TASK_NO_ENTRIES: &str = "No entries yet.";
+pub(crate) const TASK_NO_FIELDS: &str = "No fields yet.";
+pub(crate) const TASK_FIELDS: &str = "Fields";
+pub(crate) const TASK_SELECT_LIST: &str = "Choose a task list, or start a new one.";
+pub(crate) const TASK_SELECT_SCHEMA: &str = "Choose a task schema, or start a new one.";
+pub(crate) const TASK_SELECT_ENTRY: &str = "Choose an entry to edit it.";
+pub(crate) fn task_list_meta(entries: usize, schema: Option<&str>) -> String {
+    let entries = if entries == 1 {
+        "1 entry".to_owned()
+    } else {
+        format!("{entries} entries")
+    };
+    match schema {
+        Some(schema) => format!("{entries} · {schema}"),
+        None => entries,
+    }
+}
+pub(crate) fn task_schema_meta(fields: usize) -> String {
+    if fields == 1 {
+        "1 field".to_owned()
+    } else {
+        format!("{fields} fields")
+    }
+}
 pub(crate) const TASK_REQUIRED: &str = "Required";
 pub(crate) const TASK_TYPE_TEXT: &str = "Text";
 pub(crate) const TASK_TYPE_AGENT: &str = "Agent";
 pub(crate) const TASK_TYPE_FILE_LIST: &str = "File list";
+pub(crate) const TASK_TYPE_WORKBOOKS: &str = "Workbooks";
 pub(crate) const TASK_ADD_FIELD: &str = "Add field";
 pub(crate) const TASK_FIELD_NAME_PLACEHOLDER: &str = "Field name";
 pub(crate) const TASK_SCHEMA_NAME_PLACEHOLDER: &str = "Schema name";
@@ -578,7 +582,6 @@ pub fn readiness_check(check: &hades::workshop::ReadinessCheck) -> &'static str 
         ReadinessCheck::Definition => "Flow definition is present",
         ReadinessCheck::Schedule => "Schedule is valid",
         ReadinessCheck::PublicationSettings => "Publication settings are valid",
-        ReadinessCheck::Knowledge { .. } => "Knowledge is available",
         ReadinessCheck::Machine => "Machine is admitted",
         ReadinessCheck::Baseline => "Baseline execution is available",
     }
@@ -591,8 +594,6 @@ pub fn missing_input(input: &hades::workshop::MissingInput) -> &'static str {
         MissingInput::Definition => "Flow definition is empty",
         MissingInput::Schedule => "Schedule is invalid",
         MissingInput::PublicationSettings { .. } => "Publication settings are invalid or unavailable",
-        MissingInput::Knowledge { .. } => "Knowledge item was not found",
-        MissingInput::KnowledgeUnavailable => "Knowledge is unavailable",
         MissingInput::Machine => "Machine is not admitted or is unavailable",
         MissingInput::BaselineUnavailable => {
             "Baseline is unavailable. A fresh baseline and candidate may be run under comparable inputs."
@@ -604,12 +605,8 @@ pub fn missing_input(input: &hades::workshop::MissingInput) -> &'static str {
 pub fn apply_failure_reason(reason: &hades::workshop::ApplyFailureReason) -> &str {
     use hades::workshop::ApplyFailureReason as Reason;
     match reason {
-        Reason::InvalidContext | Reason::InvalidTerrain | Reason::InvalidPublication | Reason::InvalidTask => {
-            "Workshop input is invalid"
-        }
-        Reason::UnknownKnowledge => "Knowledge item was not found",
-        Reason::KnowledgeUnavailable => "Knowledge is unavailable",
-        Reason::ContextUnavailable => "Context delivery is unavailable",
+        Reason::InvalidTerrain | Reason::InvalidPublication | Reason::InvalidTask => "Workshop input is invalid",
+        Reason::NoLibraryWork => "This room keeps no library work",
         Reason::InvalidStage => "The phase definition is invalid",
         Reason::InvalidGate => "The selected gate policy is unavailable for this project",
         Reason::PermissionReadFailed => "Project permission sets could not be read",
@@ -645,4 +642,28 @@ pub fn researcher_name(researcher: hades::user::Researcher) -> &'static str {
     }
 }
 
-pub(crate) const CONTEXT_SCHEMA_SLOT_PREVIEW: &str = "Slot preview";
+pub(crate) const WORKBOOK_PREVIEW: &str = "Entry preview";
+pub(crate) const WORKBOOK_RAIL_BUTTON: &str = "Workbooks";
+pub(crate) const WORKBOOK_RAIL_TITLE: &str = "Workbooks";
+pub(crate) const WORKBOOK_RAIL_NONE: &str = "This phase uses no workbook. Phases choose one in Workshop → Phases.";
+pub(crate) const WORKBOOK_RAIL_UNAVAILABLE: &str = "The workbook can't be read.";
+pub(crate) const WORKBOOK_RAIL_LOADING: &str = "Reading the workbook…";
+pub(crate) const WORKBOOK_NOT_WRITTEN: &str = "Not written yet";
+pub(crate) const WORKBOOK_RAIL_GLOBALS: &str = "This phase's global workbooks";
+pub(crate) const WORKBOOK_RAIL_GLOBALS_NONE: &str = "This phase attaches no global workbooks.";
+pub(crate) const WORKBOOK_RAIL_PROJECT: &str = "Project workbooks";
+pub(crate) const WORKBOOK_RAIL_PROJECT_NONE: &str = "This project defines no workbooks for its tasks.";
+pub(crate) const WORKBOOK_PHASE: &str = "Ticket workbook";
+pub(crate) const WORKBOOK_PHASE_GLOBALS: &str = "Global workbooks";
+pub(crate) const WORKBOOK_PHASE_GLOBALS_NONE: &str = "None";
+pub(crate) const WORKBOOK_PHASE_GLOBALS_NOTE: &str =
+    "Every task of this phase brings these workbooks' docs and exemplars with it.";
+pub(crate) const WORKBOOK_PHASE_GLOBALS_EMPTY: &str = "No global workbooks yet. Make them in Phases → Workbooks.";
+pub(crate) const WORKBOOK_TASKLESS: &str = "Reaches agents only through this phase's tasks.";
+pub(crate) const WORKBOOK_PHASE_NONE: &str = "No workbook";
+pub(crate) const WORKBOOK_WRITES: &str = "Writes";
+pub(crate) const WORKBOOK_READS: &str = "Reads";
+pub(crate) const WORKBOOK_HIDDEN: &str = "Not shown";
+pub(crate) fn workbook_phase_summary(name: &str, writes: usize, reads: usize) -> String {
+    format!("{name} · writes {writes} · reads {reads}")
+}

@@ -1,4 +1,4 @@
-use std::{rc::Rc, sync::Arc};
+use std::{collections::HashMap, rc::Rc, sync::Arc};
 
 use gpui::{
     AnyView, App, AppContext as _, Context, Entity, FocusHandle, Global, Subscription, Task, WeakEntity, Window,
@@ -25,11 +25,11 @@ use crate::reports::ReportsPage;
 use crate::terminal::TerminalPage;
 use crate::utils::bus_watch::BusUpdate;
 use crate::workshop::WorkshopPage;
-use hades::ticket::{GetTicketInput, ProjectId, TicketId, dispatch_get_ticket};
+use hades::ticket::{ProjectId, TicketId};
 use hades::user::{Bill, BillNumber, MarkCelebrationShownInput, UserState};
 use hades::utils::error::YachError;
-use hermes::DiscussBridge;
-use tokio::sync::watch;
+use hermes::{DiscussBridge, StoreChange};
+use tokio::sync::{broadcast::error::RecvError, watch};
 use {crate::onboarding::passphrase_screen::PassphraseMode, crate::onboarding::passphrase_screen::PassphraseScreen};
 use {crate::project::page::ProjectView, crate::ticket::TicketPage};
 use {
@@ -75,6 +75,8 @@ pub(crate) struct YachUserInterface {
     pub(crate) chat: Option<Entity<ChatPage>>,
     pub(crate) ticket_page: Option<Entity<TicketPage>>,
     pub(crate) project_view: Option<Entity<ProjectView>>,
+    /// Project pages left for another project, by project ID; a kept page reads nothing until shown again.
+    pub(crate) kept_project_views: HashMap<String, (Entity<ProjectView>, Subscription)>,
     pub(crate) terminal: Option<Entity<TerminalPage>>,
     /// Retained status bar mounted in the finished-workspace frame.
     pub(crate) status_bar: Option<Entity<StatusBar>>,
@@ -309,13 +311,13 @@ impl YachUserInterface {
                 let task = domains
                     .runtime
                     .clone()
-                    .spawn(async move { dispatch_get_ticket(&domains.requests, GetTicketInput { ticket_id }).await });
+                    .spawn(async move { domains.store.ticket_detail(&ticket_id).await });
                 cx.spawn(async move |shell, cx| {
-                    if let Ok(Ok(output)) = task.await {
+                    if let Ok(Ok(detail)) = task.await {
                         let _ = shell.update(cx, |shell, cx| {
                             shell
                                 .pending_host_events
-                                .push(HostEvent::OpenTicket(output.ticket));
+                                .push(HostEvent::OpenTicket(detail.view.ticket.clone()));
                             cx.notify();
                         });
                     }
@@ -368,14 +370,36 @@ impl YachUserInterface {
                 }
             }
         });
-        let mut gate_updates = domains.as_ref().map(|domains| domains.generation());
+        let mut gate_updates = domains
+            .as_ref()
+            .map(|domains| (domains.generation(), domains.store.subscribe()));
         let gate_update_task = cx.spawn(async move |shell, cx| {
-            let Some(updates) = gate_updates.as_mut() else { return };
-            while updates.changed().await.is_ok() {
+            let Some((updates, changes)) = gate_updates.as_mut() else {
+                return;
+            };
+            loop {
+                // The user's own state drives the Bills; a ticket change drives the gate commands.
+                let ticket = tokio::select! {
+                    changed = updates.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                        false
+                    }
+                    change = changes.recv() => match change {
+                        Ok(StoreChange::Ticket { .. } | StoreChange::Tickets | StoreChange::All)
+                        | Err(RecvError::Lagged(_)) => true,
+                        Ok(_) => continue,
+                        Err(RecvError::Closed) => break,
+                    },
+                };
                 if shell
                     .update(cx, |shell, cx| {
-                        shell.refresh_gate_controls(cx);
-                        shell.refresh_bills(cx);
+                        if ticket {
+                            shell.refresh_gate_controls(cx);
+                        } else {
+                            shell.refresh_bills(cx);
+                        }
                         // A failure stays on screen with its message until the user retries or changes provider.
                         if !matches!(shell.first_touch, FirstTouchScreen::Finished | FirstTouchScreen::Failed) {
                             shell.refresh_first_touch(cx);
@@ -502,6 +526,7 @@ impl YachUserInterface {
             chat,
             ticket_page: None,
             project_view: None,
+            kept_project_views: HashMap::new(),
             terminal: None,
             status_bar: None,
             terminal_chrome: TerminalSettings::default(),
@@ -603,13 +628,10 @@ impl YachUserInterface {
                 cx.notify();
             }
             BusUpdate::Event(event) => {
-                if matches!(
-                    *event,
-                    hades::utils::events::YachBroadcast::Project(_)
-                        | hades::utils::events::YachBroadcast::Ticket(_)
-                        | hades::utils::events::YachBroadcast::Gate(_)
-                        | hades::utils::events::YachBroadcast::User(_)
-                ) && let Some(domains) = &self.runtime_services.domains
+                // Projects, tickets and chat sessions reach their surfaces through the store, each change
+                // scoped to what it names; only the user's own state is announced to everyone.
+                if matches!(*event, hades::utils::events::YachBroadcast::User(_))
+                    && let Some(domains) = &self.runtime_services.domains
                 {
                     domains.invalidate();
                 }
@@ -641,13 +663,7 @@ impl YachUserInterface {
         };
         let read_id = ticket_id.clone();
         let runtime = domains.runtime.clone();
-        let task = runtime.spawn(async move {
-            hades::ticket::dispatch_get_ticket_detail(
-                &domains.requests,
-                hades::ticket::GetTicketDetailInput { ticket_id: read_id },
-            )
-            .await
-        });
+        let task = runtime.spawn(async move { domains.store.ticket_detail(&read_id).await });
         cx.spawn(async move |shell, cx| {
             let result = task.await;
             let _ = shell.update(cx, |shell, cx| {
@@ -666,8 +682,8 @@ impl YachUserInterface {
                     return;
                 }
                 match result {
-                    Ok(Ok(response)) if response.detail.view.ticket.project_id == project_id => {
-                        *gate_controls = Some(crate::ticket::commands::gate_controls(&response.detail));
+                    Ok(Ok(detail)) if detail.view.ticket.project_id == project_id => {
+                        *gate_controls = Some(crate::ticket::commands::gate_controls(&detail));
                     }
                     _ => shell.gate_command_message = Some(crate::labels::tickets_commands::LOAD_FAILED),
                 }
@@ -883,7 +899,7 @@ impl YachUserInterface {
                             .state
                             .bills
                             .iter()
-                            .filter(|bill| !bill.celebration_shown)
+                            .filter(|bill| !bill.celebration_shown && bill.number != BillNumber::Bill03Routines)
                             .cloned()
                             .collect();
                         shell.user_state = Some(output.state);

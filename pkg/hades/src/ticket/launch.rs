@@ -1,5 +1,6 @@
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Instant;
 
 use aves::auth::MachineIssuerId;
 use aves::bus::BusRpcContext;
@@ -739,6 +740,7 @@ pub(super) async fn launch_current(
     ticket: Ticket,
     broadcasts: mpsc::Sender<TicketBroadcast>,
 ) -> Result<(StageIdentity, StageLaunch), TicketError> {
+    let began = Instant::now();
     if ticket.state != TicketState::Active {
         return Err(TicketError::StageNumberInvalid);
     }
@@ -898,6 +900,7 @@ pub(super) async fn launch_current(
     }
     let session_name =
         ticket.stage_session_name(&project_name(context, &ticket.project_id.0).await?, entry.stage_number);
+    let checked_ms = began.elapsed().as_millis() as u64;
     let flow_id = prepare_child(
         config_dir,
         context,
@@ -916,7 +919,15 @@ pub(super) async fn launch_current(
         &broadcasts,
     )
     .await?;
+    let prepared_ms = began.elapsed().as_millis() as u64;
     let execution_id = start_child(context, flow_id).await?;
+    tracing::debug!(
+        ticket_id = %stage.ticket_id.0,
+        checked_ms,
+        prepared_ms,
+        started_ms = began.elapsed().as_millis() as u64,
+        "Ticket phase launch finished"
+    );
     Ok((stage, StageLaunch::Execution { flow_id, execution_id }))
 }
 

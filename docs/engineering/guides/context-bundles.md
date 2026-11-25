@@ -2,16 +2,19 @@
 title: Context Bundles
 description: How agents file ticket planning documents with fileTicketDocument, how the Ticket, Project and Workshop Context surfaces show them, and what is not built yet.
 type: guide
-updated: 2026-11-24
+updated: 2026-11-25
 references:
   - pkg/hades/src/documents/messages.rs
   - pkg/hades/src/documents/filing.rs
+  - pkg/hades/src/documents/seam.rs
   - pkg/hades/src/documents/estimate.rs
   - pkg/hades/src/project/promotion.rs
-  - pkg/hades/src/project/gaps.rs
+  - pkg/hades/src/project/workbooks.rs
   - pkg/hades/src/project/instructions.rs
+  - pkg/hades/src/tasks/actor.rs
   - pkg/zeus/src/project/context/switch.rs
-  - pkg/zeus/src/workshop/context/switch.rs
+  - pkg/zeus/src/project/context/workbooks.rs
+  - pkg/zeus/src/components/docs_browser.rs
   - pkg/zeus/src/ticket/context_wall.rs
   - pkg/zeus/src/ticket/context_reader.rs
   - pkg/zeus/src/labels/context.rs
@@ -19,7 +22,9 @@ references:
 
 # Context Bundles
 
-A ticket's context bundle is a set of planning documents, one slot per kind in the schema pinned when the ticket was created. A repeatable slot holds several documents of its kind. Agents file by document kind; Yach chooses the location. The design is in [documents domain](../architecture/documents-domain.md).
+A ticket's workbook is a set of planning documents, one slot per entry kind, pinned when the ticket is created from the workbooks its phases use (`documents/seam.rs`, entries merged by kind). A ticket whose phases use no workbook stays unattached. A repeatable slot holds several documents of its kind. Agents file by document kind; Yach chooses the location. The design is in [documents domain](../architecture/documents-domain.md).
+
+Global and project workbooks are a separate thing: see [Global and project workbooks](#global-and-project-workbooks).
 
 ## Filing: create and revise
 
@@ -68,10 +73,10 @@ A filed document stays with the ticket. To put a note in the project's docs, wri
 | Error | Cause |
 |---|---|
 | `ContentEmpty`, `ContentTooLarge` | Empty content, or over 1 MiB |
-| `UnknownSlot`, `SlotDisabled` | Kind not in the pinned schema, or disabled |
+| `UnknownSlot`, `SlotDisabled` | Kind not in the pinned workbook, or disabled |
 | `SlotNotRepeatable` | Second document for a non-repeating slot |
 | `VersionStale`, `DocumentNotFound` | Wrong `expected_version`, or unknown id |
-| `NoSchemaSlots`, `SchemaUnavailable` | No pinned schema, or pinned schema unavailable |
+| `NoWorkbookEntries`, `WorkbookUnavailable` | No pinned workbook, or pinned workbook unavailable |
 | `StageUnresolved` | Caller is not a recorded stage session (e.g. a Flow node or reviewer flow agent) |
 
 ## Surfaces
@@ -80,20 +85,19 @@ Everything below is informational; none of it changes gate or flow behavior.
 
 **Ticket Context** (native, not a canvas): a slot wall on the full page and compact rows in the flyover. Empty slots name what belongs there. Filled slots show version, excerpt, filer, timestamp and estimated size. The reader (`context_reader.rs`) shows location, version navigation and comparison.
 
-**Project Context** (`pkg/zeus/src/project/context/switch.rs`), six sections:
+**Project Context** (`pkg/zeus/src/project/context/switch.rs`), three sections, opening on Workbooks:
 
-- **Overview**: project figures.
-- **Docs**: router and tree, in-place reader, and an inspector showing a document's references. There is no usage tracking.
-- **Planning**: real PRDs grouped by stage, with a reader.
-- **Bundles**: tickets' slots, versions, filing attribution, size and totals, with a link to Workshop schemas.
-- **Gaps**: stale references and unreferenced code, with evidence, dismissal and fix actions.
+- **Workbooks**: the project's workbooks for tasks (below).
+- **Docs**: router and tree, in-place reader, and an inspector showing a document's references and an **Add to workbooks** multiselect over this project's workbooks. There is no usage tracking.
 - **Instructions**: a preview of the instruction files that apply to a selected folder. These files are not verified as inserted into any session and are not delivered to agents. They are distinct from pullable knowledge.
 
-**Workshop Context** (`pkg/zeus/src/workshop/context/switch.rs`), six sections:
+**Workshop Context**: Docs only (vault list, cross-vault search, browser). Its inspector's **Add to workbooks** lists global workbooks, then every project's, grouped by project. Workshop → Phases → Workbooks holds **Schemas** (the entries ticket workbooks hold) and the global **Workbooks**; the phase editor picks a schema with Writes/Reads and attaches global workbooks.
 
-- **Overview**, **Sets**, **Schemas**, **Research**, **Docs**, **Gaps**.
-- Docs and search use cross-vault search (`SearchMode`).
-- Sets and Schemas are editors (see the [Workshop UI rules](../../../pkg/zeus/src/workshop/AGENTS.md)).
+## Global and project workbooks
+
+A workbook (`pkg/hades/src/project/workbooks.rs`) has a Yach-assigned UUID, a level (`global` or `project`, the latter with its project), a name, a description, **docs** (vault location — vault id, none for personal — plus vault-relative path) and **exemplars** (project location plus a path relative to that project's folder; a project workbook's own project only, any project for a global one). Files only; one file can sit in many workbooks. Operations are public Project operations: `listWorkbooks`, `saveWorkbook`, `deleteWorkbook`, `setDocumentWorkbooks`, `resolveWorkbooks`, `locateWorkbookFile`. A ticket's own workbook also has a UUID, kept on its pin in Documents.
+
+A task schema field of kind **Workbooks** holds a list of ids as strings. `getStageTask` returns the task plus the full text of every doc and exemplar behind its phase's global workbooks and the ids it names, each file once, and — when a dynamic task names the ticket workbook — the documents filed so far. List tasks resolve global workbooks only. Unknown ids and unreadable files add nothing. Each workbook lists its size with `estimate_tokens`; unreadable files are marked missing.
 
 ## Promotion
 
@@ -107,13 +111,12 @@ Sizes are `ceil(characters / 4)`. They describe the document, not what an agent 
 
 What is **not** built in this build:
 
-- Automatic delivery or injection of bundle context into agent sessions. This does not mean no agent can receive or read bundle content: agents read documents through the public Documents operations.
+- Automatic delivery or injection of the ticket workbook into agent sessions. This does not mean no agent can receive or read bundle content: agents read documents through the public Documents operations.
 - Usage tracking, pulled-note records, counters and miss gaps.
 - Editor actions beyond the surfaces listed above.
 
 Known issues, accepted and not fixed:
 
-- **Project matrix dates (A4)**: the review reported that the project matrix mixes millisecond and second timestamps. Source confirms the mismatch: filing writes millisecond timestamps (`filing.rs:138`), while the Zeus bundle labels format stored timestamps as seconds (`labels/context.rs:72-77`). Not fixed in this build.
 - **Remote vault selectors (F1)**: remote peers may pass a `vault` selector on the legacy Knowledge operations. See [project vaults](../architecture/project-vaults.md#remote-boundary).
 
 ## Related

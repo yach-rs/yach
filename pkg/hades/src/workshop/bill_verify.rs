@@ -6,7 +6,6 @@ use async_trait::async_trait;
 use aves::bus::BusRpcContext;
 use aves::flow::{FlowExecutionId, FlowExecutionSnapshot, FlowExecutionStatus, FlowId, FlowInvocationKind};
 use aves::utils::database::connect_database;
-use corv::{DiscussSessionId, LoadSessionInput, dispatch_load_session};
 use uuid::Uuid;
 
 use super::bill_evidence::RoomBillEvidence;
@@ -22,13 +21,7 @@ use crate::utils::database::open_local_db;
 const REVISION: &str = include_str!("queries/bill_revision.sql");
 const PUBLICATION_REVISION: &str = include_str!("queries/bill_publication_revision.sql");
 const TASK_ANCHOR: &str = include_str!("queries/bill_task_anchor.sql");
-const CONTEXT_USES: &str = include_str!("queries/bill_context_uses.sql");
 const TERRAIN_USES: &str = include_str!("queries/bill_terrain_uses.sql");
-
-pub(super) struct SessionEvidence {
-    pub(super) first_turn_ms: i64,
-    pub(super) completed_turns_ms: Vec<i64>,
-}
 
 #[async_trait]
 pub(super) trait EvidenceReads: Sync {
@@ -37,9 +30,6 @@ pub(super) trait EvidenceReads: Sync {
     async fn own_execution(&self, project: &str, id: FlowExecutionId) -> Result<bool, WorkshopError>;
     async fn owner(&self, flow: FlowId) -> Result<Option<WorkspaceOwnerKind>, WorkshopError>;
     async fn publication(&self, _ticket: TicketId, _id: Uuid) -> Result<Option<OperationRecord>, WorkshopError> {
-        Err(WorkshopError::EvidenceUnavailable)
-    }
-    async fn session(&self, _id: &str) -> Result<SessionEvidence, WorkshopError> {
         Err(WorkshopError::EvidenceUnavailable)
     }
     async fn terrain_execution(
@@ -62,38 +52,6 @@ pub(super) struct BusEvidenceReads<'a> {
 
 #[async_trait]
 impl EvidenceReads for BusEvidenceReads<'_> {
-    async fn session(&self, id: &str) -> Result<SessionEvidence, WorkshopError> {
-        let id: DiscussSessionId = id.parse().map_err(|_| WorkshopError::EvidenceUnavailable)?;
-        let output = dispatch_load_session(self.bus, LoadSessionInput { discuss_session_id: id })
-            .await
-            .map_err(|_| WorkshopError::EvidenceUnavailable)?;
-        let first_prompt_ms = output
-            .session
-            .first_prompt_at
-            .ok_or(WorkshopError::EvidenceUnavailable)?;
-        let first_turn_ms = output
-            .turns
-            .iter()
-            .map(|turn| turn.created_at)
-            .min()
-            .unwrap_or(first_prompt_ms)
-            .min(first_prompt_ms);
-        let completed_turns_ms = output
-            .turns
-            .iter()
-            .filter_map(|turn| {
-                if turn.role != "assistant" {
-                    return None;
-                }
-                let content: serde_json::Value = serde_json::from_str(&turn.content_json).ok()?;
-                (content.get("stopReason")?.as_str()? == "end_turn").then_some(turn.created_at)
-            })
-            .collect();
-        Ok(SessionEvidence {
-            first_turn_ms,
-            completed_turns_ms,
-        })
-    }
     async fn terrain_execution(
         &self,
         project: &str,
@@ -204,7 +162,6 @@ impl RoomEvidenceVerifier for BillVerifier {
                 execution_id,
             } => verify_tasks(ctx, project_id, *task_flow_id, *execution_id).await,
             RoomBillEvidence::Publication { .. } => verify_publication(ctx, evidence).await,
-            RoomBillEvidence::Context { .. } => verify_context(ctx, evidence).await,
             RoomBillEvidence::Terrain { .. } => verify_terrain(ctx, evidence).await,
         }
     }
@@ -364,52 +321,6 @@ pub(super) async fn verify_publication(
     }
     Ok(())
 }
-pub(super) async fn verify_context(
-    ctx: &VerificationContext<'_>,
-    evidence: &RoomBillEvidence,
-) -> Result<(), WorkshopError> {
-    let RoomBillEvidence::Context { session_id } = evidence else {
-        return Err(WorkshopError::EvidenceUnavailable);
-    };
-    let history = ctx.reads.session(session_id).await?;
-    let db = open_local_db(ctx.config_dir).await?;
-    let connection = connect_database(&db).await?;
-    let mut rows = connection
-        .query(CONTEXT_USES, (session_id.as_str(), LaunchType::Session.as_str()))
-        .await?;
-    while let Some(row) = rows.next().await? {
-        if LaunchType::from_db(&row.get::<String>(3)?)? != LaunchType::Session {
-            continue;
-        }
-        let owner: serde_json::Value = serde_json::from_str(&row.get::<String>(0)?)?;
-        if !owner
-            .get("kind")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|kind| kind != "trial")
-        {
-            continue;
-        }
-        // The anchor is stored in seconds; only the next second proves ordering in milliseconds.
-        let recorded_ms = row
-            .get::<i64>(1)?
-            .checked_add(1)
-            .and_then(|value| value.checked_mul(1000))
-            .ok_or(WorkshopError::EvidenceUnavailable)?;
-        if !matches!(RoomPayload::decode(&row.get::<String>(2)?)?, RoomPayload::Context(_)) {
-            continue;
-        }
-        if recorded_ms <= history.first_turn_ms
-            && history
-                .completed_turns_ms
-                .iter()
-                .any(|time| *time >= recorded_ms)
-        {
-            return Ok(());
-        }
-    }
-    Err(WorkshopError::EvidenceUnavailable)
-}
-
 pub(super) async fn verify_terrain(
     ctx: &VerificationContext<'_>,
     evidence: &RoomBillEvidence,

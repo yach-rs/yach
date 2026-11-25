@@ -1,29 +1,101 @@
 use std::path::PathBuf;
 
-use tokio::sync::mpsc;
+use aves::bus::BusRpcContext;
+use tokio::sync::{mpsc, oneshot};
+
+use uuid::Uuid;
+
+use crate::documents::{ResolveTicketWorkbookInput, dispatch_resolve_ticket_workbook};
+use crate::project::{ResolveWorkbooksInput, dispatch_resolve_workbooks};
 
 use super::messages::{
     AddStageTaskInput, CheckTaskSetupEligibilityInput, ListStageTasksInput, SaveTaskListInput, SaveTaskSchemaInput,
     SetTaskProgressInput, SetTaskSchemaAttachmentsInput, TaskBroadcast, TaskRequest, TaskRequestPayload, TaskResponse,
 };
-use super::types::TaskError;
+use super::types::{TaskError, TaskId};
 
 /// Sequential owner of task catalog and stage requests.
 pub(super) struct TaskActor {
     pub(super) config_dir: PathBuf,
     pub(super) broadcasts: mpsc::Sender<TaskBroadcast>,
+    context: Option<BusRpcContext>,
 }
 
 impl TaskActor {
     pub(super) fn new(config_dir: PathBuf, broadcasts: mpsc::Sender<TaskBroadcast>) -> Self {
-        Self { config_dir, broadcasts }
+        Self {
+            config_dir,
+            broadcasts,
+            context: None,
+        }
+    }
+
+    /// Gives the actor the bus context it resolves task workbooks through.
+    pub(super) fn with_context(mut self, context: BusRpcContext) -> Self {
+        self.context = Some(context);
+        self
     }
 
     pub(super) async fn run(self, mut requests: mpsc::Receiver<TaskRequest>) {
         while let Some(request) = requests.recv().await {
+            if let TaskRequestPayload::GetStageTask { task_id } = request.payload {
+                self.read_stage_task(task_id, request.reply_to).await;
+                continue;
+            }
             let result = self.handle_message(request.payload).await;
             let _ = request.reply_to.send(result);
         }
+    }
+
+    /// Reads the task on the mailbox, then resolves its workbooks off it so file reads never hold other requests.
+    async fn read_stage_task(&self, task_id: TaskId, reply_to: oneshot::Sender<Result<TaskResponse, TaskError>>) {
+        let prepared = match self.prepare_stage_task(task_id).await {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                let _ = reply_to.send(Err(error));
+                return;
+            }
+        };
+        let context = self.context.clone();
+        tokio::spawn(async move {
+            let mut detail = prepared.detail;
+            let Some(context) = context.filter(|_| !prepared.workbook_ids.is_empty()) else {
+                let _ = reply_to.send(Ok(TaskResponse::StageTaskRead { detail }));
+                return;
+            };
+            if prepared.any_level {
+                let ids = prepared
+                    .workbook_ids
+                    .iter()
+                    .filter_map(|id| Uuid::parse_str(id.trim()).ok())
+                    .collect();
+                match dispatch_resolve_ticket_workbook(
+                    &context,
+                    ResolveTicketWorkbookInput {
+                        ticket_id: detail.ticket_id.clone(),
+                        workbook_ids: ids,
+                    },
+                )
+                .await
+                {
+                    Ok(output) => detail.filed = output.documents,
+                    Err(error) => tracing::warn!(%error, "ticket workbook could not be resolved"),
+                }
+            }
+            match dispatch_resolve_workbooks(
+                &context,
+                ResolveWorkbooksInput {
+                    project_id: prepared.any_level.then_some(prepared.project_id),
+                    workbook_ids: prepared.workbook_ids,
+                },
+            )
+            .await
+            {
+                Ok(output) => detail.workbooks = output.resolved,
+                Err(error) => tracing::warn!(%error, "task workbooks could not be resolved"),
+            }
+            let _ = reply_to.send(Ok(TaskResponse::StageTaskRead { detail }));
+        });
     }
 
     async fn handle_message(&self, payload: TaskRequestPayload) -> Result<TaskResponse, TaskError> {
@@ -109,6 +181,18 @@ impl TaskActor {
                     .set_task_progress(SetTaskProgressInput { task_id, progress })
                     .await?;
                 Ok(TaskResponse::TaskProgressSet { task })
+            }
+            TaskRequestPayload::GetStageTask { task_id } => {
+                let detail = self.prepare_stage_task(task_id).await?.detail;
+                Ok(TaskResponse::StageTaskRead { detail })
+            }
+            TaskRequestPayload::SetTaskPayload { task_id, payload } => {
+                let task = self.set_task_payload(task_id, payload).await?;
+                Ok(TaskResponse::TaskPayloadSet { task })
+            }
+            TaskRequestPayload::CountWorkbookReferences { workbook_id } => {
+                let count = self.count_workbook_references(&workbook_id).await?;
+                Ok(TaskResponse::WorkbookReferencesCounted { count })
             }
         }
     }

@@ -12,8 +12,7 @@ use super::types::{
     Attribution, PlacementTarget, ProjectPatch, ProjectPatchRow, ProjectPatchStatus, WorkshopError, WorkshopRoom,
 };
 use crate::project::{
-    ApplyTaskRevisionInput, HandOffProjectTaskInput, ListProjectTasksInput, ProjectError, ProjectSudoService,
-    dispatch_list_project_routines,
+    HandOffProjectTaskInput, ListProjectTasksInput, ProjectSudoService, dispatch_list_project_routines,
 };
 use crate::publishing::{ListProfilesInput, UpdateProfileInput, dispatch_list_profiles, dispatch_update_profile};
 use crate::ticket::{
@@ -31,9 +30,15 @@ const DISMISS: &str = include_str!("queries/dismiss_project_patch.sql");
 
 #[derive(Clone)]
 pub(super) enum Current {
+    #[cfg(test)]
     TaskRevision,
-    Profile { name: String, settings: Value },
-    Placement { machine: Option<String> },
+    Profile {
+        name: String,
+        settings: Value,
+    },
+    Placement {
+        machine: Option<String>,
+    },
 }
 
 #[async_trait]
@@ -51,7 +56,7 @@ struct BusOwner<'a> {
 impl PatchOwner for BusOwner<'_> {
     async fn current(&self, patch: &ProjectPatch) -> Result<Current, WorkshopError> {
         match patch {
-            ProjectPatch::Task { .. } => Ok(Current::TaskRevision),
+            ProjectPatch::Task { .. } => Err(WorkshopError::InvalidInput),
             ProjectPatch::Profile {
                 project_id, profile_id, ..
             } => {
@@ -126,32 +131,6 @@ impl PatchOwner for BusOwner<'_> {
 
     async fn apply(&self, patch: &ProjectPatch, current: Current) -> Result<(), WorkshopError> {
         match (patch, current) {
-            (
-                ProjectPatch::Task {
-                    project_id,
-                    task_flow_id,
-                    expected_revision,
-                    schedule,
-                    definition,
-                },
-                Current::TaskRevision,
-            ) => {
-                self.project
-                    .get()
-                    .ok_or(WorkshopError::ResearcherUnavailable)?
-                    .apply_task_revision(ApplyTaskRevisionInput {
-                        project_id: project_id.clone(),
-                        task_flow_id: *task_flow_id,
-                        expected_revision: *expected_revision,
-                        schedule: schedule.clone(),
-                        definition: definition.clone(),
-                    })
-                    .await
-                    .map_err(|error| match error {
-                        ProjectError::StaleTaskRevision => WorkshopError::StaleTarget,
-                        other => WorkshopError::Project(other),
-                    })?;
-            }
             (
                 ProjectPatch::Profile {
                     profile_id, settings, ..
@@ -233,6 +212,7 @@ async fn apply_patch(owner: &dyn PatchOwner, patch: &ProjectPatch) -> Result<(),
     }
     let current = owner.current(patch).await?;
     let stale = match (patch, &current) {
+        #[cfg(test)]
         (ProjectPatch::Task { .. }, Current::TaskRevision) => false,
         (ProjectPatch::Profile { expected_settings, .. }, Current::Profile { settings, .. }) => {
             expected_settings != settings
@@ -256,7 +236,7 @@ impl Actor {
         rationale: String,
         attribution: Attribution,
     ) -> Result<Uuid, WorkshopError> {
-        if rationale.trim().is_empty() {
+        if room == WorkshopRoom::Tasks || matches!(&patch, ProjectPatch::Task { .. }) || rationale.trim().is_empty() {
             return Err(WorkshopError::InvalidInput);
         }
         let id = Uuid::new_v4();
@@ -360,7 +340,7 @@ mod tests {
     use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
     use async_trait::async_trait;
     use aves::bus::BusRpcContext;
-    use aves::flow::{FlowDefinition, FlowId};
+    use aves::flow::FlowId;
     use aves::runtime::ServiceReader;
     use aves::utils::database::connect_database;
     use serde_json::json;
@@ -408,24 +388,8 @@ mod tests {
 
     fn patches() -> Vec<(ProjectPatch, Current, Current)> {
         let flow_id = FlowId(Uuid::from_u128(1));
-        let definition = FlowDefinition {
-            flow_id, name: "candidate".into(), revision: 1,
-            graph: serde_json::from_value(json!({"version":1,"root":{"type":"Leaf","node":{"node_kind":"EchoNode","id":Uuid::from_u128(2),"label":"echo","constraints":{"runtime":{},"capabilities":[]},"data_space":{"code_paths":[],"state_paths":[]},"configuration":{},"inputs":[],"outputs":[]}}})).unwrap(),
-            blackboard_defaults: json!({}), editor_metadata: json!({}), automatic_enabled: false, workspace_mappings: Vec::new(),
-        };
         let machine = aves::auth::MachineIssuerId::from(iroh::SecretKey::from_bytes(&[1; 32]).public());
         vec![
-            (
-                ProjectPatch::Task {
-                    project_id: "p".into(),
-                    task_flow_id: flow_id,
-                    expected_revision: 1,
-                    schedule: "* * * * *".into(),
-                    definition,
-                },
-                Current::TaskRevision,
-                Current::TaskRevision,
-            ),
             (
                 ProjectPatch::Profile {
                     project_id: "p".into(),
@@ -475,7 +439,7 @@ mod tests {
     async fn propose(actor: &Actor, patch: ProjectPatch) -> Uuid {
         actor
             .propose_project_patch(
-                WorkshopRoom::Tasks,
+                WorkshopRoom::Publication,
                 patch,
                 "reason".into(),
                 Attribution {
@@ -546,7 +510,7 @@ mod tests {
     async fn unassigned_profile_is_rejected() {
         let dir = tempfile::tempdir().unwrap();
         apply_all_migrations(dir.path()).await.unwrap();
-        let (patch, current, _) = patches().remove(1);
+        let (patch, current, _) = patches().remove(0);
         let fake = Fake {
             current,
             stale_task: false,

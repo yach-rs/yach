@@ -2,11 +2,15 @@ use gpui::{
     Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
     Window, div, prelude::*, px, rems,
 };
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Selectable as _, Sizable as _, button::ButtonVariants as _, text::TextView,
 };
-use hades::project::{DocClassification, DocInspection, ProjectVaultSelection};
+use hades::project::{
+    DocClassification, DocInspection, ProjectVaultSelection, Workbook, WorkbookFileRole, WorkbookLocation,
+};
 use kea::{SearchMode, VaultKnowledge, VaultKnowledgeTreeEntry, VaultKnowledgeTreeEntryKind};
+use uuid::Uuid;
 
 use super::{Button, Input, InputState};
 use crate::application::theme::{mono_text, section_heading};
@@ -22,10 +26,51 @@ pub(crate) enum DocsLoad<T> {
 pub(crate) enum DocsBrowserEvent {
     VaultSelected(ProjectVaultSelection),
     OpenPath(String),
-    Search { query: String, mode: SearchMode },
+    Search {
+        query: String,
+        mode: SearchMode,
+    },
     SearchModeChanged,
     AskSonya(String),
-    Promote { vault: ProjectVaultSelection, path: String },
+    Promote {
+        vault: ProjectVaultSelection,
+        path: String,
+    },
+    /// The open document should belong to exactly these workbooks among the ones offered.
+    SetWorkbooks {
+        vault: Option<String>,
+        path: String,
+        workbook_ids: Vec<Uuid>,
+    },
+}
+
+/// Workbooks the open document can be added to, grouped (by project where the caller offers several), and the
+/// vault id the browser's current vault stands for (none for the personal vault).
+pub(crate) struct WorkbookPicker {
+    pub(crate) doc_vault: Option<String>,
+    pub(crate) groups: Vec<(Option<String>, Vec<Workbook>)>,
+}
+
+impl WorkbookPicker {
+    fn holds(&self, workbook: &Workbook, path: &str) -> bool {
+        workbook.files.iter().any(|file| {
+            file.file.role == WorkbookFileRole::Doc
+                && file.file.location
+                    == (WorkbookLocation::Vault {
+                        vault: self.doc_vault.clone(),
+                    })
+                && file.file.path == path
+        })
+    }
+
+    fn members(&self, path: &str) -> Vec<Uuid> {
+        self.groups
+            .iter()
+            .flat_map(|(_, workbooks)| workbooks)
+            .filter(|workbook| self.holds(workbook, path))
+            .map(|workbook| workbook.id)
+            .collect()
+    }
 }
 
 pub(crate) struct DocsBrowser {
@@ -39,6 +84,8 @@ pub(crate) struct DocsBrowser {
     results: Option<DocsLoad<Vec<VaultKnowledgeTreeEntry>>>,
     remote: bool,
     promote_label: Option<&'static str>,
+    workbooks: Option<WorkbookPicker>,
+    workbooks_open: bool,
 }
 
 impl EventEmitter<DocsBrowserEvent> for DocsBrowser {}
@@ -56,7 +103,100 @@ impl DocsBrowser {
             results: None,
             remote: false,
             promote_label: None,
+            workbooks: None,
+            workbooks_open: false,
         }
+    }
+
+    /// Offers the workbooks the open document can be added to; none hides the control.
+    pub(crate) fn set_workbooks(&mut self, picker: Option<WorkbookPicker>, cx: &mut Context<Self>) {
+        self.workbooks = picker;
+        cx.notify();
+    }
+
+    fn toggle_workbook(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let (Some(picker), Some(path)) = (&self.workbooks, self.selected.clone()) else {
+            return;
+        };
+        let mut workbook_ids = picker.members(&path);
+        if let Some(position) = workbook_ids.iter().position(|member| *member == id) {
+            workbook_ids.remove(position);
+        } else {
+            workbook_ids.push(id);
+        }
+        cx.emit(DocsBrowserEvent::SetWorkbooks {
+            vault: picker.doc_vault.clone(),
+            path,
+            workbook_ids,
+        });
+    }
+
+    /// The open document's "Add to workbooks" multiselect: a disclosure listing every offered workbook.
+    fn render_workbooks(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let picker = self.workbooks.as_ref()?;
+        let path = self.selected.as_deref()?;
+        let members = picker.members(path);
+        let mut control = div().flex().flex_col().gap_1().pt_2().child(
+            Button::new("docs-add-to-workbooks")
+                .label(labels::add_to_workbooks_count(members.len()))
+                .outline()
+                .small()
+                .selected(self.workbooks_open)
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.workbooks_open = !view.workbooks_open;
+                    cx.notify();
+                })),
+        );
+        if !self.workbooks_open {
+            return Some(control);
+        }
+        let muted = cx.theme().muted_foreground;
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .border_1()
+            .border_color(cx.theme().border);
+        let mut index = 0_usize;
+        for (group, workbooks) in &picker.groups {
+            if workbooks.is_empty() {
+                continue;
+            }
+            if let Some(group) = group {
+                list = list.child(
+                    div()
+                        .pt_1()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(group.clone()),
+                );
+            }
+            for workbook in workbooks {
+                let id = workbook.id;
+                let held = members.contains(&id);
+                list = list.child(
+                    Button::new(("docs-workbook", index))
+                        .label(workbook.name.clone())
+                        .ghost()
+                        .small()
+                        .selected(held)
+                        .icon(if held { IconName::Check } else { IconName::Plus })
+                        .on_click(cx.listener(move |view, _, _, cx| view.toggle_workbook(id, cx))),
+                );
+                index += 1;
+            }
+        }
+        if index == 0 {
+            list = list.child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(labels::ADD_TO_WORKBOOKS_NONE),
+            );
+        }
+        control = control.child(list);
+        Some(control)
     }
 
     pub(crate) fn set_tree(&mut self, tree: DocsLoad<Vec<VaultKnowledgeTreeEntry>>, cx: &mut Context<Self>) {
@@ -388,6 +528,9 @@ impl DocsBrowser {
             .gap_2()
             .child(group_label(labels::INSPECTOR, cx));
         let muted = cx.theme().muted_foreground;
+        if let Some(control) = self.render_workbooks(cx) {
+            inspector = inspector.child(control);
+        }
         match &self.inspection {
             None => {}
             Some(DocsLoad::Loading) => {

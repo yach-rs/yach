@@ -11,8 +11,7 @@ const CHIEF_OF_STAFF_DESCRIPTION: &str = "Sonya helps you guide your team to bui
 
 const PHASE_RESEARCHER_NAME: &str = "Vera";
 const PHASE_RESEARCHER_TITLE: &str = "Project work researcher";
-const PHASE_RESEARCHER_DESCRIPTION: &str =
-    "Vera helps you keep your team, ticket phases, project tasks, publication and tasks up to snuff.";
+const PHASE_RESEARCHER_DESCRIPTION: &str = "Vera helps you shape your team, ticket phases, tasks and publication.";
 
 const CONTEXT_RESEARCHER_NAME: &str = "Clara";
 const CONTEXT_RESEARCHER_TITLE: &str = "Project context researcher";
@@ -78,7 +77,7 @@ static AGENTS: LazyLock<Vec<AgentDefinition>> = LazyLock::new(|| {
         },
         AgentDefinition {
             id: AgentId::new("phase-researcher").unwrap(),
-            version: Version::new(0, 3, 0),
+            version: Version::new(0, 3, 1),
             role: AgentRole::Leader,
             name: PHASE_RESEARCHER_NAME,
             job_title: PHASE_RESEARCHER_TITLE,

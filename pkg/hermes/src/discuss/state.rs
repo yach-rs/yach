@@ -108,6 +108,28 @@ impl SessionSnapshot {
         }
     }
 
+    /// A copy with an empty event history, for reads that need the session's state but not its stream.
+    pub fn without_events(&self) -> Self {
+        Self {
+            id: self.id,
+            phase: self.phase,
+            events: VecDeque::new(),
+            pending: self.pending.clone(),
+            utilities: self.utilities.clone(),
+            is_inspector: self.is_inspector,
+            warning: self.warning.clone(),
+            mcp_status: self.mcp_status,
+            truncated_events: self.truncated_events,
+            epoch_start_offset: self.epoch_start_offset,
+            command_error: self.command_error.clone(),
+            connection_generation: self.connection_generation,
+            ready_broadcast: self.ready_broadcast,
+            turn_active: self.turn_active,
+            last_sequence: self.last_sequence,
+            created_sequence: self.created_sequence,
+        }
+    }
+
     pub fn is_ready(&self) -> bool {
         self.phase == SessionPhase::Ready
     }
@@ -196,6 +218,13 @@ pub struct Snapshot {
     pub issue: Option<SessionIssue>,
 }
 
+/// [`Snapshot`] borrowed from the bridge for one read, so no session's events are copied.
+pub struct SnapshotRef<'a> {
+    pub sessions: Vec<&'a SessionSnapshot>,
+    pub providers: Vec<&'a ProviderRuntimeState>,
+    pub issue: Option<&'a SessionIssue>,
+}
+
 #[derive(Default)]
 pub(super) struct State {
     sessions: HashMap<DiscussSessionId, SessionSnapshot>,
@@ -282,6 +311,21 @@ impl State {
 
     pub(super) fn session_snapshot(&self, id: DiscussSessionId) -> Option<SessionSnapshot> {
         self.sessions.get(&id).cloned()
+    }
+
+    pub(super) fn session_ref(&self, id: DiscussSessionId) -> Option<&SessionSnapshot> {
+        self.sessions.get(&id)
+    }
+
+    /// The retained state borrowed in place, sessions in creation order.
+    pub(super) fn snapshot_ref(&self) -> SnapshotRef<'_> {
+        let mut sessions: Vec<_> = self.sessions.values().collect();
+        sessions.sort_by_key(|session| session.created_sequence);
+        SnapshotRef {
+            sessions,
+            providers: self.providers.values().collect(),
+            issue: self.issue.as_ref(),
+        }
     }
 
     pub(super) fn session_revision(&self, id: DiscussSessionId) -> Option<SessionRevision> {

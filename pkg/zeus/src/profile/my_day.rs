@@ -16,7 +16,7 @@ use hades::project::{
     EnsureMode, EnsureSonyaScopeSessionInput, SonyaScope, dispatch_ensure_sonya_scope_session, ensure_sonya_project,
     project_sonya_provider,
 };
-use hades::ticket::{ApproveStageInput, GetTicketDetailInput, ProjectId, Ticket, dispatch_get_ticket_detail};
+use hades::ticket::{ApproveStageInput, ProjectId, Ticket};
 use hades::user::{
     DayBriefing, DayBriefingAction, DayBriefingMoved, DayBriefingWaiting, GetUserStateInput, UserBroadcast,
     dispatch_get_user_state,
@@ -214,15 +214,12 @@ impl MyDay {
         let domains = self.domains.clone();
         let generation = self.generation;
         let task = domains.runtime.spawn(async move {
-            let detail = dispatch_get_ticket_detail(
-                &domains.requests,
-                GetTicketDetailInput {
-                    ticket_id: row.ticket_id.clone(),
-                },
-            )
-            .await
-            .map_err(|_| ApprovalFailure::Stale)?
-            .detail;
+            // A fresh read: the approval must not rest on a held ticket.
+            let detail = domains
+                .store
+                .fresh_ticket_detail(&row.ticket_id)
+                .await
+                .map_err(|_| ApprovalFailure::Stale)?;
             let ticket = &detail.view.ticket;
             let entry = ticket
                 .entries
@@ -280,15 +277,12 @@ impl MyDay {
         let expected_ticket = row.ticket_id;
         let lookup_ticket = expected_ticket.clone();
         let task = domains.runtime.spawn(async move {
-            dispatch_get_ticket_detail(
-                &domains.requests,
-                GetTicketDetailInput {
-                    ticket_id: lookup_ticket,
-                },
-            )
-            .await
-            .map(|output| output.detail.view.ticket)
-            .map_err(|_| ())
+            domains
+                .store
+                .ticket_detail(&lookup_ticket)
+                .await
+                .map(|detail| detail.view.ticket.clone())
+                .map_err(|_| ())
         });
         cx.spawn(async move |weak, cx| {
             let result = task.await.unwrap_or(Err(()));
@@ -463,9 +457,15 @@ impl MyDay {
             .await
             .map_err(|error| ReplyAttachFailure::Failed(error.to_string()))?
             .session_id;
-            let loaded = dispatch_load_session(&requests, LoadSessionInput { discuss_session_id: id })
-                .await
-                .map_err(|error| ReplyAttachFailure::Failed(error.to_string()))?;
+            let loaded = dispatch_load_session(
+                &requests,
+                LoadSessionInput {
+                    discuss_session_id: id,
+                    page: None,
+                },
+            )
+            .await
+            .map_err(|error| ReplyAttachFailure::Failed(error.to_string()))?;
             if bridge.is_harness_driven(id).await {
                 return Ok((id, true));
             }

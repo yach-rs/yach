@@ -11,12 +11,8 @@ use tokio::sync::{broadcast::error::RecvError, watch};
 use crate::chat::{ChatPage, ChatPageEvent};
 use crate::settings::store::AssistantReadingSettings;
 use hades::project::canvas::{CanvasController, CanvasSession};
-use hades::ticket::{
-    GetTicketDetailInput, SessionDriver, TakeBackSessionInput, TicketBroadcast, TicketDetail, TicketError, TicketId,
-    TicketState, dispatch_get_ticket_detail,
-};
-use hades::utils::events::YachBroadcast;
-use hermes::DiscussBridge;
+use hades::ticket::{SessionDriver, TakeBackSessionInput, TicketDetail, TicketError, TicketId, TicketState};
+use hermes::{DiscussBridge, StoreChange};
 use {crate::application::shell::services::DomainServices, crate::components::Button, crate::labels::canvas as labels};
 
 use super::CanvasHost;
@@ -129,15 +125,14 @@ impl SessionOwner {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut events = domains.subscribe();
+        // The store re-reads a ticket when it or one of its sessions changes, then announces it.
+        let mut events = domains.store.subscribe();
         let watched_ticket = ticket_id.clone();
         let watch = cx.spawn(async move |weak, app| {
             loop {
                 let refresh = match events.recv().await {
-                    Ok(YachBroadcast::Ticket(TicketBroadcast::TicketChanged { ticket_id })) => {
-                        ticket_id == watched_ticket
-                    }
-                    Ok(YachBroadcast::Ticket(TicketBroadcast::SessionChanged { .. })) => true,
+                    Ok(StoreChange::Ticket { ticket_id, .. }) => ticket_id == watched_ticket,
+                    Ok(StoreChange::Tickets | StoreChange::All) => true,
                     Err(RecvError::Lagged(_)) => {
                         if weak
                             .update(app, |owner, cx| {
@@ -200,12 +195,12 @@ impl SessionOwner {
         for (_, block) in self.sessions.values() {
             block.update(cx, |block, cx| block.suspend(cx));
         }
-        let requests = self.domains.requests.clone();
+        let store = self.domains.store.clone();
         let ticket_id = self.ticket_id.clone();
         let task = self
             .domains
             .runtime
-            .spawn(async move { dispatch_get_ticket_detail(&requests, GetTicketDetailInput { ticket_id }).await });
+            .spawn(async move { store.ticket_detail(&ticket_id).await });
         let mut window = self.window.clone();
         cx.spawn(async move |weak, _app| {
             let result = task.await;
@@ -217,10 +212,10 @@ impl SessionOwner {
                     return;
                 }
                 match result {
-                    Ok(Ok(output)) => {
+                    Ok(Ok(detail)) => {
                         owner.failed = false;
                         owner.lagged = false;
-                        owner.apply_detail(output.detail, window, cx);
+                        owner.apply_detail((*detail).clone(), window, cx);
                     }
                     Ok(Err(TicketError::NotFound)) => {
                         owner.failed = true;

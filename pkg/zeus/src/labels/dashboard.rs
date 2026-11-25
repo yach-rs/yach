@@ -124,8 +124,6 @@ pub(crate) const OPEN_CHAT: &str = "Open chat";
 pub(crate) const START: &str = "Start";
 pub(crate) const START_FAILED: &str = "Couldn't start this phase. Open the ticket for details.";
 pub(crate) const OPEN_TICKET: &str = "Open ticket";
-pub(crate) const DRAG_TO_REORDER: &str = "Drag to reorder";
-pub(crate) const ORDER_WRITE_FAILED: &str = "Ticket order could not be saved.";
 
 // Landing axis and rows.
 pub(crate) const TODAY: &str = "Today";

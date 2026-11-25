@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use super::capabilities::CapabilitySubject;
 use super::storage_error::TicketStorageError;
+use crate::documents::StageWorkbook;
 use crate::gate::GateError;
 use crate::gate::GatePolicySelection;
 use crate::project::ProjectError;
@@ -159,32 +160,6 @@ pub enum StageLaunch {
     },
 }
 
-/// Dashboard group whose ticket order is independently persisted.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum TicketGroup {
-    /// Tickets requiring the user's attention.
-    NeedsYou,
-    /// Tickets currently in flight.
-    InFlight,
-}
-
-impl TicketGroup {
-    pub(super) fn database_key(self) -> &'static str {
-        match self {
-            Self::NeedsYou => "needs_you",
-            Self::InFlight => "in_flight",
-        }
-    }
-}
-
-/// Stored ticket orders for both dashboard groups in one project.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-pub struct TicketOrders {
-    pub needs_you: Vec<TicketId>,
-    pub in_flight: Vec<TicketId>,
-}
-
 /// The project record referenced by a Ticket.
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(transparent)]
@@ -304,6 +279,12 @@ pub struct StageDefinition {
     pub permission_set_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "StageWorkspace::is_agent")]
     pub workspace: StageWorkspace,
+    /// The workbook entries this stage writes and reads; left out of stored definitions when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workbook: Option<StageWorkbook>,
+    /// Global workbooks every task of this phase carries; left out of stored definitions when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub global_workbooks: Vec<Uuid>,
 }
 
 /// A publication has a child Flow but no gate.
@@ -564,6 +545,9 @@ pub struct Ticket {
     pub state: TicketState,
     pub current_stage: u32,
     pub entries: Vec<TicketEntry>,
+    /// Unix seconds when the ticket last closed; none while it is open.
+    #[serde(default)]
+    pub closed_at: Option<i64>,
 }
 
 impl Ticket {
@@ -660,12 +644,6 @@ pub enum TicketError {
     /// The ticket shape changed after the draft was captured.
     #[error("The ticket's stages changed. Refresh the draft and try again.")]
     StaleStageShape,
-    /// A ticket order cannot contain the same ticket more than once.
-    #[error("A ticket cannot appear twice in the same order.")]
-    DuplicateTicketOrder,
-    /// A ticket order exceeds the range of stored positions.
-    #[error("The ticket order is too large to save.")]
-    TicketOrderTooLarge,
     /// The flow is not the current final publication.
     #[error("Flow is not the current ticket publication")]
     NotPublication,
@@ -837,8 +815,6 @@ impl TicketError {
             Self::FrozenStageOrigin => "frozen_stage_origin",
             Self::StageOriginRevisionRequired => "stage_origin_revision_required",
             Self::StaleStageShape => "stale_stage_shape",
-            Self::DuplicateTicketOrder => "duplicate_ticket_order",
-            Self::TicketOrderTooLarge => "ticket_order_too_large",
             Self::NotPublication => "not_publication",
             Self::PublicationExecutionMismatch => "publication_execution_mismatch",
             Self::PublicationPreviousUnsettled => "publication_previous_unsettled",

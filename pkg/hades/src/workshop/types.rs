@@ -6,17 +6,14 @@ use aves::runtime::GeneratedCallError;
 use aves::utils::database::DatabaseError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::error::Error as StdError;
-use std::fmt::{self, Display};
 use thiserror::Error;
 use turso::Error as TursoError;
 use uuid::Uuid;
 
-use crate::documents::BundleSlot;
+use crate::documents::StageWorkbook;
 use crate::gate::GatePolicySelection;
-use crate::ticket::StageWorkspace;
 use crate::tasks::StageTaskSetup;
-use crate::utils::error::YachError;
+use crate::ticket::StageWorkspace;
 
 /// The supported version of serialized room payloads.
 pub const ROOM_PAYLOAD_VERSION: u32 = 1;
@@ -46,33 +43,6 @@ impl WorkshopRoom {
     }
 }
 
-/// Failures while composing a project Context team.
-#[derive(Debug)]
-pub enum ContextCompositionError {
-    /// The Discuss operation failed.
-    Dispatch(Box<YachError>),
-    /// The Discuss response could not be decoded.
-    Response(serde_json::Error),
-    /// The requested team or its required metadata is unavailable.
-    MissingTeam,
-}
-
-impl Display for ContextCompositionError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("Context delivery is unavailable")
-    }
-}
-
-impl StdError for ContextCompositionError {
-    fn source(&self) -> Option<&(dyn StdError + 'static)> {
-        match self {
-            Self::Dispatch(error) => Some(error.as_ref()),
-            Self::Response(error) => Some(error),
-            Self::MissingTeam => None,
-        }
-    }
-}
-
 /// Failures encountered while operating the Workshop.
 #[derive(Debug, Error, specta::Type)]
 pub enum WorkshopError {
@@ -82,10 +52,6 @@ pub enum WorkshopError {
     /// The supplied input is invalid.
     #[error("Workshop input is invalid")]
     InvalidInput,
-    /// Context team composition could not be completed.
-    #[error("Context delivery is unavailable")]
-    #[specta(skip)]
-    ContextUnavailable(#[source] ContextCompositionError),
     // --- bill evidence (subtask 14) ---
     /// The required Bill evidence cannot be established.
     #[error("Workshop Bill evidence could not be verified")]
@@ -212,7 +178,6 @@ impl WorkshopError {
         match self {
             Self::NotFound => "not_found",
             Self::InvalidInput => "invalid_input",
-            Self::ContextUnavailable(_) => "context_unavailable",
             Self::EvidenceUnavailable => "evidence_unavailable",
             Self::InvalidTransition => "invalid_transition",
             Self::JustDoItProviderUnknown => "just_do_it_provider_unknown",
@@ -283,7 +248,6 @@ pub enum ReadinessCheck {
     Definition,
     Schedule,
     PublicationSettings,
-    Knowledge { id: String },
     Machine,
     Baseline,
 }
@@ -295,8 +259,6 @@ pub enum MissingInput {
     Definition,
     Schedule,
     PublicationSettings { detail: Option<String> },
-    Knowledge { id: String },
-    KnowledgeUnavailable,
     Machine,
     BaselineUnavailable,
 }
@@ -308,7 +270,6 @@ pub enum RoomPayload {
     Stages(StagePayload),
     Tasks(TaskPayload),
     Publication(PublicationPayload),
-    Context(ContextPayload),
     Terrain(TerrainPayload),
 }
 
@@ -319,7 +280,6 @@ impl RoomPayload {
             Self::Stages(_) => WorkshopRoom::Stages,
             Self::Tasks(_) => WorkshopRoom::Tasks,
             Self::Publication(_) => WorkshopRoom::Publication,
-            Self::Context(_) => WorkshopRoom::Context,
             Self::Terrain(_) => WorkshopRoom::Terrain,
         }
     }
@@ -379,6 +339,12 @@ pub struct StageStep {
     pub task: StageTaskSetup,
     #[serde(default, skip_serializing_if = "StageWorkspace::is_agent")]
     pub workspace: StageWorkspace,
+    /// The workbook entries this phase writes and reads; left out of stored definitions when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workbook: Option<StageWorkbook>,
+    /// Global workbooks every task of this phase carries; left out of stored definitions when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub global_workbooks: Vec<Uuid>,
 }
 
 /// An open phase-set or context-set draft from an agent, in one or more alternative shapes.
@@ -428,75 +394,36 @@ pub struct PublicationPayload {
     pub settings: Value,
 }
 
-/// Instructions, guidance and knowledge used as context.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ContextPayload {
-    pub payload_version: u32,
-    pub instructions: String,
-    pub guidance: Vec<String>,
-    pub knowledge_ids: Vec<String>,
-}
-
-/// A proposed context-bundle schema: its name and slots. Saving it writes a Documents bundle schema.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SchemaPayload {
-    pub payload_version: u32,
-    pub name: String,
-    pub slots: Vec<BundleSlot>,
-}
-
-/// A set a stage-set draft or save carries: a phase set, a context set or a bundle schema.
+/// What a Phases draft or save carries: a phase set.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(untagged)]
 pub enum SetPayload {
     Stages(StagePayload),
-    Context(ContextPayload),
-    Schema(SchemaPayload),
 }
 
 impl SetPayload {
     /// Returns the room corresponding to this set.
     pub fn room(&self) -> WorkshopRoom {
-        match self {
-            Self::Stages(_) => WorkshopRoom::Stages,
-            Self::Context(_) | Self::Schema(_) => WorkshopRoom::Context,
-        }
+        WorkshopRoom::Stages
     }
 
     /// The payload version every shape carries.
     pub(crate) fn payload_version(&self) -> u32 {
         match self {
             Self::Stages(payload) => payload.payload_version,
-            Self::Context(payload) => payload.payload_version,
-            Self::Schema(payload) => payload.payload_version,
         }
     }
 
     pub(crate) fn is_complete(&self) -> bool {
         match self {
             Self::Stages(payload) => payload.is_complete(),
-            Self::Context(payload) => {
-                payload.payload_version == ROOM_PAYLOAD_VERSION
-                    && (!payload.instructions.trim().is_empty()
-                        || !payload.guidance.is_empty()
-                        || !payload.knowledge_ids.is_empty())
-            }
-            Self::Schema(payload) => {
-                payload.payload_version == ROOM_PAYLOAD_VERSION
-                    && !payload.name.trim().is_empty()
-                    && !payload.slots.is_empty()
-            }
         }
     }
 
-    /// The library payload this set saves as; a schema is saved by Documents, never as Workshop work.
+    /// The library payload this set saves as.
     pub(crate) fn into_room_payload(self) -> Option<RoomPayload> {
         match self {
             Self::Stages(payload) => Some(RoomPayload::Stages(payload)),
-            Self::Context(payload) => Some(RoomPayload::Context(payload)),
-            Self::Schema(_) => None,
         }
     }
 }
@@ -504,12 +431,6 @@ impl SetPayload {
 impl From<StagePayload> for SetPayload {
     fn from(payload: StagePayload) -> Self {
         Self::Stages(payload)
-    }
-}
-
-impl From<ContextPayload> for SetPayload {
-    fn from(payload: ContextPayload) -> Self {
-        Self::Context(payload)
     }
 }
 
@@ -939,8 +860,6 @@ pub enum AppliedTarget {
     Tasks(TaskTarget),
     /// A project-scoped publishing profile.
     Publication { profile_id: Uuid },
-    /// A materialized Context skill.
-    Context { skill_id: String },
     /// A project placement default.
     Terrain {
         machine: MachineIssuerId,
@@ -952,10 +871,7 @@ pub enum AppliedTarget {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ApplyFailureReason {
-    InvalidContext,
-    UnknownKnowledge,
-    KnowledgeUnavailable,
-    ContextUnavailable,
+    NoLibraryWork,
     InvalidStage,
     InvalidGate,
     PermissionReadFailed,
@@ -1002,23 +918,6 @@ pub struct LinkRow {
     pub target: Option<AppliedTarget>,
     pub created_at: i64,
     pub updated_at: i64,
-}
-// --- context delivery (subtask 11) ---
-/// A skill materialized from a linked Context revision.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct LinkedContextSkill {
-    pub work_item_id: String,
-    pub revision: i64,
-    pub skill_id: String,
-}
-
-/// Linked Context skills composed for a team leader.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct LinkedContextTeam {
-    pub leader_id: String,
-    pub skills: Vec<LinkedContextSkill>,
 }
 // --- terrain apply (subtask 12) ---
 /// A machine placement derived from a linked Terrain revision.

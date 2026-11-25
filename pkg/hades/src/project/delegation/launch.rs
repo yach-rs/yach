@@ -96,8 +96,7 @@ pub(crate) async fn validate_manifest(
     if matches!(manifest.purpose, DelegationPurpose::WorkshopTrial { .. })
         && (manifest.interactive_launch.is_some()
             || manifest.interactive_subject.is_some()
-            || manifest.session_name.is_some()
-            || manifest.context.is_some())
+            || manifest.session_name.is_some())
     {
         return Err(ReceiverPreparationError::Invalid);
     }
@@ -110,25 +109,6 @@ pub(crate) async fn validate_manifest(
         manifest.interactive_launch.as_ref(),
         manifest.interactive_subject.as_ref(),
     )?;
-    if let Some(delegated) = &manifest.context
-        && (!matches!(&manifest.interactive_subject, Some(CapabilitySubject::Team(base)) if *base == delegated.leader_base)
-            || delegated.skills.is_empty()
-            || delegated.skills.iter().any(|skill| {
-                Uuid::parse_str(&skill.work_item_id).is_err()
-                    || skill.revision <= 0
-                    || skill.payload.payload_version != crate::workshop::ROOM_PAYLOAD_VERSION
-                    || skill.skill_id
-                        != [
-                            "workshop-context-",
-                            &skill.work_item_id,
-                            "-r",
-                            &skill.revision.to_string(),
-                        ]
-                        .concat()
-            }))
-    {
-        return Err(ReceiverPreparationError::Invalid);
-    }
     let settings = dispatch_get_config_section(
         context,
         GetConfigSectionInput {
@@ -658,7 +638,6 @@ mod tests {
                 },
                 interactive_launch: None,
                 interactive_subject: None,
-                context: None,
                 session_name: None,
                 transfer_grants: vec![TransferGrant {
                     transfer_id: Uuid::from_u128(3),
@@ -668,43 +647,6 @@ mod tests {
             },
             ContentPeer(controller),
         )
-    }
-
-    #[test]
-    fn delegated_context_manifest_round_trips_and_defaults_when_absent() {
-        use crate::project::delegation::{DelegatedContext, DelegatedContextSkill};
-        use crate::workshop::ContextPayload;
-        let (mut manifest, _) = fixture();
-        let empty_roundtrip: DelegationManifest =
-            serde_json::from_str(&serde_json::to_string(&manifest).unwrap()).unwrap();
-        assert_eq!(manifest, empty_roundtrip);
-        let mut legacy = serde_json::to_value(&manifest).unwrap();
-        legacy.as_object_mut().unwrap().remove("context");
-        assert!(
-            serde_json::from_value::<DelegationManifest>(legacy)
-                .unwrap()
-                .context
-                .is_none()
-        );
-        manifest.context = Some(DelegatedContext {
-            leader_base: "leader".into(),
-            skills: vec![DelegatedContextSkill {
-                work_item_id: Uuid::from_u128(9).to_string(),
-                revision: 1,
-                skill_id: "skill".into(),
-                payload: ContextPayload {
-                    payload_version: 1,
-                    instructions: "instructions".into(),
-                    guidance: vec![],
-                    knowledge_ids: vec![],
-                },
-            }],
-        });
-        let roundtrip: DelegationManifest = serde_json::from_str(&serde_json::to_string(&manifest).unwrap()).unwrap();
-        assert_eq!(manifest, roundtrip);
-        let mut changed = roundtrip;
-        changed.context = None;
-        assert_ne!(manifest, changed);
     }
 
     #[test]

@@ -391,6 +391,14 @@ async fn dashboard_ticket_event_uses_retained_overlay_and_returns_to_delivery(ap
                 let request = envelope
                     .test_downcast::<ProjectRequest>()
                     .unwrap_or_else(|_| panic!("expected project request"));
+                // The store's first load reads the canvas context; the overlay interaction does not need it.
+                if let ProjectRequestPayload::GetProjectCanvasContext { project_id } = &request.payload {
+                    assert_eq!(project_id, "project-test");
+                    let _ = request
+                        .reply_to
+                        .send(Err(hades::project::ProjectError::NotFound));
+                    continue;
+                }
                 let response = match request.payload {
                     ProjectRequestPayload::ListProjects => ProjectResponse::ProjectsListed {
                         projects: vec![hades::project::Project {
@@ -401,6 +409,10 @@ async fn dashboard_ticket_event_uses_retained_overlay_and_returns_to_delivery(ap
                             machine_kind: hades::project::ProjectMachineKind::UserRepository,
                         }],
                     },
+                    ProjectRequestPayload::ListProjectTicketOrder { project_id } => {
+                        assert_eq!(project_id, "project-test");
+                        ProjectResponse::ProjectTicketOrderListed { ticket_ids: vec![] }
+                    }
                     ProjectRequestPayload::ListProjectTasks { project_id } => {
                         assert_eq!(project_id, "project-test");
                         ProjectResponse::ProjectTasksListed { tasks: vec![] }
@@ -465,12 +477,6 @@ async fn dashboard_ticket_event_uses_retained_overlay_and_returns_to_delivery(ap
                 TicketRequestPayload::ListTicketViews { project_id: None } => TicketResponse::TicketViewsListed {
                     tickets: vec![detail.view.clone()],
                 },
-                TicketRequestPayload::ListTicketOrder { project_id } => {
-                    assert_eq!(project_id, "project-test");
-                    TicketResponse::TicketOrderListed {
-                        orders: Default::default(),
-                    }
-                }
                 TicketRequestPayload::GetTicketDetail { ticket_id } => {
                     assert_eq!(ticket_id, detail.view.ticket.id);
                     TicketResponse::TicketDetailFound { detail: detail.clone() }

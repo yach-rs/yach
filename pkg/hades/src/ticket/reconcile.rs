@@ -546,6 +546,7 @@ mod tests {
             state,
             current_stage: 1,
             entries: vec![entry],
+            closed_at: None,
         }
     }
 

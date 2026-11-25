@@ -13,73 +13,6 @@ use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
 use crate::workshop::messages::{WorkshopRequestPayload, WorkshopResponse};
 use crate::workshop::types::{RoomPayload, WorkshopError};
 
-#[tokio::test]
-async fn context_launch_is_recorded_before_session_and_retry_is_idempotent() {
-    use crate::ticket::TicketId;
-    use crate::workshop::types::LinkedContextSkill;
-    use aves::flow::{FlowExecutionId, FlowId};
-    use uuid::Uuid;
-
-    let dir = tempdir().unwrap();
-    apply_all_migrations(dir.path()).await.unwrap();
-    let actor = actor(dir.path());
-    let flow = FlowId(Uuid::new_v4());
-    let execution = FlowExecutionId(Uuid::new_v4());
-    let ticket = TicketId("ticket".into());
-    let skills = vec![LinkedContextSkill {
-        work_item_id: "item".into(),
-        revision: 1,
-        skill_id: "skill".into(),
-    }];
-    actor
-        .record_context_launch("project", flow, execution, &ticket, 1, &skills)
-        .await
-        .unwrap();
-    actor
-        .record_context_launch("project", flow, execution, &ticket, 1, &skills)
-        .await
-        .unwrap();
-    let connection = connect_database(&open_local_db(dir.path()).await.unwrap())
-        .await
-        .unwrap();
-    let mut rows = connection
-        .query(
-            "SELECT session_id, owner_evidence_json FROM workshop_launch_uses WHERE execution_id = ?1",
-            (execution.to_string(),),
-        )
-        .await
-        .unwrap();
-    let row = rows.next().await.unwrap().unwrap();
-    assert_eq!(row.get::<Option<String>>(0).unwrap(), None);
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&row.get::<String>(1).unwrap()).unwrap()["kind"],
-        "stage"
-    );
-    assert!(rows.next().await.unwrap().is_none());
-    drop(rows);
-    let session = corv::DiscussSessionId::new();
-    actor
-        .record_context_launch_session("project", flow, execution, session)
-        .await
-        .unwrap();
-    let mut rows = connection
-        .query(
-            "SELECT session_id FROM workshop_launch_uses WHERE execution_id = ?1",
-            (execution.to_string(),),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        rows.next()
-            .await
-            .unwrap()
-            .unwrap()
-            .get::<String>(0)
-            .unwrap(),
-        session.to_string()
-    );
-}
-
 // --- project patch (subtask 13) ---
 #[tokio::test]
 async fn proposed_patch_is_listed_and_dismissal_blocks_approval() {
@@ -151,14 +84,12 @@ mod bill_evidence_tests {
     use crate::gate::GatePolicySelection;
     use crate::project::workspace::WorkspaceOwnerKind;
     use crate::publishing::OperationRecord;
-    use crate::ticket::{ChildSource, SequenceDefinition, StageDefinition, TicketDetail, TicketId, WorkshopProvenance};
     use crate::tasks::StageTaskSetup;
+    use crate::ticket::{ChildSource, SequenceDefinition, StageDefinition, TicketDetail, TicketId, WorkshopProvenance};
     use crate::user::WorkshopRoom;
     use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
     use crate::workshop::bill_evidence::{BillAwards, RoomBillEvidence, award_if_needed};
-    use crate::workshop::bill_verify::{
-        BillVerifier, EvidenceReads, RoomEvidenceVerifier, SessionEvidence, VerificationContext,
-    };
+    use crate::workshop::bill_verify::{BillVerifier, EvidenceReads, RoomEvidenceVerifier, VerificationContext};
     use crate::workshop::types::{RoomPayload, StagePayload, StageStep, WorkshopError};
     use async_trait::async_trait;
     use aves::flow::{
@@ -177,7 +108,6 @@ mod bill_evidence_tests {
         unlocked: AtomicBool,
         awards: AtomicUsize,
         publication: Option<OperationRecord>,
-        completed: bool,
         machine: String,
     }
     #[async_trait]
@@ -196,12 +126,6 @@ mod bill_evidence_tests {
         }
         async fn publication(&self, _: TicketId, _: Uuid) -> Result<Option<OperationRecord>, WorkshopError> {
             Ok(self.publication.clone())
-        }
-        async fn session(&self, _: &str) -> Result<SessionEvidence, WorkshopError> {
-            Ok(SessionEvidence {
-                first_turn_ms: 2000,
-                completed_turns_ms: if self.completed { vec![3000] } else { vec![] },
-            })
         }
         async fn terrain_execution(
             &self,
@@ -252,6 +176,8 @@ mod bill_evidence_tests {
             gate: GatePolicySelection::UserOpen,
             permission_set_ids: vec![],
             task: StageTaskSetup::Unconfigured,
+            workbook: None,
+            global_workbooks: Vec::new(),
             workspace: Default::default(),
         };
         let sequence = SequenceDefinition::Stage { stage };
@@ -291,6 +217,8 @@ mod bill_evidence_tests {
                 gate: GatePolicySelection::UserOpen,
                 permission_set_ids: vec![],
                 task: StageTaskSetup::Unconfigured,
+                workbook: None,
+                global_workbooks: Vec::new(),
                 workspace: Default::default(),
             }],
         });
@@ -308,7 +236,6 @@ mod bill_evidence_tests {
                 unlocked: AtomicBool::new(false),
                 awards: AtomicUsize::new(0),
                 publication: None,
-                completed: true,
                 machine: String::new(),
             },
         )
@@ -382,37 +309,6 @@ mod bill_evidence_tests {
         operation.result.as_mut().unwrap().items[0].category = crate::publishing::ItemCategory::Applied;
         operation.status = crate::publishing::OperationStatus::Failed;
         fake.publication = Some(operation);
-        assert!(verify(&fake, dir.path(), &evidence).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn context_requires_non_trial_use_and_completed_turn() {
-        let (dir, mut fake) = fixture().await;
-        seed_revision(
-            dir.path(),
-            "context",
-            "context-item",
-            json!({"room":"context","payloadVersion":1,"instructions":"","guidance":[],"knowledgeIds":[]}),
-        )
-        .await;
-        let connection = connect_database(&open_local_db(dir.path()).await.unwrap())
-            .await
-            .unwrap();
-        connection.execute("INSERT INTO workshop_launch_uses (id, adoption_id, work_item_id, revision, project_id, target_json, launch_type, session_id, owner_evidence_json, recorded_at) VALUES ('context-use','adoption','context-item',1,'project','{}','session','session',?1,1)", (r#"{"kind":"session"}"#,)).await.unwrap();
-        let evidence = RoomBillEvidence::Context {
-            session_id: "session".into(),
-        };
-        verify(&fake, dir.path(), &evidence).await.unwrap();
-        fake.completed = false;
-        assert!(verify(&fake, dir.path(), &evidence).await.is_err());
-        fake.completed = true;
-        connection
-            .execute(
-                "UPDATE workshop_launch_uses SET owner_evidence_json = ?1 WHERE id = 'context-use'",
-                (r#"{"kind":"trial"}"#,),
-            )
-            .await
-            .unwrap();
         assert!(verify(&fake, dir.path(), &evidence).await.is_err());
     }
 
@@ -927,8 +823,8 @@ async fn copied_terrain_is_available_until_unlinked() {
 #[tokio::test]
 async fn linked_stage_read_pins_last_applied_and_excludes_detached() {
     use crate::gate::GatePolicySelection;
-    use crate::ticket::ChildSource;
     use crate::tasks::TaskSchemaId;
+    use crate::ticket::ChildSource;
     use crate::workshop::types::{StagePayload, StageStep};
     use aves::flow::{FlowDefinition, FlowId};
     use serde_json::json;
@@ -960,6 +856,8 @@ async fn linked_stage_read_pins_last_applied_and_excludes_detached() {
                 permission_set_ids: vec![],
                 task: task.clone(),
                 workspace: Default::default(),
+                workbook: None,
+                global_workbooks: Vec::new(),
             }],
         }))
         .unwrap()
@@ -1229,7 +1127,7 @@ mod acceptance_tests {
         let database = open_local_db(path).await.unwrap();
         let connection = connect_database(&database).await.unwrap();
         let trial = Uuid::new_v4();
-        connection.execute("INSERT INTO workshop_trials (id, payload_json, payload_version, baseline_json, comparison_outcome, status, created_at, updated_at) VALUES (?1, ?2, 1, ?3, ?4, ?5, 1, 1)", (trial.to_string(), r#"{"room":"context","payloadVersion":1,"instructions":"test","guidance":[],"knowledgeIds":[]}"#, baseline, comparison, status)).await.unwrap();
+        connection.execute("INSERT INTO workshop_trials (id, payload_json, payload_version, baseline_json, comparison_outcome, status, created_at, updated_at) VALUES (?1, ?2, 1, ?3, ?4, ?5, 1, 1)", (trial.to_string(), r#"{"room":"publication","payloadVersion":1,"provider":"git","destination":"remote","settings":{}}"#, baseline, comparison, status)).await.unwrap();
         trial
     }
 
@@ -1329,11 +1227,9 @@ mod link_tests {
             _: &WorkRevision,
         ) -> Result<AppliedTarget, ApplyFailure> {
             if self.0 {
-                Ok(AppliedTarget::Context {
-                    skill_id: "target".into(),
-                })
+                Ok(AppliedTarget::Stages { revision: 1 })
             } else {
-                Err(ApplyFailure::InvalidContext)
+                Err(ApplyFailure::InvalidStage)
             }
         }
     }
@@ -1344,12 +1240,12 @@ mod link_tests {
         let conn = connect_database(&db).await.unwrap();
         let item = id.to_string();
         conn.execute(
-            "INSERT INTO workshop_work_items (id, room, current_revision, created_at) VALUES (?1, 'context', 1, 1)",
+            "INSERT INTO workshop_work_items (id, room, current_revision, created_at) VALUES (?1, 'publication', 1, 1)",
             (item.as_str(),),
         )
         .await
         .unwrap();
-        conn.execute("INSERT INTO workshop_work_revisions (id, work_item_id, revision, payload_json, payload_version, created_at) VALUES ('r1', ?1, 1, '{\"room\":\"context\",\"payloadVersion\":1,\"instructions\":\"test\",\"guidance\":[],\"knowledgeIds\":[]}', 1, 1)", (item.as_str(),)).await.unwrap();
+        conn.execute("INSERT INTO workshop_work_revisions (id, work_item_id, revision, payload_json, payload_version, created_at) VALUES ('r1', ?1, 1, '{\"room\":\"publication\",\"payloadVersion\":1,\"provider\":\"git\",\"destination\":\"remote\",\"settings\":{}}', 1, 1)", (item.as_str(),)).await.unwrap();
     }
 
     // --- tasks apply (subtask 09) ---
@@ -1379,7 +1275,7 @@ mod link_tests {
                     )
                     .await
                     .unwrap();
-                    conn.execute("INSERT INTO workshop_work_revisions (id, work_item_id, revision, payload_json, payload_version, created_at) VALUES ('r2', ?1, 2, '{\"room\":\"context\",\"payloadVersion\":1,\"instructions\":\"test\",\"guidance\":[],\"knowledgeIds\":[]}', 1, 2)", (link.work_item_id.as_str(),)).await.unwrap();
+                    conn.execute("INSERT INTO workshop_work_revisions (id, work_item_id, revision, payload_json, payload_version, created_at) VALUES ('r2', ?1, 2, '{\"room\":\"publication\",\"payloadVersion\":1,\"provider\":\"git\",\"destination\":\"remote\",\"settings\":{}}', 1, 2)", (link.work_item_id.as_str(),)).await.unwrap();
                     conn.execute(
                         include_str!("../queries/links_mark_pending.sql"),
                         (link.work_item_id.as_str(), 2_i64, 2_i64),
@@ -1477,42 +1373,6 @@ mod link_tests {
         ));
     }
 
-    // --- context delivery (subtask 11) ---
-    #[tokio::test]
-    async fn context_target_is_committed_without_teams() {
-        struct NoTeams;
-        #[async_trait]
-        impl RoomApplier for NoTeams {
-            async fn apply(
-                &self,
-                _: &ApplyContext<'_>,
-                _: &LinkRow,
-                _: &WorkRevision,
-            ) -> Result<AppliedTarget, ApplyFailure> {
-                Ok(AppliedTarget::Context {
-                    skill_id: "skill".into(),
-                })
-            }
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let item = Uuid::new_v4();
-        seed(dir.path(), item).await;
-        let mut actor = super::actor(dir.path());
-        actor.link_applier = Some(Arc::new(NoTeams));
-        let link = actor
-            .link_work(item, "p".into(), 1, LinkMode::Linked)
-            .await
-            .unwrap();
-        assert_eq!(link.last_applied_revision, Some(1));
-        assert_eq!(link.pending_revision, None);
-        assert_eq!(
-            link.target.unwrap(),
-            AppliedTarget::Context {
-                skill_id: "skill".into()
-            }
-        );
-    }
-
     #[tokio::test]
     async fn propagation_skips_copied_and_detached_links() {
         let dir = tempfile::tempdir().unwrap();
@@ -1544,7 +1404,7 @@ mod link_tests {
         )
         .await
         .unwrap();
-        conn.execute("INSERT INTO workshop_work_revisions (id, work_item_id, revision, payload_json, payload_version, created_at) VALUES ('r2', ?1, 2, '{\"room\":\"context\",\"payloadVersion\":1,\"instructions\":\"test\",\"guidance\":[],\"knowledgeIds\":[]}', 1, 2)", (item.to_string(),)).await.unwrap();
+        conn.execute("INSERT INTO workshop_work_revisions (id, work_item_id, revision, payload_json, payload_version, created_at) VALUES ('r2', ?1, 2, '{\"room\":\"publication\",\"payloadVersion\":1,\"provider\":\"git\",\"destination\":\"remote\",\"settings\":{}}', 1, 2)", (item.to_string(),)).await.unwrap();
         actor.mark_links_pending(item, 2).await;
         let links = actor.list_links(None, None).await.unwrap();
         for link in links {
@@ -1677,10 +1537,11 @@ mod forwarder_tests {
         let dir = tempfile::tempdir().unwrap();
         seed(dir.path()).await;
         let payload = WorkshopRequestPayload::SubmitRoomBillEvidence {
-            room: WorkshopRoom::Context,
+            room: WorkshopRoom::Publication,
             reason: "done".into(),
-            evidence: RoomBillEvidence::Context {
-                session_id: "session".into(),
+            evidence: RoomBillEvidence::Publication {
+                ticket_id: crate::ticket::TicketId("ticket".into()),
+                operation_id: uuid::Uuid::nil(),
             },
         };
         let expected = expected_submitter(&payload, dir.path())
@@ -1768,14 +1629,14 @@ mod forwarder_tests {
         use crate::workshop::forwarder::expected_submitter;
         use crate::workshop::messages::WorkshopRequestPayload;
         use crate::workshop::types::{
-            ContextPayload, EvidenceReference, ProjectPatch, RoomPayload, SuggestionKind, TrialSource,
+            EvidenceReference, ProjectPatch, PublicationPayload, RoomPayload, SuggestionKind, TrialSource,
         };
         let dir = tempfile::tempdir().unwrap();
-        let payload = RoomPayload::Context(ContextPayload {
+        let payload = RoomPayload::Publication(PublicationPayload {
             payload_version: 1,
-            instructions: "".into(),
-            guidance: vec![],
-            knowledge_ids: vec![],
+            provider: "provider".into(),
+            destination: "destination".into(),
+            settings: serde_json::json!({}),
         });
         let requests = [
             WorkshopRequestPayload::SubmitWorkshopSuggestion {
@@ -1860,9 +1721,7 @@ mod forwarder_tests {
                 };
                 let returned_id = draft.id.parse().unwrap();
                 assert_eq!(*draft_id.get_or_insert(returned_id), returned_id);
-                let SetPayload::Stages(shape) = &draft.shapes[0] else {
-                    panic!("expected stage payload");
-                };
+                let SetPayload::Stages(shape) = &draft.shapes[0];
                 assert_eq!(shape.name, name);
                 assert_eq!(draft.attribution.session_id.as_deref(), Some(session));
                 assert_eq!(draft.attribution.agent.as_deref(), Some(agent));
@@ -1882,7 +1741,7 @@ mod forwarder_tests {
         let database = open_local_db(dir.path()).await.unwrap();
         let connection = connect_database(&database).await.unwrap();
         let trial_id = Uuid::new_v4();
-        connection.execute("INSERT INTO workshop_trials (id,payload_json,payload_version,status,created_at,updated_at) VALUES (?1,'{\"room\":\"context\",\"payloadVersion\":1,\"instructions\":\"test\",\"guidance\":[],\"knowledgeIds\":[]}',1,'succeeded',1,1)", (trial_id.to_string(),)).await.unwrap();
+        connection.execute("INSERT INTO workshop_trials (id,payload_json,payload_version,status,created_at,updated_at) VALUES (?1,'{\"room\":\"publication\",\"payloadVersion\":1,\"provider\":\"git\",\"destination\":\"remote\",\"settings\":{}}',1,'succeeded',1,1)", (trial_id.to_string(),)).await.unwrap();
         let payload = WorkshopRequestPayload::RecordWorkshopTrialComparison {
             trial_id,
             outcome: ComparisonOutcome::Supports,
@@ -1893,7 +1752,7 @@ mod forwarder_tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(expected, ExpectedSubmitter::Researcher(WorkshopRoom::Context));
+        assert_eq!(expected, ExpectedSubmitter::Researcher(WorkshopRoom::Publication));
         assert!(matches!(
             verify_submitter(
                 projection(),
@@ -1954,7 +1813,7 @@ async fn migration_applies_and_every_list_query_starts_empty() {
 mod submissions {
     use super::*;
     use crate::workshop::types::{
-        Attribution, ComparisonOutcome, ContextPayload, EvidenceReference, SuggestionKind, SuggestionState,
+        Attribution, ComparisonOutcome, EvidenceReference, PublicationPayload, SuggestionKind, SuggestionState,
         TrialBaseline, TrialSource, TrialStatus,
     };
     use aves::flow::FlowId;
@@ -1969,11 +1828,11 @@ mod submissions {
         }
     }
     fn payload() -> RoomPayload {
-        RoomPayload::Context(ContextPayload {
+        RoomPayload::Publication(PublicationPayload {
             payload_version: 1,
-            instructions: "instructions".into(),
-            guidance: vec![],
-            knowledge_ids: vec![],
+            provider: "provider".into(),
+            destination: "destination".into(),
+            settings: json!({}),
         })
     }
     fn suggestion() -> WorkshopRequestPayload {
@@ -2050,7 +1909,7 @@ mod submissions {
             panic!("wrong response")
         };
         assert_eq!(trial.status, TrialStatus::Pending);
-        assert_eq!(trial.room, WorkshopRoom::Context);
+        assert_eq!(trial.room, WorkshopRoom::Publication);
         assert_eq!(trial.attribution, Some(attribution()));
         let trial_id = Uuid::parse_str(&trial.id).unwrap();
         assert!(matches!(
@@ -2541,9 +2400,6 @@ fn applied_targets_round_trip_with_distinct_room_tags() {
         AppliedTarget::Publication {
             profile_id: Uuid::from_u128(4),
         },
-        AppliedTarget::Context {
-            skill_id: "skill".into(),
-        },
         AppliedTarget::Terrain {
             machine: MachineIssuerId::from(iroh::SecretKey::from_bytes(&[1; 32]).public()),
             scope: TerrainScope::Stages,
@@ -2551,7 +2407,7 @@ fn applied_targets_round_trip_with_distinct_room_tags() {
     ];
     for (target, room) in targets
         .into_iter()
-        .zip(["stages", "tasks", "publication", "context", "terrain"])
+        .zip(["stages", "tasks", "publication", "terrain"])
     {
         let encoded = serde_json::to_value(&target).unwrap();
         assert_eq!(encoded["room"], room);
@@ -2569,7 +2425,7 @@ fn payload_decode_rejects_unknown_version() {
 fn room_payload_maps_each_room() {
     use crate::gate::GatePolicySelection;
     use crate::workshop::types::{
-        ContextPayload, PublicationPayload, StagePayload, StageStep, TaskPayload, TerrainPayload, TerrainScope,
+        PublicationPayload, StagePayload, StageStep, TaskPayload, TerrainPayload, TerrainScope,
     };
     use aves::flow::{FlowDefinition, FlowId};
     use serde_json::json;
@@ -2591,6 +2447,8 @@ fn room_payload_maps_each_room() {
                     gate: GatePolicySelection::UserOpen,
                     permission_set_ids: Vec::new(),
                     task: StageTaskSetup::Unconfigured,
+                    workbook: None,
+                    global_workbooks: Vec::new(),
                     workspace: Default::default(),
                 }],
             }),
@@ -2613,15 +2471,6 @@ fn room_payload_maps_each_room() {
                 settings: json!({}),
             }),
             WorkshopRoom::Publication,
-        ),
-        (
-            RoomPayload::Context(ContextPayload {
-                payload_version: 1,
-                instructions: String::new(),
-                guidance: Vec::new(),
-                knowledge_ids: Vec::new(),
-            }),
-            WorkshopRoom::Context,
         ),
         (
             RoomPayload::Terrain(TerrainPayload {
@@ -2963,24 +2812,16 @@ mod run_trial_tests {
     }
 
     #[tokio::test]
-    async fn task_trial_has_occurrences_and_invalid_schedule_never_creates_flow() {
+    async fn task_trial_is_rejected_without_creating_a_flow() {
         let fake = Arc::new(FakeRuntime(Mutex::new(Calls::default())));
         let payload =
             json!({"room":"tasks","payloadVersion":1,"name":"task","schedule":"0 0 * * *","definition":flow()});
         let (_dir, actor, id) = setup(payload, Some(source()), "pending", fake.clone()).await;
-        actor.run_trial(id).await.unwrap();
-        let calls = fake.0.lock().unwrap();
-        let occurrences = calls.pulses[0]["simulatedOccurrences"].as_array().unwrap();
-        assert!(!occurrences.is_empty() && occurrences.len() <= 10);
-        drop(calls);
-        let bad_fake = Arc::new(FakeRuntime(Mutex::new(Calls::default())));
-        let bad = json!({"room":"tasks","payloadVersion":1,"name":"task","schedule":"0 0 * *","definition":flow()});
-        let (_dir, actor, id) = setup(bad, Some(source()), "pending", bad_fake.clone()).await;
         assert!(matches!(
             actor.run_trial(id).await,
-            Err(WorkshopError::InvalidTrialSchedule)
+            Err(WorkshopError::InvalidTransition)
         ));
-        assert!(bad_fake.0.lock().unwrap().created.is_empty());
+        assert!(fake.0.lock().unwrap().created.is_empty());
     }
 
     #[tokio::test]
@@ -3116,9 +2957,7 @@ mod readiness_tests {
     use super::{actor, tempdir};
     use crate::utils::migrations::apply_all_migrations;
     use crate::workshop::readiness::ReadinessRuntime;
-    use crate::workshop::types::{
-        ContextPayload, MissingInput, PublicationPayload, RoomPayload, TaskPayload, TrialBaseline,
-    };
+    use crate::workshop::types::{MissingInput, PublicationPayload, RoomPayload, TaskPayload, TrialBaseline};
 
     struct Fake;
     #[async_trait]
@@ -3126,24 +2965,12 @@ mod readiness_tests {
         async fn publication(&self, _: &str, _: Value) -> Option<Result<(), Option<String>>> {
             Some(Err(Some("invalid settings".into())))
         }
-        async fn knowledge(&self) -> Option<(Vec<String>, bool)> {
-            Some((vec!["known".into()], false))
-        }
         async fn machine(&self, _: &MachineIssuerId) -> bool {
             false
         }
         async fn baseline(&self, _: &TrialBaseline) -> bool {
             false
         }
-    }
-
-    fn context() -> RoomPayload {
-        RoomPayload::Context(ContextPayload {
-            payload_version: 1,
-            instructions: String::new(),
-            guidance: vec![],
-            knowledge_ids: vec!["unknown".into()],
-        })
     }
 
     fn flow() -> FlowDefinition {
@@ -3168,27 +2995,17 @@ mod readiness_tests {
             flow_id: FlowId(Uuid::from_u128(1)),
             execution_id: Uuid::from_u128(2).to_string(),
         };
+        let payload = RoomPayload::Tasks(TaskPayload {
+            payload_version: 1,
+            name: "task".into(),
+            schedule: "0 * * * * *".into(),
+            definition: flow(),
+        });
         let report = actor
-            .check_readiness_with(&Fake, context(), None, Some(baseline))
+            .check_readiness_with(&Fake, payload, None, Some(baseline))
             .await
             .unwrap();
         assert!(report.missing.contains(&MissingInput::BaselineUnavailable));
-    }
-
-    #[tokio::test]
-    async fn unknown_knowledge_is_missing() {
-        let dir = tempdir().unwrap();
-        apply_all_migrations(dir.path()).await.unwrap();
-        let actor = actor(dir.path());
-        let report = actor
-            .check_readiness_with(&Fake, context(), None, None)
-            .await
-            .unwrap();
-        assert!(
-            report
-                .missing
-                .contains(&MissingInput::Knowledge { id: "unknown".into() })
-        );
     }
 
     #[tokio::test]
@@ -3234,7 +3051,7 @@ mod readiness_tests {
 mod stage_set_lifecycle {
     use super::*;
     use crate::gate::GatePolicySelection;
-    use crate::workshop::types::{Attribution, ContextPayload, SetPayload, StagePayload, StageStep, WorkItemState};
+    use crate::workshop::types::{SetPayload, StagePayload, StageStep, WorkItemState};
     use aves::flow::{FlowDefinition, FlowId};
     use serde_json::json;
     use uuid::Uuid;
@@ -3254,25 +3071,10 @@ mod stage_set_lifecycle {
                 gate: GatePolicySelection::UserOpen,
                 permission_set_ids: Vec::new(),
                 task: StageTaskSetup::Unconfigured,
+                workbook: None,
+                global_workbooks: Vec::new(),
                 workspace: Default::default(),
             }],
-        }
-    }
-
-    fn context_payload() -> ContextPayload {
-        ContextPayload {
-            payload_version: 1,
-            instructions: "Use project context".into(),
-            guidance: vec![],
-            knowledge_ids: vec![],
-        }
-    }
-
-    fn attribution() -> Attribution {
-        Attribution {
-            session_id: None,
-            provider: None,
-            agent: None,
         }
     }
 
@@ -3283,91 +3085,6 @@ mod stage_set_lifecycle {
         let decoded: SetPayload = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded, SetPayload::Stages(original));
         assert_eq!(serde_json::to_string(&decoded).unwrap(), json);
-    }
-
-    #[tokio::test]
-    async fn context_drafts_save_revise_and_move_through_library() {
-        let dir = tempdir().unwrap();
-        apply_all_migrations(dir.path()).await.unwrap();
-        let actor = super::actor(dir.path());
-        let context = context_payload();
-        let draft = actor
-            .propose_stage_draft(
-                None,
-                "Context".into(),
-                vec![context.clone().into()],
-                true,
-                None,
-                attribution(),
-            )
-            .await
-            .unwrap();
-        let (id, revision, _) = actor
-            .save_stage_set(Some(draft.id.parse().unwrap()), None, context.clone().into(), None)
-            .await
-            .unwrap();
-        assert_eq!(revision, 1);
-        assert!(actor.list_stage_drafts().await.unwrap().is_empty());
-        let items = actor.list_work(Some(WorkshopRoom::Context)).await.unwrap();
-        assert_eq!(items[0].id, id.to_string());
-        assert_eq!(items[0].room, WorkshopRoom::Context);
-        assert_eq!(items[0].revisions[0].payload, RoomPayload::Context(context.clone()));
-        let (_, revision, _) = actor
-            .save_stage_set(None, Some(id), context.clone().into(), None)
-            .await
-            .unwrap();
-        assert_eq!(revision, 2);
-        let draft = actor.move_stage_set_to_drafts(id).await.unwrap();
-        assert_eq!(draft.shapes, vec![SetPayload::Context(context.clone())]);
-        assert_eq!(draft.request, "Context set");
-        actor
-            .save_stage_set(Some(draft.id.parse().unwrap()), Some(id), context.into(), None)
-            .await
-            .unwrap();
-        actor
-            .change_stage_set_state(id, WorkItemState::Active, WorkItemState::Archived)
-            .await
-            .unwrap();
-        actor
-            .change_stage_set_state(id, WorkItemState::Archived, WorkItemState::Active)
-            .await
-            .unwrap();
-        let items = actor.list_work(Some(WorkshopRoom::Context)).await.unwrap();
-        assert_eq!(items[0].state, WorkItemState::Active);
-    }
-
-    #[tokio::test]
-    async fn mixed_drafts_and_cross_room_revisions_are_rejected() {
-        let dir = tempdir().unwrap();
-        apply_all_migrations(dir.path()).await.unwrap();
-        let actor = super::actor(dir.path());
-        let result = actor
-            .propose_stage_draft(
-                None,
-                "Mixed".into(),
-                vec![payload().into(), context_payload().into()],
-                false,
-                None,
-                attribution(),
-            )
-            .await;
-        assert!(matches!(result, Err(WorkshopError::InvalidInput)));
-        let id = saved_set(&actor).await;
-        let result = actor
-            .save_stage_set(None, Some(id), context_payload().into(), None)
-            .await;
-        assert!(matches!(result, Err(WorkshopError::InvalidInput)));
-        let result = actor
-            .propose_stage_draft(
-                None,
-                "Context".into(),
-                vec![context_payload().into()],
-                true,
-                Some(id),
-                attribution(),
-            )
-            .await;
-        assert!(matches!(result, Err(WorkshopError::InvalidInput)));
     }
 
     async fn saved_set(actor: &Actor) -> Uuid {

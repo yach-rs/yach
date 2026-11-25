@@ -39,9 +39,6 @@ pub enum RoomBillEvidence {
         ticket_id: TicketId,
         operation_id: Uuid,
     },
-    Context {
-        session_id: String,
-    },
     Terrain {
         project_id: String,
         ticket_id: TicketId,
@@ -56,7 +53,6 @@ impl RoomBillEvidence {
             Self::Stages { .. } => WorkshopRoom::Stages,
             Self::Tasks { .. } => WorkshopRoom::Tasks,
             Self::Publication { .. } => WorkshopRoom::Publication,
-            Self::Context { .. } => WorkshopRoom::Context,
             Self::Terrain { .. } => WorkshopRoom::Terrain,
         }
     }

@@ -12,11 +12,8 @@ use crate::settings::store::AssistantReadingSettings;
 use hermes::DiscussBridge;
 
 use corv::SessionLaunchConfig;
-use hades::project::{
-    EnsureMode, EnsureSonyaScopeSessionInput, GetProjectInput, SonyaScope, dispatch_ensure_sonya_scope_session,
-    dispatch_get_project,
-};
-use hades::ticket::{IsJustDoItStageInput, ListTicketsInput, ProjectId, dispatch_list_tickets};
+use hades::project::{EnsureMode, EnsureSonyaScopeSessionInput, SonyaScope, dispatch_ensure_sonya_scope_session};
+use hades::ticket::{IsJustDoItStageInput, ProjectId};
 use hades::user::{
     FinishFirstTouchInput, GetUserStateInput, UserError, dispatch_finish_first_touch, dispatch_get_user_state,
 };
@@ -55,23 +52,14 @@ pub(crate) async fn complete_first_touch(
     ) else {
         return Ok(None);
     };
-    dispatch_get_project(
-        &domains.requests,
-        GetProjectInput {
-            project_id: project_id.0.clone(),
-        },
-    )
-    .await?;
-    let tickets = dispatch_list_tickets(
-        &domains.requests,
-        ListTicketsInput {
-            project_id: Some(project_id.0.clone()),
-        },
-    )
-    .await?
-    .tickets;
+    domains.store.project(&project_id.0).await?;
+    // The store takes a new ticket in as soon as it is created; until it holds the project's tickets,
+    // onboarding is not ready.
+    let Some(Ok(tickets)) = domains.store.project_tickets(&project_id.0) else {
+        return Ok(None);
+    };
     let mut marked = false;
-    for ticket in tickets {
+    for ticket in tickets.into_iter().map(|ticket| ticket.view.ticket) {
         if ticket.project_id == project_id
             && domains
                 .ticket

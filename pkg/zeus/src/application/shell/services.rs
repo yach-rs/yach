@@ -11,7 +11,6 @@ use tokio::{
 
 use crate::settings::{ApplicationSettings, KeyboardShortcuts};
 use hades::app::YachBackend;
-use hades::documents::DocumentsSudoService;
 use hades::enclave::{EnclaveCredentialService, EnclaveManagementService};
 use hades::gate::GateSudoService;
 use hades::project::ProjectSudoService;
@@ -21,7 +20,7 @@ use hades::user::UserSudoService;
 use hades::utils::credentials::{CredentialOwner, CredentialSupplyState};
 use hades::utils::events::YachBroadcast;
 use hades::workshop::WorkshopSudoService;
-use hermes::DiscussBridge;
+use hermes::{DiscussBridge, SharedProjects};
 use {
     crate::settings::store::AppearanceSettings, crate::settings::store::AssistantReadingSettings,
     crate::settings::store::ConfigWatches, crate::settings::store::KeybindingOverridesSettings,
@@ -46,7 +45,6 @@ pub(crate) struct DomainServices {
     pub(crate) user: Arc<dyn UserSudoService>,
     pub(crate) discuss: Option<Arc<dyn DiscussStreamingService>>,
     pub(crate) workshop: Option<Arc<dyn WorkshopSudoService>>,
-    pub(crate) documents: Option<Arc<dyn DocumentsSudoService>>,
     /// Root custody service; absent when custody is unavailable.
     pub(crate) enclave: Option<Arc<dyn EnclaveManagementService>>,
     pub(crate) enclave_credentials: Option<Arc<dyn EnclaveCredentialService>>,
@@ -54,12 +52,15 @@ pub(crate) struct DomainServices {
     pub(crate) runtime: Handle,
     pub(crate) config_dir: PathBuf,
     pub(crate) terminal_settings: watch::Receiver<Option<TerminalSettings>>,
+    /// The shared store of projects, tickets and chat sessions; every surface reads them through it.
+    pub(crate) store: SharedProjects,
     subscribe: Arc<dyn Fn() -> broadcast::Receiver<YachBroadcast> + Send + Sync>,
     generation: watch::Sender<u64>,
 }
 
 impl DomainServices {
-    /// Observe shell-wide invalidation generation; use scoped events for targeted reads.
+    /// Ticks when the user's own state changes (profile, unlocks) or broadcasts were missed. Projects, tickets
+    /// and chat sessions are followed through the store, never through this.
     pub(crate) fn generation(&self) -> watch::Receiver<u64> {
         self.generation.subscribe()
     }
@@ -79,17 +80,17 @@ impl DomainServices {
         let (broadcasts, _) = broadcast::channel(16);
         let (generation, _) = watch::channel(0);
         Self {
-            requests,
             project: hades::project::unavailable_test_service(),
             ticket: hades::ticket::unavailable_test_service(),
             gate: hades::gate::unavailable_test_service(),
             user: hades::user::unavailable_test_service(),
             discuss: None,
             workshop: None,
-            documents: None,
             enclave: Some(hades::enclave::rootless_test_service(&runtime)),
             enclave_credentials: None,
             publishing: None,
+            store: SharedProjects::start(requests.clone(), runtime.clone(), broadcasts.subscribe()),
+            requests,
             runtime,
             config_dir: PathBuf::new(),
             terminal_settings: watch::channel(None).1,
@@ -143,15 +144,16 @@ impl UserInterfaceInputs {
         } = config_watches;
         let shell_state_writer = UserInterfaceStateWriter::new(Arc::clone(&application), &runtime);
         let (generation, _) = watch::channel(0);
+        let requests = application.harness_connection().bus_requests;
         let domains = DomainServices {
-            requests: application.harness_connection().bus_requests,
+            store: SharedProjects::start(requests.clone(), runtime.clone(), application.subscribe_broadcasts()),
+            requests,
             project: application.project_sudo_service(),
             ticket: application.ticket_sudo_service(),
             gate: application.gate_sudo_service(),
             user: application.user_sudo_service(),
             discuss: Some(application.discuss_streaming_service()),
             workshop: Some(application.workshop_sudo_service()),
-            documents: Some(application.documents_sudo_service()),
             enclave: Some(application.enclave_management_service()),
             enclave_credentials: Some(application.enclave_credential_service()),
             publishing: Some(application.publishing_sudo_service()),

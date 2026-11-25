@@ -8,8 +8,8 @@ use std::{
 use corv::{DiscussError, DiscussSessionId, DiscussSubagentRecord};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FollowMode, ImageSource, InteractiveElement as _, IntoElement,
-    ListAlignment, ListState, ParentElement as _, Pixels, Render, SharedUri, StatefulInteractiveElement as _,
-    StyleRefinement, Styled as _, Subscription, Window, div, list, px,
+    ListAlignment, ListOffset, ListState, ParentElement as _, Pixels, Render, SharedUri,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Window, div, list, px,
 };
 use gpui_kit::base::text::TextView;
 use gpui_kit::component::ActiveTheme as _;
@@ -73,7 +73,19 @@ pub(super) const PHOSPHOR_STAR_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2
 pub(crate) enum HistoryLoad {
     Loading,
     Failed(Arc<DiscussError>),
-    Ready { turn_count: usize, bounded_window: bool },
+    Ready {
+        turn_count: usize,
+        bounded_window: bool,
+        /// Whether Corv holds saved history before what is shown, and whether a page of it is on its way.
+        earlier: EarlierHistory,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EarlierHistory {
+    None,
+    Available,
+    Loading,
 }
 
 impl PartialEq for HistoryLoad {
@@ -85,12 +97,14 @@ impl PartialEq for HistoryLoad {
                 Self::Ready {
                     turn_count: left_count,
                     bounded_window: left_bounded,
+                    earlier: left_earlier,
                 },
                 Self::Ready {
                     turn_count: right_count,
                     bounded_window: right_bounded,
+                    earlier: right_earlier,
                 },
-            ) => left_count == right_count && left_bounded == right_bounded,
+            ) => left_count == right_count && left_bounded == right_bounded && left_earlier == right_earlier,
             _ => false,
         }
     }
@@ -135,8 +149,12 @@ pub(crate) enum TranscriptAction {
 pub(crate) enum TranscriptUiAction {
     Action(TranscriptAction),
     SaveResponse(TurnIdentity, String),
+    /// Copy a reply's Markdown; the text is built when asked for, not on every draw.
+    CopyMarkdown(TurnIdentity),
     Expand(TranscriptExpansion),
     RetryHistory(DiscussSessionId),
+    /// Load the page of saved history before what is shown.
+    LoadEarlier(DiscussSessionId),
     RetryMessage(TurnIdentity),
 }
 
@@ -194,6 +212,18 @@ impl TranscriptControls {
         self.selected_tool = Some(identity);
     }
 
+    /// Follows a turn's tool rows after `added` parts were put in front of them.
+    pub(crate) fn shift_parts(&mut self, turn: &TurnIdentity, added: usize) {
+        let shift = |mut identity: ToolIdentity| {
+            if identity.turn == *turn {
+                identity.part_index += added;
+            }
+            identity
+        };
+        self.expanded_tools = self.expanded_tools.drain().map(shift).collect();
+        self.selected_tool = self.selected_tool.take().map(shift);
+    }
+
     /// Closes the tool details panel; the tool row stays as it was.
     pub(crate) fn close_tool(&mut self) {
         self.selected_tool = None;
@@ -217,7 +247,7 @@ impl TranscriptControls {
                 let TranscriptItem::Turn(turn) = item else {
                     return false;
                 };
-                let Some(MessagePart::ToolCall(tool)) = turn.parts.get(selected.part_index) else {
+                let Some(MessagePart::ToolCall(tool)) = turn.parts.get(selected.part_index).map(|part| &**part) else {
                     return false;
                 };
                 turn.identity == selected.turn && self.row_visible(turn, is_delegation(tool, subagents), settings)
@@ -249,7 +279,7 @@ impl TranscriptControls {
             };
             turns.insert(turn.identity.clone());
             for (part_index, part) in turn.parts.iter().enumerate() {
-                if matches!(part, MessagePart::ToolCall(_)) {
+                if matches!(**part, MessagePart::ToolCall(_)) {
                     tools.insert(ToolIdentity {
                         turn: turn.identity.clone(),
                         part_index,
@@ -296,6 +326,25 @@ impl TranscriptControls {
 /// Whether this tool call delegated work to one of the session's subagents.
 pub(super) fn is_delegation(tool: &ToolCall, subagents: &[DiscussSubagentRecord]) -> bool {
     subagents.iter().any(|record| tool.launched(record))
+}
+
+/// Whether the reader's settings and toggles hide this part of the turn.
+pub(super) fn part_hidden(
+    controls: &TranscriptControls,
+    settings: &AssistantReadingSettings,
+    subagents: &[DiscussSubagentRecord],
+    turn: &Turn,
+    part: &MessagePart,
+) -> bool {
+    match part {
+        MessagePart::Thought(_) => !display_visible(
+            settings.thinking,
+            turn.lifecycle == TurnLifecycle::Streaming,
+            controls.thoughts_toggled(&turn.identity),
+        ),
+        MessagePart::ToolCall(tool) => !controls.row_visible(turn, is_delegation(tool, subagents), settings),
+        _ => false,
+    }
 }
 
 /// Default shows a streaming turn and any turn the reader opened; Always hide keeps even a
@@ -360,6 +409,9 @@ fn render_transcript_with_metrics(
 
 /// Space between transcript items.
 const ITEM_GAP: f32 = 28.0;
+
+/// Scrolling to within this many rows of the top loads the page of saved history before them.
+const EARLIER_TRIGGER_ROWS: usize = 12;
 
 /// How far beyond the visible area the transcript list lays out items, so scrolling does not pop in.
 const LIST_OVERDRAW: f32 = 600.0;
@@ -426,14 +478,45 @@ impl Render for TranscriptPane {
     }
 }
 
-/// What one transcript render draws from, with each item's preceding-user-text flag worked out once.
+/// One row of the virtualized transcript. A reply is split into its speaker line, one row per
+/// shown part and its closing line, so a streamed chunk re-measures one part and parts out of
+/// view are never built. Every other item is one row.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Row {
+    /// A whole item: a user turn, a boundary or metadata.
+    Whole(usize),
+    /// A reply's speaker line.
+    Header(usize),
+    /// Part `1` of the reply at item `0`.
+    Part(usize, usize),
+    /// The rule left where hidden tool calls or thinking sat, before part `1`.
+    Rule(usize, usize),
+    /// The line under a reply that failed or was stopped.
+    Tail(usize),
+}
+
+/// One row of an item, without the item's index; an unchanged item keeps its rows between models.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ItemRow {
+    Whole,
+    Header,
+    Part(usize),
+    Rule(usize),
+    Tail,
+}
+
+/// What one transcript render draws from, with its rows and each item's preceding-user-text flag
+/// worked out once.
 struct TranscriptModel {
     inputs: TranscriptInputs,
     prior_user_text: Vec<bool>,
+    /// Each item's rows; a streamed chunk recomputes only the items it changed.
+    item_rows: Vec<Rc<[ItemRow]>>,
+    rows: Vec<Row>,
 }
 
 impl TranscriptModel {
-    fn new(inputs: TranscriptInputs) -> Self {
+    fn new(inputs: TranscriptInputs, old: Option<&Self>) -> Self {
         let mut prior = false;
         let prior_user_text = inputs
             .projection
@@ -445,9 +528,149 @@ impl TranscriptModel {
                 before
             })
             .collect();
+        let item_rows = Self::item_rows(&inputs, old);
+        let rows = item_rows
+            .iter()
+            .enumerate()
+            .flat_map(|(ix, rows)| {
+                rows.iter().map(move |row| match *row {
+                    ItemRow::Whole => Row::Whole(ix),
+                    ItemRow::Header => Row::Header(ix),
+                    ItemRow::Part(part) => Row::Part(ix, part),
+                    ItemRow::Rule(part) => Row::Rule(ix, part),
+                    ItemRow::Tail => Row::Tail(ix),
+                })
+            })
+            .collect();
         Self {
             inputs,
             prior_user_text,
+            item_rows,
+            rows,
+        }
+    }
+
+    /// Rows per item, reusing `old`'s for the unchanged items at either end when nothing that
+    /// decides visibility changed.
+    fn item_rows(inputs: &TranscriptInputs, old: Option<&Self>) -> Vec<Rc<[ItemRow]>> {
+        let empty = TranscriptControls::default();
+        let controls = inputs.controls.as_ref().unwrap_or(&empty);
+        let Some(items) = inputs.projection.as_ref().map(TranscriptProjection::items) else {
+            return Vec::new();
+        };
+        let reusable = old.filter(|old| {
+            old.inputs.controls == inputs.controls
+                && old.inputs.reading == inputs.reading
+                && old.inputs.subagents == inputs.subagents
+        });
+        let old_items = reusable.and_then(Self::items);
+        let (leading, trailing) = old_items.map_or((0, 0), |old_items| {
+            let leading = old_items
+                .iter()
+                .zip(items)
+                .take_while(|(before, after)| before == after)
+                .count();
+            let room = old_items.len().min(items.len()) - leading;
+            let trailing = old_items
+                .iter()
+                .rev()
+                .zip(items.iter().rev())
+                .take(room)
+                .take_while(|(before, after)| before == after)
+                .count();
+            (leading, trailing)
+        });
+        items
+            .iter()
+            .enumerate()
+            .map(|(ix, item)| match reusable {
+                Some(old) if ix < leading => Rc::clone(&old.item_rows[ix]),
+                Some(old) if ix >= items.len() - trailing => {
+                    Rc::clone(&old.item_rows[old.item_rows.len() - (items.len() - ix)])
+                }
+                _ => Self::rows_of(item, controls, inputs).into(),
+            })
+            .collect()
+    }
+
+    fn rows_of(item: &TranscriptItem, controls: &TranscriptControls, inputs: &TranscriptInputs) -> Vec<ItemRow> {
+        let turn = match item {
+            TranscriptItem::Turn(turn) if turn.speaker == Speaker::Assistant => turn,
+            _ => return vec![ItemRow::Whole],
+        };
+        let mut rows = vec![ItemRow::Header];
+        let (mut shown_any, mut rule_due) = (false, false);
+        for (part_ix, part) in turn.parts.iter().enumerate() {
+            if part_hidden(controls, &inputs.reading, &inputs.subagents, turn, part) {
+                rule_due |= shown_any;
+                continue;
+            }
+            if rule_due {
+                rows.push(ItemRow::Rule(part_ix));
+                rule_due = false;
+            }
+            shown_any = true;
+            rows.push(ItemRow::Part(part_ix));
+        }
+        if matches!(turn.lifecycle, TurnLifecycle::Failed(_) | TurnLifecycle::Stopped(_)) {
+            rows.push(ItemRow::Tail);
+        }
+        rows
+    }
+
+    fn turn(&self, ix: usize) -> Option<&Turn> {
+        match self.items()?.get(ix)? {
+            TranscriptItem::Turn(turn) => Some(turn),
+            _ => None,
+        }
+    }
+
+    /// Row `ix` named by its distance from the end, which earlier history put in front leaves alone.
+    fn tail_key(&self, ix: usize) -> (usize, u8, usize) {
+        let items = self.items().map_or(0, VecDeque::len);
+        let from_end = |item: usize, part: usize| self.turn(item).map_or(0, |turn| turn.parts.len() - part);
+        match self.rows[ix] {
+            Row::Whole(item) => (items - item, 0, 0),
+            Row::Header(item) => (items - item, 1, 0),
+            Row::Part(item, part) => (items - item, 2, from_end(item, part)),
+            Row::Rule(item, part) => (items - item, 3, from_end(item, part)),
+            Row::Tail(item) => (items - item, 4, 0),
+        }
+    }
+
+    /// Whether row `ix` may have changed height since it was row `old_ix` of `old`.
+    fn row_changed(&self, old: &Self, old_ix: usize, ix: usize) -> bool {
+        match (old.rows[old_ix], self.rows[ix]) {
+            (Row::Whole(before), Row::Whole(after)) => {
+                old.items().and_then(|items| items.get(before)) != self.items().and_then(|items| items.get(after))
+            }
+            (Row::Part(old_item, old_part), Row::Part(item, part)) => {
+                let (Some(before), Some(after)) = (old.turn(old_item), self.turn(item)) else {
+                    return true;
+                };
+                let (before_part, after_part) = (before.parts.get(old_part), after.parts.get(part));
+                if before_part != after_part {
+                    return true;
+                }
+                if !matches!(after_part.map(|part| &**part), Some(MessagePart::ToolCall(_))) {
+                    return false;
+                }
+                let state = |inputs: &TranscriptInputs, turn: &Turn, part_index: usize| {
+                    let identity = ToolIdentity {
+                        turn: turn.identity.clone(),
+                        part_index,
+                    };
+                    inputs.controls.as_ref().map(|controls| {
+                        (
+                            controls.tool_expanded(&identity),
+                            controls.selected_tool() == Some(&identity),
+                        )
+                    })
+                };
+                state(&old.inputs, before, old_part) != state(&self.inputs, after, part)
+                    || old.inputs.subagents != self.inputs.subagents
+            }
+            _ => false,
         }
     }
 
@@ -458,7 +681,7 @@ impl TranscriptModel {
             .map(TranscriptProjection::items)
     }
 
-    /// Item `ix` with the gap above it, for the virtualized list.
+    /// Row `ix` with the gap above it, for the virtualized list.
     fn render_list_item(
         &self,
         ix: usize,
@@ -481,15 +704,52 @@ impl TranscriptModel {
             activity: Some(slots),
         };
         let projection = inputs.projection.as_ref();
-        let prior_user_text = self.prior_user_text.get(ix).copied().unwrap_or(false);
-        let element = self
-            .items()
-            .and_then(|items| items.get(ix))
-            .and_then(|item| render_item(item, prior_user_text, &view, projection, cx));
+        let prior = |item: usize| self.prior_user_text.get(item).copied().unwrap_or(false);
+        let Some(row) = self.rows.get(ix).copied() else {
+            return div().into_any_element();
+        };
+        // The spacing a whole reply had: 6px under its speaker line and above its closing line, 8px between parts.
+        let after_header = ix > 0 && matches!(self.rows[ix - 1], Row::Header(_));
+        let (gap, element) = match row {
+            Row::Whole(item) => (
+                ITEM_GAP,
+                self.items()
+                    .and_then(|items| items.get(item))
+                    .and_then(|item_ref| render_item(item_ref, prior(item), &view, projection, cx)),
+            ),
+            Row::Header(item) => (
+                ITEM_GAP,
+                self.turn(item)
+                    .map(|turn| view.turn_header(turn, projection, cx).into_any_element()),
+            ),
+            Row::Part(item, part) => (
+                if after_header { 6.0 } else { 8.0 },
+                self.turn(item).and_then(|turn| {
+                    let part_ref = turn.parts.get(part)?;
+                    Some(view.render_part(turn, part, part_ref, cx))
+                }),
+            ),
+            Row::Rule(..) => (
+                if after_header { 6.0 } else { 8.0 },
+                Some(
+                    div()
+                        .w_full()
+                        .h(px(1.0))
+                        .my_1()
+                        .bg(cx.theme().border)
+                        .into_any_element(),
+                ),
+            ),
+            Row::Tail(item) => (
+                6.0,
+                self.turn(item)
+                    .and_then(|turn| view.turn_tail(turn, prior(item) && !view.controls.read_only, cx)),
+            ),
+        };
         div()
             .w_full()
             .min_w_0()
-            .pt(px(if ix == 0 { 0.0 } else { ITEM_GAP }))
+            .pt(px(if ix == 0 { 0.0 } else { gap }))
             .children(element)
             .into_any_element()
     }
@@ -525,6 +785,15 @@ impl TranscriptBody {
         let list = ListState::new(0, ListAlignment::Top, px(LIST_OVERDRAW));
         list.set_follow_mode(FollowMode::Tail);
         let on_action = ChatPage::transcript_handler(page.downgrade(), session);
+        // Scrolling up to the first rows asks for the page of saved history before them.
+        list.set_scroll_handler({
+            let on_action = Arc::clone(&on_action);
+            move |event, _, cx| {
+                if event.is_scrolled && !event.is_following_tail && event.visible_range.start < EARLIER_TRIGGER_ROWS {
+                    on_action(TranscriptUiAction::LoadEarlier(session), cx);
+                }
+            }
+        });
         Self {
             page,
             session,
@@ -539,36 +808,52 @@ impl TranscriptBody {
 
     /// Adopts new inputs, telling the list which items changed so unchanged ones keep their measurements.
     fn apply(&mut self, inputs: TranscriptInputs) {
-        let model = TranscriptModel::new(inputs);
+        let model = TranscriptModel::new(inputs, self.model.as_deref());
         let old = self.model.as_deref();
-        let old_items = old.and_then(TranscriptModel::items);
-        let new_items = model.items();
-        let old_len = old_items.map_or(0, VecDeque::len);
-        let new_len = new_items.map_or(0, VecDeque::len);
-        let unchanged = match (old_items, new_items) {
-            (Some(old), Some(new)) => old
+        let old_len = old.map_or(0, |old| old.rows.len());
+        let new_len = model.rows.len();
+        // Rows up to `same` are the same rows as before; only those whose content changed are re-measured.
+        let same = old.map_or(0, |old| {
+            old.rows
                 .iter()
-                .zip(new)
-                .take_while(|(old, new)| old == new)
-                .count(),
-            _ => 0,
-        };
-        if old_len == new_len {
-            if unchanged < new_len {
-                self.list.remeasure_items(unchanged..new_len);
-            }
-        } else {
-            self.list.splice(unchanged..old_len, new_len - unchanged);
-        }
-        let layout_changed = old.is_some_and(|old| {
-            let (old, new) = (&old.inputs, &model.inputs);
-            old.controls != new.controls
-                || old.reading != new.reading
-                || old.subagents != new.subagents
-                || old.turn_active != new.turn_active
-                || old.image_dir != new.image_dir
+                .zip(&model.rows)
+                .take_while(|(before, after)| before == after)
+                .count()
         });
-        if layout_changed {
+        // Rows after the change that kept their place from the end, as when earlier history is put in front.
+        let kept = old.map_or(0, |old| {
+            (1..=old_len.min(new_len) - same)
+                .take_while(|back| old.tail_key(old_len - back) == model.tail_key(new_len - back))
+                .count()
+        });
+        if let Some(old) = old {
+            let leading = (0..same).map(|ix| (ix, ix));
+            let trailing = (1..=kept).map(|back| (old_len - back, new_len - back));
+            for (old_ix, ix) in leading.chain(trailing) {
+                if model.row_changed(old, old_ix, ix) {
+                    self.list.remeasure_items(old_ix..old_ix + 1);
+                }
+            }
+        }
+        if same + kept < old_len || same + kept < new_len {
+            let replaced = same..old_len - kept;
+            // The list would jump to the start of replaced rows it was showing; stay on the first kept row.
+            let hold = kept > 0 && !self.list.is_following_tail() && {
+                let top = self.list.logical_scroll_top().item_ix;
+                replaced.contains(&top)
+            };
+            self.list.splice(replaced, new_len - same - kept);
+            if hold {
+                self.list.scroll_to(ListOffset {
+                    item_ix: new_len - kept,
+                    offset_in_item: px(0.0),
+                });
+            }
+        }
+        // Text settings and the image folder can change every row's height.
+        if old.is_some_and(|old| {
+            old.inputs.reading != model.inputs.reading || old.inputs.image_dir != model.inputs.image_dir
+        }) {
             self.list.remeasure();
         }
         self.model = Some(Rc::new(model));
@@ -665,7 +950,31 @@ fn render_history_header(
         Some(HistoryLoad::Ready {
             turn_count,
             bounded_window,
+            earlier,
         }) => {
+            match earlier {
+                EarlierHistory::None => {}
+                EarlierHistory::Loading => {
+                    header = header.child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(labels::EARLIER_LOADING),
+                    )
+                }
+                EarlierHistory::Available => {
+                    header = header.child(
+                        div().child(
+                            Button::new("chat-history-earlier")
+                                .label(labels::LOAD_EARLIER)
+                                .on_click({
+                                    let on_action = Arc::clone(on_action);
+                                    move |_, _, app| on_action(TranscriptUiAction::LoadEarlier(id), app)
+                                }),
+                        ),
+                    )
+                }
+            }
             let starts_with_boundary = projection.is_some_and(|history| {
                 matches!(
                     history.items().front(),

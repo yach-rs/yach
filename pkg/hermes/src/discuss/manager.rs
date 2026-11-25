@@ -33,7 +33,7 @@ use super::super::BridgeError;
 
 /// Discuss's configuration section, also the default name of its shared agents workspace under the config dir.
 const DISCUSS_SECTION: &str = "discuss";
-use super::state::{SessionIssue, SessionRevision, SessionSnapshot, Snapshot, State};
+use super::state::{SessionIssue, SessionRevision, SessionSnapshot, Snapshot, SnapshotRef, State};
 
 #[derive(Clone)]
 pub struct DiscussBridge {
@@ -422,6 +422,20 @@ impl DiscussBridge {
 
     pub fn session_snapshot(&self, id: DiscussSessionId) -> Result<Option<SessionSnapshot>, BridgeError> {
         Ok(self.state.lock()?.session_snapshot(id))
+    }
+
+    /// Reads one retained session in place; for answers that do not need a copy of its events.
+    pub fn read_session<R>(
+        &self,
+        id: DiscussSessionId,
+        read: impl FnOnce(&SessionSnapshot) -> R,
+    ) -> Result<Option<R>, BridgeError> {
+        Ok(self.state.lock()?.session_ref(id).map(read))
+    }
+
+    /// Reads the whole retained state in place, without copying any session's events.
+    pub fn read_snapshot<R>(&self, read: impl FnOnce(SnapshotRef<'_>) -> R) -> Result<R, BridgeError> {
+        Ok(read(self.state.lock()?.snapshot_ref()))
     }
 
     /// One session's change marker, read without copying its events.

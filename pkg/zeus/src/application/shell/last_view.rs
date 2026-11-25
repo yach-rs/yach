@@ -17,8 +17,8 @@ use crate::commands::CommandContext;
 use crate::dashboard::DashboardEvent;
 use crate::settings::store::{LastView, ShellStateSettings};
 use hades::app::YachBackend;
-use hades::project::{GetProjectInput, ProjectError, dispatch_get_project};
-use hades::ticket::{GetTicketInput, ProjectId, Ticket, TicketError, dispatch_get_ticket};
+use hades::project::ProjectError;
+use hades::ticket::{ProjectId, Ticket, TicketError};
 
 const SHELL_STATE_SECTION: &str = "shell_state";
 
@@ -171,19 +171,13 @@ impl YachUserInterface {
 
 async fn find(domains: &DomainServices, view: LastView) -> Found {
     match view {
-        LastView::Project(id) => {
-            let input = GetProjectInput {
-                project_id: id.0.clone(),
-            };
-            match dispatch_get_project(&domains.requests, input).await {
-                Ok(_) => Found::Project(id),
-                Err(ProjectError::NotFound) => Found::Missing,
-                Err(_) => Found::Unavailable,
-            }
-        }
-        LastView::Ticket(ticket_id) => match dispatch_get_ticket(&domains.requests, GetTicketInput { ticket_id }).await
-        {
-            Ok(output) => Found::Ticket(output.ticket),
+        LastView::Project(id) => match domains.store.project(&id.0).await {
+            Ok(_) => Found::Project(id),
+            Err(ProjectError::NotFound) => Found::Missing,
+            Err(_) => Found::Unavailable,
+        },
+        LastView::Ticket(ticket_id) => match domains.store.ticket_detail(&ticket_id).await {
+            Ok(detail) => Found::Ticket(detail.view.ticket.clone()),
             Err(TicketError::NotFound) => Found::Missing,
             Err(_) => Found::Unavailable,
         },

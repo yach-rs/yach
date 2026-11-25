@@ -15,8 +15,8 @@ use crate::enclave::EnclaveBroadcast;
 use crate::gate::GateBroadcast;
 use crate::project::ProjectBroadcast;
 use crate::publishing::PublishingBroadcast;
-use crate::ticket::TicketBroadcast;
 use crate::tasks::TaskBroadcast;
+use crate::ticket::TicketBroadcast;
 use crate::user::UserBroadcast;
 use crate::workshop::WorkshopBroadcast;
 

@@ -1111,6 +1111,7 @@ mod tests {
             state: TicketState::Active,
             current_stage: 1,
             entries: vec![entry.clone()],
+            closed_at: None,
         };
         (ticket, entry, flow_id, execution_id)
     }

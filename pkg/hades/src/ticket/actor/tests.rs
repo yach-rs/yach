@@ -1,8 +1,8 @@
 use super::TicketRequestPayload;
+use crate::tasks::StageTaskSetup;
 use crate::ticket::TicketId;
 use crate::ticket::settle::record_cancel_request;
 use crate::ticket::types::{CloseReason, TicketState};
-use crate::tasks::StageTaskSetup;
 use crate::utils::database::open_local_db;
 use crate::utils::migrations::apply_all_migrations;
 use aves::utils::database::connect_database;
@@ -177,8 +177,8 @@ async fn seed_task_catalog(connection: &turso::Connection, attached: bool) {
 }
 
 fn task_stage(name: &str) -> crate::ticket::types::SequenceDefinition {
-    use crate::ticket::types::{ChildSource, SequenceDefinition, StageDefinition};
     use crate::tasks::TaskListId;
+    use crate::ticket::types::{ChildSource, SequenceDefinition, StageDefinition};
     SequenceDefinition::Stage {
         stage: StageDefinition {
             name: Some(name.to_owned()),
@@ -190,6 +190,8 @@ fn task_stage(name: &str) -> crate::ticket::types::SequenceDefinition {
             task: StageTaskSetup::Affixed {
                 list_id: TaskListId(Uuid::from_u128(2)),
             },
+            workbook: None,
+            global_workbooks: Vec::new(),
             workspace: Default::default(),
         },
     }
@@ -266,8 +268,8 @@ async fn ticket_creation_records_unattached_bundle_pin() {
 
 #[tokio::test]
 async fn affixed_creation_copies_entries_and_rejects_unattached_schema_atomically() {
-    use crate::ticket::types::TicketError;
     use crate::tasks::TaskError;
+    use crate::ticket::types::TicketError;
     let directory = tempdir().unwrap();
     apply_all_migrations(directory.path()).await.unwrap();
     let db = open_local_db(directory.path()).await.unwrap();
@@ -657,7 +659,7 @@ async fn origin_existing_only_on_another_ticket_is_rejected_atomically() {
     .await;
     let dependencies = task_rows(
         &connection,
-        "SELECT task_id || ':' || depends_on FROM todo_dependencies ORDER BY task_id, depends_on",
+        "SELECT todo_id || ':' || depends_on FROM todo_dependencies ORDER BY todo_id, depends_on",
     )
     .await;
     assert!(matches!(
@@ -678,7 +680,7 @@ async fn origin_existing_only_on_another_ticket_is_rejected_atomically() {
         dependencies,
         task_rows(
             &connection,
-            "SELECT task_id || ':' || depends_on FROM todo_dependencies ORDER BY task_id, depends_on"
+            "SELECT todo_id || ':' || depends_on FROM todo_dependencies ORDER BY todo_id, depends_on"
         )
         .await
     );
@@ -758,6 +760,8 @@ async fn renaming_a_running_stage_preserves_its_execution_definition() {
             gate: GatePolicySelection::UserOpen,
             permission_set_ids: Vec::new(),
             task: StageTaskSetup::Unconfigured,
+            workbook: None,
+            global_workbooks: Vec::new(),
             workspace: Default::default(),
         },
     })
@@ -896,6 +900,8 @@ fn pinned_stage_round_trips_with_and_without_provenance() {
                 gate: GatePolicySelection::UserOpen,
                 permission_set_ids: Vec::new(),
                 task: StageTaskSetup::Unconfigured,
+                workbook: None,
+                global_workbooks: Vec::new(),
                 workspace: Default::default(),
             },
         };
@@ -1223,6 +1229,8 @@ async fn publication_context_reads_and_validates_the_durable_launch() {
             gate: GatePolicySelection::UserOpen,
             permission_set_ids: Vec::new(),
             task: StageTaskSetup::Unconfigured,
+            workbook: None,
+            global_workbooks: Vec::new(),
             workspace: Default::default(),
         },
     };
@@ -1386,6 +1394,8 @@ fn step_names_fill_trim_and_default_for_old_records() {
             gate: GatePolicySelection::UserOpen,
             permission_set_ids: Vec::new(),
             task: StageTaskSetup::Unconfigured,
+            workbook: None,
+            global_workbooks: Vec::new(),
             workspace: Default::default(),
         },
     };
@@ -1453,6 +1463,8 @@ fn stage_sessions_are_named_project_ticket_step() {
                         gate: GatePolicySelection::UserOpen,
                         permission_set_ids: Vec::new(),
                         task: StageTaskSetup::Unconfigured,
+                        workbook: None,
+                        global_workbooks: Vec::new(),
                         workspace: Default::default(),
                     },
                 },
@@ -1465,6 +1477,7 @@ fn stage_sessions_are_named_project_ticket_step() {
                 },
             ),
         ],
+        closed_at: None,
     };
 
     assert_eq!(ticket.stage_session_name("yach", 1), "yach | Tidy the README | plan");
@@ -1527,6 +1540,8 @@ async fn publication_pin_is_validated_and_returned_from_the_durable_context() {
                 gate: GatePolicySelection::UserOpen,
                 permission_set_ids: Vec::new(),
                 task: StageTaskSetup::Unconfigured,
+                workbook: None,
+                global_workbooks: Vec::new(),
                 workspace: Default::default(),
             },
         },

@@ -26,9 +26,9 @@ use hades::project::{
     dispatch_register_member_machine, dispatch_remove_sharing_member, dispatch_set_chain_policy,
     dispatch_set_member_power, dispatch_set_my_validator_split, dispatch_set_share_grant,
 };
-use hades::ticket::ProjectId;
-use hades::ticket::{ListTicketViewsInput, TicketId, dispatch_list_ticket_views};
+use hades::ticket::{ProjectId, TicketId};
 use hades::user::{GetUserStateInput, dispatch_get_user_state};
+use hermes::Scope;
 use {
     crate::components::Button, crate::components::Input, crate::components::InputState, crate::labels::project_view,
     crate::labels::project_view::terrain_sharing as labels,
@@ -55,6 +55,7 @@ struct State {
     certification: Option<MemberMachineCertificationState>,
 }
 
+#[derive(Clone)]
 struct LoadedState {
     sharing: ProjectSharingState,
     acceptances: Option<Vec<InvitationRecord>>,
@@ -64,6 +65,7 @@ struct LoadedState {
     user: Option<UserId>,
 }
 
+#[derive(Clone)]
 struct CollectiveDetails {
     grants: Option<Vec<ShareGrantChanged>>,
     powers: Option<Vec<(UserId, u64)>>,
@@ -234,21 +236,16 @@ async fn read_state(
     .await
     .ok()
     .map(|result| result.state);
-    let tickets = dispatch_list_ticket_views(
-        &requests,
-        ListTicketViewsInput {
-            project_id: Some(project_id.clone()),
-        },
-    )
-    .await
-    .ok()
-    .map(|result| {
-        result
-            .tickets
-            .into_iter()
-            .map(|view| (view.ticket.id, view.ticket.title))
-            .collect()
-    });
+    let tickets = domains
+        .store
+        .project_tickets(&project_id)
+        .and_then(Result::ok)
+        .map(|tickets| {
+            tickets
+                .into_iter()
+                .map(|ticket| (ticket.view.ticket.id, ticket.view.ticket.title))
+                .collect()
+        });
     let collective = match &sharing.state {
         ProjectSharingState::Enabled { domain, members, .. } => {
             Some(read_collective_details(domains, *domain, members, user).await)
@@ -302,7 +299,15 @@ impl View {
         let generation = self.state.generation;
         let project_id = self.project_id.0.clone();
         let domains = self.domains.clone();
-        let task = self.domains.runtime.spawn(read_state(project_id, domains));
+        // The whole sharing state is one answer held by the store until the project changes.
+        let task = self.domains.runtime.spawn(async move {
+            let store = domains.store.clone();
+            store
+                .query(Scope::Project, &project_id, "", |_| {
+                    read_state(project_id.clone(), domains)
+                })
+                .await
+        });
         self.state.loading = true;
         self.state.failed = false;
         self.state.error = None;
@@ -316,6 +321,7 @@ impl View {
                 view.state.loading = false;
                 match result {
                     Ok(Ok(loaded)) => {
+                        let loaded = (*loaded).clone();
                         let LoadedState {
                             sharing,
                             acceptances,
@@ -422,6 +428,10 @@ impl View {
             let _ = weak.update(cx, |view, cx| {
                 view.state.busy = false;
                 if matches!(result, Ok(Ok(()))) {
+                    // Sharing just changed here, so the held state is asked for again.
+                    view.domains
+                        .store
+                        .invalidate(Scope::Project, &view.project_id.0);
                     view.refresh(cx);
                 } else {
                     view.state.error = Some(labels::WRITE_FAILED);
@@ -574,6 +584,9 @@ impl View {
                 match result {
                     Ok(Ok(output)) => {
                         view.state.certification = Some(output.certification);
+                        view.domains
+                            .store
+                            .invalidate(Scope::Project, &view.project_id.0);
                         view.refresh(cx);
                     }
                     _ => {

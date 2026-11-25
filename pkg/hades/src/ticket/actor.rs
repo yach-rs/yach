@@ -395,19 +395,6 @@ impl Actor {
                     self.rename_stage(&ticket_id, stage_number, &name).await?;
                     Ok(TicketResponse::StageRenamed)
                 }
-                TicketRequestPayload::SetTicketOrder {
-                    project_id,
-                    group,
-                    ticket_ids,
-                } => {
-                    let ticket_ids = self
-                        .set_ticket_order(&project_id, group, ticket_ids)
-                        .await?;
-                    Ok(TicketResponse::TicketOrderSet { ticket_ids })
-                }
-                TicketRequestPayload::ListTicketOrder { project_id } => Ok(TicketResponse::TicketOrderListed {
-                    orders: self.list_ticket_order(&project_id).await?,
-                }),
                 TicketRequestPayload::ListProjectTicketIds { project_id } => {
                     Ok(TicketResponse::ProjectTicketIdsListed {
                         ticket_ids: self.list_ids(Some(&project_id)).await?,
@@ -668,6 +655,7 @@ impl Actor {
             state: TicketState::Active,
             current_stage: 1,
             entries,
+            closed_at: None,
         };
         let directory = self.config_dir.join("ticket_shapes");
         let path = directory.join([ticket.id.0.as_str(), ".parquet"].concat());
@@ -745,10 +733,18 @@ impl Actor {
         transaction
             .execute(INSERT_SHAPE_HISTORY, (ticket.id.0.as_str(), 0_i64, path))
             .await?;
+        let workbooks: Vec<_> = ticket
+            .entries
+            .iter()
+            .filter_map(|entry| match &entry.definition {
+                SequenceDefinition::Stage { stage } => stage.workbook.as_ref().map(|setup| setup.schema_id),
+                _ => None,
+            })
+            .collect();
         pin_ticket_bundle(
             &transaction,
             &ticket.id,
-            &ticket.project_id,
+            &workbooks,
             chrono::Utc::now().timestamp_millis(),
         )
         .await?;

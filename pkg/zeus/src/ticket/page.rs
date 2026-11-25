@@ -1,10 +1,10 @@
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 use aves::machine::MachineStatus;
 use corv::SessionLaunchConfig;
 use gpui::{
     AnyElement, Context, Div, Entity, EventEmitter, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Render, ScrollHandle, Styled as _, Subscription, Task, Window, div, prelude::*, px,
+    ParentElement as _, Render, ScrollHandle, Styled as _, Subscription, Window, div, prelude::*, px,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, button::ButtonVariants as _, tooltip::Tooltip,
@@ -17,18 +17,18 @@ use super::upcoming_stages::UpcomingStages;
 
 use crate::components::project_store::ProjectStore;
 use crate::components::sonya_bar::SonyaBar;
+use crate::components::task_workbooks::TaskWorkbookChoices;
 use hades::project::canvas::{CanvasBuiltins, CanvasSelection, CanvasSelectionKind, CanvasSurface};
 use hades::project::{EnsureMode, EnsureSonyaScopeSessionInput, SonyaScope, dispatch_ensure_sonya_scope_session};
+use hades::tasks::{ListStageTasksInput, SetTaskPayloadInput, dispatch_list_stage_tasks, dispatch_set_task_payload};
 use hades::ticket::{
-    CloseReason, EntryStatus, GetTicketDetailInput, LaunchCurrentStageInput, LaunchFailure, RenameStageInput,
-    RenameTicketInput, SequenceDefinition, Ticket, TicketDetail, TicketEntry, TicketError, TicketId, TicketState,
-    dispatch_get_ticket_detail, dispatch_launch_current_stage, dispatch_rename_stage, dispatch_rename_ticket,
+    CloseReason, EntryStatus, LaunchCurrentStageInput, LaunchFailure, RenameStageInput, RenameTicketInput,
+    SequenceDefinition, Ticket, TicketDetail, TicketEntry, TicketError, TicketId, TicketState,
+    dispatch_launch_current_stage, dispatch_rename_stage, dispatch_rename_ticket,
 };
-use hades::tasks::{ListStageTasksInput, TaskBroadcast, dispatch_list_stage_tasks};
 use hades::user::{GetUserStateInput, dispatch_get_user_state};
-use hades::utils::events::YachBroadcast;
 use hades::workshop::{LinkMode, ListWorkshopLinksInput, dispatch_list_workshop_links};
-use hermes::DiscussBridge;
+use hermes::{DiscussBridge, Scope};
 use {
     super::ContinueIn, super::WorkLocation, super::canvas_host, super::review, super::strip, super::ticket_share,
     crate::components::frame, crate::components::machine_row,
@@ -103,8 +103,9 @@ pub(crate) struct TicketPage {
     upcoming: Entity<UpcomingStages>,
     tasks: TaskGraph,
     task_generation: u64,
-    _task_watch: Task<()>,
-    _watch: Task<()>,
+    /// The stored detail last shown, so the same detail is not applied twice.
+    store_detail: Option<Arc<TicketDetail>>,
+    _ticket_unit: Option<Subscription>,
 }
 
 impl EventEmitter<TicketPageEvent> for TicketPage {}
@@ -229,35 +230,12 @@ impl TicketPage {
             }
         });
         let upcoming = cx.new(|_| UpcomingStages::new(domains.clone()));
-        let mut events = domains.subscribe();
-        let watched_ticket = ticket_id.clone();
-        let task_watch = cx.spawn(async move |weak, cx| {
-            loop {
-                let refresh = match events.recv().await {
-                    Ok(YachBroadcast::Task(TaskBroadcast::TasksChanged { ticket_id })) => ticket_id == watched_ticket,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                    _ => false,
-                };
-                if refresh
-                    && weak
-                        .update(cx, |page: &mut Self, cx| page.refresh_tasks(cx))
-                        .is_err()
-                {
-                    break;
-                }
-            }
-        });
-        let mut updates = domains.generation();
-        let watch = cx.spawn(async move |weak, cx| {
-            while updates.changed().await.is_ok() {
-                if weak
-                    .update(cx, |page: &mut Self, cx| page.refresh(cx))
-                    .is_err()
-                {
-                    break;
-                }
-            }
+        // The page follows its own ticket's unit of the store, so another ticket's changes never reach it. The
+        // unit covers the ticket itself and its tasks; a ticket the store let go of is read once more, which
+        // notices that it is gone.
+        let ticket_unit = ProjectStore::watch_ticket(&ticket_id, cx, |page: &mut Self, cx| {
+            page.refresh(cx);
+            page.refresh_tasks(cx);
         });
         let mut page = Self {
             ticket_id,
@@ -297,8 +275,8 @@ impl TicketPage {
             upcoming,
             tasks: TaskGraph::new(),
             task_generation: 0,
-            _task_watch: task_watch,
-            _watch: watch,
+            store_detail: None,
+            _ticket_unit: ticket_unit,
         };
         page.refresh(cx);
         page
@@ -586,19 +564,22 @@ impl TicketPage {
         .detach();
     }
 
+    /// Shows the ticket the store holds, reading it through the store when it holds none, which also notices a
+    /// ticket that is gone; then reads what the store does not hold.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
+        self.sync_store(cx);
         let requests = self.domains.requests.clone();
         let ticket_id = self.ticket_id.clone();
         let domains = self.domains.clone();
         let spawned = self.domains.runtime.spawn(async move {
-            let detail = dispatch_get_ticket_detail(&requests, GetTicketDetailInput { ticket_id }).await;
-            let linked_context = if let Ok(output) = &detail {
+            let detail = domains.store.ticket_detail(&ticket_id).await;
+            let linked_context = if let Ok(detail) = &detail {
                 dispatch_list_workshop_links(
                     &requests,
                     ListWorkshopLinksInput {
-                        project_id: Some(output.detail.view.ticket.project_id.0.clone()),
+                        project_id: Some(detail.view.ticket.project_id.0.clone()),
                         room: Some(hades::user::WorkshopRoom::Context),
                     },
                 )
@@ -624,101 +605,18 @@ impl TicketPage {
                     return;
                 }
                 match result {
-                    Ok((Ok(output), machine, certification, linked_context)) => {
+                    Ok((Err(TicketError::NotFound), ..)) => cx.emit(TicketPageEvent::Dashboard),
+                    Ok((Ok(detail), machine, certification, linked_context)) => {
                         page.linked_context = linked_context;
                         page.machine = machine;
                         page.certification = certification;
-                        let detail = output.detail;
-                        let current = detail.view.ticket.current_stage as usize;
-                        if page.detail.is_none()
-                            && let Some(index) = detail
-                                .view
-                                .ticket
-                                .entries
-                                .iter()
-                                .position(|entry| entry.stage_number as usize == current)
-                        {
-                            page.stage_scroll.scroll_to_item(index + 1);
-                            page.stage_scroll_initial = true;
-                        }
-                        let selection_survives = page
-                            .selected
-                            .as_ref()
-                            .map_or(page.detail.is_some(), |selected| {
-                                let previous = page.detail.as_ref().and_then(|old| {
-                                    old.view
-                                        .ticket
-                                        .entries
-                                        .iter()
-                                        .find(|entry| entry.stage_number as usize == selected.stage_number)
-                                });
-                                let next = detail
-                                    .view
-                                    .ticket
-                                    .entries
-                                    .iter()
-                                    .find(|entry| entry.stage_number as usize == selected.stage_number);
-                                match (previous, next) {
-                                    (Some(previous), Some(next)) => serde_json::to_value(&previous.definition)
-                                        .ok()
-                                        .zip(serde_json::to_value(&next.definition).ok())
-                                        .is_some_and(|(left, right)| left == right),
-                                    _ => false,
-                                }
-                            });
-                        if !selection_survives {
-                            let gate_current = detail
-                                .view
-                                .ticket
-                                .entries
-                                .iter()
-                                .position(|entry| entry.stage_number as usize == current)
-                                .and_then(|index| detail.view.gates.get(index))
-                                .and_then(Option::as_ref)
-                                .is_some_and(|gate| {
-                                    gate.flow_completed
-                                        && matches!(gate.state, Some(hades::gate::GateEvaluation::WaitingForApproval))
-                                });
-                            page.selected = Some(CanvasSelection {
-                                stage_number: current,
-                                kind: if gate_current {
-                                    CanvasSelectionKind::Gate
-                                } else {
-                                    CanvasSelectionKind::Flow
-                                },
-                            });
-                        }
-                        let panel_detail = detail.clone();
-                        page.upcoming.update(cx, |editor, cx| {
-                            editor.sync(&detail.view.ticket, detail.next_shape_revision, cx)
-                        });
-                        if page.detail.as_ref().is_some_and(|previous| {
-                            previous.view.ticket.current_stage != detail.view.ticket.current_stage
-                        }) {
-                            page.tasks.set(None);
-                        }
-                        page.detail = Some(detail);
-                        page.refresh_tasks(cx);
-                        page.failed = false;
-                        if let Some(panel) = &page.share_panel {
-                            panel.update(cx, |panel, cx| panel.set_detail(panel_detail, cx));
-                        }
-                        page.sync_canvas(cx);
-                        if page.interactive() && page.sonya_generation == 0 {
-                            page.bind_sonya(cx);
-                        } else if !page.interactive() {
-                            page.sonya_generation = page.sonya_generation.wrapping_add(1);
-                            page.rename_open = false;
-                            page.rename_input = None;
-                            page._rename_events = None;
-                            page.sonya_bar.update(cx, |bar, cx| bar.bind(None, cx));
-                        }
+                        page.show_detail(detail, cx);
                     }
-                    Ok((Err(TicketError::NotFound), ..)) => cx.emit(TicketPageEvent::Dashboard),
                     _ => {
                         page.machine = None;
                         page.certification = machine_row::CertificationFacts::default();
                         page.detail = None;
+                        page.store_detail = None;
                         page.refresh_tasks(cx);
                         page.failed = true;
                     }
@@ -727,6 +625,123 @@ impl TicketPage {
             });
         })
         .detach();
+    }
+
+    /// Takes the ticket's detail from the store when it holds one; returns whether it did. Nothing is read
+    /// here.
+    fn sync_store(&mut self, cx: &mut Context<Self>) -> bool {
+        let stored = self
+            .domains
+            .store
+            .ticket(&self.ticket_id)
+            .and_then(|ticket| ticket.detail);
+        let Some(stored) = stored else {
+            return false;
+        };
+        self.show_detail(stored, cx);
+        true
+    }
+
+    /// Shows a stored detail; one already shown is not applied again.
+    fn show_detail(&mut self, stored: Arc<TicketDetail>, cx: &mut Context<Self>) {
+        if !self
+            .store_detail
+            .as_ref()
+            .is_some_and(|shown| Arc::ptr_eq(shown, &stored))
+        {
+            self.apply_detail((*stored).clone(), cx);
+            self.store_detail = Some(stored);
+            cx.notify();
+        }
+    }
+
+    fn apply_detail(&mut self, detail: TicketDetail, cx: &mut Context<Self>) {
+        let page = self;
+        let current = detail.view.ticket.current_stage as usize;
+        if page.detail.is_none()
+            && let Some(index) = detail
+                .view
+                .ticket
+                .entries
+                .iter()
+                .position(|entry| entry.stage_number as usize == current)
+        {
+            page.stage_scroll.scroll_to_item(index + 1);
+            page.stage_scroll_initial = true;
+        }
+        let selection_survives = page
+            .selected
+            .as_ref()
+            .map_or(page.detail.is_some(), |selected| {
+                let previous = page.detail.as_ref().and_then(|old| {
+                    old.view
+                        .ticket
+                        .entries
+                        .iter()
+                        .find(|entry| entry.stage_number as usize == selected.stage_number)
+                });
+                let next = detail
+                    .view
+                    .ticket
+                    .entries
+                    .iter()
+                    .find(|entry| entry.stage_number as usize == selected.stage_number);
+                match (previous, next) {
+                    (Some(previous), Some(next)) => serde_json::to_value(&previous.definition)
+                        .ok()
+                        .zip(serde_json::to_value(&next.definition).ok())
+                        .is_some_and(|(left, right)| left == right),
+                    _ => false,
+                }
+            });
+        if !selection_survives {
+            let gate_current = detail
+                .view
+                .ticket
+                .entries
+                .iter()
+                .position(|entry| entry.stage_number as usize == current)
+                .and_then(|index| detail.view.gates.get(index))
+                .and_then(Option::as_ref)
+                .is_some_and(|gate| {
+                    gate.flow_completed && matches!(gate.state, Some(hades::gate::GateEvaluation::WaitingForApproval))
+                });
+            page.selected = Some(CanvasSelection {
+                stage_number: current,
+                kind: if gate_current {
+                    CanvasSelectionKind::Gate
+                } else {
+                    CanvasSelectionKind::Flow
+                },
+            });
+        }
+        let panel_detail = detail.clone();
+        page.upcoming.update(cx, |editor, cx| {
+            editor.sync(&detail.view.ticket, detail.next_shape_revision, cx)
+        });
+        if page
+            .detail
+            .as_ref()
+            .is_some_and(|previous| previous.view.ticket.current_stage != detail.view.ticket.current_stage)
+        {
+            page.tasks.set(None);
+        }
+        page.detail = Some(detail);
+        page.refresh_tasks(cx);
+        page.failed = false;
+        if let Some(panel) = &page.share_panel {
+            panel.update(cx, |panel, cx| panel.set_detail(panel_detail, cx));
+        }
+        page.sync_canvas(cx);
+        if page.interactive() && page.sonya_generation == 0 {
+            page.bind_sonya(cx);
+        } else if !page.interactive() {
+            page.sonya_generation = page.sonya_generation.wrapping_add(1);
+            page.rename_open = false;
+            page.rename_input = None;
+            page._rename_events = None;
+            page.sonya_bar.update(cx, |bar, cx| bar.bind(None, cx));
+        }
     }
 
     fn refresh_tasks(&mut self, cx: &mut Context<Self>) {
@@ -753,27 +768,39 @@ impl TicketPage {
             cx.notify();
             return;
         };
-        let requests = self.domains.requests.clone();
+        let store = self.domains.store.clone();
         let ticket_id = self.ticket_id.clone();
+        let project_id = self.ticket().map(|ticket| ticket.project_id.0);
         let spawned = self.domains.runtime.spawn(async move {
-            dispatch_list_stage_tasks(
-                &requests,
-                ListStageTasksInput {
-                    ticket_id,
-                    stage_number,
-                },
-            )
-            .await
-        });
-        cx.spawn(async move |weak, cx| {
-            let result = spawned
+            let tasks = store
+                .query(Scope::Ticket, &ticket_id.0, &stage_number.to_string(), |requests| {
+                    let ticket_id = ticket_id.clone();
+                    async move {
+                        dispatch_list_stage_tasks(
+                            &requests,
+                            ListStageTasksInput {
+                                ticket_id,
+                                stage_number,
+                            },
+                        )
+                        .await
+                    }
+                })
                 .await
                 .ok()
-                .and_then(Result::ok)
-                .map(|output| output.tasks);
+                .map(|output| output.tasks.clone());
+            let workbooks = match project_id {
+                Some(project_id) => TaskWorkbookChoices::load(&store, project_id, ticket_id).await,
+                None => TaskWorkbookChoices::default(),
+            };
+            (tasks, workbooks)
+        });
+        cx.spawn(async move |weak, cx| {
+            let Ok((result, workbooks)) = spawned.await else { return };
             let _ = weak.update(cx, |page, cx| {
                 if page.task_generation == generation {
                     page.tasks.set(result);
+                    page.tasks.set_workbooks(workbooks);
                     cx.notify();
                 }
             });
@@ -799,7 +826,18 @@ impl TicketPage {
                 }
             });
         });
-        self.tasks.render(self.surface, select, open, cx)
+        let requests = self.domains.requests.clone();
+        let runtime = self.domains.runtime.clone();
+        let payload = Rc::new(move |task_id, payload, _: &mut Window, _: &mut gpui::App| {
+            let requests = requests.clone();
+            runtime.spawn(async move {
+                if let Err(error) = dispatch_set_task_payload(&requests, SetTaskPayloadInput { task_id, payload }).await
+                {
+                    tracing::warn!(%error, "task workbooks could not be saved");
+                }
+            });
+        });
+        self.tasks.render(self.surface, select, open, payload, cx)
     }
 
     /// Moves `step` tabs along, wrapping at either end (Ctrl+Tab, Ctrl+Shift+Tab).

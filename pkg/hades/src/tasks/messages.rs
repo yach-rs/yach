@@ -9,8 +9,8 @@ use crate::ticket::{ProjectId, TicketId};
 
 use super::domain::TaskDomain;
 use super::types::{
-    StageTask, StageTaskSetup, StageTasks, TaskEntryDependency, TaskError, TaskField, TaskId, TaskList, TaskListEntry,
-    TaskListId, TaskPlanId, TaskProgress, TaskSchema, TaskSchemaId, TaskSetupIssue,
+    StageTask, StageTaskDetail, StageTaskSetup, StageTasks, TaskEntryDependency, TaskError, TaskField, TaskId,
+    TaskList, TaskListEntry, TaskListId, TaskPlanId, TaskProgress, TaskSchema, TaskSchemaId, TaskSetupIssue,
 };
 
 type TaskPayload = BTreeMap<String, Value>;
@@ -77,6 +77,16 @@ pub enum TaskRequestPayload {
     /// Set a task's communicated progress.
     #[operation(name = "setTaskProgress", kind = "mutation", response = TaskProgressSetOutput, response_variant = "TaskProgressSet")]
     SetTaskProgress { task_id: TaskId, progress: TaskProgress },
+    /// Read one task. When its Workbooks field names any of the project's workbooks, the response carries the
+    /// full text of their docs and exemplars; read these before starting the task.
+    #[operation(name = "getStageTask", kind = "query", response = StageTaskReadOutput, response_variant = "StageTaskRead")]
+    GetStageTask { task_id: TaskId },
+    /// Replace a task's field values; they must match the stage's pinned schema.
+    #[operation(name = "setTaskPayload", kind = "mutation", response = TaskPayloadSetOutput, response_variant = "TaskPayloadSet")]
+    SetTaskPayload { task_id: TaskId, payload: TaskPayload },
+    /// Count tasks on active tickets that name a project workbook.
+    #[operation(name = "countWorkbookReferences", kind = "query", response = WorkbookReferencesCountedOutput, response_variant = "WorkbookReferencesCounted")]
+    CountWorkbookReferences { workbook_id: String },
 }
 
 #[expect(
@@ -84,7 +94,7 @@ pub enum TaskRequestPayload {
     reason = "Aves-generated protocol diagnostics use format!"
 )]
 mod responses {
-    use super::{StageTask, StageTasks, TaskList, TaskSchema, TaskSetupIssue};
+    use super::{StageTask, StageTaskDetail, StageTasks, TaskList, TaskSchema, TaskSetupIssue};
     use serde::{Deserialize, Serialize};
 
     /// Responses to Task actor requests.
@@ -100,13 +110,16 @@ mod responses {
         StageTasksListed { tasks: StageTasks },
         StageTaskAdded { task: StageTask },
         TaskProgressSet { task: StageTask },
+        StageTaskRead { detail: StageTaskDetail },
+        TaskPayloadSet { task: StageTask },
+        WorkbookReferencesCounted { count: u64 },
     }
 }
 
 pub use responses::{
-    StageTaskAddedOutput, StageTasksListedOutput, TaskListSavedOutput, TaskListsListedOutput, TaskProgressSetOutput,
-    TaskResponse, TaskSchemaAttachmentsSetOutput, TaskSchemaSavedOutput, TaskSchemasListedOutput,
-    TaskSetupEligibilityCheckedOutput,
+    StageTaskAddedOutput, StageTaskReadOutput, StageTasksListedOutput, TaskListSavedOutput, TaskListsListedOutput,
+    TaskPayloadSetOutput, TaskProgressSetOutput, TaskResponse, TaskSchemaAttachmentsSetOutput, TaskSchemaSavedOutput,
+    TaskSchemasListedOutput, TaskSetupEligibilityCheckedOutput, WorkbookReferencesCountedOutput,
 };
 
 /// Outbound task changes.

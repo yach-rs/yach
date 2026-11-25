@@ -3,7 +3,7 @@ use aves::machine::MachineStatus;
 use corv::SessionLaunchConfig;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, button::ButtonVariants as _};
 use std::path::PathBuf;
@@ -12,20 +12,19 @@ use crate::components::machine_row;
 use crate::components::sonya_bar::SonyaBar;
 use hades::enclave::RootStatus;
 use hades::project::{
-    CanvasTab, EnsureMode, EnsureSonyaScopeSessionInput, GetProjectInput, ListSharingAcceptancesInput,
-    ProjectFlyoverSection, ProjectSharingState, ReadProjectSharingInput, ScriptSurface, SonyaScope,
-    dispatch_ensure_sonya_scope_session, dispatch_get_project, dispatch_list_sharing_acceptances,
-    dispatch_read_project_sharing,
+    CanvasTab, EnsureMode, EnsureSonyaScopeSessionInput, ListSharingAcceptancesInput, ProjectFlyoverSection,
+    ProjectSharingState, ReadProjectSharingInput, ScriptSurface, SonyaScope, dispatch_ensure_sonya_scope_session,
+    dispatch_list_sharing_acceptances, dispatch_read_project_sharing,
 };
 use hades::ticket::ProjectId;
 use hades::user::{
     GetUserPublicIdentityInput, GetUserStateInput, UserPublicIdentity, dispatch_get_user_public_identity,
     dispatch_get_user_state,
 };
-use hermes::DiscussBridge;
+use hermes::{DiscussBridge, Scope};
 use {
     crate::application::shell::services::DomainServices, crate::application::theme, crate::commands::CommandContext,
-    crate::components::Button, crate::labels::project_view,
+    crate::components::Button, crate::components::project_store::ProjectStore, crate::labels::project_view,
 };
 use {
     crate::project::canvas::host::ProjectCanvas, crate::project::canvas::host::ProjectCanvasEvent,
@@ -36,20 +35,25 @@ async fn read_sharing_network(
     domains: DomainServices,
     project_id: String,
 ) -> (Option<ProjectSharingState>, Option<Vec<InvitationRecord>>) {
-    let requests = domains.requests;
-    let sharing = dispatch_read_project_sharing(
-        &requests,
-        ReadProjectSharingInput {
-            project_id: project_id.clone(),
-        },
-    )
-    .await
-    .ok()
-    .map(|output| output.state);
-    let acceptances = dispatch_list_sharing_acceptances(&requests, ListSharingAcceptancesInput { project_id })
+    let store = domains.store;
+    let sharing = store
+        .query(Scope::Project, &project_id, "", |requests| {
+            let project_id = project_id.clone();
+            async move { dispatch_read_project_sharing(&requests, ReadProjectSharingInput { project_id }).await }
+        })
         .await
         .ok()
-        .map(|output| output.acceptances);
+        .map(|output| output.state.clone());
+    let acceptances = store
+        .query(Scope::Project, &project_id, "", |requests| {
+            let project_id = project_id.clone();
+            async move {
+                dispatch_list_sharing_acceptances(&requests, ListSharingAcceptancesInput { project_id }).await
+            }
+        })
+        .await
+        .ok()
+        .map(|output| output.acceptances.clone());
     (sharing, acceptances)
 }
 
@@ -120,7 +124,7 @@ pub(crate) struct ProjectFlyover {
     docked: bool,
     focus: FocusHandle,
     _events: Vec<Subscription>,
-    _watch: Task<()>,
+    _watch: Option<Subscription>,
 }
 
 impl EventEmitter<ProjectFlyoverEvent> for ProjectFlyover {}
@@ -144,17 +148,8 @@ impl ProjectFlyover {
         let (changes, changes_events) = Self::section_canvas(&project_id, &domains, ProjectFlyoverSection::Changes, cx);
         let (actors, actors_events) = Self::section_canvas(&project_id, &domains, ProjectFlyoverSection::Actors, cx);
         let (tasks, tasks_events) = Self::section_canvas(&project_id, &domains, ProjectFlyoverSection::Tasks, cx);
-        let mut updates = domains.generation();
-        let watch = cx.spawn(async move |weak, cx| {
-            while updates.changed().await.is_ok() {
-                if weak
-                    .update(cx, |view: &mut Self, cx| view.refresh(cx))
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
+        // The flyover follows its own project's unit of the store.
+        let watch = ProjectStore::watch_project(&project_id.0, cx, |view: &mut Self, cx| view.refresh(cx));
         let mut view = Self {
             project_id,
             domains,
@@ -207,7 +202,6 @@ impl ProjectFlyover {
             ProjectCanvasEvent::AskSonya(text) => view
                 .sonya_bar
                 .update(cx, |bar, cx| bar.ask(text.clone(), cx)),
-            ProjectCanvasEvent::Resolved { .. } => {}
         });
         (canvas, subscription)
     }
@@ -238,13 +232,7 @@ impl ProjectFlyover {
         let config_dir = self.config_dir.clone();
         let domains = self.domains.clone();
         let task = self.domains.runtime.spawn(async move {
-            let project = dispatch_get_project(
-                &requests,
-                GetProjectInput {
-                    project_id: project_id.clone(),
-                },
-            )
-            .await;
+            let project = domains.store.project(&project_id).await;
             let (sharing, acceptances) = read_sharing_network(domains.clone(), project_id.clone()).await;
             // A failed read clears the previous facts; absence is shown as unavailable, never as offline.
             let (machine, root) = machine_row::read_machine_facts(&domains).await;
@@ -305,8 +293,8 @@ impl ProjectFlyover {
                         view.sharing = sharing;
                         view.acceptances = acceptances;
                         match project {
-                            Ok(output) => {
-                                view.title = Some(output.project.name);
+                            Ok(project) => {
+                                view.title = Some(project.name);
                                 view.failed = false;
                                 view.sonya_bar.update(cx, |bar, cx| bar.bind(session, cx));
                             }

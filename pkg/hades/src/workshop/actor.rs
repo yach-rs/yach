@@ -8,14 +8,13 @@ use aves::flow::{FlowExecutionId, FlowExecutionSnapshot, FlowExecutionStatus, Fl
 use aves::runtime::ServiceReader;
 use aves::utils::database::connect_database;
 use chrono::Utc;
-use corv::{DiscussSessionId, SessionLaunchConfig};
+use corv::SessionLaunchConfig;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::sync::mpsc::{Receiver, Sender};
 use tokio::time::interval;
 use uuid::Uuid;
 
-use super::context_materialize::{ensure_context_skill, ensure_context_team};
 use super::messages::{WorkshopRequest, WorkshopRequestPayload, WorkshopResponse};
 use super::observer::{DispatchFlowCalls, FlowCalls, ObserverEvent, terminal_evidence};
 use super::records::{BusFinishedWorkSource, list_finished_work};
@@ -23,13 +22,10 @@ use super::researchers::{BusResearcherSessions, ResearcherSessions, SessionSpec,
 use super::trials::{BusTrialRuntime, TrialRuntime};
 use super::trials_terrain::reconcile;
 use super::types::{
-    LaunchType, LinkMode, LinkRow, LinkedContextSkill, ROOM_PAYLOAD_VERSION, ResearcherRow, ResearcherSession,
-    RoomPayload, StageGateKind, StageNodeKinds, SuggestionKind, SuggestionRow, SuggestionState, TrialRow, TrialStatus,
-    WorkItemRow, WorkItemState, WorkRevision, WorkshopError,
+    LinkMode, LinkRow, ResearcherRow, ResearcherSession, RoomPayload, StageGateKind, StageNodeKinds, SuggestionKind,
+    SuggestionRow, SuggestionState, TrialRow, TrialStatus, WorkItemRow, WorkItemState, WorkRevision, WorkshopError,
 };
-use crate::project::delegation::DelegatedContext;
 use crate::project::{LandExecutionInput, LandingOutcome, ProjectSudoService};
-use crate::ticket::TicketId;
 use crate::user::{UserSudoService, WorkshopRoom};
 use crate::utils::database::open_local_db;
 
@@ -41,8 +37,6 @@ const LIST_LINKS_SQL: &str = include_str!("queries/list_links.sql");
 const LIST_RESEARCHERS_SQL: &str = include_str!("queries/list_researchers.sql");
 const RUNNING_TRIALS_SQL: &str = include_str!("queries/running_trials.sql");
 const RECORD_TERMINAL_SQL: &str = include_str!("queries/record_terminal.sql");
-const RECORD_CONTEXT_LAUNCH_SQL: &str = include_str!("queries/record_context_launch.sql");
-const RECORD_CONTEXT_SESSION_SQL: &str = include_str!("queries/record_context_launch_session.sql");
 
 pub(super) struct Actor {
     pub(super) config_dir: PathBuf,
@@ -65,137 +59,6 @@ struct ActorServices {
 }
 
 impl Actor {
-    async fn materialize_delegated_context(
-        &self,
-        project: &str,
-        context: &DelegatedContext,
-        flow: FlowId,
-        execution: FlowExecutionId,
-        ticket: &TicketId,
-        stage: u32,
-    ) -> Result<String, WorkshopError> {
-        if context.skills.is_empty() {
-            return Err(WorkshopError::InvalidInput);
-        }
-        let mut uses = Vec::with_capacity(context.skills.len());
-        for skill in &context.skills {
-            let expected = [
-                "workshop-context-",
-                &skill.work_item_id,
-                "-r",
-                &skill.revision.to_string(),
-            ]
-            .concat();
-            if Uuid::parse_str(&skill.work_item_id).is_err()
-                || skill.revision <= 0
-                || skill.payload.payload_version != ROOM_PAYLOAD_VERSION
-                || skill.skill_id != expected
-            {
-                return Err(WorkshopError::InvalidInput);
-            }
-            let id = ensure_context_skill(&self.bus_context, &skill.work_item_id, skill.revision, &skill.payload)
-                .await
-                .map_err(|_| WorkshopError::InvalidInput)?;
-            if id != skill.skill_id {
-                return Err(WorkshopError::InvalidInput);
-            }
-            uses.push(LinkedContextSkill {
-                work_item_id: skill.work_item_id.clone(),
-                revision: skill.revision,
-                skill_id: id,
-            });
-        }
-        let ids = uses
-            .iter()
-            .map(|item| item.skill_id.clone())
-            .collect::<Vec<_>>();
-        let leader = ensure_context_team(&self.bus_context, project, &context.leader_base, &ids).await?;
-        self.record_context_launch(project, flow, execution, ticket, stage, &uses)
-            .await?;
-        Ok(leader)
-    }
-
-    async fn record_context_launch(
-        &self,
-        project: &str,
-        flow: FlowId,
-        execution: FlowExecutionId,
-        ticket: &TicketId,
-        stage: u32,
-        uses: &[LinkedContextSkill],
-    ) -> Result<(), WorkshopError> {
-        if uses.is_empty() {
-            return Err(WorkshopError::InvalidInput);
-        }
-        let database = open_local_db(&self.config_dir).await?;
-        let mut connection = connect_database(&database).await?;
-        let transaction = connection.transaction().await?;
-        let flow = flow.to_string();
-        let execution = execution.to_string();
-        let evidence = serde_json::json!({"kind":"stage", "ticket_id": ticket.0, "stage": stage}).to_string();
-        for item in uses {
-            let anchor = [
-                "context-session:",
-                &execution,
-                ":",
-                &item.work_item_id,
-                ":",
-                &item.revision.to_string(),
-            ]
-            .concat();
-            let target = serde_json::json!({"skill_id": item.skill_id}).to_string();
-            let changed = transaction
-                .execute(
-                    RECORD_CONTEXT_LAUNCH_SQL,
-                    (
-                        Uuid::new_v4().to_string(),
-                        flow.as_str(),
-                        item.work_item_id.as_str(),
-                        item.revision,
-                        project,
-                        target.as_str(),
-                        execution.as_str(),
-                        evidence.as_str(),
-                        anchor.as_str(),
-                        LaunchType::Session.as_str(),
-                    ),
-                )
-                .await?;
-            if changed != 1 {
-                return Err(WorkshopError::InvalidInput);
-            }
-        }
-        transaction.commit().await?;
-        Ok(())
-    }
-
-    async fn record_context_launch_session(
-        &self,
-        project: &str,
-        flow: FlowId,
-        execution: FlowExecutionId,
-        session: DiscussSessionId,
-    ) -> Result<(), WorkshopError> {
-        let database = open_local_db(&self.config_dir).await?;
-        let connection = connect_database(&database).await?;
-        let changed = connection
-            .execute(
-                RECORD_CONTEXT_SESSION_SQL,
-                (
-                    session.to_string(),
-                    project,
-                    execution.to_string(),
-                    flow.to_string(),
-                    LaunchType::Session.as_str(),
-                ),
-            )
-            .await?;
-        if changed == 0 {
-            return Err(WorkshopError::InvalidInput);
-        }
-        Ok(())
-    }
-
     pub(super) async fn record_terminal(&self, snapshot: FlowExecutionSnapshot) -> Result<(), WorkshopError> {
         self.record_terminal_with(snapshot, |execution_id| async move {
             self._project
@@ -297,11 +160,7 @@ impl Actor {
         project: ServiceReader<dyn ProjectSudoService>,
         observer_events: Receiver<ObserverEvent>,
     ) -> Self {
-        let trial_runtime = Arc::new(BusTrialRuntime::new(
-            config_dir.clone(),
-            bus_context.clone(),
-            project.clone(),
-        ));
+        let trial_runtime = Arc::new(BusTrialRuntime::new(bus_context.clone(), project.clone()));
         Self::new_with_runtime(
             config_dir,
             bus_context,
@@ -480,22 +339,6 @@ impl Actor {
                 let sets = self.list_linked_stage_sets(&project_id).await?;
                 let definitions = sets.iter().flat_map(|set| set.stages.iter().cloned()).collect();
                 Ok(WorkshopResponse::LinkedStageDefinitionsListed { definitions, sets })
-            }
-            // --- context delivery (subtask 11) ---
-            WorkshopRequestPayload::GetLinkedContextTeam { project_id, base_leader_id } => Ok(WorkshopResponse::LinkedContextTeamFound {
-                team: self.get_linked_context_team(&project_id, &base_leader_id).await?,
-            }),
-            WorkshopRequestPayload::RecordContextLaunch { project_id, flow_id, execution_id, ticket_id, stage, uses } => {
-                self.record_context_launch(&project_id, flow_id, execution_id, &ticket_id, stage, &uses).await?;
-                Ok(WorkshopResponse::ContextLaunchRecorded)
-            }
-            WorkshopRequestPayload::RecordContextLaunchSession { project_id, flow_id, execution_id, session_id } => {
-                self.record_context_launch_session(&project_id, flow_id, execution_id, session_id).await?;
-                Ok(WorkshopResponse::ContextLaunchSessionRecorded)
-            }
-            WorkshopRequestPayload::MaterializeDelegatedContext { project_id, context, flow_id, execution_id, ticket_id, stage } => {
-                let leader_id = self.materialize_delegated_context(&project_id, &context, flow_id, execution_id, &ticket_id, stage).await?;
-                Ok(WorkshopResponse::DelegatedContextMaterialized { leader_id })
             }
             // --- publication apply (subtask 10) ---
             WorkshopRequestPayload::GetLinkedPublicationPin { project_id } => Ok(WorkshopResponse::LinkedPublicationPinFound {

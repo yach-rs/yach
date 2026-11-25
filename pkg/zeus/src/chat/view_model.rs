@@ -51,6 +51,63 @@ pub(crate) enum MessagePart {
     ToolCall(Box<ToolCall>),
 }
 
+/// One part of a turn, shared between copies of the transcript: copying a turn copies pointers,
+/// and an untouched part compares equal by pointer without reading its content.
+#[derive(Clone, Debug)]
+pub(crate) struct SharedPart(Arc<MessagePart>);
+
+impl std::ops::Deref for SharedPart {
+    type Target = MessagePart;
+
+    fn deref(&self) -> &MessagePart {
+        &self.0
+    }
+}
+
+impl From<MessagePart> for SharedPart {
+    fn from(part: MessagePart) -> Self {
+        Self(Arc::new(part))
+    }
+}
+
+impl PartialEq for SharedPart {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+    }
+}
+
+impl PartialEq<MessagePart> for SharedPart {
+    fn eq(&self, other: &MessagePart) -> bool {
+        *self.0 == *other
+    }
+}
+
+/// A stored part that streamed updates can be merged into.
+trait PartSlot: From<MessagePart> {
+    fn part(&self) -> &MessagePart;
+    fn part_mut(&mut self) -> &mut MessagePart;
+}
+
+impl PartSlot for MessagePart {
+    fn part(&self) -> &MessagePart {
+        self
+    }
+
+    fn part_mut(&mut self) -> &mut MessagePart {
+        self
+    }
+}
+
+impl PartSlot for SharedPart {
+    fn part(&self) -> &MessagePart {
+        &self.0
+    }
+
+    fn part_mut(&mut self) -> &mut MessagePart {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PlanEntry {
     pub content: String,
@@ -148,7 +205,7 @@ pub(crate) struct Turn {
     pub identity: TurnIdentity,
     pub speaker: Speaker,
     pub persisted_role: Option<String>,
-    pub parts: Vec<MessagePart>,
+    pub parts: Vec<SharedPart>,
     pub lifecycle: TurnLifecycle,
     pub has_hidden_structured_content: bool,
     pub unreadable: bool,
@@ -796,6 +853,14 @@ impl TranscriptProjection {
             })
             .map(|timing| timing.ttft)
     }
+    /// The reply's Markdown for the Copy button, built only when it is pressed.
+    pub(crate) fn turn_markdown(&self, identity: &TurnIdentity) -> Option<String> {
+        self.items.iter().find_map(|item| match item {
+            TranscriptItem::Turn(turn) if turn.identity == *identity => Some(assistant_markdown(turn)),
+            _ => None,
+        })
+    }
+
     pub(crate) fn items(&self) -> &VecDeque<TranscriptItem> {
         &self.items
     }
@@ -858,7 +923,7 @@ impl TranscriptProjection {
             turn.parts
                 .iter()
                 .enumerate()
-                .find_map(|(part_index, part)| match part {
+                .find_map(|(part_index, part)| match &**part {
                     MessagePart::ToolCall(tool) if tool.launched(record) => Some(ToolIdentity {
                         turn: turn.identity.clone(),
                         part_index,
@@ -876,7 +941,7 @@ impl TranscriptProjection {
             if turn.identity != identity.turn {
                 return None;
             }
-            match turn.parts.get(identity.part_index) {
+            match turn.parts.get(identity.part_index).map(|part| &**part) {
                 Some(MessagePart::ToolCall(tool)) => Some(tool.as_ref()),
                 _ => None,
             }
@@ -954,6 +1019,7 @@ impl TranscriptProjection {
                             uri: None,
                         }),
                 )
+                .map(SharedPart::from)
                 .collect(),
             lifecycle: TurnLifecycle::Complete,
             has_hidden_structured_content: false,
@@ -1014,26 +1080,85 @@ impl TranscriptProjection {
     }
 
     /// Replace persisted turns by their authoritative `(session, position)` keys.
-    pub(crate) fn refresh_persisted(&mut self, session: DiscussSessionId, records: &[DiscussChatTurnRecord]) {
+    /// Records are decoded before they get here, off the window's thread.
+    pub(crate) fn apply_persisted(&mut self, session: DiscussSessionId, turns: Vec<PersistedTurn>) {
         self.select_session(session);
-        for record in records {
-            if record.discuss_session_id != session {
+        for persisted in turns {
+            let PersistedTurn { position, turn, usage } = persisted;
+            if turn_session(&turn.identity) != session {
                 continue;
             }
-            let key = (record.discuss_session_id, record.position);
-            let turn = persisted_turn(record);
-            if record.role == "assistant"
-                && let Some(usage) = serde_json::from_str::<Value>(&record.content_json)
-                    .ok()
-                    .and_then(|value| value.get("usage").cloned())
-                    .and_then(|value| serde_json::from_value::<corv::DiscussTurnUsage>(value).ok())
-            {
-                self.usage.record(session, &usage);
-                self.usage
-                    .bind(session, usage.turn_ordinal, turn.identity.clone());
-            }
-            self.persisted.insert(key, turn);
+            self.bind_persisted_usage(session, usage.as_ref(), &turn.identity);
+            self.persisted.insert((session, position), turn);
         }
+        self.trim_persisted();
+        self.rebuild_items();
+    }
+
+    /// Adds an earlier page of saved history above what is shown. A record already held in part
+    /// gains the page's entries in front of its own. Returns each such turn with how far its
+    /// existing parts moved, so remembered tool rows can follow them.
+    pub(crate) fn prepend_persisted(
+        &mut self,
+        session: DiscussSessionId,
+        turns: Vec<PersistedTurn>,
+    ) -> Vec<(TurnIdentity, usize)> {
+        self.select_session(session);
+        let mut moved = Vec::new();
+        for persisted in turns {
+            let PersistedTurn {
+                position,
+                mut turn,
+                usage,
+            } = persisted;
+            if turn_session(&turn.identity) != session {
+                continue;
+            }
+            self.bind_persisted_usage(session, usage.as_ref(), &turn.identity);
+            let Some(held) = self.persisted.get_mut(&(session, position)) else {
+                self.persisted.insert((session, position), turn);
+                continue;
+            };
+            let held_len = held.parts.len();
+            let mut later = held.parts.iter();
+            // Text cut by the page boundary is one piece of Markdown again.
+            let joined = match (
+                turn.parts.last_mut().map(PartSlot::part_mut),
+                held.parts.first().map(PartSlot::part),
+            ) {
+                (Some(MessagePart::Markdown(before)), Some(MessagePart::Markdown(after)))
+                | (Some(MessagePart::Thought(before)), Some(MessagePart::Thought(after))) => {
+                    before.push_str(after);
+                    true
+                }
+                _ => false,
+            };
+            if joined {
+                later.next();
+            }
+            turn.parts.extend(later.cloned());
+            moved.push((turn.identity.clone(), turn.parts.len() - held_len));
+            held.parts = turn.parts;
+        }
+        self.trim_persisted();
+        self.rebuild_items();
+        moved
+    }
+
+    fn bind_persisted_usage(
+        &mut self,
+        session: DiscussSessionId,
+        usage: Option<&corv::DiscussTurnUsage>,
+        identity: &TurnIdentity,
+    ) {
+        if let Some(usage) = usage {
+            self.usage.record(session, usage);
+            self.usage
+                .bind(session, usage.turn_ordinal, identity.clone());
+        }
+    }
+
+    fn trim_persisted(&mut self) {
         while self.persisted.len() > TRANSCRIPT_LIMIT {
             let oldest = self
                 .persisted
@@ -1046,7 +1171,11 @@ impl TranscriptProjection {
                 break;
             }
         }
-        self.rebuild_items();
+    }
+
+    /// The lowest saved position shown; above zero means Corv no longer holds the chat's start.
+    pub(crate) fn oldest_persisted_position(&self) -> Option<i64> {
+        self.persisted.keys().map(|(_, position)| *position).min()
     }
 
     fn project_event(&mut self, session: DiscussSessionId, generation: u64, offset: u64, event: &DiscussStreamEvent) {
@@ -1215,7 +1344,7 @@ impl TranscriptProjection {
                 },
                 speaker,
                 persisted_role: None,
-                parts,
+                parts: parts.into_iter().map(SharedPart::from).collect(),
                 lifecycle: TurnLifecycle::Streaming,
                 has_hidden_structured_content: false,
                 unreadable: false,
@@ -1311,10 +1440,10 @@ impl TranscriptProjection {
     }
 }
 
-fn parts_plain_text(parts: &[MessagePart]) -> Option<String> {
+fn parts_plain_text<P: PartSlot>(parts: &[P]) -> Option<String> {
     let mut text = String::new();
     for part in parts {
-        let MessagePart::Markdown(chunk) = part else {
+        let MessagePart::Markdown(chunk) = part.part() else {
             return None;
         };
         text.push_str(chunk);
@@ -1354,31 +1483,29 @@ fn turn_lifecycle_for_stop(reason: &str) -> TurnLifecycle {
     }
 }
 
-fn append_part(parts: &mut Vec<MessagePart>, update: MessagePart) {
+fn append_part<P: PartSlot>(parts: &mut Vec<P>, update: MessagePart) {
     match update {
-        MessagePart::Markdown(text) if matches!(parts.last(), Some(MessagePart::Markdown(_))) => {
-            if let Some(MessagePart::Markdown(current)) = parts.last_mut() {
+        MessagePart::Markdown(text) if matches!(parts.last().map(PartSlot::part), Some(MessagePart::Markdown(_))) => {
+            if let Some(MessagePart::Markdown(current)) = parts.last_mut().map(PartSlot::part_mut) {
                 current.push_str(&text);
             }
         }
-        MessagePart::Thought(text) if matches!(parts.last(), Some(MessagePart::Thought(_))) => {
-            if let Some(MessagePart::Thought(current)) = parts.last_mut() {
+        MessagePart::Thought(text) if matches!(parts.last().map(PartSlot::part), Some(MessagePart::Thought(_))) => {
+            if let Some(MessagePart::Thought(current)) = parts.last_mut().map(PartSlot::part_mut) {
                 current.push_str(&text);
             }
         }
         MessagePart::ToolCall(update) => {
             let update = *update;
-            let existing = parts.iter_mut().find_map(|part| match part {
-                MessagePart::ToolCall(existing) if existing.id.is_some() && existing.id == update.id => Some(existing),
-                _ => None,
+            let existing = parts.iter_mut().find(|part| {
+                matches!(part.part(), MessagePart::ToolCall(existing) if existing.id.is_some() && existing.id == update.id)
             });
-            if let Some(existing) = existing {
-                merge_tool_call(existing.as_mut(), update);
-            } else {
-                parts.push(MessagePart::ToolCall(Box::new(update)));
+            match existing.map(PartSlot::part_mut) {
+                Some(MessagePart::ToolCall(existing)) => merge_tool_call(existing.as_mut(), update),
+                _ => parts.push(MessagePart::ToolCall(Box::new(update)).into()),
             }
         }
-        other => parts.push(other),
+        other => parts.push(other.into()),
     }
 }
 
@@ -1406,7 +1533,25 @@ fn merge_tool_call(existing: &mut ToolCall, update: ToolCall) {
     }
 }
 
-fn persisted_turn(record: &DiscussChatTurnRecord) -> Turn {
+/// One saved record decoded for the transcript.
+pub(crate) struct PersistedTurn {
+    position: i64,
+    turn: Turn,
+    usage: Option<corv::DiscussTurnUsage>,
+}
+
+/// Decodes saved records; safe to run off the window's thread, where large records would stall it.
+pub(crate) fn decode_persisted(records: &[DiscussChatTurnRecord]) -> Vec<PersistedTurn> {
+    records.iter().map(persisted_turn).collect()
+}
+
+fn turn_session(identity: &TurnIdentity) -> DiscussSessionId {
+    match identity {
+        TurnIdentity::Persisted { session, .. } | TurnIdentity::Live { session, .. } => *session,
+    }
+}
+
+fn persisted_turn(record: &DiscussChatTurnRecord) -> PersistedTurn {
     let speaker = match record.role.as_str() {
         "user" => Speaker::User,
         "assistant" => Speaker::Assistant,
@@ -1454,19 +1599,28 @@ fn persisted_turn(record: &DiscussChatTurnRecord) -> Turn {
             false,
         )
     };
-    Turn {
+    let usage = (record.role == "assistant")
+        .then(|| decoded.as_ref()?.get("usage").cloned())
+        .flatten()
+        .and_then(|value| serde_json::from_value::<corv::DiscussTurnUsage>(value).ok());
+    let turn = Turn {
         identity: TurnIdentity::Persisted {
             session: record.discuss_session_id,
             position: record.position,
         },
         speaker,
         persisted_role: Some(record.role.clone()),
-        parts,
+        parts: parts.into_iter().map(SharedPart::from).collect(),
         lifecycle,
         has_hidden_structured_content: hidden,
         unreadable: decoded.is_none(),
         at_ms: Some(record.created_at),
         ended_at_ms: None,
+    };
+    PersistedTurn {
+        position: record.position,
+        turn,
+        usage,
     }
 }
 
@@ -1516,7 +1670,7 @@ pub(crate) fn assistant_markdown(turn: &Turn) -> String {
     }
     let mut markdown = String::new();
     for part in &turn.parts {
-        match part {
+        match &**part {
             MessagePart::Markdown(text) => markdown.push_str(&strip_section_markers(text)),
             MessagePart::Code { language, source } => {
                 markdown.push_str(&code_block_markdown(language.as_deref(), source))
@@ -1916,7 +2070,7 @@ mod tests {
             .items()
             .iter()
             .filter_map(|item| match item {
-                TranscriptItem::Turn(turn) => turn.parts.first().and_then(|part| match part {
+                TranscriptItem::Turn(turn) => turn.parts.first().and_then(|part| match &**part {
                     MessagePart::Markdown(text) => Some(text.as_str()),
                     _ => None,
                 }),
@@ -2099,7 +2253,7 @@ mod tests {
             created_at: 0,
         };
         let mut projection = TranscriptProjection::default();
-        projection.refresh_persisted(session, std::slice::from_ref(&record));
+        projection.apply_persisted(session, decode_persisted(std::slice::from_ref(&record)));
         projection.consume_snapshot(session, 5, 0, 0, &[]);
         projection.acknowledge_outgoing(AcknowledgedUserTurn {
             session,
@@ -2117,7 +2271,7 @@ mod tests {
             text: "current send".to_owned(),
             images: Vec::new(),
         });
-        projection.refresh_persisted(session, &[record]);
+        projection.apply_persisted(session, decode_persisted(&[record]));
 
         assert!(projection.items().iter().any(|item| matches!(
             item,
@@ -2213,7 +2367,7 @@ mod tests {
             .items()
             .iter()
             .filter_map(|item| match item {
-                TranscriptItem::Turn(turn) => turn.parts.iter().find_map(|part| match part {
+                TranscriptItem::Turn(turn) => turn.parts.iter().find_map(|part| match &**part {
                     MessagePart::Markdown(text) => Some(text.as_str()),
                     _ => None,
                 }),
@@ -2239,12 +2393,12 @@ mod tests {
             created_at: 0,
         };
         let mut projection = TranscriptProjection::default();
-        projection.refresh_persisted(session, std::slice::from_ref(&record));
+        projection.apply_persisted(session, decode_persisted(std::slice::from_ref(&record)));
         let replacement = DiscussChatTurnRecord {
             content_json: r#"{"text":"new"}"#.to_owned(),
             ..record
         };
-        projection.refresh_persisted(session, &[replacement]);
+        projection.apply_persisted(session, decode_persisted(&[replacement]));
         assert_eq!(projection.items().len(), 1);
         assert!(
             matches!(&projection.items()[0], TranscriptItem::Turn(Turn { parts, .. }) if parts == &[MessagePart::Markdown("new".to_owned())])
@@ -2263,7 +2417,7 @@ mod tests {
             content_json: r#"{"text":"refreshed"}"#.to_owned(),
             created_at: 1,
         };
-        projection.refresh_persisted(session, &[refreshed]);
+        projection.apply_persisted(session, decode_persisted(&[refreshed]));
         assert!(projection.items().iter().any(|item| matches!(item, TranscriptItem::Turn(Turn { identity: TurnIdentity::Persisted { position: 4, .. }, parts, .. }) if parts == &[MessagePart::Markdown("refreshed".to_owned())])));
         assert!(projection.items().iter().any(|item| matches!(item, TranscriptItem::Turn(Turn { identity: TurnIdentity::Live { .. }, parts, .. }) if parts == &[MessagePart::Markdown("live".to_owned())])));
         assert_eq!(
@@ -2307,14 +2461,14 @@ mod tests {
             serde_json::json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"live"}}),
         );
         let mut projection = TranscriptProjection::default();
-        projection.refresh_persisted(session, &[record]);
+        projection.apply_persisted(session, decode_persisted(&[record]));
         projection.consume_snapshot(session, 0, 0, 0, &[ignored, live]);
 
         assert!(projection.items().iter().any(|item| matches!(
             item,
             TranscriptItem::Boundary(BoundaryReason::PersistedLiveOverlapUnknown)
         )));
-        assert!(!projection.items().iter().any(|item| matches!(item, TranscriptItem::Turn(Turn { parts, .. }) if parts.iter().any(|part| matches!(part, MessagePart::Markdown(text) if text.contains("wrong session"))))));
+        assert!(!projection.items().iter().any(|item| matches!(item, TranscriptItem::Turn(Turn { parts, .. }) if parts.iter().any(|part| matches!(&**part, MessagePart::Markdown(text) if text.contains("wrong session"))))));
     }
 
     #[test]
@@ -2340,7 +2494,7 @@ mod tests {
                 },
                 speaker: Speaker::Assistant,
                 persisted_role: Some("assistant".to_owned()),
-                parts: vec![MessagePart::Markdown(position.to_string())],
+                parts: vec![MessagePart::Markdown(position.to_string()).into()],
                 lifecycle: TurnLifecycle::Complete,
                 has_hidden_structured_content: false,
                 unreadable: false,
@@ -2453,7 +2607,10 @@ mod tests {
                     locations_present: false,
                     content_present: false,
                 })),
-            ],
+            ]
+            .into_iter()
+            .map(SharedPart::from)
+            .collect(),
             lifecycle: TurnLifecycle::Complete,
             has_hidden_structured_content: false,
             unreadable: false,
@@ -2575,7 +2732,10 @@ mod tests {
         let Some(TranscriptItem::Turn(turn)) = projection.items().front() else {
             panic!("tool turn missing");
         };
-        let [MessagePart::ToolCall(tool)] = turn.parts.as_slice() else {
+        let [part] = turn.parts.as_slice() else {
+            panic!("tool call was not upserted");
+        };
+        let MessagePart::ToolCall(tool) = &**part else {
             panic!("tool call was not upserted");
         };
         assert_eq!(tool.id.as_deref(), Some("read-1"));

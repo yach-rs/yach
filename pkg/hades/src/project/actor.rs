@@ -4636,6 +4636,12 @@ impl Actor {
                 self.set_project_logo(project_id, logo_path).await
             }
             ProjectRequestPayload::RenameProject { project_id, name } => self.rename_project(project_id, name).await,
+            ProjectRequestPayload::SetProjectTicketOrder { project_id, ticket_ids } => {
+                self.set_project_ticket_order(project_id, ticket_ids).await
+            }
+            ProjectRequestPayload::ListProjectTicketOrder { project_id } => {
+                self.list_project_ticket_order(project_id).await
+            }
             ProjectRequestPayload::ListProjects => self.list_projects().await,
             ProjectRequestPayload::GetProject { project_id } => self.get_project(project_id).await,
             ProjectRequestPayload::GetProjectVault { project_id } => self.get_project_vault(&project_id).await,
@@ -4650,12 +4656,43 @@ impl Actor {
                     document: self.instruction_text(&project_id, path).await?,
                 })
             }
-            ProjectRequestPayload::ListProjectPlanning { project_id } => Ok(ProjectResponse::ProjectPlanningListed {
-                tree: self.planning_tree(&project_id).await?,
+            ProjectRequestPayload::ListWorkbooks { level, project_id } => Ok(ProjectResponse::WorkbooksListed {
+                workbooks: self.list_workbooks(level, project_id).await?,
             }),
-            ProjectRequestPayload::ReadProjectPlanningDoc { project_id, path } => {
-                Ok(ProjectResponse::ProjectPlanningDocRead {
-                    document: self.planning_doc(&project_id, path).await?,
+            ProjectRequestPayload::SaveWorkbook {
+                project_id,
+                workbook_id,
+                name,
+                description,
+                files,
+            } => Ok(ProjectResponse::WorkbookSaved {
+                workbook: self
+                    .save_workbook(project_id, workbook_id, name, description, files)
+                    .await?,
+            }),
+            ProjectRequestPayload::DeleteWorkbook { workbook_id } => {
+                self.delete_workbook(workbook_id).await?;
+                Ok(ProjectResponse::WorkbookDeleted)
+            }
+            ProjectRequestPayload::SetDocumentWorkbooks {
+                project_id,
+                vault,
+                path,
+                workbook_ids,
+            } => {
+                self.set_document_workbooks(project_id, vault, path, workbook_ids)
+                    .await?;
+                Ok(ProjectResponse::DocumentWorkbooksSet)
+            }
+            ProjectRequestPayload::ResolveWorkbooks {
+                project_id,
+                workbook_ids,
+            } => Ok(ProjectResponse::WorkbooksResolved {
+                resolved: self.resolve_workbooks(project_id, workbook_ids).await?,
+            }),
+            ProjectRequestPayload::LocateWorkbookFile { project_id, role, path } => {
+                Ok(ProjectResponse::WorkbookFileLocated {
+                    file: self.locate_workbook_file(project_id, role, path).await?,
                 })
             }
             ProjectRequestPayload::InspectProjectDoc {
@@ -4984,7 +5021,7 @@ impl Actor {
         Ok(ProjectResponse::KnownProjectRegistered { project })
     }
 
-    async fn list_projects(&self) -> Result<ProjectResponse, ProjectError> {
+    pub(super) async fn list_projects(&self) -> Result<ProjectResponse, ProjectError> {
         let database = open_local_db(&self.config_dir).await?;
         let connection = connect_database(&database).await?;
         let mut rows = connection.query(LIST_PROJECTS_SQL, ()).await?;
@@ -4996,7 +5033,7 @@ impl Actor {
                 local_binding: match row.get::<Option<String>>(5)? {
                     Some(_) => Some(ProjectLocalBinding {
                         root: row.get::<Option<String>>(2)?.map(PathBuf::from),
-                        logo: row.get::<Option<String>>(6)?.map(PathBuf::from),
+                        logo: row.get::<Option<Vec<u8>>>(6)?.map(Arc::from),
                     }),
                     None => None,
                 },
@@ -5038,7 +5075,7 @@ impl Actor {
             local_binding: match row.get::<Option<String>>(5)? {
                 Some(_) => Some(ProjectLocalBinding {
                     root: row.get::<Option<String>>(2)?.map(PathBuf::from),
-                    logo: row.get::<Option<String>>(6)?.map(PathBuf::from),
+                    logo: row.get::<Option<Vec<u8>>>(6)?.map(Arc::from),
                 }),
                 None => None,
             },

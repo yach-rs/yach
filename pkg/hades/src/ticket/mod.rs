@@ -59,16 +59,15 @@ pub use messages::{
     ApproveStageInput, ArchiveTicketInput, CancelTicketInput, CaptureLandingInput, CaptureTicketValuesInput,
     CreateJustDoItInput, CurrentGateTargetInput, GetInteractiveSessionRootInput, GetJoinOutcomeInput,
     GetSessionDriverInput, GetTicketDetailInput, GetTicketInput, HandOverSessionInput, IsJustDoItStageInput,
-    LaunchCurrentStageInput, ListArchivedTicketSessionsInput, ListProjectTicketIdsInput, ListTicketOrderInput,
-    ListTicketSessionsInput, ListTicketViewsInput, ReadSessionTicketStateInput, ReconcileSequencesInput,
-    RecordInteractiveFailureInput, RenameTicketInput, RequestMessagingApprovalInput, RetryReviewInput,
-    SetStagePlacementInput, SetTicketOrderInput, SetUpcomingStagesInput, TakeBackSessionInput, TicketBroadcast,
-    UpcomingStageEntry, dispatch_create_just_do_it, dispatch_current_gate_target, dispatch_get_session_driver,
-    dispatch_get_ticket, dispatch_get_ticket_detail, dispatch_launch_current_stage,
-    dispatch_list_archived_ticket_sessions, dispatch_list_ticket_order, dispatch_list_ticket_sessions,
+    LaunchCurrentStageInput, ListArchivedTicketSessionsInput, ListProjectTicketIdsInput, ListTicketSessionsInput,
+    ListTicketViewsInput, ReadSessionTicketStateInput, ReconcileSequencesInput, RecordInteractiveFailureInput,
+    RenameTicketInput, RequestMessagingApprovalInput, RetryReviewInput, SetStagePlacementInput, SetUpcomingStagesInput,
+    TakeBackSessionInput, TicketBroadcast, UpcomingStageEntry, dispatch_create_just_do_it,
+    dispatch_current_gate_target, dispatch_get_session_driver, dispatch_get_ticket, dispatch_get_ticket_detail,
+    dispatch_launch_current_stage, dispatch_list_archived_ticket_sessions, dispatch_list_ticket_sessions,
     dispatch_list_ticket_views, dispatch_read_session_ticket_state, dispatch_rename_ticket,
     dispatch_request_messaging_approval, dispatch_retry_review, dispatch_set_stage_placement,
-    dispatch_set_ticket_order, dispatch_set_upcoming_stages, ticket_operation_descriptors_with_root_error,
+    dispatch_set_upcoming_stages, ticket_operation_descriptors_with_root_error,
 };
 pub use read_model::{
     CurrentFactKind, GateReadView, ReconciliationStatus, ReviewPurpose, ReviewStatus, StagePlacementView, TicketDetail,
@@ -80,8 +79,8 @@ pub use storage_error::TicketStorageError;
 pub use types::TicketEntry;
 pub use types::{
     ApprovalBehavior, ChildSource, EntryStatus, FinishedStage, InteractiveConfig, ProjectId, PublicationPin,
-    SequenceDefinition, StageDefinition, StageWorkspace, Ticket, TicketError, TicketGroup, TicketId, TicketOrders,
-    TicketState, WorkshopProvenance,
+    SequenceDefinition, StageDefinition, StageWorkspace, Ticket, TicketError, TicketId, TicketState,
+    WorkshopProvenance,
 };
 
 #[cfg(any(test, feature = "test-support"))]

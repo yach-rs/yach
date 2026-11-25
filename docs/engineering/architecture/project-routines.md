@@ -21,6 +21,8 @@ references:
 
 A routine in Yach is an Aves Flow with a cron trigger, linked to exactly one project. Routines reuse Aves' existing cron machinery (`aves/src/flow/cron.rs` five-field cron, `fire_due_triggers`); no retry is added and a firing is skipped while the flow is still running, both deliberately unchanged.
 
+Create a routine in **Project → Work → Routines** by choosing an existing flow and entering a cron schedule. Project makes a separate scheduled copy; the source flow stays unchanged. Workshop no longer creates or propagates routine revisions. Existing project routines keep their last applied definitions and schedules.
+
 ## Storage
 
 `project_tasks` (`pkg/migrations/0029_project_tasks.sql`):

@@ -17,7 +17,6 @@ use crate::onboarding::welcome_screen::WelcomeScreen;
 use crate::profile::MyselfEvent;
 use crate::settings::store::Workspace as BindingWorkspace;
 use crate::workshop::WorkshopDestination;
-use hades::ticket::{GetTicketInput, dispatch_get_ticket};
 use hades::user::{BillNumber, WorkshopRoom};
 use {crate::onboarding::passphrase_screen::PassphraseEvent, crate::onboarding::passphrase_screen::PassphraseScreen};
 use {crate::project::page::ProjectTab, crate::ticket::just_do_it};
@@ -279,15 +278,13 @@ impl YachUserInterface {
                 DashboardEvent::OpenTicketPage(ticket_id) => {
                     if let Some(domains) = self.runtime_services.domains.clone() {
                         let runtime = domains.runtime.clone();
-                        let task = runtime.spawn(async move {
-                            dispatch_get_ticket(&domains.requests, GetTicketInput { ticket_id }).await
-                        });
+                        let task = runtime.spawn(async move { domains.store.ticket_detail(&ticket_id).await });
                         cx.spawn(async move |shell, cx| {
-                            if let Ok(Ok(output)) = task.await {
+                            if let Ok(Ok(detail)) = task.await {
                                 let _ = shell.update(cx, |shell, cx| {
                                     shell
                                         .pending_host_events
-                                        .push(HostEvent::OpenTicket(output.ticket));
+                                        .push(HostEvent::OpenTicket(detail.view.ticket.clone()));
                                     cx.notify();
                                 });
                             }

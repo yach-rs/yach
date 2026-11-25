@@ -9,6 +9,8 @@ use serde_json::Value;
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::documents::FiledDocumentText;
+use crate::project::ResolvedWorkbooks;
 use crate::ticket::{ProjectId, TicketId};
 
 macro_rules! task_id {
@@ -53,6 +55,8 @@ pub enum TaskFieldKind {
     Text,
     Agent,
     FileList,
+    /// Project workbook ids; each resolves against the ticket's project when the task is read.
+    Workbooks,
 }
 
 /// One authored schema field.
@@ -176,6 +180,18 @@ pub struct StageTask {
     pub progress: TaskProgress,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+/// One task as a worker reads it: its stage, the task itself, the full text behind the workbooks its phase attaches
+/// and it names, and the documents filed in the ticket workbook when the task names it.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StageTaskDetail {
+    pub ticket_id: TicketId,
+    pub stage_number: u32,
+    pub task: StageTask,
+    pub workbooks: ResolvedWorkbooks,
+    pub filed: Vec<FiledDocumentText>,
 }
 
 /// An informational dependency between stage tasks.

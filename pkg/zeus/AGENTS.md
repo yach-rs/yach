@@ -29,7 +29,14 @@ The shell carries Project and Ticket workspaces; `dashboard/` reads real tickets
 - Terminal chrome: `show_status_bar`, `allow_menu_flyover` and `allow_my_day_flyover` gate the frame only while the Terminal workspace is shown. See the Terminal architecture doc.
 - The status bar (`shell/status_bar.rs`, labels in `labels/status_bar.rs`) reads durable facts only: ticket views, machine status, enclave root state, sessions and subagents, and Sonya sessions. The shared Discuss bridge is a change signal, never a fact source. It counts Machine-project tickets only. A failed read shows that group's unavailable label; the bar never disappears.
 - Status refresh is coalesced: one read in flight. A change arriving during a read sets one dirty flag, and one re-read runs after the completed read is published.
-- Shell test mocks must answer every startup domain read the shell issues, including the status bar's reads. An unanswered read stalls or fails the test for the wrong reason.
+- Shell test mocks must answer every startup domain read the shell issues, including the status bar's reads and the store's first load (the project list, every ticket and each project's units). An unanswered read stalls or fails the test for the wrong reason.
+
+## The store
+
+- Projects, tickets and chat sessions are read through the Hermes store on `DomainServices` (`domains.store`), never by a surface's own `dispatch_*` read. The store is loaded once and then fed by the bus broadcasts, each of which touches only the unit it names.
+- A surface follows the unit it shows with `ProjectStore::watch_project`, `watch_ticket`, `watch_tickets` or `watch_sessions`, and reads the store again when notified. It does not listen to the bus for project, ticket or session changes, and `DomainServices::generation` ticks only for the user's own state.
+- Data the store has no unit for is asked through `store.query`, which holds the answer until its owner changes. A surface that changes that data itself calls `store.invalidate` before reading again.
+- A fresh read is right in two cases only: a check before a decision or a write (`store.fresh_ticket_detail`, which also feeds the store), and content that lives on disk and changes without a broadcast (rule files, vault documents, workspace setup commands, the uncommitted-changes count).
 
 ## GPUI conventions
 

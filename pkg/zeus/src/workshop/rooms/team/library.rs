@@ -4,8 +4,8 @@ use aves::bus::BusRpcContext;
 use corv::{AgentThemeColor, DiscussConfigOption};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnyElement, App, Context, Div, ElementId, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, div, rems,
+    Anchor, App, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, div, rems,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, button::ButtonVariants as _,
@@ -14,9 +14,11 @@ use gpui_kit::component::{
 use serde::Deserialize;
 use serde_json::{from_value, json};
 
-use crate::workshop::{WorkshopDestination, WorkshopPage};
+use crate::workshop::WorkshopPage;
 use hades::utils::agents;
-use {crate::application::theme, crate::components::Button, crate::labels::workshop as labels};
+use {
+    crate::application::theme, crate::components::Button, crate::components::library, crate::labels::workshop as labels,
+};
 
 use super::builtin::{self, BuiltinState};
 use super::editor::{self, EditorState};
@@ -180,11 +182,12 @@ fn render_teams(header: Div, page: &WorkshopPage, cx: &mut Context<WorkshopPage>
             .map(labels::team_provider)
             .unwrap_or_else(|| labels::TEAM_NOT_INSTALLED.to_owned());
         rail = rail.child(
-            library_row(
+            library::row(
                 ("team-group", index),
                 div().child(name).into_any_element(),
                 meta,
                 state.selected.as_ref() == Some(&id) && state.draft.is_none(),
+                None,
                 cx,
             )
             .on_click(cx.listener(move |page, _, _, cx| {
@@ -228,25 +231,11 @@ fn render_teams(header: Div, page: &WorkshopPage, cx: &mut Context<WorkshopPage>
         .min_h_0()
         .gap_3()
         .child(header)
-        .child(
-            div()
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .border_1()
-                .border_color(cx.theme().border)
-                .child(library_rail("team-groups-scroll".into(), rail, cx))
-                .child(
-                    div()
-                        .id("team-group-detail")
-                        .flex_1()
-                        .min_w_0()
-                        .min_h_0()
-                        .child(detail)
-                        .overflow_y_scrollbar(),
-                ),
-        )
+        .child(library::frame(
+            library::list("team-groups-scroll", rail, cx),
+            library::detail("team-group-detail", detail),
+            cx,
+        ))
 }
 
 fn render_team_group(page: &WorkshopPage, team: &TeamEntry, cx: &mut Context<WorkshopPage>) -> Div {
@@ -617,6 +606,13 @@ pub(in crate::workshop) struct TeamState {
     error: Option<TeamError>,
 }
 
+impl TeamState {
+    /// Forgets the open entry, as switching between Team's tabs does.
+    pub(in crate::workshop) fn clear_selection(&mut self) {
+        self.selected = None;
+    }
+}
+
 impl Default for TeamState {
     fn default() -> Self {
         let catalog = agents::library();
@@ -767,53 +763,6 @@ impl WorkshopPage {
     }
 }
 
-pub(in crate::workshop) fn library_row(
-    id: impl Into<ElementId>,
-    name: AnyElement,
-    meta: impl Into<SharedString>,
-    chosen: bool,
-    cx: &App,
-) -> Stateful<Div> {
-    library_row_with_roles(id, name, meta, chosen, None, cx)
-}
-
-fn library_row_with_roles(
-    id: impl Into<ElementId>,
-    name: AnyElement,
-    meta: impl Into<SharedString>,
-    chosen: bool,
-    roles: Option<Div>,
-    cx: &App,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .w_full()
-        .flex()
-        .items_center()
-        .gap_2()
-        .px_3()
-        .py_2()
-        .border_b_1()
-        .border_color(cx.theme().border)
-        .when(chosen, |row| row.bg(cx.theme().list_active))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(name)
-                .child(
-                    div()
-                        .when(roles.is_some(), |meta| meta.truncate())
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(meta.into()),
-                ),
-        )
-        .children(roles)
-}
-
 fn team_role_pill(leader: bool, cx: &App) -> Div {
     let theme = cx.theme();
     let (label, color) = if leader {
@@ -821,94 +770,17 @@ fn team_role_pill(leader: bool, cx: &App) -> Div {
     } else {
         (labels::TEAM_ROLE_FOLLOWER, theme.magenta)
     };
-    div()
-        .flex()
-        .items_center()
-        .gap_1()
-        .px_2()
-        .rounded_full()
-        .bg(theme.secondary)
-        .text_color(theme.foreground)
-        .text_xs()
-        .child(div().size(rems(0.3)).flex_none().rounded_full().bg(color))
-        .child(label)
-}
-
-pub(in crate::workshop) fn library_rail(id: ElementId, contents: Div, cx: &App) -> impl gpui::IntoElement + use<> {
-    div()
-        .flex()
-        .flex_col()
-        .w(rems(19.0))
-        .flex_shrink_0()
-        .min_w_0()
-        .min_h_0()
-        .border_r_1()
-        .border_color(cx.theme().border)
-        .child(contents)
-        .id(id)
-        .overflow_y_scrollbar()
-}
-
-impl TeamState {
-    pub(in crate::workshop) fn library_row(
-        id: impl Into<ElementId>,
-        name: AnyElement,
-        meta: impl Into<SharedString>,
-        chosen: bool,
-        cx: &App,
-    ) -> Stateful<Div> {
-        library_row(id, name, meta, chosen, cx)
-    }
-
-    pub(in crate::workshop) fn library_rail(id: ElementId, contents: Div, cx: &App) -> impl gpui::IntoElement + use<> {
-        library_rail(id, contents, cx)
-    }
+    library::pill(label, color, cx)
 }
 
 pub(super) fn render(segment: TeamSegment, page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div {
-    let mut tabs = div().flex().items_center();
-    for (id, label, count, choice) in [
-        (
-            "team-teams",
-            labels::TEAM_TEAMS,
-            page.team.teams.visible_teams().count(),
-            TeamSegment::Teams,
-        ),
-        (
-            "team-agents",
-            labels::TEAM_AGENTS,
-            page.team.agents.len(),
-            TeamSegment::Agents,
-        ),
-        (
-            "team-skills",
-            labels::TEAM_SKILLS,
-            page.team.skills.len(),
-            TeamSegment::Skills,
-        ),
-        (
-            "team-responses",
-            labels::TEAM_RESPONSES,
-            page.team.responses.entries.len(),
-            TeamSegment::Responses,
-        ),
-    ] {
-        let button = Button::new(id)
-            .label(labels::team_count(label, count))
-            .outline();
-        let button = if segment == choice { button.primary() } else { button };
-        tabs = tabs.child(button.on_click(cx.listener(move |page, _, _, cx| {
-            page.team.selected = None;
-            page.select(WorkshopDestination::Team(choice), cx);
-        })));
-    }
     let mut header = div()
         .flex()
         .flex_wrap()
         .items_center()
+        .justify_end()
         .gap_2()
-        .child(tabs)
-        .child(div().flex_1());
+        .min_h_8();
     if segment == TeamSegment::Teams {
         return render_teams(header, page, cx);
     }
@@ -1015,7 +887,7 @@ pub(super) fn render(segment: TeamSegment, page: &WorkshopPage, cx: &mut Context
                 .when(leader, |roles| roles.child(team_role_pill(true, cx)))
                 .when(member, |roles| roles.child(team_role_pill(false, cx)))
         });
-        let row = library_row_with_roles(("team-entry", index), name, meta, chosen, roles, cx).on_click(cx.listener(
+        let row = library::row(("team-entry", index), name, meta, chosen, roles, cx).on_click(cx.listener(
             move |page, _, window, cx| {
                 page.team.selected = Some(selected.clone());
                 if selected.origin == EntryOrigin::BuiltIn {
@@ -1068,17 +940,11 @@ pub(super) fn render(segment: TeamSegment, page: &WorkshopPage, cx: &mut Context
                 .on_click(cx.listener(|page, _, _, cx| page.refresh_team(cx))),
         );
     }
-    view.child(
-        div()
-            .flex()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .border_1()
-            .border_color(cx.theme().border)
-            .child(library_rail("team-library-scroll".into(), rail, cx))
-            .child(editor),
-    )
+    view.child(library::frame(
+        library::list("team-library-scroll", rail, cx),
+        editor,
+        cx,
+    ))
 }
 
 // Phosphor Icons "pencil" (regular), Copyright (c) 2023 Phosphor Icons, MIT License.

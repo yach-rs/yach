@@ -13,9 +13,8 @@ use super::types::{
     StagePayload, StageStep, WorkItemState, WorkshopError, WorkshopRoom,
 };
 use crate::gate::GatePolicySelection;
-use crate::labels::workshop as labels;
-use crate::ticket::{ChildSource, InteractiveConfig, StageDefinition, StageWorkspace, interactive_child};
 use crate::tasks::StageTaskSetup;
+use crate::ticket::{ChildSource, InteractiveConfig, StageDefinition, StageWorkspace, interactive_child};
 use crate::user::{GetUserStateInput, dispatch_get_user_state};
 use crate::utils::database::open_local_db;
 use aves::flow::GraphNode;
@@ -115,6 +114,8 @@ impl Actor {
                     permission_set_ids: stage.permission_set_ids,
                     task: stage.task,
                     workspace: stage.workspace,
+                    workbook: stage.workbook,
+                    global_workbooks: stage.global_workbooks,
                 })
                 .collect(),
         })
@@ -241,7 +242,6 @@ impl Actor {
         let row = rows.next().await?.ok_or(WorkshopError::NotFound)?;
         let (request, payload) = match RoomPayload::decode(&row.get::<String>(0)?)? {
             RoomPayload::Stages(payload) => (payload.name.clone(), SetPayload::Stages(payload)),
-            RoomPayload::Context(payload) => (labels::CONTEXT_DRAFT_REQUEST.to_owned(), SetPayload::Context(payload)),
             _ => return Err(WorkshopError::InvalidInput),
         };
         drop(rows);
@@ -471,6 +471,8 @@ fn just_do_it_payload(provider: &str) -> Result<StagePayload, WorkshopError> {
             permission_set_ids: Vec::new(),
             task: StageTaskSetup::Unconfigured,
             workspace: StageWorkspace::User,
+            workbook: None,
+            global_workbooks: Vec::new(),
         }],
     })
 }

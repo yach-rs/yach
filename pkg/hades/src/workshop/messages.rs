@@ -22,8 +22,6 @@ use super::types::{ProjectPatch, ProjectPatchRow, ProjectPatchStatus};
 use crate::ticket::TicketId;
 // --- publication apply (subtask 10) ---
 use crate::ticket::PublicationPin;
-// --- context delivery (subtask 11) ---
-use super::types::{LinkedContextSkill, LinkedContextTeam};
 
 pub struct WorkshopRequest {
     pub payload: WorkshopRequestPayload,
@@ -149,40 +147,6 @@ pub enum WorkshopRequestPayload {
     // --- stages apply (subtask 08) ---
     #[operation(name = "listLinkedStageDefinitions", kind = "query", response = LinkedStageDefinitionsListedOutput, response_variant = "LinkedStageDefinitionsListed")]
     ListLinkedStageDefinitions { project_id: String },
-    // --- context delivery (subtask 11) ---
-    #[operation(name = "getLinkedContextTeam", kind = "mutation", response = LinkedContextTeamFoundOutput, response_variant = "LinkedContextTeamFound")]
-    GetLinkedContextTeam { project_id: String, base_leader_id: String },
-    #[privileged(reason = "Flow records the Context revisions used by a stage launch")]
-    #[serde(skip)]
-    #[operation(name = "recordContextLaunch", kind = "mutation", response = ContextLaunchRecordedOutput, response_variant = "ContextLaunchRecorded")]
-    RecordContextLaunch {
-        project_id: String,
-        flow_id: aves::flow::FlowId,
-        execution_id: aves::flow::FlowExecutionId,
-        ticket_id: TicketId,
-        stage: u32,
-        uses: Vec<LinkedContextSkill>,
-    },
-    #[privileged(reason = "Flow associates its reserved session with Context launch evidence")]
-    #[serde(skip)]
-    #[operation(name = "recordContextLaunchSession", kind = "mutation", response = ContextLaunchSessionRecordedOutput, response_variant = "ContextLaunchSessionRecorded")]
-    RecordContextLaunchSession {
-        project_id: String,
-        flow_id: aves::flow::FlowId,
-        execution_id: aves::flow::FlowExecutionId,
-        session_id: corv::DiscussSessionId,
-    },
-    #[privileged(reason = "Flow materializes frozen Context for delegated stage execution")]
-    #[serde(skip)]
-    #[operation(name = "materializeDelegatedContext", kind = "mutation", response = DelegatedContextMaterializedOutput, response_variant = "DelegatedContextMaterialized")]
-    MaterializeDelegatedContext {
-        project_id: String,
-        context: crate::project::delegation::DelegatedContext,
-        flow_id: aves::flow::FlowId,
-        execution_id: aves::flow::FlowExecutionId,
-        ticket_id: TicketId,
-        stage: u32,
-    },
     // --- publication apply (subtask 10) ---
     #[operation(name = "getLinkedPublicationPin", kind = "query", response = LinkedPublicationPinFoundOutput, response_variant = "LinkedPublicationPinFound")]
     GetLinkedPublicationPin { project_id: String },
@@ -204,7 +168,7 @@ pub enum WorkshopRequestPayload {
         draft_id: Option<Uuid>,
         /// What the user asked for, in their words.
         request: String,
-        /// Alternative phase sets or context sets; every shape in a draft belongs to the same room.
+        /// Alternative phase sets or workbooks; every shape in a draft is the same kind.
         shapes: Vec<SetPayload>,
         /// False while still drafting; true once the draft is ready for the user.
         ready: bool,
@@ -261,7 +225,6 @@ pub enum WorkshopRequestPayload {
     reason = "Aves-generated protocol diagnostics use format!"
 )]
 mod responses {
-    use super::LinkedContextTeam;
     use super::LinkedPlacement;
     use super::ProjectPatchRow;
     use super::PublicationPin;
@@ -344,15 +307,6 @@ mod responses {
             definitions: Vec<StageDefinition>,
             sets: Vec<LinkedStageSet>,
         },
-        // --- context delivery (subtask 11) ---
-        LinkedContextTeamFound {
-            team: Option<LinkedContextTeam>,
-        },
-        ContextLaunchRecorded,
-        ContextLaunchSessionRecorded,
-        DelegatedContextMaterialized {
-            leader_id: String,
-        },
         // --- publication apply (subtask 10) ---
         LinkedPublicationPinFound {
             pin: Option<PublicationPin>,
@@ -400,11 +354,10 @@ mod responses {
     }
 }
 pub use responses::{
-    ContextLaunchRecordedOutput, ContextLaunchSessionRecordedOutput, DelegatedContextMaterializedOutput,
-    FinishedWorkListedOutput, JustDoItSetFoundOutput, LinkedContextTeamFoundOutput, LinkedPlacementAppliedOutput,
-    LinkedPlacementFoundOutput, LinkedPublicationPinFoundOutput, LinkedStageDefinitionsListedOutput, LinksListedOutput,
-    ProjectPatchAppliedOutput, ProjectPatchDismissedOutput, ProjectPatchProposedOutput, ProjectPatchesListedOutput,
-    ReadinessCheckedOutput, ResearcherSessionOpenedOutput, ResearchersListedOutput, RoomBillEvidenceSubmittedOutput,
+    FinishedWorkListedOutput, JustDoItSetFoundOutput, LinkedPlacementAppliedOutput, LinkedPlacementFoundOutput,
+    LinkedPublicationPinFoundOutput, LinkedStageDefinitionsListedOutput, LinksListedOutput, ProjectPatchAppliedOutput,
+    ProjectPatchDismissedOutput, ProjectPatchProposedOutput, ProjectPatchesListedOutput, ReadinessCheckedOutput,
+    ResearcherSessionOpenedOutput, ResearchersListedOutput, RoomBillEvidenceSubmittedOutput,
     StageBuildingBlocksListedOutput, StageDraftDismissedOutput, StageDraftProposedOutput, StageDraftsListedOutput,
     StageSetMovedToDraftsOutput, StageSetSavedOutput, StageSetStateChangedOutput, SuggestionDismissedOutput,
     SuggestionSubmittedOutput, SuggestionsListedOutput, TrialComparisonRecordedOutput, TrialProposedOutput,

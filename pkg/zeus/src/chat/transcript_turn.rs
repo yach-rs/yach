@@ -17,11 +17,12 @@ use {
     crate::chat::transcript::TranscriptView, crate::chat::transcript::display_toggle_disabled,
     crate::chat::transcript::display_visible, crate::chat::transcript::element_key,
     crate::chat::transcript::is_delegation, crate::chat::transcript::markdown_view,
-    crate::chat::transcript::plan_markdown, crate::chat::transcript::render_image, crate::chat::transcript::text_view,
+    crate::chat::transcript::part_hidden, crate::chat::transcript::plan_markdown,
+    crate::chat::transcript::render_image, crate::chat::transcript::text_view,
     crate::chat::transcript_rows::ActivityKind, crate::chat::transcript_rows::Tone,
     crate::chat::transcript_rows::status_chip, crate::chat::view_model::MessagePart, crate::chat::view_model::Speaker,
     crate::chat::view_model::ToolIdentity, crate::chat::view_model::TranscriptProjection,
-    crate::chat::view_model::Turn, crate::chat::view_model::TurnLifecycle, crate::chat::view_model::assistant_markdown,
+    crate::chat::view_model::Turn, crate::chat::view_model::TurnLifecycle,
     crate::chat::view_model::code_block_markdown, crate::chat::view_model::pretty_json,
     crate::chat::view_model::strip_section_markers, crate::chat::view_model::table_markdown, crate::components::Button,
     crate::components::Icon, crate::labels::chat as labels, crate::settings::store::AssistantReadingSettings,
@@ -29,7 +30,7 @@ use {
 
 impl TranscriptView<'_> {
     /// Builds the speaker line and its live or terminal reply metrics.
-    fn turn_header(&self, turn: &Turn, projection: Option<&TranscriptProjection>, cx: &mut App) -> Div {
+    pub(super) fn turn_header(&self, turn: &Turn, projection: Option<&TranscriptProjection>, cx: &mut App) -> Div {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let active = turn.lifecycle == TurnLifecycle::Streaming;
@@ -129,7 +130,7 @@ impl TranscriptView<'_> {
             let text: String = turn
                 .parts
                 .iter()
-                .filter_map(|part| match part {
+                .filter_map(|part| match &**part {
                     MessagePart::Markdown(text) => Some(text.as_str()),
                     _ => None,
                 })
@@ -163,8 +164,6 @@ impl TranscriptView<'_> {
         let muted = theme.muted_foreground;
         let popover = theme.popover;
         let theme_border = theme.border;
-        let active = turn.lifecycle == TurnLifecycle::Streaming;
-        let assistant = turn.speaker == Speaker::Assistant;
         let line = self.turn_header(turn, projection, cx);
         let mut row = div()
             .flex()
@@ -188,32 +187,10 @@ impl TranscriptView<'_> {
         if turn.speaker == Speaker::User {
             body = body.px(px(12.0)).py(px(8.0)).bg(popover).rounded(px(4.0));
         }
-        let thoughts_visible = display_visible(
-            self.settings.thinking,
-            active,
-            self.controls.thoughts_toggled(&turn.identity),
-        );
-        let assistant_settings = assistant.then_some(self.settings);
-        let column_width = self.column_width.map(|width| {
-            if turn.speaker == Speaker::User {
-                (width - px(24.0)).max(px(0.0))
-            } else {
-                width
-            }
-        });
         // Hidden tool calls and thinking between two pieces of output leave a rule in their place.
         let (mut rendered_any, mut rule_due) = (false, false);
         for (index, part) in turn.parts.iter().enumerate() {
-            let hidden = match part {
-                MessagePart::Thought(_) => !thoughts_visible,
-                MessagePart::ToolCall(tool) => {
-                    !self
-                        .controls
-                        .row_visible(turn, is_delegation(tool, self.subagents), self.settings)
-                }
-                _ => false,
-            };
-            if hidden {
+            if self.part_hidden(turn, part) {
                 rule_due |= rendered_any;
                 continue;
             }
@@ -222,69 +199,83 @@ impl TranscriptView<'_> {
                 rule_due = false;
             }
             rendered_any = true;
-            body = match part {
-                MessagePart::Markdown(text) => body.child(self.markdown(turn, index, text, assistant_settings)),
-                MessagePart::Code { language, source } => body.child(self.markdown(
-                    turn,
-                    index,
-                    &code_block_markdown(language.as_deref(), source),
-                    assistant_settings,
-                )),
-                MessagePart::Table { headers, rows } => {
-                    body.child(self.markdown(turn, index, &table_markdown(headers, rows), assistant_settings))
-                }
-                MessagePart::Image { mime_type, data, uri } => body.child(render_image(
-                    &turn.identity,
-                    index,
-                    mime_type.as_deref(),
-                    data.as_deref(),
-                    uri.as_deref(),
-                    self.on_action,
-                    column_width,
-                )),
-                MessagePart::ResourceLink { name, uri } => {
-                    let target: gpui::SharedString = uri.clone().into();
-                    body.child(
-                        div()
-                            .id(element_key("chat-resource", &turn.identity, index))
-                            .flex()
-                            .gap_2()
-                            .child(name.clone())
-                            .child(code_text(uri.clone()))
-                            .on_click(move |event, window, cx| open_web_link(&target, event, window, cx)),
-                    )
-                }
-                MessagePart::Uninterpreted(value) => body.child(
-                    pretty_json(value)
-                        .map(|text| {
-                            text_view(
-                                element_key("chat-structured", &turn.identity, index),
-                                code_block_markdown(None, &text),
-                                assistant_settings,
-                            )
-                        })
-                        .unwrap_or_else(|| {
-                            div()
-                                .child(labels::STRUCTURED_TURN_CONTENT)
-                                .into_any_element()
-                        }),
-                ),
-                MessagePart::Thought(text) => body.child(self.markdown(turn, index, text, assistant_settings)),
-                MessagePart::Plan(entries) => {
-                    body.child(self.markdown(turn, index, &plan_markdown(entries), assistant_settings))
-                }
-                MessagePart::ToolCall(tool) => {
-                    let identity = ToolIdentity {
-                        turn: turn.identity.clone(),
-                        part_index: index,
-                    };
-                    let expanded = self.controls.tool_expanded(&identity);
-                    let selected = self.controls.selected_tool() == Some(&identity);
-                    body.child(self.tool_row(tool, identity, expanded, selected, cx))
-                }
-            };
+            body = body.child(self.render_part(turn, index, part, cx));
         }
         row = row.child(body);
+        row.children(self.turn_tail(turn, can_retry, cx))
+            .into_any_element()
+    }
+
+    /// Whether the reader's settings and toggles hide this part of the turn.
+    pub(super) fn part_hidden(&self, turn: &Turn, part: &MessagePart) -> bool {
+        part_hidden(self.controls, self.settings, self.subagents, turn, part)
+    }
+
+    /// One part of a turn: its text, image, link or tool row.
+    pub(super) fn render_part(&self, turn: &Turn, index: usize, part: &MessagePart, cx: &mut App) -> AnyElement {
+        let assistant_settings = (turn.speaker == Speaker::Assistant).then_some(self.settings);
+        match part {
+            MessagePart::Markdown(text) | MessagePart::Thought(text) => {
+                self.markdown(turn, index, text, assistant_settings)
+            }
+            MessagePart::Code { language, source } => self.markdown(
+                turn,
+                index,
+                &code_block_markdown(language.as_deref(), source),
+                assistant_settings,
+            ),
+            MessagePart::Table { headers, rows } => {
+                self.markdown(turn, index, &table_markdown(headers, rows), assistant_settings)
+            }
+            MessagePart::Image { mime_type, data, uri } => render_image(
+                &turn.identity,
+                index,
+                mime_type.as_deref(),
+                data.as_deref(),
+                uri.as_deref(),
+                self.on_action,
+                self.part_width(turn),
+            )
+            .into_any_element(),
+            MessagePart::ResourceLink { name, uri } => {
+                let target: gpui::SharedString = uri.clone().into();
+                div()
+                    .id(element_key("chat-resource", &turn.identity, index))
+                    .flex()
+                    .gap_2()
+                    .child(name.clone())
+                    .child(code_text(uri.clone()))
+                    .on_click(move |event, window, cx| open_web_link(&target, event, window, cx))
+                    .into_any_element()
+            }
+            MessagePart::Uninterpreted(value) => pretty_json(value)
+                .map(|text| {
+                    text_view(
+                        element_key("chat-structured", &turn.identity, index),
+                        code_block_markdown(None, &text),
+                        assistant_settings,
+                    )
+                })
+                .unwrap_or_else(|| {
+                    div()
+                        .child(labels::STRUCTURED_TURN_CONTENT)
+                        .into_any_element()
+                }),
+            MessagePart::Plan(entries) => self.markdown(turn, index, &plan_markdown(entries), assistant_settings),
+            MessagePart::ToolCall(tool) => {
+                let identity = ToolIdentity {
+                    turn: turn.identity.clone(),
+                    part_index: index,
+                };
+                let expanded = self.controls.tool_expanded(&identity);
+                let selected = self.controls.selected_tool() == Some(&identity);
+                self.tool_row(tool, identity, expanded, selected, cx)
+            }
+        }
+    }
+
+    /// The line under a turn that failed or was stopped.
+    pub(super) fn turn_tail(&self, turn: &Turn, can_retry: bool, cx: &App) -> Option<AnyElement> {
         match &turn.lifecycle {
             TurnLifecycle::Failed(reason) => {
                 let retry = can_retry.then(|| {
@@ -296,10 +287,11 @@ impl TranscriptView<'_> {
                         .label(labels::RETRY_MESSAGE)
                         .on_click(move |_, _, app| on_action(TranscriptUiAction::RetryMessage(identity.clone()), app))
                 });
-                row = row.child(error_block(labels::turn_failure(reason), retry, cx));
+                Some(error_block(labels::turn_failure(reason), retry, cx).into_any_element())
             }
             TurnLifecycle::Stopped(reason) => {
-                row = row.child(
+                let muted = cx.theme().muted_foreground;
+                Some(
                     div()
                         .flex()
                         .items_center()
@@ -307,22 +299,32 @@ impl TranscriptView<'_> {
                         .text_size(px(12.0))
                         .text_color(muted)
                         .child(div().size(px(8.0)).flex_shrink_0().bg(muted))
-                        .child(labels::turn_stopped(reason, turn.ended_at_ms)),
-                );
+                        .child(labels::turn_stopped(reason, turn.ended_at_ms))
+                        .into_any_element(),
+                )
             }
-            TurnLifecycle::Streaming | TurnLifecycle::Complete => {}
+            TurnLifecycle::Streaming | TurnLifecycle::Complete => None,
         }
-        row.into_any_element()
+    }
+
+    /// The width a part of this turn has; a user turn's parts sit inside its padded block.
+    fn part_width(&self, turn: &Turn) -> Option<gpui::Pixels> {
+        self.column_width.map(|width| {
+            if turn.speaker == Speaker::User {
+                (width - px(24.0)).max(px(0.0))
+            } else {
+                width
+            }
+        })
     }
 
     /// Right-aligned icon buttons on an assistant speaker line.
     fn action_cluster(&self, turn: &Turn, active: bool) -> Div {
         let identity = turn.identity.clone();
-        let markdown = assistant_markdown(turn);
         let mut cluster = div().flex().items_center().gap_2().flex_shrink_0();
         let (mut plain_tools, mut delegations) = (false, false);
         for part in &turn.parts {
-            if let MessagePart::ToolCall(tool) = part {
+            if let MessagePart::ToolCall(tool) = &**part {
                 if is_delegation(tool, self.subagents) {
                     delegations = true;
                 } else {
@@ -383,7 +385,7 @@ impl TranscriptView<'_> {
         if turn
             .parts
             .iter()
-            .any(|part| matches!(part, MessagePart::Thought(_)))
+            .any(|part| matches!(**part, MessagePart::Thought(_)))
         {
             let visible = display_visible(
                 self.settings.thinking,
@@ -416,7 +418,11 @@ impl TranscriptView<'_> {
                 .outline()
                 .icon(IconName::Copy)
                 .tooltip(labels::COPY_MARKDOWN)
-                .on_click(move |_, _, app| app.write_to_clipboard(gpui::ClipboardItem::new_string(markdown.clone()))),
+                .on_click({
+                    let on_action = Arc::clone(self.on_action);
+                    let copied = identity.clone();
+                    move |_, _, app| on_action(TranscriptUiAction::CopyMarkdown(copied.clone()), app)
+                }),
         )
     }
 
@@ -442,13 +448,7 @@ impl TranscriptView<'_> {
                 self.on_action,
                 settings,
                 self.image_dir,
-                self.column_width.map(|width| {
-                    if turn.speaker == Speaker::User {
-                        (width - px(24.0)).max(px(0.0))
-                    } else {
-                        width
-                    }
-                }),
+                self.part_width(turn),
             ))
             .into_any_element()
     }

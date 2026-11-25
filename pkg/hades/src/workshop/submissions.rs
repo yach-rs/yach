@@ -20,8 +20,6 @@ const LOAD_SUGGESTION: &str = include_str!("queries/load_suggestion_start.sql");
 const DISMISS_SUGGESTION: &str = include_str!("queries/dismiss_suggestion.sql");
 const INSERT_TRIAL: &str = include_str!("queries/insert_proposed_trial.sql");
 const RECORD_COMPARISON: &str = include_str!("queries/record_trial_comparison.sql");
-// --- context trial (subtask 06) ---
-const FINISH_CONTEXT_COMPARISON: &str = include_str!("queries/finish_context_trial_comparison.sql");
 
 impl Actor {
     pub(super) async fn handle_submission(
@@ -94,7 +92,8 @@ impl Actor {
         payload: Option<RoomPayload>,
         attribution: Attribution,
     ) -> Result<WorkshopResponse, WorkshopError> {
-        if objective.trim().is_empty()
+        if room == WorkshopRoom::Tasks
+            || objective.trim().is_empty()
             || evidence.is_empty()
             || payload.as_ref().is_some_and(|value| value.room() != room)
         {
@@ -179,6 +178,9 @@ impl Actor {
         baseline: Option<TrialBaseline>,
         attribution: Attribution,
     ) -> Result<WorkshopResponse, WorkshopError> {
+        if payload.room() == WorkshopRoom::Tasks {
+            return Err(WorkshopError::InvalidInput);
+        }
         let database = open_local_db(&self.config_dir).await?;
         let mut connection = connect_database(&database).await?;
         let tx = connection
@@ -226,29 +228,11 @@ impl Actor {
         let mut trial = load_trial(&tx, trial_id)
             .await?
             .ok_or(WorkshopError::NotFound)?;
-        // --- context trial (subtask 06) ---
         let room = trial.payload.room();
-        let context_running = room == WorkshopRoom::Context
-            && trial.status == TrialStatus::Running
-            && trial
-                .observed
-                .as_ref()
-                .and_then(|facts| facts.get("session_id"))
-                .and_then(Value::as_str)
-                .is_some();
-        if !context_running
-            && (!matches!(
-                trial.status,
-                TrialStatus::Succeeded | TrialStatus::Failed | TrialStatus::Inconclusive
-            ) || (trial.baseline.is_none() && room != WorkshopRoom::Publication))
-        {
-            return Err(WorkshopError::InvalidTransition);
-        }
-        if context_running
-            && tx
-                .execute(FINISH_CONTEXT_COMPARISON, (trial_id.to_string(),))
-                .await?
-                != 1
+        if !matches!(
+            trial.status,
+            TrialStatus::Succeeded | TrialStatus::Failed | TrialStatus::Inconclusive
+        ) || (trial.baseline.is_none() && room != WorkshopRoom::Publication)
         {
             return Err(WorkshopError::InvalidTransition);
         }

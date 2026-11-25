@@ -443,7 +443,14 @@ impl InspectorView {
                 TranscriptUiAction::SaveResponse(identity, text) => {
                     cx.emit(InspectorViewEvent::SaveResponse(identity, text))
                 }
-                TranscriptUiAction::RetryHistory(_) | TranscriptUiAction::RetryMessage(_) => {}
+                TranscriptUiAction::CopyMarkdown(identity) => {
+                    if let Some(markdown) = this.projection.turn_markdown(&identity) {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(markdown));
+                    }
+                }
+                TranscriptUiAction::RetryHistory(_)
+                | TranscriptUiAction::LoadEarlier(_)
+                | TranscriptUiAction::RetryMessage(_) => {}
             });
         })
     }

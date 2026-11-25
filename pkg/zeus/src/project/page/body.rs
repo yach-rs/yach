@@ -1,10 +1,17 @@
+use aves::flow::{FlowDefinition, FlowId, ListFlowsInput, dispatch_list_flows};
 use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, div, prelude::*, px,
+    AnyElement, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    Styled as _, Window, div, prelude::*, px,
 };
-use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, button::ButtonVariants as _};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, button::ButtonVariants as _,
+};
 
+use crate::application::shell::services::DomainServices;
 use crate::commands::CommandContext;
 use crate::components::layout;
+use crate::components::{Input, InputEvent, InputState, WindowExt as _};
+use hades::project::{AttachProjectTaskInput, dispatch_attach_project_routine};
 use hades::user::{UserState, WorkshopRoom};
 use {crate::components::Button, crate::labels::project_view as labels, crate::labels::workshop as workshop_labels};
 use {
@@ -12,7 +19,200 @@ use {
     crate::project::page::ProjectViewEvent,
 };
 
+struct RoutineCreated;
+
+struct NewRoutine {
+    project_id: String,
+    domains: DomainServices,
+    flows: Option<Result<Vec<FlowDefinition>, ()>>,
+    selected: Option<FlowId>,
+    schedule: Entity<InputState>,
+    busy: bool,
+    failed: bool,
+}
+
+impl EventEmitter<RoutineCreated> for NewRoutine {}
+
+impl NewRoutine {
+    fn new(project_id: String, domains: DomainServices, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let schedule = cx.new(|cx| InputState::new(window, cx));
+        cx.subscribe(&schedule, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+        let requests = domains.requests.clone();
+        let task = domains
+            .runtime
+            .spawn(async move { dispatch_list_flows(&requests, ListFlowsInput {}).await });
+        cx.spawn(async move |weak, cx| {
+            let flows = match task.await {
+                Ok(Ok(output)) => {
+                    let mut flows = output.flows;
+                    flows.sort_by_cached_key(|flow| flow.name.to_lowercase());
+                    Ok(flows)
+                }
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "Could not load routine flows");
+                    Err(())
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "Routine flow lookup failed");
+                    Err(())
+                }
+            };
+            let _ = weak.update(cx, |view, cx| {
+                view.flows = Some(flows);
+                cx.notify();
+            });
+        })
+        .detach();
+        Self {
+            project_id,
+            domains,
+            flows: None,
+            selected: None,
+            schedule,
+            busy: false,
+            failed: false,
+        }
+    }
+
+    fn create(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(definition) = self
+            .flows
+            .as_ref()
+            .and_then(|flows| flows.as_ref().ok())
+            .and_then(|flows| {
+                flows
+                    .iter()
+                    .find(|flow| self.selected == Some(flow.flow_id))
+            })
+            .cloned()
+        else {
+            return;
+        };
+        let schedule = self.schedule.read(cx).value().trim().to_owned();
+        if schedule.is_empty() {
+            return;
+        }
+        self.busy = true;
+        self.failed = false;
+        let input = AttachProjectTaskInput {
+            project_id: self.project_id.clone(),
+            name: definition.name.clone(),
+            schedule,
+            definition,
+        };
+        let requests = self.domains.requests.clone();
+        let task = self
+            .domains
+            .runtime
+            .spawn(async move { dispatch_attach_project_routine(&requests, input).await });
+        cx.spawn(async move |weak, cx| {
+            let created = match task.await {
+                Ok(Ok(_)) => true,
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "Could not create routine");
+                    false
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "Routine creation failed");
+                    false
+                }
+            };
+            let _ = weak.update(cx, |view, cx| {
+                view.busy = false;
+                view.failed = !created;
+                if created {
+                    cx.emit(RoutineCreated);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn flow_choices(&self, cx: &mut Context<Self>) -> AnyElement {
+        match &self.flows {
+            None => layout::loading_line(labels::NEW_ROUTINE_LOADING, cx).into_any_element(),
+            Some(Err(())) => div()
+                .child(labels::NEW_ROUTINE_FLOW_FAILED)
+                .into_any_element(),
+            Some(Ok(flows)) if flows.is_empty() => div().child(labels::NEW_ROUTINE_NO_FLOWS).into_any_element(),
+            Some(Ok(flows)) => div()
+                .id("routine-flow-list")
+                .max_h(px(220.0))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .children(flows.iter().enumerate().map(|(index, flow)| {
+                    let id = flow.flow_id;
+                    Button::new(("routine-flow", index))
+                        .label(flow.name.clone())
+                        .ghost()
+                        .selected(self.selected == Some(id))
+                        .disabled(self.busy)
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.selected = Some(id);
+                            cx.notify();
+                        }))
+                }))
+                .into_any_element(),
+        }
+    }
+}
+
+impl Render for NewRoutine {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let disabled = self.busy || self.selected.is_none() || self.schedule.read(cx).value().trim().is_empty();
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(labels::NEW_ROUTINE_FLOW)
+            .child(self.flow_choices(cx))
+            .child(labels::NEW_ROUTINE_SCHEDULE)
+            .child(Input::new(&self.schedule).disabled(self.busy))
+            .when(self.failed, |form| form.child(labels::NEW_ROUTINE_FAILED))
+            .child(
+                Button::new("routine-create")
+                    .label(labels::NEW_ROUTINE_CREATE)
+                    .primary()
+                    .disabled(disabled)
+                    .on_click(cx.listener(|view, _, _, cx| view.create(cx))),
+            )
+    }
+}
+
 impl ProjectView {
+    pub(super) fn open_new_routine(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let body = cx.new(|cx| NewRoutine::new(self.project_id.0.clone(), self.domains.clone(), window, cx));
+        cx.subscribe_in(&body, window, |view, _, _: &RoutineCreated, window, cx| {
+            window.close_dialog(cx);
+            view.refresh(cx);
+        })
+        .detach();
+        let weak = body.downgrade();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let weak = weak.clone();
+            dialog
+                .title(labels::NEW_ROUTINE)
+                .width(px(520.0))
+                .centered()
+                .overlay_closable(false)
+                .on_cancel(move |_, _, cx| weak.read_with(cx, |body, _| !body.busy).unwrap_or(true))
+                .child(body.clone())
+        });
+    }
     /// A quiet text action that opens the matching refined Workshop view.
     fn refined_link(
         &self,
@@ -99,10 +299,8 @@ impl ProjectView {
                     );
                 }
                 let content = match self.context_section {
-                    crate::project::context::Section::Overview => self.context_overview.clone().into_any_element(),
+                    crate::project::context::Section::Workbooks => self.context_workbooks.clone().into_any_element(),
                     crate::project::context::Section::Docs => self.context_docs.clone().into_any_element(),
-                    crate::project::context::Section::Planning => self.context_planning.clone().into_any_element(),
-                    crate::project::context::Section::Bundles => self.context_bundles.clone().into_any_element(),
                     crate::project::context::Section::Instructions => {
                         self.context_instructions.clone().into_any_element()
                     }

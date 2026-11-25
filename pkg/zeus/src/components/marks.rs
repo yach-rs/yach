@@ -13,8 +13,8 @@ use gpui_kit::component::{ActiveTheme as _, tooltip::Tooltip};
 use crate::application::theme::mono_text;
 use crate::labels::{dashboard as labels, tickets_ui as ticket_labels};
 use hades::gate::{DecisionKind, GateEvaluation};
-use hades::ticket::{CurrentFactKind, EntryStatus, FinishedStage, GateReadView, SequenceDefinition, TicketReadView};
 use hades::tasks::TaskProgress;
+use hades::ticket::{CurrentFactKind, EntryStatus, FinishedStage, GateReadView, SequenceDefinition, TicketReadView};
 
 /// Dashboard-local state and label key for solid marks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

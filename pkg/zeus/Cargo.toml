@@ -22,8 +22,6 @@ corv = { workspace = true }
 kea = { workspace = true }
 tyto = { workspace = true }
 agent-client-protocol = { workspace = true }
-cap-fs-ext = { workspace = true }
-cap-std = { workspace = true }
 chrono = { workspace = true }
 data-url = { workspace = true }
 dirs = { workspace = true }

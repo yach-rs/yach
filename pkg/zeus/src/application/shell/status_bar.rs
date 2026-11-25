@@ -9,16 +9,13 @@ use gpui::{
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, tooltip::Tooltip};
 
 use crate::application::theme::mono_text;
-use crate::chat::{ChatPage, SessionConnection};
+use crate::chat::{ChatPage, SessionConnection, ShownSession};
 use crate::components::layout::PAGE_PADDING;
 use crate::labels::{status_bar as labels, tickets_ui as ticket_labels};
 use crate::utils::bus_watch::watch_bridge_with;
 use hades::enclave::{ReadRootStateInput, RootStatus};
 use hades::project::{ListSonyaScopeSessionsInput, ProjectMachineKind, dispatch_list_sonya_scope_sessions};
-use hades::ticket::{
-    EntryStatus, GetTicketDetailInput, ListTicketViewsInput, SequenceDefinition, TicketReadView, TicketState,
-    dispatch_get_ticket_detail, dispatch_list_ticket_views,
-};
+use hades::ticket::{EntryStatus, SequenceDefinition, TicketState};
 use hermes::DiscussBridge;
 use {
     crate::components::marks::MARK_LEGEND_ORDER, crate::components::marks::MarkState,
@@ -28,7 +25,7 @@ use {
 
 use super::services::DomainServices;
 use crate::components::project_store::ProjectStore;
-use hermes::ProjectList;
+use hermes::{Scope, StoredTicket};
 
 /// Eleven 12px cells with 2px gaps occupy 152px, matching the reference strip.
 const MAX_STAGE_CELLS: usize = 11;
@@ -120,31 +117,25 @@ pub(crate) struct StatusBar {
     project: Option<String>,
     /// The open Chat page, whose shown session's harness and ID join the right-hand groups.
     chat: Option<Entity<ChatPage>>,
+    /// What the bar last read of the Chat page's shown session.
+    shown_session: Option<ShownSession>,
     _chat_watch: Option<Subscription>,
     _identity_watch: Option<Subscription>,
-    _domain_watch: Option<Task<()>>,
+    _sessions_watch: Option<Subscription>,
     _project_watch: Option<Subscription>,
+    _tickets_watch: Option<Subscription>,
     _bridge_watch: Task<()>,
 }
 
 impl StatusBar {
     pub(crate) fn new(domains: Option<DomainServices>, bridge: DiscussBridge, cx: &mut Context<Self>) -> Self {
-        let domain_watch = domains.as_ref().map(|domains| {
-            let mut updates = domains.generation();
-            cx.spawn(async move |weak, cx| {
-                while updates.changed().await.is_ok() {
-                    if weak
-                        .update(cx, |view: &mut Self, cx| view.refresh(cx))
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            })
-        });
+        // The working-agents count comes from the store's chat sessions.
+        let sessions_watch = ProjectStore::watch_sessions(cx, |view: &mut Self, cx| view.refresh(cx));
         let bridge_watch = watch_bridge_with(&bridge, cx, |view: &mut Self, cx| view.bridge_changed(cx));
         let project_watch =
             ProjectStore::global(cx).map(|store| cx.observe(&store, |view: &mut Self, _, cx| view.refresh(cx)));
+        // The stage cells come from the store's tickets, so any ticket change is taken from it.
+        let tickets_watch = ProjectStore::watch_tickets(cx, |view: &mut Self, cx| view.refresh(cx));
         let mut view = Self {
             domains,
             bridge,
@@ -155,10 +146,12 @@ impl StatusBar {
             activity: None,
             project: None,
             chat: None,
+            shown_session: None,
             _chat_watch: None,
             _identity_watch: None,
-            _domain_watch: domain_watch,
+            _sessions_watch: sessions_watch,
             _project_watch: project_watch,
+            _tickets_watch: tickets_watch,
             _bridge_watch: bridge_watch,
         };
         view.refresh(cx);
@@ -183,9 +176,17 @@ impl StatusBar {
         if self.chat.as_ref().map(Entity::entity_id) == chat.as_ref().map(Entity::entity_id) {
             return;
         }
-        self._chat_watch = chat
-            .as_ref()
-            .map(|chat| cx.observe(chat, |_, _, cx| cx.notify()));
+        // Chat changes on every streamed chunk; redraw only when what the bar shows of it changed.
+        self.shown_session = chat.as_ref().and_then(|chat| chat.read(cx).shown_session());
+        self._chat_watch = chat.as_ref().map(|chat| {
+            cx.observe(chat, |bar, chat, cx| {
+                let shown = chat.read(cx).shown_session();
+                if bar.shown_session != shown {
+                    bar.shown_session = shown;
+                    cx.notify();
+                }
+            })
+        });
         self.chat = chat;
         cx.notify();
     }
@@ -231,8 +232,7 @@ impl StatusBar {
         let generation = self.generation;
         let bridge = self.bridge.clone();
         let runtime = domains.runtime.clone();
-        let projects = ProjectStore::global(cx).and_then(|store| store.read(cx).projects().cloned());
-        let task = runtime.spawn(async move { read_facts(&domains, &bridge, projects).await });
+        let task = runtime.spawn(async move { read_facts(&domains, &bridge).await });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |view, cx| {
@@ -458,44 +458,40 @@ impl Render for StatusBar {
                 )
         });
         let has_location = location.is_some();
-        let session = self
-            .chat
-            .as_ref()
-            .and_then(|chat| chat.read(cx).shown_session())
-            .map(|session| {
-                let id = session.id.to_string();
-                // The dot says whether the session's connection to its provider is up.
-                let state = match session.connection {
-                    SessionConnection::Ready => MarkState::Landed,
-                    SessionConnection::Starting => MarkState::Running,
-                    SessionConnection::Lost => MarkState::Failed,
-                };
-                group(
-                    "status-chat-session",
-                    labels::chat_session(&session.harness, &id, session.phase),
-                )
-                .flex_shrink_1()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .flex_none()
-                        .child(dot(state, cx))
-                        .child(
-                            div()
-                                .text_color(cx.theme().foreground)
-                                .child(session.harness),
-                        ),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .max_w(px(160.0))
-                        .truncate()
-                        .child(mono_text(id)),
-                )
-            });
+        let session = self.shown_session.clone().map(|session| {
+            let id = session.id.to_string();
+            // The dot says whether the session's connection to its provider is up.
+            let state = match session.connection {
+                SessionConnection::Ready => MarkState::Landed,
+                SessionConnection::Starting => MarkState::Running,
+                SessionConnection::Lost => MarkState::Failed,
+            };
+            group(
+                "status-chat-session",
+                labels::chat_session(&session.harness, &id, session.phase),
+            )
+            .flex_shrink_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .flex_none()
+                    .child(dot(state, cx))
+                    .child(
+                        div()
+                            .text_color(cx.theme().foreground)
+                            .child(session.harness),
+                    ),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .max_w(px(160.0))
+                    .truncate()
+                    .child(mono_text(id)),
+            )
+        });
         let has_session = session.is_some();
         bar.child(div().flex_1().min_w_0())
             .children(location)
@@ -510,16 +506,18 @@ impl Render for StatusBar {
     }
 }
 
-async fn read_facts(domains: &DomainServices, bridge: &DiscussBridge, projects: Option<ProjectList>) -> StatusFacts {
-    let tickets = dispatch_list_ticket_views(&domains.requests, ListTicketViewsInput { project_id: None })
-        .await
-        .ok()
-        .zip(projects.and_then(Result::ok))
-        .map(|(output, projects)| {
-            output
-                .tickets
+/// Projects, tickets and chat sessions come from the store; machine and identity facts are read here.
+async fn read_facts(domains: &DomainServices, bridge: &DiscussBridge) -> StatusFacts {
+    let tickets = domains
+        .store
+        .tickets()
+        .and_then(Result::ok)
+        .zip(domains.store.projects().and_then(Result::ok))
+        .map(|(tickets, projects)| {
+            tickets
                 .into_iter()
-                .filter(|view| {
+                .filter(|ticket| {
+                    let view = &ticket.view;
                     matches!(view.ticket.state, TicketState::Active | TicketState::Cancelling { .. })
                         && projects.iter().any(|project| {
                             project.machine_kind == ProjectMachineKind::UserRepository
@@ -567,9 +565,9 @@ async fn read_facts(domains: &DomainServices, bridge: &DiscussBridge, projects: 
     }
 }
 
-fn stage_cells(tickets: &[TicketReadView]) -> Vec<StageCell> {
+fn stage_cells(tickets: &[StoredTicket]) -> Vec<StageCell> {
     let mut cells = Vec::new();
-    for view in tickets {
+    for view in tickets.iter().map(|ticket| &ticket.view) {
         for (index, entry) in view.ticket.entries.iter().enumerate() {
             if matches!(entry.definition, SequenceDefinition::Stage { .. }) {
                 cells.push(StageCell {
@@ -593,10 +591,22 @@ fn stage_cells(tickets: &[TicketReadView]) -> Vec<StageCell> {
 }
 
 async fn read_agents(domains: &DomainServices) -> Fact<AgentFacts> {
-    let Ok(sessions) = dispatch_list_sessions(&domains.requests, ListSessionsInput {}).await else {
+    let Ok(sessions) = domains
+        .store
+        .query(Scope::Sessions, "", "", |requests| async move {
+            dispatch_list_sessions(&requests, ListSessionsInput {}).await
+        })
+        .await
+    else {
         return Fact::Unavailable;
     };
-    let Ok(linked) = dispatch_list_sonya_scope_sessions(&domains.requests, ListSonyaScopeSessionsInput {}).await else {
+    let Ok(linked) = domains
+        .store
+        .query(Scope::Sessions, "", "", |requests| async move {
+            dispatch_list_sonya_scope_sessions(&requests, ListSonyaScopeSessionsInput {}).await
+        })
+        .await
+    else {
         return Fact::Unavailable;
     };
     let active: Vec<_> = sessions
@@ -616,7 +626,7 @@ async fn read_agents(domains: &DomainServices) -> Fact<AgentFacts> {
     })
 }
 
-async fn read_machines(domains: &DomainServices, tickets: Option<&[TicketReadView]>) -> Fact<MachineFacts> {
+async fn read_machines(domains: &DomainServices, tickets: Option<&[StoredTicket]>) -> Fact<MachineFacts> {
     let Ok(output) = dispatch_read_machine_status(&domains.requests, ReadMachineStatusInput {}).await else {
         return Fact::Unavailable;
     };
@@ -633,9 +643,11 @@ async fn read_machines(domains: &DomainServices, tickets: Option<&[TicketReadVie
     })
 }
 
-async fn local_running(domains: &DomainServices, machine: &MachineStatus, tickets: &[TicketReadView]) -> Option<usize> {
+/// Counts the phases running on this machine, from each ticket's stored detail.
+async fn local_running(domains: &DomainServices, machine: &MachineStatus, tickets: &[StoredTicket]) -> Option<usize> {
     let mut count = 0;
-    for view in tickets {
+    for ticket in tickets {
+        let view = &ticket.view;
         let running: Vec<_> = view
             .ticket
             .entries
@@ -648,16 +660,8 @@ async fn local_running(domains: &DomainServices, machine: &MachineStatus, ticket
         if running.is_empty() {
             continue;
         }
-        let detail = dispatch_get_ticket_detail(
-            &domains.requests,
-            GetTicketDetailInput {
-                ticket_id: view.ticket.id.clone(),
-            },
-        )
-        .await
-        .ok()?
-        .detail;
-        let stages = detail.stages?;
+        let detail = domains.store.ticket_detail(&view.ticket.id).await.ok()?;
+        let stages = detail.stages.as_ref()?;
         for entry in running {
             let stage = stages
                 .iter()

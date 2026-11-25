@@ -1,9 +1,9 @@
 use crate::labels::documents as labels;
 
-use super::types::{BundleSchemaTemplate, BundleSlot};
+use super::types::{WorkbookEntry, WorkbookSchemaTemplate};
 
-/// Built-in starting points are values, not automatically authored schemas.
-pub(super) fn templates() -> Vec<BundleSchemaTemplate> {
+/// Built-in starting points are values, not automatically authored workbooks.
+pub(super) fn templates() -> Vec<WorkbookSchemaTemplate> {
     [
         (
             labels::TEMPLATE_PLANNING,
@@ -23,11 +23,11 @@ pub(super) fn templates() -> Vec<BundleSchemaTemplate> {
         ),
     ]
     .into_iter()
-    .map(|(name, slots)| BundleSchemaTemplate {
+    .map(|(name, slots)| WorkbookSchemaTemplate {
         name: name.to_owned(),
-        slots: slots
+        entries: slots
             .into_iter()
-            .map(|(kind, description)| BundleSlot {
+            .map(|(kind, description)| WorkbookEntry {
                 kind: kind.to_owned(),
                 enabled: true,
                 description: description.to_owned(),

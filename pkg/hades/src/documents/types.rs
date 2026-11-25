@@ -10,12 +10,12 @@ use turso::Error as TursoError;
 use uuid::Uuid;
 
 use crate::labels::documents as labels;
-use crate::ticket::{ProjectId, TicketError, TicketId};
+use crate::ticket::{TicketError, TicketId};
 
-/// Identity of a bundle schema.
+/// Identity of a workbook schema.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(transparent)]
-pub struct BundleSchemaId(pub Uuid);
+pub struct WorkbookSchemaId(pub Uuid);
 
 /// Identity of a filed ticket document.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
@@ -32,63 +32,57 @@ pub struct FilingAttribution {
     pub agent: String,
 }
 
-/// One authored bundle slot.
+/// One kind of entry a workbook holds.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct BundleSlot {
+pub struct WorkbookEntry {
     pub kind: String,
     pub enabled: bool,
     pub description: String,
     pub repeats: bool,
 }
 
-/// Current schema metadata.
+/// Current workbook schema metadata: the entry kinds a ticket workbook holds.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct BundleSchema {
-    pub id: BundleSchemaId,
+pub struct WorkbookSchema {
+    pub id: WorkbookSchemaId,
     pub name: String,
     pub current_revision: i64,
     pub created_at: i64,
     pub updated_at: i64,
-    /// Archived schemas cannot be applied to a project; projects already using one keep it.
-    #[serde(default)]
-    pub archived: bool,
 }
 
-/// An immutable snapshot of a bundle schema.
+/// An immutable snapshot of a workbook schema.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct BundleSchemaRevision {
-    pub schema_id: BundleSchemaId,
+pub struct WorkbookSchemaRevision {
+    pub schema_id: WorkbookSchemaId,
     pub revision: i64,
-    pub slots: Vec<BundleSlot>,
+    pub entries: Vec<WorkbookEntry>,
     pub created_at: i64,
 }
 
-/// Current bundle schema selection for one project.
+/// Built-in starting point for an authored workbook schema.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct BundleSchemaAttachment {
-    pub project_id: ProjectId,
-    pub schema_id: BundleSchemaId,
-    pub attached_at: i64,
-}
-
-/// Built-in starting point for an authored schema.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct BundleSchemaTemplate {
+pub struct WorkbookSchemaTemplate {
     pub name: String,
-    pub slots: Vec<BundleSlot>,
+    pub entries: Vec<WorkbookEntry>,
 }
 
-/// Informational problems with a project's schema selection.
+/// The ticket workbook's schema for one phase, with the entries it writes and the ones it only reads; kinds not
+/// listed are not shown to it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
-pub enum BundleSchemaIssue {
-    NoAttachment,
-    UnknownSchema { schema_id: BundleSchemaId },
+#[serde(rename_all = "camelCase")]
+pub struct StageWorkbook {
+    /// Stored phases and ticket stages keep the original `workbookId` key.
+    #[serde(rename = "workbookId")]
+    pub schema_id: WorkbookSchemaId,
+    #[serde(default)]
+    pub write: Vec<String>,
+    #[serde(default)]
+    pub read: Vec<String>,
 }
 
 /// State of the immutable bundle schema pin.
@@ -118,8 +112,8 @@ pub struct DocumentSummary {
 /// One pinned slot and its current documents.
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct BundleSlotRead {
-    pub slot: BundleSlot,
+pub struct WorkbookEntryRead {
+    pub slot: WorkbookEntry,
     pub documents: Vec<DocumentSummary>,
 }
 
@@ -127,10 +121,21 @@ pub struct BundleSlotRead {
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TicketBundle {
+    /// The ticket workbook's own id, which tasks name to receive its filed documents.
+    pub workbook_id: Option<Uuid>,
     pub pin_state: BundlePinState,
-    pub slots: Vec<BundleSlotRead>,
+    pub slots: Vec<WorkbookEntryRead>,
     pub other: Vec<DocumentSummary>,
     pub estimated_total: i64,
+}
+
+/// The current text of one document filed in a ticket workbook.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FiledDocumentText {
+    pub kind: String,
+    pub title: String,
+    pub content: String,
 }
 
 /// Immutable version metadata.
@@ -161,37 +166,6 @@ pub struct DocumentSnapshot {
     pub content: String,
 }
 
-/// A project matrix cell identifies one current document.
-#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct BundleMatrixCell {
-    pub document_id: DocumentId,
-    pub current_version: i64,
-    pub filer_agent: String,
-    pub filer_provider: String,
-    pub updated_at: i64,
-    pub size_estimate: i64,
-}
-
-/// A ticket's own pinned slot; an empty cells list means not yet filed.
-#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct BundleMatrixSlot {
-    pub slot: BundleSlot,
-    pub cells: Vec<BundleMatrixCell>,
-}
-
-/// One non-archived ticket in a project bundle matrix.
-#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct BundleMatrixRow {
-    pub ticket_id: TicketId,
-    pub title: String,
-    pub pin_state: BundlePinState,
-    pub slots: Vec<BundleMatrixSlot>,
-    pub estimated_total: i64,
-}
-
 /// Session classes that cannot be resolved to a filing stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -219,31 +193,28 @@ pub enum DocumentsError {
     #[error("{}", labels::TICKET_OPERATION_FAILED)]
     #[specta(skip)]
     Ticket(#[from] TicketError),
-    /// A slot kind has an invalid form.
-    #[error("{}", labels::INVALID_SLOT_KIND)]
-    InvalidSlotKind,
-    /// A slot kind appears more than once.
-    #[error("{}", labels::DUPLICATE_SLOT_KIND)]
-    DuplicateSlotKind,
-    /// The schema name is empty.
-    #[error("{}", labels::SCHEMA_NAME_EMPTY)]
-    SchemaNameEmpty,
-    /// The schema name is already used.
-    #[error("{}", labels::SCHEMA_NAME_EXISTS)]
-    SchemaNameExists,
+    /// An entry kind has an invalid form.
+    #[error("{}", labels::INVALID_ENTRY_KIND)]
+    InvalidEntryKind,
+    /// An entry kind appears more than once.
+    #[error("{}", labels::DUPLICATE_ENTRY_KIND)]
+    DuplicateEntryKind,
+    /// The workbook name is empty.
+    #[error("{}", labels::WORKBOOK_NAME_EMPTY)]
+    WorkbookNameEmpty,
+    /// The workbook name is already used.
+    #[error("{}", labels::WORKBOOK_NAME_EXISTS)]
+    WorkbookNameExists,
     /// Stored JSON could not be processed.
     #[error("{}", labels::STORAGE)]
     #[specta(skip)]
     Json(#[from] JsonError),
-    /// The selected schema is unavailable.
-    #[error("{}", labels::SCHEMA_UNAVAILABLE)]
-    SchemaUnavailable,
-    /// The selected schema is archived.
-    #[error("{}", labels::SCHEMA_ARCHIVED)]
-    SchemaArchived,
-    /// The ticket has no schema slots.
-    #[error("{}", labels::NO_SCHEMA_SLOTS)]
-    NoSchemaSlots,
+    /// The selected workbook is unavailable.
+    #[error("{}", labels::WORKBOOK_UNAVAILABLE)]
+    WorkbookUnavailable,
+    /// The ticket has no workbook entries.
+    #[error("{}", labels::NO_WORKBOOK_ENTRIES)]
+    NoWorkbookEntries,
     /// The requested slot is unknown.
     #[error("{}", labels::UNKNOWN_SLOT)]
     UnknownSlot,
@@ -342,14 +313,13 @@ impl DocumentsError {
         match self {
             Self::DocumentNotFound => "document_not_found",
             Self::IdentityResolution(_) | Self::Ticket(_) => "infrastructure",
-            Self::InvalidSlotKind => "invalid_slot_kind",
-            Self::DuplicateSlotKind => "duplicate_slot_kind",
-            Self::SchemaNameEmpty => "schema_name_empty",
-            Self::SchemaNameExists => "schema_name_exists",
+            Self::InvalidEntryKind => "invalid_entry_kind",
+            Self::DuplicateEntryKind => "duplicate_entry_kind",
+            Self::WorkbookNameEmpty => "workbook_name_empty",
+            Self::WorkbookNameExists => "workbook_name_exists",
             Self::Json(_) => "database",
-            Self::SchemaUnavailable => "schema_unavailable",
-            Self::SchemaArchived => "schema_archived",
-            Self::NoSchemaSlots => "no_schema_slots",
+            Self::WorkbookUnavailable => "workbook_unavailable",
+            Self::NoWorkbookEntries => "no_workbook_entries",
             Self::UnknownSlot => "unknown_slot",
             Self::SlotDisabled => "slot_disabled",
             Self::SlotNotRepeatable => "slot_not_repeatable",

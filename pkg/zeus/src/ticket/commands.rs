@@ -15,14 +15,14 @@ use hades::gate::{CastUserVoteInput, OverrideGateInput, StageRunBasis, VoteDecis
 use hades::project::{ListSonyaScopeSessionsInput, SonyaScope, dispatch_list_sonya_scope_sessions};
 use hades::ticket::{
     ApprovalBehavior, ApproveStageInput, ArchiveTicketInput, CancelTicketInput, CurrentGateTargetInput, EntryStatus,
-    GetTicketDetailInput, GetTicketInput, ListTicketSessionsInput, ProjectId, RequestMessagingApprovalInput,
-    RetryReviewInput, SequenceDefinition, SetUpcomingStagesInput, TicketDetail, TicketEntry, TicketId, TicketState,
-    UpcomingStageEntry, dispatch_current_gate_target, dispatch_get_ticket, dispatch_get_ticket_detail,
-    dispatch_list_ticket_sessions, dispatch_request_messaging_approval, dispatch_retry_review,
-    dispatch_set_upcoming_stages,
+    ListTicketSessionsInput, ProjectId, RequestMessagingApprovalInput, RetryReviewInput, SequenceDefinition,
+    SetUpcomingStagesInput, TicketDetail, TicketEntry, TicketId, TicketState, UpcomingStageEntry,
+    dispatch_current_gate_target, dispatch_list_ticket_sessions, dispatch_request_messaging_approval,
+    dispatch_retry_review, dispatch_set_upcoming_stages,
 };
 
 use hades::workshop::{GetJustDoItSetInput, dispatch_get_just_do_it_set};
+use hermes::Scope;
 
 use {
     crate::commands::COMMANDS, crate::commands::Command, crate::commands::CommandContext,
@@ -147,15 +147,12 @@ async fn decide(
             .map_err(|_| labels::DECISION_FAILED)?;
         return Ok(());
     }
-    let detail = dispatch_get_ticket_detail(
-        &domains.requests,
-        GetTicketDetailInput {
-            ticket_id: ticket_id.clone(),
-        },
-    )
-    .await
-    .map_err(|_| labels::LOAD_FAILED)?
-    .detail;
+    // A fresh read: the decision must not rest on a held ticket.
+    let detail = domains
+        .store
+        .fresh_ticket_detail(&ticket_id)
+        .await
+        .map_err(|_| labels::LOAD_FAILED)?;
     let ticket = &detail.view.ticket;
     if ticket.project_id != project_id || ticket.state != TicketState::Active {
         return Err(labels::UNAVAILABLE);
@@ -649,6 +646,7 @@ pub(crate) fn reopen(shell: &mut YachUserInterface, ticket_id: TicketId, cx: &mu
     };
     shell.gate_command_message = None;
     let requests = domains.requests.clone();
+    let store = domains.store.clone();
     let task = domains.runtime.spawn(async move {
         // The reopened phase is the built-in Just do it set's phase.
         let stage = dispatch_get_just_do_it_set(&requests, GetJustDoItSetInput {})
@@ -659,16 +657,14 @@ pub(crate) fn reopen(shell: &mut YachUserInterface, ticket_id: TicketId, cx: &mu
             .into_iter()
             .next()
             .ok_or(labels::REOPEN_FAILED)?;
-        let ticket = dispatch_get_ticket(
-            &requests,
-            GetTicketInput {
-                ticket_id: ticket_id.clone(),
-            },
-        )
-        .await
-        .map_err(|_| labels::REOPEN_FAILED)?
-        .ticket;
-        let from_stage = ticket
+        // A fresh read: the new phase's number must not rest on a held ticket.
+        let detail = store
+            .fresh_ticket_detail(&ticket_id)
+            .await
+            .map_err(|_| labels::REOPEN_FAILED)?;
+        let from_stage = detail
+            .view
+            .ticket
             .entries
             .last()
             .map_or(1, |entry| entry.stage_number.saturating_add(1));
@@ -930,11 +926,15 @@ impl OpenReconciliationCommand {
         let active_ticket = ticket_id.clone();
         let runtime = domains.runtime.clone();
         let task = runtime.spawn(async move {
-            dispatch_list_sonya_scope_sessions(&domains.requests, ListSonyaScopeSessionsInput {})
+            domains
+                .store
+                .query(Scope::Sessions, "", "", |requests| async move {
+                    dispatch_list_sonya_scope_sessions(&requests, ListSonyaScopeSessionsInput {}).await
+                })
                 .await
                 .map_err(|_| labels::RECONCILIATION_UNAVAILABLE)?
                 .sessions
-                .into_iter()
+                .iter()
                 .find(
                     |session| matches!(&session.scope, SonyaScope::Project { project_id: owner } if owner == &project_id),
                 )

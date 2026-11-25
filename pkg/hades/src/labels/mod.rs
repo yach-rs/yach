@@ -1,3 +1,2 @@
 pub(crate) mod documents;
 pub(crate) mod project;
-pub(crate) mod workshop;

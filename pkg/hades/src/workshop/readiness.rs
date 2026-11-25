@@ -14,13 +14,11 @@ use super::actor::Actor;
 use super::types::{
     MissingInput, ReadinessCheck, ReadinessReport, RoomPayload, TrialBaseline, TrialSource, WorkshopError,
 };
-use crate::project::knowledge_summary::read_knowledge_summary;
 use crate::publishing::{CheckProviderSettingsInput, dispatch_check_provider_settings};
 /// Cross-domain observations used by readiness checks.
 #[async_trait]
 pub(super) trait ReadinessRuntime: Sync {
     async fn publication(&self, provider: &str, settings: Value) -> Option<Result<(), Option<String>>>;
-    async fn knowledge(&self) -> Option<(Vec<String>, bool)>;
     async fn machine(&self, machine: &MachineIssuerId) -> bool;
     async fn baseline(&self, baseline: &TrialBaseline) -> bool;
 }
@@ -40,18 +38,6 @@ impl ReadinessRuntime for BusReadiness<'_> {
         .await
         .ok()?;
         Some(if result.valid { Ok(()) } else { Err(result.error) })
-    }
-
-    async fn knowledge(&self) -> Option<(Vec<String>, bool)> {
-        let summary = read_knowledge_summary(self.0).await.ok()?;
-        Some((
-            summary
-                .documents
-                .into_iter()
-                .map(|document| document.backend_id)
-                .collect(),
-            summary.possibly_truncated,
-        ))
     }
 
     async fn machine(&self, machine: &MachineIssuerId) -> bool {
@@ -141,20 +127,6 @@ async fn evaluate(
             None => report
                 .missing
                 .push(MissingInput::PublicationSettings { detail: None }),
-        },
-        RoomPayload::Context(payload) => match runtime.knowledge().await {
-            Some((ids, truncated)) => {
-                for id in payload.knowledge_ids {
-                    if ids.contains(&id) {
-                        report.satisfied.push(ReadinessCheck::Knowledge { id });
-                    } else if truncated {
-                        report.missing.push(MissingInput::KnowledgeUnavailable);
-                    } else {
-                        report.missing.push(MissingInput::Knowledge { id });
-                    }
-                }
-            }
-            None => report.missing.push(MissingInput::KnowledgeUnavailable),
         },
         RoomPayload::Terrain(payload) => {
             if runtime.machine(&payload.machine).await {

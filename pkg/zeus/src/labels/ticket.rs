@@ -123,12 +123,12 @@ pub(crate) const RECORD_SHAPE_UNAVAILABLE: &str = "The ticket shape file is miss
 
 pub(crate) const ARCHIVED_RECORD: &str = "Archived execution · read only";
 
-pub(crate) const BUNDLE_LOADING: &str = "Loading context bundle…";
-pub(crate) const BUNDLE_FAILED: &str = "The context bundle could not be read.";
-pub(crate) const BUNDLE_UNATTACHED: &str = "No bundle schema for this ticket's project";
-pub(crate) const BUNDLE_SCHEMA_POINTER: &str = "Find schemas in Workshop → Context → Schemas.";
-pub(crate) const BUNDLE_UNAVAILABLE: &str = "This ticket's bundle schema is unavailable.";
-pub(crate) const BUNDLE_TITLE: &str = "Context bundle";
+pub(crate) const BUNDLE_LOADING: &str = "Loading the workbook…";
+pub(crate) const BUNDLE_FAILED: &str = "The workbook could not be read.";
+pub(crate) const BUNDLE_UNATTACHED: &str = "This ticket's phases use no workbook";
+pub(crate) const BUNDLE_SCHEMA_POINTER: &str = "Phases choose a workbook in Workshop → Phases.";
+pub(crate) const BUNDLE_UNAVAILABLE: &str = "This ticket's workbook is unavailable.";
+pub(crate) const BUNDLE_TITLE: &str = "Workbook";
 pub(crate) const BUNDLE_OTHER: &str = "Other";
 pub(crate) fn bundle_estimate(size: i64) -> String {
     format!("~{size} tokens (estimate)")
@@ -139,7 +139,7 @@ pub(crate) fn bundle_version(version: i64) -> String {
 pub(crate) fn bundle_filing(agent: &str, provider: &str, time: i64) -> String {
     format!("Filed by {agent} ({provider}) · {time}")
 }
-pub(crate) const BUNDLE_BACK: &str = "← Bundle";
+pub(crate) const BUNDLE_BACK: &str = "← Workbook";
 pub(crate) const DOCUMENT_LOADING: &str = "Loading document…";
 pub(crate) const DOCUMENT_FAILED: &str = "The document could not be read.";
 pub(crate) const DOCUMENT_COMPARE: &str = "Compare";

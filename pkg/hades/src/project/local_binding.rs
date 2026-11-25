@@ -1,4 +1,4 @@
-use std::io::{Cursor, Write as _};
+use std::io::Cursor;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
@@ -156,7 +156,7 @@ impl Actor {
         Ok(ProjectResponse::ProjectBindingChanged { project })
     }
 
-    /// Imports the explicitly selected file as a machine-local logo.
+    /// Imports the explicitly selected file as a machine-local logo, stored as PNG bytes in the database.
     pub(super) async fn set_project_logo(
         &self,
         project_id: String,
@@ -170,8 +170,7 @@ impl Actor {
             return Err(ProjectError::LocalRootMissing);
         }
         let logo = if let Some(path) = logo_path {
-            let config_dir = self.config_dir.clone();
-            let path = tokio::task::spawn_blocking(move || -> Result<PathBuf, ProjectError> {
+            let png = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, ProjectError> {
                 if !path.is_absolute() {
                     return Err(ProjectError::LogoUnavailable);
                 }
@@ -180,24 +179,15 @@ impl Actor {
                 if !static_logo(&bytes) {
                     return Err(ProjectError::LogoUnavailable);
                 }
-                let png = normalize_image(
+                normalize_image(
                     bytes,
                     &[ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::Gif, ImageFormat::WebP],
                 )
-                .map_err(|_| ProjectError::LogoUnavailable)?;
-                let mut temporary = tempfile::NamedTempFile::new_in(&config_dir)?;
-                temporary.write_all(&png)?;
-                temporary.as_file().sync_all()?;
-                let (_, path) = temporary.keep().map_err(|error| error.error)?;
-                Ok(path)
+                .map_err(|_| ProjectError::LogoUnavailable)
             })
             .await
             .map_err(WorkspaceError::JobRecordWorker)??;
-            Some(
-                path.to_str()
-                    .ok_or(ProjectError::LogoInvalidEncoding)?
-                    .to_owned(),
-            )
+            Some(png)
         } else {
             None
         };

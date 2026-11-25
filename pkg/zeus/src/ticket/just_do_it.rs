@@ -231,83 +231,97 @@ fn start(shell: &mut YachUserInterface, provider: String, cx: &mut Context<YachU
     let creation_key = state.seed.as_ref().map(|seed| seed.creation_key.clone());
     let requests = domains.requests.clone();
     let runtime = domains.runtime.clone();
-    let task = runtime.spawn(async move {
-        let providers = dispatch_list_providers(&requests, ListProvidersInput {})
+    let creation = runtime.spawn({
+        let requests = requests.clone();
+        let provider = provider.clone();
+        async move {
+            let providers = dispatch_list_providers(&requests, ListProvidersInput {})
+                .await
+                .map_err(|_| labels::LOAD_FAILED.to_owned())?;
+            if !providers
+                .providers
+                .iter()
+                .any(|item| item.provider_name == provider)
+            {
+                return Err(labels::LOAD_FAILED.to_owned());
+            }
+            dispatch_create_just_do_it(
+                &requests,
+                CreateJustDoItInput {
+                    project_id: project,
+                    title,
+                    creation_key,
+                    work_instruction: instruction,
+                },
+            )
             .await
-            .map_err(|_| labels::LOAD_FAILED.to_owned())?;
-        if !providers
-            .providers
-            .iter()
-            .any(|item| item.provider_name == provider)
-        {
-            return Err(labels::LOAD_FAILED.to_owned());
+            .map(|output| output.ticket.id)
+            .map_err(|error| error.to_string())
         }
-        let ticket = dispatch_create_just_do_it(
-            &requests,
-            CreateJustDoItInput {
-                project_id: project,
-                title,
-                creation_key,
-                work_instruction: instruction,
-            },
-        )
-        .await
-        .map_err(|error| error.to_string())?
-        .ticket;
-        let launch_error = dispatch_launch_current_stage(
-            &requests,
-            LaunchCurrentStageInput {
-                ticket_id: ticket.id.clone(),
-            },
-        )
-        .await
-        .err()
-        .map(|error| error.to_string());
-        let saved = launch_error.is_some() || save_last_chat_provider(&requests, &provider).await.is_ok();
-        Ok((ticket.id, launch_error, saved))
     });
     cx.spawn(async move |weak, cx| {
-        let result = task.await;
-        let _ = weak.update(cx, |shell, cx| {
-            let state = &mut shell.just_do_it;
-            if state.generation != generation || !state.visible {
-                return;
-            }
-            state.busy = false;
-            match result {
-                Ok(Ok((ticket, launch_error, saved))) => {
-                    state.visible = false;
-                    if let Some(seed) = state.seed.take() {
-                        (seed.completion)(
-                            SeededOutcome::Created {
-                                launch_error: launch_error.clone(),
-                            },
-                            cx,
-                        );
+        let created = creation
+            .await
+            .unwrap_or_else(|_| Err(labels::CREATE_FAILED.to_owned()));
+        let ticket = match created {
+            Ok(ticket) => ticket,
+            Err(error) => {
+                let _ = weak.update(cx, |shell, cx| {
+                    let state = &mut shell.just_do_it;
+                    if state.generation != generation || !state.visible {
+                        return;
                     }
-                    shell.just_do_it_open = Some(ticket);
-                    if launch_error.is_some() {
-                        shell.gate_command_message = Some(labels::LAUNCH_FAILED);
-                    } else if !saved {
-                        shell.gate_command_message = Some(labels::PROVIDER_SAVE_FAILED);
-                    }
-                }
-                Ok(Err(error)) => {
+                    state.busy = false;
                     if let Some(seed) = state.seed.take() {
                         state.visible = false;
                         (seed.completion)(SeededOutcome::Failed(error), cx);
                     } else {
                         state.error = Some(error);
                     }
+                    cx.notify();
+                });
+                return;
+            }
+        };
+        // The launch continues behind the open ticket; the dialog only waits for the ticket to exist.
+        let launch = runtime.spawn({
+            let ticket_id = ticket.clone();
+            async move {
+                let launch_error = dispatch_launch_current_stage(&requests, LaunchCurrentStageInput { ticket_id })
+                    .await
+                    .err()
+                    .map(|error| error.to_string());
+                let saved = launch_error.is_some() || save_last_chat_provider(&requests, &provider).await.is_ok();
+                (launch_error, saved)
+            }
+        });
+        let shown = weak
+            .update(cx, |shell, cx| {
+                let state = &mut shell.just_do_it;
+                if state.generation != generation || !state.visible {
+                    return None;
                 }
-                Err(_) => {
-                    if let Some(seed) = state.seed.take() {
-                        state.visible = false;
-                        (seed.completion)(SeededOutcome::Failed(labels::CREATE_FAILED.to_owned()), cx);
-                    } else {
-                        state.error = Some(labels::CREATE_FAILED.to_owned());
-                    }
-                }
+                state.busy = false;
+                state.visible = false;
+                let seed = state.seed.take();
+                shell.just_do_it_open = Some(ticket);
+                cx.notify();
+                Some(seed)
+            })
+            .ok()
+            .flatten();
+        let (launch_error, saved) = launch
+            .await
+            .unwrap_or_else(|_| (Some(labels::LAUNCH_FAILED.to_owned()), true));
+        let Some(seed) = shown else { return };
+        let _ = weak.update(cx, |shell, cx| {
+            if launch_error.is_some() {
+                shell.gate_command_message = Some(labels::LAUNCH_FAILED);
+            } else if !saved {
+                shell.gate_command_message = Some(labels::PROVIDER_SAVE_FAILED);
+            }
+            if let Some(seed) = seed {
+                (seed.completion)(SeededOutcome::Created { launch_error }, cx);
             }
             cx.notify();
         });

@@ -1,8 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use async_trait::async_trait;
 use aves::bus::BusRpcContext;
 use aves::flow::{
     BoundOutputs, CancellationDisposition, FlowExecutionId, FlowId, FlowRegistrationError, NodeKind,
@@ -33,10 +32,6 @@ use crate::project::{
 use crate::user::{GetUserStateInput, dispatch_get_user_state};
 use crate::utils::database::open_local_db;
 use crate::utils::error::YachError;
-use crate::workshop::{
-    GetLinkedContextTeamInput, LinkedContextTeam, MaterializeDelegatedContextInput, RecordContextLaunchInput,
-    RecordContextLaunchSessionInput, WorkshopSudoService, dispatch_get_linked_context_team,
-};
 
 use super::actor::{Actor, OperationCompletion, shape_error};
 use super::capabilities::{CapabilityStore, CapabilitySubject};
@@ -81,137 +76,11 @@ pub(super) const INTERACTIVE_STAGE_IDENTITY_INPUT: &str = "stage_identity";
 
 struct NodeServices {
     ticket: Arc<dyn TicketSudoService>,
-    context: BusRpcContext,
-    workshop: ServiceReader<dyn WorkshopSudoService>,
     project: ServiceReader<dyn ProjectSudoService>,
-}
-
-#[async_trait]
-trait LocalContextLaunch: Sync {
-    async fn linked_team(
-        &self,
-        project: &str,
-        leader: &str,
-    ) -> Result<Option<LinkedContextTeam>, NodeLifecycleDispatchError>;
-    async fn record_use(
-        &self,
-        project: &str,
-        input: &StartInteractiveSessionInput,
-        team: LinkedContextTeam,
-    ) -> Result<(), NodeLifecycleDispatchError>;
-    async fn start(&self, input: StartInteractiveSessionInput) -> Result<DiscussSessionId, NodeLifecycleDispatchError>;
-    async fn record_session(
-        &self,
-        project: &str,
-        flow: FlowId,
-        execution: FlowExecutionId,
-        session: DiscussSessionId,
-    ) -> Result<(), NodeLifecycleDispatchError>;
-}
-
-#[async_trait]
-impl LocalContextLaunch for NodeServices {
-    async fn linked_team(
-        &self,
-        project: &str,
-        leader: &str,
-    ) -> Result<Option<LinkedContextTeam>, NodeLifecycleDispatchError> {
-        Ok(dispatch_get_linked_context_team(
-            &self.context,
-            GetLinkedContextTeamInput {
-                project_id: project.to_owned(),
-                base_leader_id: leader.to_owned(),
-            },
-        )
-        .await
-        .map_err(|error| NodeLifecycleDispatchError::Owner(Box::new(error)))?
-        .team)
-    }
-
-    async fn record_use(
-        &self,
-        project: &str,
-        input: &StartInteractiveSessionInput,
-        team: LinkedContextTeam,
-    ) -> Result<(), NodeLifecycleDispatchError> {
-        let workshop = self
-            .workshop
-            .get()
-            .ok_or_else(|| NodeLifecycleDispatchError::Owner(Box::new(TicketError::LaunchAmbiguous)))?;
-        workshop
-            .record_context_launch(RecordContextLaunchInput {
-                project_id: project.to_owned(),
-                flow_id: input.flow_id,
-                execution_id: input.execution_id,
-                ticket_id: input.stage.ticket_id.clone(),
-                stage: input.stage.stage_number,
-                uses: team.skills,
-            })
-            .await
-            .map_err(|error| NodeLifecycleDispatchError::Owner(Box::new(error)))?;
-        Ok(())
-    }
-
-    async fn start(&self, input: StartInteractiveSessionInput) -> Result<DiscussSessionId, NodeLifecycleDispatchError> {
-        Ok(self
-            .ticket
-            .start_interactive_session(input)
-            .await
-            .map_err(|error| NodeLifecycleDispatchError::Owner(Box::new(error)))?
-            .session_id)
-    }
-
-    async fn record_session(
-        &self,
-        project: &str,
-        flow: FlowId,
-        execution: FlowExecutionId,
-        session: DiscussSessionId,
-    ) -> Result<(), NodeLifecycleDispatchError> {
-        let workshop = self
-            .workshop
-            .get()
-            .ok_or_else(|| NodeLifecycleDispatchError::Owner(Box::new(TicketError::LaunchAmbiguous)))?;
-        workshop
-            .record_context_launch_session(RecordContextLaunchSessionInput {
-                project_id: project.to_owned(),
-                flow_id: flow,
-                execution_id: execution,
-                session_id: session,
-            })
-            .await
-            .map_err(|error| NodeLifecycleDispatchError::Owner(Box::new(error)))?;
-        Ok(())
-    }
-}
-
-async fn start_local_team(
-    operations: &dyn LocalContextLaunch,
-    project: &str,
-    leader: &str,
-    mut input: StartInteractiveSessionInput,
-) -> Result<(), NodeLifecycleDispatchError> {
-    let linked = operations.linked_team(project, leader).await?;
-    if let Some(team) = linked {
-        input.leader_override = Some(team.leader_id.clone());
-        operations.record_use(project, &input, team).await?;
-    }
-    let has_context = input.leader_override.is_some();
-    let flow = input.flow_id;
-    let execution = input.execution_id;
-    let session = operations.start(input).await?;
-    if has_context {
-        operations
-            .record_session(project, flow, execution, session)
-            .await?;
-    }
-    Ok(())
 }
 
 pub(super) fn registration(
     service: Arc<dyn TicketSudoService>,
-    bus_context: BusRpcContext,
-    workshop: ServiceReader<dyn WorkshopSudoService>,
     project: ServiceReader<dyn ProjectSudoService>,
 ) -> NodeKindRegistration {
     let descriptor = NodeKindDescriptor {
@@ -254,7 +123,7 @@ pub(super) fn registration(
             .map_err(|error| NodeLifecycleDispatchError::Owner(Box::new(error)))?;
             let flow_id = context.correlation.flow_id;
             let execution_id = context.correlation.flow_execution_id;
-            let linked = if let Some(CapabilitySubject::Team(leader_id)) = &config.subject {
+            if matches!(&config.subject, Some(CapabilitySubject::Team(_))) {
                 let project_service = services
                     .project
                     .get()
@@ -263,8 +132,8 @@ pub(super) fn registration(
                     .read_delegation_for_flow(ReadDelegationForFlowInput { flow_id })
                     .await
                     .map_err(|error| NodeLifecycleDispatchError::Owner(Box::new(error)))?;
-                if let Some(record) = delegated.record {
-                    if record.manifest.flow_id != flow_id
+                if let Some(record) = delegated.record
+                    && (record.manifest.flow_id != flow_id
                         || record.execution_id.is_some_and(|id| id != execution_id)
                         || record.manifest.interactive_subject != config.subject
                         || record
@@ -275,70 +144,14 @@ pub(super) fn registration(
                             != Some(
                                 &serde_json::to_value(&stage)
                                     .map_err(|error| NodeLifecycleDispatchError::Owner(Box::new(error)))?,
-                            )
-                    {
-                        return Err(NodeLifecycleDispatchError::Owner(Box::new(
-                            TicketError::LaunchAmbiguous,
-                        )));
-                    }
-                    if let Some(delegated_context) = record.manifest.context {
-                        if delegated_context.leader_base != *leader_id {
-                            return Err(NodeLifecycleDispatchError::Owner(Box::new(
-                                TicketError::LaunchAmbiguous,
-                            )));
-                        }
-                        let project_id = record.manifest.project_id;
-                        let workshop = services
-                            .workshop
-                            .get()
-                            .ok_or_else(|| NodeLifecycleDispatchError::Owner(Box::new(TicketError::LaunchAmbiguous)))?;
-                        let result = workshop
-                            .materialize_delegated_context(MaterializeDelegatedContextInput {
-                                project_id: project_id.clone(),
-                                context: delegated_context,
-                                flow_id,
-                                execution_id,
-                                ticket_id: stage.ticket_id.clone(),
-                                stage: stage.stage_number,
-                            })
-                            .await
-                            .map_err(|error| NodeLifecycleDispatchError::Owner(Box::new(error)))?;
-                        Some((project_id, result.leader_id))
-                    } else {
-                        None
-                    }
-                } else {
-                    let ticket = dispatch_get_ticket(
-                        &services.context,
-                        GetTicketInput {
-                            ticket_id: stage.ticket_id.clone(),
-                        },
-                    )
-                    .await
-                    .map_err(|error| NodeLifecycleDispatchError::Owner(Box::new(error)))?
-                    .ticket;
-                    let project_id = ticket.project_id.0;
-                    let leader_id = leader_id.clone();
-                    start_local_team(
-                        services,
-                        &project_id,
-                        &leader_id,
-                        StartInteractiveSessionInput {
-                            stage,
-                            flow_id,
-                            execution_id,
-                            config,
-                            execution_root: context.execution_root,
-                            leader_override: None,
-                        },
-                    )
-                    .await?;
-                    return Ok(NodeLifecycleResult::Running);
+                            ))
+                {
+                    return Err(NodeLifecycleDispatchError::Owner(Box::new(
+                        TicketError::LaunchAmbiguous,
+                    )));
                 }
-            } else {
-                None
-            };
-            let started = services
+            }
+            services
                 .ticket
                 .start_interactive_session(StartInteractiveSessionInput {
                     stage,
@@ -346,25 +159,10 @@ pub(super) fn registration(
                     execution_id,
                     config,
                     execution_root: context.execution_root,
-                    leader_override: linked.as_ref().map(|(_, leader)| leader.clone()),
+                    leader_override: None,
                 })
                 .await
                 .map_err(|error| NodeLifecycleDispatchError::Owner(Box::new(error)))?;
-            if let Some((project_id, _)) = linked {
-                let workshop = services
-                    .workshop
-                    .get()
-                    .ok_or_else(|| NodeLifecycleDispatchError::Owner(Box::new(TicketError::LaunchAmbiguous)))?;
-                workshop
-                    .record_context_launch_session(RecordContextLaunchSessionInput {
-                        project_id,
-                        flow_id,
-                        execution_id,
-                        session_id: started.session_id,
-                    })
-                    .await
-                    .map_err(|error| NodeLifecycleDispatchError::Owner(Box::new(error)))?;
-            }
             Ok(NodeLifecycleResult::Running)
         },
         |context: NodeLifecycleContext, _config| async move {
@@ -400,8 +198,6 @@ pub(super) fn registration(
         },
         Some(Arc::new(NodeServices {
             ticket: service,
-            context: bus_context,
-            workshop,
             project,
         })),
         WorkspacePreparation::new(),
@@ -632,7 +428,15 @@ pub(super) async fn ensure_reconciliation(
         return Ok(());
     }
     let id = ensured.session_id;
-    let Ok(output) = dispatch_load_session(context, LoadSessionInput { discuss_session_id: id }).await else {
+    let Ok(output) = dispatch_load_session(
+        context,
+        LoadSessionInput {
+            discuss_session_id: id,
+            page: None,
+        },
+    )
+    .await
+    else {
         return Ok(());
     };
     if output.session.active_turn {
@@ -922,7 +726,9 @@ impl InteractiveServices {
         execution_root: PathBuf,
         leader_override: Option<String>,
     ) -> Result<DiscussSessionId, TicketError> {
+        let began = Instant::now();
         let _guard = self.interactive_start.lock().await;
+        let locked_ms = began.elapsed().as_millis() as u64;
         if super::archive::hidden(&self.config_dir, &stage.ticket_id).await? {
             return Err(TicketError::NotFound);
         }
@@ -1002,6 +808,7 @@ impl InteractiveServices {
         let session_name = ticket.stage_session_name(&project_name, stage.stage_number);
         let jwt = self.bus_context.jwt()?;
         let sender = self.bus_context.bus_sender()?;
+        let composed_ms = began.elapsed().as_millis() as u64;
         send_new_session(
             jwt,
             &sender,
@@ -1017,10 +824,19 @@ impl InteractiveServices {
         )
         .await
         .map_err(shape_error)?;
+        let session_ms = began.elapsed().as_millis() as u64;
         if let Some(instruction) = &ticket.work_instruction {
             self.deliver_interactive_instruction(session_id, instruction)
                 .await?;
         }
+        tracing::debug!(
+            %session_id,
+            locked_ms,
+            composed_ms,
+            session_ms,
+            instructed_ms = began.elapsed().as_millis() as u64,
+            "Interactive phase session start finished"
+        );
         Ok(session_id)
     }
 
@@ -1121,6 +937,7 @@ impl InteractiveServices {
             &self.bus_context,
             LoadSessionInput {
                 discuss_session_id: session_id,
+                page: None,
             },
         )
         .await
@@ -1440,19 +1257,14 @@ async fn delegated_tick(
 
 #[cfg(test)]
 mod tests {
-    use async_trait::async_trait;
-    use aves::flow::NodeLifecycleDispatchError;
     use aves::flow::{FlowExecutionId, FlowId};
-    use std::sync::Mutex;
     use uuid::Uuid;
 
     use super::{
-        LinkedContextTeam, LocalContextLaunch, StartInteractiveSessionInput, delegated_session_input, delegated_tick,
-        read_delegated_session, reserve_delegated_session, session_setup, start_local_team,
+        delegated_session_input, delegated_tick, read_delegated_session, reserve_delegated_session, session_setup,
     };
     use crate::project::delegation::DelegationManifest;
-    use crate::ticket::types::{InteractiveConfig, StageIdentity};
-    use crate::ticket::{CapabilitySubject, TicketId};
+    use crate::ticket::CapabilitySubject;
     use crate::utils::migrations::apply_all_migrations;
     use corv::DiscussSessionSetup;
 
@@ -1475,128 +1287,6 @@ mod tests {
             DiscussSessionSetup::Provider {
                 config_overrides: Default::default()
             }
-        );
-    }
-
-    #[derive(Debug, PartialEq)]
-    enum Call {
-        Lookup(String, String),
-        Record(String, i64),
-        Start(Option<String>),
-        Session,
-    }
-
-    struct FakeLaunch {
-        team: Option<LinkedContextTeam>,
-        calls: Mutex<Vec<Call>>,
-    }
-
-    #[async_trait]
-    impl LocalContextLaunch for FakeLaunch {
-        async fn linked_team(
-            &self,
-            project: &str,
-            leader: &str,
-        ) -> Result<Option<LinkedContextTeam>, NodeLifecycleDispatchError> {
-            self.calls
-                .lock()
-                .unwrap()
-                .push(Call::Lookup(project.into(), leader.into()));
-            Ok(self.team.clone())
-        }
-
-        async fn record_use(
-            &self,
-            _project: &str,
-            _input: &StartInteractiveSessionInput,
-            team: LinkedContextTeam,
-        ) -> Result<(), NodeLifecycleDispatchError> {
-            for skill in team.skills {
-                self.calls
-                    .lock()
-                    .unwrap()
-                    .push(Call::Record(skill.work_item_id, skill.revision));
-            }
-            Ok(())
-        }
-
-        async fn start(
-            &self,
-            input: StartInteractiveSessionInput,
-        ) -> Result<corv::DiscussSessionId, NodeLifecycleDispatchError> {
-            self.calls
-                .lock()
-                .unwrap()
-                .push(Call::Start(input.leader_override));
-            Ok(corv::DiscussSessionId::new())
-        }
-
-        async fn record_session(
-            &self,
-            _project: &str,
-            _flow: FlowId,
-            _execution: FlowExecutionId,
-            _session: corv::DiscussSessionId,
-        ) -> Result<(), NodeLifecycleDispatchError> {
-            self.calls.lock().unwrap().push(Call::Session);
-            Ok(())
-        }
-    }
-
-    fn team_launch_input() -> StartInteractiveSessionInput {
-        StartInteractiveSessionInput {
-            stage: StageIdentity {
-                ticket_id: TicketId("ticket".into()),
-                stage_number: 1,
-            },
-            flow_id: FlowId(Uuid::new_v4()),
-            execution_id: FlowExecutionId(Uuid::new_v4()),
-            config: InteractiveConfig {
-                provider: "provider".into(),
-                subject: Some(CapabilitySubject::Team("base".into())),
-                tooling: Default::default(),
-            },
-            execution_root: "/workspace".into(),
-            leader_override: None,
-        }
-    }
-
-    #[tokio::test]
-    async fn linked_context_is_recorded_before_start_with_custom_leader() {
-        let team = serde_json::from_value(serde_json::json!({
-            "leaderId": "custom", "skills": [{ "workItemId": "item", "revision": 7, "skillId": "skill" }]
-        }))
-        .unwrap();
-        let fake = FakeLaunch {
-            team: Some(team),
-            calls: Mutex::new(Vec::new()),
-        };
-        start_local_team(&fake, "project", "base", team_launch_input())
-            .await
-            .unwrap();
-        assert_eq!(
-            *fake.calls.lock().unwrap(),
-            vec![
-                Call::Lookup("project".into(), "base".into()),
-                Call::Record("item".into(), 7),
-                Call::Start(Some("custom".into())),
-                Call::Session,
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn no_link_starts_base_team_without_context_evidence() {
-        let fake = FakeLaunch {
-            team: None,
-            calls: Mutex::new(Vec::new()),
-        };
-        start_local_team(&fake, "project", "base", team_launch_input())
-            .await
-            .unwrap();
-        assert_eq!(
-            *fake.calls.lock().unwrap(),
-            vec![Call::Lookup("project".into(), "base".into()), Call::Start(None),]
         );
     }
 

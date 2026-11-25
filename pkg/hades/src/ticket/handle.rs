@@ -27,7 +27,6 @@ pub(super) async fn new(
     bus_context: BusRpcContext,
     publisher: ServicePublisher<dyn TicketSudoService>,
     registrations: NodeRegistrationSupply,
-    workshop: ServiceReader<dyn crate::workshop::WorkshopSudoService>,
     readers: ServiceReaders,
 ) -> TicketGeneratedHandler<YachBroadcast, TicketBroadcast> {
     let flow_events = bus.subscribe();
@@ -59,8 +58,6 @@ pub(super) async fn new(
     tokio::spawn(super::decisions::listen(gate_events, sequence_tx.clone()));
     registrations.push(super::interactive_node::registration(
         service.clone(),
-        bus_context.clone(),
-        workshop,
         readers.project.clone(),
     ));
     tokio::spawn(run_actor(Actor::new(

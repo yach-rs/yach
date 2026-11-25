@@ -9,7 +9,7 @@ use tokio::sync::oneshot;
 
 use super::{ActiveTiming, Composer, ComposerEvent, ComposerImage, TimingProbe};
 use crate::chat::view_model::{AcknowledgedUserTurn, turn_ended_after_dispatch};
-use hermes::{BridgeError, SessionPhase};
+use hermes::{BridgeError, SessionPhase, SessionSnapshot};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct QueuePresentation {
@@ -275,7 +275,7 @@ impl Composer {
     pub(super) fn turn_busy(&self) -> bool {
         let Some(session) = self
             .bridge
-            .session_snapshot(self.session_id)
+            .read_session(self.session_id, SessionSnapshot::without_events)
             .ok()
             .flatten()
             .filter(|session| !session.is_inspector)

@@ -56,12 +56,6 @@ impl DocumentsActor {
             DocumentsRequestPayload::GetTicketBundle { ticket_id } => Ok(DocumentsResponse::TicketBundleRetrieved {
                 bundle: self.get_ticket_bundle(ticket_id).await?,
             }),
-            DocumentsRequestPayload::GetProjectBundleMatrix { .. } => Err(DocumentsError::ChannelReceive),
-            DocumentsRequestPayload::ResolvedProjectBundleMatrix { tickets } => {
-                Ok(DocumentsResponse::ProjectBundleMatrixRetrieved {
-                    rows: self.get_project_bundle_matrix(tickets).await?,
-                })
-            }
             DocumentsRequestPayload::GetTicketDocument { ticket_id, document_id } => {
                 Ok(DocumentsResponse::TicketDocumentRetrieved {
                     document: self.get_ticket_document(ticket_id, document_id).await?,
@@ -86,58 +80,32 @@ impl DocumentsActor {
                 let result = self.file_document(*payload, attribution).await;
                 self.finish_filing(ticket_id, result).await
             }
-            DocumentsRequestPayload::ListBundleSchemas {} => Ok(DocumentsResponse::BundleSchemasListed {
-                schemas: self.list_schemas().await?,
+            DocumentsRequestPayload::ListWorkbookSchemas {} => Ok(DocumentsResponse::WorkbookSchemasListed {
+                schemas: self.list_workbook_schemas().await?,
             }),
-            DocumentsRequestPayload::GetBundleSchema { schema_id } => {
-                let (schema, revisions) = self.get_schema(schema_id).await?;
-                Ok(DocumentsResponse::BundleSchemaRetrieved { schema, revisions })
+            DocumentsRequestPayload::GetWorkbookSchema { schema_id } => {
+                let (schema, revisions) = self.get_workbook_schema(schema_id).await?;
+                Ok(DocumentsResponse::WorkbookSchemaRetrieved { schema, revisions })
             }
-            DocumentsRequestPayload::ListBundleSchemaAttachments {} => {
-                Ok(DocumentsResponse::BundleSchemaAttachmentsListed {
-                    attachments: self.list_attachments().await?,
-                })
+            DocumentsRequestPayload::ListWorkbookSchemaTemplates {} => {
+                Ok(DocumentsResponse::WorkbookSchemaTemplatesListed { templates: templates() })
             }
-            DocumentsRequestPayload::CheckBundleSchemaEligibility { project_id } => {
-                Ok(DocumentsResponse::BundleSchemaEligibilityChecked {
-                    issues: self.check_eligibility(project_id).await?,
-                })
-            }
-            DocumentsRequestPayload::ListBundleSchemaTemplates {} => {
-                Ok(DocumentsResponse::BundleSchemaTemplatesListed { templates: templates() })
-            }
-            DocumentsRequestPayload::SaveBundleSchema { id, name, slots } => {
-                let schema = self.save_schema(id, name, slots).await?;
+            DocumentsRequestPayload::SaveWorkbookSchema { id, name, entries } => {
+                let schema = self.save_workbook_schema(id, name, entries).await?;
                 let _ = self
                     .broadcasts
-                    .send(DocumentsBroadcast::BundleSchemaCatalogChanged)
+                    .send(DocumentsBroadcast::WorkbookCatalogChanged)
                     .await;
-                Ok(DocumentsResponse::BundleSchemaSaved { schema })
+                Ok(DocumentsResponse::WorkbookSchemaSaved { schema })
             }
-            DocumentsRequestPayload::ApplyBundleSchemaToProject { project_id, schema_id } => {
-                let attachment = self.apply_schema(project_id, schema_id).await?;
-                let _ = self
-                    .broadcasts
-                    .send(DocumentsBroadcast::BundleSchemaCatalogChanged)
-                    .await;
-                Ok(DocumentsResponse::BundleSchemaApplied { attachment })
-            }
-            DocumentsRequestPayload::DetachBundleSchema { project_id } => {
-                self.detach_schema(project_id).await?;
-                let _ = self
-                    .broadcasts
-                    .send(DocumentsBroadcast::BundleSchemaCatalogChanged)
-                    .await;
-                Ok(DocumentsResponse::BundleSchemaDetached {})
-            }
-            DocumentsRequestPayload::SetBundleSchemaArchived { schema_id, archived } => {
-                let schema = self.set_schema_archived(schema_id, archived).await?;
-                let _ = self
-                    .broadcasts
-                    .send(DocumentsBroadcast::BundleSchemaCatalogChanged)
-                    .await;
-                Ok(DocumentsResponse::BundleSchemaArchiveChanged { schema })
-            }
+            DocumentsRequestPayload::ResolveTicketWorkbook {
+                ticket_id,
+                workbook_ids,
+            } => Ok(DocumentsResponse::TicketWorkbookResolved {
+                documents: self
+                    .resolve_ticket_workbook(ticket_id, workbook_ids)
+                    .await?,
+            }),
         }
     }
 

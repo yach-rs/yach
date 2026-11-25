@@ -15,12 +15,12 @@ use turso::transaction::TransactionBehavior;
 use turso::{Connection, Row};
 
 use crate::gate::GatePolicySelection;
+use crate::tasks::StageTaskSetup;
 use crate::ticket::{
     CapabilityStore, CapabilitySubject, ChildSource, CreateTicketInput, EntryStatus, InteractiveConfig,
     LaunchCurrentStageInput, ProjectId, SequenceDefinition, StageDefinition, StageWorkspace, TicketError, TicketId,
     compose_project_chat_tooling, dispatch_create_ticket, dispatch_launch_current_stage,
 };
-use crate::tasks::StageTaskSetup;
 use crate::user::{Researcher, WorkshopRoom};
 use crate::utils::{database::open_local_db, error::YachError};
 
@@ -350,6 +350,8 @@ pub async fn bootstrap_nudges(
         permission_set_ids: Vec::new(),
         task: StageTaskSetup::Unconfigured,
         workspace: StageWorkspace::User,
+        workbook: None,
+        global_workbooks: Vec::new(),
     };
     for (key, title) in nudges {
         let created = dispatch_create_ticket(
@@ -542,7 +544,15 @@ async fn ensure_session(spec: SessionSpec<'_>) -> Result<ScopeSession, YachError
         return Ok(result);
     }
 
-    match dispatch_load_session(context, LoadSessionInput { discuss_session_id: id }).await {
+    match dispatch_load_session(
+        context,
+        LoadSessionInput {
+            discuss_session_id: id,
+            page: None,
+        },
+    )
+    .await
+    {
         Ok(output) if has_provider_session(output.session.acp_session_id.as_deref()) => return Ok(result),
         // Corv's atomic launch checks its worker registry before spawning, so an
         // in-flight connection is retained while an orphaned anchor is retried.

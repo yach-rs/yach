@@ -24,13 +24,12 @@ enum AlbumSlot {
     Bill04,
 }
 
-const ALBUM: [AlbumSlot; 10] = [
+const ALBUM: [AlbumSlot; 9] = [
     AlbumSlot::Bill01,
     AlbumSlot::Bill02s,
     AlbumSlot::Bill02r,
     AlbumSlot::Bill02c,
     AlbumSlot::Workshop(0),
-    AlbumSlot::Workshop(1),
     AlbumSlot::Workshop(2),
     AlbumSlot::Workshop(3),
     AlbumSlot::Workshop(4),
@@ -56,7 +55,6 @@ impl AlbumSlot {
             Self::Bill02r => Some(BillNumber::Bill02r),
             Self::Bill02c => Some(BillNumber::Bill02c),
             Self::Workshop(0) => Some(BillNumber::Bill03Stages),
-            Self::Workshop(1) => Some(BillNumber::Bill03Routines),
             Self::Workshop(2) => Some(BillNumber::Bill03Publication),
             Self::Workshop(3) => Some(BillNumber::Bill03Context),
             Self::Workshop(4) => Some(BillNumber::Bill03Terrain),
@@ -360,8 +358,8 @@ impl AllBills {
         match group {
             RowGroup::First => &ALBUM[0..1],
             RowGroup::Second => &ALBUM[1..4],
-            RowGroup::Workshop => &ALBUM[4..9],
-            RowGroup::Last => &ALBUM[9..10],
+            RowGroup::Workshop => &ALBUM[4..8],
+            RowGroup::Last => &ALBUM[8..9],
         }
     }
 }

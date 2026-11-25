@@ -6,3 +6,7 @@ pub(crate) const AGENT_PROJECT_HAS_NO_VAULT: &str = "Built-in agent projects hav
 pub(crate) const GAP_VAULT_MISSING: &str = "The project vault is unavailable.";
 pub(crate) const PROMOTION_SAME_VAULT: &str = "Choose a different destination vault.";
 pub(crate) const PROMOTION_KNOWLEDGE: &str = "The vault note could not be promoted.";
+pub(crate) const WORKBOOK_NOT_FOUND: &str = "The workbook no longer exists.";
+pub(crate) const WORKBOOK_NAME_REQUIRED: &str = "A workbook needs a name.";
+pub(crate) const WORKBOOK_DOC_OUTSIDE_VAULTS: &str = "Docs must be files inside a vault Yach knows.";
+pub(crate) const WORKBOOK_EXEMPLAR_OUTSIDE_REPO: &str = "Exemplars must be files inside the project's repository.";

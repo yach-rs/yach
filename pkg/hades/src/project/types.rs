@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aves::auth::{AvesAuthError, MachineIssuerId};
@@ -181,11 +182,11 @@ pub struct Project {
 #[serde(rename_all = "camelCase")]
 pub struct ProjectLocalBinding {
     pub root: Option<PathBuf>,
-    /// Machine-local logo selection, never serialized.
+    /// The machine-local logo as PNG bytes held in the database, never serialized.
     #[serde(skip)]
     #[specta(skip)]
     #[schemars(skip)]
-    pub logo: Option<PathBuf>,
+    pub logo: Option<Arc<[u8]>>,
 }
 
 /// The authorized local repository for a ticket publication.
@@ -422,6 +423,18 @@ pub enum ProjectError {
     /// The selected vault path is outside the authorized project root.
     #[error("{}", crate::labels::project::INVALID_VAULT_ROOT)]
     InvalidVaultRoot,
+    /// The project workbook does not exist.
+    #[error("{}", crate::labels::project::WORKBOOK_NOT_FOUND)]
+    WorkbookNotFound,
+    /// A project workbook needs a name.
+    #[error("{}", crate::labels::project::WORKBOOK_NAME_REQUIRED)]
+    WorkbookNameRequired,
+    /// A workbook doc is not a file inside a known vault.
+    #[error("{}", crate::labels::project::WORKBOOK_DOC_OUTSIDE_VAULTS)]
+    WorkbookDocOutsideVaults,
+    /// A workbook exemplar is not a file inside the project's repository.
+    #[error("{}", crate::labels::project::WORKBOOK_EXEMPLAR_OUTSIDE_REPO)]
+    WorkbookExemplarOutsideRepo,
     /// The project is not locally owned and rooted.
     #[error("Only the local project owner can enable sharing")]
     SharingNotOwner,
@@ -636,12 +649,9 @@ pub enum ProjectError {
     /// The chosen logo is unavailable or is not a regular file.
     #[error("The selected logo is not an accessible file")]
     LogoUnavailable,
-    /// The chosen logo resolves outside the authorized project root.
-    #[error("The selected logo is outside the project directory")]
-    LogoOutsideRoot,
-    /// The chosen logo path cannot be stored as UTF-8.
-    #[error("The selected logo is not an accessible file")]
-    LogoInvalidEncoding,
+    /// A ticket order names the same ticket more than once.
+    #[error("A ticket cannot appear twice in the project's order.")]
+    DuplicateTicketOrder,
     /// The selected repository's HEAD does not descend from the recorded base.
     #[error("The selected repository does not descend from this project's known base.")]
     RootDivergent,
@@ -789,6 +799,10 @@ impl ProjectError {
             Self::ContextUnavailable => "context_unavailable",
             Self::AgentProjectHasNoVault => "agent_project_has_no_vault",
             Self::GapVaultMissing => "gap_vault_missing",
+            Self::WorkbookNotFound => "workbook_not_found",
+            Self::WorkbookNameRequired => "workbook_name_required",
+            Self::WorkbookDocOutsideVaults => "workbook_doc_outside_vaults",
+            Self::WorkbookExemplarOutsideRepo => "workbook_exemplar_outside_repo",
             Self::InvalidFrontmatter => "invalid_frontmatter",
             Self::InvalidVaultRoot => "invalid_vault_root",
             Self::SharingNotOwner => "sharing_not_owner",
@@ -849,8 +863,7 @@ impl ProjectError {
             Self::RootUnavailable(_) => "project_root_unavailable",
             Self::LocalRootMissing => "project_local_root_missing",
             Self::LogoUnavailable => "project_logo_unavailable",
-            Self::LogoOutsideRoot => "project_logo_outside_root",
-            Self::LogoInvalidEncoding => "project_logo_invalid_encoding",
+            Self::DuplicateTicketOrder => "project_duplicate_ticket_order",
             Self::RootDivergent => "project_root_divergent",
             Self::NothingToCheckOut => "nothing_to_check_out",
             Self::InvalidRoot => "invalid_project_root",

@@ -91,8 +91,8 @@ impl DocumentsActor {
         drop(rows);
         match pin.as_deref() {
             Some("pinned") => (),
-            Some("unavailable") => return Err(DocumentsError::SchemaUnavailable),
-            _ => return Err(DocumentsError::NoSchemaSlots),
+            Some("unavailable") => return Err(DocumentsError::WorkbookUnavailable),
+            _ => return Err(DocumentsError::NoWorkbookEntries),
         }
         let mut rows = tx.query(SLOT, (ticket, kind.as_str())).await?;
         let row = rows.next().await?.ok_or(DocumentsError::UnknownSlot)?;
@@ -119,7 +119,10 @@ impl DocumentsActor {
         } else {
             if repeats == 0 {
                 let mut rows = tx.query(COUNT, (ticket, kind.as_str())).await?;
-                let row = rows.next().await?.ok_or(DocumentsError::NoSchemaSlots)?;
+                let row = rows
+                    .next()
+                    .await?
+                    .ok_or(DocumentsError::NoWorkbookEntries)?;
                 if row.get::<i64>(0)? != 0 {
                     return Err(DocumentsError::SlotNotRepeatable);
                 }

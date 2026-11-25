@@ -4,13 +4,14 @@ use uuid::Uuid;
 
 use super::actor::DocumentsActor;
 use super::types::{
-    BundleMatrixCell, BundleMatrixRow, BundleMatrixSlot, BundlePinState, BundleSlot, BundleSlotRead, DocumentId,
-    DocumentSnapshot, DocumentSummary, DocumentVersion, DocumentsError, TicketBundle, TicketDocument,
+    BundlePinState, DocumentId, DocumentSnapshot, DocumentSummary, DocumentVersion, DocumentsError, FiledDocumentText,
+    TicketBundle, TicketDocument, WorkbookEntry, WorkbookEntryRead,
 };
 use crate::ticket::TicketId;
 use crate::utils::database::open_local_db;
 
-const PIN: &str = include_str!("queries/filing_pin.sql");
+const PIN: &str = include_str!("queries/reads_pin.sql");
+const FILED_TEXT: &str = include_str!("queries/reads_filed_text.sql");
 const SLOTS: &str = include_str!("queries/reads_slots.sql");
 const DOCUMENTS: &str = include_str!("queries/reads_documents.sql");
 const DOCUMENT: &str = include_str!("queries/reads_document.sql");
@@ -36,42 +37,6 @@ fn summary(row: &Row) -> Result<(String, DocumentSummary), DocumentsError> {
 }
 
 impl DocumentsActor {
-    pub(super) async fn get_project_bundle_matrix(
-        &self,
-        tickets: Vec<(TicketId, String)>,
-    ) -> Result<Vec<BundleMatrixRow>, DocumentsError> {
-        let mut rows = Vec::with_capacity(tickets.len());
-        for (ticket_id, title) in tickets {
-            let bundle = self.get_ticket_bundle(ticket_id.clone()).await?;
-            let slots = bundle
-                .slots
-                .into_iter()
-                .map(|slot| BundleMatrixSlot {
-                    slot: slot.slot,
-                    cells: slot
-                        .documents
-                        .into_iter()
-                        .map(|document| BundleMatrixCell {
-                            document_id: document.document_id,
-                            current_version: document.current_version,
-                            filer_agent: document.filer_agent,
-                            filer_provider: document.filer_provider,
-                            updated_at: document.updated_at,
-                            size_estimate: document.size_estimate,
-                        })
-                        .collect(),
-                })
-                .collect();
-            rows.push(BundleMatrixRow {
-                ticket_id,
-                title,
-                pin_state: bundle.pin_state,
-                slots,
-                estimated_total: bundle.estimated_total,
-            });
-        }
-        Ok(rows)
-    }
     pub(super) async fn get_ticket_document(
         &self,
         ticket_id: TicketId,
@@ -126,28 +91,55 @@ impl DocumentsActor {
         let first = snapshots.pop().ok_or(DocumentsError::DocumentNotFound)?;
         Ok((first, compare))
     }
+    /// The current text of every document filed in the ticket's workbook, when one of `workbook_ids` is it.
+    pub(super) async fn resolve_ticket_workbook(
+        &self,
+        ticket_id: TicketId,
+        workbook_ids: Vec<Uuid>,
+    ) -> Result<Vec<FiledDocumentText>, DocumentsError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let mut documents = Vec::new();
+        for id in workbook_ids {
+            let mut rows = connection
+                .query(FILED_TEXT, (ticket_id.0.as_str(), id.to_string()))
+                .await?;
+            while let Some(row) = rows.next().await? {
+                documents.push(FiledDocumentText {
+                    kind: row.get(0)?,
+                    title: row.get(1)?,
+                    content: row.get(2)?,
+                });
+            }
+            if !documents.is_empty() {
+                break;
+            }
+        }
+        Ok(documents)
+    }
+
     pub(super) async fn get_ticket_bundle(&self, ticket_id: TicketId) -> Result<TicketBundle, DocumentsError> {
         let database = open_local_db(&self.config_dir).await?;
         let connection = connect_database(&database).await?;
         let mut rows = connection.query(PIN, (ticket_id.0.as_str(),)).await?;
-        let state = rows
-            .next()
-            .await?
-            .map(|row| row.get::<String>(0))
-            .transpose()?;
+        let (state, workbook_id) = match rows.next().await? {
+            Some(row) => (Some(row.get::<String>(0)?), row.get::<Option<String>>(1)?),
+            None => (None, None),
+        };
         drop(rows);
+        let workbook_id = workbook_id.and_then(|id| Uuid::parse_str(&id).ok());
         let pin_state = match state.as_deref() {
             None | Some("unattached") => BundlePinState::Unattached,
             Some("unavailable") => BundlePinState::Unavailable,
             Some("pinned") => BundlePinState::Pinned,
-            _ => return Err(DocumentsError::SchemaUnavailable),
+            _ => return Err(DocumentsError::WorkbookUnavailable),
         };
         let mut slots = Vec::new();
         if pin_state == BundlePinState::Pinned {
             let mut rows = connection.query(SLOTS, (ticket_id.0.as_str(),)).await?;
             while let Some(row) = rows.next().await? {
-                slots.push(BundleSlotRead {
-                    slot: BundleSlot {
+                slots.push(WorkbookEntryRead {
+                    slot: WorkbookEntry {
                         kind: row.get(0)?,
                         enabled: row.get::<i64>(1)? != 0,
                         description: row.get(2)?,
@@ -170,6 +162,7 @@ impl DocumentsActor {
             }
         }
         Ok(TicketBundle {
+            workbook_id,
             pin_state,
             slots,
             other,

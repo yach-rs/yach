@@ -692,6 +692,7 @@ async fn read_ticket_on(
     let state = serde_json::from_str(&row.get::<String>(3)?)?;
     let current_stage = u32::try_from(row.get::<i64>(4)?).map_err(|_| TicketError::StageNumberInvalid)?;
     let work_instruction = row.get(5)?;
+    let closed_at = row.get::<Option<i64>>(6)?;
     let mut rows = connection.query(LIST_STAGES, (id.0.as_str(),)).await?;
     let mut entries = Vec::new();
     while let Some(row) = rows.next().await? {
@@ -757,6 +758,7 @@ async fn read_ticket_on(
         state,
         current_stage,
         entries,
+        closed_at,
     })
 }
 

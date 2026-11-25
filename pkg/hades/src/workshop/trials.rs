@@ -1,7 +1,7 @@
 //! Trial execution and terminal policy.
 
 use std::error::Error as StdError;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::str::FromStr;
 
 use async_trait::async_trait;
@@ -22,12 +22,8 @@ use turso::Connection;
 use uuid::{Error as UuidError, Uuid};
 
 use super::actor::Actor;
-use super::apply::ApplyFailure;
 use super::messages::WorkshopResponse;
-use super::trials_context::{ContextFailure, ContextLaunch};
-use super::types::{
-    ComparisonOutcome, ContextPayload, RoomPayload, TrialBaseline, TrialRow, TrialSource, TrialStatus, WorkshopError,
-};
+use super::types::{ComparisonOutcome, RoomPayload, TrialBaseline, TrialRow, TrialSource, TrialStatus, WorkshopError};
 use crate::project::delegation::DelegationRecord;
 use crate::project::workspace::{
     HandedOverProjectRoot, WorkspaceCancelMode, WorkspaceError, WorkspaceIntentSource, WorkspaceOwner,
@@ -56,11 +52,6 @@ pub(super) struct TrialIntent {
     pub(super) trial_id: String,
 }
 
-/// A failure while materializing a Context trial's skill or team, retaining the apply failure.
-#[derive(Debug, Error)]
-#[error("Workshop trial operation failed")]
-pub(super) struct ContextMaterializationError(pub(super) ApplyFailure);
-
 /// Failures from services and preparation steps used to run a trial.
 #[derive(Debug, Error)]
 pub(super) enum TrialRuntimeError {
@@ -88,16 +79,6 @@ pub(super) enum TrialRuntimeError {
     /// The trial runtime does not provide the requested publication operation.
     #[error("Workshop trial operation failed")]
     Unavailable,
-    /// Context preparation or session start failed, optionally retaining its underlying source.
-    #[error("Workshop trial operation failed")]
-    Context {
-        failure: ContextFailure,
-        #[source]
-        source: Option<Box<dyn StdError + Send + Sync>>,
-    },
-    /// Context skill or team materialization failed with an apply failure.
-    #[error("Workshop trial operation failed")]
-    ContextMaterialization(#[source] ContextMaterializationError),
     /// Terrain baseline, project, or delegation work failed; the source may be unavailable.
     #[error("Workshop trial operation failed")]
     Terrain {
@@ -115,13 +96,6 @@ pub(super) enum TrialRuntimeError {
 }
 
 impl TrialRuntimeError {
-    pub(super) fn context<E: StdError + Send + Sync + 'static>(failure: ContextFailure, source: E) -> Self {
-        Self::Context {
-            failure,
-            source: Some(Box::new(source)),
-        }
-    }
-
     fn terrain<E: StdError + Send + Sync + 'static>(rejected: bool, source: E) -> Self {
         Self::Terrain {
             rejected,
@@ -138,27 +112,6 @@ pub(super) struct PublicationExecution {
 
 #[async_trait]
 pub(super) trait TrialRuntime: Send + Sync {
-    // --- context trial (subtask 06) ---
-    async fn context_prepare(
-        &self,
-        _trial: Uuid,
-        _payload: &ContextPayload,
-    ) -> Result<ContextLaunch, TrialRuntimeError> {
-        Err(TrialRuntimeError::Context {
-            failure: ContextFailure::Unavailable,
-            source: None,
-        })
-    }
-    async fn context_start(
-        &self,
-        _launch: &ContextLaunch,
-        _root: PathBuf,
-    ) -> Result<corv::DiscussSessionId, TrialRuntimeError> {
-        Err(TrialRuntimeError::Context {
-            failure: ContextFailure::StartFailed,
-            source: None,
-        })
-    }
     async fn terrain_definition(&self, _baseline: &TrialBaseline) -> Result<FlowDefinition, TrialRuntimeError> {
         Err(TrialRuntimeError::Terrain {
             rejected: false,
@@ -216,90 +169,17 @@ pub(super) trait TrialRuntime: Send + Sync {
 }
 
 pub(super) struct BusTrialRuntime {
-    config_dir: PathBuf,
     context: BusRpcContext,
     project: aves::runtime::ServiceReader<dyn ProjectSudoService>,
 }
 
 impl BusTrialRuntime {
-    pub(super) fn new(
-        config_dir: PathBuf,
-        context: BusRpcContext,
-        project: aves::runtime::ServiceReader<dyn ProjectSudoService>,
-    ) -> Self {
-        Self {
-            config_dir,
-            context,
-            project,
-        }
+    pub(super) fn new(context: BusRpcContext, project: aves::runtime::ServiceReader<dyn ProjectSudoService>) -> Self {
+        Self { context, project }
     }
 }
-
 #[async_trait]
 impl TrialRuntime for BusTrialRuntime {
-    // --- context trial (subtask 06) ---
-    async fn context_prepare(&self, trial: Uuid, payload: &ContextPayload) -> Result<ContextLaunch, TrialRuntimeError> {
-        let project = self
-            .project
-            .get()
-            .ok_or(TrialRuntimeError::Context {
-                failure: ContextFailure::Unavailable,
-                source: None,
-            })?
-            .ensure_researcher_project(crate::project::EnsureResearcherProjectInput {
-                room: super::types::WorkshopRoom::Context,
-            })
-            .await
-            .map_err(|error| TrialRuntimeError::context(ContextFailure::Unavailable, error))?
-            .project;
-        let root = project
-            .local_root()
-            .map_err(|error| TrialRuntimeError::context(ContextFailure::Unavailable, error))?
-            .to_path_buf();
-        let sonya = crate::project::ensure_sonya_project(&self.config_dir)
-            .await
-            .map_err(|error| TrialRuntimeError::context(ContextFailure::Unavailable, error))?;
-        let provider = crate::project::project_sonya_provider(&self.config_dir, &sonya.id)
-            .await
-            .map_err(|error| TrialRuntimeError::context(ContextFailure::Unavailable, error))?
-            .filter(|value| !value.is_empty())
-            .ok_or(TrialRuntimeError::Context {
-                failure: ContextFailure::Unavailable,
-                source: None,
-            })?;
-        let skill = super::context_materialize::ensure_trial_context_skill(&self.context, &trial.to_string(), payload)
-            .await
-            .map_err(|failure| TrialRuntimeError::ContextMaterialization(ContextMaterializationError(failure)))?;
-        let leader = super::context_materialize::ensure_trial_context_team(&self.context, &trial.to_string(), &skill)
-            .await
-            .map_err(|failure| TrialRuntimeError::ContextMaterialization(ContextMaterializationError(failure)))?;
-        Ok(ContextLaunch {
-            project_id: project.id,
-            root,
-            provider,
-            leader,
-        })
-    }
-
-    async fn context_start(
-        &self,
-        launch: &ContextLaunch,
-        root: PathBuf,
-    ) -> Result<corv::DiscussSessionId, TrialRuntimeError> {
-        let id = corv::DiscussSessionId::new();
-        let jwt = self
-            .context
-            .jwt()
-            .map_err(|error| TrialRuntimeError::context(ContextFailure::StartFailed, error))?;
-        let sender = self
-            .context
-            .bus_sender()
-            .map_err(|error| TrialRuntimeError::context(ContextFailure::StartFailed, error))?;
-        corv::send_new_session(jwt, &sender, super::trials_context::session_input(launch, root, id))
-            .await
-            .map_err(|error| TrialRuntimeError::context(ContextFailure::StartFailed, error))?;
-        Ok(id)
-    }
     async fn terrain_definition(&self, baseline: &TrialBaseline) -> Result<FlowDefinition, TrialRuntimeError> {
         let id = Uuid::parse_str(&baseline.execution_id).map_err(|error| TrialRuntimeError::terrain(true, error))?;
         let detail = dispatch_get_execution_detail(
@@ -600,7 +480,7 @@ pub(super) async fn run_trial(
     let row = load_trial(&connection, trial_id)
         .await?
         .ok_or(WorkshopError::NotFound)?;
-    if row.status != TrialStatus::Pending {
+    if matches!(&row.payload, RoomPayload::Tasks(_)) || row.status != TrialStatus::Pending {
         return Err(WorkshopError::InvalidTransition);
     }
     let payload = row.payload.clone();
@@ -624,13 +504,6 @@ pub(super) async fn run_trial(
             .await?
             .ok_or(WorkshopError::NotFound);
     }
-    // --- context trial (subtask 06) ---
-    if let RoomPayload::Context(context) = &payload {
-        super::trials_context::run(&connection, runtime, broadcasts, trial_id, context).await?;
-        return load_trial(&connection, trial_id)
-            .await?
-            .ok_or(WorkshopError::NotFound);
-    }
     if let RoomPayload::Publication(payload) = payload {
         super::trials_publication::run(&connection, runtime, broadcasts, trial_id, row.source.as_ref(), payload)
             .await?;
@@ -645,7 +518,7 @@ pub(super) async fn run_trial(
             Err(_) => return Err(WorkshopError::StageTrialNeedsOneStage),
         },
         RoomPayload::Tasks(payload) => (payload.definition, task_pulse(&payload.schedule)?),
-        RoomPayload::Publication(_) | RoomPayload::Context(_) | RoomPayload::Terrain(_) => {
+        RoomPayload::Publication(_) | RoomPayload::Terrain(_) => {
             return Err(WorkshopError::TrialRoomNotSupported);
         }
     };

@@ -631,7 +631,6 @@ mod tests {
             base_commit: "a".repeat(40),
             interactive_launch: None,
             interactive_subject: None,
-            context: None,
             session_name: None,
             transfer_grants: vec![],
             definition: FlowDefinition {

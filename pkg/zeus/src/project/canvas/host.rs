@@ -16,10 +16,11 @@ use hades::project::canvas::{
     CanvasBlock, CanvasBuiltins, CanvasSession, CanvasSurface, ProjectCanvasContext, project_change_map,
 };
 use hades::project::{
-    CanvasTab, GetProjectCanvasContextInput, ProjectFlyoverSection, ResolveCanvasScriptInput, ResolvedCanvasScript,
-    ScriptSurface, dispatch_get_project_canvas_context, dispatch_resolve_canvas_script,
+    CanvasTab, ProjectFlyoverSection, ResolveCanvasScriptInput, ResolvedCanvasScript, ScriptSurface,
+    dispatch_resolve_canvas_script,
 };
 use hades::ticket::ProjectId;
+use hermes::Scope;
 use {crate::project::canvas::CanvasEvent, crate::project::canvas::CanvasHost, crate::project::canvas::CanvasView};
 
 struct ProjectCapability;
@@ -38,10 +39,6 @@ enum Body {
 pub(crate) enum ProjectCanvasEvent {
     ExecuteCommand(&'static str, CommandContext),
     AskSonya(String),
-    /// The canvas finished resolving; `populated` is false when it has no script or failed to load.
-    Resolved {
-        populated: bool,
-    },
 }
 
 /// What a project canvas shows: an agent-written script slot, or Yach's own change map.
@@ -64,6 +61,8 @@ pub(crate) struct ProjectCanvas {
     /// The stored context this canvas last drew, to tell a real change from an unrelated store notification.
     shown: Option<Arc<ProjectCanvasContext>>,
     store_observer: Option<Subscription>,
+    /// False while the owning page is kept for a later visit; an inactive canvas asks the store for nothing.
+    active: bool,
 }
 
 impl EventEmitter<ProjectCanvasEvent> for ProjectCanvas {}
@@ -111,7 +110,12 @@ impl ProjectCanvas {
             subscription: None,
             shown: None,
             store_observer: None,
+            active: true,
         }
+    }
+
+    pub(crate) fn set_active(&mut self, active: bool) {
+        self.active = active;
     }
 
     /// Shows the project's shared context from the project store, re-running only the script for this width.
@@ -120,12 +124,13 @@ impl ProjectCanvas {
         if self.width <= 0.0 {
             return;
         }
-        let store = ProjectStore::global(cx);
-        if self.store_observer.is_none()
-            && let Some(store) = &store
-        {
-            self.store_observer = Some(cx.observe(store, |view, store, cx| {
-                let latest = store.read(cx).canvas_context(&view.project_id.0);
+        if self.store_observer.is_none() {
+            // The canvas follows its own project's unit, so another project's changes never reach it.
+            self.store_observer = ProjectStore::watch_project(&self.project_id.0, cx, |view: &mut Self, cx| {
+                if !view.active {
+                    return;
+                }
+                let latest = view.domains.store.canvas_context(&view.project_id.0);
                 let changed = match (&latest, &view.shown) {
                     (Some(Ok(latest)), Some(shown)) => !Arc::ptr_eq(latest, shown),
                     (Some(_), None) => true,
@@ -134,57 +139,53 @@ impl ProjectCanvas {
                 if changed {
                     view.refresh(cx);
                 }
-            }));
+            });
         }
-        // Without a store (isolated views) the context is read directly, as one request.
-        let stored = match &store {
-            Some(store) => match store.read(cx).canvas_context(&self.project_id.0) {
-                Some(Ok(context)) => Some(context),
-                Some(Err(())) => {
-                    self.failed = true;
-                    cx.emit(ProjectCanvasEvent::Resolved { populated: false });
-                    cx.notify();
-                    return;
-                }
-                None => return,
-            },
-            None => None,
+        let stored = match self.domains.store.canvas_context(&self.project_id.0) {
+            Some(Ok(context)) => context,
+            Some(Err(())) => {
+                self.failed = true;
+                cx.notify();
+                return;
+            }
+            None => return,
         };
-        self.shown = stored.clone();
+        self.shown = Some(stored.clone());
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
-        let requests = self.domains.requests.clone();
+        let store = self.domains.store.clone();
         let id = self.project_id.0.clone();
         let source = self.source;
         let width = self.width;
         let task = self.domains.runtime.spawn(async move {
-            let context = match stored {
-                Some(context) => (*context).clone(),
-                None => {
-                    dispatch_get_project_canvas_context(
-                        &requests,
-                        GetProjectCanvasContextInput { project_id: id.clone() },
-                    )
-                    .await
-                    .map_err(|_| ())?
-                    .context
-                }
-            };
+            let context = (*stored).clone();
             let ProjectCanvasSource::Script { tab, surface } = source else {
                 return Ok::<_, ()>((context, None));
             };
-            let script = dispatch_resolve_canvas_script(
-                &requests,
-                ResolveCanvasScriptInput {
-                    project_id: Some(id),
-                    tab,
-                    surface,
-                    width,
-                },
-            )
-            .await
-            .map_err(|_| ())?
-            .result;
+            // One held script per tab, surface and width; a change to the project's scripts asks for it again.
+            let mut key = script_key(tab, surface).to_owned();
+            key.push('@');
+            key.push_str(&width.to_string());
+            let script = store
+                .query(Scope::Project, &id, &key, |requests| {
+                    let project_id = Some(id.clone());
+                    async move {
+                        dispatch_resolve_canvas_script(
+                            &requests,
+                            ResolveCanvasScriptInput {
+                                project_id,
+                                tab,
+                                surface,
+                                width,
+                            },
+                        )
+                        .await
+                    }
+                })
+                .await
+                .map_err(|_| ())?
+                .result
+                .clone();
             Ok((context, Some(script)))
         });
         cx.spawn(async move |weak, cx| {
@@ -204,7 +205,6 @@ impl ProjectCanvas {
                         };
                         let builtins = CanvasBuiltins::for_project(project, visual_surface, width);
                         let context = CommandContext::Project(view.project_id.clone());
-                        let populated = !matches!(resolved, Some(ResolvedCanvasScript::NoScript));
                         let body = match (source, resolved) {
                             (ProjectCanvasSource::Script { tab, surface }, Some(resolved)) => {
                                 Body::Script(match resolved {
@@ -259,12 +259,8 @@ impl ProjectCanvas {
                             view.canvas = Some(canvas);
                         }
                         view.failed = false;
-                        cx.emit(ProjectCanvasEvent::Resolved { populated });
                     }
-                    _ => {
-                        view.failed = true;
-                        cx.emit(ProjectCanvasEvent::Resolved { populated: false });
-                    }
+                    _ => view.failed = true,
                 }
                 cx.notify();
             });

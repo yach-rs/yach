@@ -395,7 +395,6 @@ impl Actor {
                     BillNumber::Bill02r,
                     BillNumber::Bill02c,
                     BillNumber::Bill03Stages,
-                    BillNumber::Bill03Routines,
                     BillNumber::Bill03Publication,
                     BillNumber::Bill03Context,
                     BillNumber::Bill03Terrain,
@@ -1582,6 +1581,9 @@ fn qualifies(kind: DecisionKind, just_do_it: bool) -> bool {
 }
 
 fn grant(state: &mut UserState, number: BillNumber, reason: &str) -> Result<(), UserError> {
+    if number == BillNumber::Bill03Routines {
+        return Err(UserError::InvalidInput);
+    }
     let unlock = number.unlock();
     let already_granted = match unlock {
         BillUnlock::View(view) => state.unlocked_views.contains(&view),

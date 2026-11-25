@@ -480,8 +480,13 @@ impl Composer {
         let generation = match self.agent_admission {
             Some(None) => return false,
             Some(Some(generation)) => generation,
-            None => match self.bridge.session_snapshot(self.session_id).ok().flatten() {
-                Some(session) => session.connection_generation,
+            None => match self
+                .bridge
+                .read_session(self.session_id, |session| session.connection_generation)
+                .ok()
+                .flatten()
+            {
+                Some(generation) => generation,
                 None => return false,
             },
         };

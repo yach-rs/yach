@@ -1,7 +1,7 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AppContext as _, Context, Div, Entity, InteractiveElement as _, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, rems,
+    AppContext as _, Context, Div, Entity, IntoElement as _, ParentElement as _, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _,
@@ -16,7 +16,9 @@ use hades::user::{
     UpdateResponse, UpdateSavedResponseInput, UserError, dispatch_create_saved_response,
     dispatch_delete_saved_response, dispatch_list_saved_responses, dispatch_update_saved_response,
 };
-use {crate::application::theme, crate::components::Button, crate::labels::workshop as labels};
+use {
+    crate::application::theme, crate::components::Button, crate::components::library, crate::labels::workshop as labels,
+};
 
 #[derive(Default)]
 pub(super) struct ResponseState {
@@ -255,46 +257,28 @@ impl WorkshopPage {
 
 pub(super) fn render(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div {
     let state = &page.team.responses;
-    let mut rail = div()
-        .flex()
-        .flex_col()
-        .w(rems(19.0))
-        .flex_shrink_0()
-        .min_w_0()
-        .min_h_0()
-        .border_r_1()
-        .border_color(cx.theme().border);
+    let mut rail = div().flex().flex_col();
     for (index, entry) in state.entries.iter().enumerate() {
         let id = entry.id;
-        let mut row = div()
-            .id(("team-response-entry", index))
-            .w_full()
-            .flex()
-            .flex_col()
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(cx.theme().border);
-        if state.selected == Some(id) {
-            row = row.bg(cx.theme().list_active);
-        }
+        let meta = if entry.source_session.is_some() {
+            labels::TEAM_RESPONSE_SAVED_FROM_CHAT
+        } else {
+            labels::TEAM_RESPONSE_YOURS
+        };
         rail = rail.child(
-            row.child(div().child(entry.name.clone()))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(if entry.source_session.is_some() {
-                            labels::TEAM_RESPONSE_SAVED_FROM_CHAT
-                        } else {
-                            labels::TEAM_RESPONSE_YOURS
-                        }),
-                )
-                .on_click(cx.listener(move |page, _, window, cx| page.select_team_response(id, window, cx))),
+            library::row(
+                ("team-response-entry", index),
+                div().child(entry.name.clone()).into_any_element(),
+                meta,
+                state.selected == Some(id),
+                None,
+                cx,
+            )
+            .on_click(cx.listener(move |page, _, window, cx| page.select_team_response(id, window, cx))),
         );
     }
     if state.entries.is_empty() && !state.loading && state.error.is_none() {
-        rail = rail.child(labels::TEAM_EMPTY);
+        rail = rail.child(library::list_note(labels::TEAM_EMPTY, cx));
     }
     let mut editor = div().flex_1().min_w_0().min_h_0().flex().flex_col().p_3();
     if state.loading {
@@ -418,13 +402,5 @@ pub(super) fn render(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div
     } else {
         editor = editor.child(labels::TEAM_SELECT);
     }
-    div()
-        .flex()
-        .w_full()
-        .flex_1()
-        .min_h_0()
-        .border_1()
-        .border_color(cx.theme().border)
-        .child(rail)
-        .child(editor)
+    library::frame(library::list("team-responses-scroll", rail, cx), editor, cx)
 }

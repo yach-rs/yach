@@ -1,75 +1,56 @@
 ---
 title: 1025 Review Management
-description: Brainstorming for the two lenses on a change — the commit and Yach's record of how it was made — with the canvas blocks, repository read and check evidence they need.
+description: Ticket review requests, findings and decisions, with a review surface on the ticket and a decision sidebar in Chat.
 roadmap_row: oh-yeah
 depends_on: []
 type: guide
-updated: 2026-11-15
+updated: 2026-11-25
 references:
   - PRODUCT.md
   - DESIGN.md
-  - docs/zarchives/early-iterations/orchestration.md
   - docs/product/overview/03.stories/0000-onboarding/oh-yeah.md
 ---
 
-**Roadmap row:** Oh yeah (scoped — the Oh yeah stories ask a person to show the diff, say which checks ran, and hand work to a reviewer with its story attached; until this lands, River's links to the two lenses stay disabled and check results reach a canvas only as slot values an agent wrote).
-
-**Owner:** Yach. The two lenses are screens of the interfaces that open them (the ticket interface `tickets_ui/`, the project page and the project flyover), the canvas blocks belong to the versioned Rhai ↔ Yach canvas API (`canvas/`), and the repository read and the check evidence come from the Project domain's Git and from the record 1002 Ticket system already writes. No new bus domain is proposed.
-
 ## Purpose
 
-Every change in Yach has two lenses: the commit as Git sees it, and Yach's record of how the work was made. The vocabulary names them, the ticket's record holds the second one, and River draws the links — but neither lens has a screen and the links are disabled. This PRD gathers the four things the lenses need: the Diff view and Review view screens and the links that open them; the canvas blocks that let an agent draw the commit graph and a commit's diff; a canvas host function that reads repository files at a commit; and check results that reach the canvas as structured evidence instead of only as values an agent typed.
+A review asks someone to examine work on a ticket. It may reference tasks, workbooks and other reviews. Each review owns its own findings; a parent’s findings are its synthesis, never an automatic roll-up. Users and agents can contribute without creating a special session or flow. Peers on shared tickets have read-only access to reviews in this release. Ordinary agent CRUD operations suffice. Git diff screens, repository reads for canvases and CI evidence reuse are not part of this PRD.
 
-## Requirements
+## Review records
 
-### The two lenses
+| Record | Fields |
+|---|---|
+| Review | `ticket`, `request`, required `result` (`Pending`, `Pass`, `Fail`), optional lists `tasks`, `workbook`, `findings`, and `parent_of`, `requested_at`, optional `finalized_at`. The request identifies the review in both interfaces. Review has no requester or reviewer field. |
+| Finding | `actor`, `title`, `expected`, `actual`, `impact`, `risk`, `evidence`, `decisions`, optional `remediation_task`, `requested_at`, optional `finalized_at`. Impact is the consequence when the defect occurs; risk is the exposure if it stays unfixed. |
+| Decision | `actor`, `decision` (`Fix`, `NoFix`, `Reject`, `Modify`), optional `reason`, `decided_at`. Only `Modify` requires and uses the reason. |
 
-1. **The Diff view shows the change as Git sees it:** the commit, its files and its lines ([DESIGN.md](../../../../../DESIGN.md) vocabulary "Diff view / Review view").
-2. **The Review view shows Yach's record of how the change was made:** sessions, tool calls, checks and decisions, read from the ticket's record — one Parquet file plus its decoding schema per job ([DESIGN.md](../../../../../DESIGN.md) vocabulary "Diff view / Review view"; [ORCH-10h](../../../../zarchives/early-iterations/orchestration.md)).
-3. **The two lenses inspect the same change from different perspectives:** what changed, and how that work happened ([DESIGN.md](../../../../../DESIGN.md) vocabulary "Diff view / Review view").
-4. **Both lenses open where the change is already listed:** River in the project page and in the project flyover's Changes, the ticket's River tab, and a ticket's flow details (1002 Ticket system; 1004 Project system).
-5. **River's disabled links become live:** a selected change in the project River opens its Diff view or its Review view, and the flyover's Changes offers both (1004 Project system).
-6. **A commit that has a record opens its Review view; a commit without one stays a plain Git commit.** The record's Parquet files are added over the commits they landed (1002 Ticket system, Git history requirement; [ORCH-10h](../../../../zarchives/early-iterations/orchestration.md)).
-7. **Both lenses render at the three display levels — full, raw and Git only — and say which.** The fixed header keeps the small badge and its reason; a script's drawing is told the level, and built-ins that were not loaded are missing (1002 Ticket system, Interface (frame); [ORCH-10h](../../../../zarchives/early-iterations/orchestration.md)).
-8. **Neither lens invades the user's disk.** The Diff view reads the repository of the project directory the user handed over; the Review view reads Yach's own record ([PRODUCT.md](../../../../../PRODUCT.md) "Never invade the user's disk"; 1002 Ticket system).
+Findings carry their own attribution and decision history. There is no submission, assignment, round, suggested correction, related-finding or verification record. A finding links at most one remediation task; the task carries the fix instructions.
 
-### Canvas blocks
+## Agent workflow
 
-9. **Two building blocks join the canvas API: a commit graph and a diff,** so an agent-written tab script can draw River's graph and a commit's file diff (1002 Ticket system, Interface (canvas)).
-10. **They are building blocks, not styling:** a script places them and the theme decides how they look; scripts never set colours, fonts or pixel sizes (1002 Ticket system; [DESIGN.md](../../../../../DESIGN.md) "Visual system").
-11. **They ship as part of the versioned canvas link** — the Rhai ↔ Yach canvas API of building blocks, host functions and command calls — and older script sets are upgraded on read to the current version (1002 Ticket system, versioning requirement).
+Lexo is a worked example, not a required workflow. An ordinary session can request independent reviews of the same or different tasks with relevant workbooks. Reviewers add attributed findings, and a reviewer who finds nothing does not invent a finding. When a reviewer reports completion, the supervising agent can finalize the review. An empty review stays Pending until finalized, then becomes Pass. No separate verdict or user approval is required.
 
-### Reading the repository from a canvas
+A supervisor may create a review that references other reviews through `parent_of`. It challenges their evidence and writes only its own findings; child findings and results stay inspectable and do not roll up. The supervisor can adjudicate; the user may take a final pass. `Modify` asks for a revision to the same finding or its remediation instructions. `Reject` dismisses the claim; `NoFix` acknowledges the defect without commissioning work.
 
-12. **A canvas host function reads repository files at a commit.** 1002 Ticket system lists it as out of scope; this PRD owns it (1002 Ticket system, Out of scope).
-13. **It reads only inside the project directory the user handed over,** and never writes to it; it reads nowhere else on the user's disk ([PRODUCT.md](../../../../../PRODUCT.md) "Never invade the user's disk"; 1002 Ticket system).
+Remediation follows the finding actually decided as `Fix`, not every child claim. A new review can examine that remediation task without reopening the original review. That connection is through the task, not `parent_of`. A whole-delivery review can reference the original requirements workbook. Neither review activity nor its result controls a gate.
 
-### Check evidence
+## Chat Reviews sidebar — approved design
 
-14. **Check results reach the canvas as structured evidence,** not only as slot values an agent writes (1002 Ticket system, design detail "Verification evidence (the proposed Prover)").
-15. **The evidence is structured:** the commands or suites and their scope, the results, the diagnostics, the runtime and policy, and the available cache or environment provenance — including incomplete or failed checks (1002 Ticket system, same design detail).
-16. **A pass is never more than it is:** a compile check is not a test, a focused test is not a full suite, and a signed pass proves neither complete correctness nor reproducibility (1002 Ticket system, same design detail).
-17. **What did not run stays visible as a limitation, never as a pass** — a check that was skipped or too costly says so ([Oh yeah stories](../../../overview/03.stories/0000-onboarding/oh-yeah.md), open-source contributor: "the diff and the checks that actually ran").
-18. **CI may reuse a check's evidence only under an explicit trust policy** that binds the actual work, the environment, the producer and the checks, with an independent run as the fallback (1002 Ticket system, same design detail).
-19. **A gate performs no technical work of its own:** no checks, scripts or before/after steps; all verification belongs to the flow before it (1002 Ticket system, Gate domain).
+Reviews opens in Chat’s supplemental rail beside Tasks and Workbooks, not in the transcript. It covers the ticket, not just the current session. The selector identifies each review by its request. Once selected, the upper list pairs every finding title with its reviewer and direct **Fix · No fix · Reject · Modify** buttons. Users need not open evidence before deciding. The pinned lower inspector switches between finding evidence and the full review context: request, tasks, workbooks and child reviews. Selecting a finding is not a decision.
 
-## Out of scope
+| Approved comp | Behavior |
+|---|---|
+| [1 · No review selected](designs/chat-reviews-1-overview.png) | Choose a request; never mix findings across reviews. With no reviews on the ticket, show an empty state and no decision controls. |
+| [2 · Selected, none decided](designs/chat-reviews-2-selected.png) | Keep the request visible, show the undecided findings, and show review context before a finding is selected. |
+| [3 · Mid-sweep](designs/chat-reviews-3-sweep.png) | Keep earlier decisions visible while inspecting another claim’s expected and actual behavior, risk, impact and evidence. |
+| [4 · Modify](designs/chat-reviews-4-modify.png) | Keep the finding and evidence visible. Require a reason; Send records Modify. Cancel leaves the decision and count unchanged. Only Modify asks for text. |
+| [5 · Finalized](designs/chat-reviews-5-final.png) | Show the result separately from progress. Inspect each recorded decision, its actor and the finding’s single optional remediation task. A finalized review with no findings reads **Finalized · Pass — No findings**, distinct from a pending review with no findings yet. |
 
-- The record's storage format and schema fields: 1002 Ticket system.
-- The Workshop's rooms and their researchers (stages, tasks, publication, context, terrain): 1010 Workshop.
-- Publish flows and pushers: 1007 Publishing.
+Counts and names are illustrative. A review starts Pending. An undecided finding or an outstanding Modify keeps it Pending. At finalization, ignore rejected findings: any Fix yields Fail; otherwise the result is Pass, including when there are no findings. Finalization freezes the verdict, findings and decisions; a linked remediation task continues independently. A review result is not a ticket gate decision.
 
-## Decided at implementation
+## Ticket Reviews — approved design
 
-- The Diff and Review views' data shape (1002 Ticket system).
-- The exact Rhai host API for building blocks, built-ins and command calls, including the commit graph, the diff and the repository-read entries (1002 Ticket system).
-- How canvas script sets are upgraded on read between canvas versions (1002 Ticket system).
-- Where check evidence is stored, its schema fields, and how it is bound to the work state it was produced against (1002 Ticket system, record rules).
+[Approved ticket comp: request list and detail](designs/ticket-reviews-list-detail.png)
 
-## Open questions
+Keep the ticket’s review requests visible on the left, identified by request text. Selecting one updates the detail on the right: request and result, reviewed tasks and workbooks, then the review’s own findings, decisions and linked remediation. Source reviews appear separately; their findings are not appended to the selected review.
 
-- Whether the Review view is the view that shows the ticket's whole record, or River does ([ORCH-10b](../../../../zarchives/early-iterations/orchestration.md)).
-- Reading a teammate's records across chains ([ORCH-10f](../../../../zarchives/early-iterations/orchestration.md)).
-- How a check's result becomes evidence: which command output Yach recognises, and what a check it cannot parse shows (1002 Ticket system, where check results reach the canvas only as slot values agents write).
-- Whether the commit graph and the diff are one block or two, and what each draws when the record is missing (Git-only level) (1002 Ticket system, Interface (canvas)).
-- Whether the repository read is limited to the commits the ticket's record names, or also reaches the project's current commit (1002 Ticket system, Out of scope; [PRODUCT.md](../../../../../PRODUCT.md)).
+The ticket surface is for reading what was requested, examined, found and decided, with limited in-place adjudication. It is not a request wizard. Keep a review’s own findings distinct from the child reviews it references. Follow remediation through its task into any subsequent review of that task.

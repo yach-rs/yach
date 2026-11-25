@@ -68,7 +68,6 @@ aves::domain! {
     }
 
     outbound TicketBroadcast => TicketBroadcast {
-        TicketOrderChanged { project_id } => TicketOrderChanged { project_id },
         TicketCreated { ticket_id, project_id } => TicketCreated { ticket_id, project_id },
         TicketChanged { ticket_id } => TicketChanged { ticket_id },
         SessionChanged { session_id } => SessionChanged { session_id },
@@ -137,14 +136,12 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for TicketDomain {
             let gate = facade.reader::<dyn GateSudoService>();
             let discuss = facade.reader::<dyn DiscussStreamingService>();
             let project = facade.reader::<dyn crate::project::ProjectSudoService>();
-            let workshop = facade.reader::<dyn crate::workshop::WorkshopSudoService>();
             let future = handle::new(
                 facade.bus_mut(),
                 config_dir,
                 bus_context,
                 service,
                 registrations,
-                workshop,
                 handle::ServiceReaders { gate, discuss, project },
             );
             Box::pin(async move {

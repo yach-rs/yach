@@ -8,14 +8,12 @@ mod project_patch;
 mod accept;
 // --- links (subtask 07) ---
 mod apply;
-mod apply_context;
 mod apply_publication;
 mod apply_stages;
 mod apply_tasks;
 mod links;
 // --- context delivery (subtask 11) ---
 mod apply_terrain;
-mod context_materialize;
 mod drafts;
 // --- submissions (subtask 04) ---
 mod domain;
@@ -30,14 +28,9 @@ mod trials;
 mod types;
 // --- context trial (subtask 06) ---
 mod observer;
-mod prompts;
-mod trials_context;
 mod trials_publication;
 mod trials_terrain;
 
-pub use context_materialize::{
-    ContextSkillFile, TeamEntry, compose_context_skill_ids, read_context_skill, read_context_teams,
-};
 pub use domain::{WorkshopDomain, WorkshopSudoService};
 pub use messages::DismissSuggestionInput;
 pub use messages::{
@@ -63,10 +56,6 @@ pub(crate) use messages::{WorkshopBroadcast, workshop_operation_descriptors_with
 // --- context delivery (subtask 11) ---
 pub use messages::{AcceptWorkshopTrialInput, RunTrialInput, SwitchWorkInput, UnlinkWorkInput};
 pub use messages::{CheckWorkshopReadinessInput, dispatch_check_workshop_readiness};
-pub(crate) use messages::{GetLinkedContextTeamInput, dispatch_get_linked_context_team};
-pub(crate) use messages::{
-    MaterializeDelegatedContextInput, RecordContextLaunchInput, RecordContextLaunchSessionInput,
-};
 pub use messages::{ProposeWorkshopTrialInput, dispatch_propose_workshop_trial};
 // --- project patch (subtask 13) ---
 pub use messages::{
@@ -76,19 +65,18 @@ pub use messages::{
 pub use trials::trial_supports_acceptance;
 pub(crate) use types::StageNodeKinds;
 pub use types::{
-    AppliedTarget, ApplyFailureReason, ComparisonOutcome, ContextPayload, LinkMode, LinkRow, LinkedContextTeam,
-    LinkedStageSet, MissingInput, ProjectPatch, ProjectPatchRow, ProjectPatchStatus, PublicationBaseline,
-    ROOM_PAYLOAD_VERSION, ReadinessCheck, ReadinessReport, RoomPayload, SchemaPayload, SetPayload, StageDraftRow,
-    StagePayload, StageStep, SuggestionKind, SuggestionRow, SuggestionState, TerrainScope, TrialRow, TrialSource,
-    TrialStatus, WorkItemRow, WorkItemState, WorkshopError,
+    AppliedTarget, ApplyFailureReason, ComparisonOutcome, LinkMode, LinkRow, LinkedStageSet, MissingInput,
+    ProjectPatch, ProjectPatchRow, ProjectPatchStatus, PublicationBaseline, ROOM_PAYLOAD_VERSION, ReadinessCheck,
+    ReadinessReport, RoomPayload, SetPayload, StageDraftRow, StagePayload, StageStep, SuggestionKind, SuggestionRow,
+    SuggestionState, TerrainScope, TrialRow, TrialSource, TrialStatus, WorkItemRow, WorkItemState, WorkshopError,
 };
 
 #[cfg(feature = "qa")]
 use crate::gate::GatePolicySelection;
 #[cfg(feature = "qa")]
-use crate::ticket::{StageWorkspace, qa_single_node};
-#[cfg(feature = "qa")]
 use crate::tasks::StageTaskSetup;
+#[cfg(feature = "qa")]
+use crate::ticket::{StageWorkspace, qa_single_node};
 #[cfg(feature = "qa")]
 use crate::utils::database::open_local_db;
 #[cfg(feature = "qa")]
@@ -109,7 +97,7 @@ const QA_INSERT_TRIAL: &str = include_str!("queries/insert_proposed_trial.sql");
 #[cfg(feature = "qa")]
 const QA_CLAIM_TRIAL: &str = include_str!("queries/claim_trial.sql");
 #[cfg(feature = "qa")]
-const QA_FINISH_TRIAL: &str = include_str!("queries/finish_context_trial_comparison.sql");
+const QA_FINISH_TRIAL: &str = include_str!("queries/finish_trial_comparison.sql");
 #[cfg(feature = "qa")]
 const QA_INSERT_ITEM: &str = include_str!("queries/accept_insert_item.sql");
 #[cfg(feature = "qa")]
@@ -263,5 +251,7 @@ fn qa_stage(name: &str, nodes: &[(&str, &str)]) -> Result<StageStep, WorkshopErr
         permission_set_ids: Vec::new(),
         task: StageTaskSetup::Unconfigured,
         workspace: StageWorkspace::Agent,
+        workbook: None,
+        global_workbooks: Vec::new(),
     })
 }

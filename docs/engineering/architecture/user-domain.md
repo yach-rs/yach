@@ -65,7 +65,7 @@ When `GetUserState` runs, the actor first runs `qualifying_decision` (before ope
 
 **Live + durable.** The broadcast is not durable — a crash between decision and grant could lose the live notification — so the reader runs again on every `GetUserState`. Per source, a missed broadcast or restart does not by itself drop the unlock: each `GetUserState` replays qualifying decisions and grants idempotently (this path has no direct test, see Accepted unresolved). This is Yach-side reconciliation through a new read-only Gate query `ListUnlockCandidates` (added in this work, `pkg/hades/src/gate/queries/unlock_candidates.sql`, paginated by rowid with a fixed limit of 128) and the existing `TicketSudoService::is_just_do_it_stage` reader.
 
-Room Bills (`Bill03*`) are earned by `AwardRoomBill` after Workshop verifies durable evidence. Sonya may also grant them on the user's request, like any other Bill: `grantUnlock` accepts a `Bill03*`, and `grantEverything` grants all nine Bills. See [Workshop room Bills](../concepts/workshop-room-bills.md).
+Active room Bills (`Bill03*`) are earned by `AwardRoomBill` after Workshop verifies durable evidence. Sonya may also grant them on the user's request through `grantUnlock` or `grantEverything`. The former Routines Bill is retained only in saved history and is no longer awarded. See [Workshop room Bills](../concepts/workshop-room-bills.md).
 
 ## Day briefing
 

@@ -1,59 +1,89 @@
 use turso::{Connection, Error as TursoError};
+use uuid::Uuid;
 
-use crate::ticket::{ProjectId, TicketId};
+use super::types::{WorkbookEntry, WorkbookSchemaId};
+use crate::ticket::TicketId;
 
-use super::types::BundleSlot;
-
-const LOOKUP: &str = include_str!("queries/pin_lookup.sql");
 const INSERT_PIN: &str = include_str!("queries/pin_insert.sql");
-const INSERT_SLOT: &str = include_str!("queries/pin_slot.sql");
+const WORKBOOK_ENTRIES: &str = include_str!("queries/pin_workbook_entries.sql");
+const INSERT_SLOT: &str = include_str!("queries/pin_insert_slot.sql");
 
-/// Snapshot the project's bundle schema in the caller's ticket transaction.
+/// Pins the current entries of every workbook the ticket's phases use, merged by kind (the first workbook naming
+/// a kind wins), inside the caller's ticket transaction. A ticket whose phases use none stays unattached; a
+/// workbook that no longer exists or has malformed entries leaves the pin unavailable. An attached ticket
+/// workbook gets its own id, which tasks name to receive its filed documents.
 pub(crate) async fn pin_ticket_bundle(
     tx: &Connection,
     ticket_id: &TicketId,
-    project_id: &ProjectId,
+    workbooks: &[WorkbookSchemaId],
     now: i64,
 ) -> Result<(), TursoError> {
-    let mut rows = tx.query(LOOKUP, (project_id.0.as_str(),)).await?;
-    let attachment = if let Some(row) = rows.next().await? {
-        Some((
-            row.get::<String>(0)?,
-            row.get::<Option<i64>>(1)?,
-            row.get::<Option<String>>(2)?,
-        ))
-    } else {
-        None
+    let mut unique: Vec<WorkbookSchemaId> = Vec::new();
+    for id in workbooks {
+        if !unique.contains(id) {
+            unique.push(*id);
+        }
+    }
+    let Some(first) = unique.first() else {
+        tx.execute(
+            INSERT_PIN,
+            (
+                ticket_id.0.as_str(),
+                "unattached",
+                None::<String>,
+                None::<i64>,
+                now,
+                None::<String>,
+            ),
+        )
+        .await?;
+        return Ok(());
     };
-    drop(rows);
-
-    let (state, schema_id, revision, slots) = match attachment {
-        None => ("unattached", None, None, None),
-        Some((id, revision, json)) => {
-            let slots = json.and_then(|value| serde_json::from_str::<Vec<BundleSlot>>(&value).ok());
-            match (revision, slots) {
-                (Some(revision), Some(slots)) => ("pinned", Some(id), Some(revision), Some(slots)),
-                _ => ("unavailable", Some(id), None, None),
+    let mut entries: Vec<WorkbookEntry> = Vec::new();
+    let mut available = true;
+    for id in &unique {
+        let mut rows = tx.query(WORKBOOK_ENTRIES, (id.0.to_string(),)).await?;
+        let parsed = match rows.next().await? {
+            Some(row) => serde_json::from_str::<Vec<WorkbookEntry>>(&row.get::<String>(0)?).ok(),
+            None => None,
+        };
+        drop(rows);
+        let Some(parsed) = parsed else {
+            available = false;
+            continue;
+        };
+        for entry in parsed {
+            if !entries.iter().any(|existing| existing.kind == entry.kind) {
+                entries.push(entry);
             }
         }
-    };
-    tx.execute(INSERT_PIN, (ticket_id.0.as_str(), state, schema_id, revision, now))
+    }
+    let state = if available { "pinned" } else { "unavailable" };
+    tx.execute(
+        INSERT_PIN,
+        (
+            ticket_id.0.as_str(),
+            state,
+            Some(first.0.to_string()),
+            None::<i64>,
+            now,
+            Some(Uuid::new_v4().to_string()),
+        ),
+    )
+    .await?;
+    for (position, entry) in entries.iter().enumerate() {
+        tx.execute(
+            INSERT_SLOT,
+            (
+                ticket_id.0.as_str(),
+                entry.kind.as_str(),
+                i64::from(entry.enabled),
+                entry.description.as_str(),
+                i64::from(entry.repeats),
+                position as i64,
+            ),
+        )
         .await?;
-    if let Some(slots) = slots {
-        for (position, slot) in slots.into_iter().enumerate() {
-            tx.execute(
-                INSERT_SLOT,
-                (
-                    ticket_id.0.as_str(),
-                    slot.kind,
-                    i64::from(slot.enabled),
-                    slot.description,
-                    i64::from(slot.repeats),
-                    position as i64,
-                ),
-            )
-            .await?;
-        }
     }
     Ok(())
 }

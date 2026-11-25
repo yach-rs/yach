@@ -768,7 +768,7 @@ async fn workshop_bill_award_is_privileged_idempotent_and_does_not_unlock_a_view
 }
 
 #[tokio::test]
-async fn public_unlocks_grant_room_bills_and_grant_everything_opens_every_room() {
+async fn public_unlocks_grant_active_room_bills_but_not_the_retired_routines_bill() {
     let dir = tempdir().unwrap();
     apply_all_migrations(dir.path()).await.unwrap();
     let (_tx, rx) = mpsc::channel(4);
@@ -786,6 +786,15 @@ async fn public_unlocks_grant_room_bills_and_grant_everything_opens_every_room()
     };
     assert!(state.room_unlocked(WorkshopRoom::Stages));
     assert!(!state.room_unlocked(WorkshopRoom::Tasks));
+    assert!(matches!(
+        actor
+            .handle_message(UserRequestPayload::GrantUnlock {
+                bill: BillNumber::Bill03Routines,
+                reason: "User asked Sonya".into(),
+            })
+            .await,
+        Err(UserError::InvalidInput)
+    ));
     actor
         .handle_message(UserRequestPayload::GrantEverything {
             reason: "Onboarding".into(),
@@ -802,13 +811,19 @@ async fn public_unlocks_grant_room_bills_and_grant_everything_opens_every_room()
     assert!(
         [
             WorkshopRoom::Stages,
-            WorkshopRoom::Tasks,
             WorkshopRoom::Publication,
             WorkshopRoom::Context,
             WorkshopRoom::Terrain,
         ]
         .into_iter()
         .all(|room| state.room_unlocked(room))
+    );
+    assert!(!state.room_unlocked(WorkshopRoom::Tasks));
+    assert!(
+        !state
+            .bills
+            .iter()
+            .any(|bill| bill.number == BillNumber::Bill03Routines)
     );
 }
 

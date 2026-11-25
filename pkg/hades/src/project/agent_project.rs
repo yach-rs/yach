@@ -52,7 +52,7 @@ pub(crate) async fn ensure_agent_project(
         name: row.get(1)?,
         local_binding: Some(ProjectLocalBinding {
             root: row.get::<Option<String>>(2)?.map(Into::into),
-            logo: row.get::<Option<String>>(5)?.map(Into::into),
+            logo: row.get::<Option<Vec<u8>>>(5)?.map(Into::into),
         }),
         created_at: row.get(3)?,
         machine_kind: ProjectMachineKind::from_db(&row.get::<String>(4)?)?,

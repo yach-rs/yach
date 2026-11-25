@@ -13,8 +13,8 @@ pub(crate) mod new_ticket;
 pub(crate) mod page;
 pub(crate) mod review;
 pub(crate) mod strip;
-pub(crate) mod ticket_share;
 pub(crate) mod tasks;
+pub(crate) mod ticket_share;
 pub(crate) mod upcoming_stages;
 
 pub(crate) use continue_in::{ContinueIn, WorkLocation};

@@ -27,11 +27,8 @@ use tokio::{
     sync::{oneshot, watch},
 };
 
-use hades::ticket::{
-    ApproveStageInput, GetTicketDetailInput, ProjectId, SequenceDefinition, TicketId, TicketState,
-    dispatch_get_ticket_detail,
-};
-use hermes::{BridgeError, DiscussBridge, SessionRevision, SessionSnapshot};
+use hades::ticket::{ApproveStageInput, ProjectId, SequenceDefinition, TicketId, TicketState};
+use hermes::{BridgeError, DiscussBridge, SessionIssue, SessionRevision, SessionSnapshot};
 
 use {
     crate::application::theme::ticket_heading, crate::chat::composer::Composer, crate::chat::composer::ComposerEvent,
@@ -47,14 +44,15 @@ use {
     crate::chat::view_model::AcknowledgedUserTurn, crate::chat::view_model::AdvertisedCommand,
     crate::chat::view_model::DispatchProjection, crate::chat::view_model::TranscriptItem,
     crate::chat::view_model::TranscriptProjection, crate::chat::view_model::TurnIdentity,
-    crate::commands::CommandContext, crate::components::Button, crate::components::Destination,
-    crate::components::layout::info_bar, crate::components::layout::page_header,
+    crate::chat::workbook_rail::WorkbookRail, crate::commands::CommandContext, crate::components::Button,
+    crate::components::Destination, crate::components::layout::info_bar, crate::components::layout::page_header,
     crate::components::marks::compact_track_window, crate::components::nav_button,
     crate::components::project_store::ProjectStore, crate::labels::chat as labels,
     crate::labels::tickets_commands as command_labels, crate::labels::tickets_ui as ticket_labels,
-    crate::project::flyover::ProjectFlyover, crate::project::flyover::ProjectFlyoverEvent,
-    crate::settings::store::AssistantReadingSettings, crate::ticket::TicketFlyover, crate::ticket::TicketFlyoverEvent,
-    crate::ticket::TicketPageEvent, crate::ticket::commands::gate_controls, crate::ticket::commands::stage_run,
+    crate::labels::workshop as workshop_labels, crate::project::flyover::ProjectFlyover,
+    crate::project::flyover::ProjectFlyoverEvent, crate::settings::store::AssistantReadingSettings,
+    crate::ticket::TicketFlyover, crate::ticket::TicketFlyoverEvent, crate::ticket::TicketPageEvent,
+    crate::ticket::commands::gate_controls, crate::ticket::commands::stage_run,
 };
 
 mod agent_menu;
@@ -76,6 +74,7 @@ const SIDEBAR_EDGE: f32 = 8.0;
 
 struct SessionSurface {
     tasks: HashMap<DiscussSessionId, Entity<TasksRail>>,
+    workbooks: HashMap<DiscussSessionId, Entity<WorkbookRail>>,
     bridge: DiscussBridge,
     runtime: Handle,
     requests: Option<Entity<RequestsView>>,
@@ -154,6 +153,7 @@ impl SessionSurface {
         });
         Self {
             tasks: HashMap::new(),
+            workbooks: HashMap::new(),
             bridge,
             runtime,
             requests: None,
@@ -343,6 +343,11 @@ pub(crate) struct ChatPage {
     observed_ready_generations: HashMap<DiscussSessionId, u64>,
     /// Last projected revision per session, so a chunk re-syncs only the session it changed.
     session_revisions: HashMap<DiscussSessionId, SessionRevision>,
+    /// Each session's flags as of the last bridge change, so rendering never copies the bridge.
+    session_facts: HashMap<DiscussSessionId, SessionFacts>,
+    /// The bridge's provider runtime states and app-wide issue as of the last bridge change.
+    runtime_providers: Vec<ProviderRuntimeState>,
+    bridge_issue: Option<SessionIssue>,
     active_transcript_sessions: HashSet<DiscussSessionId>,
     sessions: SessionListLoad,
     tabs: tabs::TabState,
@@ -365,6 +370,8 @@ pub(crate) struct ChatPage {
     embedded_read_only: bool,
     composer_window: Option<AsyncWindowContext>,
     histories: HashMap<DiscussSessionId, HistoryLoad>,
+    /// Where each chat's saved history continues before what is shown; absent once its start is shown.
+    earlier_history: HashMap<DiscussSessionId, corv::DiscussTranscriptCursor>,
     transcripts: HashMap<DiscussSessionId, TranscriptProjection>,
     transcript_controls: HashMap<DiscussSessionId, TranscriptControls>,
     /// Per-session transcript scroll position, kept so the view can follow new messages.
@@ -426,6 +433,10 @@ pub(crate) struct ChatPage {
     response_form_events: Option<Subscription>,
     _bridge_watch: Task<()>,
     _project_store: Option<Subscription>,
+    /// Follows the project store's tickets, which name each phase's session and drive the phase overview.
+    _tickets_unit: Option<Subscription>,
+    /// Follows the store's chat sessions.
+    _sessions_unit: Option<Subscription>,
     /// The project details docked in the sidebar, opened from the about bar.
     project_panel: Option<Entity<ProjectFlyover>>,
     _project_panel_events: Option<Subscription>,
@@ -453,6 +464,7 @@ struct SessionLinks {
 }
 
 /// The shown conversation as the application status bar reports it.
+#[derive(Clone, PartialEq)]
 pub(crate) struct ShownSession {
     pub(crate) harness: String,
     pub(crate) id: DiscussSessionId,
@@ -572,14 +584,10 @@ impl ChatPage {
         let ProviderLoad::Ready(providers) = &self.providers else {
             return Vec::new();
         };
-        let Ok(snapshot) = self.bridge.snapshot() else {
-            return providers.clone();
-        };
         providers
             .iter()
             .map(|configured| {
-                snapshot
-                    .providers
+                self.runtime_providers
                     .iter()
                     .find(|runtime| runtime.provider_name == configured.provider_name)
                     .cloned()
@@ -616,10 +624,8 @@ impl ChatPage {
     fn session_attached(&self, id: DiscussSessionId) -> bool {
         self.created_sessions.contains(&id)
             || self
-                .bridge
-                .session_snapshot(id)
-                .ok()
-                .flatten()
+                .session_facts
+                .get(&id)
                 .is_some_and(|session| !session.is_inspector)
     }
 
@@ -794,6 +800,7 @@ impl ChatPage {
     fn close_sidebar_panels(&mut self) {
         if let Some(id) = self.session_id {
             self.surface.tasks.remove(&id);
+            self.surface.workbooks.remove(&id);
         }
         self.project_panel = None;
         self._project_panel_events = None;
@@ -807,7 +814,11 @@ impl ChatPage {
             !self.selecting_provider && self.requested_session.is_none() && !self.requested_session_missing
         })?;
         let harness = self.session_info(id)?.agent_name.clone();
-        let snapshot = self.bridge.session_snapshot(id).ok().flatten();
+        let snapshot = self
+            .bridge
+            .read_session(id, SessionSnapshot::without_events)
+            .ok()
+            .flatten();
         let (connection, phase) = match &snapshot {
             None => (SessionConnection::Starting, labels::STATUS_CONNECTING),
             Some(session) if session.connection_failed() => {
@@ -976,24 +987,67 @@ impl ChatPage {
             let ticket = view.ticket.id.clone();
             let number = entry.stage_number;
             let name = stage.name.clone().unwrap_or_default();
-            overview = overview.child(rule()).child(
-                Button::new("chat-tasks-rail")
-                    .outline()
-                    .small()
-                    .label(crate::labels::tasks::RAIL_BUTTON)
-                    .selected(self.surface.tasks.contains_key(&session))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.surface.tasks.remove(&session).is_none() {
-                            this.clear_sidebar_for_panel(cx);
-                            if let Some(domains) = this.workshop_domains.clone() {
-                                let rail =
-                                    cx.new(|cx| TasksRail::new(ticket.clone(), number, name.clone(), domains, cx));
-                                this.surface.tasks.insert(session, rail);
+            let workbook_ticket = ticket.clone();
+            let workbook_name = name.clone();
+            let workbook = stage.workbook.clone();
+            let workbook_globals = stage.global_workbooks.clone();
+            let project = view.ticket.project_id.0.clone();
+            let workbook_project = project.clone();
+            overview = overview
+                .child(rule())
+                .child(
+                    Button::new("chat-tasks-rail")
+                        .outline()
+                        .small()
+                        .label(crate::labels::tasks::RAIL_BUTTON)
+                        .selected(self.surface.tasks.contains_key(&session))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.surface.tasks.remove(&session).is_none() {
+                                this.clear_sidebar_for_panel(cx);
+                                if let Some(domains) = this.workshop_domains.clone() {
+                                    let rail = cx.new(|cx| {
+                                        TasksRail::new(
+                                            ticket.clone(),
+                                            project.clone(),
+                                            number,
+                                            name.clone(),
+                                            domains,
+                                            cx,
+                                        )
+                                    });
+                                    this.surface.tasks.insert(session, rail);
+                                }
                             }
-                        }
-                        cx.notify();
-                    })),
-            );
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("chat-workbook-rail")
+                        .outline()
+                        .small()
+                        .label(workshop_labels::WORKBOOK_RAIL_BUTTON)
+                        .selected(self.surface.workbooks.contains_key(&session))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.surface.workbooks.remove(&session).is_none() {
+                                this.clear_sidebar_for_panel(cx);
+                                if let Some(domains) = this.workshop_domains.clone() {
+                                    let rail = cx.new(|cx| {
+                                        WorkbookRail::new(
+                                            workbook_ticket.clone(),
+                                            workbook_project.clone(),
+                                            workbook_name.clone(),
+                                            workbook.clone(),
+                                            workbook_globals.clone(),
+                                            domains,
+                                            cx,
+                                        )
+                                    });
+                                    this.surface.workbooks.insert(session, rail);
+                                }
+                            }
+                            cx.notify();
+                        })),
+                );
         }
         overview.into_any_element()
     }
@@ -1015,10 +1069,12 @@ impl ChatPage {
         self.approve_error = None;
         let id = ticket.clone();
         let spawned = domains.runtime.clone().spawn(async move {
-            let detail = dispatch_get_ticket_detail(&domains.requests, GetTicketDetailInput { ticket_id: id.clone() })
+            // A fresh read: the approval must not rest on a held ticket.
+            let detail = domains
+                .store
+                .fresh_ticket_detail(&id)
                 .await
-                .map_err(|_| command_labels::LOAD_FAILED)?
-                .detail;
+                .map_err(|_| command_labels::LOAD_FAILED)?;
             let controls = gate_controls(&detail);
             let current = detail
                 .view
@@ -1051,7 +1107,9 @@ impl ChatPage {
                 .map_err(|_| command_labels::DECISION_FAILED)
         });
         cx.spawn(async move |weak, cx| {
-            let result = spawned.await.unwrap_or(Err(command_labels::DECISION_FAILED));
+            let result = spawned
+                .await
+                .unwrap_or(Err(command_labels::DECISION_FAILED));
             let _ = weak.update(cx, |this, cx| {
                 this.approving = None;
                 this.approve_error = result.err().map(|reason| (ticket, reason));
@@ -1160,11 +1218,28 @@ impl ChatPage {
     }
 
     fn bridge_changed(&mut self, cx: &mut Context<Self>) {
-        let Ok(snapshot) = self.bridge.snapshot() else {
+        // Read the flags in place; only a session whose revision changed is copied, to project its events.
+        let Ok((sessions, runtime_providers, issue)) = self.bridge.read_snapshot(|snapshot| {
+            (
+                snapshot
+                    .sessions
+                    .iter()
+                    .map(|session| SessionFacts::of(session))
+                    .collect::<Vec<_>>(),
+                snapshot
+                    .providers
+                    .iter()
+                    .map(|provider| (*provider).clone())
+                    .collect::<Vec<_>>(),
+                snapshot.issue.cloned(),
+            )
+        }) else {
             return;
         };
-        for session in snapshot
-            .sessions
+        let mut changed = self.bridge_issue != issue || self.runtime_providers != runtime_providers;
+        self.bridge_issue = issue;
+        self.runtime_providers = runtime_providers;
+        for session in sessions
             .iter()
             .filter(|session| !session.is_inspector && session.ready_broadcast)
         {
@@ -1174,13 +1249,13 @@ impl ChatPage {
                 self.load_sessions(cx);
             }
         }
-        let runtime_provider_names: HashSet<_> = snapshot
-            .providers
+        let runtime_provider_names: HashSet<_> = self
+            .runtime_providers
             .iter()
             .map(|provider| provider.provider_name.clone())
             .collect();
         let provider_names_changed = self.observed_provider_names != runtime_provider_names;
-        let mut changed = provider_names_changed;
+        changed |= provider_names_changed;
         self.observed_provider_names = runtime_provider_names.clone();
         let has_unlisted_provider = match &self.providers {
             ProviderLoad::Ready(providers) => runtime_provider_names.iter().any(|name| {
@@ -1202,8 +1277,7 @@ impl ChatPage {
                     .copied()
                     .or(self.options_connection_generation)
                     .is_some_and(|generation| {
-                        snapshot
-                            .sessions
+                        sessions
                             .iter()
                             .any(|session| session.id == id && session.connection_generation != generation)
                     });
@@ -1212,10 +1286,9 @@ impl ChatPage {
             }
             self.load_options_if_ready(id, cx);
         }
-        let deferred: Vec<_> = snapshot
-            .sessions
+        let deferred: Vec<_> = sessions
             .iter()
-            .filter(|session| !session.is_inspector && session.is_ready() && !session.connection_failed())
+            .filter(|session| !session.is_inspector && session.usable)
             .filter_map(|session| {
                 let id = session.id;
                 let state = self.retained_options.get(&id)?;
@@ -1239,23 +1312,22 @@ impl ChatPage {
         for id in deferred {
             self.with_session_state(id, cx, |page, cx| page.load_options_if_ready(id, cx));
         }
-        let live: HashSet<_> = snapshot.sessions.iter().map(|session| session.id).collect();
+        let live: HashSet<_> = sessions.iter().map(|session| session.id).collect();
         let before = self.session_revisions.len();
         self.session_revisions.retain(|id, _| live.contains(id));
-        changed |= self.session_revisions.len() != before;
-        for session in snapshot
-            .sessions
+        self.session_facts = sessions
             .iter()
-            .filter(|session| !session.is_inspector)
-        {
+            .map(|session| (session.id, session.clone()))
+            .collect();
+        changed |= self.session_revisions.len() != before;
+        for session in sessions.iter().filter(|session| !session.is_inspector) {
             let id = session.id;
-            let revision = session.revision();
-            if self.session_revisions.get(&id) == Some(&revision) {
+            if self.session_revisions.get(&id) == Some(&session.revision) {
                 continue;
             }
-            self.session_revisions.insert(id, revision);
+            self.session_revisions.insert(id, session.revision.clone());
             changed = true;
-            self.sync_session_transcript(session);
+            self.sync_transcript(id);
             let commands = self.advertised_commands(id);
             if let Some(composer) = self.composers.get(&id) {
                 composer
@@ -1463,8 +1535,18 @@ impl ChatPage {
                 TranscriptUiAction::Action(action) => page.transcript_action(action, cx),
                 TranscriptUiAction::Expand(expansion) => page.surface.content_expansion(id, expansion, cx),
                 TranscriptUiAction::RetryHistory(id) => page.retry_restore(id, cx),
+                TranscriptUiAction::LoadEarlier(id) => page.load_earlier(id, cx),
                 TranscriptUiAction::RetryMessage(identity) => page.retry_message(id, &identity, cx),
                 TranscriptUiAction::SaveResponse(identity, text) => page.open_response_save(identity, text, cx),
+                TranscriptUiAction::CopyMarkdown(identity) => {
+                    let markdown = page
+                        .transcripts
+                        .get(&id)
+                        .and_then(|transcript| transcript.turn_markdown(&identity));
+                    if let Some(markdown) = markdown {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(markdown));
+                    }
+                }
             });
         })
     }
@@ -1675,24 +1757,20 @@ impl ChatPage {
             issues.push(labels::RECONNECT_FAILED.to_owned());
             issues.push(error.to_string());
         }
-        if let Ok(snapshot) = self.bridge.snapshot() {
-            if let Some(session) = snapshot.sessions.iter().find(|session| session.id == id) {
-                issues.extend(session.command_error.clone());
-                issues.extend(session.warning.as_ref().map(labels::session_issue));
-            }
-            issues.extend(snapshot.issue.as_ref().map(labels::session_issue));
+        if let Some(session) = self.session_facts.get(&id) {
+            issues.extend(session.command_error.clone());
+            issues.extend(session.warning.as_ref().map(labels::session_issue));
         }
+        issues.extend(self.bridge_issue.as_ref().map(labels::session_issue));
         issues
     }
 
     fn is_disconnected(&self, id: DiscussSessionId) -> bool {
         self.reconnect_errors.contains_key(&id)
             || self
-                .bridge
-                .session_snapshot(id)
-                .ok()
-                .flatten()
-                .is_some_and(|session| session.connection_failed())
+                .session_facts
+                .get(&id)
+                .is_some_and(|session| session.connection_failed)
     }
 
     fn reconnect(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
@@ -1713,7 +1791,16 @@ impl ChatPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (AnyElement, Option<AnyElement>) {
-        self.sync_transcript(id);
+        // A session seen before any bridge change is projected once here; later chunks arrive through `bridge_changed`.
+        let unseen = self
+            .bridge
+            .session_revision(id)
+            .ok()
+            .flatten()
+            .is_some_and(|revision| self.session_revisions.get(&id) != Some(&revision));
+        if unseen {
+            self.bridge_changed(cx);
+        }
         self.prepare_response_form(window, cx);
         let read_only = self.read_only(id);
         let requests = (!read_only).then(|| self.surface.render_requests(id, window, cx));
@@ -1768,6 +1855,23 @@ impl ChatPage {
             });
             sidebar.push(render_panel(
                 crate::labels::tasks::RAIL_TITLE,
+                None,
+                None,
+                close,
+                rail.clone().into_any_element(),
+                cx,
+            ));
+        }
+        if let Some(rail) = self.surface.workbooks.get(&id) {
+            let weak = cx.weak_entity();
+            let close: PanelClick = Box::new(move |_, _, cx| {
+                let _ = weak.update(cx, |page, cx| {
+                    page.surface.workbooks.remove(&id);
+                    cx.notify();
+                });
+            });
+            sidebar.push(render_panel(
+                workshop_labels::WORKBOOK_RAIL_TITLE,
                 None,
                 None,
                 close,
@@ -1912,6 +2016,45 @@ impl ChatPage {
         content = content.child(body).children(requests);
         content = content.child(self.render_input_area(id, composer_view, attached, has_provider_session, cx));
         (content.into_any_element(), detached)
+    }
+}
+
+/// The flags of one bridge session that rendering reads, kept without its events.
+#[derive(Clone)]
+pub(super) struct SessionFacts {
+    id: DiscussSessionId,
+    is_inspector: bool,
+    ready_broadcast: bool,
+    connection_generation: u64,
+    /// Ready and not failed.
+    usable: bool,
+    connection_failed: bool,
+    warning: Option<SessionIssue>,
+    command_error: Option<String>,
+    revision: SessionRevision,
+    pub(super) has_pending: bool,
+    pub(super) turn_active: bool,
+    pub(super) live_subagents: usize,
+    pub(super) mcp_status: Option<corv::DiscussMcpStatus>,
+}
+
+impl SessionFacts {
+    fn of(session: &SessionSnapshot) -> Self {
+        Self {
+            id: session.id,
+            is_inspector: session.is_inspector,
+            ready_broadcast: session.ready_broadcast,
+            connection_generation: session.connection_generation,
+            usable: session.is_ready() && !session.connection_failed(),
+            connection_failed: session.connection_failed(),
+            warning: session.warning.clone(),
+            command_error: session.command_error.clone(),
+            revision: session.revision(),
+            has_pending: !session.pending.is_empty(),
+            turn_active: session.turn_active,
+            live_subagents: session.live_subagents(),
+            mcp_status: session.mcp_status,
+        }
     }
 }
 

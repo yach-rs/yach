@@ -64,11 +64,6 @@ pub(super) async fn expected_submitter(
         | WorkshopRequestPayload::ListWorkshopLinks { .. }
         // --- stages apply (subtask 08) ---
         | WorkshopRequestPayload::ListLinkedStageDefinitions { .. }
-        // --- context delivery (subtask 11) ---
-        | WorkshopRequestPayload::GetLinkedContextTeam { .. }
-        | WorkshopRequestPayload::RecordContextLaunch { .. }
-        | WorkshopRequestPayload::RecordContextLaunchSession { .. }
-        | WorkshopRequestPayload::MaterializeDelegatedContext { .. }
         // --- publication apply (subtask 10) ---
         | WorkshopRequestPayload::GetLinkedPublicationPin { .. }
         // --- terrain apply (subtask 12) ---

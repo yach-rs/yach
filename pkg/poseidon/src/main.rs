@@ -10,7 +10,7 @@ mod mobile;
 use hades::{enclave, project, ticket};
 
 #[cfg(feature = "qa")]
-use hades::{task, user, workshop};
+use hades::{tasks, user, workshop};
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use hades::utils::error::YachError;

@@ -8,10 +8,10 @@ mod local_binding;
 mod machine_ops;
 mod move_here;
 mod my_day_routine;
-mod planning_tree;
 mod promotion;
 mod prompts;
 mod sonya_session;
+mod ticket_order;
 pub use agent_project::ensure_sonya_project;
 pub use my_day_routine::ensure_my_day_task;
 pub use sonya_session::{EnsureMode, SonyaScope};
@@ -36,15 +36,16 @@ mod schema_history;
 #[cfg(any(test, feature = "test-support"))]
 pub use messages::{ProjectRequest, ProjectRequestPayload, ProjectResponse};
 pub(crate) use schema_history::{ProjectSchemaSnapshot, read_active_schema_snapshot};
-mod scripts;
-mod settings_ops;
-mod stage_review;
 mod routine_handoff;
 mod routine_revision;
 mod routines;
+mod scripts;
+mod settings_ops;
+mod stage_review;
 pub(crate) mod transfer;
 mod types;
 mod vaults;
+mod workbooks;
 pub(crate) mod workspace;
 mod workspace_ops;
 pub use records::{ExecutionDisposition, ProjectExecutionRecord, PublicationAttestation, PublicationSnapshot};
@@ -106,6 +107,11 @@ pub use messages::{
     dispatch_set_member_power, dispatch_set_my_validator_split, dispatch_set_share_grant,
 };
 pub use messages::{
+    DeleteWorkbookInput, ListWorkbooksInput, LocateWorkbookFileInput, ResolveWorkbooksInput, SaveWorkbookInput,
+    SetDocumentWorkbooksInput, dispatch_delete_workbook, dispatch_list_workbooks, dispatch_locate_workbook_file,
+    dispatch_resolve_workbooks, dispatch_save_workbook, dispatch_set_document_workbooks,
+};
+pub use messages::{
     DismissReceivedStoryNoticeInput, ListReceivedStoriesInput, ListReceivedStoryNoticesInput, OpenReceivedStoryInput,
     dispatch_dismiss_received_story_notice, dispatch_list_received_stories, dispatch_list_received_story_notices,
     dispatch_open_received_story,
@@ -116,9 +122,8 @@ pub use messages::{
 pub use messages::{GetProjectCanvasContextInput, dispatch_get_project_canvas_context};
 pub use messages::{GetProjectVaultInput, SetProjectVaultRootInput, dispatch_get_project_vault};
 pub use messages::{
-    InspectProjectDocInput, ListProjectInstructionsInput, ListProjectPlanningInput, ReadProjectInstructionInput,
-    ReadProjectPlanningDocInput, dispatch_inspect_project_doc, dispatch_list_project_instructions,
-    dispatch_list_project_planning, dispatch_read_project_instruction, dispatch_read_project_planning_doc,
+    InspectProjectDocInput, ListProjectInstructionsInput, ReadProjectInstructionInput, dispatch_inspect_project_doc,
+    dispatch_list_project_instructions, dispatch_read_project_instruction,
 };
 pub(crate) use messages::{InterruptDelegatedStageInput, LandDelegatedStageInput};
 pub use messages::{
@@ -136,15 +141,22 @@ pub use messages::{
     project_operation_descriptors_with_root_error,
 };
 pub use messages::{ListProjectTasksInput, dispatch_list_project_routines};
+pub use messages::{
+    ListProjectTicketOrderInput, SetProjectTicketOrderInput, dispatch_list_project_ticket_order,
+    dispatch_set_project_ticket_order,
+};
 pub use messages::{ListSharingReceiptsInput, dispatch_list_sharing_receipts};
 pub use messages::{ReadProjectChecksInput, dispatch_read_project_checks};
 pub use messages::{ReadProjectDirtyCountInput, dispatch_read_project_dirty_count};
 pub use messages::{RespondToSharingInvitationInput, dispatch_respond_to_sharing_invitation};
-pub use planning_tree::{PlanningPrd, PlanningStage, PlanningTree};
 pub use types::SharingInvitationResponse;
+pub use workbooks::{
+    ResolvedWorkbooks, Workbook, WorkbookFile, WorkbookFileRef, WorkbookFileRole, WorkbookLevel, WorkbookLocation,
+    WorkbookText,
+};
 pub use workspace::{SetupFile, SetupHook, WorkspaceSetupCommand};
 // --- tasks apply (subtask 09) ---
-pub(crate) use messages::{AttachProjectTaskInput, dispatch_attach_project_routine};
+pub use messages::{AttachProjectTaskInput, dispatch_attach_project_routine};
 pub(crate) use messages::{ListProjectTicketsInput, dispatch_list_project_tickets};
 pub(crate) use messages::{ReadCurrentScriptsInput, ReadLandingColumnsInput};
 pub use messages::{ResolveCanvasScriptInput, dispatch_resolve_canvas_script};

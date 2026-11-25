@@ -199,10 +199,10 @@ mod tests {
 
     use super::{cleanup, hidden, request, status};
     use crate::gate::GatePolicySelection;
+    use crate::tasks::StageTaskSetup;
     use crate::ticket::types::{
         ChildSource, CloseReason, EntryStatus, SequenceDefinition, StageDefinition, TicketId, TicketState,
     };
-    use crate::tasks::StageTaskSetup;
     use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
 
     async fn seed(path: &std::path::Path, state: TicketState) {
@@ -221,6 +221,8 @@ mod tests {
                 gate: GatePolicySelection::UserOpen,
                 permission_set_ids: Vec::new(),
                 task: StageTaskSetup::Unconfigured,
+                workbook: None,
+                global_workbooks: Vec::new(),
                 workspace: Default::default(),
             },
         };

@@ -19,7 +19,7 @@ use super::record_levels::TicketRecordView;
 use super::session::{SessionDriver, SessionStageResolution};
 use super::types::{
     InteractiveConfig, PublicationContext, PublicationPin, SequenceDefinition, StageIdentity, StageLaunch, Ticket,
-    TicketError, TicketGroup, TicketId, TicketOrders, TicketState,
+    TicketError, TicketId, TicketState,
 };
 
 /// One upcoming definition and the stage identity it retains, if any.
@@ -95,14 +95,6 @@ pub enum TicketRequestPayload {
         stage_number: u32,
         name: String,
     },
-    #[operation(name = "setTicketOrder", kind = "mutation", response = TicketOrderSetOutput, response_variant = "TicketOrderSet")]
-    SetTicketOrder {
-        project_id: String,
-        group: TicketGroup,
-        ticket_ids: Vec<TicketId>,
-    },
-    #[operation(name = "listTicketOrder", kind = "query", response = TicketOrderListedOutput, response_variant = "TicketOrderListed")]
-    ListTicketOrder { project_id: String },
     #[operation(name = "refreshStageBase", kind = "mutation", response = StageBaseRefreshedOutput, response_variant = "StageBaseRefreshed")]
     RefreshStageBase { ticket_id: TicketId, stage_number: u32 },
     #[operation(name = "retryReview", kind = "mutation", response = ReviewRetriedOutput, response_variant = "ReviewRetried")]
@@ -301,7 +293,7 @@ mod responses {
     use super::{
         BTreeMap, DiscussSessionId, FlowPermissionGrant, JoinOutcome, PathBuf, PermissionSet, PublicationContext,
         SessionDriver, SessionStageResolution, StageLaunch, Ticket, TicketDetail, TicketId, TicketLandingCapture,
-        TicketOrders, TicketReadView, TicketRecordView, TicketState, Value,
+        TicketReadView, TicketRecordView, TicketState, Value,
     };
     use serde::{Deserialize, Serialize};
 
@@ -344,12 +336,6 @@ mod responses {
         StageRenamed,
         TicketRenamed {
             ticket: Ticket,
-        },
-        TicketOrderSet {
-            ticket_ids: Vec<TicketId>,
-        },
-        TicketOrderListed {
-            orders: TicketOrders,
         },
         StageBaseRefreshed,
         ReviewRetried {
@@ -465,19 +451,14 @@ pub use responses::{
     SessionDriverFoundOutput, SessionHandedOverOutput, SessionStageResolvedOutput, SessionTakenBackOutput,
     SessionTicketStateReadOutput, StageApprovedOutput, StageBaseRefreshedOutput, StageLaunchedOutput,
     StagePlacementSetOutput, StageRenamedOutput, TicketArchiveRequestedOutput, TicketCancellationRequestedOutput,
-    TicketCreatedOutput, TicketDetailFoundOutput, TicketFoundOutput, TicketOrderListedOutput, TicketOrderSetOutput,
-    TicketRecordFoundOutput, TicketRenamedOutput, TicketResponse, TicketSessionsListedOutput,
-    TicketValueUpsertedOutput, TicketValuesCapturedOutput, TicketViewsListedOutput, TicketsListedOutput,
-    UpcomingStagesSetOutput,
+    TicketCreatedOutput, TicketDetailFoundOutput, TicketFoundOutput, TicketRecordFoundOutput, TicketRenamedOutput,
+    TicketResponse, TicketSessionsListedOutput, TicketValueUpsertedOutput, TicketValuesCapturedOutput,
+    TicketViewsListedOutput, TicketsListedOutput, UpcomingStagesSetOutput,
 };
 
 /// Changes to ticket records.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum TicketBroadcast {
-    /// A project's durable dashboard order changed.
-    TicketOrderChanged {
-        project_id: String,
-    },
     TicketCreated {
         ticket_id: TicketId,
         project_id: String,

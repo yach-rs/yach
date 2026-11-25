@@ -2,7 +2,7 @@ use aves::coordination::messages::{ListShareGrantsInput, dispatch_list_share_gra
 use aves::coordination::{MemberStatus, ShareScope, UserId};
 use gpui::{
     Context, Div, ElementId, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    Styled as _, Task, Window, div,
+    Styled as _, Subscription, Window, div,
 };
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, button::ButtonVariants as _};
 
@@ -14,13 +14,14 @@ use hades::project::{
 };
 use hades::publishing::OperationStatus;
 use hades::ticket::{
-    ChildSource, EntryStatus, FinishedStage, GetTicketDetailInput, LaunchCurrentStageInput, SequenceDefinition, Ticket,
-    TicketDetail, TicketError, TicketId, TicketState, dispatch_get_ticket_detail, dispatch_launch_current_stage,
+    ChildSource, EntryStatus, FinishedStage, LaunchCurrentStageInput, SequenceDefinition, Ticket, TicketDetail,
+    TicketError, TicketId, TicketState, dispatch_launch_current_stage,
 };
 use hades::user::{GetUserStateInput, dispatch_get_user_state};
+use hermes::Scope;
 use {
     crate::application::shell::services::DomainServices, crate::components::Button,
-    crate::labels::project_view::ticket_share as labels,
+    crate::components::project_store::ProjectStore, crate::labels::project_view::ticket_share as labels,
 };
 
 pub(crate) enum Event {
@@ -55,19 +56,24 @@ pub(crate) struct View {
     detail: TicketDetail,
     domains: DomainServices,
     state: State,
-    _watch: Option<Task<()>>,
+    _watch: [Option<Subscription>; 2],
 }
 
 async fn read_sharing(project_id: String, ticket_id: TicketId, domains: DomainServices) -> Result<Sharing, ()> {
+    let store = domains.store;
     let requests = domains.requests;
-    let sharing = dispatch_read_project_sharing(&requests, ReadProjectSharingInput { project_id })
+    let sharing = store
+        .query(Scope::Project, &project_id, "", |requests| {
+            let project_id = project_id.clone();
+            async move { dispatch_read_project_sharing(&requests, ReadProjectSharingInput { project_id }).await }
+        })
         .await
-        .map_err(|_| ())?
-        .state;
-    match sharing {
+        .map_err(|_| ())?;
+    match &sharing.state {
         ProjectSharingState::Disabled => Ok(Sharing::Disabled),
         ProjectSharingState::Enabling => Ok(Sharing::Enabling),
         ProjectSharingState::Enabled { domain, owner, members } => {
+            let (domain, owner) = (*domain, *owner);
             let local_user = dispatch_get_user_state(&requests, GetUserStateInput {})
                 .await
                 .ok()
@@ -76,24 +82,28 @@ async fn read_sharing(project_id: String, ticket_id: TicketId, domains: DomainSe
                 .ok()
                 .map(|id| ShareScope::Ticket(*id.as_bytes()));
             let grants = if let Some(scope) = ticket_scope {
-                dispatch_list_share_grants(
-                    &requests,
-                    ListShareGrantsInput {
-                        domain,
-                        scope: Some(scope),
-                        recipient: None,
-                    },
-                )
-                .await
-                .ok()
-                .map(|output| {
-                    output
-                        .records
-                        .into_iter()
-                        .filter(|grant| Some(grant.grantor) == local_user && grant.scope == scope && grant.active)
-                        .map(|grant| grant.recipient)
-                        .collect()
-                })
+                store
+                    .query(Scope::Ticket, &ticket_id.0, "", |requests| async move {
+                        dispatch_list_share_grants(
+                            &requests,
+                            ListShareGrantsInput {
+                                domain,
+                                scope: Some(scope),
+                                recipient: None,
+                            },
+                        )
+                        .await
+                    })
+                    .await
+                    .ok()
+                    .map(|output| {
+                        output
+                            .records
+                            .iter()
+                            .filter(|grant| Some(grant.grantor) == local_user && grant.scope == scope && grant.active)
+                            .map(|grant| grant.recipient)
+                            .collect()
+                    })
             } else {
                 None
             };
@@ -104,7 +114,7 @@ async fn read_sharing(project_id: String, ticket_id: TicketId, domains: DomainSe
                         .any(|member| member.member == user && member.status == MemberStatus::Active)
             });
             let mut recipients: Vec<_> = members
-                .into_iter()
+                .iter()
                 .filter(|member| member.status == MemberStatus::Active && Some(member.member) != local_user)
                 .map(|member| member.member)
                 .collect();
@@ -126,17 +136,14 @@ impl View {
             detail,
             domains,
             state: State::default(),
-            _watch: None,
+            _watch: [None, None],
         };
-        let weak = cx.weak_entity();
-        let mut updates = view.domains.generation();
-        view._watch = Some(cx.spawn(async move |_, cx| {
-            while updates.changed().await.is_ok() {
-                if weak.update(cx, |view, cx| view.refresh(cx)).is_err() {
-                    break;
-                }
-            }
-        }));
+        // Sharing belongs to the project and the grants to the ticket; the store announces a change to either.
+        let ticket = &view.detail.view.ticket;
+        view._watch = [
+            ProjectStore::watch_project(&ticket.project_id.0, cx, |view: &mut Self, cx| view.refresh(cx)),
+            ProjectStore::watch_ticket(&ticket.id, cx, |view: &mut Self, cx| view.refresh(cx)),
+        ];
         view.refresh(cx);
         view
     }
@@ -234,6 +241,10 @@ impl View {
                             view.state.pending_grant = Some((recipient, revoke));
                             view.state.notice = Some(labels::GRANT_PENDING);
                         }
+                        // The grants just changed here, so the held ones are asked for again.
+                        view.domains
+                            .store
+                            .invalidate(Scope::Ticket, &view.detail.view.ticket.id.0);
                         view.refresh(cx);
                     }
                     _ => {
@@ -267,21 +278,18 @@ impl View {
             return;
         }
         let requests = self.domains.requests.clone();
+        let store = self.domains.store.clone();
         let ticket_id = self.detail.view.ticket.id.clone();
         let approval_ticket = ticket_id.clone();
         let approval_project = self.detail.view.ticket.project_id.clone();
         let approval_domains = self.domains.clone();
         let project_id = self.detail.view.ticket.project_id.0.clone();
         let task = self.domains.runtime.spawn(async move {
-            let detail = dispatch_get_ticket_detail(
-                &requests,
-                GetTicketDetailInput {
-                    ticket_id: ticket_id.clone(),
-                },
-            )
-            .await
-            .map_err(|_| labels::PUBLISH_FAILED)?
-            .detail;
+            // Fresh reads: publishing must not rest on a held ticket or a held sharing state.
+            let detail = store
+                .fresh_ticket_detail(&ticket_id)
+                .await
+                .map_err(|_| labels::PUBLISH_FAILED)?;
             let sharing = dispatch_read_project_sharing(&requests, ReadProjectSharingInput { project_id })
                 .await
                 .map_err(|_| labels::PUBLISH_FAILED)?

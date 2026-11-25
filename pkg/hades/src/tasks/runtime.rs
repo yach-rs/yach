@@ -1,10 +1,12 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use aves::utils::database::connect_database;
 use chrono::Utc;
+use serde_json::Value;
 use turso::{Connection, Row, transaction::TransactionBehavior};
 use uuid::Uuid;
 
+use crate::project::ResolvedWorkbooks;
 use crate::ticket::TicketId;
 use crate::utils::database::open_local_db;
 
@@ -13,8 +15,8 @@ use super::catalog::validate_payload;
 use super::messages::{AddStageTaskInput, ListStageTasksInput, SetTaskProgressInput, TaskBroadcast};
 use super::seam::{AffixedSnapshot, SchemaSnapshot};
 use super::types::{
-    StagePlanSummary, StageTask, StageTasks, TaskDependency, TaskError, TaskId, TaskKind, TaskPlanId, TaskPlanMode,
-    TaskProgress,
+    StagePlanSummary, StageTask, StageTaskDetail, StageTasks, TaskDependency, TaskError, TaskFieldKind, TaskId,
+    TaskKind, TaskPlanId, TaskPlanMode, TaskProgress,
 };
 
 const PLAN: &str = include_str!("queries/runtime_plan.sql");
@@ -25,6 +27,18 @@ const INSERT: &str = include_str!("queries/runtime_insert.sql");
 const INSERT_DEPENDENCY: &str = include_str!("queries/runtime_insert_dependency.sql");
 const UPDATE: &str = include_str!("queries/runtime_update.sql");
 const TASK: &str = include_str!("queries/runtime_task.sql");
+const TASK_CONTEXT: &str = include_str!("queries/runtime_task_context.sql");
+const SET_PAYLOAD: &str = include_str!("queries/runtime_set_payload.sql");
+const COUNT_WORKBOOK: &str = include_str!("queries/runtime_count_workbook.sql");
+
+/// A task read before its workbooks are resolved: the detail, its project, the workbook ids its phase attaches
+/// and it names, and whether those ids may resolve beyond global workbooks (dynamic tasks only).
+pub(super) struct PreparedTask {
+    pub(super) detail: StageTaskDetail,
+    pub(super) project_id: String,
+    pub(super) workbook_ids: Vec<String>,
+    pub(super) any_level: bool,
+}
 
 struct Plan {
     summary: StagePlanSummary,
@@ -176,6 +190,139 @@ impl TaskActor {
             .send(TaskBroadcast::TasksChanged { ticket_id })
             .await;
         Ok(task)
+    }
+
+    /// Reads one task, its project and the workbook ids its Workbooks fields name.
+    pub(super) async fn prepare_stage_task(&self, task_id: TaskId) -> Result<PreparedTask, TaskError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let mut rows = connection
+            .query(TASK_CONTEXT, (task_id.0.to_string(),))
+            .await?;
+        let row = rows.next().await?.ok_or(TaskError::NotFound)?;
+        let task = Self::read_task(&row)?;
+        let ticket_id = TicketId(row.get(7)?);
+        let stage_number = u32::try_from(row.get::<i64>(8)?).map_err(|_| TaskError::InvalidInput)?;
+        let project_id: String = row.get(9)?;
+        let phase_globals: Vec<String> = row
+            .get::<Option<String>>(10)?
+            .map(|json| serde_json::from_str(&json))
+            .transpose()?
+            .unwrap_or_default();
+        drop(rows);
+        let plan = Self::read_plan(&connection, &ticket_id, stage_number)
+            .await?
+            .map(|plan| plan.summary);
+        let fields = match (plan.as_ref(), task.kind) {
+            (Some(plan), TaskKind::Dynamic) => plan.dynamic_fields.clone(),
+            (Some(plan), TaskKind::Affixed) => plan.affixed_fields.clone(),
+            (None, _) => None,
+        }
+        .unwrap_or_default();
+        let any_level = task.kind == TaskKind::Dynamic;
+        let mut workbook_ids = phase_globals;
+        for field in fields
+            .iter()
+            .filter(|field| field.kind == TaskFieldKind::Workbooks)
+        {
+            if let Some(Value::Array(values)) = task.payload.get(&field.name) {
+                for value in values.iter().filter_map(Value::as_str) {
+                    if !workbook_ids.iter().any(|id| id == value) {
+                        workbook_ids.push(value.to_owned());
+                    }
+                }
+            }
+        }
+        Ok(PreparedTask {
+            detail: StageTaskDetail {
+                ticket_id,
+                stage_number,
+                task,
+                workbooks: ResolvedWorkbooks::default(),
+                filed: Vec::new(),
+            },
+            project_id,
+            workbook_ids,
+            any_level,
+        })
+    }
+
+    /// Replaces a task's field values after checking them against the stage's pinned schema.
+    pub(super) async fn set_task_payload(
+        &self,
+        task_id: TaskId,
+        payload: BTreeMap<String, Value>,
+    ) -> Result<StageTask, TaskError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let mut connection = connect_database(&database).await?;
+        let tx = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        let mut rows = tx.query(TASK_CONTEXT, (task_id.0.to_string(),)).await?;
+        let row = rows.next().await?.ok_or(TaskError::NotFound)?;
+        let kind = TaskKind::from_db(&row.get::<String>(1)?)?;
+        let ticket_id = TicketId(row.get(7)?);
+        let stage_number = u32::try_from(row.get::<i64>(8)?).map_err(|_| TaskError::InvalidInput)?;
+        drop(rows);
+        let document = Self::plan_document(&tx, &ticket_id, stage_number, kind)
+            .await?
+            .ok_or(TaskError::StageNotEnabled)?;
+        validate_payload(&document, &payload)?;
+        let count = tx
+            .execute(
+                SET_PAYLOAD,
+                (
+                    serde_json::to_string(&payload)?,
+                    Utc::now().timestamp_millis(),
+                    task_id.0.to_string(),
+                ),
+            )
+            .await?;
+        if count == 0 {
+            return Err(TaskError::StageNotEnabled);
+        }
+        let mut rows = tx.query(TASK, (task_id.0.to_string(),)).await?;
+        let task = Self::read_task(&rows.next().await?.ok_or(TaskError::NotFound)?)?;
+        drop(rows);
+        tx.commit().await?;
+        let _ = self
+            .broadcasts
+            .send(TaskBroadcast::TasksChanged { ticket_id })
+            .await;
+        Ok(task)
+    }
+
+    /// Counts tasks on active tickets whose fields name a workbook id.
+    pub(super) async fn count_workbook_references(&self, workbook_id: &str) -> Result<u64, TaskError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let mut rows = connection.query(COUNT_WORKBOOK, (workbook_id,)).await?;
+        let count: i64 = rows.next().await?.map_or(Ok(0), |row| row.get(0))?;
+        Ok(u64::try_from(count).unwrap_or_default())
+    }
+
+    async fn plan_document(
+        connection: &Connection,
+        ticket_id: &TicketId,
+        stage: u32,
+        kind: TaskKind,
+    ) -> Result<Option<Value>, TaskError> {
+        let mut rows = connection
+            .query(PLAN, (ticket_id.0.as_str(), i64::from(stage)))
+            .await?;
+        let Some(row) = rows.next().await? else { return Ok(None) };
+        Ok(match kind {
+            TaskKind::Dynamic => row
+                .get::<Option<String>>(2)?
+                .map(|s| serde_json::from_str::<SchemaSnapshot>(&s))
+                .transpose()?
+                .map(|snapshot| snapshot.document),
+            TaskKind::Affixed => row
+                .get::<Option<String>>(3)?
+                .map(|s| serde_json::from_str::<AffixedSnapshot>(&s))
+                .transpose()?
+                .map(|snapshot| snapshot.schema.document),
+        })
     }
 
     async fn read_plan(connection: &Connection, ticket_id: &TicketId, stage: u32) -> Result<Option<Plan>, TaskError> {

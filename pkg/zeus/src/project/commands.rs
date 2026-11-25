@@ -14,6 +14,7 @@ use hades::project::{
     BindProjectRootInput, HandOffProjectTaskInput, ListProjectTasksInput, ProjectError, ProjectTaskView,
     dispatch_list_project_routines,
 };
+use hermes::Scope;
 use {
     crate::components::Button, crate::components::Input, crate::components::InputState,
     crate::components::WindowExt as _,
@@ -162,11 +163,17 @@ impl Command for HandOffTask {
         });
         let weak = chooser.downgrade();
         let requests = domains.requests.clone();
+        let store = domains.store.clone();
         let task = domains.runtime.spawn(async move {
-            let tasks = dispatch_list_project_routines(&requests, ListProjectTasksInput { project_id })
+            let tasks = store
+                .query(Scope::Project, &project_id, "", |requests| {
+                    let project_id = project_id.clone();
+                    async move { dispatch_list_project_routines(&requests, ListProjectTasksInput { project_id }).await }
+                })
                 .await
                 .map_err(|_| ())?
-                .tasks;
+                .tasks
+                .clone();
             let status = dispatch_read_machine_status(&requests, ReadMachineStatusInput {})
                 .await
                 .map_err(|_| ())?

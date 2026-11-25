@@ -7,6 +7,7 @@ mod bill_art;
 mod docs_browser;
 pub(crate) mod frame;
 pub(crate) mod layout;
+pub(crate) mod library;
 pub(crate) mod machine_row;
 pub(crate) mod marks;
 pub(crate) mod masthead;
@@ -16,11 +17,13 @@ mod provider_mark;
 mod rotation;
 pub(crate) mod sonya_bar;
 pub(crate) mod task_order;
+pub(crate) mod task_workbooks;
+pub(crate) mod workbook_editor;
 
 pub(crate) use app_spinner::{AppSpinner, YACH_MARK};
 pub(crate) use back_button::{Destination, nav_button};
 pub(crate) use bill_art::bill_art_path;
-pub(crate) use docs_browser::{DocsBrowser, DocsBrowserEvent, DocsLoad};
+pub(crate) use docs_browser::{DocsBrowser, DocsBrowserEvent, DocsLoad, WorkbookPicker};
 
 pub(crate) use gpui_kit::component::Icon;
 pub(crate) use gpui_kit::component::WindowExt;

@@ -21,6 +21,7 @@ use super::{
     session_title,
 };
 use hades::ticket::{Ticket, TicketReadView};
+use hermes::SessionSnapshot;
 use {
     crate::application::theme::ticket_heading, crate::chat::view_model::ProblemKind, crate::components::Button,
     crate::labels::chat as labels,
@@ -573,7 +574,11 @@ impl ChatPage {
     fn session_parts(&mut self, id: DiscussSessionId, window: &mut Window, cx: &mut Context<Self>) -> SessionParts {
         self.sync_option_selects(id, window, cx);
         self.sync_mode_select(id, window, cx);
-        let snapshot = self.bridge.session_snapshot(id).ok().flatten();
+        let snapshot = self
+            .bridge
+            .read_session(id, SessionSnapshot::without_events)
+            .ok()
+            .flatten();
         let session = snapshot.as_ref();
         let background = session.and_then(|session| {
             session

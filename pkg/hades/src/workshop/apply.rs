@@ -23,15 +23,8 @@ pub(super) struct ApplyContext<'a> {
 
 #[derive(Debug, Error)]
 pub(super) enum ApplyFailure {
-    // --- context delivery (subtask 11) ---
-    #[error("Workshop input is invalid")]
-    InvalidContext,
-    #[error("Knowledge item was not found")]
-    UnknownKnowledge,
-    #[error("Knowledge is unavailable")]
-    KnowledgeUnavailable,
-    #[error("Context delivery is unavailable")]
-    ContextUnavailable,
+    #[error("This room keeps no library work")]
+    NoLibraryWork,
     // --- stages apply (subtask 08) ---
     #[error("The phase definition is invalid")]
     InvalidStage,
@@ -85,7 +78,17 @@ pub(super) fn applier(room: WorkshopRoom) -> &'static dyn RoomApplier {
         WorkshopRoom::Stages => &super::apply_stages::StagesApplier,
         WorkshopRoom::Tasks => &super::apply_tasks::TasksApplier,
         WorkshopRoom::Publication => &super::apply_publication::PublicationApplier,
-        WorkshopRoom::Context => &super::apply_context::ContextApplier,
+        WorkshopRoom::Context => &NoLibraryApplier,
         WorkshopRoom::Terrain => &super::apply_terrain::TerrainApplier,
+    }
+}
+
+/// Context keeps no library work, so nothing of it can be applied to a project.
+struct NoLibraryApplier;
+
+#[async_trait]
+impl RoomApplier for NoLibraryApplier {
+    async fn apply(&self, _: &ApplyContext<'_>, _: &LinkRow, _: &WorkRevision) -> Result<AppliedTarget, ApplyFailure> {
+        Err(ApplyFailure::NoLibraryWork)
     }
 }

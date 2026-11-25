@@ -6,10 +6,7 @@ use tokio::sync::mpsc;
 
 use super::messages::{DocumentsRequest, DocumentsRequestPayload};
 use super::types::{DocumentsError, FilingAttribution, UnresolvedSessionClass};
-use crate::ticket::{
-    ListTicketsInput, ResolveSessionStageInput, SessionStageResolution, dispatch_list_tickets,
-    dispatch_resolve_session_stage,
-};
+use crate::ticket::{ResolveSessionStageInput, SessionStageResolution, dispatch_resolve_session_stage};
 
 pub(super) fn reject_flow_node(is_flow_node: bool) -> Result<(), DocumentsError> {
     if is_flow_node {
@@ -84,56 +81,17 @@ pub(super) async fn forward(
     context: BusRpcContext,
 ) {
     while let Some((request, projection)) = incoming.recv().await {
-        if let DocumentsRequestPayload::GetProjectBundleMatrix { project_id } = &request.payload {
-            let project_id = project_id.0.clone();
-            let context = context.clone();
-            let actor = actor.clone();
-            tokio::spawn(async move {
-                let tickets = match dispatch_list_tickets(
-                    &context,
-                    ListTicketsInput {
-                        project_id: Some(project_id),
-                    },
-                )
-                .await
-                {
-                    Ok(result) => result
-                        .tickets
-                        .into_iter()
-                        .map(|ticket| (ticket.id, ticket.title))
-                        .collect(),
-                    Err(error) => {
-                        let _ = request.reply_to.send(Err(DocumentsError::from(error)));
-                        return;
-                    }
-                };
-                let request = DocumentsRequest {
-                    payload: DocumentsRequestPayload::ResolvedProjectBundleMatrix { tickets },
-                    reply_to: request.reply_to,
-                };
-                if let Err(error) = actor.send(request).await {
-                    let _ = error.0.reply_to.send(Err(DocumentsError::ChannelSend));
-                }
-            });
-            continue;
-        }
         let expected = match &request.payload {
             DocumentsRequestPayload::FileTicketDocument { .. } => true,
             DocumentsRequestPayload::AttributedFiling { .. }
             | DocumentsRequestPayload::GetTicketBundle { .. }
             | DocumentsRequestPayload::GetTicketDocument { .. }
             | DocumentsRequestPayload::ReadTicketDocumentVersions { .. }
-            | DocumentsRequestPayload::GetProjectBundleMatrix { .. }
-            | DocumentsRequestPayload::ResolvedProjectBundleMatrix { .. }
-            | DocumentsRequestPayload::ListBundleSchemas { .. }
-            | DocumentsRequestPayload::GetBundleSchema { .. }
-            | DocumentsRequestPayload::ListBundleSchemaAttachments { .. }
-            | DocumentsRequestPayload::CheckBundleSchemaEligibility { .. }
-            | DocumentsRequestPayload::ListBundleSchemaTemplates { .. }
-            | DocumentsRequestPayload::SaveBundleSchema { .. }
-            | DocumentsRequestPayload::ApplyBundleSchemaToProject { .. }
-            | DocumentsRequestPayload::DetachBundleSchema { .. }
-            | DocumentsRequestPayload::SetBundleSchemaArchived { .. } => false,
+            | DocumentsRequestPayload::ListWorkbookSchemas { .. }
+            | DocumentsRequestPayload::GetWorkbookSchema { .. }
+            | DocumentsRequestPayload::ListWorkbookSchemaTemplates { .. }
+            | DocumentsRequestPayload::SaveWorkbookSchema { .. }
+            | DocumentsRequestPayload::ResolveTicketWorkbook { .. } => false,
         };
         if !expected {
             if let Err(error) = forwarded.send((request, projection)).await {

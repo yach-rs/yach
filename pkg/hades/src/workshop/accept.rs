@@ -9,6 +9,7 @@ use super::actor::Actor;
 use super::messages::WorkshopResponse;
 use super::trials::{load_trial, trial_supports_acceptance};
 use super::types::WorkshopError;
+use crate::user::WorkshopRoom;
 use crate::utils::database::open_local_db;
 
 const ITEM: &str = include_str!("queries/accept_item.sql");
@@ -31,7 +32,7 @@ impl Actor {
         let trial = load_trial(&transaction, trial_id)
             .await?
             .ok_or(WorkshopError::NotFound)?;
-        if !trial_supports_acceptance(&trial) {
+        if trial.payload.room() == WorkshopRoom::Tasks || !trial_supports_acceptance(&trial) {
             return Err(WorkshopError::TrialDoesNotSupportAcceptance);
         }
         let payload_json = serde_json::to_string(&trial.payload)?;

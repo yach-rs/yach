@@ -4,7 +4,10 @@ pub(crate) use team::TeamSegment;
 
 use aves::flow::{FlowExecutionStatus, FlowInvocationKind, GraphNode};
 use gpui::prelude::FluentBuilder as _;
-use gpui::{Context, Div, ParentElement as _, Styled as _, Window, div, px, relative};
+use gpui::{
+    Context, Div, IntoElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    relative,
+};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, button::ButtonVariants as _};
 
 use hades::gate::GatePolicySelection;
@@ -12,11 +15,13 @@ use hades::publishing::{CredentialFact, UnavailableReason};
 use hades::user::WorkshopRoom;
 use hades::workshop::{
     AcceptWorkshopTrialInput, AppliedTarget, ApproveProjectPatchInput, CheckWorkshopReadinessInput, ComparisonOutcome,
-    CopyWorkInput, DismissProjectPatchInput, LinkMode, LinkWorkInput, MissingInput, ProjectPatchStatus, ReadinessCheck,
-    RoomPayload, RunTrialInput, SwitchWorkInput, TerrainScope, TrialRow, TrialStatus, UnlinkWorkInput,
+    CopyWorkInput, DismissProjectPatchInput, LinkMode, LinkWorkInput, MissingInput, ProjectPatchStatus, RoomPayload,
+    RunTrialInput, SwitchWorkInput, TerrainScope, TrialRow, TrialStatus, UnlinkWorkInput,
     dispatch_check_workshop_readiness, trial_supports_acceptance,
 };
-use {crate::application::theme, crate::components::Button, crate::labels::workshop as labels};
+use {
+    crate::application::theme, crate::components::Button, crate::components::library, crate::labels::workshop as labels,
+};
 
 use super::{WorkshopPage, data::WorkshopData};
 
@@ -60,11 +65,137 @@ pub(super) fn render(
         }
         Some(Ok(data)) => data,
     };
+    if room == WorkshopRoom::Publication {
+        return render_publication(page, &data, cx);
+    }
     let view = render_accepted(view, room, page, &data, window.bounds().size.width.as_f32() < 900.0, cx);
     let view = render_link_confirmation(view, page, &data, cx);
     let view = render_patches(view, room, page, &data, cx);
     let view = render_links(view, room, page, &data, cx);
     render_trials(view, room, page, &data, cx)
+}
+
+/// Publication on the shared library: its publications listed on the left; the chosen one's details, then the
+/// room's proposals, links and trials, on the right.
+fn render_publication(page: &mut WorkshopPage, data: &WorkshopData, cx: &mut Context<WorkshopPage>) -> Div {
+    let room = WorkshopRoom::Publication;
+    let items: Vec<_> = data.work.iter().filter(|item| item.room == room).collect();
+    let selected = page
+        .room_selected_item
+        .as_ref()
+        .and_then(|id| items.iter().find(|item| &item.id == id).copied())
+        .or_else(|| items.first().copied());
+    let mut rows = div().flex().flex_col();
+    if items.is_empty() {
+        rows = rows.child(library::list_note(labels::ROOM_NO_WORK, cx));
+    }
+    for (index, item) in items.iter().enumerate() {
+        let title = current_title(item, data);
+        let id = item.id.clone();
+        let chosen = selected.is_some_and(|selected| selected.id == item.id);
+        rows = rows.child(
+            library::row(
+                ("room-item", index),
+                div().truncate().child(title).into_any_element(),
+                labels::workbook_schema_revision(item.current_revision),
+                chosen,
+                None,
+                cx,
+            )
+            .on_click(cx.listener(move |page, _, _, cx| {
+                page.room_selected_item = Some(id.clone());
+                cx.notify();
+            })),
+        );
+    }
+    let mut detail = library::panel();
+    match selected {
+        None => {}
+        Some(selected) => {
+            let mut actions = div();
+            for copy in [false, true] {
+                let choice = LinkChoice {
+                    item: selected.id.clone(),
+                    revision: selected.current_revision,
+                    copy,
+                    project: None,
+                };
+                let id = [if copy { "copy-" } else { "link-" }, &selected.id].concat();
+                actions = actions.child(
+                    Button::new(gpui::ElementId::Name(id.into()))
+                        .label(if copy { labels::ROOM_COPY } else { labels::ROOM_LINK })
+                        .outline()
+                        .small()
+                        .on_click(cx.listener(move |page, _, _, cx| {
+                            page.room_link = Some(choice.clone());
+                            cx.notify();
+                        })),
+                );
+            }
+            detail = detail.child(library::heading(current_title(selected, data), Some(actions)));
+            match selected
+                .revisions
+                .iter()
+                .find(|revision| revision.revision == selected.current_revision)
+            {
+                Some(revision) => {
+                    detail = detail.child(payload_summary(&revision.payload, data, cx));
+                    if let Some(trial_id) = &revision.trial_id {
+                        detail = detail.child(library::field(labels::ROOM_ORIGIN, div().child(trial_id.clone()), cx));
+                        if let Some(trial) = data.trials.iter().find(|trial| &trial.id == trial_id) {
+                            if let Some(evidence) = &trial.result {
+                                detail = detail.child(library::field(
+                                    labels::ROOM_EVIDENCE,
+                                    div().child(evidence.to_string()),
+                                    cx,
+                                ));
+                            }
+                            if let Some(observed) = &trial.observed {
+                                detail = detail.child(library::field(
+                                    labels::ROOM_OBSERVED,
+                                    div().child(observed.to_string()),
+                                    cx,
+                                ));
+                            }
+                            if let Some(comparison) = &trial.comparison_outcome {
+                                detail = detail.child(library::field(
+                                    labels::ROOM_COMPARISON,
+                                    div().child(comparison_label(*comparison)),
+                                    cx,
+                                ));
+                            }
+                        }
+                    }
+                }
+                None => detail = detail.child(library::muted(labels::ROOM_PAYLOAD_UNAVAILABLE, cx)),
+            }
+            detail = detail.child(library::section(
+                labels::ROOM_PUSHER_PERMISSIONS,
+                None,
+                render_publication_facts(div().flex().flex_col().gap_2(), data, &selected.id),
+            ));
+        }
+    }
+    let detail = render_link_confirmation(detail, page, data, cx);
+    let detail = render_patches(detail, room, page, data, cx);
+    let detail = render_links(detail, room, page, data, cx);
+    let detail = render_trials(detail, room, page, data, cx);
+    library::frame(
+        library::list("publication-rail", rows, cx),
+        library::detail("publication-detail", detail),
+        cx,
+    )
+}
+
+/// A room item's name from its current revision.
+fn current_title(item: &hades::workshop::WorkItemRow, data: &WorkshopData) -> String {
+    item.revisions
+        .iter()
+        .find(|revision| revision.revision == item.current_revision)
+        .map_or_else(
+            || labels::ROOM_PAYLOAD_UNAVAILABLE.to_owned(),
+            |revision| payload_name(&revision.payload, data),
+        )
 }
 
 fn render_accepted(
@@ -299,7 +430,6 @@ fn render_accepted(
                         });
                 }
                 RoomPayload::Publication(_) => projects = render_publication_facts(projects, data, &selected.id),
-                _ => {}
             }
         }
         for link in data
@@ -653,17 +783,12 @@ fn render_readiness(mut card: Div, page: &WorkshopPage, trial: &TrialRow) -> Div
                 card = card.child(labels::ROOM_SATISFIED);
                 for check in &report.satisfied {
                     card = card.child(labels::readiness_check(check));
-                    if let ReadinessCheck::Knowledge { id } = check {
-                        card = card.child(id.clone());
-                    }
                 }
                 card = card.child(labels::ROOM_MISSING);
                 for missing in &report.missing {
                     card = card.child(labels::missing_input(missing));
-                    match missing {
-                        MissingInput::Knowledge { id } => card = card.child(id.clone()),
-                        MissingInput::PublicationSettings { detail: Some(detail) } => card = card.child(detail.clone()),
-                        _ => {}
+                    if let MissingInput::PublicationSettings { detail: Some(detail) } = missing {
+                        card = card.child(detail.clone());
                     }
                 }
             }
@@ -1124,13 +1249,6 @@ fn payload_name(value: &RoomPayload, data: &WorkshopData) -> String {
         RoomPayload::Stages(payload) => payload.name.clone(),
         RoomPayload::Tasks(payload) => payload.name.clone(),
         RoomPayload::Publication(payload) => payload.destination.clone(),
-        RoomPayload::Context(payload) => payload
-            .instructions
-            .lines()
-            .next()
-            .filter(|line| !line.is_empty())
-            .unwrap_or(labels::ROOM_YOUR_CONTEXT)
-            .to_owned(),
         RoomPayload::Terrain(payload) => machine_name(&payload.machine, data),
     }
 }
@@ -1269,20 +1387,6 @@ fn payload_summary(value: &RoomPayload, data: &WorkshopData, cx: &mut Context<Wo
                     .child(labels::ROOM_DESTINATION)
                     .child(div().child(payload.destination.clone())),
             )
-        }
-        RoomPayload::Context(payload) => {
-            let mut context = summary
-                .child(labels::ROOM_INSTRUCTIONS)
-                .child(payload.instructions.clone())
-                .child(labels::REFINED_GUIDANCE);
-            for guidance in &payload.guidance {
-                context = context.child(guidance.clone());
-            }
-            context = context.child(labels::ROOM_KNOWLEDGE);
-            for id in &payload.knowledge_ids {
-                context = context.child(id.clone());
-            }
-            context
         }
         RoomPayload::Terrain(payload) => summary
             .child(theme::ticket_heading(labels::ROOM_MACHINE))

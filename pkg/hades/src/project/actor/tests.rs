@@ -269,30 +269,6 @@ fn instruction_inventory_follows_ancestors_and_root_rules() {
 }
 
 #[test]
-fn planning_groups_real_stages_and_designs() {
-    use crate::project::planning_tree::scan;
-    let root = tempfile::tempdir().unwrap();
-    assert!(scan(root.path()).unwrap().stages.is_empty());
-    let dir = root
-        .path()
-        .join("docs/product/planning/03.ready/1020-example");
-    std::fs::create_dir_all(dir.join("designs")).unwrap();
-    std::fs::write(dir.join("prd.md"), "---\ntitle: Example\n---\n").unwrap();
-    std::fs::write(dir.join("designs/example.png"), b"image").unwrap();
-    let tree = scan(root.path()).unwrap();
-    assert_eq!(tree.stages[0].name, "03.ready");
-    assert_eq!(tree.stages[0].label, "ready");
-    assert_eq!(tree.stages[0].prds[0].title.as_deref(), Some("Example"));
-    assert_eq!(
-        tree.stages[0].prds[0].designs[0],
-        std::path::PathBuf::from("docs/product/planning/03.ready/1020-example/designs/example.png")
-    );
-    std::fs::create_dir_all(root.path().join("docs/product/planning/04.shipped/empty")).unwrap();
-    let tree = scan(root.path()).unwrap();
-    assert!(!tree.stages[1].prds[0].has_prd);
-}
-
-#[test]
 fn instruction_reader_flags_truncated_content() {
     use std::path::Path;
     let root = tempfile::tempdir().unwrap();
@@ -360,6 +336,14 @@ fn remote_project_allowlist_preserves_previous_operations() {
                         | "listProjectPlanning"
                         | "readProjectPlanningDoc"
                         | "inspectProjectDoc"
+                        | "listWorkbooks"
+                        | "saveWorkbook"
+                        | "deleteWorkbook"
+                        | "locateWorkbookFile"
+                        | "resolveWorkbooks"
+                        | "setDocumentWorkbooks"
+                        | "listProjectTicketOrder"
+                        | "setProjectTicketOrder"
                 )
             })
             .collect();
@@ -2744,6 +2728,7 @@ async fn publication_records_read_returns_unattested_then_attested() {
         state: TicketState::Active,
         current_stage: 2,
         entries: Vec::new(),
+        closed_at: None,
     };
     let (sender, mut bus) = MockBus::new(8);
     let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test".into()));
@@ -3590,7 +3575,6 @@ async fn pack_request_checks_grant_and_wants_before_project_binding() {
         definition,
         interactive_launch: None,
         interactive_subject: None,
-        context: None,
         session_name: None,
         transfer_grants: vec![TransferGrant {
             transfer_id,

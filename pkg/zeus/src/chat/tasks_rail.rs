@@ -1,24 +1,27 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _,
-    Styled as _, Task, Window, div,
+    Styled as _, Subscription, Window, div,
 };
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, button::ButtonVariants as _};
-use tokio::sync::broadcast::error::RecvError;
 
 use crate::application::shell::services::DomainServices;
 use crate::components::Button;
 use crate::components::marks;
+use crate::components::project_store::ProjectStore;
 use crate::components::task_order::{TaskOrder, ordered};
+use crate::components::task_workbooks::{TaskWorkbookChoices, task_workbook_ids, workbook_labels};
 use crate::labels::tasks as labels;
-use hades::ticket::TicketId;
 use hades::tasks::{
-    ListStageTasksInput, StageTask, StageTasks, TaskBroadcast, TaskId, TaskProgress, dispatch_list_stage_tasks,
+    ListStageTasksInput, StageTask, StageTasks, TaskFieldKind, TaskId, TaskProgress, dispatch_list_stage_tasks,
 };
-use hades::utils::events::YachBroadcast;
+use hades::ticket::TicketId;
+use hermes::Scope;
 
 pub(super) struct TasksRail {
     ticket: TicketId,
+    project: String,
+    workbooks: TaskWorkbookChoices,
     stage: u32,
     name: String,
     domains: DomainServices,
@@ -27,38 +30,24 @@ pub(super) struct TasksRail {
     order: TaskOrder,
     generation: u64,
     failed: bool,
-    _watch: Task<()>,
+    _watch: Option<Subscription>,
 }
 
 impl TasksRail {
     pub(super) fn new(
         ticket: TicketId,
+        project: String,
         stage: u32,
         name: String,
         domains: DomainServices,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut events = domains.subscribe();
-        let watched = ticket.clone();
-        let watch = cx.spawn(async move |weak, cx| {
-            loop {
-                let refresh = match events.recv().await {
-                    Ok(YachBroadcast::Task(TaskBroadcast::TasksChanged { ticket_id })) => ticket_id == watched,
-                    Err(RecvError::Lagged(_)) => true,
-                    Err(RecvError::Closed) => break,
-                    _ => false,
-                };
-                if refresh
-                    && weak
-                        .update(cx, |rail: &mut Self, cx| rail.refresh(cx))
-                        .is_err()
-                {
-                    break;
-                }
-            }
-        });
+        // The store holds the phase's tasks and announces the ticket when they change.
+        let watch = ProjectStore::watch_ticket(&ticket, cx, |rail: &mut Self, cx| rail.refresh(cx));
         let mut rail = Self {
             ticket,
+            project,
+            workbooks: TaskWorkbookChoices::default(),
             stage,
             name,
             domains,
@@ -76,15 +65,29 @@ impl TasksRail {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
-        let requests = self.domains.requests.clone();
-        let input = ListStageTasksInput {
-            ticket_id: self.ticket.clone(),
-            stage_number: self.stage,
-        };
+        let store = self.domains.store.clone();
+        let stage_number = self.stage;
+        let project_id = self.project.clone();
+        let ticket_id = self.ticket.clone();
         let spawned = self.domains.runtime.spawn(async move {
-            dispatch_list_stage_tasks(&requests, input)
-                .await
-                .map(|output| output.tasks)
+            let stage_key = stage_number.to_string();
+            let (tasks, workbooks) = tokio::join!(
+                store.query(Scope::Ticket, &ticket_id.0, &stage_key, |requests| {
+                    let ticket_id = ticket_id.clone();
+                    async move {
+                        dispatch_list_stage_tasks(
+                            &requests,
+                            ListStageTasksInput {
+                                ticket_id,
+                                stage_number,
+                            },
+                        )
+                        .await
+                    }
+                }),
+                TaskWorkbookChoices::load(&store, project_id, ticket_id.clone()),
+            );
+            tasks.map(|output| (output.tasks.clone(), workbooks))
         });
         cx.spawn(async move |weak, cx| {
             let result = spawned.await;
@@ -93,8 +96,9 @@ impl TasksRail {
                     return;
                 }
                 match result {
-                    Ok(Ok(tasks)) => {
+                    Ok(Ok((tasks, workbooks))) => {
                         rail.tasks = Some(tasks);
+                        rail.workbooks = workbooks;
                         rail.failed = false;
                     }
                     _ => rail.failed = true,
@@ -198,6 +202,9 @@ impl Render for TasksRail {
                         .text_color(color)
                         .child(labels::progress_label(task.progress)),
                 );
+                if let Some(marks) = workbook_labels(&task_workbook_ids(stage, task), &self.workbooks, cx) {
+                    row = row.child(div().pl_4().pt_1().child(marks));
+                }
                 if open {
                     let mut details = div()
                         .ml_4()
@@ -208,7 +215,11 @@ impl Render for TasksRail {
                         .flex()
                         .flex_col()
                         .gap_1();
-                    for field in stage.fields_for(task.kind) {
+                    for field in stage
+                        .fields_for(task.kind)
+                        .iter()
+                        .filter(|field| field.kind != TaskFieldKind::Workbooks)
+                    {
                         if let Some(value) = task.payload.get(&field.name) {
                             details = details
                                 .child(

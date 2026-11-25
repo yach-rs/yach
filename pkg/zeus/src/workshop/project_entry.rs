@@ -12,9 +12,8 @@ use {
     crate::application::shell::services::DomainServices, crate::components::Button, crate::labels::workshop as labels,
 };
 
-const ROOMS: [(WorkshopRoom, &str, &str); 5] = [
+const ROOMS: [(WorkshopRoom, &str, &str); 4] = [
     (WorkshopRoom::Stages, "stages", labels::STAGES),
-    (WorkshopRoom::Tasks, "tasks", labels::ROUTINES),
     (WorkshopRoom::Publication, "publication", labels::PUBLICATION),
     (WorkshopRoom::Context, "context", labels::CONTEXT),
     (WorkshopRoom::Terrain, "terrain", labels::TERRAIN),

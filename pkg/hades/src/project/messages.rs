@@ -17,7 +17,6 @@ use super::delegation::DelegationManifest;
 use super::doc_inspector::{DocInspection, ProjectVaultSelection};
 use super::domain::ProjectDomain;
 use super::instructions::{InstructionInventory, ProjectText};
-use super::planning_tree::PlanningTree;
 use super::records::{SharedStory, SharedStoryDescriptor};
 use super::scripts::{CanvasTab, ProjectCanvasScripts, ResolvedCanvasScript, ScriptSurface};
 use super::shared_records::{ReceivedStory, ReceivedStoryNotice, ReceivedStoryRecord};
@@ -30,6 +29,7 @@ use super::types::{
     ProjectWorkspaceIntent, PublicationProjectContext, SharingAcceptanceEvidence, SharingDecisionEvidence,
     SharingIdentityProof, SharingInvitationReceipt, SharingInvitationResponse, SharingReceipt, StageReviewWorkspace,
 };
+use super::workbooks::{ResolvedWorkbooks, Workbook, WorkbookFileRef, WorkbookFileRole, WorkbookLevel};
 use super::workspace::WorkspaceSetupCommand;
 use crate::enclave::certificates::{Anchor, RotationLink};
 use crate::project::workspace::{
@@ -302,6 +302,25 @@ pub enum ProjectRequestPayload {
         response_variant = "ProjectRenamed"
     )]
     RenameProject { project_id: String, name: String },
+    /// Saves the project's one top-to-bottom ticket order; tickets not named follow it in listing order.
+    #[operation(
+        name = "setProjectTicketOrder",
+        kind = "mutation",
+        response = ProjectTicketOrderSetOutput,
+        response_variant = "ProjectTicketOrderSet"
+    )]
+    SetProjectTicketOrder {
+        project_id: String,
+        ticket_ids: Vec<TicketId>,
+    },
+    /// The project's saved ticket order, archived tickets left out.
+    #[operation(
+        name = "listProjectTicketOrder",
+        kind = "query",
+        response = ProjectTicketOrderListedOutput,
+        response_variant = "ProjectTicketOrderListed"
+    )]
+    ListProjectTicketOrder { project_id: String },
     #[operation(
         name = "listProjects",
         kind = "query",
@@ -328,12 +347,62 @@ pub enum ProjectRequestPayload {
     /// Read one project instruction file.
     #[operation(name = "readProjectInstruction", kind = "query", response = ProjectInstructionReadOutput, response_variant = "ProjectInstructionRead")]
     ReadProjectInstruction { project_id: String, path: PathBuf },
-    /// List actual project planning folders.
-    #[operation(name = "listProjectPlanning", kind = "query", response = ProjectPlanningListedOutput, response_variant = "ProjectPlanningListed")]
-    ListProjectPlanning { project_id: String },
-    /// Read a planning PRD.
-    #[operation(name = "readProjectPlanningDoc", kind = "query", response = ProjectPlanningDocReadOutput, response_variant = "ProjectPlanningDocRead")]
-    ReadProjectPlanningDoc { project_id: String, path: PathBuf },
+    /// List workbooks: omit both filters for every global and project workbook, set `level` and/or `projectId` to
+    /// narrow. Each file carries its size, and files that can no longer be read are marked broken.
+    #[operation(name = "listWorkbooks", kind = "query", response = WorkbooksListedOutput, response_variant = "WorkbooksListed")]
+    ListWorkbooks {
+        #[serde(default)]
+        level: Option<WorkbookLevel>,
+        #[serde(default)]
+        project_id: Option<String>,
+    },
+    /// Create (omit workbookId) or edit a workbook: name `projectId` for a project workbook, omit it for a global
+    /// one. Docs give a vault location (omit `vault` for the personal vault) and a vault-relative path; exemplars give
+    /// a project location and a path relative to that project's folder (a project workbook's own project only).
+    /// Files are replaced in the given order.
+    #[operation(name = "saveWorkbook", kind = "mutation", response = WorkbookSavedOutput, response_variant = "WorkbookSaved")]
+    SaveWorkbook {
+        #[serde(default)]
+        project_id: Option<String>,
+        #[serde(default)]
+        workbook_id: Option<Uuid>,
+        name: String,
+        #[serde(default)]
+        description: String,
+        #[serde(default)]
+        files: Vec<WorkbookFileRef>,
+    },
+    /// Delete a global or project workbook; tasks naming it then resolve to nothing.
+    #[operation(name = "deleteWorkbook", kind = "mutation", response = WorkbookDeletedOutput, response_variant = "WorkbookDeleted")]
+    DeleteWorkbook { workbook_id: Uuid },
+    /// Set which workbooks hold one vault document, among one project's workbooks (or every global and project
+    /// workbook when omitted).
+    #[operation(name = "setDocumentWorkbooks", kind = "mutation", response = DocumentWorkbooksSetOutput, response_variant = "DocumentWorkbooksSet")]
+    SetDocumentWorkbooks {
+        #[serde(default)]
+        project_id: Option<String>,
+        #[serde(default)]
+        vault: Option<String>,
+        path: String,
+        workbook_ids: Vec<Uuid>,
+    },
+    /// Return the full text of every file behind the given workbook ids, each file once. Global workbooks always
+    /// resolve; project workbooks only when `projectId` names their project.
+    #[operation(name = "resolveWorkbooks", kind = "query", response = WorkbooksResolvedOutput, response_variant = "WorkbooksResolved")]
+    ResolveWorkbooks {
+        #[serde(default)]
+        project_id: Option<String>,
+        workbook_ids: Vec<String>,
+    },
+    /// Map a picked absolute path onto a workbook file: docs inside a known vault, exemplars inside the named
+    /// project's folder (any project's when omitted).
+    #[operation(name = "locateWorkbookFile", kind = "query", response = WorkbookFileLocatedOutput, response_variant = "WorkbookFileLocated")]
+    LocateWorkbookFile {
+        #[serde(default)]
+        project_id: Option<String>,
+        role: WorkbookFileRole,
+        path: PathBuf,
+    },
     /// Inspect a document retrieved from the selected vault.
     #[operation(name = "inspectProjectDoc", kind = "query", response = ProjectDocInspectedOutput, response_variant = "ProjectDocInspected")]
     InspectProjectDoc {
@@ -701,7 +770,7 @@ mod responses {
     use super::super::removal::RemovalStatus;
     use super::SignedEffect;
     use super::{DiscussSessionId, SonyaScope, SonyaScopeSession};
-    use super::{DocInspection, InstructionInventory, PlanningTree, ProjectText};
+    use super::{DocInspection, InstructionInventory, ProjectText, ResolvedWorkbooks, Workbook, WorkbookFileRef};
     use super::{
         InvitationRecord, MachineIssuerId, MemberMachineCertificationState, Project, ProjectCanvasContext,
         ProjectCanvasScripts, ProjectChecksRead, ProjectCommitBack, ProjectDirtyCount, ProjectGitHistory,
@@ -713,7 +782,7 @@ mod responses {
     };
     use crate::enclave::certificates::PairingBundle;
     use crate::project::transfer::PublishedRepositoryPack;
-    use crate::ticket::TicketDetail;
+    use crate::ticket::{TicketDetail, TicketId};
     use aves::flow::FlowId;
     use aves::machine::ContentEnvelope;
     use serde::{Deserialize, Serialize};
@@ -841,6 +910,12 @@ mod responses {
         ProjectRenamed {
             project: Project,
         },
+        ProjectTicketOrderSet {
+            ticket_ids: Vec<TicketId>,
+        },
+        ProjectTicketOrderListed {
+            ticket_ids: Vec<TicketId>,
+        },
         ProjectBindingChanged {
             project: Project,
         },
@@ -862,11 +937,19 @@ mod responses {
         ProjectInstructionRead {
             document: ProjectText,
         },
-        ProjectPlanningListed {
-            tree: PlanningTree,
+        WorkbooksListed {
+            workbooks: Vec<Workbook>,
         },
-        ProjectPlanningDocRead {
-            document: ProjectText,
+        WorkbookSaved {
+            workbook: Workbook,
+        },
+        WorkbookDeleted,
+        DocumentWorkbooksSet,
+        WorkbooksResolved {
+            resolved: ResolvedWorkbooks,
+        },
+        WorkbookFileLocated {
+            file: WorkbookFileRef,
         },
         ProjectDocInspected {
             inspection: DocInspection,
@@ -1010,19 +1093,19 @@ mod responses {
 pub use responses::{
     AddressedSharingStatusReadOutput, CanvasScriptResolvedOutput, ConnectionConfirmedOutput, CurrentScriptsReadOutput,
     DelegatedExecutionRecordOpenedOutput, DelegatedExecutionRecordsListedOutput, DelegatedStageLandedOutput,
-    DelegationForFlowReadOutput, DelegationReviewReadOutput, DelegationUpdatedOutput, ExecutionRecordOpenedOutput,
-    ExecutionRecordsListedOutput, GlobalCanvasScriptsUploadedOutput, KnownProjectRegisteredOutput,
-    LandingColumnsReadOutput, LandingExecutedOutput, MachineRemovalStartedOutput, MachineRemovalsListedOutput,
-    MachineUnbindingAppliedOutput, MemberMachineRegisteredOutput, MissingResearcherSessionHandledOutput,
-    MyCollectiveParticipationReadOutput, MyValidatorSplitSetOutput, PairingAdoptionStagedOutput,
-    PairingBundleReadOutput, ProjectBindingChangedOutput, ProjectCanvasContextFoundOutput,
+    DelegationForFlowReadOutput, DelegationReviewReadOutput, DelegationUpdatedOutput, DocumentWorkbooksSetOutput,
+    ExecutionRecordOpenedOutput, ExecutionRecordsListedOutput, GlobalCanvasScriptsUploadedOutput,
+    KnownProjectRegisteredOutput, LandingColumnsReadOutput, LandingExecutedOutput, MachineRemovalStartedOutput,
+    MachineRemovalsListedOutput, MachineUnbindingAppliedOutput, MemberMachineRegisteredOutput,
+    MissingResearcherSessionHandledOutput, MyCollectiveParticipationReadOutput, MyValidatorSplitSetOutput,
+    PairingAdoptionStagedOutput, PairingBundleReadOutput, ProjectBindingChangedOutput, ProjectCanvasContextFoundOutput,
     ProjectCanvasScriptsUploadedOutput, ProjectChecksReadOutput, ProjectCreatedOutput, ProjectDirtyCountReadOutput,
     ProjectDocInspectedOutput, ProjectFoundOutput, ProjectGitHistoryReadOutput, ProjectInstructionReadOutput,
     ProjectInstructionsListedOutput, ProjectPermissionSetDefinedOutput, ProjectPermissionSetsListedOutput,
-    ProjectPlanningDocReadOutput, ProjectPlanningListedOutput, ProjectRenamedOutput, ProjectResponse,
-    ProjectRootValidatedOutput, ProjectSharingReadOutput, ProjectSlotDefinitionUpsertedOutput,
-    ProjectSlotDefinitionsListedOutput, ProjectSlotValueUpsertedOutput, ProjectSlotValuesListedOutput,
-    ProjectTaskAttachedOutput, ProjectTaskHandedOffOutput, ProjectTasksListedOutput, ProjectTicketRefComparedOutput,
+    ProjectRenamedOutput, ProjectResponse, ProjectRootValidatedOutput, ProjectSharingReadOutput,
+    ProjectSlotDefinitionUpsertedOutput, ProjectSlotDefinitionsListedOutput, ProjectSlotValueUpsertedOutput,
+    ProjectSlotValuesListedOutput, ProjectTaskAttachedOutput, ProjectTaskHandedOffOutput, ProjectTasksListedOutput,
+    ProjectTicketOrderListedOutput, ProjectTicketOrderSetOutput, ProjectTicketRefComparedOutput,
     ProjectTicketsListedOutput, ProjectUserCopyComparedOutput, ProjectVaultFoundOutput, ProjectVaultRootSetOutput,
     ProjectsListedOutput, PublicationContextReadOutput, PublicationRecordsReadOutput, ReceivedStoriesListedOutput,
     ReceivedStoryDeletedOutput, ReceivedStoryNoticeDismissedOutput, ReceivedStoryNoticesListedOutput,
@@ -1036,8 +1119,9 @@ pub use responses::{
     SonyaScopeForSessionFoundOutput, SonyaScopeSessionEnsuredOutput, SonyaScopeSessionsListedOutput,
     StageCommittedBackOutput, StageLandingReadOutput, StageReviewWorkspacePreparedOutput, TaskAdoptedOutput,
     TaskRevisionAppliedOutput, TaskRevisionRestoredOutput, TicketCanvasScriptsUploadedOutput,
-    TicketCommitResolvedOutput, VaultNotePromotedOutput, WorkLocationReadOutput, WorkspaceCancelModeSetOutput,
-    WorkspaceIntentSavedOutput, WorkspaceSetupApprovedOutput, WorkspaceSetupListedOutput,
+    TicketCommitResolvedOutput, VaultNotePromotedOutput, WorkLocationReadOutput, WorkbookDeletedOutput,
+    WorkbookFileLocatedOutput, WorkbookSavedOutput, WorkbooksListedOutput, WorkbooksResolvedOutput,
+    WorkspaceCancelModeSetOutput, WorkspaceIntentSavedOutput, WorkspaceSetupApprovedOutput, WorkspaceSetupListedOutput,
 };
 
 /// Project state changes for application-local observers.
@@ -1056,6 +1140,10 @@ pub enum ProjectBroadcast {
     },
     /// Project-owned configuration changed; consumers should reread it.
     ProjectChanged {
+        project_id: String,
+    },
+    /// The project's saved ticket order changed.
+    TicketOrderChanged {
         project_id: String,
     },
     /// User-level canvas defaults changed.

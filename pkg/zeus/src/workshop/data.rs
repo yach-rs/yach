@@ -15,17 +15,21 @@ use crate::application::shell::services::DomainServices;
 use crate::components::project_store::ProjectStore;
 use crate::labels::workshop as labels;
 use hades::app::discuss_context_operation;
+use hades::documents::{
+    GetWorkbookSchemaInput, ListWorkbookSchemasInput, WorkbookEntry, WorkbookSchema, dispatch_get_workbook_schema,
+    dispatch_list_workbook_schemas,
+};
 use hades::gate::{ListPoliciesInput, RoleScope, dispatch_list_policies};
-use hades::project::Project;
+use hades::project::{ListWorkbooksInput, Project, Workbook, WorkbookLevel, dispatch_list_workbooks};
 use hades::publishing::{ConfigurationFacts, ListProfilesInput, dispatch_list_profiles};
-use hades::ticket::CapabilitySubject;
-use hades::ticket::ProjectId;
 use hades::tasks::{
     CheckTaskSetupEligibilityInput, ListTaskListsInput, ListTaskSchemasInput, SaveTaskListInput, SaveTaskSchemaInput,
     SetTaskSchemaAttachmentsInput, StageTaskSetup, TaskList, TaskSchema, TaskSchemaId, TaskSetupIssue,
     dispatch_check_task_setup_eligibility, dispatch_list_task_lists, dispatch_list_task_schemas,
     dispatch_save_task_list, dispatch_save_task_schema, dispatch_set_task_schema_attachments,
 };
+use hades::ticket::CapabilitySubject;
+use hades::ticket::ProjectId;
 use hades::user::WorkshopRoom;
 use hades::utils::agents;
 use hades::utils::events::YachBroadcast;
@@ -56,6 +60,32 @@ pub(super) struct WorkshopData {
     pub(super) quorum_policies: Result<Vec<String>, ()>,
     /// Who an interactive session may run as: each installed provider's default, then its installed agents.
     pub(super) session_agents: Result<Vec<SessionAgent>, ()>,
+    /// Every workbook schema a phase may use for its ticket workbook, with the entries of its current revision.
+    pub(super) workbook_schemas: Result<Vec<(WorkbookSchema, Vec<WorkbookEntry>)>, ()>,
+    /// Every global workbook a phase may attach and a task list may name.
+    pub(super) global_workbooks: Result<Vec<Workbook>, ()>,
+}
+
+/// Reads each workbook schema's current entries so a phase can choose what it writes and reads.
+async fn phase_workbook_schemas(requests: &BusRpcContext) -> Result<Vec<(WorkbookSchema, Vec<WorkbookEntry>)>, ()> {
+    let schemas = dispatch_list_workbook_schemas(requests, ListWorkbookSchemasInput {})
+        .await
+        .map_err(|_| ())?
+        .schemas;
+    let mut loaded = Vec::with_capacity(schemas.len());
+    for schema in schemas {
+        let output = dispatch_get_workbook_schema(requests, GetWorkbookSchemaInput { schema_id: schema.id })
+            .await
+            .map_err(|_| ())?;
+        let entries = output
+            .revisions
+            .into_iter()
+            .find(|revision| revision.revision == output.schema.current_revision)
+            .map(|revision| revision.entries)
+            .unwrap_or_default();
+        loaded.push((output.schema, entries));
+    }
+    Ok(loaded)
 }
 
 /// One choice for an interactive session: a provider, and the agent it launches (none for its default).
@@ -463,7 +493,20 @@ impl WorkshopPage {
                 .await
                 .map(|output| output.lists)
                 .map_err(|_| labels::TASK_LOAD_FAILED);
+            let workbook_schemas = phase_workbook_schemas(&requests).await;
+            let global_workbooks = dispatch_list_workbooks(
+                &requests,
+                ListWorkbooksInput {
+                    level: Some(WorkbookLevel::Global),
+                    project_id: None,
+                },
+            )
+            .await
+            .map(|output| output.workbooks)
+            .map_err(|_| ());
             Ok(WorkshopData {
+                workbook_schemas,
+                global_workbooks,
                 trials,
                 work,
                 links,

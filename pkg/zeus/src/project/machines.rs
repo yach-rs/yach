@@ -1,16 +1,14 @@
 use crate::components::layout;
 pub(crate) mod sharing;
 
-use gpui::{AnyElement, Context, IntoElement, ParentElement as _, Styled as _, div, prelude::*, px};
-use gpui_kit::component::button::ButtonVariants as _;
+use std::mem;
+use std::sync::Arc;
 
-use hades::project::{
-    GetProjectCanvasContextInput, GetProjectInput, ListProjectTasksInput, ProjectError, dispatch_get_project,
-    dispatch_get_project_canvas_context, dispatch_list_project_routines,
-};
-use hades::ticket::{
-    GetTicketDetailInput, ListTicketViewsInput, dispatch_get_ticket_detail, dispatch_list_ticket_views,
-};
+use gpui::{AnyElement, Context, IntoElement, ParentElement as _, Styled as _, Task, Window, div, prelude::*, px};
+use gpui_kit::component::button::ButtonVariants as _;
+use hades::ticket::TicketId;
+use hermes::merge_ticket_order;
+
 use {crate::commands::CommandContext, crate::components::Button, crate::labels::project_view as labels};
 
 use {
@@ -22,150 +20,182 @@ use {crate::ticket::ContinueIn, crate::ticket::WorkLocation};
 
 impl ProjectView {
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.refresh_reads(cx).detach();
+    }
+
+    /// Marks the page shown or kept for later. A kept page reads nothing; it catches up once when shown again.
+    pub(crate) fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.shown == shown {
+            return;
+        }
+        self.shown = shown;
+        for canvas in &self.canvases {
+            canvas.update(cx, |canvas, _| canvas.set_active(shown));
+        }
+        if shown && self.stale {
+            self.refresh(cx);
+        }
+    }
+
+    /// Shows what the store holds for the project and asks its sub-views to do the same. The returned task ends
+    /// when the machine facts, the one thing read here, have been shown.
+    pub(crate) fn refresh_reads(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        if !self.shown {
+            self.stale = true;
+            return Task::ready(());
+        }
+        self.stale = false;
         self.refresh_sharing(cx);
+        self.refresh_shared_stories_if_visible(cx);
         for canvas in &self.canvases {
             canvas.update(cx, |canvas, cx| canvas.refresh(cx));
         }
-        self.refresh_user(cx);
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
-        let requests = self.domains.requests.clone();
-        let project_id = self.project_id.0.clone();
+        self.sync_store(cx);
+        self.refresh_machine_facts(generation, cx)
+    }
+
+    /// Takes the project, its tickets with their details, its routines and its repository facts from the
+    /// store, which already holds them. Nothing is read here.
+    pub(crate) fn sync_store(&mut self, cx: &mut Context<Self>) {
+        let store = self.domains.store.clone();
+        if let Some(Ok(projects)) = store.projects() {
+            match projects
+                .into_iter()
+                .find(|project| project.id == self.project_id.0)
+            {
+                Some(project) => self.project = Some(project),
+                // A project that was listed and no longer is has been removed.
+                None if self.project.is_some() => cx.emit(ProjectViewEvent::Dashboard),
+                None => {}
+            }
+        }
+        match store.project_tickets(&self.project_id.0) {
+            Some(Ok(tickets)) => {
+                let rows = tickets
+                    .into_iter()
+                    .map(|ticket| {
+                        let detail = ticket.detail.map(|detail| (*detail).clone());
+                        let location = detail
+                            .as_ref()
+                            .and_then(|detail| WorkLocation::from_detail(self.project_id.0.clone(), detail));
+                        ProjectRow {
+                            view: ticket.view,
+                            location,
+                            detail,
+                        }
+                    })
+                    .collect();
+                let saved = store.ticket_order(&self.project_id.0).and_then(Result::ok);
+                self.set_rows(rows, saved.as_deref().map(Vec::as_slice), cx);
+                let mut window = self.window.clone();
+                cx.spawn(async move |weak, _| {
+                    let Some(entity) = weak.upgrade() else { return };
+                    let _ = window.update_window_entity(&entity, |view, window, cx| {
+                        view.sync_controls(window, cx);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            Some(Err(())) => {
+                self.rows = None;
+                self.failed = true;
+            }
+            None => {}
+        }
+        match store.canvas_context(&self.project_id.0) {
+            Some(Ok(context)) => {
+                if !self
+                    .store_context
+                    .as_ref()
+                    .is_some_and(|shown| Arc::ptr_eq(shown, &context))
+                {
+                    self.tasks = Some(context.tasks.clone());
+                    self.tasks_failed = false;
+                    self.repo = Some(RepoFacts {
+                        dirty: context.dirty_count.clone(),
+                        user_copy: context.user_copy.clone(),
+                        pushers: context.readiness.pusher.clone(),
+                        project_root: context.readiness.project_root.clone(),
+                        base: context.history.branch_ref.clone(),
+                    });
+                    self.store_context = Some(context);
+                }
+            }
+            Some(Err(())) if self.store_context.is_none() => {
+                self.tasks = None;
+                self.tasks_failed = true;
+                self.repo = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// The project's unit of the store changed: a shown page takes the new state; a kept page catches up when
+    /// it is shown again.
+    pub(crate) fn store_changed(&mut self, cx: &mut Context<Self>) {
+        self.refresh_reads(cx).detach();
+    }
+
+    /// Shows `rows` in the project's saved order, or keeps the shown order until that order has loaded.
+    fn set_rows(&mut self, rows: Vec<ProjectRow>, saved: Option<&[TicketId]>, cx: &mut Context<Self>) {
+        let ids = rows
+            .iter()
+            .map(|row| row.view.ticket.id.clone())
+            .collect::<Vec<_>>();
+        let shown = mem::take(&mut self.order);
+        self.order = merge_ticket_order(saved.unwrap_or(&shown), &ids);
+        for id in &ids {
+            self.focus
+                .entry(id.clone())
+                .or_insert_with(|| cx.focus_handle());
+        }
+        self.controls.retain(|id, _| ids.contains(id));
+        self.focus.retain(|id, _| ids.contains(id));
+        self.rows = Some(rows);
+        self.failed = false;
+    }
+
+    /// Gives every row with a work location its Continue in control, and clears the others.
+    fn sync_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for row in self.rows.iter().flatten() {
+            let id = &row.view.ticket.id;
+            if let Some(location) = &row.location {
+                let domains = self.domains.clone();
+                let control = self
+                    .controls
+                    .entry(id.clone())
+                    .or_insert_with(|| cx.new(|cx| ContinueIn::new(domains, window, cx)));
+                control.update(cx, |control, _| control.set_location(Some(location.clone())));
+            } else if let Some(control) = self.controls.get(id) {
+                control.update(cx, |control, _| control.set_location(None));
+            }
+        }
+    }
+
+    fn refresh_machine_facts(&mut self, generation: u64, cx: &mut Context<Self>) -> Task<()> {
         let domains = self.domains.clone();
         let task = self.domains.runtime.spawn(async move {
-            let tasks = dispatch_list_project_routines(
-                &requests,
-                ListProjectTasksInput {
-                    project_id: project_id.clone(),
-                },
+            tokio::join!(
+                machine_row::read_machine_facts(&domains),
+                machine_row::read_certification(&domains),
             )
-            .await
-            .map(|output| output.tasks);
-            let context = dispatch_get_project_canvas_context(
-                &requests,
-                GetProjectCanvasContextInput {
-                    project_id: project_id.clone(),
-                },
-            )
-            .await
-            .ok()
-            .map(|output| output.context);
-            let (machine, root) = machine_row::read_machine_facts(&domains).await;
-            let certification = machine_row::read_certification(&domains).await;
-            let repo = match context {
-                Some(context) => Some(RepoFacts {
-                    dirty: context.dirty_count,
-                    user_copy: context.user_copy,
-                    pushers: context.readiness.pusher,
-                    project_root: context.readiness.project_root,
-                    base: context.history.branch_ref,
-                }),
-                None => None,
-            };
-            let project = dispatch_get_project(
-                &requests,
-                GetProjectInput {
-                    project_id: project_id.clone(),
-                },
-            )
-            .await
-            .map_err(|error| matches!(error, ProjectError::NotFound))?
-            .project;
-            let tickets = dispatch_list_ticket_views(
-                &requests,
-                ListTicketViewsInput {
-                    project_id: Some(project_id.clone()),
-                },
-            )
-            .await
-            .map_err(|_| false)?
-            .tickets;
-            let mut rows = Vec::with_capacity(tickets.len());
-            for view in tickets {
-                let detail = dispatch_get_ticket_detail(
-                    &requests,
-                    GetTicketDetailInput {
-                        ticket_id: view.ticket.id.clone(),
-                    },
-                )
-                .await
-                .ok()
-                .map(|result| result.detail);
-                let location = detail
-                    .as_ref()
-                    .and_then(|detail| WorkLocation::from_detail(project_id.clone(), detail));
-                rows.push(ProjectRow { view, location, detail });
-            }
-            // The error flag is true when the project itself no longer exists.
-            Ok::<_, bool>((project, rows, tasks, machine, root, repo, certification))
         });
-        let mut window = self.window.clone();
-        cx.spawn(async move |weak, _| {
+        cx.spawn(async move |weak, cx| {
             let result = task.await;
-            let Some(entity) = weak.upgrade() else { return };
-            let _ = window.update_window_entity(&entity, |view, window, cx| {
+            let _ = weak.update(cx, |view, cx| {
                 if view.generation != generation {
                     return;
                 }
-                match result {
-                    Ok(Ok((project, rows, tasks, machine, root, repo, certification))) => {
-                        view.repo = repo;
-                        view.machine = machine;
-                        view.root = root;
-                        view.certification = certification;
-                        match tasks {
-                            Ok(tasks) => {
-                                view.tasks = Some(tasks);
-                                view.tasks_failed = false;
-                            }
-                            Err(_) => {
-                                view.tasks = None;
-                                view.tasks_failed = true;
-                            }
-                        }
-                        view.order
-                            .retain(|id| rows.iter().any(|row| row.view.ticket.id == *id));
-                        for row in &rows {
-                            let id = row.view.ticket.id.clone();
-                            if !view.order.contains(&id) {
-                                view.order.push(id.clone());
-                            }
-                            view.focus
-                                .entry(id.clone())
-                                .or_insert_with(|| cx.focus_handle());
-                            if let Some(location) = &row.location {
-                                let domains = view.domains.clone();
-                                let control = view
-                                    .controls
-                                    .entry(id)
-                                    .or_insert_with(|| cx.new(|cx| ContinueIn::new(domains, window, cx)));
-                                control.update(cx, |control, _| control.set_location(Some(location.clone())));
-                            } else if let Some(control) = view.controls.get(&id) {
-                                control.update(cx, |control, _| control.set_location(None));
-                            }
-                        }
-                        view.controls.retain(|id, _| view.order.contains(id));
-                        view.focus.retain(|id, _| view.order.contains(id));
-                        view.project = Some(project);
-                        view.rows = Some(rows);
-                        view.failed = false;
-                    }
-                    Ok(Err(true)) => cx.emit(ProjectViewEvent::Dashboard),
-                    _ => {
-                        view.machine = None;
-                        view.root = None;
-                        view.certification = machine_row::CertificationFacts::default();
-                        view.repo = None;
-                        view.rows = None;
-                        view.tasks = None;
-                        view.tasks_failed = true;
-                        view.failed = true;
-                    }
-                }
+                let ((machine, root), certification) = result.unwrap_or_default();
+                view.machine = machine;
+                view.root = root;
+                view.certification = certification;
                 cx.notify();
             });
         })
-        .detach();
     }
 
     pub(crate) fn terrain_body(&self, cx: &mut Context<Self>) -> AnyElement {

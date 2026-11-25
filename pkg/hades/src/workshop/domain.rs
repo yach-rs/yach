@@ -8,19 +8,17 @@ use corv::DiscussIdentityService;
 
 use super::handle;
 use super::messages::{
-    AcceptWorkshopTrialInput, ApplyLinkedPlacementInput, ApproveProjectPatchInput, ContextLaunchRecordedOutput,
-    ContextLaunchSessionRecordedOutput, CopyWorkInput, DelegatedContextMaterializedOutput, DismissProjectPatchInput,
-    DismissStageDraftInput, DismissSuggestionInput, LinkWorkInput, LinkedPlacementAppliedOutput,
-    MaterializeDelegatedContextInput, ProjectPatchAppliedOutput, ProjectPatchDismissedOutput, RecordContextLaunchInput,
-    RecordContextLaunchSessionInput, RunTrialInput, SaveStageSetInput, StageDraftDismissedOutput, StageSetSavedOutput,
-    SuggestionDismissedOutput, SwitchWorkInput, TrialStartedOutput, UnlinkWorkInput, WorkAcceptedOutput,
-    WorkLinkedOutput, WorkshopBroadcast, WorkshopPrivilegedAcceptWorkshopTrial, WorkshopPrivilegedApplyLinkedPlacement,
+    AcceptWorkshopTrialInput, ApplyLinkedPlacementInput, ApproveProjectPatchInput, CopyWorkInput,
+    DismissProjectPatchInput, DismissStageDraftInput, DismissSuggestionInput, LinkWorkInput,
+    LinkedPlacementAppliedOutput, ProjectPatchAppliedOutput, ProjectPatchDismissedOutput, RunTrialInput,
+    SaveStageSetInput, StageDraftDismissedOutput, StageSetSavedOutput, SuggestionDismissedOutput, SwitchWorkInput,
+    TrialStartedOutput, UnlinkWorkInput, WorkAcceptedOutput, WorkLinkedOutput, WorkshopBroadcast,
+    WorkshopPrivilegedAcceptWorkshopTrial, WorkshopPrivilegedApplyLinkedPlacement,
     WorkshopPrivilegedApproveProjectPatch, WorkshopPrivilegedCopyWork, WorkshopPrivilegedDismissProjectPatch,
     WorkshopPrivilegedDismissStageDraft, WorkshopPrivilegedDismissSuggestion, WorkshopPrivilegedLinkWork,
-    WorkshopPrivilegedMaterializeDelegatedContext, WorkshopPrivilegedRecordContextLaunch,
-    WorkshopPrivilegedRecordContextLaunchSession, WorkshopPrivilegedRunTrial, WorkshopPrivilegedSaveStageSet,
-    WorkshopPrivilegedSwitchWork, WorkshopPrivilegedUnlinkWork, WorkshopRequest, WorkshopRequestPayload,
-    WorkshopResponse, WorkshopSudoServicePrivilegeMapping,
+    WorkshopPrivilegedRunTrial, WorkshopPrivilegedSaveStageSet, WorkshopPrivilegedSwitchWork,
+    WorkshopPrivilegedUnlinkWork, WorkshopRequest, WorkshopRequestPayload, WorkshopResponse,
+    WorkshopSudoServicePrivilegeMapping,
 };
 use super::types::{StageNodeKinds, WorkshopError};
 use crate::project::ProjectSudoService;
@@ -56,9 +54,6 @@ aves::domain! {
         CopyWork => WorkLinked,
         UnlinkWork => WorkLinked,
         SwitchWork => WorkLinked,
-        RecordContextLaunch => ContextLaunchRecorded,
-        RecordContextLaunchSession => ContextLaunchSessionRecorded,
-        MaterializeDelegatedContext => DelegatedContextMaterialized,
         ApplyLinkedPlacement => LinkedPlacementApplied,
         SaveStageSet => StageSetSaved,
         DismissStageDraft => StageDraftDismissed,

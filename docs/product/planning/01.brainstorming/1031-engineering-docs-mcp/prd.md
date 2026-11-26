@@ -1,5 +1,5 @@
 ---
-title: 1028 Engineering Documentation as MCP Resources
+title: 1031 Engineering Documentation as MCP Resources
 description: Ship Yach engineering documentation as discoverable MCP resources for agents helping users
 roadmap_row: oh-yeah
 depends_on: []

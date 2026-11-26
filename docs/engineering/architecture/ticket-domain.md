@@ -2,7 +2,7 @@
 title: Ticket Domain
 description: Bus domain owning the durable ordered ticket sequence, its per-run child Flow identity, stage launch, gate review dispatch, and the settle/landing chain that hands finished work to Project.
 type: architecture
-updated: 2026-11-23
+updated: 2026-11-26
 references:
   - pkg/hades/src/ticket/domain.rs
   - pkg/hades/src/ticket/handle.rs
@@ -183,6 +183,7 @@ Durable state lives in the shared Yach database and per-ticket Parquet shape fil
 - [Gate quorum policies](../guides/gate-quorum-policies.md)
 - [Ticket–Flow integration](ticket-flow-integration.md)
 - [Ticket–Discuss integration](ticket-discuss-integration.md)
+- [Build management](build-management.md) — direct runs, phase grants and the build run table.
 - [Ticket canvases](../concepts/ticket-canvases.md)
 - [Ticket initial setup](../concepts/ticket-initial-setup.md)
 - [Workspace lifecycle](workspace-lifecycle.md)

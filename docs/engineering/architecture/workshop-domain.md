@@ -2,7 +2,7 @@
 title: Workshop Domain
 description: Yach bus domain for the user's personal Work lab; five rooms, one researcher each, trials, immutable revisions, and linked application into projects.
 type: architecture
-updated: 2026-11-24
+updated: 2026-11-26
 references:
   - pkg/hades/src/workshop/domain.rs
   - pkg/hades/src/workshop/handle.rs
@@ -148,3 +148,4 @@ These are recorded decisions, not defects being fixed:
 - [Publishing domain](publishing-domain.md) — publication pins and operation outcomes.
 - [User domain](user-domain.md) — Bill awards.
 - [Tasks domain](tasks-domain.md) — stage task schemas, lists and eligibility at linking.
+- [Build management](build-management.md) — build payloads, scope and availability.

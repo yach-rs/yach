@@ -1,5 +1,5 @@
 ---
-title: 1027 ACP Proxy Layer
+title: 1030 ACP Proxy Layer
 description: Put a Yach-owned ACP proxy between Corv and every provider to enforce permissions and normalise provider quirks
 roadmap_row: aha
 depends_on: []

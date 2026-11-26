@@ -8,21 +8,26 @@ use crate::utils::events::YachBroadcast;
 
 use super::handle;
 use super::messages::{
-    ApproveStageInput, ArchiveTicketInput, AttachProjectCapabilitiesInput, CancelInteractiveSessionInput,
-    CancelTicketInput, CaptureLandingInput, CaptureTicketValuesInput, GetInteractiveSessionRootInput,
-    GetJoinOutcomeInput, HandOverSessionInput, InteractiveFailureRecordedOutput, InteractiveSessionCancelledOutput,
-    InteractiveSessionRootFoundOutput, InteractiveSessionStartedOutput, InteractiveSessionTickedOutput,
-    IsJustDoItStageInput, JoinOutcomeFoundOutput, JoinOutcomeRecordedOutput, JustDoItStageCheckedOutput,
-    LandingCapturedOutput, ListProjectTicketIdsInput, ProjectCapabilitiesAttachedOutput, ProjectTicketIdsListedOutput,
+    ApproveStageInput, ArchiveTicketInput, AttachProjectCapabilitiesInput, AuthorizeRemoteBuildInput,
+    BuildGrantClearedOutput, BuildGrantSetOutput, BuildRunReadOutput, BuildRunsListedOutput, BuildStartedOutput,
+    CancelInteractiveSessionInput, CancelTicketInput, CaptureLandingInput, CaptureTicketValuesInput,
+    ClearBuildGrantInput, GetInteractiveSessionRootInput, GetJoinOutcomeInput, HandOverSessionInput,
+    InteractiveFailureRecordedOutput, InteractiveSessionCancelledOutput, InteractiveSessionRootFoundOutput,
+    InteractiveSessionStartedOutput, InteractiveSessionTickedOutput, IsJustDoItStageInput, JoinOutcomeFoundOutput,
+    JoinOutcomeRecordedOutput, JustDoItStageCheckedOutput, LandingCapturedOutput, ListBuildRunsInput,
+    ListProjectTicketIdsInput, ProjectCapabilitiesAttachedOutput, ProjectTicketIdsListedOutput, ReadBuildRunInput,
     ReconcileSequencesInput, RecordInteractiveFailureInput, RecordJoinOutcomeInput, RecoverMissingStageInput,
-    SequencesReconciledOutput, SessionHandedOverOutput, SessionTakenBackOutput, StageApprovedOutput,
-    StageLaunchedOutput, StartInteractiveSessionInput, TakeBackSessionInput, TickInteractiveSessionInput,
-    TicketArchiveRequestedOutput, TicketBroadcast, TicketCancellationRequestedOutput, TicketPrivilegedApproveStage,
-    TicketPrivilegedArchiveTicket, TicketPrivilegedAttachProjectCapabilities, TicketPrivilegedCancelInteractiveSession,
-    TicketPrivilegedCancelTicket, TicketPrivilegedCaptureLanding, TicketPrivilegedCaptureTicketValues,
-    TicketPrivilegedGetInteractiveSessionRoot, TicketPrivilegedGetJoinOutcome, TicketPrivilegedHandOverSession,
-    TicketPrivilegedIsJustDoItStage, TicketPrivilegedListProjectTicketIds, TicketPrivilegedReconcileSequences,
-    TicketPrivilegedRecordInteractiveFailure, TicketPrivilegedRecordJoinOutcome, TicketPrivilegedRecoverMissingStage,
+    RemoteBuildAuthorizedOutput, RunBuildAsUserInput, SequencesReconciledOutput, SessionHandedOverOutput,
+    SessionTakenBackOutput, SetBuildGrantInput, StageApprovedOutput, StageLaunchedOutput, StartInteractiveSessionInput,
+    TakeBackSessionInput, TickInteractiveSessionInput, TicketArchiveRequestedOutput, TicketBroadcast,
+    TicketCancellationRequestedOutput, TicketPrivilegedApproveStage, TicketPrivilegedArchiveTicket,
+    TicketPrivilegedAttachProjectCapabilities, TicketPrivilegedAuthorizeRemoteBuild,
+    TicketPrivilegedCancelInteractiveSession, TicketPrivilegedCancelTicket, TicketPrivilegedCaptureLanding,
+    TicketPrivilegedCaptureTicketValues, TicketPrivilegedClearBuildGrant, TicketPrivilegedGetInteractiveSessionRoot,
+    TicketPrivilegedGetJoinOutcome, TicketPrivilegedHandOverSession, TicketPrivilegedIsJustDoItStage,
+    TicketPrivilegedListBuildRuns, TicketPrivilegedListProjectTicketIds, TicketPrivilegedReadBuildRun,
+    TicketPrivilegedReconcileSequences, TicketPrivilegedRecordInteractiveFailure, TicketPrivilegedRecordJoinOutcome,
+    TicketPrivilegedRecoverMissingStage, TicketPrivilegedRunBuildAsUser, TicketPrivilegedSetBuildGrant,
     TicketPrivilegedStartInteractiveSession, TicketPrivilegedTakeBackSession, TicketPrivilegedTickInteractiveSession,
     TicketRequest, TicketRequestPayload, TicketSudoServicePrivilegeMapping, TicketValuesCapturedOutput,
 };
@@ -31,7 +36,7 @@ use super::messages::{
 };
 use super::types::TicketError;
 use crate::gate::GateSudoService;
-use corv::DiscussStreamingService;
+use corv::{DiscussIdentityService, DiscussStreamingService};
 
 /// Marker for the durable ticket sequence domain.
 pub struct TicketDomain;
@@ -45,6 +50,12 @@ aves::domain! {
     target = "ticket";
 
     pub service TicketSudoService {
+        SetBuildGrant => BuildGrantSet,
+        ClearBuildGrant => BuildGrantCleared,
+        ListBuildRuns => BuildRunsListed,
+        ReadBuildRun => BuildRunRead,
+        RunBuildAsUser => BuildStarted,
+        AuthorizeRemoteBuild => RemoteBuildAuthorized,
         ReadPublicationContext => PublicationContextRead,
         ListProjectTicketIds => ProjectTicketIdsListed,
         IsJustDoItStage => JustDoItStageChecked,
@@ -135,6 +146,7 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for TicketDomain {
             let service: ServicePublisher<dyn TicketSudoService> = facade.publisher();
             let gate = facade.reader::<dyn GateSudoService>();
             let discuss = facade.reader::<dyn DiscussStreamingService>();
+            let identity = facade.reader::<dyn DiscussIdentityService>();
             let project = facade.reader::<dyn crate::project::ProjectSudoService>();
             let future = handle::new(
                 facade.bus_mut(),
@@ -142,6 +154,7 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for TicketDomain {
                 bus_context,
                 service,
                 registrations,
+                identity,
                 handle::ServiceReaders { gate, discuss, project },
             );
             Box::pin(async move {

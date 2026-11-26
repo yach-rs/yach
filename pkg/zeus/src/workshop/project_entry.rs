@@ -368,6 +368,7 @@ impl Render for ProjectEntry {
                     let offer = match room {
                         WorkshopRoom::Stages => labels::RESEARCHER_STAGES,
                         WorkshopRoom::Tasks => labels::RESEARCHER_ROUTINES,
+                        WorkshopRoom::Build => labels::RESEARCHER_STAGES,
                         WorkshopRoom::Publication => labels::RESEARCHER_PUBLICATION,
                         WorkshopRoom::Context => labels::RESEARCHER_CONTEXT,
                         WorkshopRoom::Terrain => labels::RESEARCHER_TERRAIN,

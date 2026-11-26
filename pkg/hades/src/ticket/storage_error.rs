@@ -41,6 +41,9 @@ pub enum TicketStorageError {
     InvalidFlowCompletion,
     #[error("The session directory cannot be represented as UTF-8")]
     SessionDirectoryEncoding,
+    /// A persisted build record has an invalid identity or value.
+    #[error("The stored build record is invalid")]
+    InvalidBuildRecord,
 }
 
 impl TicketStorageError {
@@ -61,6 +64,7 @@ impl TicketStorageError {
             Self::InvalidFlowPermissionGrant => "invalid_flow_permission_grant",
             Self::InvalidFlowCompletion => "invalid_flow_completion",
             Self::SessionDirectoryEncoding => "session_directory_encoding",
+            Self::InvalidBuildRecord => "invalid_build_record",
         }
     }
 }

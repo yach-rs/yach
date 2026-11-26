@@ -28,7 +28,9 @@ const INSERT_DEPENDENCY: &str = include_str!("queries/runtime_insert_dependency.
 const UPDATE: &str = include_str!("queries/runtime_update.sql");
 const TASK: &str = include_str!("queries/runtime_task.sql");
 const TASK_CONTEXT: &str = include_str!("queries/runtime_task_context.sql");
-const SET_PAYLOAD: &str = include_str!("queries/runtime_set_payload.sql");
+const EDIT_TASK: &str = include_str!("queries/runtime_edit.sql");
+const CLEAR_DEPENDENCIES: &str = include_str!("queries/runtime_clear_dependencies.sql");
+const EDIT_DEPENDENCY_ALLOWED: &str = include_str!("queries/runtime_edit_dependency_allowed.sql");
 const COUNT_WORKBOOK: &str = include_str!("queries/runtime_count_workbook.sql");
 
 /// A task read before its workbooks are resolved: the detail, its project, the workbook ids its phase attaches
@@ -247,11 +249,14 @@ impl TaskActor {
         })
     }
 
-    /// Replaces a task's field values after checking them against the stage's pinned schema.
-    pub(super) async fn set_task_payload(
+    /// Apply a definition edit, allowing affixed tasks only through the existing payload operation.
+    pub(super) async fn write_task(
         &self,
         task_id: TaskId,
-        payload: BTreeMap<String, Value>,
+        title: Option<String>,
+        payload: Option<BTreeMap<String, Value>>,
+        depends_on: Option<Vec<TaskId>>,
+        allow_affixed_payload: bool,
     ) -> Result<StageTask, TaskError> {
         let database = open_local_db(&self.config_dir).await?;
         let mut connection = connect_database(&database).await?;
@@ -264,22 +269,48 @@ impl TaskActor {
         let ticket_id = TicketId(row.get(7)?);
         let stage_number = u32::try_from(row.get::<i64>(8)?).map_err(|_| TaskError::InvalidInput)?;
         drop(rows);
-        let document = Self::plan_document(&tx, &ticket_id, stage_number, kind)
-            .await?
-            .ok_or(TaskError::StageNotEnabled)?;
-        validate_payload(&document, &payload)?;
+        if kind == TaskKind::Affixed && !allow_affixed_payload {
+            return Err(TaskError::DynamicWritesRefused);
+        }
+        let title = title.as_deref().map(str::trim);
+        if title == Some("") {
+            return Err(TaskError::TitleRequired);
+        }
+        if title.is_none() && payload.is_none() && depends_on.is_none() {
+            return Err(TaskError::InvalidInput);
+        }
+        if let Some(payload) = &payload {
+            let document = Self::plan_document(&tx, &ticket_id, stage_number, kind)
+                .await?
+                .ok_or(TaskError::StageNotEnabled)?;
+            validate_payload(&document, payload)?;
+        }
         let count = tx
             .execute(
-                SET_PAYLOAD,
+                EDIT_TASK,
                 (
-                    serde_json::to_string(&payload)?,
+                    payload.as_ref().map(serde_json::to_string).transpose()?,
                     Utc::now().timestamp_millis(),
                     task_id.0.to_string(),
+                    title,
                 ),
             )
             .await?;
         if count == 0 {
             return Err(TaskError::StageNotEnabled);
+        }
+        if let Some(dependencies) = depends_on {
+            tx.execute(CLEAR_DEPENDENCIES, (task_id.0.to_string(),)).await?;
+            for target in dependencies.into_iter().collect::<HashSet<_>>() {
+                let mut rows = tx.query(EDIT_DEPENDENCY_ALLOWED, (
+                    target.0.to_string(), ticket_id.0.as_str(), i64::from(stage_number), task_id.0.to_string(),
+                )).await?;
+                if rows.next().await?.is_none() {
+                    return Err(TaskError::DependencyNotAllowed);
+                }
+                drop(rows);
+                tx.execute(INSERT_DEPENDENCY, (task_id.0.to_string(), target.0.to_string())).await?;
+            }
         }
         let mut rows = tx.query(TASK, (task_id.0.to_string(),)).await?;
         let task = Self::read_task(&rows.next().await?.ok_or(TaskError::NotFound)?)?;

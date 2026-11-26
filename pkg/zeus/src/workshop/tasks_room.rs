@@ -906,7 +906,9 @@ pub(super) fn render_tasks_room(segment: TaskSegment, page: &WorkshopPage, cx: &
 }
 
 fn render_lists(page: &WorkshopPage, data: &WorkshopData, cx: &mut Context<WorkshopPage>) -> Div {
-    let Some(search) = page.library_search() else { return div() };
+    let Some(search) = page.library_search() else {
+        return div();
+    };
     let query = search.read(cx).value().trim().to_lowercase();
     let state = &page.tasks;
     let mut rail = div().flex().flex_col();
@@ -933,13 +935,19 @@ fn render_lists(page: &WorkshopPage, data: &WorkshopData, cx: &mut Context<Works
                 }
                 matches += 1;
                 let chosen = state.selected_list == Some(list.id);
-                cards.push(key.clone(), list.name.clone(),
+                cards.push(
+                    key.clone(),
+                    list.name.clone(),
                     library::marked_card(
                         gpui::ElementId::Name(key.into()),
                         div().truncate().child(list.name.clone()).into_any_element(),
                         schema.unwrap_or_default(),
                         chosen,
-                        Some(library::pill(labels::task_list_meta(list.entries.len(), None), cx.theme().muted_foreground, cx)),
+                        Some(library::pill(
+                            labels::task_list_meta(list.entries.len(), None),
+                            cx.theme().muted_foreground,
+                            cx,
+                        )),
                         (library::yach_mark(cx.theme().green), Some(list.updated_at)),
                         cx,
                     )
@@ -962,7 +970,14 @@ fn render_lists(page: &WorkshopPage, data: &WorkshopData, cx: &mut Context<Works
         None => editor.child(library::muted(labels::TASK_SELECT_LIST, cx)),
     };
     library::frame(
-        library::sidebar("task-lists-rail", labels::TASK_LISTS, new_task_asset(TaskSegment::Lists, page, cx), search, rail, cx),
+        library::sidebar(
+            "task-lists-rail",
+            labels::TASK_LISTS,
+            new_task_asset(TaskSegment::Lists, page, cx),
+            search,
+            rail,
+            cx,
+        ),
         editor,
         cx,
     )
@@ -1164,13 +1179,20 @@ fn render_list_editor(
                 .child(entries)
                 .child(detail),
         ));
-    div().flex_1().min_h_0().flex().flex_col().gap_2()
+    div()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .gap_2()
         .child(library::detail("task-list-fields", fields))
         .child(library::footer(cx).child(cancel).child(save))
 }
 
 fn render_schemas(page: &WorkshopPage, data: &WorkshopData, cx: &mut Context<WorkshopPage>) -> Div {
-    let Some(search) = page.library_search() else { return div() };
+    let Some(search) = page.library_search() else {
+        return div();
+    };
     let query = search.read(cx).value().trim().to_lowercase();
     let state = &page.tasks;
     let mut rail = div().flex().flex_col();
@@ -1190,7 +1212,9 @@ fn render_schemas(page: &WorkshopPage, data: &WorkshopData, cx: &mut Context<Wor
                     continue;
                 }
                 matches += 1;
-                cards.push(key.clone(), schema.name.clone(),
+                cards.push(
+                    key.clone(),
+                    schema.name.clone(),
                     library::marked_card(
                         gpui::ElementId::Name(key.into()),
                         div()
@@ -1222,7 +1246,14 @@ fn render_schemas(page: &WorkshopPage, data: &WorkshopData, cx: &mut Context<Wor
         None => editor.child(library::muted(labels::TASK_SELECT_SCHEMA, cx)),
     };
     library::frame(
-        library::sidebar("task-schemas-rail", labels::TASK_SCHEMAS, new_task_asset(TaskSegment::Schemas, page, cx), search, rail, cx),
+        library::sidebar(
+            "task-schemas-rail",
+            labels::TASK_SCHEMAS,
+            new_task_asset(TaskSegment::Schemas, page, cx),
+            search,
+            rail,
+            cx,
+        ),
         editor,
         cx,
     )
@@ -1335,7 +1366,12 @@ fn render_schema_editor(
         ))
         .child(library::section(labels::TASK_FIELDS, Some(add_field), fields))
         .child(library::section(labels::TASK_ATTACH_TO_PROJECTS, None, projects));
-    div().flex_1().min_h_0().flex().flex_col().gap_2()
+    div()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .gap_2()
         .child(library::detail("task-schema-fields", form_fields))
         .child(library::footer(cx).child(cancel).child(save))
 }

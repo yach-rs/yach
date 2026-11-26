@@ -22,11 +22,11 @@ zeus = { path = "pkg/zeus" }
 uranus = { path = "pkg/uranus" }
 
 # framework
-aves = { package = "aves", version = "=0.27.0" }
-corv = { package = "aves-corv", version = "=0.27.0" }
-kea = { package = "aves-kea", version = "=0.27.0" }
-tyto = { package = "aves-tyto", version = "=0.27.0" }
-aves-utils = { git = "https://github.com/aves-rs/aves", tag = "v0.27.0" }
+aves = { package = "aves", version = "=0.28.0" }
+corv = { package = "aves-corv", version = "=0.28.0" }
+kea = { package = "aves-kea", version = "=0.28.0" }
+tyto = { package = "aves-tyto", version = "=0.28.0" }
+aves-utils = { git = "https://github.com/aves-rs/aves", tag = "v0.28.0" }
 
 # external
 agent-client-protocol = { version = "=5.5.1", features = ["process", "schemars", "unstable_mcp_over_acp"] }
@@ -66,6 +66,7 @@ keyring-core = { version = "=1.1.0" }
 layout-rs = { version = "=0.1.3" }
 linkme = { version = "=0.3.38" }
 log = { version = "=0.4.35" }
+notify = { version = "=9.0.0" }
 notify-rust = { version = "=4.19.0", features = ["images_no_default_features"] }
 parquet = { version = "=60.2.0", features = ["zstd"] }
 regex = { version = "=1.13.2" }

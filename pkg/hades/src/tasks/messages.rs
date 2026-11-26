@@ -84,6 +84,14 @@ pub enum TaskRequestPayload {
     /// Replace a task's field values; they must match the stage's pinned schema.
     #[operation(name = "setTaskPayload", kind = "mutation", response = TaskPayloadSetOutput, response_variant = "TaskPayloadSet")]
     SetTaskPayload { task_id: TaskId, payload: TaskPayload },
+    /// Correct an existing dynamic task before its phase starts. Supplied fields replace their previous values.
+    #[operation(name = "editTask", kind = "mutation", response = TaskEditedOutput, response_variant = "TaskEdited")]
+    EditTask {
+        task_id: TaskId,
+        title: Option<String>,
+        payload: Option<TaskPayload>,
+        depends_on: Option<Vec<TaskId>>,
+    },
     /// Count tasks on active tickets that name a project workbook.
     #[operation(name = "countWorkbookReferences", kind = "query", response = WorkbookReferencesCountedOutput, response_variant = "WorkbookReferencesCounted")]
     CountWorkbookReferences { workbook_id: String },
@@ -112,13 +120,14 @@ mod responses {
         TaskProgressSet { task: StageTask },
         StageTaskRead { detail: StageTaskDetail },
         TaskPayloadSet { task: StageTask },
+        TaskEdited { task: StageTask },
         WorkbookReferencesCounted { count: u64 },
     }
 }
 
 pub use responses::{
     StageTaskAddedOutput, StageTaskReadOutput, StageTasksListedOutput, TaskListSavedOutput, TaskListsListedOutput,
-    TaskPayloadSetOutput, TaskProgressSetOutput, TaskResponse, TaskSchemaAttachmentsSetOutput, TaskSchemaSavedOutput,
+    TaskEditedOutput, TaskPayloadSetOutput, TaskProgressSetOutput, TaskResponse, TaskSchemaAttachmentsSetOutput, TaskSchemaSavedOutput,
     TaskSchemasListedOutput, TaskSetupEligibilityCheckedOutput, WorkbookReferencesCountedOutput,
 };
 

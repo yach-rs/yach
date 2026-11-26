@@ -176,6 +176,7 @@ pub enum BillNumber {
 pub enum WorkshopRoom {
     Stages,
     Tasks,
+    Build,
     Publication,
     Context,
     Terrain,
@@ -194,21 +195,22 @@ impl WorkshopRoom {
         }
     }
 
-    /// Returns the Bill that unlocks this room.
-    pub fn bill(self) -> BillNumber {
+    /// Returns the Bill that unlocks this room, if it has one.
+    pub fn bill(self) -> Option<BillNumber> {
         match self {
-            Self::Stages => BillNumber::Bill03Stages,
-            Self::Tasks => BillNumber::Bill03Routines,
-            Self::Publication => BillNumber::Bill03Publication,
-            Self::Context => BillNumber::Bill03Context,
-            Self::Terrain => BillNumber::Bill03Terrain,
+            Self::Stages => Some(BillNumber::Bill03Stages),
+            Self::Tasks => Some(BillNumber::Bill03Routines),
+            Self::Build => None,
+            Self::Publication => Some(BillNumber::Bill03Publication),
+            Self::Context => Some(BillNumber::Bill03Context),
+            Self::Terrain => Some(BillNumber::Bill03Terrain),
         }
     }
 
     /// Returns the researcher behind this room: one per Workshop tab colour.
     pub const fn researcher(self) -> Researcher {
         match self {
-            Self::Stages | Self::Tasks | Self::Publication => Researcher::Phases,
+            Self::Stages | Self::Tasks | Self::Build | Self::Publication => Researcher::Phases,
             Self::Context => Researcher::Context,
             Self::Terrain => Researcher::Machines,
         }
@@ -409,7 +411,13 @@ impl UserState {
 
     /// An active room is unlocked exactly when its Bill 03 has been earned.
     pub fn room_unlocked(&self, room: WorkshopRoom) -> bool {
-        room != WorkshopRoom::Tasks && self.bills.iter().any(|bill| bill.number == room.bill())
+        if room == WorkshopRoom::Build {
+            return self.workshop_visible();
+        }
+        room != WorkshopRoom::Tasks
+            && room
+                .bill()
+                .is_some_and(|number| self.bills.iter().any(|bill| bill.number == number))
     }
 }
 

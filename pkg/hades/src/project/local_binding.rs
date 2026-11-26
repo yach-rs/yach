@@ -22,6 +22,7 @@ use crate::user::{normalize_image, read_avatar_file};
 
 const UPSERT_LOCAL_BINDING_SQL: &str = include_str!("queries/upsert_local_binding.sql");
 const SET_PROJECT_LOGO_SQL: &str = include_str!("queries/set_project_logo.sql");
+const SET_BUILD_LOG_DIR_SQL: &str = include_str!("queries/set_build_log_dir.sql");
 const GET_KNOWN_BASE_SQL: &str = include_str!("queries/get_known_base.sql");
 const LATEST_STAGE_CHECKOUT_SQL: &str = include_str!("queries/latest_stage_checkout.sql");
 const SET_KNOWN_BASE_SQL: &str = include_str!("queries/set_known_base.sql");
@@ -195,6 +196,35 @@ impl Actor {
         connect_database(&database)
             .await?
             .execute(SET_PROJECT_LOGO_SQL, (project_id.as_str(), logo.as_deref()))
+            .await?;
+        let project = self
+            .load_project(&project_id)
+            .await?
+            .ok_or(ProjectError::NotFound)?;
+        let _ = self
+            .broadcasts
+            .send(ProjectBroadcast::ProjectChanged { project_id })
+            .await;
+        Ok(ProjectResponse::ProjectBindingChanged { project })
+    }
+
+    /// Stores where this project's build logs are written; blank resets to the default.
+    pub(super) async fn set_build_log_dir(
+        &self,
+        project_id: String,
+        log_dir: Option<String>,
+    ) -> Result<ProjectResponse, ProjectError> {
+        let log_dir = log_dir.filter(|dir| !dir.trim().is_empty());
+        if log_dir.as_deref().is_some_and(|dir| dir.contains('\0')) {
+            return Err(ProjectError::InvalidBuildLogDir);
+        }
+        if self.load_project(&project_id).await?.is_none() {
+            return Err(ProjectError::NotFound);
+        }
+        let database = open_local_db(&self.config_dir).await?;
+        connect_database(&database)
+            .await?
+            .execute(SET_BUILD_LOG_DIR_SQL, (log_dir.as_deref(), project_id.as_str()))
             .await?;
         let project = self
             .load_project(&project_id)

@@ -1,4 +1,5 @@
 use crate::components::layout;
+pub(crate) mod builds;
 pub(crate) mod sharing;
 
 use std::mem;
@@ -46,6 +47,7 @@ impl ProjectView {
         }
         self.stale = false;
         self.refresh_sharing(cx);
+        self.builds.update(cx, |view, cx| view.refresh(cx));
         self.refresh_shared_stories_if_visible(cx);
         for canvas in &self.canvases {
             canvas.update(cx, |canvas, cx| canvas.refresh(cx));
@@ -290,6 +292,7 @@ impl ProjectView {
             .gap(px(28.0))
             .child(peers)
             .child(repository)
+            .child(self.builds.clone())
             .into_any_element()
     }
 }

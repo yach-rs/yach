@@ -12,8 +12,8 @@ use serde::Deserialize;
 use serde_json::{Value, from_value, json};
 
 use crate::application::shell::services::DomainServices;
-use crate::components::project_store::ProjectStore;
 use crate::components::library::{OrderChanged, OrderState};
+use crate::components::project_store::ProjectStore;
 use crate::labels::workshop as labels;
 use crate::settings::store::{read_workshop_order, save_workshop_order};
 use hades::app::discuss_context_operation;
@@ -61,7 +61,9 @@ impl WorkshopPage {
         domains.runtime.spawn(async move {
             while let Some(change) = pending.recv().await {
                 let result = save_workshop_order(&bus, change.tab, change.ids).await;
-                if results.send(result).is_err() { break; }
+                if results.send(result).is_err() {
+                    break;
+                }
             }
         });
         let view = order.clone();
@@ -74,7 +76,8 @@ impl WorkshopPage {
             while let Some(result) = updates.recv().await {
                 view.update(cx, |view, cx| view.report_failure(result.is_err(), cx));
             }
-        }).detach();
+        })
+        .detach();
         cx.subscribe(order, move |_, _, change: &OrderChanged, _| {
             let _ = writes.send(change.clone());
         })
@@ -85,6 +88,7 @@ impl WorkshopPage {
 pub(super) struct WorkshopData {
     pub(super) trials: Vec<TrialRow>,
     pub(super) work: Vec<WorkItemRow>,
+    pub(super) builds: Result<Vec<WorkItemRow>, ()>,
     pub(super) links: Vec<LinkRow>,
     pub(super) projects: Vec<Project>,
     pub(super) patches: Result<Vec<ProjectPatchRow>, ()>,
@@ -105,7 +109,9 @@ pub(super) struct WorkshopData {
 }
 
 /// Reads each workbook schema's current entries so a phase can choose what it writes and reads.
-pub(super) async fn phase_workbook_schemas(requests: &BusRpcContext) -> Result<Vec<(WorkbookSchema, Vec<WorkbookEntry>)>, ()> {
+pub(super) async fn phase_workbook_schemas(
+    requests: &BusRpcContext,
+) -> Result<Vec<(WorkbookSchema, Vec<WorkbookEntry>)>, ()> {
     let schemas = dispatch_list_workbook_schemas(requests, ListWorkbookSchemasInput {})
         .await
         .map_err(|_| ())?
@@ -426,6 +432,15 @@ impl WorkshopPage {
                 .await
                 .map_err(|_| ())?
                 .items;
+            let builds = dispatch_list_workshop_work(
+                &requests,
+                ListWorkshopWorkInput {
+                    room: Some(WorkshopRoom::Build),
+                },
+            )
+            .await
+            .map(|output| output.items)
+            .map_err(|_| ());
             let links = dispatch_list_workshop_links(
                 &requests,
                 ListWorkshopLinksInput {
@@ -547,6 +562,7 @@ impl WorkshopPage {
                 global_workbooks,
                 trials,
                 work,
+                builds,
                 links,
                 projects,
                 patches,

@@ -126,6 +126,7 @@ One chat for every ticket and flow.
 - Stage overview: a **Tasks** action after Approve opens the stage's tasks in the supplemental rail: plan, progress and dependencies.
 - Reading preferences: Color/Mono rendering, text/table/header scale, content width, line height, alignment, line-break handling, within the five typography sets.
 - Subagent inspection is read-only.
+- **After Approve.** Only the band between the info bar and the status bar moves; the app row, tab bar, info bar and status bar stay put. What leaves slides up, what arrives slides down from above, exits faster than entrances; reduced motion cross-fades. When the approved gate was the ticket's last, Bill (a random scene) sits centred with "<ticket> is done.", the phase count, then **Dismiss** and **Close tab**. Otherwise the filling yak shows the real steps (gate opened, phase started, and for a chat phase its session ready) along a ruled strip. A chat phase then slides in, in the same tab, titled as if opened from the ticket; an automated phase or the publication brings "Bill is working on <phase>." with the same two buttons. A failed launch stops the yak on that step with the ticket's reason and **Dismiss**. Dismiss slides the previous chat back; the session stays open. Comp: [2026-11-26-approve-moment](docs/design/02.agreed/product/2026-11-26-approve-moment/).
 
 ### Settings and Keyboard Shortcuts
 

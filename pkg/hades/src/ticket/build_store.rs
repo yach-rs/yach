@@ -1,0 +1,248 @@
+use std::path::Path;
+
+use aves::flow::FlowId;
+use aves::utils::database::connect_database;
+use turso::Row;
+use uuid::Uuid;
+
+use super::storage_error::TicketStorageError;
+use super::types::{BuildFailure, BuildGrant, BuildRun, BuildRunState, ProjectId, TicketId};
+use crate::utils::database::open_local_db;
+
+const CLAIM_INSERT: &str = include_str!("queries/build_claim_insert.sql");
+const RUN_GET: &str = include_str!("queries/build_run_get.sql");
+const RUN_LIST: &str = include_str!("queries/build_run_list.sql");
+const ACTIVE_GET: &str = include_str!("queries/build_run_active_get.sql");
+const RUN_FINISH: &str = include_str!("queries/build_run_finish.sql");
+const RECONCILE_ORPHANS: &str = include_str!("queries/build_run_reconcile_orphans.sql");
+const GRANT_SET: &str = include_str!("queries/build_grant_set.sql");
+const GRANT_CLEAR: &str = include_str!("queries/build_grant_clear.sql");
+const GRANT_LIST: &str = include_str!("queries/build_grant_list.sql");
+
+impl BuildRunState {
+    fn database_key(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+        }
+    }
+    fn from_database(value: &str) -> Result<Self, TicketStorageError> {
+        match value {
+            "running" => Ok(Self::Running),
+            "succeeded" => Ok(Self::Succeeded),
+            "failed" => Ok(Self::Failed),
+            _ => Err(TicketStorageError::InvalidBuildRecord),
+        }
+    }
+}
+
+impl BuildFailure {
+    fn database_key(self) -> &'static str {
+        match self {
+            Self::NonZeroExit => "non_zero_exit",
+            Self::Signaled => "signaled",
+            Self::TimedOut => "timed_out",
+            Self::Cancelled => "cancelled",
+            Self::SpawnFailed => "spawn_failed",
+            Self::RunnerFailed => "runner_failed",
+            Self::UnreachableWorkspace => "unreachable_workspace",
+            Self::InterruptedAtRestart => "interrupted_at_restart",
+            Self::PhaseChanged => "phase_changed",
+            Self::LogUnavailable => "log_unavailable",
+        }
+    }
+    fn from_database(value: &str) -> Result<Self, TicketStorageError> {
+        match value {
+            "non_zero_exit" => Ok(Self::NonZeroExit),
+            "signaled" => Ok(Self::Signaled),
+            "timed_out" => Ok(Self::TimedOut),
+            "cancelled" => Ok(Self::Cancelled),
+            "spawn_failed" => Ok(Self::SpawnFailed),
+            "runner_failed" => Ok(Self::RunnerFailed),
+            "unreachable_workspace" => Ok(Self::UnreachableWorkspace),
+            "interrupted_at_restart" => Ok(Self::InterruptedAtRestart),
+            "phase_changed" => Ok(Self::PhaseChanged),
+            "log_unavailable" => Ok(Self::LogUnavailable),
+            _ => Err(TicketStorageError::InvalidBuildRecord),
+        }
+    }
+}
+
+fn uuid(value: &str) -> Result<Uuid, TicketStorageError> {
+    Uuid::parse_str(value).map_err(|_| TicketStorageError::InvalidBuildRecord)
+}
+
+fn number<T: TryFrom<i64>>(value: i64) -> Result<T, TicketStorageError> {
+    T::try_from(value).map_err(|_| TicketStorageError::InvalidBuildRecord)
+}
+
+fn run_from_row(row: &Row) -> Result<BuildRun, TicketStorageError> {
+    Ok(BuildRun {
+        run_id: uuid(&row.get::<String>(0)?)?,
+        ticket_id: row.get::<Option<String>>(1)?.map(TicketId),
+        stage_number: row.get::<Option<i64>>(2)?.map(number).transpose()?,
+        machine_id: row.get(3)?,
+        workspace_identity: row.get(4)?,
+        build_work_item_id: uuid(&row.get::<String>(5)?)?,
+        build_name: row.get(6)?,
+        state: BuildRunState::from_database(&row.get::<String>(7)?)?,
+        exit_code: row.get::<Option<i64>>(8)?.map(number).transpose()?,
+        failure_category: row
+            .get::<Option<String>>(9)?
+            .as_deref()
+            .map(BuildFailure::from_database)
+            .transpose()?,
+        started_at: row.get(10)?,
+        finished_at: row.get(11)?,
+    })
+}
+
+/// Atomically inserts a running claim. False means a conflicting row exists.
+pub(super) async fn claim(config_dir: &Path, run: &BuildRun) -> Result<bool, TicketStorageError> {
+    let database = open_local_db(config_dir).await?;
+    let mut connection = connect_database(&database).await?;
+    let tx = connection.transaction().await?;
+    let changed = tx
+        .execute(
+            CLAIM_INSERT,
+            turso::params![
+                run.run_id.to_string(),
+                run.ticket_id.as_ref().map(|id| id.0.clone()),
+                run.stage_number.map(i64::from),
+                run.machine_id.clone(),
+                run.workspace_identity.clone(),
+                run.build_work_item_id.to_string(),
+                run.build_name.clone(),
+                run.started_at
+            ],
+        )
+        .await?;
+    tx.commit().await?;
+    Ok(changed == 1)
+}
+
+/// Read one run.
+pub(super) async fn get(config_dir: &Path, run_id: Uuid) -> Result<Option<BuildRun>, TicketStorageError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let mut rows = connection.query(RUN_GET, (run_id.to_string(),)).await?;
+    rows.next().await?.map(|row| run_from_row(&row)).transpose()
+}
+
+/// Find the current claim for a canonical machine, workspace and build.
+pub(super) async fn active(
+    config_dir: &Path,
+    machine: &str,
+    workspace: &str,
+    build: Uuid,
+) -> Result<Option<BuildRun>, TicketStorageError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let mut rows = connection
+        .query(ACTIVE_GET, (machine, workspace, build.to_string()))
+        .await?;
+    rows.next().await?.map(|row| run_from_row(&row)).transpose()
+}
+
+/// List the 50 newest runs for a ticket.
+pub(super) async fn list(config_dir: &Path, ticket: &TicketId) -> Result<Vec<BuildRun>, TicketStorageError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let mut rows = connection.query(RUN_LIST, (ticket.0.as_str(),)).await?;
+    let mut runs = Vec::new();
+    while let Some(row) = rows.next().await? {
+        runs.push(run_from_row(&row)?);
+    }
+    Ok(runs)
+}
+
+/// Finish a running claim once; terminal states cannot be overwritten.
+pub(super) async fn finish(
+    config_dir: &Path,
+    run_id: Uuid,
+    state: BuildRunState,
+    failure: Option<BuildFailure>,
+    exit_code: Option<i32>,
+    finished_at: i64,
+) -> Result<bool, TicketStorageError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    Ok(connection
+        .execute(
+            RUN_FINISH,
+            turso::params![
+                run_id.to_string(),
+                state.database_key(),
+                failure.map(BuildFailure::database_key),
+                exit_code.map(i64::from),
+                finished_at
+            ],
+        )
+        .await?
+        == 1)
+}
+
+/// Fail all running orphan runs after restart.
+pub(super) async fn reconcile_orphans(config_dir: &Path, finished_at: i64) -> Result<u64, TicketStorageError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    Ok(connection
+        .execute(RECONCILE_ORPHANS, (finished_at,))
+        .await?)
+}
+
+/// Set a phase grant idempotently.
+pub(super) async fn grant_set(config_dir: &Path, grant: &BuildGrant) -> Result<(), TicketStorageError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    connection
+        .execute(
+            GRANT_SET,
+            turso::params![
+                grant.project_id.0.clone(),
+                grant.set_work_item_id.to_string(),
+                grant.phase_flow_id.to_string(),
+                grant.build_work_item_id.to_string(),
+                grant.created_at
+            ],
+        )
+        .await?;
+    Ok(())
+}
+
+/// Clear one phase grant.
+pub(super) async fn grant_clear(config_dir: &Path, grant: &BuildGrant) -> Result<(), TicketStorageError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    connection
+        .execute(
+            GRANT_CLEAR,
+            turso::params![
+                grant.project_id.0.clone(),
+                grant.set_work_item_id.to_string(),
+                grant.phase_flow_id.to_string(),
+                grant.build_work_item_id.to_string()
+            ],
+        )
+        .await?;
+    Ok(())
+}
+
+/// Read all grants for a project.
+pub(super) async fn grant_list(config_dir: &Path, project: &ProjectId) -> Result<Vec<BuildGrant>, TicketStorageError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let mut rows = connection.query(GRANT_LIST, (project.0.as_str(),)).await?;
+    let mut grants = Vec::new();
+    while let Some(row) = rows.next().await? {
+        grants.push(BuildGrant {
+            project_id: ProjectId(row.get(0)?),
+            set_work_item_id: uuid(&row.get::<String>(1)?)?,
+            phase_flow_id: FlowId(uuid(&row.get::<String>(2)?)?),
+            build_work_item_id: uuid(&row.get::<String>(3)?)?,
+            created_at: row.get(4)?,
+        });
+    }
+    Ok(grants)
+}

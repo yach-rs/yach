@@ -192,11 +192,26 @@ impl ChatPage {
         }
     }
 
-    fn close_tab(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
+    pub(super) fn close_tab(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
         self.tabs.settings.close_tab(&id);
         self.sync_tab_selection(cx);
         self.persist_tabs(cx);
         cx.notify();
+    }
+
+    /// Puts `new` in `old`'s place and shows it, as if `old` were closed and `new` opened from the ticket.
+    pub(super) fn replace_tab(&mut self, old: DiscussSessionId, new: DiscussSessionId, cx: &mut Context<Self>) {
+        if self.tabs.loaded {
+            self.tabs.settings.open_tab(new);
+            self.tabs.settings.close_tab(&old);
+            self.persist_tabs(cx);
+        }
+        if let Some(session) = self.session_info(new).cloned() {
+            self.select_session(session, cx);
+        } else {
+            self.requested_session = Some(new);
+            self.load_sessions(cx);
+        }
     }
 
     fn cycle_tab(&mut self, forward: bool, cx: &mut Context<Self>) {

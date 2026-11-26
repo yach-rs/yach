@@ -100,6 +100,13 @@ async fn evaluate(
         missing: Vec::new(),
     };
     match payload {
+        RoomPayload::Build(payload) => {
+            if super::apply_builds::validate_build(&payload).is_ok() {
+                report.satisfied.push(ReadinessCheck::Definition);
+            } else {
+                report.missing.push(MissingInput::Definition);
+            }
+        }
         RoomPayload::Stages(payload) => {
             if payload.stages.is_empty() {
                 report.missing.push(MissingInput::Definition);

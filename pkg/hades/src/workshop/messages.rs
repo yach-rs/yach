@@ -8,9 +8,9 @@ use super::domain::WorkshopDomain;
 use super::bill_evidence::RoomBillEvidence;
 use super::records::FinishedProjectWork;
 use super::types::{
-    Attribution, LinkRow, LinkedStageSet, ReadinessReport, ResearcherRow, ResearcherSession, RoomPayload, SetPayload,
-    StageDraftRow, StageGateKind, SuggestionRow, TrialBaseline, TrialRow, TrialSource, WorkItemRow, WorkItemState,
-    WorkshopError,
+    Attribution, BuildPayload, LinkRow, LinkedStageSet, ProjectBuild, ReadinessReport, ResearcherRow,
+    ResearcherSession, RoomPayload, SetPayload, StageDraftRow, StageGateKind, SuggestionRow, TrialBaseline, TrialRow,
+    TrialSource, WorkItemRow, WorkItemState, WorkshopError,
 };
 use super::types::{ComparisonOutcome, EvidenceReference, SuggestionKind};
 use crate::user::WorkshopRoom;
@@ -137,6 +137,15 @@ pub enum WorkshopRequestPayload {
     },
     #[operation(name = "listWorkshopWork", kind = "query", response = WorkListedOutput, response_variant = "WorkListed")]
     ListWorkshopWork { room: Option<WorkshopRoom> },
+    #[operation(name = "listProjectBuilds", kind = "query", response = ProjectBuildsListedOutput, response_variant = "ProjectBuildsListed")]
+    ListProjectBuilds { project_id: String },
+    #[privileged(reason = "Only the user may save a build")]
+    #[serde(skip)]
+    #[operation(name = "saveBuild", kind = "mutation", response = BuildSavedOutput, response_variant = "BuildSaved")]
+    SaveBuild {
+        work_item_id: Option<Uuid>,
+        payload: BuildPayload,
+    },
     #[operation(name = "listWorkshopFinishedWork", kind = "query", response = FinishedWorkListedOutput, response_variant = "FinishedWorkListed")]
     ListWorkshopFinishedWork { project_id: Option<String> },
     #[operation(name = "listWorkshopLinks", kind = "query", response = LinksListedOutput, response_variant = "LinksListed")]
@@ -229,8 +238,8 @@ mod responses {
     use super::ProjectPatchRow;
     use super::PublicationPin;
     use super::{
-        FinishedProjectWork, LinkRow, LinkedStageSet, ReadinessReport, ResearcherRow, ResearcherSession, StageDraftRow,
-        StageGateKind, SuggestionRow, TrialRow, WorkItemRow, WorkItemState,
+        FinishedProjectWork, LinkRow, LinkedStageSet, ProjectBuild, ReadinessReport, ResearcherRow, ResearcherSession,
+        StageDraftRow, StageGateKind, SuggestionRow, TrialRow, WorkItemRow, WorkItemState,
     };
     use crate::ticket::StageDefinition;
     use serde::{Deserialize, Serialize};
@@ -295,6 +304,13 @@ mod responses {
         WorkListed {
             items: Vec<WorkItemRow>,
         },
+        ProjectBuildsListed {
+            builds: Vec<ProjectBuild>,
+        },
+        BuildSaved {
+            work_item_id: Uuid,
+            revision: i64,
+        },
         FinishedWorkListed {
             projects: Vec<FinishedProjectWork>,
         },
@@ -354,14 +370,15 @@ mod responses {
     }
 }
 pub use responses::{
-    FinishedWorkListedOutput, JustDoItSetFoundOutput, LinkedPlacementAppliedOutput, LinkedPlacementFoundOutput,
-    LinkedPublicationPinFoundOutput, LinkedStageDefinitionsListedOutput, LinksListedOutput, ProjectPatchAppliedOutput,
-    ProjectPatchDismissedOutput, ProjectPatchProposedOutput, ProjectPatchesListedOutput, ReadinessCheckedOutput,
-    ResearcherSessionOpenedOutput, ResearchersListedOutput, RoomBillEvidenceSubmittedOutput,
-    StageBuildingBlocksListedOutput, StageDraftDismissedOutput, StageDraftProposedOutput, StageDraftsListedOutput,
-    StageSetMovedToDraftsOutput, StageSetSavedOutput, StageSetStateChangedOutput, SuggestionDismissedOutput,
-    SuggestionSubmittedOutput, SuggestionsListedOutput, TrialComparisonRecordedOutput, TrialProposedOutput,
-    TrialStartedOutput, TrialsListedOutput, WorkAcceptedOutput, WorkLinkedOutput, WorkListedOutput, WorkshopResponse,
+    BuildSavedOutput, FinishedWorkListedOutput, JustDoItSetFoundOutput, LinkedPlacementAppliedOutput,
+    LinkedPlacementFoundOutput, LinkedPublicationPinFoundOutput, LinkedStageDefinitionsListedOutput, LinksListedOutput,
+    ProjectBuildsListedOutput, ProjectPatchAppliedOutput, ProjectPatchDismissedOutput, ProjectPatchProposedOutput,
+    ProjectPatchesListedOutput, ReadinessCheckedOutput, ResearcherSessionOpenedOutput, ResearchersListedOutput,
+    RoomBillEvidenceSubmittedOutput, StageBuildingBlocksListedOutput, StageDraftDismissedOutput,
+    StageDraftProposedOutput, StageDraftsListedOutput, StageSetMovedToDraftsOutput, StageSetSavedOutput,
+    StageSetStateChangedOutput, SuggestionDismissedOutput, SuggestionSubmittedOutput, SuggestionsListedOutput,
+    TrialComparisonRecordedOutput, TrialProposedOutput, TrialStartedOutput, TrialsListedOutput, WorkAcceptedOutput,
+    WorkLinkedOutput, WorkListedOutput, WorkshopResponse,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

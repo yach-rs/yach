@@ -6,7 +6,7 @@ use aves::bus::{BusRpcContext, EventBus};
 use aves::flow::NodeRegistrationSupply;
 use aves::runtime::{ServicePublisher, ServiceReader};
 use aves::utils::buffers::DEFAULT_BUFFER_SIZE;
-use corv::DiscussStreamingService;
+use corv::{DiscussIdentityService, DiscussStreamingService};
 use tokio::sync::mpsc;
 
 use crate::utils::events::YachBroadcast;
@@ -27,12 +27,14 @@ pub(super) async fn new(
     bus_context: BusRpcContext,
     publisher: ServicePublisher<dyn TicketSudoService>,
     registrations: NodeRegistrationSupply,
+    identity: ServiceReader<dyn DiscussIdentityService>,
     readers: ServiceReaders,
 ) -> TicketGeneratedHandler<YachBroadcast, TicketBroadcast> {
     let flow_events = bus.subscribe();
     let gate_events = bus.subscribe();
     let channels = bus.register::<TicketDomain, TicketRequest, TicketBroadcast>();
     let (requests, requests_rx) = mpsc::channel(DEFAULT_BUFFER_SIZE);
+    let (forwarded, forwarded_rx) = mpsc::channel(DEFAULT_BUFFER_SIZE);
     let (broadcasts, broadcasts_rx) = mpsc::channel(DEFAULT_BUFFER_SIZE);
     let (service, service_rx) = TicketSudoServiceImpl::channel(DEFAULT_BUFFER_SIZE);
     let (sequence_tx, sequence_rx) = mpsc::channel(DEFAULT_BUFFER_SIZE);
@@ -60,6 +62,15 @@ pub(super) async fn new(
         service.clone(),
         readers.project.clone(),
     ));
+    tokio::spawn(super::build_attribution::forward(
+        channels.requests_rx,
+        forwarded,
+        requests.clone(),
+        identity,
+        readers.project.clone(),
+        config_dir.clone(),
+        bus_context.clone(),
+    ));
     tokio::spawn(run_actor(Actor::new(
         config_dir,
         bus_context,
@@ -71,7 +82,7 @@ pub(super) async fn new(
     )));
     assert!(publisher.publish(service).is_ok(), "Ticket service must publish once.");
     TicketGeneratedHandler::new(
-        channels.requests_rx,
+        forwarded_rx,
         requests,
         channels.broadcasts_tx,
         broadcasts_rx,

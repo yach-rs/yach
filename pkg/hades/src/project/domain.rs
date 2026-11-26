@@ -1,6 +1,8 @@
 use aves::auth::{AuthProjection, MachineIssuerId};
-use aves::bus::EventBus;
-use aves::runtime::{ConstructionFacade, DomainCallbacks, DomainDescriptorFactory, DomainFuture};
+use aves::bus::{BusRpcContext, EventBus};
+use aves::runtime::{
+    ConstructionFacade, DomainCallbacks, DomainDescriptorFactory, DomainFuture, dispatch_lifecycle_request,
+};
 use aves::utils::errors::SharedInfraError;
 
 use crate::utils::events::YachBroadcast;
@@ -29,16 +31,22 @@ use super::messages::{
     ProjectPrivilegedListRotationDeliveries, ProjectPrivilegedReadCurrentScripts,
     ProjectPrivilegedReadDelegationForFlow, ProjectPrivilegedReadDelegationReview, ProjectPrivilegedReadLandingColumns,
     ProjectPrivilegedReadStageLanding, ProjectPrivilegedReadWorkLocation, ProjectPrivilegedResolveTicketCommit,
-    ProjectPrivilegedSaveWorkspaceIntent, ProjectPrivilegedSetProjectLogo, ProjectPrivilegedSetWorkspaceCancelMode,
-    ProjectPrivilegedStagePairingAdoption, ProjectPrivilegedStartMachineRemoval, ProjectPrivilegedUnbindProject,
-    ProjectPrivilegedValidateProjectRoot, ProjectRequest, ProjectRequestPayload, ProjectRootValidatedOutput,
-    ProjectSudoServicePrivilegeMapping, ProjectTaskHandedOffOutput, ReadCurrentScriptsInput,
-    ReadDelegationForFlowInput, ReadDelegationReviewInput, ReadLandingColumnsInput, ReadStageLandingInput,
-    ReadWorkLocationInput, RecordDependencyCheckedOutput, ResearcherProjectEnsuredOutput, ResolveTicketCommitInput,
-    RotationDeliveriesListedOutput, SaveWorkspaceIntentInput, SetProjectLogoInput, SetWorkspaceCancelModeInput,
-    StageCommittedBackOutput, StageLandingReadOutput, StagePairingAdoptionInput, StartMachineRemovalInput,
-    TicketCommitResolvedOutput, UnbindProjectInput, ValidateProjectRootInput, WorkLocationReadOutput,
-    WorkspaceCancelModeSetOutput, WorkspaceIntentSavedOutput, WorkspaceSetupApprovedOutput,
+    ProjectPrivilegedSaveWorkspaceIntent, ProjectPrivilegedSetBuildLogDir, ProjectPrivilegedSetProjectLogo,
+    ProjectPrivilegedSetWorkspaceCancelMode, ProjectPrivilegedStagePairingAdoption,
+    ProjectPrivilegedStartMachineRemoval, ProjectPrivilegedUnbindProject, ProjectPrivilegedValidateProjectRoot,
+    ProjectRequest, ProjectRequestPayload, ProjectRootValidatedOutput, ProjectSudoServicePrivilegeMapping,
+    ProjectTaskHandedOffOutput, ReadCurrentScriptsInput, ReadDelegationForFlowInput, ReadDelegationReviewInput,
+    ReadLandingColumnsInput, ReadStageLandingInput, ReadWorkLocationInput, RecordDependencyCheckedOutput,
+    ResearcherProjectEnsuredOutput, ResolveTicketCommitInput, RotationDeliveriesListedOutput, SaveWorkspaceIntentInput,
+    SetBuildLogDirInput, SetProjectLogoInput, SetWorkspaceCancelModeInput, StageCommittedBackOutput,
+    StageLandingReadOutput, StagePairingAdoptionInput, StartMachineRemovalInput, TicketCommitResolvedOutput,
+    UnbindProjectInput, ValidateProjectRootInput, WorkLocationReadOutput, WorkspaceCancelModeSetOutput,
+    WorkspaceIntentSavedOutput, WorkspaceSetupApprovedOutput,
+};
+use super::messages::{
+    BuildAuthorizationGrantedOutput, ExecutorDelegationsListedOutput, ListExecutorDelegationsInput,
+    ProjectPrivilegedListExecutorDelegations, ProjectPrivilegedRequestBuildAuthorization,
+    RequestBuildAuthorizationInput,
 };
 use super::messages::{
     InterruptDelegatedStageInput, LandDelegatedStageInput, ProjectPrivilegedInterruptDelegatedStage,
@@ -57,6 +65,7 @@ use super::messages::{
     PublicationRecordsReadOutput, ReadPublicationContextInput, ReadPublicationRecordsInput,
 };
 use super::messages::{ProjectPrivilegedSetProjectVaultRoot, ProjectVaultRootSetOutput, SetProjectVaultRootInput};
+use super::messages::{ProjectPrivilegedStartRuntime, RuntimeStartedOutput, StartRuntimeInput};
 use super::types::ProjectError;
 
 /// Marker for Yach's project and handed-over repository domain.
@@ -84,6 +93,7 @@ aves::domain! {
         StartMachineRemoval => MachineRemovalStarted,
         ListMachineRemovals => MachineRemovalsListed,
         ListRotationDeliveries => RotationDeliveriesListed,
+        StartRuntime => RuntimeStarted,
         HandOffProjectTask => ProjectTaskHandedOff,
         LaunchDelegatedStage => DelegationUpdated,
         LaunchDelegatedTrial => DelegationUpdated,
@@ -96,6 +106,7 @@ aves::domain! {
         StagePairingAdoption => PairingAdoptionStaged,
         BindProjectRoot => ProjectBindingChanged,
         SetProjectLogo => ProjectBindingChanged,
+        SetBuildLogDir => ProjectBindingChanged,
         SetProjectVaultRoot => ProjectVaultRootSet,
         PromoteVaultNote => VaultNotePromoted,
         UnbindProject => ProjectBindingChanged,
@@ -108,6 +119,8 @@ aves::domain! {
         ReadStageLanding => StageLandingRead,
         LandExecution => LandingExecuted,
         ReadWorkLocation => WorkLocationRead,
+        ListExecutorDelegations => ExecutorDelegationsListed,
+        RequestBuildAuthorization => BuildAuthorizationGranted,
         ResolveTicketCommit => TicketCommitResolved,
         ReadLandingColumns => LandingColumnsRead,
         ReadCurrentScripts => CurrentScriptsRead,
@@ -145,6 +158,7 @@ pub(super) fn authorize_project_request(
         }
     }
     if let ProjectRequestPayload::FetchRepositoryPack { requester, .. }
+    | ProjectRequestPayload::AuthorizeBuildRun { requester, .. }
     | ProjectRequestPayload::ListDelegatedExecutionRecords { requester, .. }
     | ProjectRequestPayload::OpenDelegatedExecutionRecord { requester, .. } = payload
         && requester != &projection.issuer
@@ -220,8 +234,17 @@ where
         }
         DomainCallbacks {
             new: construct,
-            start: |_| Box::pin(async {}),
+            start: |context| Box::pin(start(context)),
             stop: |_| Box::pin(async {}),
         }
     }
+}
+
+/// Releases Project's startup work, which sends on the bus, once every domain is registered.
+async fn start(context: BusRpcContext) {
+    let _ = dispatch_lifecycle_request::<ProjectDomain, _, _, _>(context, |reply_to| ProjectRequest {
+        reply_to,
+        payload: ProjectRequestPayload::StartRuntime,
+    })
+    .await;
 }

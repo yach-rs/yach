@@ -8,6 +8,6 @@ mod projects;
 pub use discuss::{DiscussBridge, SessionIssue, SessionPhase, SessionRevision, SessionSnapshot, SnapshotRef};
 pub use errors::BridgeError;
 pub use projects::{
-    CanvasContext, Landings, ProjectFacts, ProjectList, Scope, SharedProjects, StoreChange, Stored, StoredTicket,
-    merge_ticket_order,
+    BuildLogs, BuildRunFeed, CanvasContext, Landings, ProjectFacts, ProjectList, Scope, SharedProjects, StoreChange,
+    Stored, StoredTicket, merge_ticket_order,
 };

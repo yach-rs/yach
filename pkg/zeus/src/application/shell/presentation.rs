@@ -1,19 +1,20 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, StyleRefinement,
-    Styled as _, Window, div, px, svg,
+    AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
+    StyleRefinement, Styled as _, Window, div, px, svg,
 };
 use gpui_kit::component::{ActiveTheme as _, button::ButtonVariants as _};
 
 use super::view::{FirstTouchScreen, LaunchStep, YachUserInterface};
 use super::workspace::Workspace;
 use crate::app::queue_desktop_action;
-use crate::application::theme::{code_text, page_heading, ticket_heading};
+use crate::application::theme::{code_text, ticket_heading};
 use crate::components::layout::PAGE_PADDING;
 use crate::labels::tickets_ui as labels;
 use crate::labels::{first_touch, palette};
 use crate::utils::desktop_action::DesktopAction;
-use {crate::components::AppSpinner, crate::components::YACH_MARK};
+use crate::components::YACH_MARK;
+use crate::components::moment::{StepFailure, StepState, step_screen};
 use {crate::components::Button, crate::labels::shortcuts};
 
 /// Terminal keeps a small inset of its own so its text never touches the window edge.
@@ -208,18 +209,20 @@ pub(crate) fn launch_splash(
     failure: Option<String>,
     cx: &App,
 ) -> AnyElement {
-    let steps = current.sequence();
-    let done = steps.iter().filter(|step| **step < current).count();
-    let progress = done as f32 / steps.len() as f32;
+    let steps: Vec<_> = current
+        .sequence()
+        .iter()
+        .map(|&step| {
+            let state = match step.cmp(&current) {
+                std::cmp::Ordering::Less => StepState::Done,
+                std::cmp::Ordering::Equal => StepState::Current,
+                std::cmp::Ordering::Greater => StepState::Upcoming,
+            };
+            (SharedString::from(step_label(step)), state)
+        })
+        .collect();
     let theme = cx.theme();
-    let (border, foreground, muted, passed, active, danger) = (
-        theme.border,
-        theme.foreground,
-        theme.muted_foreground,
-        theme.green,
-        theme.cyan,
-        theme.danger,
-    );
+    let (border, foreground, muted) = (theme.border, theme.foreground, theme.muted_foreground);
     let toolbar = div()
         .h(px(56.0))
         .flex_none()
@@ -230,73 +233,37 @@ pub(crate) fn launch_splash(
         .border_color(border)
         .child(svg().data(YACH_MARK).size(px(24.0)).text_color(foreground))
         .child(ticket_heading(first_touch::APP_NAME));
-    let line = match failure {
-        Some(reason) => div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(12.0))
-            .child(div().text_color(danger).child(first_touch::SERVICES_FAILED))
-            .child(div().text_color(muted).child(reason))
-            .child(
-                Button::new("launch-quit")
-                    .outline()
-                    .label(palette::QUIT_APPLICATION)
-                    .on_click(|_, _, cx| queue_desktop_action(DesktopAction::Quit, cx)),
-            ),
-        None => div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .text_color(muted)
-            .child(step_label(current))
-            .when_some(provider, |line, provider| {
-                line.child(first_touch::ON_PROVIDER)
-                    .child(code_text(provider))
-            }),
-    };
-    let body = div()
-        .flex_1()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(px(28.0))
-        .child(AppSpinner::new(px(200.0), progress))
-        .child(page_heading(first_touch::LAUNCH_TITLE))
-        .child(line);
-    let strip = div()
-        .h(px(40.0))
-        .flex_none()
+    let failure = failure.map(|reason| StepFailure {
+        what: first_touch::SERVICES_FAILED.into(),
+        why: reason.into(),
+        action: Button::new("launch-quit")
+            .outline()
+            .label(palette::QUIT_APPLICATION)
+            .on_click(|_, _, cx| queue_desktop_action(DesktopAction::Quit, cx))
+            .into_any_element(),
+    });
+    let line = div()
         .flex()
         .items_center()
-        .gap(px(20.0))
-        .border_t_1()
-        .border_color(border)
-        .text_xs()
-        .children(steps.iter().map(|&step| {
-            let dot = div().size(px(8.0)).rounded_full();
-            let dot = match step.cmp(&current) {
-                std::cmp::Ordering::Less => dot.bg(passed),
-                std::cmp::Ordering::Equal => dot.bg(active),
-                std::cmp::Ordering::Greater => dot.border_1().border_color(muted),
-            };
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .text_color(if step == current { foreground } else { muted })
-                .child(dot)
-                .child(step_label(step))
-        }));
+        .gap_1()
+        .text_color(muted)
+        .child(step_label(current))
+        .when_some(provider, |line, provider| {
+            line.child(first_touch::ON_PROVIDER)
+                .child(code_text(provider))
+        })
+        .into_any_element();
     div()
         .size_full()
         .p(px(crate::components::layout::PAGE_GUTTER))
         .flex()
         .flex_col()
         .child(toolbar)
-        .child(body)
-        .child(strip)
+        .child(
+            step_screen(px(200.0), first_touch::LAUNCH_TITLE.into(), line, failure, &steps, cx)
+                .flex_1()
+                .min_h_0(),
+        )
         .into_any_element()
 }
 

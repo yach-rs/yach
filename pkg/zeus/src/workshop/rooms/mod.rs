@@ -78,7 +78,9 @@ pub(super) fn render(
 /// Publication on the shared library: its publications listed on the left; the chosen one's details, then the
 /// room's proposals, links and trials, on the right.
 fn render_publication(page: &mut WorkshopPage, data: &WorkshopData, cx: &mut Context<WorkshopPage>) -> Div {
-    let Some(search) = page.library_search().cloned() else { return div() };
+    let Some(search) = page.library_search().cloned() else {
+        return div();
+    };
     let query = search.read(cx).value().trim().to_lowercase();
     let room = WorkshopRoom::Publication;
     let items: Vec<_> = data.work.iter().filter(|item| item.room == room).collect();
@@ -103,14 +105,19 @@ fn render_publication(page: &mut WorkshopPage, data: &WorkshopData, cx: &mut Con
         matches += 1;
         let id = item.id.clone();
         let chosen = selected.is_some_and(|selected| selected.id == item.id);
-        cards.push(id.clone(), title.clone(),
+        cards.push(
+            id.clone(),
+            title.clone(),
             library::card(
                 gpui::ElementId::Name(id.clone().into()),
                 div().truncate().child(title).into_any_element(),
                 meta,
                 chosen,
                 None,
-                (gpui_kit::component::IconName::FileText, item.created_at.checked_mul(1000)),
+                (
+                    gpui_kit::component::IconName::FileText,
+                    item.created_at.checked_mul(1000),
+                ),
                 cx,
             )
             .on_click(cx.listener(move |page, _, _, cx| {
@@ -386,6 +393,7 @@ fn render_accepted(
         let heading = match room {
             WorkshopRoom::Stages => labels::ROOM_GATE_POLICY,
             WorkshopRoom::Tasks => labels::ROOM_TIMER,
+            WorkshopRoom::Build => labels::ROOM_TIMER,
             WorkshopRoom::Publication => labels::ROOM_PUSHER_PERMISSIONS,
             WorkshopRoom::Terrain => labels::ROOM_YOUR_RULES,
             WorkshopRoom::Context => labels::ROOM_PROJECT_PROPOSALS,
@@ -445,6 +453,7 @@ fn render_accepted(
                         });
                 }
                 RoomPayload::Publication(_) => projects = render_publication_facts(projects, data, &selected.id),
+                RoomPayload::Build(_) => {}
             }
         }
         for link in data
@@ -1243,6 +1252,7 @@ fn room_heading(room: WorkshopRoom) -> &'static str {
     match room {
         WorkshopRoom::Stages => labels::ROOM_YOUR_STAGES,
         WorkshopRoom::Tasks => labels::ROOM_YOUR_ROUTINES,
+        WorkshopRoom::Build => labels::ROOM_YOUR_ROUTINES,
         WorkshopRoom::Publication => labels::ROOM_YOUR_PUBLICATIONS,
         WorkshopRoom::Context => labels::ROOM_YOUR_CONTEXT,
         WorkshopRoom::Terrain => labels::ROOM_YOUR_RULES,
@@ -1263,6 +1273,7 @@ fn payload_name(value: &RoomPayload, data: &WorkshopData) -> String {
     match value {
         RoomPayload::Stages(payload) => payload.name.clone(),
         RoomPayload::Tasks(payload) => payload.name.clone(),
+        RoomPayload::Build(payload) => payload.name.clone(),
         RoomPayload::Publication(payload) => payload.destination.clone(),
         RoomPayload::Terrain(payload) => machine_name(&payload.machine, data),
     }
@@ -1354,6 +1365,7 @@ fn payload_summary(value: &RoomPayload, data: &WorkshopData, cx: &mut Context<Wo
         RoomPayload::Tasks(payload) => summary
             .child(theme::section_heading(payload.name.clone()))
             .child(graph_view(&payload.definition.graph.root, cx)),
+        RoomPayload::Build(payload) => summary.child(theme::section_heading(payload.name.clone())),
         RoomPayload::Publication(payload) => {
             let mut path = summary
                 .child(theme::section_heading(payload.destination.clone()))

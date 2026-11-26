@@ -4,6 +4,7 @@ pub(crate) mod accounts;
 pub(crate) mod accounts_chat;
 pub(crate) mod accounts_details;
 pub(crate) mod accounts_email;
+pub(crate) mod builds;
 pub(crate) mod canvas;
 pub(crate) mod celebration;
 pub(crate) mod chat;

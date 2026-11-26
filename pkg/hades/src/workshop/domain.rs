@@ -8,17 +8,17 @@ use corv::DiscussIdentityService;
 
 use super::handle;
 use super::messages::{
-    AcceptWorkshopTrialInput, ApplyLinkedPlacementInput, ApproveProjectPatchInput, CopyWorkInput,
+    AcceptWorkshopTrialInput, ApplyLinkedPlacementInput, ApproveProjectPatchInput, BuildSavedOutput, CopyWorkInput,
     DismissProjectPatchInput, DismissStageDraftInput, DismissSuggestionInput, LinkWorkInput,
     LinkedPlacementAppliedOutput, ProjectPatchAppliedOutput, ProjectPatchDismissedOutput, RunTrialInput,
-    SaveStageSetInput, StageDraftDismissedOutput, StageSetSavedOutput, SuggestionDismissedOutput, SwitchWorkInput,
-    TrialStartedOutput, UnlinkWorkInput, WorkAcceptedOutput, WorkLinkedOutput, WorkshopBroadcast,
+    SaveBuildInput, SaveStageSetInput, StageDraftDismissedOutput, StageSetSavedOutput, SuggestionDismissedOutput,
+    SwitchWorkInput, TrialStartedOutput, UnlinkWorkInput, WorkAcceptedOutput, WorkLinkedOutput, WorkshopBroadcast,
     WorkshopPrivilegedAcceptWorkshopTrial, WorkshopPrivilegedApplyLinkedPlacement,
     WorkshopPrivilegedApproveProjectPatch, WorkshopPrivilegedCopyWork, WorkshopPrivilegedDismissProjectPatch,
     WorkshopPrivilegedDismissStageDraft, WorkshopPrivilegedDismissSuggestion, WorkshopPrivilegedLinkWork,
-    WorkshopPrivilegedRunTrial, WorkshopPrivilegedSaveStageSet, WorkshopPrivilegedSwitchWork,
-    WorkshopPrivilegedUnlinkWork, WorkshopRequest, WorkshopRequestPayload, WorkshopResponse,
-    WorkshopSudoServicePrivilegeMapping,
+    WorkshopPrivilegedRunTrial, WorkshopPrivilegedSaveBuild, WorkshopPrivilegedSaveStageSet,
+    WorkshopPrivilegedSwitchWork, WorkshopPrivilegedUnlinkWork, WorkshopRequest, WorkshopRequestPayload,
+    WorkshopResponse, WorkshopSudoServicePrivilegeMapping,
 };
 use super::types::{StageNodeKinds, WorkshopError};
 use crate::project::ProjectSudoService;
@@ -56,6 +56,7 @@ aves::domain! {
         SwitchWork => WorkLinked,
         ApplyLinkedPlacement => LinkedPlacementApplied,
         SaveStageSet => StageSetSaved,
+        SaveBuild => BuildSaved,
         DismissStageDraft => StageDraftDismissed,
     }
     outbound WorkshopResponse => WorkshopBroadcast {

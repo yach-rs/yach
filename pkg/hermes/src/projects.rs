@@ -4,7 +4,7 @@
 //! is announced with the unit it concerns, so an interface redraws only what it shows.
 
 use std::any::{Any, TypeId};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -32,6 +32,12 @@ use hades::ticket::{
     dispatch_get_ticket_detail, dispatch_list_ticket_views,
 };
 use hades::utils::events::YachBroadcast;
+use hades::workshop::WorkshopBroadcast;
+
+mod builds;
+
+use builds::LiveLogs;
+pub use builds::{BuildLogs, BuildRunFeed};
 
 const CHANGE_CAPACITY: usize = 256;
 
@@ -104,6 +110,7 @@ struct Inner {
     runtime: Handle,
     state: Mutex<State>,
     changes: broadcast::Sender<StoreChange>,
+    live: LiveLogs,
 }
 
 #[derive(Default)]
@@ -274,6 +281,7 @@ impl SharedProjects {
                 runtime: runtime.clone(),
                 state: Mutex::new(State::default()),
                 changes,
+                live: LiveLogs::default(),
             }),
         };
         store.refresh();
@@ -591,17 +599,33 @@ impl SharedProjects {
 
     /// Re-reads only the unit a broadcast names.
     fn apply(&self, event: YachBroadcast) {
-        if matches!(
-            event,
-            YachBroadcast::Project(_) | YachBroadcast::Ticket(_) | YachBroadcast::Discuss(_)
-        ) {
+        if !matches!(event, YachBroadcast::Ticket(TicketBroadcast::BuildRunChanged { .. }))
+            && matches!(
+                event,
+                YachBroadcast::Project(_) | YachBroadcast::Ticket(_) | YachBroadcast::Discuss(_)
+            )
+        {
             Self::mark_queries(&mut self.state(), Scope::Sessions, None);
             self.announce(StoreChange::Sessions);
         }
+        let changed_run = match &event {
+            YachBroadcast::Ticket(TicketBroadcast::BuildRunChanged { run_id, .. }) => Some(*run_id),
+            _ => None,
+        };
+        self.apply_event(event);
+        // The row is marked stale first, so followers who ask again read the run's current state.
+        if let Some(run_id) = changed_run {
+            self.inner.live.end(run_id);
+        }
+    }
+
+    /// Marks and re-reads the unit one broadcast names.
+    fn apply_event(&self, event: YachBroadcast) {
         match event {
             YachBroadcast::Task(TaskBroadcast::TasksChanged { ticket_id })
             | YachBroadcast::Documents(DocumentsBroadcast::DocumentsChanged { ticket_id })
-            | YachBroadcast::Reviews(ReviewBroadcast::ReviewsChanged { ticket_id }) => {
+            | YachBroadcast::Reviews(ReviewBroadcast::ReviewsChanged { ticket_id })
+            | YachBroadcast::Ticket(TicketBroadcast::BuildRunChanged { ticket_id, .. }) => {
                 let project_id = {
                     let mut state = self.state();
                     Self::mark_queries(&mut state, Scope::Ticket, Some(&ticket_id.0));
@@ -611,6 +635,21 @@ impl SharedProjects {
                         .and_then(|slot| Some(slot.ticket.as_ref()?.view.ticket.project_id.0.clone()))
                 };
                 self.announce(StoreChange::Ticket { ticket_id, project_id });
+            }
+            YachBroadcast::Workshop(WorkshopBroadcast::Work | WorkshopBroadcast::Links) => {
+                let projects = {
+                    let mut state = self.state();
+                    let projects = state
+                        .queries
+                        .keys()
+                        .filter_map(|(_, scope, id, _)| (*scope == Scope::Project).then_some(id.clone()))
+                        .collect::<HashSet<_>>();
+                    Self::mark_queries(&mut state, Scope::Project, None);
+                    projects
+                };
+                for project in projects {
+                    self.announce(StoreChange::Project(project));
+                }
             }
             // These name no project or ticket, so every held answer may be stale.
             YachBroadcast::Documents(DocumentsBroadcast::WorkbookCatalogChanged) | YachBroadcast::Coordination(_) => {

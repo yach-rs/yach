@@ -148,6 +148,7 @@ pub(super) async fn run_setup(
             script: [preamble.as_str(), command.command.as_str()].concat(),
             cwd: workspace.to_path_buf(),
             timeout: COMMAND_TIMEOUT,
+            output: None,
         };
         // The sender stays alive for the whole run, so the runner is never told to terminate early.
         let (_terminate, receiver) = oneshot::channel();
@@ -159,7 +160,9 @@ pub(super) async fn run_setup(
             ShellTerminalCause::TimedOut { .. } => SetupCommandFailure::TimedOut,
             ShellTerminalCause::Cancelled => SetupCommandFailure::Cancelled,
             ShellTerminalCause::SpawnFailed { .. } => SetupCommandFailure::SpawnFailed,
-            ShellTerminalCause::PostSpawnFailed { .. } => SetupCommandFailure::RunnerFailed,
+            ShellTerminalCause::PostSpawnFailed { .. } | ShellTerminalCause::OutputUnavailable => {
+                SetupCommandFailure::RunnerFailed
+            }
         };
         tracing::warn!(command = %command.command, stderr = %terminal.stderr, "workspace setup command failed");
         return Err(WorkspaceError::SetupCommandFailed {

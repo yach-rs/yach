@@ -12,8 +12,8 @@ use gpui::{
 };
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, button::ButtonVariants as _,
-    popover::Popover, scroll::ScrollableElement as _,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, button::ButtonVariants as _, popover::Popover,
+    scroll::ScrollableElement as _,
 };
 
 use crate::application::theme::section_heading;
@@ -55,7 +55,11 @@ impl OrderState {
         if source == target || source >= ids.shown.len() || target >= ids.shown.len() {
             return;
         }
-        let mut visible = ids.shown.iter().map(|&index| ids.all[index].clone()).collect::<Vec<_>>();
+        let mut visible = ids
+            .shown
+            .iter()
+            .map(|&index| ids.all[index].clone())
+            .collect::<Vec<_>>();
         let moved = visible.remove(source);
         visible.insert(target, moved);
         let mut order = ids.all.clone();
@@ -64,7 +68,10 @@ impl OrderState {
         }
         tabs.insert(ids.tab.to_owned(), order.clone());
         self.menu = None;
-        cx.emit(OrderChanged { tab: ids.tab, ids: order });
+        cx.emit(OrderChanged {
+            tab: ids.tab,
+            ids: order,
+        });
         cx.notify();
     }
 }
@@ -84,7 +91,11 @@ struct CardDrag {
 
 impl Render for CardDrag {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().bg(cx.theme().list_active).px_3().py_2().child(self.title.clone())
+        div()
+            .bg(cx.theme().list_active)
+            .px_3()
+            .py_2()
+            .child(self.title.clone())
     }
 }
 
@@ -104,38 +115,71 @@ impl Cards {
     }
 
     pub(crate) fn push(&mut self, id: String, title: impl Into<SharedString>, row: Stateful<Div>) {
-        self.0.push((id, Some(Card { title: title.into(), row, action: None })));
+        self.0.push((
+            id,
+            Some(Card {
+                title: title.into(),
+                row,
+                action: None,
+            }),
+        ));
     }
 
-    pub(crate) fn push_with_action(&mut self, id: String, title: impl Into<SharedString>, row: Stateful<Div>, action: impl Fn() -> Button + 'static) {
-        self.0.push((id, Some(Card { title: title.into(), row, action: Some(Rc::new(action)) })));
+    pub(crate) fn push_with_action(
+        &mut self,
+        id: String,
+        title: impl Into<SharedString>,
+        row: Stateful<Div>,
+        action: impl Fn() -> Button + 'static,
+    ) {
+        self.0.push((
+            id,
+            Some(Card {
+                title: title.into(),
+                row,
+                action: Some(Rc::new(action)),
+            }),
+        ));
     }
 
-    pub(crate) fn render(
-        mut self,
-        mut rows: Div,
-        tab: &'static str,
-        order: &Entity<OrderState>,
-        cx: &App,
-    ) -> Div {
+    pub(crate) fn render(mut self, mut rows: Div, tab: &'static str, order: &Entity<OrderState>, cx: &App) -> Div {
         let state = order.read(cx);
         if state.failed {
             rows = rows.child(list_note(labels::LIBRARY_ORDER_FAILED, cx));
         }
         if let Some(saved) = state.tabs.as_ref().and_then(|tabs| tabs.get(tab)) {
-            self.0.sort_by_cached_key(|(id, _)| saved.iter().position(|saved| saved == id).unwrap_or(usize::MAX));
+            self.0.sort_by_cached_key(|(id, _)| {
+                saved
+                    .iter()
+                    .position(|saved| saved == id)
+                    .unwrap_or(usize::MAX)
+            });
         }
         let ids = Rc::new(CardOrder {
             tab,
             all: self.0.iter().map(|(id, _)| id.clone()).collect(),
-            shown: self.0.iter().enumerate().filter_map(|(index, (_, card))| card.is_some().then_some(index)).collect(),
+            shown: self
+                .0
+                .iter()
+                .enumerate()
+                .filter_map(|(index, (_, card))| card.is_some().then_some(index))
+                .collect(),
         });
-        for (position, (id, Card { title, row, action })) in self.0.into_iter().filter_map(|(id, row)| row.map(|row| (id, row))).enumerate() {
+        for (position, (id, Card { title, row, action })) in self
+            .0
+            .into_iter()
+            .filter_map(|(id, row)| row.map(|row| (id, row)))
+            .enumerate()
+        {
             if state.tabs.is_none() && action.is_none() {
                 rows = rows.child(row);
                 continue;
             }
-            let drag = CardDrag { tab, id: id.clone(), title };
+            let drag = CardDrag {
+                tab,
+                id: id.clone(),
+                title,
+            };
             let drop_order = order.clone();
             let drop_ids = Rc::clone(&ids);
             let menu = card_menu(id, position, Rc::clone(&ids), order.clone(), action, cx);
@@ -143,8 +187,14 @@ impl Cards {
                 row.child(menu)
                     .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
                     .on_drop(move |drag: &CardDrag, _, cx| {
-                        if drag.tab != tab { return; }
-                        if let Some(source) = drop_ids.shown.iter().position(|&i| drop_ids.all[i] == drag.id) {
+                        if drag.tab != tab {
+                            return;
+                        }
+                        if let Some(source) = drop_ids
+                            .shown
+                            .iter()
+                            .position(|&i| drop_ids.all[i] == drag.id)
+                        {
                             drop_order.update(cx, |order, cx| order.reorder(&drop_ids, source, position, cx));
                         }
                     }),
@@ -154,7 +204,14 @@ impl Cards {
     }
 }
 
-fn card_menu(id: String, position: usize, ids: Rc<CardOrder>, order: Entity<OrderState>, action: Option<Rc<dyn Fn() -> Button>>, cx: &App) -> impl IntoElement {
+fn card_menu(
+    id: String,
+    position: usize,
+    ids: Rc<CardOrder>,
+    order: Entity<OrderState>,
+    action: Option<Rc<dyn Fn() -> Button>>,
+    cx: &App,
+) -> impl IntoElement {
     let key = (ids.tab, id);
     let open = order.read(cx).menu.as_ref() == Some(&key);
     let open_order = order.clone();
@@ -176,36 +233,51 @@ fn card_menu(id: String, position: usize, ids: Rc<CardOrder>, order: Entity<Orde
                 cx.notify();
             });
         })
-        .trigger(Button::new("library-more").ghost().small().icon(IconName::Ellipsis)
-            .accessibility_label(labels::LIBRARY_CARD_ACTIONS)
-            .on_key_down(move |event: &KeyDownEvent, _, cx| {
-                let target = match event.keystroke.key.as_str() {
-                    "up" => position.checked_sub(1),
-                    "down" => Some(position + 1),
-                    _ => return,
-                };
-                if let Some(target) = target {
-                    cx.stop_propagation();
-                    key_order.update(cx, |order, cx| order.reorder(&key_ids, position, target, cx));
-                }
-            }))
+        .trigger(
+            Button::new("library-more")
+                .ghost()
+                .small()
+                .icon(IconName::Ellipsis)
+                .accessibility_label(labels::LIBRARY_CARD_ACTIONS)
+                .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                    let target = match event.keystroke.key.as_str() {
+                        "up" => position.checked_sub(1),
+                        "down" => Some(position + 1),
+                        _ => return,
+                    };
+                    if let Some(target) = target {
+                        cx.stop_propagation();
+                        key_order.update(cx, |order, cx| order.reorder(&key_ids, position, target, cx));
+                    }
+                }),
+        )
         .content(move |_, _, _| {
             let mut menu = div().flex().flex_col().gap_1();
             for (id, label, target) in [
                 ("library-move-up", labels::LIBRARY_MOVE_UP, position.checked_sub(1)),
-                ("library-move-down", labels::LIBRARY_MOVE_DOWN, (position + 1 < ids.shown.len()).then_some(position + 1)),
+                (
+                    "library-move-down",
+                    labels::LIBRARY_MOVE_DOWN,
+                    (position + 1 < ids.shown.len()).then_some(position + 1),
+                ),
             ] {
                 let order = order.clone();
                 let ids = Rc::clone(&ids);
-                menu = menu.child(Button::new(id).ghost().label(label).disabled(!order_ready || target.is_none())
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        if let Some(target) = target {
-                            order.update(cx, |order, cx| order.reorder(&ids, position, target, cx));
-                        }
-                    }));
+                menu = menu.child(
+                    Button::new(id)
+                        .ghost()
+                        .label(label)
+                        .disabled(!order_ready || target.is_none())
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(target) = target {
+                                order.update(cx, |order, cx| order.reorder(&ids, position, target, cx));
+                            }
+                        }),
+                );
             }
-            menu.children(action.as_ref().map(|action| action())).into_any_element()
+            menu.children(action.as_ref().map(|action| action()))
+                .into_any_element()
         })
 }
 
@@ -257,28 +329,64 @@ pub(crate) fn sidebar(
         .border_r_1()
         .border_color(border)
         .child(
-            div().flex_none().flex().flex_col().gap_2().p_3().border_b_1().border_color(border)
-                .child(div().flex().items_center().justify_between().gap_2()
-                    .child(section_heading(title)).child(create))
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .border_b_1()
+                .border_color(border)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(section_heading(title))
+                        .child(create),
+                )
                 .child(Input::new(search)),
         )
-        .child(div().id(id.into()).flex_1().min_h_0().child(rows).overflow_y_scrollbar())
+        .child(
+            div()
+                .id(id.into())
+                .flex_1()
+                .min_h_0()
+                .child(rows)
+                .overflow_y_scrollbar(),
+        )
 }
 
 /// The standard create trigger in a library header, including one that opens a menu.
 pub(crate) fn new_button(id: &'static str, action: &'static str) -> Button {
-    Button::new(id).outline().small().icon(IconName::Plus).label(labels::LIBRARY_NEW)
+    Button::new(id)
+        .outline()
+        .small()
+        .icon(IconName::Plus)
+        .label(labels::LIBRARY_NEW)
         .accessibility_label(action)
 }
 
 /// A themed Yach mark for a Workshop card.
+#[expect(clippy::disallowed_types, reason = "Forwards a caller-resolved theme role")]
 pub(crate) fn yach_mark(color: gpui::Hsla) -> impl IntoElement {
-    gpui::svg().data(crate::components::YACH_MARK).size(rems(1.0)).text_color(color)
+    gpui::svg()
+        .data(crate::components::YACH_MARK)
+        .size(rems(1.0))
+        .text_color(color)
 }
 
 /// Right-aligned editor actions, below the editor's content.
 pub(crate) fn footer(cx: &App) -> Div {
-    div().flex().flex_none().items_center().justify_end().gap_2().pt_2().border_t_1()
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_end()
+        .gap_2()
+        .pt_2()
+        .border_t_1()
         .border_color(cx.theme().border)
 }
 
@@ -304,7 +412,15 @@ pub(crate) fn card(
     mark: (IconName, Option<i64>),
     cx: &App,
 ) -> Stateful<Div> {
-    marked_card(id, name, meta, chosen, trailing, (Icon::new(mark.0).small(), mark.1), cx)
+    marked_card(
+        id,
+        name,
+        meta,
+        chosen,
+        trailing,
+        (Icon::new(mark.0).small(), mark.1),
+        cx,
+    )
 }
 
 pub(crate) fn marked_card(
@@ -319,13 +435,32 @@ pub(crate) fn marked_card(
     let (icon, date) = mark;
     let date = date.and_then(crate::labels::workshop::library_date);
     let trailing = if date.is_some() || trailing.is_some() {
-        Some(div().flex().flex_col().items_end().gap_1().children(date.map(|date| {
-            div().text_xs().text_color(cx.theme().muted_foreground).child(date)
-        })).children(trailing))
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap_1()
+                .children(date.map(|date| {
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(date)
+                }))
+                .children(trailing),
+        )
     } else {
         None
     };
-    entry_row(id, name, meta.into(), chosen, trailing, Some(icon.into_any_element()), cx)
+    entry_row(
+        id,
+        name,
+        meta.into(),
+        chosen,
+        trailing,
+        Some(icon.into_any_element()),
+        cx,
+    )
 }
 
 fn entry_row(

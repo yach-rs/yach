@@ -5,12 +5,13 @@ use gpui::{
     Anchor, AppContext as _, Context, Div, Entity, IntoElement as _, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, rems,
 };
-use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, button::ButtonVariants as _, popover::Popover};
+use gpui_kit::component::{
+    ActiveTheme as _, Selectable as _, Sizable as _, button::ButtonVariants as _, popover::Popover,
+};
 use hades::documents::{
-    GetWorkbookSchemaInput, ListWorkbookSchemaTemplatesInput, SaveWorkbookSchemaInput,
-    StageWorkbook, WorkbookEntry, WorkbookSchema, WorkbookSchemaId, WorkbookSchemaTemplate,
-    dispatch_get_workbook_schema, dispatch_list_workbook_schema_templates,
-    dispatch_save_workbook_schema,
+    GetWorkbookSchemaInput, ListWorkbookSchemaTemplatesInput, SaveWorkbookSchemaInput, StageWorkbook, WorkbookEntry,
+    WorkbookSchema, WorkbookSchemaId, WorkbookSchemaTemplate, dispatch_get_workbook_schema,
+    dispatch_list_workbook_schema_templates, dispatch_save_workbook_schema,
 };
 use hades::project::Workbook;
 use uuid::Uuid;
@@ -58,7 +59,11 @@ pub(super) struct WorkbooksRoom {
 }
 
 impl WorkbooksRoom {
-    pub(super) fn new(domains: Option<DomainServices>, order: Entity<library::OrderState>, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(
+        domains: Option<DomainServices>,
+        order: Entity<library::OrderState>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let globals = domains
             .clone()
             .map(|domains| cx.new(|cx| WorkbookEditor::new(None, domains).for_workshop(order.clone(), cx)));
@@ -494,7 +499,9 @@ impl WorkbooksRoom {
                 continue;
             }
             matches += 1;
-            cards.push(key.clone(), schema.name.clone(),
+            cards.push(
+                key.clone(),
+                schema.name.clone(),
                 library::card(
                     gpui::ElementId::Name(key.into()),
                     div()
@@ -503,7 +510,11 @@ impl WorkbooksRoom {
                         .into_any_element(),
                     meta,
                     self.form.is_none() && chosen == Some(id),
-                    Some(library::pill(labels::workbook_document_count(entries.iter().filter(|entry| entry.enabled).count()), cx.theme().muted_foreground, cx)),
+                    Some(library::pill(
+                        labels::workbook_document_count(entries.iter().filter(|entry| entry.enabled).count()),
+                        cx.theme().muted_foreground,
+                        cx,
+                    )),
                     (gpui_kit::component::IconName::BookOpen, Some(schema.updated_at)),
                     cx,
                 )
@@ -516,7 +527,11 @@ impl WorkbooksRoom {
         }
         let mut rail = div().flex().flex_col();
         if matches == 0 {
-            let note = if schemas.is_empty() { labels::CONTEXT_NONE } else { labels::LIBRARY_NO_MATCHES };
+            let note = if schemas.is_empty() {
+                labels::CONTEXT_NONE
+            } else {
+                labels::LIBRARY_NO_MATCHES
+            };
             rail = rail.child(library::list_note(note, cx));
         }
         cards.render(rail, "workshop-ticket-workbooks", &self.order, cx)
@@ -700,7 +715,14 @@ impl WorkbooksRoom {
         let Some((search, _)) = &self.search else { return div() };
         let rail = self.render_rail(&search.read(cx).value().trim().to_lowercase(), cx);
         library::frame(
-            library::sidebar("workbooks-rail", labels::WORKBOOKS_SIDEBAR, self.new_menu(cx), search, rail, cx),
+            library::sidebar(
+                "workbooks-rail",
+                labels::WORKBOOKS_SIDEBAR,
+                self.new_menu(cx),
+                search,
+                rail,
+                cx,
+            ),
             library::detail("workbooks-detail", detail),
             cx,
         )
@@ -709,7 +731,11 @@ impl WorkbooksRoom {
     fn new_menu(&self, cx: &mut Context<Self>) -> Popover {
         let toggle = cx.weak_entity();
         let target = toggle.clone();
-        let names = self.templates.iter().map(|template| template.name.clone()).collect::<Vec<_>>();
+        let names = self
+            .templates
+            .iter()
+            .map(|template| template.name.clone())
+            .collect::<Vec<_>>();
         Popover::new("workbook-new-menu")
             .anchor(Anchor::TopRight)
             .open(self.new_menu_open)
@@ -725,24 +751,32 @@ impl WorkbooksRoom {
                 for (index, name) in names.iter().enumerate() {
                     let name = name.clone();
                     let target = target.clone();
-                    menu = menu.child(Button::new(("workbook-template", index)).ghost().label(name.clone())
+                    menu = menu.child(
+                        Button::new(("workbook-template", index))
+                            .ghost()
+                            .label(name.clone())
+                            .on_click(move |_, window, cx| {
+                                let _ = target.update(cx, |room, cx| {
+                                    room.new_menu_open = false;
+                                    room.start_from_template(&name, window, cx);
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                }
+                let target = target.clone();
+                menu.child(
+                    Button::new("workbook-new-custom")
+                        .ghost()
+                        .label(labels::WORKBOOK_CUSTOM)
                         .on_click(move |_, window, cx| {
                             let _ = target.update(cx, |room, cx| {
                                 room.new_menu_open = false;
-                                room.start_from_template(&name, window, cx);
+                                room.new_schema(window, cx);
                                 cx.notify();
                             });
-                        }));
-                }
-                let target = target.clone();
-                menu.child(Button::new("workbook-new-custom").ghost().label(labels::WORKBOOK_CUSTOM)
-                    .on_click(move |_, window, cx| {
-                        let _ = target.update(cx, |room, cx| {
-                            room.new_menu_open = false;
-                            room.new_schema(window, cx);
-                            cx.notify();
-                        });
-                    }))
+                        }),
+                )
             })
     }
 }
@@ -752,7 +786,9 @@ impl Render for WorkbooksRoom {
         if self.segment == WorkbookSegment::Ticket && self.search.is_none() {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(labels::LIBRARY_SEARCH));
             let subscription = cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) { cx.notify(); }
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
             });
             self.search = Some((input, subscription));
         }

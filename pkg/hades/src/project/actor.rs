@@ -4575,6 +4575,8 @@ impl Actor {
             ProjectRequestPayload::ListMachineRemovals => Ok(ProjectResponse::MachineRemovalsListed {
                 removals: removal::statuses(&self.config_dir).await?,
             }),
+            // The request forwarder releases the startup work; the actor has nothing to start.
+            ProjectRequestPayload::StartRuntime => Ok(ProjectResponse::RuntimeStarted),
             ProjectRequestPayload::ListRotationDeliveries => Ok(ProjectResponse::RotationDeliveriesListed {
                 pending_peers: rotation_delivery::pending(&self.config_dir)
                     .await?
@@ -4634,6 +4636,9 @@ impl Actor {
             ProjectRequestPayload::UnbindProject { project_id } => self.unbind_project(project_id).await,
             ProjectRequestPayload::SetProjectLogo { project_id, logo_path } => {
                 self.set_project_logo(project_id, logo_path).await
+            }
+            ProjectRequestPayload::SetBuildLogDir { project_id, log_dir } => {
+                self.set_build_log_dir(project_id, log_dir).await
             }
             ProjectRequestPayload::RenameProject { project_id, name } => self.rename_project(project_id, name).await,
             ProjectRequestPayload::SetProjectTicketOrder { project_id, ticket_ids } => {
@@ -4716,6 +4721,9 @@ impl Actor {
                     .await
             }
             ProjectRequestPayload::ReadDelegationForFlow { .. }
+            | ProjectRequestPayload::ListExecutorDelegations { .. }
+            | ProjectRequestPayload::RequestBuildAuthorization { .. }
+            | ProjectRequestPayload::AuthorizeBuildRun { .. }
             | ProjectRequestPayload::ReadDelegationReview { .. }
             | ProjectRequestPayload::LaunchDelegatedStage { .. }
             | ProjectRequestPayload::LaunchDelegatedTrial { .. }
@@ -4918,6 +4926,7 @@ impl Actor {
             }),
             created_at: created_at()?,
             machine_kind: ProjectMachineKind::UserRepository,
+            build_log_dir: None,
         };
         let branch = checked_out_branch(project.local_root()?.to_path_buf()).await?;
         let root_for_head = project.local_root()?.to_path_buf();
@@ -5039,6 +5048,7 @@ impl Actor {
                 },
                 created_at: row.get(3)?,
                 machine_kind: ProjectMachineKind::from_db(&row.get::<String>(4)?)?,
+                build_log_dir: row.get(7)?,
             });
         }
         Ok(ProjectResponse::ProjectsListed { projects })
@@ -5081,6 +5091,7 @@ impl Actor {
             },
             created_at: row.get(3)?,
             machine_kind: ProjectMachineKind::from_db(&row.get::<String>(4)?)?,
+            build_log_dir: row.get(7)?,
         }))
     }
 
@@ -5384,6 +5395,13 @@ impl Actor {
                 | ProjectRequestPayload::ReadMyCollectiveParticipation { .. }
         ) {
             self.spawn_member_work(request, reads).await;
+        } else if matches!(
+            &request.payload,
+            ProjectRequestPayload::ListExecutorDelegations { .. }
+                | ProjectRequestPayload::RequestBuildAuthorization { .. }
+                | ProjectRequestPayload::AuthorizeBuildRun { .. }
+        ) {
+            self.spawn_remote_build(request, reads).await;
         } else if let ProjectRequestPayload::ReadDelegationForFlow { flow_id } = &request.payload {
             self.spawn_read_delegation_for_flow(*flow_id, request, reads);
         } else if let ProjectRequestPayload::ReadDelegationReview { .. } = &request.payload {

@@ -7,9 +7,12 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use tokio::sync::oneshot;
+use uuid::Uuid;
 
 use crate::gate::StageRunBasis;
+use crate::workshop::BuildStep;
 
+use super::build_attribution::BuildAttribution;
 use super::capabilities::{CapabilitySubject, FlowPermissionGrant, PermissionRule, PermissionSet};
 use super::capture::TicketLandingCapture;
 use super::domain::TicketDomain;
@@ -18,8 +21,8 @@ use super::read_model::{TicketDetail, TicketReadView};
 use super::record_levels::TicketRecordView;
 use super::session::{SessionDriver, SessionStageResolution};
 use super::types::{
-    InteractiveConfig, PublicationContext, PublicationPin, SequenceDefinition, StageIdentity, StageLaunch, Ticket,
-    TicketError, TicketId, TicketState,
+    BuildGrant, BuildRun, InteractiveConfig, PublicationContext, PublicationPin, SequenceDefinition, StageIdentity,
+    StageLaunch, Ticket, TicketError, TicketId, TicketState,
 };
 
 /// One upcoming definition and the stage identity it retains, if any.
@@ -164,6 +167,58 @@ pub enum TicketRequestPayload {
         stage_number: u32,
         run: StageRunBasis,
     },
+    #[privileged(reason = "Only the user may authorize a build for a phase")]
+    #[serde(skip)]
+    SetBuildGrant {
+        project_id: String,
+        set_work_item_id: Uuid,
+        phase_flow_id: FlowId,
+        build_id: Uuid,
+    },
+    #[privileged(reason = "Only the user may revoke a phase build authorization")]
+    #[serde(skip)]
+    ClearBuildGrant {
+        project_id: String,
+        set_work_item_id: Uuid,
+        phase_flow_id: FlowId,
+        build_id: Uuid,
+    },
+    #[privileged(reason = "Only the user may run a build without a phase grant")]
+    #[serde(skip)]
+    RunBuildAsUser { ticket_id: TicketId, build_id: Uuid },
+    #[privileged(reason = "Project authorizes the assigned executor's current stage build")]
+    #[serde(skip)]
+    AuthorizeRemoteBuild {
+        delegation_id: Uuid,
+        execution_id: FlowExecutionId,
+        build_id: Uuid,
+    },
+    /// Run an approved build in the caller's current phase.
+    #[operation(name = "runBuild", kind = "mutation", response = BuildStartedOutput, response_variant = "BuildStarted")]
+    RunBuild { build_id: Uuid },
+    /// An internal request bound to a verified caller.
+    #[serde(skip)]
+    AttributedRunBuild {
+        build_id: Uuid,
+        attribution: BuildAttribution,
+    },
+    /// Execute an authorized build in the verified local executor workspace.
+    #[serde(skip)]
+    ExecutorRunBuild {
+        build_id: Uuid,
+        build_name: String,
+        steps: Vec<BuildStep>,
+        workspace: PathBuf,
+        log_dir: Option<String>,
+    },
+    #[privileged(reason = "Only the user may read private build output")]
+    #[serde(skip)]
+    ListBuildRuns { ticket_id: TicketId },
+    #[privileged(reason = "Only the user may read private build output")]
+    #[serde(skip)]
+    ReadBuildRun { run_id: Uuid },
+    #[operation(name = "listBuildGrants", kind = "query", response = BuildGrantsListedOutput, response_variant = "BuildGrantsListed")]
+    ListBuildGrants { project_id: String },
     #[privileged(reason = "Only the user may cancel a ticket's remaining work")]
     #[serde(skip)]
     CancelTicket { ticket_id: TicketId },
@@ -291,9 +346,9 @@ pub enum TicketRequestPayload {
 )]
 mod responses {
     use super::{
-        BTreeMap, DiscussSessionId, FlowPermissionGrant, JoinOutcome, PathBuf, PermissionSet, PublicationContext,
-        SessionDriver, SessionStageResolution, StageLaunch, Ticket, TicketDetail, TicketId, TicketLandingCapture,
-        TicketReadView, TicketRecordView, TicketState, Value,
+        BTreeMap, BuildGrant, BuildRun, BuildStep, DiscussSessionId, FlowPermissionGrant, JoinOutcome, PathBuf,
+        PermissionSet, PublicationContext, SessionDriver, SessionStageResolution, StageLaunch, Ticket, TicketDetail,
+        TicketId, TicketLandingCapture, TicketReadView, TicketRecordView, TicketState, Value,
     };
     use serde::{Deserialize, Serialize};
 
@@ -356,6 +411,24 @@ mod responses {
             launch: StageLaunch,
         },
         StageApproved,
+        BuildGrantSet,
+        BuildGrantCleared,
+        BuildGrantsListed {
+            grants: Vec<BuildGrant>,
+        },
+        BuildRunsListed {
+            runs: Vec<BuildRun>,
+        },
+        BuildRunRead {
+            run: BuildRun,
+        },
+        BuildStarted {
+            run: BuildRun,
+        },
+        RemoteBuildAuthorized {
+            build_name: String,
+            steps: Vec<BuildStep>,
+        },
         TicketCancellationRequested {
             ticket: Ticket,
         },
@@ -439,21 +512,23 @@ mod responses {
 }
 
 pub use responses::{
-    ArchivedTicketSessionsListedOutput, CapabilityAssignmentResolvedOutput, CapabilityAssignmentSetOutput,
-    CapabilityReferencesSetOutput, CurrentGateTargetReadOutput, FlowPermissionGrantSetOutput,
-    FlowPermissionGrantedOutput, FlowPermissionGrantsListedOutput, FlowPermissionWithheldOutput,
-    GlobalCapabilityReferencesSetOutput, InteractiveFailureRecordedOutput, InteractiveSessionCancelledOutput,
-    InteractiveSessionRootFoundOutput, InteractiveSessionStartedOutput, InteractiveSessionTickedOutput,
-    JoinOutcomeFoundOutput, JoinOutcomeRecordedOutput, JustDoItCreatedOutput, JustDoItStageCheckedOutput,
-    LandingCapturedOutput, MessagingApprovalRequestedOutput, PermissionRulesSetOutput, PermissionSetAddedOutput,
-    PermissionSetsListedOutput, ProjectCapabilitiesAttachedOutput, ProjectCapabilitiesResolvedOutput,
-    ProjectTicketIdsListedOutput, PublicationContextReadOutput, ReviewRetriedOutput, SequencesReconciledOutput,
-    SessionDriverFoundOutput, SessionHandedOverOutput, SessionStageResolvedOutput, SessionTakenBackOutput,
-    SessionTicketStateReadOutput, StageApprovedOutput, StageBaseRefreshedOutput, StageLaunchedOutput,
-    StagePlacementSetOutput, StageRenamedOutput, TicketArchiveRequestedOutput, TicketCancellationRequestedOutput,
-    TicketCreatedOutput, TicketDetailFoundOutput, TicketFoundOutput, TicketRecordFoundOutput, TicketRenamedOutput,
-    TicketResponse, TicketSessionsListedOutput, TicketValueUpsertedOutput, TicketValuesCapturedOutput,
-    TicketViewsListedOutput, TicketsListedOutput, UpcomingStagesSetOutput,
+    ArchivedTicketSessionsListedOutput, BuildGrantClearedOutput, BuildGrantSetOutput, BuildGrantsListedOutput,
+    BuildRunReadOutput, BuildRunsListedOutput, BuildStartedOutput, CapabilityAssignmentResolvedOutput,
+    CapabilityAssignmentSetOutput, CapabilityReferencesSetOutput, CurrentGateTargetReadOutput,
+    FlowPermissionGrantSetOutput, FlowPermissionGrantedOutput, FlowPermissionGrantsListedOutput,
+    FlowPermissionWithheldOutput, GlobalCapabilityReferencesSetOutput, InteractiveFailureRecordedOutput,
+    InteractiveSessionCancelledOutput, InteractiveSessionRootFoundOutput, InteractiveSessionStartedOutput,
+    InteractiveSessionTickedOutput, JoinOutcomeFoundOutput, JoinOutcomeRecordedOutput, JustDoItCreatedOutput,
+    JustDoItStageCheckedOutput, LandingCapturedOutput, MessagingApprovalRequestedOutput, PermissionRulesSetOutput,
+    PermissionSetAddedOutput, PermissionSetsListedOutput, ProjectCapabilitiesAttachedOutput,
+    ProjectCapabilitiesResolvedOutput, ProjectTicketIdsListedOutput, PublicationContextReadOutput,
+    RemoteBuildAuthorizedOutput, ReviewRetriedOutput, SequencesReconciledOutput, SessionDriverFoundOutput,
+    SessionHandedOverOutput, SessionStageResolvedOutput, SessionTakenBackOutput, SessionTicketStateReadOutput,
+    StageApprovedOutput, StageBaseRefreshedOutput, StageLaunchedOutput, StagePlacementSetOutput, StageRenamedOutput,
+    TicketArchiveRequestedOutput, TicketCancellationRequestedOutput, TicketCreatedOutput, TicketDetailFoundOutput,
+    TicketFoundOutput, TicketRecordFoundOutput, TicketRenamedOutput, TicketResponse, TicketSessionsListedOutput,
+    TicketValueUpsertedOutput, TicketValuesCapturedOutput, TicketViewsListedOutput, TicketsListedOutput,
+    UpcomingStagesSetOutput,
 };
 
 /// Changes to ticket records.
@@ -466,6 +541,11 @@ pub enum TicketBroadcast {
     /// Durable ticket data changed; consumers should reread the ticket projection.
     TicketChanged {
         ticket_id: TicketId,
+    },
+    /// A local build run's recorded state or output changed.
+    BuildRunChanged {
+        ticket_id: TicketId,
+        run_id: Uuid,
     },
     /// A session's control or continuity evidence changed.
     SessionChanged {

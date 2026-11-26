@@ -56,6 +56,7 @@ pub(crate) async fn ensure_agent_project(
         }),
         created_at: row.get(3)?,
         machine_kind: ProjectMachineKind::from_db(&row.get::<String>(4)?)?,
+        build_log_dir: row.get(6)?,
     };
     drop(rows);
     transaction

@@ -3127,6 +3127,7 @@ fn shared_project_serialization_omits_machine_local_binding() {
         }),
         created_at: 1,
         machine_kind: crate::project::ProjectMachineKind::UserRepository,
+        build_log_dir: None,
     };
     let value = serde_json::to_value(&project).unwrap();
     assert!(value.get("localBinding").is_none());

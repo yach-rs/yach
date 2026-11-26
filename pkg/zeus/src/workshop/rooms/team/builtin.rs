@@ -1,7 +1,6 @@
 use aves::bus::BusRpcContext;
 use gpui::{
-    AnyWindowHandle, AppContext as _, Context, Div, Entity, ParentElement as _,
-    Styled as _, Window, div, rems,
+    AnyWindowHandle, AppContext as _, Context, Div, Entity, ParentElement as _, Styled as _, Window, div, rems,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _,
@@ -387,10 +386,7 @@ pub(super) fn render(page: &WorkshopPage, selected: &LibraryEntry, cx: &mut Cont
                 .text_color(muted)
                 .child(labels::TEAM_SYSTEM_PROMPT_NOTE),
         )
-        .child(
-            div()
-                .child(TextView::markdown("team-builtin-prompt", body(selected))),
-        );
+        .child(div().child(TextView::markdown("team-builtin-prompt", body(selected))));
     let mut custom = div()
         .flex()
         .flex_col()

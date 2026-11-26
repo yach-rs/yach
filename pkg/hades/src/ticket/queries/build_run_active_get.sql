@@ -1,0 +1,1 @@
+SELECT run_id, ticket_id, stage_number, machine_id, workspace_identity, build_work_item_id, build_name, state, exit_code, failure_category, started_at, finished_at FROM ticket_build_runs WHERE machine_id = ?1 AND workspace_identity = ?2 AND build_work_item_id = ?3 AND state = 'running';

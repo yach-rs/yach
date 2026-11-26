@@ -80,6 +80,20 @@ pub(crate) fn loading(what: &str) -> String {
 }
 pub(crate) const THIS_MACHINE_AND_PEERS: &str = "This machine and peers";
 pub(crate) const REPOSITORY_AND_DELIVERY: &str = "Repository and delivery";
+pub(crate) const BUILDS: &str = "Builds";
+pub(crate) const BUILD_LOG_DIR: &str = "Build logs folder";
+pub(crate) const BUILD_LOG_DIR_HELP: &str = "Relative paths are inside the phase's workspace; absolute paths are used as given. Files are named <run id>.stdout and <run id>.stderr.";
+pub(crate) const BUILD_LOG_DIR_SAVE: &str = "Save folder";
+pub(crate) const BUILD_LOG_DIR_SAVE_FAILED: &str = "Could not save the build logs folder.";
+pub(crate) const BUILDS_NOTE: &str =
+    "Opt-in controls only agents using the build command; your own Chat runs are not limited.";
+pub(crate) const BUILDS_LOADING: &str = "Loading phase sets and builds…";
+pub(crate) const BUILDS_FAILED: &str = "Could not load phase sets, builds, and permissions.";
+pub(crate) const BUILDS_EMPTY: &str = "No builds are available to this project.";
+pub(crate) const BUILD_SETS_EMPTY: &str = "No phase sets are linked to this project.";
+pub(crate) const BUILD_AVAILABLE: &str = "Available builds";
+pub(crate) const BUILD_SETS: &str = "Linked phase sets";
+pub(crate) const BUILD_SAVE_FAILED: &str = "Could not save build permission.";
 pub(crate) const PROJECT_VALUES: &str = "Project values";
 pub(crate) const FAILED: &str = "Could not load this project and its tickets.";
 pub(crate) const EMPTY: &str = "No tickets yet.";

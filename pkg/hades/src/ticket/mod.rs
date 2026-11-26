@@ -3,6 +3,11 @@ pub(crate) mod approve;
 mod archive;
 mod archived;
 mod arrangement;
+mod build_attribution;
+mod build_grants;
+mod build_remote;
+mod build_runs;
+mod build_store;
 mod capabilities;
 mod capture;
 mod completion;
@@ -33,11 +38,17 @@ mod storage_error;
 mod types;
 mod values;
 
+pub use build_grants::BuildGrantDeny;
 pub use capabilities::{CAPABILITIES_SECTION, CapabilitySettings, CapabilityStore};
 pub(crate) use compose::configure_graph_agents;
 #[cfg(feature = "qa")]
 pub use compose::single_node as qa_single_node;
 pub use compose::{InstructionEligibility, instruction_eligibility, interactive_child, publication_child};
+pub use messages::AuthorizeRemoteBuildInput;
+pub use messages::{
+    BuildGrantsListedOutput, ClearBuildGrantInput, ListBuildGrantsInput, SetBuildGrantInput, dispatch_list_build_grants,
+};
+pub use messages::{BuildRunReadOutput, ListBuildRunsInput, ReadBuildRunInput, RunBuildAsUserInput};
 pub use messages::{CreateTicketInput, dispatch_create_ticket};
 pub use messages::{ListTicketsInput, dispatch_list_tickets};
 pub use messages::{RefreshStageBaseInput, dispatch_refresh_stage_base};
@@ -46,6 +57,8 @@ pub use messages::{ResolveSessionStageInput, SessionStageResolvedOutput, dispatc
 pub(crate) use read_model::StageReceipts;
 pub use read_model::{TicketCanvasScripts, archived_detail};
 pub(crate) use session_tooling::compose_project_chat_tooling;
+pub use types::BuildGrant;
+pub use types::{BuildFailure, BuildRun, BuildRunState, DEFAULT_BUILD_LOG_DIR, build_log_paths};
 pub use types::{
     CloseReason, CurrentFactText, LandingNote, LaunchFailure, PlatformPermission, RecordNote, ReopenReason,
     ReopenSource, StageLandingState, TicketSessionIdentity,

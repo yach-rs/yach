@@ -173,6 +173,7 @@ pub(crate) const REMOTE_PROJECT_NAMES: &[&str] = &[
     "listProjects",
     "getProject",
     "fetchRepositoryPack",
+    "authorizeBuildRun",
     "delegateFlow",
     "readDelegation",
     "acknowledgeDelegationResult",

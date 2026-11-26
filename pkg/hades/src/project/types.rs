@@ -20,6 +20,7 @@ use uuid::Uuid;
 use super::canvas::{CanvasErrorReason, ProjectCanvasPushers, ProjectCanvasReadiness};
 use super::delegation::{DelegationError, client::DelegationClientError, launch::ReceiverPreparationError};
 use crate::enclave::EnclaveError;
+use crate::labels::builds as labels;
 use crate::project::workspace::{
     ReviewParent, WorkspaceAgentIdentity, WorkspaceCancelMode, WorkspaceError, WorkspaceIntentSource, WorkspaceOwner,
 };
@@ -175,6 +176,8 @@ pub struct Project {
     pub local_binding: Option<ProjectLocalBinding>,
     pub created_at: i64,
     pub machine_kind: ProjectMachineKind,
+    /// Where build logs go; `None` uses `.tmp/build` inside the phase's workspace.
+    pub build_log_dir: Option<String>,
 }
 
 /// Machine-local facts associated with a shared project.
@@ -587,6 +590,13 @@ pub enum ProjectError {
     #[error("Project storage could not be accessed")]
     #[specta(skip)]
     DelegationResult(#[source] Box<DelegationClientError>),
+    /// A remote build transport failed, retaining its outcome category.
+    #[error("{}", labels::REMOTE_TRANSPORT_FAILED)]
+    #[specta(skip)]
+    RemoteBuildTransport(#[source] Box<DelegationClientError>),
+    /// The build logs folder contains a NUL character.
+    #[error("{}", labels::INVALID_LOG_DIR)]
+    InvalidBuildLogDir,
     /// Remote task handoff failed.
     #[error("Delegation transport or authentication is unavailable")]
     #[specta(skip)]
@@ -850,7 +860,7 @@ impl ProjectError {
             | Self::DelegationMachine(_)
             | Self::DelegationJournal(_)
             | Self::DelegationResult(_) => "task_data_invalid",
-            Self::HandoffRemote(_) | Self::HandoffMachine(_) => "remote_unavailable",
+            Self::HandoffRemote(_) | Self::HandoffMachine(_) | Self::RemoteBuildTransport(_) => "remote_unavailable",
             Self::RotationPayloadConflict => "rotation_payload_conflict",
             Self::Database(_) | Self::Query(_) => "database",
             Self::DispatchContext(_) | Self::Auth(_) | Self::ChannelSend | Self::ChannelReceive => "infrastructure",
@@ -863,6 +873,7 @@ impl ProjectError {
             Self::RootUnavailable(_) => "project_root_unavailable",
             Self::LocalRootMissing => "project_local_root_missing",
             Self::LogoUnavailable => "project_logo_unavailable",
+            Self::InvalidBuildLogDir => "invalid_build_log_dir",
             Self::DuplicateTicketOrder => "project_duplicate_ticket_order",
             Self::RootDivergent => "project_root_divergent",
             Self::NothingToCheckOut => "nothing_to_check_out",

@@ -378,7 +378,10 @@ fn row(cx: &Context<WorkbookEditor>) -> Div {
 
 impl WorkbookEditor {
     fn render_rail(&self, cx: &mut Context<Self>) -> Div {
-        let query = self.search.as_ref().map(|(input, _)| input.read(cx).value().trim().to_lowercase());
+        let query = self
+            .search
+            .as_ref()
+            .map(|(input, _)| input.read(cx).value().trim().to_lowercase());
         let mut rail = div().flex().flex_col();
         let mut cards = library::Cards::default();
         match &self.workbooks {
@@ -392,18 +395,29 @@ impl WorkbookEditor {
                 for (index, workbook) in workbooks.iter().enumerate() {
                     let id = workbook.id;
                     if query.as_ref().is_some_and(|query| {
-                        !workbook.name.to_lowercase().contains(query.as_str()) && !workbook.description.to_lowercase().contains(query.as_str())
+                        !workbook.name.to_lowercase().contains(query.as_str())
+                            && !workbook.description.to_lowercase().contains(query.as_str())
                     }) {
                         cards.hidden(id.to_string());
                         continue;
                     }
                     matches += 1;
                     let chosen = self.form.is_none() && self.selected == Some(id);
-                    let name = div().truncate().child(workbook.name.clone()).into_any_element();
+                    let name = div()
+                        .truncate()
+                        .child(workbook.name.clone())
+                        .into_any_element();
                     let meta = labels::total_estimate(workbook.estimated_tokens_total);
                     let row = if self.workshop.is_some() {
-                        library::card(gpui::ElementId::Name(id.to_string().into()), name, meta, chosen, None,
-                            (gpui_kit::component::IconName::BookOpen, None), cx)
+                        library::card(
+                            gpui::ElementId::Name(id.to_string().into()),
+                            name,
+                            meta,
+                            chosen,
+                            None,
+                            (gpui_kit::component::IconName::BookOpen, None),
+                            cx,
+                        )
                     } else {
                         library::row(("project-workbook", index), name, meta, chosen, None, cx)
                     };
@@ -697,7 +711,9 @@ impl Render for WorkbookEditor {
         if self.workshop.is_some() && self.search.is_none() {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(workshop_labels::LIBRARY_SEARCH));
             let subscription = cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) { cx.notify(); }
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
             });
             self.search = Some((input, subscription));
         }
@@ -718,8 +734,15 @@ impl Render for WorkbookEditor {
         let rail = if let Some((search, _)) = &self.search {
             let create = library::new_button("workbook-global-new", workshop_labels::WORKBOOK_GLOBAL_NEW)
                 .on_click(cx.listener(|view, _, window, cx| view.edit(None, window, cx)));
-            library::sidebar("project-workbooks-rail", workshop_labels::WORKBOOKS_SIDEBAR, create, search, rail, cx)
-                .into_any_element()
+            library::sidebar(
+                "project-workbooks-rail",
+                workshop_labels::WORKBOOKS_SIDEBAR,
+                create,
+                search,
+                rail,
+                cx,
+            )
+            .into_any_element()
         } else {
             library::list("project-workbooks-rail", rail, cx).into_any_element()
         };

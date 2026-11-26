@@ -1,0 +1,549 @@
+use std::collections::HashSet;
+use std::io::ErrorKind;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use aves::auth::MachineIssuerId;
+use aves::bus::BusRpcContext;
+use aves::flow::{FlowExecutionId, FlowId};
+use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
+use aves::tasks::{ShellOutputFiles, ShellRunSpec, ShellTerminalCause, run_shell};
+use cap_fs_ext::DirExt;
+use cap_std::{ambient_authority, fs::Dir};
+use chrono::Utc;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinSet;
+use uuid::Uuid;
+
+use crate::project::{GetProjectInput, ProjectSudoService, ReadWorkLocationInput, dispatch_get_project};
+use crate::workshop::{BuildStep, ListProjectBuildsInput, ProjectBuild, dispatch_list_project_builds};
+
+use super::actor::{Actor, OperationCompletion};
+use super::build_grants::{BuildGrantDeny, grant_for};
+use super::build_store;
+use super::messages::{TicketBroadcast, TicketRequest, TicketRequestPayload, TicketResponse};
+use super::placement;
+use super::shape;
+use super::types::{
+    BuildFailure, BuildRun, BuildRunState, ChildSource, EntryStatus, ProjectId, SequenceDefinition, Ticket,
+    TicketError, TicketId, TicketState, build_log_paths,
+};
+
+/// Admission policy for a direct build.
+pub(super) enum BuildAdmission {
+    User,
+    Agent {
+        stage_number: u32,
+        project_id: ProjectId,
+        child: Box<ChildSource>,
+        flow_id: Option<FlowId>,
+        execution_id: Option<FlowExecutionId>,
+    },
+}
+
+/// The requested ticket and named build, independently of the admission policy.
+pub(super) struct BuildRunRequest {
+    pub(super) ticket_id: TicketId,
+    pub(super) build_id: Uuid,
+    pub(super) run_id: Uuid,
+    pub(super) admission: BuildAdmission,
+}
+
+pub(super) struct BuildExecution {
+    config_dir: PathBuf,
+    run_id: Uuid,
+    ticket_id: Option<TicketId>,
+    broadcasts: Option<mpsc::Sender<TicketBroadcast>>,
+    workspace: PathBuf,
+    output: ShellOutputFiles,
+    steps: Vec<BuildStep>,
+}
+
+pub(super) struct PreparedBuild {
+    pub(super) run: BuildRun,
+    pub(super) execution: Option<BuildExecution>,
+}
+
+impl Actor {
+    pub(super) fn start_build_run(&self, request: TicketRequest, operations: &mut JoinSet<OperationCompletion>) {
+        let TicketRequestPayload::RunBuildAsUser { ticket_id, build_id } = request.payload else {
+            unreachable!()
+        };
+        let Some(project) = self.project.get() else {
+            let _ = request
+                .reply_to
+                .send(Err(TicketError::BuildWorkspaceUnreachable));
+            return;
+        };
+        let input = BuildRunRequest {
+            ticket_id,
+            build_id,
+            run_id: Uuid::new_v4(),
+            admission: BuildAdmission::User,
+        };
+        let config = self.config_dir.clone();
+        let context = self.bus_context.clone();
+        let broadcasts = self.broadcasts.clone();
+        operations.spawn(async move {
+            let result = Actor::prepare_build_run(config, context, project, input, broadcasts).await;
+            OperationCompletion::Build(request.reply_to, Box::new(result))
+        });
+    }
+
+    pub(super) fn read_build_runs(&self, request: TicketRequest, operations: &mut JoinSet<OperationCompletion>) {
+        let config = self.config_dir.clone();
+        operations.spawn(async move {
+            let result = Actor::read_runs(&config, request.payload).await;
+            let _ = request.reply_to.send(result);
+            OperationCompletion::Complete
+        });
+    }
+}
+
+pub(super) async fn available(context: &BusRpcContext, ticket: &Ticket, id: Uuid) -> Result<ProjectBuild, TicketError> {
+    let builds = dispatch_list_project_builds(
+        context,
+        ListProjectBuildsInput {
+            project_id: ticket.project_id.0.clone(),
+        },
+    )
+    .await
+    .map_err(|error| TicketError::BuildGrantLookup(Box::new(error)))?
+    .builds;
+    builds
+        .into_iter()
+        .find(|build| build.work_item_id == id.to_string())
+        .ok_or_else(|| BuildGrantDeny::BuildUnavailable.into())
+}
+
+impl Actor {
+    async fn ticket(config: &Path, id: &TicketId) -> Result<Ticket, TicketError> {
+        shape::read_ticket(config, id, &HashSet::new()).await
+    }
+
+    async fn authorize(
+        config: &Path,
+        context: &BusRpcContext,
+        ticket: &Ticket,
+        id: Uuid,
+        admission: &BuildAdmission,
+    ) -> Result<(), TicketError> {
+        let BuildAdmission::Agent {
+            stage_number,
+            project_id,
+            child,
+            flow_id,
+            execution_id,
+        } = admission
+        else {
+            return Ok(());
+        };
+        let entry = ticket
+            .entries
+            .iter()
+            .find(|entry| entry.stage_number == *stage_number)
+            .filter(|entry| {
+                ticket.state == TicketState::Active
+                    && ticket.current_stage == *stage_number
+                    && ticket.project_id == *project_id
+                    && entry.status == EntryStatus::Running
+                    && entry.child_flow_id == *flow_id
+                    && entry.execution_id == *execution_id
+            })
+            .ok_or(TicketError::BuildPhaseChanged)?;
+        let SequenceDefinition::Stage { stage } = &entry.definition else {
+            return Err(TicketError::BuildPhaseChanged);
+        };
+        if serde_json::to_value(&stage.child)? != serde_json::to_value(child)? {
+            return Err(TicketError::BuildPhaseChanged);
+        }
+        grant_for(config, context, project_id, &stage.child, id).await
+    }
+
+    async fn resolve(
+        context: &BusRpcContext,
+        project: &dyn ProjectSudoService,
+        ticket: &Ticket,
+    ) -> Result<PathBuf, TicketError> {
+        let entry = ticket
+            .entries
+            .iter()
+            .find(|entry| entry.stage_number == ticket.current_stage)
+            .filter(|entry| {
+                ticket.state == TicketState::Active
+                    && entry.status == EntryStatus::Running
+                    && matches!(&entry.definition, SequenceDefinition::Stage { .. })
+            })
+            .ok_or(TicketError::BuildNoRunContext)?;
+        let path = if entry.definition.user_workspace() {
+            let project = dispatch_get_project(
+                context,
+                GetProjectInput {
+                    project_id: ticket.project_id.0.clone(),
+                },
+            )
+            .await
+            .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
+            .project;
+            project
+                .local_root()
+                .map_err(|_| TicketError::BuildWorkspaceUnreachable)?
+                .to_path_buf()
+        } else {
+            let flow_id = entry
+                .child_flow_id
+                .ok_or(TicketError::BuildWorkspaceUnreachable)?;
+            let execution_id = entry
+                .execution_id
+                .ok_or(TicketError::BuildWorkspaceUnreachable)?;
+            let location = project
+                .read_work_location(ReadWorkLocationInput {
+                    project_id: ticket.project_id.0.clone(),
+                    flow_id,
+                    execution_id,
+                })
+                .await
+                .map_err(|_| TicketError::BuildWorkspaceUnreachable)?;
+            PathBuf::from(
+                location
+                    .workspace_path
+                    .ok_or(TicketError::BuildWorkspaceUnreachable)?,
+            )
+        };
+        tokio::fs::canonicalize(path)
+            .await
+            .map_err(|_| TicketError::BuildWorkspaceUnreachable)
+    }
+
+    fn same_phase(before: &Ticket, after: &Ticket) -> Result<bool, TicketError> {
+        let Some(a) = before
+            .entries
+            .iter()
+            .find(|entry| entry.stage_number == before.current_stage)
+        else {
+            return Ok(false);
+        };
+        let Some(b) = after
+            .entries
+            .iter()
+            .find(|entry| entry.stage_number == after.current_stage)
+        else {
+            return Ok(false);
+        };
+        Ok(before.project_id == after.project_id
+            && before.current_stage == after.current_stage
+            && after.state == TicketState::Active
+            && b.status == EntryStatus::Running
+            && a.child_flow_id == b.child_flow_id
+            && a.execution_id == b.execution_id
+            && serde_json::to_value(&a.definition)? == serde_json::to_value(&b.definition)?)
+    }
+
+    /// Resolve, claim and recheck a direct run without entering the Ticket mailbox.
+    pub(super) async fn prepare_build_run(
+        config: PathBuf,
+        context: BusRpcContext,
+        project: Arc<dyn ProjectSudoService>,
+        request: BuildRunRequest,
+        broadcasts: mpsc::Sender<TicketBroadcast>,
+    ) -> Result<PreparedBuild, TicketError> {
+        let before = Self::ticket(&config, &request.ticket_id).await?;
+        let entry = before
+            .entries
+            .iter()
+            .find(|entry| entry.stage_number == before.current_stage)
+            .filter(|entry| {
+                before.state == TicketState::Active
+                    && entry.status == EntryStatus::Running
+                    && matches!(&entry.definition, SequenceDefinition::Stage { .. })
+            })
+            .ok_or(TicketError::BuildNoRunContext)?;
+        if placement::read_placement(&config, &before.id, entry.stage_number)
+            .await?
+            .0
+            .is_some()
+        {
+            return Err(TicketError::BuildPhaseRemote);
+        }
+        Self::authorize(&config, &context, &before, request.build_id, &request.admission).await?;
+        let workspace = Self::resolve(&context, project.as_ref(), &before).await?;
+        let project_record = dispatch_get_project(
+            &context,
+            GetProjectInput {
+                project_id: before.project_id.0.clone(),
+            },
+        )
+        .await
+        .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
+        .project;
+        let build = available(&context, &before, request.build_id).await?;
+        let status = dispatch_read_machine_status(&context, ReadMachineStatusInput {})
+            .await
+            .map_err(|_| TicketError::PlacementMachineUnavailable)?
+            .status;
+        let machine = MachineIssuerId::from(status.transport_identity.public_key()).to_string();
+        let identity = workspace
+            .to_str()
+            .ok_or(TicketError::BuildWorkspaceUnreachable)?
+            .to_owned();
+        let run = BuildRun {
+            run_id: request.run_id,
+            ticket_id: Some(before.id.clone()),
+            stage_number: Some(before.current_stage),
+            machine_id: machine,
+            workspace_identity: identity,
+            build_work_item_id: request.build_id,
+            build_name: build.name,
+            state: BuildRunState::Running,
+            exit_code: None,
+            failure_category: None,
+            started_at: Utc::now().timestamp(),
+            finished_at: None,
+        };
+        if let Some(existing) = build_store::get(&config, request.run_id).await? {
+            if existing.ticket_id == run.ticket_id
+                && existing.stage_number == run.stage_number
+                && existing.machine_id == run.machine_id
+                && existing.workspace_identity == run.workspace_identity
+                && existing.build_work_item_id == run.build_work_item_id
+            {
+                return Ok(PreparedBuild {
+                    run: existing,
+                    execution: None,
+                });
+            }
+            return Err(TicketError::BuildClaimUnavailable);
+        }
+        let mut claimed = false;
+        for _ in 0..3 {
+            if build_store::claim(&config, &run).await? {
+                claimed = true;
+                break;
+            }
+            if let Some(existing) =
+                build_store::active(&config, &run.machine_id, &run.workspace_identity, request.build_id).await?
+            {
+                return Ok(PreparedBuild {
+                    run: existing,
+                    execution: None,
+                });
+            }
+        }
+        if !claimed {
+            return Err(TicketError::BuildClaimUnavailable);
+        }
+        let _ = broadcasts
+            .send(TicketBroadcast::BuildRunChanged {
+                ticket_id: before.id.clone(),
+                run_id: run.run_id,
+            })
+            .await;
+        let checked = async {
+            let after = Self::ticket(&config, &request.ticket_id).await?;
+            if !Self::same_phase(&before, &after)?
+                || Self::resolve(&context, project.as_ref(), &after).await? != workspace
+            {
+                return Err(TicketError::BuildPhaseChanged);
+            }
+            Self::authorize(&config, &context, &after, request.build_id, &request.admission).await?;
+            available(&context, &after, request.build_id).await
+        }
+        .await;
+        match checked {
+            Ok(build) => Ok(PreparedBuild {
+                run: run.clone(),
+                execution: Some(BuildExecution {
+                    config_dir: config,
+                    run_id: run.run_id,
+                    ticket_id: run.ticket_id.clone(),
+                    broadcasts: Some(broadcasts),
+                    output: {
+                        let (stdout, stderr) =
+                            build_log_paths(&workspace, project_record.build_log_dir.as_deref(), run.run_id);
+                        ShellOutputFiles { stdout, stderr }
+                    },
+                    workspace,
+                    steps: build.steps,
+                }),
+            }),
+            Err(error) => {
+                let category = if matches!(error, TicketError::BuildWorkspaceUnreachable) {
+                    BuildFailure::UnreachableWorkspace
+                } else {
+                    BuildFailure::PhaseChanged
+                };
+                build_store::finish(
+                    &config,
+                    run.run_id,
+                    BuildRunState::Failed,
+                    Some(category),
+                    None,
+                    Utc::now().timestamp(),
+                )
+                .await?;
+                let _ = broadcasts
+                    .send(TicketBroadcast::BuildRunChanged {
+                        ticket_id: before.id.clone(),
+                        run_id: run.run_id,
+                    })
+                    .await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn read_runs(config: &Path, payload: TicketRequestPayload) -> Result<TicketResponse, TicketError> {
+        match payload {
+            TicketRequestPayload::ListBuildRuns { ticket_id } => {
+                let runs = build_store::list(config, &ticket_id).await?;
+                Ok(TicketResponse::BuildRunsListed { runs })
+            }
+            TicketRequestPayload::ReadBuildRun { run_id } => {
+                let run = build_store::get(config, run_id)
+                    .await?
+                    .ok_or(TicketError::NotFound)?;
+                Ok(TicketResponse::BuildRunRead { run })
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+fn confined(root: &Path, relative: &Path) -> std::io::Result<PathBuf> {
+    let mut dir = Dir::open_ambient_dir(root, ambient_authority())?;
+    for component in relative.components() {
+        if component == Component::CurDir {
+            continue;
+        }
+        let Component::Normal(name) = component else {
+            return Err(ErrorKind::InvalidInput.into());
+        };
+        dir = dir.open_dir_nofollow(name)?;
+    }
+    Ok(root.join(relative))
+}
+
+impl BuildExecution {
+    pub(super) fn new(
+        config_dir: PathBuf,
+        run_id: Uuid,
+        workspace: PathBuf,
+        steps: Vec<BuildStep>,
+        log_dir: Option<&str>,
+    ) -> Self {
+        let (stdout, stderr) = build_log_paths(&workspace, log_dir, run_id);
+        Self {
+            config_dir,
+            run_id,
+            ticket_id: None,
+            broadcasts: None,
+            workspace,
+            output: ShellOutputFiles { stdout, stderr },
+            steps,
+        }
+    }
+
+    pub(super) async fn run(self) {
+        let config = self.config_dir.clone();
+        let run_id = self.run_id;
+        let ticket_id = self.ticket_id.clone();
+        let broadcasts = self.broadcasts.clone();
+        if let Err(error) = self.execute().await {
+            tracing::error!(%error, "Could not persist build run result");
+            if let Err(error) = build_store::finish(
+                &config,
+                run_id,
+                BuildRunState::Failed,
+                Some(BuildFailure::RunnerFailed),
+                None,
+                Utc::now().timestamp(),
+            )
+            .await
+            {
+                tracing::error!(%error, "Could not release failed build claim");
+            } else if let (Some(ticket_id), Some(broadcasts)) = (ticket_id, broadcasts) {
+                let _ = broadcasts
+                    .send(TicketBroadcast::BuildRunChanged { ticket_id, run_id })
+                    .await;
+            }
+        }
+    }
+
+    async fn execute(self) -> Result<(), TicketError> {
+        let mut failure = None;
+        let mut exit_code = None;
+        if let Some(parent) = self.output.stdout.parent() {
+            if tokio::fs::create_dir_all(parent).await.is_err() {
+                failure = Some(BuildFailure::LogUnavailable);
+            }
+        } else {
+            failure = Some(BuildFailure::LogUnavailable);
+        }
+        for step in self.steps.iter().cloned() {
+            if failure.is_some() {
+                break;
+            }
+            let relative = step.cwd.as_deref().map_or(Path::new(""), Path::new);
+            let cwd = match confined(&self.workspace, relative) {
+                Ok(cwd) => cwd,
+                Err(_) => {
+                    exit_code = None;
+                    failure = Some(BuildFailure::UnreachableWorkspace);
+                    break;
+                }
+            };
+            let spec = ShellRunSpec {
+                interpreter: step.interpreter,
+                script: step.command,
+                cwd,
+                timeout: Duration::from_secs(step.timeout_secs.unwrap_or(600)),
+                output: Some(self.output.clone()),
+            };
+            let (_terminate, receiver) = oneshot::channel();
+            let terminal = run_shell(spec, receiver).await;
+            let (code, cause) = match terminal.cause {
+                ShellTerminalCause::Exited { code: 0 } => (Some(0), None),
+                ShellTerminalCause::Exited { code } => (Some(code), Some(BuildFailure::NonZeroExit)),
+                ShellTerminalCause::Signaled { .. } => (None, Some(BuildFailure::Signaled)),
+                ShellTerminalCause::TimedOut { .. } => (None, Some(BuildFailure::TimedOut)),
+                ShellTerminalCause::Cancelled => (None, Some(BuildFailure::Cancelled)),
+                ShellTerminalCause::SpawnFailed { .. } => (None, Some(BuildFailure::SpawnFailed)),
+                ShellTerminalCause::PostSpawnFailed { .. } => (None, Some(BuildFailure::RunnerFailed)),
+                ShellTerminalCause::OutputUnavailable => (None, Some(BuildFailure::LogUnavailable)),
+            };
+            exit_code = code;
+            if cause.is_some() {
+                failure = cause;
+                break;
+            }
+        }
+        let state = if failure.is_some() {
+            BuildRunState::Failed
+        } else {
+            BuildRunState::Succeeded
+        };
+        build_store::finish(
+            &self.config_dir,
+            self.run_id,
+            state,
+            failure,
+            exit_code,
+            Utc::now().timestamp(),
+        )
+        .await?;
+        self.announce().await;
+        Ok(())
+    }
+
+    async fn announce(&self) {
+        if let (Some(ticket_id), Some(broadcasts)) = (&self.ticket_id, &self.broadcasts) {
+            let _ = broadcasts
+                .send(TicketBroadcast::BuildRunChanged {
+                    ticket_id: ticket_id.clone(),
+                    run_id: self.run_id,
+                })
+                .await;
+        }
+    }
+}

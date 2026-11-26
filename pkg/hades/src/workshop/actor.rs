@@ -328,6 +328,13 @@ impl Actor {
             WorkshopRequestPayload::ListWorkshopWork { room } => Ok(WorkshopResponse::WorkListed {
                 items: self.list_work(room).await?,
             }),
+            WorkshopRequestPayload::ListProjectBuilds { project_id } => Ok(WorkshopResponse::ProjectBuildsListed {
+                builds: self.list_project_builds(&project_id).await?,
+            }),
+            WorkshopRequestPayload::SaveBuild { work_item_id, payload } => {
+                let (work_item_id, revision) = self.save_build(work_item_id, payload).await?;
+                Ok(WorkshopResponse::BuildSaved { work_item_id, revision })
+            }
             WorkshopRequestPayload::ListWorkshopFinishedWork { project_id } => Ok(WorkshopResponse::FinishedWorkListed {
                 projects: list_finished_work(&BusFinishedWorkSource(&self.bus_context), project_id.as_deref()).await?,
             }),

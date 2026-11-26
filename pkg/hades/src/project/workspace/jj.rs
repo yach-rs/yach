@@ -50,8 +50,12 @@ pub(super) struct JjLanding {
     pub(super) commit_id: CommitId,
 }
 
-/// Snapshots one application checkpoint and returns its committed identity.
-pub(super) async fn checkpoint(settings: &UserSettings, execution_root: &Path) -> Result<JjLanding, WorkspaceError> {
+/// Snapshots one application checkpoint and returns its committed identity; `message` becomes its description.
+pub(super) async fn checkpoint(
+    settings: &UserSettings,
+    execution_root: &Path,
+    message: Option<&str>,
+) -> Result<JjLanding, WorkspaceError> {
     let (mut workspace, repo) = load_workspace_for_landing(settings, execution_root).await?;
     let mut locked = workspace
         .start_working_copy_mutation()
@@ -105,6 +109,7 @@ pub(super) async fn checkpoint(settings: &UserSettings, execution_root: &Path) -
         .repo_mut()
         .rewrite_commit(&wc_commit)
         .set_tree(tree.clone())
+        .set_description(message.unwrap_or_default())
         .write()
         .await
         .map_err(jj_error)?;
@@ -634,9 +639,9 @@ mod tests {
         fs::create_dir_all(execution_root.join("target/debug")).unwrap();
         fs::write(execution_root.join("target/debug/output"), "scratch").unwrap();
         let user_settings = settings();
-        let landed = checkpoint(&user_settings, &execution_root).await.unwrap();
+        let landed = checkpoint(&user_settings, &execution_root, None).await.unwrap();
         assert_landed_tree(&project_root, &landed.commit_id.hex(), &parent);
-        let again = checkpoint(&user_settings, &execution_root).await.unwrap();
+        let again = checkpoint(&user_settings, &execution_root, None).await.unwrap();
         assert_eq!(landed, again);
         assert_eq!(bytes(&project_root), project_after_edits);
         assert_eq!(fs::read(project_root.join(".git/index")).unwrap(), project_index);
@@ -689,7 +694,7 @@ mod tests {
         fs::write(execution_root.join("src/main.rs"), "agent source\n").unwrap();
         fs::write(execution_root.join("src/build.log"), "scratch\n").unwrap();
         let user_settings = settings();
-        let landed = checkpoint(&user_settings, &execution_root).await.unwrap();
+        let landed = checkpoint(&user_settings, &execution_root, None).await.unwrap();
         let repo = gix::open(&project_root).unwrap();
         let id = gix::ObjectId::from_hex(landed.commit_id.hex().as_bytes()).unwrap();
         let tree = repo.find_commit(id).unwrap().tree().unwrap();
@@ -730,8 +735,8 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let first = checkpoint(&settings(), &execution_root).await.unwrap();
-        let second = checkpoint(&settings(), &execution_root).await.unwrap();
+        let first = checkpoint(&settings(), &execution_root, None).await.unwrap();
+        let second = checkpoint(&settings(), &execution_root, None).await.unwrap();
         assert_eq!(first.commit_id.hex(), parent);
         assert_eq!(second, first);
     }

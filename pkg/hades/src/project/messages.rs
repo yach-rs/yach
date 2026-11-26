@@ -92,6 +92,16 @@ pub struct SonyaScopeSession {
     pub session_id: DiscussSessionId,
 }
 
+/// A running delegation executed by this machine.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutorDelegation {
+    pub delegation_id: Uuid,
+    pub execution_id: FlowExecutionId,
+    pub controller: MachineIssuerId,
+    pub project_id: String,
+}
+
 /// Public project operations and an internal validation operation.
 #[aves::bus_requests(
     marker = ProjectDomain,
@@ -295,6 +305,12 @@ pub enum ProjectRequestPayload {
         project_id: String,
         logo_path: Option<PathBuf>,
     },
+    #[privileged(reason = "Only the user may choose where build logs are written")]
+    #[serde(skip)]
+    SetBuildLogDir {
+        project_id: String,
+        log_dir: Option<String>,
+    },
     #[privileged(reason = "Only the user may remove a machine-local project binding")]
     #[serde(skip)]
     UnbindProject { project_id: String },
@@ -426,6 +442,24 @@ pub enum ProjectRequestPayload {
     #[privileged(reason = "Only the user may select a project vault root")]
     #[serde(skip)]
     SetProjectVaultRoot { project_id: String, root: Option<PathBuf> },
+    /// Authorizes a build for the authenticated assigned executor.
+    #[operation(name = "authorizeBuildRun", kind = "mutation", response = BuildRunAuthorizedOutput, response_variant = "BuildRunAuthorized")]
+    AuthorizeBuildRun {
+        requester: MachineIssuerId,
+        delegation_id: Uuid,
+        execution_id: FlowExecutionId,
+        build_id: Uuid,
+    },
+    #[privileged(reason = "Ticket correlates callers to this executor's active delegations")]
+    #[serde(skip)]
+    ListExecutorDelegations {},
+    #[privileged(reason = "Ticket requests live authorization from the delegation controller")]
+    #[serde(skip)]
+    RequestBuildAuthorization {
+        delegation_id: Uuid,
+        execution_id: FlowExecutionId,
+        build_id: Uuid,
+    },
     /// Publishes a pack only for the requester and roots in the frozen delegation grant.
     #[operation(name = "fetchRepositoryPack", kind = "mutation", response = RepositoryPackPublishedOutput, response_variant = "RepositoryPackPublished")]
     FetchRepositoryPack {
@@ -772,7 +806,7 @@ mod responses {
     use super::super::records::{ProjectExecutionRecord, PublicationSnapshot};
     use super::super::removal::RemovalStatus;
     use super::SignedEffect;
-    use super::{DiscussSessionId, SonyaScope, SonyaScopeSession};
+    use super::{DiscussSessionId, ExecutorDelegation, SonyaScope, SonyaScopeSession};
     use super::{DocInspection, InstructionInventory, ProjectText, ResolvedWorkbooks, Workbook, WorkbookFileRef};
     use super::{
         InvitationRecord, MachineIssuerId, MemberMachineCertificationState, Project, ProjectCanvasContext,
@@ -786,6 +820,7 @@ mod responses {
     use crate::enclave::certificates::PairingBundle;
     use crate::project::transfer::PublishedRepositoryPack;
     use crate::ticket::{TicketDetail, TicketId};
+    use crate::workshop::BuildStep;
     use aves::flow::FlowId;
     use aves::machine::ContentEnvelope;
     use serde::{Deserialize, Serialize};
@@ -964,6 +999,19 @@ mod responses {
         RepositoryPackPublished {
             pack: PublishedRepositoryPack,
         },
+        ExecutorDelegationsListed {
+            delegations: Vec<ExecutorDelegation>,
+        },
+        BuildAuthorizationGranted {
+            build_name: String,
+            steps: Vec<BuildStep>,
+            workspace: PathBuf,
+            log_dir: Option<String>,
+        },
+        BuildRunAuthorized {
+            build_name: String,
+            steps: Vec<BuildStep>,
+        },
         DelegationUpdated {
             record: DelegationRecord,
         },
@@ -1095,31 +1143,32 @@ mod responses {
 }
 
 pub use responses::{
-    AddressedSharingStatusReadOutput, CanvasScriptResolvedOutput, ConnectionConfirmedOutput, CurrentScriptsReadOutput,
+    AddressedSharingStatusReadOutput, BuildAuthorizationGrantedOutput, BuildRunAuthorizedOutput,
+    CanvasScriptResolvedOutput, ConnectionConfirmedOutput, CurrentScriptsReadOutput,
     DelegatedExecutionRecordOpenedOutput, DelegatedExecutionRecordsListedOutput, DelegatedStageLandedOutput,
     DelegationForFlowReadOutput, DelegationReviewReadOutput, DelegationUpdatedOutput, DocumentWorkbooksSetOutput,
-    ExecutionRecordOpenedOutput, ExecutionRecordsListedOutput, GlobalCanvasScriptsUploadedOutput,
-    KnownProjectRegisteredOutput, LandingColumnsReadOutput, LandingExecutedOutput, MachineRemovalStartedOutput,
-    MachineRemovalsListedOutput, MachineUnbindingAppliedOutput, MemberMachineRegisteredOutput,
-    MissingResearcherSessionHandledOutput, MyCollectiveParticipationReadOutput, MyValidatorSplitSetOutput,
-    PairingAdoptionStagedOutput, PairingBundleReadOutput, ProjectBindingChangedOutput, ProjectCanvasContextFoundOutput,
-    ProjectCanvasScriptsUploadedOutput, ProjectChecksReadOutput, ProjectCreatedOutput, ProjectDirtyCountReadOutput,
-    ProjectDocInspectedOutput, ProjectFoundOutput, ProjectGitHistoryReadOutput, ProjectInstructionReadOutput,
-    ProjectInstructionsListedOutput, ProjectPermissionSetDefinedOutput, ProjectPermissionSetsListedOutput,
-    ProjectRenamedOutput, ProjectResponse, ProjectRootValidatedOutput, ProjectSharingReadOutput,
-    ProjectSlotDefinitionUpsertedOutput, ProjectSlotDefinitionsListedOutput, ProjectSlotValueUpsertedOutput,
-    ProjectSlotValuesListedOutput, ProjectTaskAttachedOutput, ProjectTaskHandedOffOutput, ProjectTasksListedOutput,
-    ProjectTicketOrderListedOutput, ProjectTicketOrderSetOutput, ProjectTicketRefComparedOutput,
-    ProjectTicketsListedOutput, ProjectUserCopyComparedOutput, ProjectVaultFoundOutput, ProjectVaultRootSetOutput,
-    ProjectsListedOutput, PublicationContextReadOutput, PublicationRecordsReadOutput, ReceivedStoriesListedOutput,
-    ReceivedStoryDeletedOutput, ReceivedStoryNoticeDismissedOutput, ReceivedStoryNoticesListedOutput,
-    ReceivedStoryOpenedOutput, RecordDependencyCheckedOutput, RepositoryPackPublishedOutput,
-    ResearcherProjectEnsuredOutput, RotatedCertificatesAppliedOutput, RotationDeliveriesListedOutput, RuntimeStartedOutput,
-    ShareGrantSetOutput, SharedRecipientEnvelopeReadOutput, SharedStoriesListedOutput, SharedStoryOpenedOutput,
-    SharingAcceptanceSubmittedOutput, SharingAcceptancesListedOutput, SharingChainPolicySetOutput,
-    SharingDecisionDeliveredOutput, SharingIdentityReadOutput, SharingInvitationDeliveredOutput,
-    SharingInvitationRespondedOutput, SharingMemberDecisionOutput, SharingMemberInvitedOutput,
-    SharingMemberPowerSetOutput, SharingMemberRemovedOutput, SharingReceiptsListedOutput,
+    ExecutionRecordOpenedOutput, ExecutionRecordsListedOutput, ExecutorDelegationsListedOutput,
+    GlobalCanvasScriptsUploadedOutput, KnownProjectRegisteredOutput, LandingColumnsReadOutput, LandingExecutedOutput,
+    MachineRemovalStartedOutput, MachineRemovalsListedOutput, MachineUnbindingAppliedOutput,
+    MemberMachineRegisteredOutput, MissingResearcherSessionHandledOutput, MyCollectiveParticipationReadOutput,
+    MyValidatorSplitSetOutput, PairingAdoptionStagedOutput, PairingBundleReadOutput, ProjectBindingChangedOutput,
+    ProjectCanvasContextFoundOutput, ProjectCanvasScriptsUploadedOutput, ProjectChecksReadOutput, ProjectCreatedOutput,
+    ProjectDirtyCountReadOutput, ProjectDocInspectedOutput, ProjectFoundOutput, ProjectGitHistoryReadOutput,
+    ProjectInstructionReadOutput, ProjectInstructionsListedOutput, ProjectPermissionSetDefinedOutput,
+    ProjectPermissionSetsListedOutput, ProjectRenamedOutput, ProjectResponse, ProjectRootValidatedOutput,
+    ProjectSharingReadOutput, ProjectSlotDefinitionUpsertedOutput, ProjectSlotDefinitionsListedOutput,
+    ProjectSlotValueUpsertedOutput, ProjectSlotValuesListedOutput, ProjectTaskAttachedOutput,
+    ProjectTaskHandedOffOutput, ProjectTasksListedOutput, ProjectTicketOrderListedOutput, ProjectTicketOrderSetOutput,
+    ProjectTicketRefComparedOutput, ProjectTicketsListedOutput, ProjectUserCopyComparedOutput, ProjectVaultFoundOutput,
+    ProjectVaultRootSetOutput, ProjectsListedOutput, PublicationContextReadOutput, PublicationRecordsReadOutput,
+    ReceivedStoriesListedOutput, ReceivedStoryDeletedOutput, ReceivedStoryNoticeDismissedOutput,
+    ReceivedStoryNoticesListedOutput, ReceivedStoryOpenedOutput, RecordDependencyCheckedOutput,
+    RepositoryPackPublishedOutput, ResearcherProjectEnsuredOutput, RotatedCertificatesAppliedOutput,
+    RotationDeliveriesListedOutput, RuntimeStartedOutput, ShareGrantSetOutput, SharedRecipientEnvelopeReadOutput,
+    SharedStoriesListedOutput, SharedStoryOpenedOutput, SharingAcceptanceSubmittedOutput, SharingAcceptancesListedOutput,
+    SharingChainPolicySetOutput, SharingDecisionDeliveredOutput, SharingIdentityReadOutput,
+    SharingInvitationDeliveredOutput, SharingInvitationRespondedOutput, SharingMemberDecisionOutput,
+    SharingMemberInvitedOutput, SharingMemberPowerSetOutput, SharingMemberRemovedOutput, SharingReceiptsListedOutput,
     SonyaScopeForSessionFoundOutput, SonyaScopeSessionEnsuredOutput, SonyaScopeSessionsListedOutput,
     StageCommittedBackOutput, StageLandingReadOutput, StageReviewWorkspacePreparedOutput, TaskAdoptedOutput,
     TaskRevisionAppliedOutput, TaskRevisionRestoredOutput, TicketCanvasScriptsUploadedOutput,

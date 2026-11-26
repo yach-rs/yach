@@ -38,7 +38,7 @@ use super::{
 };
 use crate::enclave::EnclaveManagementService;
 use crate::project::{GET_PROJECT_SQL, ProjectBroadcast};
-use crate::ticket::TicketSudoService;
+use crate::ticket::{CaptureLandingInput, TicketSudoService};
 use crate::utils::database::open_local_db;
 
 const TASK_PLACEMENT_SQL: &str = include_str!("queries/routine_placement_by_flow.sql");
@@ -274,6 +274,24 @@ impl YachWorkspaceHook {
             execution_chain: OnceLock::new(),
             certificate_anchor: OnceLock::new(),
         }
+    }
+
+    /// `<ticket title> | <phase name>` for a ticket phase's execution, from Ticket's landing lookup by Flow.
+    pub(super) async fn commit_message(&self, flow_id: FlowId, execution_id: FlowExecutionId) -> Option<String> {
+        let service = self.tickets()?.get()?;
+        let capture = service
+            .capture_landing(CaptureLandingInput { flow_id, execution_id })
+            .await
+            .ok()?
+            .capture?;
+        let phase = capture
+            .ticket
+            .entries
+            .iter()
+            .find(|entry| entry.stage_number == capture.stage_number)?
+            .definition
+            .step_name(capture.stage_number);
+        Some([capture.ticket.title.as_str(), " | ", &phase].concat())
     }
 
     pub(crate) fn set_ticket_reader(&self, tickets: ServiceReader<dyn TicketSudoService>) {
@@ -683,8 +701,11 @@ impl YachWorkspaceHook {
             .ok_or(WorkspaceError::RootRecordNotFound)?;
         let settings = self.settings.clone();
         let root = context.execution_root.clone();
+        let message = self.commit_message(context.flow_id, context.execution_id).await;
         let runtime = Handle::current();
-        let identity = tokio::task::spawn_blocking(move || runtime.block_on(checkpoint_jj(&settings, &root)))
+        let identity = tokio::task::spawn_blocking(move || {
+            runtime.block_on(checkpoint_jj(&settings, &root, message.as_deref()))
+        })
             .await
             .map_err(WorkspaceError::JobRecordWorker)??;
         let db = open_local_db(&self.config_dir).await?;

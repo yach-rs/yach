@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+
 use aves::auth::AvesAuthError;
 use aves::bus::DispatchContextError;
 use aves::flow::{FlowDefinition, FlowError, FlowExecutionId, FlowId};
@@ -8,13 +10,16 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
+use super::build_grants::BuildGrantDeny;
 use super::capabilities::CapabilitySubject;
 use super::storage_error::TicketStorageError;
 use crate::documents::StageWorkbook;
 use crate::gate::GateError;
 use crate::gate::GatePolicySelection;
+use crate::labels::builds as labels;
 use crate::project::ProjectError;
 use crate::tasks::{StageTaskSetup, TaskError};
+use crate::workshop::WorkshopError;
 
 /// Stable identities used when creating ticket sessions and default steps.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
@@ -164,6 +169,79 @@ pub enum StageLaunch {
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(transparent)]
 pub struct ProjectId(pub String);
+
+/// State of a directly executed build.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum BuildRunState {
+    Running,
+    Succeeded,
+    Failed,
+}
+
+/// Stable category of a build failure.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum BuildFailure {
+    NonZeroExit,
+    Signaled,
+    TimedOut,
+    Cancelled,
+    SpawnFailed,
+    RunnerFailed,
+    UnreachableWorkspace,
+    InterruptedAtRestart,
+    PhaseChanged,
+    /// The build's log files could not be prepared.
+    LogUnavailable,
+}
+
+/// Default log directory relative to the live workspace.
+pub const DEFAULT_BUILD_LOG_DIR: &str = ".tmp/build";
+
+/// Resolve the run's stdout and stderr files in its configured log directory.
+pub fn build_log_paths(workspace: &Path, log_dir: Option<&str>, run_id: Uuid) -> (PathBuf, PathBuf) {
+    let dir = workspace.join(
+        log_dir
+            .filter(|dir| !dir.is_empty())
+            .unwrap_or(DEFAULT_BUILD_LOG_DIR),
+    );
+    let id = run_id.to_string();
+    (
+        dir.join([id.as_str(), ".stdout"].concat()),
+        dir.join([id.as_str(), ".stderr"].concat()),
+    )
+}
+
+/// A durable build run and its result.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildRun {
+    pub run_id: Uuid,
+    pub ticket_id: Option<TicketId>,
+    pub stage_number: Option<u32>,
+    pub machine_id: String,
+    pub workspace_identity: String,
+    pub build_work_item_id: Uuid,
+    pub build_name: String,
+    pub state: BuildRunState,
+    pub exit_code: Option<i32>,
+    pub failure_category: Option<BuildFailure>,
+    pub started_at: i64,
+    pub finished_at: Option<i64>,
+}
+
+/// User approval of one named build in one linked phase.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildGrant {
+    pub project_id: ProjectId,
+    pub set_work_item_id: Uuid,
+    #[schemars(with = "String")]
+    pub phase_flow_id: FlowId,
+    pub build_work_item_id: Uuid,
+    pub created_at: i64,
+}
 
 /// Workshop publication configuration captured at ticket creation.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
@@ -625,6 +703,32 @@ pub enum TicketShapeError {
 /// Failures validating or persisting a ticket and its immutable shape.
 #[derive(Debug, Error, specta::Type)]
 pub enum TicketError {
+    /// Caller identity or current phase evidence could not be verified.
+    #[error("{}", labels::ATTRIBUTION_DENIED)]
+    BuildAttributionDenied,
+    /// No current running phase can receive a build.
+    #[error("{}", labels::NO_RUN_CONTEXT)]
+    BuildNoRunContext,
+    /// The current workspace is unavailable.
+    #[error("{}", labels::WORKSPACE_UNREACHABLE)]
+    BuildWorkspaceUnreachable,
+    /// The phase runs on another machine.
+    #[error("{}", labels::PHASE_REMOTE)]
+    BuildPhaseRemote,
+    /// The phase changed during admission.
+    #[error("{}", labels::PHASE_CHANGED)]
+    BuildPhaseChanged,
+    /// The active claim could not be read.
+    #[error("{}", labels::CLAIM_UNAVAILABLE)]
+    BuildClaimUnavailable,
+    /// A build authorization was denied.
+    #[error(transparent)]
+    #[specta(skip)]
+    BuildGrant(#[from] BuildGrantDeny),
+    /// Workshop could not resolve the current authorization facts.
+    #[error("{}", labels::GRANT_LOOKUP_FAILED)]
+    #[specta(skip)]
+    BuildGrantLookup(#[source] Box<WorkshopError>),
     /// Task guidance rejected the ticket write.
     #[error(transparent)]
     #[specta(skip)]
@@ -809,6 +913,14 @@ impl rspc::Error for TicketError {
 impl TicketError {
     pub(crate) fn rpc_code(&self) -> &'static str {
         match self {
+            Self::BuildAttributionDenied => "build_attribution_denied",
+            Self::BuildNoRunContext => "build_no_run_context",
+            Self::BuildWorkspaceUnreachable => "build_workspace_unreachable",
+            Self::BuildPhaseRemote => "build_phase_remote",
+            Self::BuildPhaseChanged => "build_phase_changed",
+            Self::BuildClaimUnavailable => "build_claim_unavailable",
+            Self::BuildGrant(_) => "build_grant_denied",
+            Self::BuildGrantLookup(_) => "build_grant_lookup_failed",
             Self::Task(error) => error.rpc_code(),
             Self::DuplicateStageOrigin => "duplicate_stage_origin",
             Self::UnknownStageOrigin => "unknown_stage_origin",

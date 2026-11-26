@@ -1,3 +1,4 @@
+mod builds_rail;
 mod commands;
 mod composer;
 mod embedded;

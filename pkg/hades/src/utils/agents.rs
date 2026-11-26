@@ -31,6 +31,8 @@ const ONBOARDING_DESCRIPTION: &str = "Walk a new Yach user through first touch i
 
 const STAGE_BUILDER_TITLE: &str = "Stage Builder";
 const STAGE_BUILDER_DESCRIPTION: &str = "Use when designing or revising Yach ticket stages, choosing Flow nodes or gates, or turning an existing workflow into a Workshop stage set.";
+const BUILD_IMPORT_TITLE: &str = "Build Import";
+const BUILD_IMPORT_DESCRIPTION: &str = "Use when translating a user-named GitHub workflow into a Yach build or copying build commands into an authored Flow.";
 
 static TEAMS: LazyLock<Vec<TeamDefinition>> = LazyLock::new(|| {
     vec![
@@ -46,8 +48,11 @@ static TEAMS: LazyLock<Vec<TeamDefinition>> = LazyLock::new(|| {
         TeamDefinition {
             leader: AgentId::new("phase-researcher").unwrap(),
             followers: Vec::new(),
-            skills: vec![SkillId::new("stage-builder").unwrap()],
-            version: Version::new(0, 3, 0),
+            skills: vec![
+                SkillId::new("stage-builder").unwrap(),
+                SkillId::new("build-import").unwrap(),
+            ],
+            version: Version::new(0, 3, 1),
         },
         TeamDefinition {
             leader: AgentId::new("context-researcher").unwrap(),
@@ -140,6 +145,20 @@ static SKILLS: LazyLock<Vec<SkillDefinition>> = LazyLock::new(|| {
                 SkillBundleFile::new(
                     "SKILL.md",
                     include_str!("../../../content/skills/stage-builder/SKILL.md"),
+                )
+                .unwrap(),
+            ],
+        )
+        .unwrap(),
+        SkillDefinition::new(
+            SkillId::new("build-import").unwrap(),
+            Version::new(0, 1, 0),
+            BUILD_IMPORT_TITLE,
+            BUILD_IMPORT_DESCRIPTION,
+            vec![
+                SkillBundleFile::new(
+                    "SKILL.md",
+                    include_str!("../../../content/skills/build-import/SKILL.md"),
                 )
                 .unwrap(),
             ],

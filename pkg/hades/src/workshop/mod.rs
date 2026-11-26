@@ -8,9 +8,11 @@ mod project_patch;
 mod accept;
 // --- links (subtask 07) ---
 mod apply;
+mod apply_builds;
 mod apply_publication;
 mod apply_stages;
 mod apply_tasks;
+mod builds;
 mod links;
 // --- context delivery (subtask 11) ---
 mod apply_terrain;
@@ -31,8 +33,12 @@ mod observer;
 mod trials_publication;
 mod trials_terrain;
 
+pub use apply_builds::BuildValidationError;
+pub(crate) use apply_builds::validate_build;
 pub use domain::{WorkshopDomain, WorkshopSudoService};
 pub use messages::DismissSuggestionInput;
+pub use messages::WorkshopBroadcast;
+pub(crate) use messages::workshop_operation_descriptors_with_root_error;
 pub use messages::{
     ArchiveStageSetInput, MoveStageSetToDraftsInput, RestoreStageSetInput, dispatch_archive_stage_set,
     dispatch_move_stage_set_to_drafts, dispatch_restore_stage_set,
@@ -46,13 +52,13 @@ pub use messages::{
     GetLinkedPublicationPinInput, ListLinkedStageDefinitionsInput, dispatch_get_linked_publication_pin,
     dispatch_list_linked_stage_definitions,
 };
+pub use messages::{ListProjectBuildsInput, SaveBuildInput, dispatch_list_project_builds};
 pub use messages::{
     ListWorkshopFinishedWorkInput, ListWorkshopResearchersInput, ListWorkshopSuggestionsInput, ListWorkshopTrialsInput,
     ListWorkshopWorkInput, dispatch_list_workshop_finished_work, dispatch_list_workshop_researchers,
     dispatch_list_workshop_suggestions, dispatch_list_workshop_trials, dispatch_list_workshop_work,
 };
 pub use messages::{OpenResearcherSessionInput, dispatch_open_researcher_session};
-pub(crate) use messages::{WorkshopBroadcast, workshop_operation_descriptors_with_root_error};
 // --- context delivery (subtask 11) ---
 pub use messages::{AcceptWorkshopTrialInput, RunTrialInput, SwitchWorkInput, UnlinkWorkInput};
 pub use messages::{CheckWorkshopReadinessInput, dispatch_check_workshop_readiness};
@@ -65,10 +71,11 @@ pub use messages::{
 pub use trials::trial_supports_acceptance;
 pub(crate) use types::StageNodeKinds;
 pub use types::{
-    AppliedTarget, ApplyFailureReason, ComparisonOutcome, LinkMode, LinkRow, LinkedStageSet, MissingInput,
-    ProjectPatch, ProjectPatchRow, ProjectPatchStatus, PublicationBaseline, ROOM_PAYLOAD_VERSION, ReadinessCheck,
-    ReadinessReport, RoomPayload, SetPayload, StageDraftRow, StagePayload, StageStep, SuggestionKind, SuggestionRow,
-    SuggestionState, TerrainScope, TrialRow, TrialSource, TrialStatus, WorkItemRow, WorkItemState, WorkshopError,
+    AppliedTarget, ApplyFailureReason, BuildPayload, BuildScope, BuildStep, ComparisonOutcome, LinkMode, LinkRow,
+    LinkedStageSet, MissingInput, ProjectBuild, ProjectPatch, ProjectPatchRow, ProjectPatchStatus, PublicationBaseline,
+    ROOM_PAYLOAD_VERSION, ReadinessCheck, ReadinessReport, RoomPayload, SetPayload, StageDraftRow, StagePayload,
+    StageStep, SuggestionKind, SuggestionRow, SuggestionState, TerrainScope, TrialRow, TrialSource, TrialStatus,
+    WorkItemRow, WorkItemState, WorkshopError,
 };
 
 #[cfg(feature = "qa")]

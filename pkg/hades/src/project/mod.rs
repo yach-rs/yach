@@ -1,5 +1,6 @@
 mod actor;
 mod agent_project;
+mod build_remote;
 mod canvas_context;
 mod delegation_ops;
 mod doc_inspector;
@@ -87,7 +88,6 @@ pub use messages::ReadDelegationForFlowInput;
 pub(crate) use messages::ReadDelegationReviewInput;
 pub use messages::ReplaceMissingResearcherSessionInput;
 pub(crate) use messages::ResolveTicketCommitInput;
-pub use messages::SetProjectLogoInput;
 pub use messages::StagePairingAdoptionInput;
 pub(crate) use messages::{AcknowledgeDelegatedTrialInput, ReadDelegatedTrialInput};
 pub(crate) use messages::{ApplyTaskRevisionInput, RestoreTaskRevisionInput};
@@ -134,6 +134,7 @@ pub use messages::{
     ListExecutionRecordsInput, OpenExecutionRecordInput, dispatch_list_execution_records,
     dispatch_open_execution_record,
 };
+pub(crate) use messages::{ListExecutorDelegationsInput, RequestBuildAuthorizationInput};
 pub use messages::{ListMachineRemovalsInput, ListRotationDeliveriesInput, StartMachineRemovalInput};
 pub use messages::{
     ListProjectPermissionSetsInput, ListProjectSlotDefinitionsInput, ProjectBroadcast,
@@ -149,6 +150,7 @@ pub use messages::{ListSharingReceiptsInput, dispatch_list_sharing_receipts};
 pub use messages::{ReadProjectChecksInput, dispatch_read_project_checks};
 pub use messages::{ReadProjectDirtyCountInput, dispatch_read_project_dirty_count};
 pub use messages::{RespondToSharingInvitationInput, dispatch_respond_to_sharing_invitation};
+pub use messages::{SetBuildLogDirInput, SetProjectLogoInput};
 pub use types::SharingInvitationResponse;
 pub use workbooks::{
     ResolvedWorkbooks, Workbook, WorkbookFile, WorkbookFileRef, WorkbookFileRole, WorkbookLevel, WorkbookLocation,

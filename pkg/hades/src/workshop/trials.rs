@@ -518,7 +518,7 @@ pub(super) async fn run_trial(
             Err(_) => return Err(WorkshopError::StageTrialNeedsOneStage),
         },
         RoomPayload::Tasks(payload) => (payload.definition, task_pulse(&payload.schedule)?),
-        RoomPayload::Publication(_) | RoomPayload::Terrain(_) => {
+        RoomPayload::Publication(_) | RoomPayload::Terrain(_) | RoomPayload::Build(_) => {
             return Err(WorkshopError::TrialRoomNotSupported);
         }
     };

@@ -12,13 +12,14 @@ workspace = true
 hades = { workspace = true }
 aves = { workspace = true }
 corv = { workspace = true }
+notify = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+uuid = { workspace = true }
 
 [dev-dependencies]
-uuid = { workspace = true }
 aves = { workspace = true, features = ["test-support"] }
 hades = { workspace = true, features = ["test-support"] }

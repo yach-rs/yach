@@ -31,16 +31,22 @@ use super::messages::{
     ProjectPrivilegedListRotationDeliveries, ProjectPrivilegedReadCurrentScripts,
     ProjectPrivilegedReadDelegationForFlow, ProjectPrivilegedReadDelegationReview, ProjectPrivilegedReadLandingColumns,
     ProjectPrivilegedReadStageLanding, ProjectPrivilegedReadWorkLocation, ProjectPrivilegedResolveTicketCommit,
-    ProjectPrivilegedSaveWorkspaceIntent, ProjectPrivilegedSetProjectLogo, ProjectPrivilegedSetWorkspaceCancelMode,
-    ProjectPrivilegedStagePairingAdoption, ProjectPrivilegedStartMachineRemoval, ProjectPrivilegedUnbindProject,
-    ProjectPrivilegedValidateProjectRoot, ProjectRequest, ProjectRequestPayload, ProjectRootValidatedOutput,
-    ProjectSudoServicePrivilegeMapping, ProjectTaskHandedOffOutput, ReadCurrentScriptsInput,
-    ReadDelegationForFlowInput, ReadDelegationReviewInput, ReadLandingColumnsInput, ReadStageLandingInput,
-    ReadWorkLocationInput, RecordDependencyCheckedOutput, ResearcherProjectEnsuredOutput, ResolveTicketCommitInput,
-    RotationDeliveriesListedOutput, SaveWorkspaceIntentInput, SetProjectLogoInput, SetWorkspaceCancelModeInput,
-    StageCommittedBackOutput, StageLandingReadOutput, StagePairingAdoptionInput, StartMachineRemovalInput,
-    TicketCommitResolvedOutput, UnbindProjectInput, ValidateProjectRootInput, WorkLocationReadOutput,
-    WorkspaceCancelModeSetOutput, WorkspaceIntentSavedOutput, WorkspaceSetupApprovedOutput,
+    ProjectPrivilegedSaveWorkspaceIntent, ProjectPrivilegedSetBuildLogDir, ProjectPrivilegedSetProjectLogo,
+    ProjectPrivilegedSetWorkspaceCancelMode, ProjectPrivilegedStagePairingAdoption,
+    ProjectPrivilegedStartMachineRemoval, ProjectPrivilegedUnbindProject, ProjectPrivilegedValidateProjectRoot,
+    ProjectRequest, ProjectRequestPayload, ProjectRootValidatedOutput, ProjectSudoServicePrivilegeMapping,
+    ProjectTaskHandedOffOutput, ReadCurrentScriptsInput, ReadDelegationForFlowInput, ReadDelegationReviewInput,
+    ReadLandingColumnsInput, ReadStageLandingInput, ReadWorkLocationInput, RecordDependencyCheckedOutput,
+    ResearcherProjectEnsuredOutput, ResolveTicketCommitInput, RotationDeliveriesListedOutput, SaveWorkspaceIntentInput,
+    SetBuildLogDirInput, SetProjectLogoInput, SetWorkspaceCancelModeInput, StageCommittedBackOutput,
+    StageLandingReadOutput, StagePairingAdoptionInput, StartMachineRemovalInput, TicketCommitResolvedOutput,
+    UnbindProjectInput, ValidateProjectRootInput, WorkLocationReadOutput, WorkspaceCancelModeSetOutput,
+    WorkspaceIntentSavedOutput, WorkspaceSetupApprovedOutput,
+};
+use super::messages::{
+    BuildAuthorizationGrantedOutput, ExecutorDelegationsListedOutput, ListExecutorDelegationsInput,
+    ProjectPrivilegedListExecutorDelegations, ProjectPrivilegedRequestBuildAuthorization,
+    RequestBuildAuthorizationInput,
 };
 use super::messages::{
     InterruptDelegatedStageInput, LandDelegatedStageInput, ProjectPrivilegedInterruptDelegatedStage,
@@ -100,6 +106,7 @@ aves::domain! {
         StagePairingAdoption => PairingAdoptionStaged,
         BindProjectRoot => ProjectBindingChanged,
         SetProjectLogo => ProjectBindingChanged,
+        SetBuildLogDir => ProjectBindingChanged,
         SetProjectVaultRoot => ProjectVaultRootSet,
         PromoteVaultNote => VaultNotePromoted,
         UnbindProject => ProjectBindingChanged,
@@ -112,6 +119,8 @@ aves::domain! {
         ReadStageLanding => StageLandingRead,
         LandExecution => LandingExecuted,
         ReadWorkLocation => WorkLocationRead,
+        ListExecutorDelegations => ExecutorDelegationsListed,
+        RequestBuildAuthorization => BuildAuthorizationGranted,
         ResolveTicketCommit => TicketCommitResolved,
         ReadLandingColumns => LandingColumnsRead,
         ReadCurrentScripts => CurrentScriptsRead,
@@ -149,6 +158,7 @@ pub(super) fn authorize_project_request(
         }
     }
     if let ProjectRequestPayload::FetchRepositoryPack { requester, .. }
+    | ProjectRequestPayload::AuthorizeBuildRun { requester, .. }
     | ProjectRequestPayload::ListDelegatedExecutionRecords { requester, .. }
     | ProjectRequestPayload::OpenDelegatedExecutionRecord { requester, .. } = payload
         && requester != &projection.issuer

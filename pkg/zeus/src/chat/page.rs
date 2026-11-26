@@ -31,23 +31,24 @@ use hades::ticket::{ApproveStageInput, ProjectId, SequenceDefinition, TicketId, 
 use hermes::{BridgeError, DiscussBridge, SessionIssue, SessionRevision, SessionSnapshot};
 
 use {
-    crate::application::theme::ticket_heading, crate::chat::composer::Composer, crate::chat::composer::ComposerEvent,
-    crate::chat::fullscreen::FullscreenContent, crate::chat::fullscreen::FullscreenEvent,
-    crate::chat::fullscreen::FullscreenView, crate::chat::reading::AssistantReadingView,
-    crate::chat::requests::RequestsEvent, crate::chat::requests::RequestsView, crate::chat::reviews_rail::ReviewsRail,
-    crate::chat::tasks_rail::TasksRail, crate::chat::tool_rail::PanelClick, crate::chat::tool_rail::SubagentSide,
-    crate::chat::tool_rail::SubagentSwitch, crate::chat::tool_rail::render_panel,
-    crate::chat::tool_rail::render_tool_details, crate::chat::transcript::HistoryLoad,
-    crate::chat::transcript::TranscriptAction, crate::chat::transcript::TranscriptControls,
-    crate::chat::transcript::TranscriptExpansion, crate::chat::transcript::TranscriptInputs,
-    crate::chat::transcript::TranscriptPane, crate::chat::transcript::TranscriptUiAction,
-    crate::chat::transcript::TranscriptUiHandler, crate::chat::view_model::AcknowledgedUserTurn,
-    crate::chat::view_model::AdvertisedCommand, crate::chat::view_model::DispatchProjection,
-    crate::chat::view_model::TranscriptItem, crate::chat::view_model::TranscriptProjection,
-    crate::chat::view_model::TurnIdentity, crate::chat::workbook_rail::WorkbookRail, crate::commands::CommandContext,
-    crate::components::Button, crate::components::Destination, crate::components::layout::info_bar,
-    crate::components::layout::page_header, crate::components::marks::compact_track_window,
-    crate::components::nav_button, crate::components::project_store::ProjectStore, crate::labels::chat as labels,
+    crate::application::theme::ticket_heading, crate::chat::builds_rail::BuildsRail, crate::chat::composer::Composer,
+    crate::chat::composer::ComposerEvent, crate::chat::fullscreen::FullscreenContent,
+    crate::chat::fullscreen::FullscreenEvent, crate::chat::fullscreen::FullscreenView,
+    crate::chat::reading::AssistantReadingView, crate::chat::requests::RequestsEvent,
+    crate::chat::requests::RequestsView, crate::chat::reviews_rail::ReviewsRail, crate::chat::tasks_rail::TasksRail,
+    crate::chat::tool_rail::PanelClick, crate::chat::tool_rail::SubagentSide, crate::chat::tool_rail::SubagentSwitch,
+    crate::chat::tool_rail::render_panel, crate::chat::tool_rail::render_tool_details,
+    crate::chat::transcript::HistoryLoad, crate::chat::transcript::TranscriptAction,
+    crate::chat::transcript::TranscriptControls, crate::chat::transcript::TranscriptExpansion,
+    crate::chat::transcript::TranscriptInputs, crate::chat::transcript::TranscriptPane,
+    crate::chat::transcript::TranscriptUiAction, crate::chat::transcript::TranscriptUiHandler,
+    crate::chat::view_model::AcknowledgedUserTurn, crate::chat::view_model::AdvertisedCommand,
+    crate::chat::view_model::DispatchProjection, crate::chat::view_model::TranscriptItem,
+    crate::chat::view_model::TranscriptProjection, crate::chat::view_model::TurnIdentity,
+    crate::chat::workbook_rail::WorkbookRail, crate::commands::CommandContext, crate::components::Button,
+    crate::components::Destination, crate::components::layout::info_bar, crate::components::layout::page_header,
+    crate::components::marks::compact_track_window, crate::components::nav_button,
+    crate::components::project_store::ProjectStore, crate::labels::chat as labels,
     crate::labels::reviews as reviews_labels, crate::labels::tickets_commands as command_labels,
     crate::labels::tickets_ui as ticket_labels, crate::labels::workshop as workshop_labels,
     crate::project::flyover::ProjectFlyover, crate::project::flyover::ProjectFlyoverEvent,
@@ -74,6 +75,7 @@ const SIDEBAR_OUTSIDE_BELOW: f32 = 0.6;
 const SIDEBAR_EDGE: f32 = 8.0;
 
 struct SessionSurface {
+    builds: HashMap<DiscussSessionId, Entity<BuildsRail>>,
     tasks: HashMap<DiscussSessionId, Entity<TasksRail>>,
     workbooks: HashMap<DiscussSessionId, Entity<WorkbookRail>>,
     reviews: HashMap<DiscussSessionId, Entity<ReviewsRail>>,
@@ -154,6 +156,7 @@ impl SessionSurface {
             }
         });
         Self {
+            builds: HashMap::new(),
             tasks: HashMap::new(),
             workbooks: HashMap::new(),
             reviews: HashMap::new(),
@@ -804,6 +807,7 @@ impl ChatPage {
 
     fn close_sidebar_panels(&mut self) {
         if let Some(id) = self.session_id {
+            self.surface.builds.remove(&id);
             self.surface.tasks.remove(&id);
             self.surface.workbooks.remove(&id);
             self.surface.reviews.remove(&id);
@@ -1072,6 +1076,35 @@ impl ChatPage {
                             cx.notify();
                         })),
                 );
+        }
+        if let Some(session) = self.session_id {
+            let ticket = view.ticket.id.clone();
+            let project = view.ticket.project_id.0.clone();
+            let available = view.ticket.state == TicketState::Active
+                && view.ticket.entries.iter().any(|entry| {
+                    entry.stage_number == view.ticket.current_stage
+                        && entry.status == hades::ticket::EntryStatus::Running
+                        && matches!(entry.definition, SequenceDefinition::Stage { .. })
+                });
+            let mut button = Button::new("chat-builds-rail")
+                .outline()
+                .small()
+                .label(labels::BUILDS)
+                .selected(self.surface.builds.contains_key(&session))
+                .disabled(!available);
+            if !available {
+                button = button.tooltip(labels::BUILD_NO_CONTEXT);
+            }
+            overview = overview.child(button.on_click(cx.listener(move |this, _, _, cx| {
+                if this.surface.builds.remove(&session).is_none() {
+                    this.clear_sidebar_for_panel(cx);
+                    if let Some(domains) = this.workshop_domains.clone() {
+                        let rail = cx.new(|cx| BuildsRail::new(ticket.clone(), project.clone(), domains, cx));
+                        this.surface.builds.insert(session, rail);
+                    }
+                }
+                cx.notify();
+            })));
         }
         overview.into_any_element()
     }
@@ -1817,6 +1850,172 @@ impl ChatPage {
         }
     }
 
+    /// Compose the session’s supplemental panels without creating retained views.
+    fn render_supplemental_sidebar(
+        &self,
+        id: DiscussSessionId,
+        composer_view: Option<&Entity<Composer>>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        // Supplemental content (tool details, a subagent inspector, the save-response form, project details)
+        // shares one sidebar.
+        let mut sidebar: Vec<AnyElement> = Vec::new();
+        if let Some(rail) = self.surface.builds.get(&id) {
+            let weak = cx.weak_entity();
+            let close: PanelClick = Box::new(move |_, _, cx| {
+                let _ = weak.update(cx, |page, cx| {
+                    page.surface.builds.remove(&id);
+                    cx.notify();
+                });
+            });
+            sidebar.push(render_panel(
+                labels::BUILDS,
+                None,
+                None,
+                close,
+                rail.clone().into_any_element(),
+                cx,
+            ));
+        }
+        if let Some(rail) = self.surface.tasks.get(&id) {
+            let weak = cx.weak_entity();
+            let close: PanelClick = Box::new(move |_, _, cx| {
+                let _ = weak.update(cx, |page, cx| {
+                    page.surface.tasks.remove(&id);
+                    cx.notify();
+                });
+            });
+            sidebar.push(render_panel(
+                crate::labels::tasks::RAIL_TITLE,
+                None,
+                None,
+                close,
+                rail.clone().into_any_element(),
+                cx,
+            ));
+        }
+        if let Some(rail) = self.surface.workbooks.get(&id) {
+            let weak = cx.weak_entity();
+            let close: PanelClick = Box::new(move |_, _, cx| {
+                let _ = weak.update(cx, |page, cx| {
+                    page.surface.workbooks.remove(&id);
+                    cx.notify();
+                });
+            });
+            sidebar.push(render_panel(
+                workshop_labels::WORKBOOK_RAIL_TITLE,
+                None,
+                None,
+                close,
+                rail.clone().into_any_element(),
+                cx,
+            ));
+        }
+        if let Some(rail) = self.surface.reviews.get(&id) {
+            let weak = cx.weak_entity();
+            let close: PanelClick = Box::new(move |_, _, cx| {
+                let _ = weak.update(cx, |page, cx| {
+                    page.surface.reviews.remove(&id);
+                    cx.notify();
+                });
+            });
+            sidebar.push(render_panel(
+                reviews_labels::RAIL_TITLE,
+                None,
+                None,
+                close,
+                rail.clone().into_any_element(),
+                cx,
+            ));
+        }
+        let records = composer_view
+            .map(|composer| composer.read(cx).subagent_records())
+            .unwrap_or_default();
+        let selected_tool = self.transcripts.get(&id).and_then(|transcript| {
+            let identity = self.transcript_controls.get(&id)?.visible_selected_tool(
+                transcript.items(),
+                &self.surface.assistant_reading,
+                &records,
+            )?;
+            transcript
+                .tool_call(identity)
+                .map(|tool| (tool, identity.clone()))
+        });
+        // A subagent is one panel: its launching tool call and its own chat, switched by Tool | Chat.
+        let page = cx.weak_entity();
+        let close: PanelClick = {
+            let page = page.clone();
+            Box::new(move |_, _, cx| {
+                let _ = page.update(cx, |page, cx| page.close_supplemental(id, cx));
+            })
+        };
+        let inspector = composer_view.and_then(|composer| composer.read(cx).inspector_view());
+        if let Some((view, capture)) = inspector {
+            let transcript = self.transcripts.get(&id);
+            let record = records.iter().find(|record| record.capture_id == capture);
+            let launcher = record
+                .and_then(|record| transcript?.tool_identity(record))
+                .and_then(|identity| transcript?.tool_call(&identity));
+            let switch = record.filter(|_| launcher.is_some()).map(|record| {
+                let page = page.clone();
+                SubagentSwitch {
+                    agent_name: record.agent_name.clone(),
+                    description: subagent_description(record),
+                    model: composer_view.and_then(|composer| composer.read(cx).subagent_model(&record.capture_id)),
+                    current: SubagentSide::Chat,
+                    on_switch: Box::new(move |_, _, cx| {
+                        let _ = page.update(cx, |page, cx| page.show_subagent_tool(id, &capture, cx));
+                    }),
+                }
+            });
+            sidebar.push(render_panel(
+                labels::TOOL_DETAILS,
+                launcher,
+                switch,
+                close,
+                view.into_any_element(),
+                cx,
+            ));
+        } else if let Some((tool, identity)) = selected_tool {
+            let launched = records
+                .iter()
+                .find(|record| record.child_session_id.is_some() && tool.launched(record));
+            let switch = launched.map(|record| {
+                let page = page.clone();
+                let capture = record.capture_id.clone();
+                SubagentSwitch {
+                    agent_name: record.agent_name.clone(),
+                    description: subagent_description(record),
+                    model: composer_view.and_then(|composer| composer.read(cx).subagent_model(&record.capture_id)),
+                    current: SubagentSide::Tool,
+                    on_switch: Box::new(move |_, _, cx| {
+                        let _ = page.update(cx, |page, cx| page.open_subagent(id, &capture, cx));
+                    }),
+                }
+            });
+            sidebar.push(render_panel(
+                labels::TOOL_DETAILS,
+                Some(tool),
+                switch,
+                close,
+                render_tool_details(tool, &identity, cx),
+                cx,
+            ));
+        }
+        if let Some((_, form)) = &self.response_form {
+            sidebar.push(form.clone().into_any_element());
+        }
+        if self.embedded_session.is_none() {
+            if let Some(panel) = &self.project_panel {
+                sidebar.push(panel.clone().into_any_element());
+            }
+            if let Some(panel) = &self.ticket_panel {
+                sidebar.push(panel.clone().into_any_element());
+            }
+        }
+        sidebar
+    }
+
     /// The conversation and, when it is narrower than the sidebar threshold, the sidebar the page places beside it.
     fn render_session(
         &mut self,
@@ -1875,152 +2074,7 @@ impl ChatPage {
             .flex_1()
             .min_h_0()
             .child(history);
-        // Supplemental content (tool details, a subagent inspector, the save-response form, project details)
-        // shares one sidebar.
-        let mut sidebar: Vec<AnyElement> = Vec::new();
-        if let Some(rail) = self.surface.tasks.get(&id) {
-            let weak = cx.weak_entity();
-            let close: PanelClick = Box::new(move |_, _, cx| {
-                let _ = weak.update(cx, |page, cx| {
-                    page.surface.tasks.remove(&id);
-                    cx.notify();
-                });
-            });
-            sidebar.push(render_panel(
-                crate::labels::tasks::RAIL_TITLE,
-                None,
-                None,
-                close,
-                rail.clone().into_any_element(),
-                cx,
-            ));
-        }
-        if let Some(rail) = self.surface.workbooks.get(&id) {
-            let weak = cx.weak_entity();
-            let close: PanelClick = Box::new(move |_, _, cx| {
-                let _ = weak.update(cx, |page, cx| {
-                    page.surface.workbooks.remove(&id);
-                    cx.notify();
-                });
-            });
-            sidebar.push(render_panel(
-                workshop_labels::WORKBOOK_RAIL_TITLE,
-                None,
-                None,
-                close,
-                rail.clone().into_any_element(),
-                cx,
-            ));
-        }
-        if let Some(rail) = self.surface.reviews.get(&id) {
-            let weak = cx.weak_entity();
-            let close: PanelClick = Box::new(move |_, _, cx| {
-                let _ = weak.update(cx, |page, cx| {
-                    page.surface.reviews.remove(&id);
-                    cx.notify();
-                });
-            });
-            sidebar.push(render_panel(
-                reviews_labels::RAIL_TITLE,
-                None,
-                None,
-                close,
-                rail.clone().into_any_element(),
-                cx,
-            ));
-        }
-        let records = composer_view
-            .as_ref()
-            .map(|composer| composer.read(cx).subagent_records())
-            .unwrap_or_default();
-        let selected_tool = self.transcripts.get(&id).and_then(|transcript| {
-            let identity = self.transcript_controls.get(&id)?.visible_selected_tool(
-                transcript.items(),
-                &self.surface.assistant_reading,
-                &records,
-            )?;
-            transcript
-                .tool_call(identity)
-                .map(|tool| (tool, identity.clone()))
-        });
-        // A subagent is one panel: its launching tool call and its own chat, switched by Tool | Chat.
-        let page = cx.weak_entity();
-        let close: PanelClick = {
-            let page = page.clone();
-            Box::new(move |_, _, cx| {
-                let _ = page.update(cx, |page, cx| page.close_supplemental(id, cx));
-            })
-        };
-        let inspector = composer_view
-            .as_ref()
-            .and_then(|composer| composer.read(cx).inspector_view());
-        if let Some((view, capture)) = inspector {
-            let transcript = self.transcripts.get(&id);
-            let record = records.iter().find(|record| record.capture_id == capture);
-            let launcher = record
-                .and_then(|record| transcript?.tool_identity(record))
-                .and_then(|identity| transcript?.tool_call(&identity));
-            let switch = record.filter(|_| launcher.is_some()).map(|record| {
-                let page = page.clone();
-                SubagentSwitch {
-                    agent_name: record.agent_name.clone(),
-                    description: subagent_description(record),
-                    model: composer_view
-                        .as_ref()
-                        .and_then(|composer| composer.read(cx).subagent_model(&record.capture_id)),
-                    current: SubagentSide::Chat,
-                    on_switch: Box::new(move |_, _, cx| {
-                        let _ = page.update(cx, |page, cx| page.show_subagent_tool(id, &capture, cx));
-                    }),
-                }
-            });
-            sidebar.push(render_panel(
-                labels::TOOL_DETAILS,
-                launcher,
-                switch,
-                close,
-                view.into_any_element(),
-                cx,
-            ));
-        } else if let Some((tool, identity)) = selected_tool {
-            let launched = records
-                .iter()
-                .find(|record| record.child_session_id.is_some() && tool.launched(record));
-            let switch = launched.map(|record| {
-                let page = page.clone();
-                let capture = record.capture_id.clone();
-                SubagentSwitch {
-                    agent_name: record.agent_name.clone(),
-                    description: subagent_description(record),
-                    model: composer_view
-                        .as_ref()
-                        .and_then(|composer| composer.read(cx).subagent_model(&record.capture_id)),
-                    current: SubagentSide::Tool,
-                    on_switch: Box::new(move |_, _, cx| {
-                        let _ = page.update(cx, |page, cx| page.open_subagent(id, &capture, cx));
-                    }),
-                }
-            });
-            sidebar.push(render_panel(
-                labels::TOOL_DETAILS,
-                Some(tool),
-                switch,
-                close,
-                render_tool_details(tool, &identity, cx),
-                cx,
-            ));
-        }
-        if let Some((_, form)) = &self.response_form {
-            sidebar.push(form.clone().into_any_element());
-        }
-        if self.embedded_session.is_none() {
-            if let Some(panel) = &self.project_panel {
-                sidebar.push(panel.clone().into_any_element());
-            }
-            if let Some(panel) = &self.ticket_panel {
-                sidebar.push(panel.clone().into_any_element());
-            }
-        }
+        let sidebar = self.render_supplemental_sidebar(id, composer_view.as_ref(), cx);
         // A wide conversation keeps the sidebar beside its transcript; a narrow one hands it to the page.
         let outside = self.sidebar_outside();
         let mut detached = None;

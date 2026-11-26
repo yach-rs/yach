@@ -8,6 +8,38 @@ use corv::{
 use hades::utils::agents;
 
 pub(crate) const TITLE: &str = "Chat";
+pub(crate) const BUILDS: &str = "Builds";
+pub(crate) const BUILD_RUN: &str = "Run";
+pub(crate) const BUILD_NO_CONTEXT: &str = "There is no current running phase for a build.";
+pub(crate) const BUILD_LOADING: &str = "Loading builds…";
+pub(crate) const BUILD_NONE: &str = "No builds are available for this project.";
+pub(crate) const BUILD_RUNS: &str = "Build runs";
+pub(crate) const BUILD_LOAD_FAILED: &str = "Builds or runs could not be loaded.";
+pub(crate) const BUILD_RUNNING: &str = "Running";
+pub(crate) const BUILD_SUCCEEDED: &str = "Succeeded";
+pub(crate) const BUILD_FAILED: &str = "Failed";
+pub(crate) const BUILD_STDOUT: &str = "Standard output";
+pub(crate) const BUILD_STDERR: &str = "Standard error";
+pub(crate) const BUILD_LOGS_UNAVAILABLE: &str = "Logs are no longer available.";
+pub(crate) const BUILD_LOG_WATCH_FAILED: &str = "Live log monitoring is unavailable.";
+pub(crate) fn build_exit(code: i32) -> String {
+    format!("Exit code: {code}")
+}
+pub(crate) fn build_failure(failure: hades::ticket::BuildFailure) -> &'static str {
+    use hades::ticket::BuildFailure;
+    match failure {
+        BuildFailure::NonZeroExit => "Non-zero exit",
+        BuildFailure::Signaled => "Signaled",
+        BuildFailure::TimedOut => "Timed out",
+        BuildFailure::Cancelled => "Cancelled",
+        BuildFailure::SpawnFailed => "Could not start",
+        BuildFailure::RunnerFailed => "Runner failed",
+        BuildFailure::UnreachableWorkspace => "Workspace unreachable",
+        BuildFailure::InterruptedAtRestart => "Interrupted at restart",
+        BuildFailure::PhaseChanged => "Phase changed",
+        BuildFailure::LogUnavailable => "Logs unavailable",
+    }
+}
 pub(crate) const ACTIVITY_SPINNER_HAS_ID: &str = "activity spinner has an id";
 pub(crate) const COMPACTING_CONTEXT: &str = "Compacting context…";
 

@@ -530,7 +530,9 @@ impl WorkshopPage {
 
     /// Every phase set in one list: saved ones, then drafts, then archived ones, each with its state as a pill.
     fn stages_library(&self, data: &WorkshopData, cx: &mut Context<Self>) -> Div {
-        let Some(search) = self.library_search() else { return div() };
+        let Some(search) = self.library_search() else {
+            return div();
+        };
         let query = search.read(cx).value().trim().to_lowercase();
         let mut matches = 0;
         let mut rows = div().flex().flex_col();
@@ -540,7 +542,11 @@ impl WorkshopPage {
             (colors.primary, colors.yellow, colors.cyan, colors.muted_foreground)
         };
         let filter = self.stages.filter;
-        let add_set = |cards: &mut library::Cards, item: &WorkItemRow, payload: &StagePayload, pill: Div, cx: &mut Context<Self>| {
+        let add_set = |cards: &mut library::Cards,
+                       item: &WorkItemRow,
+                       payload: &StagePayload,
+                       pill: Div,
+                       cx: &mut Context<Self>| {
             let examined = Examined::Set(item.id.clone());
             let selected = self.stages.examined.as_ref() == Some(&examined);
             let name = div()
@@ -549,20 +555,32 @@ impl WorkshopPage {
             let meta = labels::stage_set_summary(payload.stages.len(), &linked_projects(data, &item.id));
             let key = ["set-", &item.id].concat();
             if filter.is_some_and(|state| state != item.state)
-                || (!payload.name.to_lowercase().contains(&query) && !meta.to_lowercase().contains(&query)) {
+                || (!payload.name.to_lowercase().contains(&query) && !meta.to_lowercase().contains(&query))
+            {
                 cards.hidden(key);
                 return false;
             }
-            cards.push(key.clone(), payload.name.clone(), library::marked_card(
-                gpui::ElementId::Name(key.into()),
-                name,
-                meta,
-                selected,
-                Some(pill),
-                (library::yach_mark(if item.state == WorkItemState::Archived { archived } else { live }), item.created_at.checked_mul(1000)),
-                cx,
-            )
-            .on_click(cx.listener(move |page, _, _, cx| page.examine(examined.clone(), cx))));
+            cards.push(
+                key.clone(),
+                payload.name.clone(),
+                library::marked_card(
+                    gpui::ElementId::Name(key.into()),
+                    name,
+                    meta,
+                    selected,
+                    Some(pill),
+                    (
+                        library::yach_mark(if item.state == WorkItemState::Archived {
+                            archived
+                        } else {
+                            live
+                        }),
+                        item.created_at.checked_mul(1000),
+                    ),
+                    cx,
+                )
+                .on_click(cx.listener(move |page, _, _, cx| page.examine(examined.clone(), cx))),
+            );
             true
         };
         for (item, payload) in sets_in(data, WorkItemState::Active) {
@@ -581,13 +599,20 @@ impl WorkshopPage {
                 .filter(|name| !name.trim().is_empty())
                 .unwrap_or_else(|| labels::STAGES_DRAFTING.to_owned());
             let (meta, pill) = if draft.ready {
-                (labels::STAGES_DRAFT_READY, library::pill(labels::STAGES_STATE_DRAFT, drafted, cx))
+                (
+                    labels::STAGES_DRAFT_READY,
+                    library::pill(labels::STAGES_STATE_DRAFT, drafted, cx),
+                )
             } else {
-                (labels::STAGES_DRAFTING, library::pill(labels::STAGES_STATE_DRAFTING, drafting, cx))
+                (
+                    labels::STAGES_DRAFTING,
+                    library::pill(labels::STAGES_STATE_DRAFTING, drafting, cx),
+                )
             };
             let key = ["draft-", &draft.id].concat();
             if filter.is_some_and(|state| state != WorkItemState::Drafted)
-                || (!name.to_lowercase().contains(&query) && !meta.to_lowercase().contains(&query)) {
+                || (!name.to_lowercase().contains(&query) && !meta.to_lowercase().contains(&query))
+            {
                 cards.hidden(key);
                 continue;
             }
@@ -600,14 +625,19 @@ impl WorkshopPage {
                 .child(theme::mono_text(name))
                 .when(!draft.ready, |row| row.child(layout::loading_line("", cx)))
                 .into_any_element();
-            cards.push(key.clone(), title,
+            cards.push(
+                key.clone(),
+                title,
                 library::marked_card(
                     gpui::ElementId::Name(key.into()),
                     name,
                     meta,
                     selected,
                     Some(pill),
-                    (library::yach_mark(if draft.ready { drafted } else { drafting }), draft.updated_at.checked_mul(1000)),
+                    (
+                        library::yach_mark(if draft.ready { drafted } else { drafting }),
+                        draft.updated_at.checked_mul(1000),
+                    ),
                     cx,
                 )
                 .on_click(cx.listener(move |page, _, _, cx| page.examine(examined.clone(), cx))),
@@ -624,7 +654,14 @@ impl WorkshopPage {
         } else if matches == 0 {
             rows = rows.child(library::list_note(labels::LIBRARY_NO_MATCHES, cx));
         }
-        library::sidebar("stages-library-scroll", labels::PHASES, self.stages_filter(cx), search, self.render_library_cards(cards, rows, cx), cx)
+        library::sidebar(
+            "stages-library-scroll",
+            labels::PHASES,
+            self.stages_filter(cx),
+            search,
+            self.render_library_cards(cards, rows, cx),
+            cx,
+        )
     }
 
     fn stages_filter(&self, cx: &mut Context<Self>) -> Popover {
@@ -635,7 +672,10 @@ impl WorkshopPage {
             (Some(WorkItemState::Archived), labels::STAGES_STATE_ARCHIVED),
         ];
         let selected = self.stages.filter;
-        let label = options.iter().find(|(state, _)| *state == selected).map_or(labels::PHASES_FILTER_ALL, |(_, label)| *label);
+        let label = options
+            .iter()
+            .find(|(state, _)| *state == selected)
+            .map_or(labels::PHASES_FILTER_ALL, |(_, label)| *label);
         let target = cx.weak_entity();
         let toggle = target.clone();
         Popover::new("stages-state-filter")
@@ -647,19 +687,33 @@ impl WorkshopPage {
                     cx.notify();
                 });
             })
-            .trigger(Button::new("stages-filter").outline().small().label(label).accessibility_label(labels::PHASES_FILTER))
+            .trigger(
+                Button::new("stages-filter")
+                    .outline()
+                    .small()
+                    .label(label)
+                    .accessibility_label(labels::PHASES_FILTER),
+            )
             .content(move |_, _, _| {
-                div().flex().flex_col().children(options.into_iter().enumerate().map(|(index, (state, label))| {
-                    let target = target.clone();
-                    Button::new(("stages-state", index)).ghost().label(label).selected(selected == state)
-                        .on_click(move |_, _, cx| {
-                            let _ = target.update(cx, |page, cx| {
-                                page.stages.filter = state;
-                                page.stages.filter_open = false;
-                                cx.notify();
-                            });
-                        })
-                }))
+                div().flex().flex_col().children(
+                    options
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, (state, label))| {
+                            let target = target.clone();
+                            Button::new(("stages-state", index))
+                                .ghost()
+                                .label(label)
+                                .selected(selected == state)
+                                .on_click(move |_, _, cx| {
+                                    let _ = target.update(cx, |page, cx| {
+                                        page.stages.filter = state;
+                                        page.stages.filter_open = false;
+                                        cx.notify();
+                                    });
+                                })
+                        }),
+                )
             })
     }
 
@@ -1422,7 +1476,9 @@ impl WorkshopPage {
     }
 
     fn stages_footer(&mut self, data: &WorkshopData, cx: &mut Context<Self>) -> Div {
-        let Some(edit) = self.stages.edit.clone() else { return div() };
+        let Some(edit) = self.stages.edit.clone() else {
+            return div();
+        };
         let Some((name, stages)) = edit.shapes.get(edit.shape) else {
             return div();
         };

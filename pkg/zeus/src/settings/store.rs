@@ -41,24 +41,28 @@ pub(crate) struct WorkshopOrderSettings {
 }
 
 pub(crate) async fn read_workshop_order(bus: &BusRpcContext) -> Result<WorkshopOrderSettings, ConfigError> {
-    let result = dispatch_get_config_section(bus, GetConfigSectionInput {
-        section: WORKSHOP_ORDER_SECTION.to_owned(),
-    }).await?;
+    let result = dispatch_get_config_section(
+        bus,
+        GetConfigSectionInput {
+            section: WORKSHOP_ORDER_SECTION.to_owned(),
+        },
+    )
+    .await?;
     Ok(serde_json::from_value(result.value)?)
 }
 
-pub(crate) async fn save_workshop_order(
-    bus: &BusRpcContext,
-    tab: &str,
-    ids: Vec<String>,
-) -> Result<(), ConfigError> {
+pub(crate) async fn save_workshop_order(bus: &BusRpcContext, tab: &str, ids: Vec<String>) -> Result<(), ConfigError> {
     let _guard = WORKSHOP_ORDER_WRITE.lock().await;
     let mut settings = read_workshop_order(bus).await?;
     settings.tabs.insert(tab.to_owned(), ids);
-    dispatch_save_config_section(bus, SaveConfigSectionInput {
-        section: WORKSHOP_ORDER_SECTION.to_owned(),
-        value: serde_json::to_value(settings)?,
-    }).await?;
+    dispatch_save_config_section(
+        bus,
+        SaveConfigSectionInput {
+            section: WORKSHOP_ORDER_SECTION.to_owned(),
+            value: serde_json::to_value(settings)?,
+        },
+    )
+    .await?;
     Ok(())
 }
 use hades::utils::config::{
@@ -399,9 +403,11 @@ pub async fn register(
     service
         .register_section(RegisterSectionInput { registration })
         .await?;
-    service.register_section(RegisterSectionInput {
-        registration: SectionRegistration::new::<WorkshopOrderSettings>(WORKSHOP_ORDER_SECTION)?,
-    }).await?;
+    service
+        .register_section(RegisterSectionInput {
+            registration: SectionRegistration::new::<WorkshopOrderSettings>(WORKSHOP_ORDER_SECTION)?,
+        })
+        .await?;
     let registration = SectionRegistration::new::<CapabilitySettings>(CAPABILITIES_SECTION)?;
     service
         .register_section(RegisterSectionInput { registration })

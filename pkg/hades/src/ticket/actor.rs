@@ -50,6 +50,7 @@ type SequenceCompletion = Option<Result<SequenceResult, JoinError>>;
 
 struct ExecutionWork {
     operations: JoinSet<OperationCompletion>,
+    builds: JoinSet<()>,
     launches: JoinSet<LaunchCompletion>,
     reconciles: JoinSet<bool>,
     sequence: SequenceWork,
@@ -63,6 +64,7 @@ impl ExecutionWork {
     fn new() -> Self {
         Self {
             operations: JoinSet::new(),
+            builds: JoinSet::new(),
             launches: JoinSet::new(),
             reconciles: JoinSet::new(),
             sequence: SequenceWork::new(),
@@ -76,6 +78,7 @@ impl ExecutionWork {
     fn active(&self) -> bool {
         self.requests_open
             || !self.operations.is_empty()
+            || !self.builds.is_empty()
             || !self.launches.is_empty()
             || !self.reconciles.is_empty()
             || !self.sequence.operations.is_empty()
@@ -100,11 +103,13 @@ enum ActorEvent {
     Sequence(SequenceEvent),
     SequenceComplete(SequenceCompletion),
     Operation(Option<Result<OperationCompletion, JoinError>>),
+    Build(Option<Result<(), JoinError>>),
     Launch(Option<Result<LaunchCompletion, JoinError>>),
     Reconcile(Option<Result<bool, JoinError>>),
 }
 
 pub(super) enum OperationCompletion {
+    Build(Reply, Box<Result<super::build_runs::PreparedBuild, TicketError>>),
     Validation(Box<ValidationCompletion>),
     Shape(ShapeCompletion),
     Ticket(TicketId),
@@ -274,6 +279,33 @@ impl Actor {
                     self.start_validation(request, &mut work.operations);
                     return;
                 }
+                TicketRequestPayload::SetBuildGrant { .. }
+                | TicketRequestPayload::ClearBuildGrant { .. }
+                | TicketRequestPayload::ListBuildGrants { .. } => {
+                    self.start_build_grant_operation(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::RunBuildAsUser { .. } => {
+                    self.start_build_run(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::ExecutorRunBuild { .. } => {
+                    self.start_executor_build_run(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::AuthorizeRemoteBuild { .. } => {
+                    self.authorize_remote_build(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::AttributedRunBuild { .. } => {
+                    self.start_attributed_build(request, &mut work.operations)
+                        .await;
+                    return;
+                }
+                TicketRequestPayload::ListBuildRuns { .. } | TicketRequestPayload::ReadBuildRun { .. } => {
+                    self.read_build_runs(request, &mut work.operations);
+                    return;
+                }
                 TicketRequestPayload::SetFlowPermissionGrant { .. }
                 | TicketRequestPayload::GrantPermissionSetToFlow { .. }
                 | TicketRequestPayload::WithholdPermissionSetFromFlow { .. }
@@ -378,6 +410,17 @@ impl Actor {
                     approve::approve(&self.config_dir, gate.as_ref(), &ticket, stage_number, run).await?;
                     Ok(TicketResponse::StageApproved)
                 }
+                TicketRequestPayload::SetBuildGrant { .. }
+                | TicketRequestPayload::ClearBuildGrant { .. }
+                | TicketRequestPayload::ListBuildGrants { .. } => unreachable!(),
+                TicketRequestPayload::ListBuildRuns { .. } | TicketRequestPayload::ReadBuildRun { .. } => {
+                    unreachable!()
+                }
+                TicketRequestPayload::RunBuildAsUser { .. }
+                | TicketRequestPayload::AttributedRunBuild { .. }
+                | TicketRequestPayload::ExecutorRunBuild { .. }
+                | TicketRequestPayload::AuthorizeRemoteBuild { .. } => unreachable!(),
+                TicketRequestPayload::RunBuild { .. } => Err(TicketError::BuildAttributionDenied),
                 TicketRequestPayload::UpsertTicketValue { .. } => unreachable!(),
                 TicketRequestPayload::RetryReview { .. } => unreachable!(),
                 TicketRequestPayload::RequestMessagingApproval { .. } => unreachable!(),
@@ -1512,6 +1555,7 @@ impl Actor {
             completed = work.sequence.operations.join_next(), if !work.sequence.operations.is_empty() => ActorEvent::SequenceComplete(completed),
             request = self.requests.recv(), if work.requests_open => ActorEvent::Request(request),
             completed = work.operations.join_next(), if !work.operations.is_empty() => ActorEvent::Operation(completed),
+            completed = work.builds.join_next(), if !work.builds.is_empty() => ActorEvent::Build(completed),
             completed = work.reconciles.join_next(), if !work.reconciles.is_empty() => ActorEvent::Reconcile(completed),
             completed = work.launches.join_next(), if !work.launches.is_empty() => ActorEvent::Launch(completed),
         }
@@ -1520,7 +1564,10 @@ impl Actor {
     async fn dispatch_event(&mut self, event: ActorEvent, work: &mut ExecutionWork) {
         match event {
             ActorEvent::Request(Some(request)) => self.handle_message(request, work, false).await,
-            ActorEvent::Request(None) => work.requests_open = false,
+            ActorEvent::Request(None) => {
+                work.requests_open = false;
+                work.builds.abort_all();
+            }
             ActorEvent::Sequence(event) => self.handle_sequence_event(event, &mut work.sequence).await,
             ActorEvent::SequenceComplete(completed) => self.complete_sequence(completed, &mut work.sequence),
             ActorEvent::Operation(Some(Ok(OperationCompletion::Validation(completed)))) => {
@@ -1532,6 +1579,37 @@ impl Actor {
             ActorEvent::Operation(Some(Ok(OperationCompletion::Ticket(ticket_id)))) => {
                 work.finish_ticket(&ticket_id);
             }
+            ActorEvent::Operation(Some(Ok(OperationCompletion::Build(reply, result)))) => match *result {
+                Ok(prepared) if work.requests_open => {
+                    if let Some(execution) = prepared.execution {
+                        work.builds.spawn(execution.run());
+                    }
+                    let _ = reply.send(Ok(TicketResponse::BuildStarted { run: prepared.run }));
+                }
+                Ok(prepared) => {
+                    if prepared.execution.is_some()
+                        && let Err(error) = super::build_store::finish(
+                            &self.config_dir,
+                            prepared.run.run_id,
+                            super::types::BuildRunState::Failed,
+                            Some(super::types::BuildFailure::Cancelled),
+                            None,
+                            chrono::Utc::now().timestamp(),
+                        )
+                        .await
+                    {
+                        tracing::warn!(%error, "Could not finish cancelled build claim");
+                    }
+                    let _ = reply.send(Err(TicketError::BuildClaimUnavailable));
+                }
+                Err(error) => {
+                    let _ = reply.send(Err(error));
+                }
+            },
+            ActorEvent::Build(Some(Err(error))) if !error.is_cancelled() => {
+                tracing::error!(?error, "Build task failed");
+            }
+            ActorEvent::Build(_) => {}
             ActorEvent::Operation(Some(Err(error))) => {
                 tracing::error!(?error, "Ticket operation task failed");
             }
@@ -1828,6 +1906,9 @@ pub(super) fn shape_error(error: impl Into<TicketShapeError>) -> TicketError {
 }
 
 pub(super) async fn run_actor(mut actor: Actor) {
+    if let Err(error) = super::build_store::reconcile_orphans(&actor.config_dir, chrono::Utc::now().timestamp()).await {
+        tracing::warn!(%error, "Could not reconcile interrupted local build runs");
+    }
     let mut work = ExecutionWork::new();
     while work.active() {
         let event = actor.next_event(&mut work).await;

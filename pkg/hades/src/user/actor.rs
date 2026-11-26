@@ -501,7 +501,9 @@ impl Actor {
                     state.sonya_project_id = sonya_project_id;
                 }
             }
-            UserRequestPayload::AwardRoomBill { room, reason } => grant(&mut state, room.bill(), &reason)?,
+            UserRequestPayload::AwardRoomBill { room, reason } => {
+                grant(&mut state, room.bill().ok_or(UserError::InvalidInput)?, &reason)?;
+            }
         }
         if state != before {
             transaction

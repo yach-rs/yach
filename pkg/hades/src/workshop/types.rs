@@ -10,10 +10,12 @@ use thiserror::Error;
 use turso::Error as TursoError;
 use uuid::Uuid;
 
+use super::apply_builds::BuildValidationError;
+
 use crate::documents::StageWorkbook;
 use crate::gate::GatePolicySelection;
 use crate::tasks::StageTaskSetup;
-use crate::ticket::StageWorkspace;
+use crate::ticket::{ProjectId, StageWorkspace};
 
 /// The supported version of serialized room payloads.
 pub const ROOM_PAYLOAD_VERSION: u32 = 1;
@@ -25,6 +27,7 @@ impl WorkshopRoom {
         match self {
             Self::Stages => "stages",
             Self::Tasks => "tasks",
+            Self::Build => "build",
             Self::Publication => "publication",
             Self::Context => "context",
             Self::Terrain => "terrain",
@@ -35,6 +38,7 @@ impl WorkshopRoom {
         match value {
             "stages" => Ok(Self::Stages),
             "tasks" => Ok(Self::Tasks),
+            "build" => Ok(Self::Build),
             "publication" => Ok(Self::Publication),
             "context" => Ok(Self::Context),
             "terrain" => Ok(Self::Terrain),
@@ -52,6 +56,12 @@ pub enum WorkshopError {
     /// The supplied input is invalid.
     #[error("Workshop input is invalid")]
     InvalidInput,
+    /// A build definition failed validation.
+    #[error(transparent)]
+    InvalidBuild(#[from] BuildValidationError),
+    /// A build revision attempted to change its ownership scope.
+    #[error("{}", crate::labels::builds::SCOPE_CHANGED)]
+    BuildScopeChanged,
     // --- bill evidence (subtask 14) ---
     /// The required Bill evidence cannot be established.
     #[error("Workshop Bill evidence could not be verified")]
@@ -178,6 +188,8 @@ impl WorkshopError {
         match self {
             Self::NotFound => "not_found",
             Self::InvalidInput => "invalid_input",
+            Self::InvalidBuild(error) => error.as_str(),
+            Self::BuildScopeChanged => "build_scope_changed",
             Self::EvidenceUnavailable => "evidence_unavailable",
             Self::InvalidTransition => "invalid_transition",
             Self::JustDoItProviderUnknown => "just_do_it_provider_unknown",
@@ -271,6 +283,7 @@ pub enum RoomPayload {
     Tasks(TaskPayload),
     Publication(PublicationPayload),
     Terrain(TerrainPayload),
+    Build(BuildPayload),
 }
 
 impl RoomPayload {
@@ -281,6 +294,7 @@ impl RoomPayload {
             Self::Tasks(_) => WorkshopRoom::Tasks,
             Self::Publication(_) => WorkshopRoom::Publication,
             Self::Terrain(_) => WorkshopRoom::Terrain,
+            Self::Build(_) => WorkshopRoom::Build,
         }
     }
 
@@ -296,6 +310,49 @@ impl RoomPayload {
         }
         Ok(serde_json::from_value(value)?)
     }
+}
+
+/// A named sequence of shell instructions.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildPayload {
+    pub payload_version: u32,
+    pub scope: BuildScope,
+    pub name: String,
+    pub steps: Vec<BuildStep>,
+}
+
+/// A build available to a project at its followed revision.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectBuild {
+    pub work_item_id: String,
+    pub name: String,
+    pub scope: BuildScope,
+    pub steps: Vec<BuildStep>,
+}
+
+/// The ownership scope of a build.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum BuildScope {
+    Global,
+    Project(ProjectId),
+}
+
+/// One shell instruction executed in the selected workspace.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildStep {
+    #[serde(default = "default_build_interpreter")]
+    pub interpreter: String,
+    pub command: String,
+    pub cwd: Option<String>,
+    pub timeout_secs: Option<u64>,
+}
+
+fn default_build_interpreter() -> String {
+    "sh".to_owned()
 }
 
 /// Node kind names captured from Flow's registry at startup.
@@ -856,6 +913,8 @@ pub struct TaskTarget {
 pub enum AppliedTarget {
     /// A staged flow and gate revision.
     Stages { revision: i64 },
+    /// A linked build revision.
+    Build { revision: i64 },
     /// An installed scheduled task.
     Tasks(TaskTarget),
     /// A project-scoped publishing profile.
@@ -872,6 +931,7 @@ pub enum AppliedTarget {
 #[serde(rename_all = "snake_case")]
 pub enum ApplyFailureReason {
     NoLibraryWork,
+    InvalidBuild,
     InvalidStage,
     InvalidGate,
     PermissionReadFailed,

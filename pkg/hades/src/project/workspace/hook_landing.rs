@@ -275,10 +275,12 @@ impl YachWorkspaceHook {
                     }
                     let settings = self.settings().clone();
                     let mount = root.mount_point.clone();
+                    let message = self.commit_message(flow_id, execution_id).await;
                     let runtime = Handle::current();
-                    let identity =
-                        tokio::task::spawn_blocking(move || runtime.block_on(checkpoint_jj(&settings, &mount)))
-                            .await
+                    let identity = tokio::task::spawn_blocking(move || {
+                        runtime.block_on(checkpoint_jj(&settings, &mount, message.as_deref()))
+                    })
+                    .await
                             .map_err(WorkspaceError::JobRecordWorker)?;
                     // Lost commits can never land: free the workspace now rather than keep it forever.
                     if let Err(WorkspaceError::BackingObjectsMissing(_)) = &identity

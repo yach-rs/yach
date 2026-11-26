@@ -161,6 +161,7 @@ impl Actor {
             Err(failure) => {
                 let code = match failure {
                     ApplyFailure::NoLibraryWork => ApplyFailureReason::NoLibraryWork,
+                    ApplyFailure::InvalidBuild(_) => ApplyFailureReason::InvalidBuild,
                     ApplyFailure::InvalidStage => ApplyFailureReason::InvalidStage,
                     ApplyFailure::InvalidGate => ApplyFailureReason::InvalidGate,
                     ApplyFailure::PermissionReadFailed => ApplyFailureReason::PermissionReadFailed,

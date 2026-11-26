@@ -1,3 +1,4 @@
+mod builds_room;
 mod context;
 mod data;
 mod manage;
@@ -17,8 +18,8 @@ use gpui::{
     AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _};
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _};
 
 use crate::application::shell::services::DomainServices;
 use crate::chat::EmbeddedChatInputs;
@@ -85,7 +86,7 @@ pub(crate) enum WorkshopPageEvent {
 }
 
 /// The Workshop's tabs in order: Team's and Phases' tabs take Work's hue; Manage holds the researchers' chats.
-const TABS: [(&str, &str, TabIcon, WorkshopDestination); 13] = [
+const TABS: [(&str, &str, TabIcon, WorkshopDestination); 14] = [
     (
         "workshop-teams",
         labels::TEAM_TEAMS,
@@ -153,6 +154,12 @@ const TABS: [(&str, &str, TabIcon, WorkshopDestination); 13] = [
         WorkshopDestination::Researcher(WorkshopRoom::Context),
     ),
     (
+        "workshop-builds",
+        crate::labels::builds::BUILDS,
+        TabIcon::Machines,
+        WorkshopDestination::Researcher(WorkshopRoom::Build),
+    ),
+    (
         "workshop-machines",
         labels::MACHINES,
         TabIcon::Machines,
@@ -183,6 +190,7 @@ pub(crate) struct WorkshopPage {
     researcher_error: Option<String>,
     manage: manage::Manage,
     stages: stages_room::StagesRoom,
+    builds: builds_room::BuildsRoom,
     tasks: tasks_room::TasksRoom,
     workbooks: Entity<workbooks_room::WorkbooksRoom>,
     team: rooms::TeamState,
@@ -212,7 +220,9 @@ impl WorkshopPage {
         let context = cx.new(|_| context::WorkshopContext::new(domains.clone()));
         let order = cx.new(|_| library::OrderState::default());
         let order_watch = cx.observe(&order, |_, _, cx| cx.notify());
-        let order_events = domains.as_ref().map(|domains| Self::persist_library_order(&order, domains, cx));
+        let order_events = domains
+            .as_ref()
+            .map(|domains| Self::persist_library_order(&order, domains, cx));
         let context_events = cx.subscribe(&context, |_, _, event, cx| match event {
             context::WorkshopContextEvent::AskResearcher(text) => cx.emit(WorkshopPageEvent::SendResearcherMessage {
                 room: WorkshopRoom::Context,
@@ -238,6 +248,7 @@ impl WorkshopPage {
             manage: manage::Manage::new(domains.clone(), chat_inputs, cx),
             researcher_error: None,
             stages: stages_room::StagesRoom::default(),
+            builds: builds_room::BuildsRoom::default(),
             tasks: Default::default(),
             workbooks: cx.new(|cx| {
                 let mut room = workbooks_room::WorkbooksRoom::new(domains.clone(), order.clone(), cx);
@@ -349,8 +360,9 @@ impl WorkshopPage {
     }
 
     /// The Workshop's tabs in order, each as the destination it opens; `None` when its room is locked.
-    fn tab_destinations(&self) -> [Option<WorkshopDestination>; 13] {
+    fn tab_destinations(&self) -> [Option<WorkshopDestination>; 14] {
         TABS.map(|(_, _, _, target)| match target {
+            WorkshopDestination::Researcher(WorkshopRoom::Build) => Some(target),
             WorkshopDestination::Researcher(room) => self.unlocked_rooms[room_index(room)].then_some(target),
             _ => Some(target),
         })
@@ -421,7 +433,9 @@ fn permitted_selection(
 ) -> WorkshopDestination {
     match selection {
         WorkshopDestination::Researcher(room)
-            if room != WorkshopRoom::Tasks && visible && unlocked_rooms[room_index(room)] =>
+            if room != WorkshopRoom::Tasks
+                && visible
+                && (room == WorkshopRoom::Build || unlocked_rooms[room_index(room)]) =>
         {
             selection
         }
@@ -460,6 +474,7 @@ impl Render for WorkshopPage {
                     | WorkshopDestination::Tasks(_)
                     | WorkshopDestination::Workbooks(_)
                     | WorkshopDestination::Researcher(WorkshopRoom::Stages)
+                    | WorkshopDestination::Researcher(WorkshopRoom::Build)
                     | WorkshopDestination::Researcher(WorkshopRoom::Publication)
             );
         let body = self.selected_body(window, cx);
@@ -557,8 +572,11 @@ impl WorkshopPage {
         }
         if matches!(
             self.selection,
-            WorkshopDestination::Team(_) | WorkshopDestination::Tasks(_)
-                | WorkshopDestination::Researcher(WorkshopRoom::Stages | WorkshopRoom::Publication)
+            WorkshopDestination::Team(_)
+                | WorkshopDestination::Tasks(_)
+                | WorkshopDestination::Researcher(
+                    WorkshopRoom::Stages | WorkshopRoom::Publication | WorkshopRoom::Build
+                )
         ) {
             self.prepare_library_search(window, cx);
         }
@@ -570,21 +588,19 @@ impl WorkshopPage {
                 rooms::render_team(segment, self, cx)
             }
             WorkshopDestination::Manage => self.render_manage(window, cx),
-            WorkshopDestination::Tasks(segment) => {
-                tasks_room::render_tasks_room(segment, self, cx)
-            }
-            WorkshopDestination::Workbooks(_) => {
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .child(self.workbooks.clone())
-            }
+            WorkshopDestination::Tasks(segment) => tasks_room::render_tasks_room(segment, self, cx),
+            WorkshopDestination::Workbooks(_) => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(self.workbooks.clone()),
             WorkshopDestination::Researcher(room) => {
-                let unlocked = self.unlocked_rooms[room_index(room)];
+                let unlocked = room == WorkshopRoom::Build || self.unlocked_rooms[room_index(room)];
                 if !unlocked {
                     div().child(labels::ROOM_LOCKED)
+                } else if room == WorkshopRoom::Build {
+                    builds_room::render(self, cx)
                 } else if room == WorkshopRoom::Stages {
                     self.render_stages_room(window, cx)
                 } else if room == WorkshopRoom::Context {
@@ -615,7 +631,9 @@ impl WorkshopPage {
     }
 
     fn library_search(&self) -> Option<&Entity<InputState>> {
-        self.library_searches[Self::tab_of(self.selection)].as_ref().map(|(input, _)| input)
+        self.library_searches[Self::tab_of(self.selection)]
+            .as_ref()
+            .map(|(input, _)| input)
     }
 
     fn render_library_cards(&self, cards: library::Cards, rows: gpui::Div, cx: &gpui::App) -> gpui::Div {
@@ -663,6 +681,7 @@ fn room_index(room: WorkshopRoom) -> usize {
     match room {
         WorkshopRoom::Stages => 0,
         WorkshopRoom::Tasks => 1,
+        WorkshopRoom::Build => 1,
         WorkshopRoom::Publication => 2,
         WorkshopRoom::Context => 3,
         WorkshopRoom::Terrain => 4,

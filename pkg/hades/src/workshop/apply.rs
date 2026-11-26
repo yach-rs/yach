@@ -11,6 +11,7 @@ use crate::project::ProjectSudoService;
 use crate::tasks::TaskError;
 use crate::user::WorkshopRoom;
 
+use super::apply_builds::BuildValidationError;
 pub(super) use super::types::AppliedTarget;
 use super::types::{LinkRow, WorkRevision};
 
@@ -23,6 +24,8 @@ pub(super) struct ApplyContext<'a> {
 
 #[derive(Debug, Error)]
 pub(super) enum ApplyFailure {
+    #[error(transparent)]
+    InvalidBuild(#[from] BuildValidationError),
     #[error("This room keeps no library work")]
     NoLibraryWork,
     // --- stages apply (subtask 08) ---
@@ -77,6 +80,7 @@ pub(super) fn applier(room: WorkshopRoom) -> &'static dyn RoomApplier {
     match room {
         WorkshopRoom::Stages => &super::apply_stages::StagesApplier,
         WorkshopRoom::Tasks => &super::apply_tasks::TasksApplier,
+        WorkshopRoom::Build => &super::apply_builds::BuildApplier,
         WorkshopRoom::Publication => &super::apply_publication::PublicationApplier,
         WorkshopRoom::Context => &NoLibraryApplier,
         WorkshopRoom::Terrain => &super::apply_terrain::TerrainApplier,

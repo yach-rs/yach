@@ -162,8 +162,12 @@ impl WorkshopPage {
     }
 
     fn delete_team_response(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        if self.team.responses.saving { return; }
-        let Some(domains) = self.data.domains.clone() else { return };
+        if self.team.responses.saving {
+            return;
+        }
+        let Some(domains) = self.data.domains.clone() else {
+            return;
+        };
         self.team.responses.saving = true;
         let task = domains.runtime.spawn(async move {
             dispatch_delete_saved_response(&domains.requests, DeleteSavedResponseInput { id }).await
@@ -186,7 +190,8 @@ impl WorkshopPage {
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
         cx.notify();
     }
 
@@ -278,7 +283,9 @@ impl WorkshopPage {
 }
 
 pub(super) fn render(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div {
-    let Some(search) = page.library_search() else { return div() };
+    let Some(search) = page.library_search() else {
+        return div();
+    };
     let query = search.read(cx).value().trim().to_lowercase();
     let state = &page.team.responses;
     let mut rail = div().flex().flex_col();
@@ -297,8 +304,13 @@ pub(super) fn render(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div
         }
         matches += 1;
         let target = cx.weak_entity();
-        let mark = gpui::svg().data(crate::components::YACH_MARK).size(gpui::rems(1.0)).text_color(cx.theme().green);
-        cards.push_with_action(id.to_string(), entry.name.clone(),
+        let mark = gpui::svg()
+            .data(crate::components::YACH_MARK)
+            .size(gpui::rems(1.0))
+            .text_color(cx.theme().green);
+        cards.push_with_action(
+            id.to_string(),
+            entry.name.clone(),
             library::marked_card(
                 gpui::ElementId::Name(id.to_string().into()),
                 div().child(entry.name.clone()).into_any_element(),
@@ -311,7 +323,9 @@ pub(super) fn render(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div
             .on_click(cx.listener(move |page, _, window, cx| page.select_team_response(id, window, cx))),
             move || {
                 let target = target.clone();
-                Button::new("team-response-delete").ghost().label(labels::TEAM_RESPONSE_DELETE)
+                Button::new("team-response-delete")
+                    .ghost()
+                    .label(labels::TEAM_RESPONSE_DELETE)
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         let _ = target.update(cx, |page, cx| page.delete_team_response(id, cx));
@@ -320,7 +334,11 @@ pub(super) fn render(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div
         );
     }
     if matches == 0 && !state.loading && state.error.is_none() {
-        let note = if query.is_empty() { labels::TEAM_EMPTY } else { labels::LIBRARY_NO_MATCHES };
+        let note = if query.is_empty() {
+            labels::TEAM_EMPTY
+        } else {
+            labels::LIBRARY_NO_MATCHES
+        };
         rail = rail.child(library::list_note(note, cx));
     }
     let rail = page.render_library_cards(cards, rail, cx);
@@ -439,7 +457,14 @@ pub(super) fn render(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div
     let create = library::new_button("team-response-new", labels::TEAM_RESPONSE_NEW)
         .on_click(cx.listener(|page, _, window, cx| page.new_team_response(window, cx)));
     library::frame(
-        library::sidebar("team-responses-scroll", labels::TEAM_RESPONSES, create, search, rail, cx),
+        library::sidebar(
+            "team-responses-scroll",
+            labels::TEAM_RESPONSES,
+            create,
+            search,
+            rail,
+            cx,
+        ),
         library::detail("team-responses-detail", editor),
         cx,
     )

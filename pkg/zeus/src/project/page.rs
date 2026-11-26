@@ -168,6 +168,7 @@ pub(crate) struct ProjectView {
     records_truncated: bool,
     shared_stories: shared_stories::State,
     pub(crate) sharing: Entity<crate::project::machines::sharing::View>,
+    pub(crate) builds: Entity<crate::project::machines::builds::View>,
     pub(crate) machine: Option<MachineStatus>,
     pub(crate) root: Option<RootStatus>,
     pub(crate) certification: machine_row::CertificationFacts,
@@ -319,6 +320,8 @@ impl ProjectView {
         });
         let sharing =
             cx.new(|cx| crate::project::machines::sharing::View::new(project_id.clone(), domains.clone(), window, cx));
+        let builds =
+            cx.new(|cx| crate::project::machines::builds::View::new(project_id.clone(), domains.clone(), window, cx));
         let workshop_entry_events = cx.subscribe(&workshop_entry, |_, _, event, cx| match event {
             ProjectEntryEvent::CallResearcher { room } => {
                 cx.emit(ProjectViewEvent::CallWorkshopResearcher { room: *room })
@@ -338,6 +341,7 @@ impl ProjectView {
             records_truncated: false,
             shared_stories: shared_stories::State::default(),
             sharing,
+            builds,
             machine: None,
             root: None,
             certification: machine_row::CertificationFacts::default(),

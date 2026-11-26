@@ -103,7 +103,11 @@ pub(crate) fn library_date(millis: i64) -> Option<String> {
     use chrono::{Datelike as _, Local};
 
     let date = chrono::DateTime::from_timestamp_millis(millis)?.with_timezone(&Local);
-    let pattern = if date.year() == Local::now().year() { "%b %-d" } else { "%b %-d, %Y" };
+    let pattern = if date.year() == Local::now().year() {
+        "%b %-d"
+    } else {
+        "%b %-d, %Y"
+    };
     Some(date.format(pattern).to_string())
 }
 pub(crate) const TEAM_TEAMS: &str = "Teams";
@@ -625,12 +629,15 @@ pub fn missing_input(input: &hades::workshop::MissingInput) -> &'static str {
     }
 }
 
+const INVALID_BUILD: &str = "The build definition is invalid and could not be applied to the project";
+
 /// Words a persisted link application failure.
 pub fn apply_failure_reason(reason: &hades::workshop::ApplyFailureReason) -> &str {
     use hades::workshop::ApplyFailureReason as Reason;
     match reason {
         Reason::InvalidTerrain | Reason::InvalidPublication | Reason::InvalidTask => "Workshop input is invalid",
         Reason::NoLibraryWork => "This room keeps no library work",
+        Reason::InvalidBuild => INVALID_BUILD,
         Reason::InvalidStage => "The phase definition is invalid",
         Reason::InvalidGate => "The selected gate policy is unavailable for this project",
         Reason::PermissionReadFailed => "Project permission sets could not be read",

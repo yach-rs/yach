@@ -7,13 +7,15 @@ use aves::machine::{
     messages::{ReadMachineStatusInput, dispatch_read_machine_status},
 };
 use corv::{ListProvidersInput, dispatch_list_providers};
-use gpui::{Context, Task};
+use gpui::{Context, Entity, Subscription, Task};
 use serde::Deserialize;
 use serde_json::{Value, from_value, json};
 
 use crate::application::shell::services::DomainServices;
 use crate::components::project_store::ProjectStore;
+use crate::components::library::{OrderChanged, OrderState};
 use crate::labels::workshop as labels;
+use crate::settings::store::{read_workshop_order, save_workshop_order};
 use hades::app::discuss_context_operation;
 use hades::documents::{
     GetWorkbookSchemaInput, ListWorkbookSchemasInput, WorkbookEntry, WorkbookSchema, dispatch_get_workbook_schema,
@@ -43,6 +45,42 @@ use hades::workshop::{
 
 use super::WorkshopPage;
 
+impl WorkshopPage {
+    pub(super) fn persist_library_order(
+        order: &Entity<OrderState>,
+        domains: &DomainServices,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        let bus = domains.requests.clone();
+        let (writes, mut pending) = tokio::sync::mpsc::unbounded_channel::<OrderChanged>();
+        let (results, mut updates) = tokio::sync::mpsc::unbounded_channel();
+        let load = domains.runtime.spawn({
+            let bus = bus.clone();
+            async move { read_workshop_order(&bus).await }
+        });
+        domains.runtime.spawn(async move {
+            while let Some(change) = pending.recv().await {
+                let result = save_workshop_order(&bus, change.tab, change.ids).await;
+                if results.send(result).is_err() { break; }
+            }
+        });
+        let view = order.clone();
+        cx.spawn(async move |_, cx| {
+            let loaded = load.await;
+            view.update(cx, |view, cx| match loaded {
+                Ok(Ok(settings)) => view.loaded(settings.tabs, cx),
+                _ => view.report_failure(true, cx),
+            });
+            while let Some(result) = updates.recv().await {
+                view.update(cx, |view, cx| view.report_failure(result.is_err(), cx));
+            }
+        }).detach();
+        cx.subscribe(order, move |_, _, change: &OrderChanged, _| {
+            let _ = writes.send(change.clone());
+        })
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct WorkshopData {
     pub(super) trials: Vec<TrialRow>,
@@ -67,7 +105,7 @@ pub(super) struct WorkshopData {
 }
 
 /// Reads each workbook schema's current entries so a phase can choose what it writes and reads.
-async fn phase_workbook_schemas(requests: &BusRpcContext) -> Result<Vec<(WorkbookSchema, Vec<WorkbookEntry>)>, ()> {
+pub(super) async fn phase_workbook_schemas(requests: &BusRpcContext) -> Result<Vec<(WorkbookSchema, Vec<WorkbookEntry>)>, ()> {
     let schemas = dispatch_list_workbook_schemas(requests, ListWorkbookSchemasInput {})
         .await
         .map_err(|_| ())?

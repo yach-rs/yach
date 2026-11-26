@@ -881,17 +881,15 @@ impl WorkshopPage {
     }
 }
 
-/// The task lens's action on the Phases lens row: New list or New schema.
-pub(super) fn tasks_actions(segment: TaskSegment, page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div {
+/// The task sidebar's creation action.
+fn new_task_asset(segment: TaskSegment, page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Button {
     let button = match segment {
-        TaskSegment::Lists => Button::new("task-list-new")
-            .label(labels::TASK_NEW_LIST)
+        TaskSegment::Lists => library::new_button("task-list-new", labels::TASK_NEW_LIST)
             .on_click(cx.listener(|page, _, window, cx| page.new_task_list(window, cx))),
-        TaskSegment::Schemas => Button::new("task-schema-new")
-            .label(labels::TASK_NEW_SCHEMA)
+        TaskSegment::Schemas => library::new_button("task-schema-new", labels::TASK_NEW_SCHEMA)
             .on_click(cx.listener(|page, _, window, cx| page.new_task_schema(window, cx))),
     };
-    div().child(button.outline().disabled(page.tasks.saving))
+    button.disabled(page.tasks.saving)
 }
 
 pub(super) fn render_tasks_room(segment: TaskSegment, page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div {
@@ -908,14 +906,18 @@ pub(super) fn render_tasks_room(segment: TaskSegment, page: &WorkshopPage, cx: &
 }
 
 fn render_lists(page: &WorkshopPage, data: &WorkshopData, cx: &mut Context<WorkshopPage>) -> Div {
+    let Some(search) = page.library_search() else { return div() };
+    let query = search.read(cx).value().trim().to_lowercase();
     let state = &page.tasks;
     let mut rail = div().flex().flex_col();
+    let mut cards = library::Cards::default();
     match &data.todo_lists {
         Ok(lists) => {
             if lists.is_empty() {
                 rail = rail.child(library::list_note(labels::TASK_NO_LISTS, cx));
             }
-            for (index, list) in lists.iter().enumerate() {
+            let mut matches = 0;
+            for list in lists {
                 let list = list.clone();
                 let schema = data
                     .todo_schemas
@@ -924,23 +926,34 @@ fn render_lists(page: &WorkshopPage, data: &WorkshopData, cx: &mut Context<Works
                     .and_then(|schemas| schemas.iter().find(|schema| schema.id == list.schema_id))
                     .map(|schema| schema.name.as_str());
                 let meta = labels::task_list_meta(list.entries.len(), schema);
+                let key = list.id.0.to_string();
+                if !list.name.to_lowercase().contains(&query) && !meta.to_lowercase().contains(&query) {
+                    cards.hidden(key);
+                    continue;
+                }
+                matches += 1;
                 let chosen = state.selected_list == Some(list.id);
-                rail = rail.child(
-                    library::row(
-                        ("task-list", index),
+                cards.push(key.clone(), list.name.clone(),
+                    library::marked_card(
+                        gpui::ElementId::Name(key.into()),
                         div().truncate().child(list.name.clone()).into_any_element(),
-                        meta,
+                        schema.unwrap_or_default(),
                         chosen,
-                        None,
+                        Some(library::pill(labels::task_list_meta(list.entries.len(), None), cx.theme().muted_foreground, cx)),
+                        (library::yach_mark(cx.theme().green), Some(list.updated_at)),
                         cx,
                     )
                     .on_click(cx.listener(move |page, _, window, cx| page.select_task_list(list.clone(), window, cx))),
                 );
             }
+            if matches == 0 && !lists.is_empty() {
+                rail = rail.child(library::list_note(labels::LIBRARY_NO_MATCHES, cx));
+            }
         }
         Err(error) => rail = rail.child(library::list_note(*error, cx)),
     }
-    let mut editor = library::panel();
+    let rail = page.render_library_cards(cards, rail, cx);
+    let mut editor = library::panel().flex_1().min_h_0().min_w_0();
     if let Some(error) = state.error {
         editor = editor.child(div().text_color(cx.theme().danger).child(error));
     }
@@ -949,8 +962,8 @@ fn render_lists(page: &WorkshopPage, data: &WorkshopData, cx: &mut Context<Works
         None => editor.child(library::muted(labels::TASK_SELECT_LIST, cx)),
     };
     library::frame(
-        library::list("task-lists-rail", rail, cx),
-        library::detail("task-room-editor", editor),
+        library::sidebar("task-lists-rail", labels::TASK_LISTS, new_task_asset(TaskSegment::Lists, page, cx), search, rail, cx),
+        editor,
         cx,
     )
 }
@@ -1121,7 +1134,7 @@ fn render_list_editor(
         .disabled(saving)
         .on_click(cx.listener(|page, _, window, cx| page.save_task_list_form(window, cx)));
     let title = form.name.read(cx).value().trim().to_owned();
-    div()
+    let fields = div()
         .flex()
         .flex_col()
         .gap_4()
@@ -1131,7 +1144,7 @@ fn render_list_editor(
             } else {
                 title
             },
-            Some(div().child(cancel).child(save)),
+            None,
         ))
         .child(library::field(
             labels::TEAM_NAME,
@@ -1150,38 +1163,57 @@ fn render_list_editor(
                 .gap_4()
                 .child(entries)
                 .child(detail),
-        ))
+        ));
+    div().flex_1().min_h_0().flex().flex_col().gap_2()
+        .child(library::detail("task-list-fields", fields))
+        .child(library::footer(cx).child(cancel).child(save))
 }
 
 fn render_schemas(page: &WorkshopPage, data: &WorkshopData, cx: &mut Context<WorkshopPage>) -> Div {
+    let Some(search) = page.library_search() else { return div() };
+    let query = search.read(cx).value().trim().to_lowercase();
     let state = &page.tasks;
     let mut rail = div().flex().flex_col();
+    let mut cards = library::Cards::default();
     match &data.todo_schemas {
         Ok(schemas) => {
             if schemas.is_empty() {
                 rail = rail.child(library::list_note(labels::TASK_NO_SCHEMAS, cx));
             }
-            for (index, schema) in schemas.iter().enumerate() {
+            let mut matches = 0;
+            for schema in schemas {
                 let id = schema.id;
-                rail = rail.child(
-                    library::row(
-                        ("task-schema", index),
+                let key = id.0.to_string();
+                let meta = labels::task_schema_meta(schema.fields.len());
+                if !schema.name.to_lowercase().contains(&query) && !meta.to_lowercase().contains(&query) {
+                    cards.hidden(key);
+                    continue;
+                }
+                matches += 1;
+                cards.push(key.clone(), schema.name.clone(),
+                    library::marked_card(
+                        gpui::ElementId::Name(key.into()),
                         div()
                             .truncate()
                             .child(schema.name.clone())
                             .into_any_element(),
-                        labels::task_schema_meta(schema.fields.len()),
+                        "",
                         state.selected_schema == Some(id),
-                        None,
+                        Some(library::pill(meta, cx.theme().muted_foreground, cx)),
+                        (library::yach_mark(cx.theme().green), Some(schema.updated_at)),
                         cx,
                     )
                     .on_click(cx.listener(move |page, _, window, cx| page.select_task_schema(id, window, cx))),
                 );
             }
+            if matches == 0 && !schemas.is_empty() {
+                rail = rail.child(library::list_note(labels::LIBRARY_NO_MATCHES, cx));
+            }
         }
         Err(error) => rail = rail.child(library::list_note(*error, cx)),
     }
-    let mut editor = library::panel();
+    let rail = page.render_library_cards(cards, rail, cx);
+    let mut editor = library::panel().flex_1().min_h_0().min_w_0();
     if let Some(error) = state.error {
         editor = editor.child(div().text_color(cx.theme().danger).child(error));
     }
@@ -1190,8 +1222,8 @@ fn render_schemas(page: &WorkshopPage, data: &WorkshopData, cx: &mut Context<Wor
         None => editor.child(library::muted(labels::TASK_SELECT_SCHEMA, cx)),
     };
     library::frame(
-        library::list("task-schemas-rail", rail, cx),
-        library::detail("task-room-editor", editor),
+        library::sidebar("task-schemas-rail", labels::TASK_SCHEMAS, new_task_asset(TaskSegment::Schemas, page, cx), search, rail, cx),
+        editor,
         cx,
     )
 }
@@ -1282,7 +1314,7 @@ fn render_schema_editor(
         .disabled(saving)
         .on_click(cx.listener(|page, _, window, cx| page.save_task_schema_form(window, cx)));
     let title = form.name.read(cx).value().trim().to_owned();
-    div()
+    let form_fields = div()
         .flex()
         .flex_col()
         .gap_4()
@@ -1292,7 +1324,7 @@ fn render_schema_editor(
             } else {
                 title
             },
-            Some(div().child(cancel).child(save)),
+            None,
         ))
         .child(library::field(
             labels::TEAM_NAME,
@@ -1302,7 +1334,10 @@ fn render_schema_editor(
             cx,
         ))
         .child(library::section(labels::TASK_FIELDS, Some(add_field), fields))
-        .child(library::section(labels::TASK_ATTACH_TO_PROJECTS, None, projects))
+        .child(library::section(labels::TASK_ATTACH_TO_PROJECTS, None, projects));
+    div().flex_1().min_h_0().flex().flex_col().gap_2()
+        .child(library::detail("task-schema-fields", form_fields))
+        .child(library::footer(cx).child(cancel).child(save))
 }
 
 fn render_schema_projects(

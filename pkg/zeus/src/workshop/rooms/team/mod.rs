@@ -36,8 +36,8 @@ async fn dispatch(context: BusRpcContext, name: &'static str, input: Value) -> R
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum TeamSegment {
-    Teams,
     #[default]
+    Teams,
     Agents,
     Skills,
     Responses,

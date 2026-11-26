@@ -18,8 +18,9 @@ use uuid::Uuid;
 use crate::application::shell::services::DomainServices;
 use crate::application::theme::mono_text;
 use crate::components::project_store::ProjectStore;
-use crate::components::{Button, Input, InputState, library};
+use crate::components::{Button, Input, InputEvent, InputState, library};
 use crate::labels::context as labels;
+use crate::labels::workshop as workshop_labels;
 
 /// A listed file's byte size, estimated tokens and whether it is broken.
 type FileFacts = (u64, usize, bool);
@@ -42,9 +43,8 @@ pub(crate) struct WorkbookEditor {
     error: Option<String>,
     deleting: Option<(Uuid, Option<u64>)>,
     generation: u64,
-    /// Whether the editor draws its own note and New workbook row; a host with its own segment row draws
-    /// New workbook there and the note sits atop the detail pane.
-    own_header: bool,
+    workshop: Option<(Entity<library::OrderState>, Subscription)>,
+    search: Option<(Entity<InputState>, Subscription)>,
 }
 
 impl WorkbookEditor {
@@ -58,19 +58,16 @@ impl WorkbookEditor {
             error: None,
             deleting: None,
             generation: 0,
-            own_header: true,
+            workshop: None,
+            search: None,
         }
     }
 
-    /// Leaves the note and New workbook to the host's own segment row.
-    pub(crate) fn without_header(mut self) -> Self {
-        self.own_header = false;
+    /// Use the Workshop sidebar rather than the project editor's chrome.
+    pub(crate) fn for_workshop(mut self, order: Entity<library::OrderState>, cx: &mut Context<Self>) -> Self {
+        let watch = cx.observe(&order, |_, _, cx| cx.notify());
+        self.workshop = Some((order, watch));
         self
-    }
-
-    /// Opens an empty workbook form.
-    pub(crate) fn start_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.edit(None, window, cx);
     }
 
     /// Reads the workbooks again after this editor changed them: the store's held list is asked for anew.
@@ -381,7 +378,9 @@ fn row(cx: &Context<WorkbookEditor>) -> Div {
 
 impl WorkbookEditor {
     fn render_rail(&self, cx: &mut Context<Self>) -> Div {
+        let query = self.search.as_ref().map(|(input, _)| input.read(cx).value().trim().to_lowercase());
         let mut rail = div().flex().flex_col();
+        let mut cards = library::Cards::default();
         match &self.workbooks {
             None => rail = rail.child(library::list_note(labels::WORKBOOKS_LOADING, cx)),
             Some(Err(())) => rail = rail.child(library::list_note(labels::WORKBOOKS_FAILED, cx)),
@@ -389,21 +388,26 @@ impl WorkbookEditor {
                 rail = rail.child(library::list_note(labels::WORKBOOKS_EMPTY, cx));
             }
             Some(Ok(workbooks)) => {
+                let mut matches = 0;
                 for (index, workbook) in workbooks.iter().enumerate() {
                     let id = workbook.id;
+                    if query.as_ref().is_some_and(|query| {
+                        !workbook.name.to_lowercase().contains(query.as_str()) && !workbook.description.to_lowercase().contains(query.as_str())
+                    }) {
+                        cards.hidden(id.to_string());
+                        continue;
+                    }
+                    matches += 1;
                     let chosen = self.form.is_none() && self.selected == Some(id);
-                    rail = rail.child(
-                        library::row(
-                            ("project-workbook", index),
-                            div()
-                                .truncate()
-                                .child(workbook.name.clone())
-                                .into_any_element(),
-                            labels::total_estimate(workbook.estimated_tokens_total),
-                            chosen,
-                            None,
-                            cx,
-                        )
+                    let name = div().truncate().child(workbook.name.clone()).into_any_element();
+                    let meta = labels::total_estimate(workbook.estimated_tokens_total);
+                    let row = if self.workshop.is_some() {
+                        library::card(gpui::ElementId::Name(id.to_string().into()), name, meta, chosen, None,
+                            (gpui_kit::component::IconName::BookOpen, None), cx)
+                    } else {
+                        library::row(("project-workbook", index), name, meta, chosen, None, cx)
+                    };
+                    let row = row
                         .cursor_pointer()
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.selected = Some(id);
@@ -411,12 +415,23 @@ impl WorkbookEditor {
                             view.deleting = None;
                             view.error = None;
                             cx.notify();
-                        })),
-                    );
+                        }));
+                    if self.workshop.is_some() {
+                        cards.push(id.to_string(), workbook.name.clone(), row);
+                    } else {
+                        rail = rail.child(row);
+                    }
+                }
+                if matches == 0 {
+                    rail = rail.child(library::list_note(workshop_labels::LIBRARY_NO_MATCHES, cx));
                 }
             }
         }
-        rail
+        if let Some((order, _)) = &self.workshop {
+            cards.render(rail, "workshop-global-workbooks", order, cx)
+        } else {
+            rail
+        }
     }
 
     fn render_files(
@@ -552,7 +567,7 @@ impl WorkbookEditor {
                 .and_then(|id| workbooks.and_then(|all| all.iter().find(|w| w.id == id))),
         };
         let mut detail = library::panel();
-        if !self.own_header {
+        if self.workshop.is_some() {
             detail = detail.child(note(self.note_text(), cx));
         }
         if let Some(error) = &self.error {
@@ -678,7 +693,14 @@ impl WorkbookEditor {
 }
 
 impl Render for WorkbookEditor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.workshop.is_some() && self.search.is_none() {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(workshop_labels::LIBRARY_SEARCH));
+            let subscription = cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) { cx.notify(); }
+            });
+            self.search = Some((input, subscription));
+        }
         let header = div()
             .flex()
             .items_center()
@@ -693,6 +715,14 @@ impl Render for WorkbookEditor {
                     .on_click(cx.listener(|view, _, window, cx| view.edit(None, window, cx))),
             );
         let rail = self.render_rail(cx);
+        let rail = if let Some((search, _)) = &self.search {
+            let create = library::new_button("workbook-global-new", workshop_labels::WORKBOOK_GLOBAL_NEW)
+                .on_click(cx.listener(|view, _, window, cx| view.edit(None, window, cx)));
+            library::sidebar("project-workbooks-rail", workshop_labels::WORKBOOKS_SIDEBAR, create, search, rail, cx)
+                .into_any_element()
+        } else {
+            library::list("project-workbooks-rail", rail, cx).into_any_element()
+        };
         let detail = self.render_detail(cx);
         div()
             .flex()
@@ -700,9 +730,9 @@ impl Render for WorkbookEditor {
             .flex_1()
             .min_h_0()
             .gap_3()
-            .when(self.own_header, |body| body.child(header))
+            .when(self.workshop.is_none(), |body| body.child(header))
             .child(library::frame(
-                library::list("project-workbooks-rail", rail, cx),
+                rail,
                 library::detail("project-workbooks-detail", detail),
                 cx,
             ))

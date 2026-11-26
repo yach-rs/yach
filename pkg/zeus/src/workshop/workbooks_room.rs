@@ -2,14 +2,14 @@
 //! exemplars for how agents work anywhere), shaped like Phases → Tasks.
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, IntoElement as _, ParentElement as _, Render,
+    Anchor, AppContext as _, Context, Div, Entity, IntoElement as _, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, rems,
 };
-use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, button::ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, button::ButtonVariants as _, popover::Popover};
 use hades::documents::{
-    GetWorkbookSchemaInput, ListWorkbookSchemaTemplatesInput, ListWorkbookSchemasInput, SaveWorkbookSchemaInput,
+    GetWorkbookSchemaInput, ListWorkbookSchemaTemplatesInput, SaveWorkbookSchemaInput,
     StageWorkbook, WorkbookEntry, WorkbookSchema, WorkbookSchemaId, WorkbookSchemaTemplate,
-    dispatch_get_workbook_schema, dispatch_list_workbook_schema_templates, dispatch_list_workbook_schemas,
+    dispatch_get_workbook_schema, dispatch_list_workbook_schema_templates,
     dispatch_save_workbook_schema,
 };
 use hades::project::Workbook;
@@ -23,7 +23,7 @@ use crate::application::shell::services::DomainServices;
 use crate::application::theme::mono_text;
 use crate::components::layout::loading_line;
 use crate::components::workbook_editor::WorkbookEditor;
-use crate::components::{Button, Input, InputState, library};
+use crate::components::{Button, Input, InputEvent, InputState, library};
 use crate::labels::workshop as labels;
 
 struct EntryForm {
@@ -43,7 +43,7 @@ struct Form {
 
 pub(super) struct WorkbooksRoom {
     domains: Option<DomainServices>,
-    schemas: Option<Vec<WorkbookSchema>>,
+    schemas: Option<Vec<(WorkbookSchema, Vec<WorkbookEntry>)>>,
     templates: Vec<WorkbookSchemaTemplate>,
     form: Option<Form>,
     loaded: Option<(WorkbookSchema, Vec<WorkbookEntry>)>,
@@ -51,16 +51,21 @@ pub(super) struct WorkbooksRoom {
     segment: WorkbookSegment,
     globals: Option<Entity<WorkbookEditor>>,
     _globals: Option<Subscription>,
+    order: Entity<library::OrderState>,
+    _order_watch: Subscription,
+    search: Option<(Entity<InputState>, Subscription)>,
+    new_menu_open: bool,
 }
 
 impl WorkbooksRoom {
-    pub(super) fn new(domains: Option<DomainServices>, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(domains: Option<DomainServices>, order: Entity<library::OrderState>, cx: &mut Context<Self>) -> Self {
         let globals = domains
             .clone()
-            .map(|domains| cx.new(|_| WorkbookEditor::new(None, domains).without_header()));
+            .map(|domains| cx.new(|cx| WorkbookEditor::new(None, domains).for_workshop(order.clone(), cx)));
         let observed = globals
             .as_ref()
             .map(|globals| cx.observe(globals, |_, _, cx| cx.notify()));
+        let order_watch = cx.observe(&order, |_, _, cx| cx.notify());
         Self {
             domains,
             schemas: None,
@@ -71,6 +76,10 @@ impl WorkbooksRoom {
             segment: WorkbookSegment::Global,
             globals,
             _globals: observed,
+            order,
+            _order_watch: order_watch,
+            search: None,
+            new_menu_open: false,
         }
     }
 
@@ -79,30 +88,19 @@ impl WorkbooksRoom {
         if self.segment != segment {
             self.segment = segment;
             self.form = None;
+            self.new_menu_open = false;
         }
         self.refresh(cx);
         cx.notify();
     }
 
-    /// The built-in starting points for a workbook schema.
-    pub(super) fn templates(&self) -> &[WorkbookSchemaTemplate] {
-        &self.templates
-    }
-
-    /// Opens an empty global workbook.
-    pub(super) fn new_global(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(globals) = &self.globals {
-            globals.update(cx, |editor, cx| editor.start_new(window, cx));
-        }
-    }
-
     /// Opens an empty workbook schema.
-    pub(super) fn new_schema(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn new_schema(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.edit(None, String::new(), Vec::new(), window, cx);
     }
 
     /// Opens a new workbook schema from a built-in template.
-    pub(super) fn start_from_template(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_from_template(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(template) = self
             .templates
             .iter()
@@ -124,11 +122,11 @@ impl WorkbooksRoom {
         let requests = domains.requests.clone();
         let task = domains.runtime.spawn(async move {
             let (schemas, templates) = tokio::join!(
-                dispatch_list_workbook_schemas(&requests, ListWorkbookSchemasInput {}),
+                super::data::phase_workbook_schemas(&requests),
                 dispatch_list_workbook_schema_templates(&requests, ListWorkbookSchemaTemplatesInput {}),
             );
             match (schemas, templates) {
-                (Ok(s), Ok(t)) => Some((s.schemas, t.templates)),
+                (Ok(s), Ok(t)) => Some((s, t.templates)),
                 _ => None,
             }
         });
@@ -479,45 +477,49 @@ impl WorkshopPage {
     }
 }
 
-/// A rail's rows, or one quiet line when there are none.
-fn rail_list(rows: Vec<AnyElement>, cx: &App) -> Div {
-    let mut list = div().flex().flex_col();
-    if rows.is_empty() {
-        list = list.child(library::list_note(labels::CONTEXT_NONE, cx));
-    }
-    list.children(rows)
-}
-
 impl WorkbooksRoom {
-    fn render_rail(&self, cx: &mut Context<Self>) -> Div {
+    fn render_rail(&self, query: &str, cx: &mut Context<Self>) -> Div {
         let Some(schemas) = &self.schemas else {
             return div().px_3().child(loading_line(labels::FLOOR_LOADING, cx));
         };
         let chosen = self.loaded.as_ref().map(|(schema, _)| schema.id);
-        let mut rows = Vec::new();
-        for (index, schema) in schemas.iter().enumerate() {
+        let mut cards = library::Cards::default();
+        let mut matches = 0;
+        for (schema, entries) in schemas {
             let id = schema.id;
-            rows.push(
-                library::row(
-                    ("workbook-schema", index),
+            let key = id.0.to_string();
+            let meta = labels::workbook_schema_revision(schema.current_revision);
+            if !schema.name.to_lowercase().contains(query) && !meta.to_lowercase().contains(query) {
+                cards.hidden(key);
+                continue;
+            }
+            matches += 1;
+            cards.push(key.clone(), schema.name.clone(),
+                library::card(
+                    gpui::ElementId::Name(key.into()),
                     div()
                         .truncate()
                         .child(schema.name.clone())
                         .into_any_element(),
-                    labels::workbook_schema_revision(schema.current_revision),
+                    meta,
                     self.form.is_none() && chosen == Some(id),
-                    None,
+                    Some(library::pill(labels::workbook_document_count(entries.iter().filter(|entry| entry.enabled).count()), cx.theme().muted_foreground, cx)),
+                    (gpui_kit::component::IconName::BookOpen, Some(schema.updated_at)),
                     cx,
                 )
                 .cursor_pointer()
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.form = None;
                     view.load(id, cx);
-                }))
-                .into_any_element(),
+                })),
             );
         }
-        rail_list(rows, cx)
+        let mut rail = div().flex().flex_col();
+        if matches == 0 {
+            let note = if schemas.is_empty() { labels::CONTEXT_NONE } else { labels::LIBRARY_NO_MATCHES };
+            rail = rail.child(library::list_note(note, cx));
+        }
+        cards.render(rail, "workshop-ticket-workbooks", &self.order, cx)
     }
 
     fn render_loaded(&self, cx: &mut Context<Self>) -> Div {
@@ -695,17 +697,65 @@ impl WorkbooksRoom {
             Some(form) => detail.child(self.render_form(form, cx)),
             None => detail.child(self.render_loaded(cx)),
         };
-        let rail = self.render_rail(cx);
+        let Some((search, _)) = &self.search else { return div() };
+        let rail = self.render_rail(&search.read(cx).value().trim().to_lowercase(), cx);
         library::frame(
-            library::list("workbooks-rail", rail, cx),
+            library::sidebar("workbooks-rail", labels::WORKBOOKS_SIDEBAR, self.new_menu(cx), search, rail, cx),
             library::detail("workbooks-detail", detail),
             cx,
         )
     }
+
+    fn new_menu(&self, cx: &mut Context<Self>) -> Popover {
+        let toggle = cx.weak_entity();
+        let target = toggle.clone();
+        let names = self.templates.iter().map(|template| template.name.clone()).collect::<Vec<_>>();
+        Popover::new("workbook-new-menu")
+            .anchor(Anchor::TopRight)
+            .open(self.new_menu_open)
+            .on_open_change(move |open, _, cx| {
+                let _ = toggle.update(cx, |room, cx| {
+                    room.new_menu_open = *open;
+                    cx.notify();
+                });
+            })
+            .trigger(library::new_button("workbook-schema-new", labels::WORKBOOK_SCHEMA_NEW))
+            .content(move |_, _, _| {
+                let mut menu = div().flex().flex_col().gap_1();
+                for (index, name) in names.iter().enumerate() {
+                    let name = name.clone();
+                    let target = target.clone();
+                    menu = menu.child(Button::new(("workbook-template", index)).ghost().label(name.clone())
+                        .on_click(move |_, window, cx| {
+                            let _ = target.update(cx, |room, cx| {
+                                room.new_menu_open = false;
+                                room.start_from_template(&name, window, cx);
+                                cx.notify();
+                            });
+                        }));
+                }
+                let target = target.clone();
+                menu.child(Button::new("workbook-new-custom").ghost().label(labels::WORKBOOK_CUSTOM)
+                    .on_click(move |_, window, cx| {
+                        let _ = target.update(cx, |room, cx| {
+                            room.new_menu_open = false;
+                            room.new_schema(window, cx);
+                            cx.notify();
+                        });
+                    }))
+            })
+    }
 }
 
 impl Render for WorkbooksRoom {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+        if self.segment == WorkbookSegment::Ticket && self.search.is_none() {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(labels::LIBRARY_SEARCH));
+            let subscription = cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) { cx.notify(); }
+            });
+            self.search = Some((input, subscription));
+        }
         let body = match (self.segment, &self.globals) {
             (WorkbookSegment::Ticket, _) => self.render_schemas(cx).into_any_element(),
             (WorkbookSegment::Global, Some(globals)) => div()

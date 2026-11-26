@@ -195,6 +195,8 @@ struct Edit {
 
 #[derive(Default)]
 pub(super) struct StagesRoom {
+    filter: Option<WorkItemState>,
+    filter_open: bool,
     examined: Option<Examined>,
     edit: Option<Edit>,
     link_menu_open: bool,
@@ -449,31 +451,6 @@ impl WorkshopPage {
             ))
     }
 
-    /// Phase sets' actions on the Phases lens row: Open researcher chat, then Link to project; none while the
-    /// lens shows its first-use box.
-    pub(super) fn stages_actions(&mut self, cx: &mut Context<Self>) -> Option<Div> {
-        let data = self.data.data.clone()?.ok()?;
-        if drafts(&data).is_empty() && stage_sets(&data).is_empty() && !self.stages.started {
-            return None;
-        }
-        let actions = div().flex().items_center().gap_2().child(
-            Button::new("stages-open-researcher-chat")
-                .label(labels::STAGES_OPEN_RESEARCHER_CHAT)
-                .outline()
-                .on_click(cx.listener(|page, _, _, cx| page.open_manage(WorkshopRoom::Stages, cx))),
-        );
-        Some(if let Some(edit) = self.stages.edit.clone() {
-            actions.child(self.stages_link_menu(&data, &edit, cx))
-        } else {
-            actions.child(
-                Button::new("stages-link-disabled")
-                    .label(labels::ROOM_LINK)
-                    .outline()
-                    .disabled(true),
-            )
-        })
-    }
-
     /// Pick something to examine and keep the working copy in step with what is stored.
     fn sync_stages_edit(&mut self, data: &WorkshopData) {
         let sets = stage_sets(data);
@@ -552,32 +529,47 @@ impl WorkshopPage {
     }
 
     /// Every phase set in one list: saved ones, then drafts, then archived ones, each with its state as a pill.
-    fn stages_library(&self, data: &WorkshopData, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn stages_library(&self, data: &WorkshopData, cx: &mut Context<Self>) -> Div {
+        let Some(search) = self.library_search() else { return div() };
+        let query = search.read(cx).value().trim().to_lowercase();
+        let mut matches = 0;
         let mut rows = div().flex().flex_col();
+        let mut cards = library::Cards::default();
         let (live, drafted, drafting, archived) = {
             let colors = cx.theme();
             (colors.primary, colors.yellow, colors.cyan, colors.muted_foreground)
         };
-        let set_row = |item: &WorkItemRow, payload: &StagePayload, pill: Div, cx: &mut Context<Self>| {
+        let filter = self.stages.filter;
+        let add_set = |cards: &mut library::Cards, item: &WorkItemRow, payload: &StagePayload, pill: Div, cx: &mut Context<Self>| {
             let examined = Examined::Set(item.id.clone());
             let selected = self.stages.examined.as_ref() == Some(&examined);
             let name = div()
                 .child(theme::mono_text(payload.name.clone()))
                 .into_any_element();
             let meta = labels::stage_set_summary(payload.stages.len(), &linked_projects(data, &item.id));
-            library::row(
-                gpui::ElementId::Name(["set-", &item.id].concat().into()),
+            let key = ["set-", &item.id].concat();
+            if filter.is_some_and(|state| state != item.state)
+                || (!payload.name.to_lowercase().contains(&query) && !meta.to_lowercase().contains(&query)) {
+                cards.hidden(key);
+                return false;
+            }
+            cards.push(key.clone(), payload.name.clone(), library::marked_card(
+                gpui::ElementId::Name(key.into()),
                 name,
                 meta,
                 selected,
                 Some(pill),
+                (library::yach_mark(if item.state == WorkItemState::Archived { archived } else { live }), item.created_at.checked_mul(1000)),
                 cx,
             )
-            .on_click(cx.listener(move |page, _, _, cx| page.examine(examined.clone(), cx)))
+            .on_click(cx.listener(move |page, _, _, cx| page.examine(examined.clone(), cx))));
+            true
         };
         for (item, payload) in sets_in(data, WorkItemState::Active) {
             let pill = library::pill(labels::STAGES_STATE_LIVE, live, cx);
-            rows = rows.child(set_row(item, payload, pill, cx));
+            if add_set(&mut cards, item, payload, pill, cx) {
+                matches += 1;
+            }
         }
         for draft in drafts(data) {
             let examined = Examined::Draft(draft.id.clone());
@@ -588,6 +580,19 @@ impl WorkshopPage {
                 .map(|SetPayload::Stages(payload)| payload.name.clone())
                 .filter(|name| !name.trim().is_empty())
                 .unwrap_or_else(|| labels::STAGES_DRAFTING.to_owned());
+            let (meta, pill) = if draft.ready {
+                (labels::STAGES_DRAFT_READY, library::pill(labels::STAGES_STATE_DRAFT, drafted, cx))
+            } else {
+                (labels::STAGES_DRAFTING, library::pill(labels::STAGES_STATE_DRAFTING, drafting, cx))
+            };
+            let key = ["draft-", &draft.id].concat();
+            if filter.is_some_and(|state| state != WorkItemState::Drafted)
+                || (!name.to_lowercase().contains(&query) && !meta.to_lowercase().contains(&query)) {
+                cards.hidden(key);
+                continue;
+            }
+            matches += 1;
+            let title = name.clone();
             let name = div()
                 .flex()
                 .items_center()
@@ -595,24 +600,14 @@ impl WorkshopPage {
                 .child(theme::mono_text(name))
                 .when(!draft.ready, |row| row.child(layout::loading_line("", cx)))
                 .into_any_element();
-            let (meta, pill) = if draft.ready {
-                (
-                    labels::STAGES_DRAFT_READY,
-                    library::pill(labels::STAGES_STATE_DRAFT, drafted, cx),
-                )
-            } else {
-                (
-                    labels::STAGES_DRAFTING,
-                    library::pill(labels::STAGES_STATE_DRAFTING, drafting, cx),
-                )
-            };
-            rows = rows.child(
-                library::row(
-                    gpui::ElementId::Name(["draft-", &draft.id].concat().into()),
+            cards.push(key.clone(), title,
+                library::marked_card(
+                    gpui::ElementId::Name(key.into()),
                     name,
                     meta,
                     selected,
                     Some(pill),
+                    (library::yach_mark(if draft.ready { drafted } else { drafting }), draft.updated_at.checked_mul(1000)),
                     cx,
                 )
                 .on_click(cx.listener(move |page, _, _, cx| page.examine(examined.clone(), cx))),
@@ -620,12 +615,52 @@ impl WorkshopPage {
         }
         for (item, payload) in sets_in(data, WorkItemState::Archived) {
             let pill = library::pill(labels::STAGES_STATE_ARCHIVED, archived, cx);
-            rows = rows.child(set_row(item, payload, pill, cx));
+            if add_set(&mut cards, item, payload, pill, cx) {
+                matches += 1;
+            }
         }
         if phase_set_count(data) == 0 {
             rows = rows.child(div().px_3().py_2().child(labels::STAGES_LIBRARY_EMPTY));
+        } else if matches == 0 {
+            rows = rows.child(library::list_note(labels::LIBRARY_NO_MATCHES, cx));
         }
-        library::list("stages-library-scroll", rows, cx)
+        library::sidebar("stages-library-scroll", labels::PHASES, self.stages_filter(cx), search, self.render_library_cards(cards, rows, cx), cx)
+    }
+
+    fn stages_filter(&self, cx: &mut Context<Self>) -> Popover {
+        let options = [
+            (None, labels::PHASES_FILTER_ALL),
+            (Some(WorkItemState::Drafted), labels::STAGES_STATE_DRAFT),
+            (Some(WorkItemState::Active), labels::STAGES_STATE_LIVE),
+            (Some(WorkItemState::Archived), labels::STAGES_STATE_ARCHIVED),
+        ];
+        let selected = self.stages.filter;
+        let label = options.iter().find(|(state, _)| *state == selected).map_or(labels::PHASES_FILTER_ALL, |(_, label)| *label);
+        let target = cx.weak_entity();
+        let toggle = target.clone();
+        Popover::new("stages-state-filter")
+            .anchor(Anchor::TopRight)
+            .open(self.stages.filter_open)
+            .on_open_change(move |open, _, cx| {
+                let _ = toggle.update(cx, |page, cx| {
+                    page.stages.filter_open = *open;
+                    cx.notify();
+                });
+            })
+            .trigger(Button::new("stages-filter").outline().small().label(label).accessibility_label(labels::PHASES_FILTER))
+            .content(move |_, _, _| {
+                div().flex().flex_col().children(options.into_iter().enumerate().map(|(index, (state, label))| {
+                    let target = target.clone();
+                    Button::new(("stages-state", index)).ghost().label(label).selected(selected == state)
+                        .on_click(move |_, _, cx| {
+                            let _ = target.update(cx, |page, cx| {
+                                page.stages.filter = state;
+                                page.stages.filter_open = false;
+                                cx.notify();
+                            });
+                        })
+                }))
+            })
     }
 
     fn stages_bring_box(&self, input: &Entity<InputState>, cx: &mut Context<Self>) -> Div {
@@ -716,7 +751,7 @@ impl WorkshopPage {
         }
     }
 
-    fn stages_examined(&self, data: &WorkshopData, cx: &mut Context<Self>) -> Div {
+    fn stages_examined(&mut self, data: &WorkshopData, cx: &mut Context<Self>) -> Div {
         let mut pane = library::panel().flex_1().min_w_0().min_h_0();
         let Some(edit) = &self.stages.edit else {
             return pane.child(library::muted(labels::STAGES_SELECT, cx));
@@ -1386,8 +1421,8 @@ impl WorkshopPage {
         cx.notify();
     }
 
-    fn stages_footer(&self, data: &WorkshopData, cx: &mut Context<Self>) -> Div {
-        let Some(edit) = &self.stages.edit else { return div() };
+    fn stages_footer(&mut self, data: &WorkshopData, cx: &mut Context<Self>) -> Div {
+        let Some(edit) = self.stages.edit.clone() else { return div() };
         let Some((name, stages)) = edit.shapes.get(edit.shape) else {
             return div();
         };
@@ -1451,6 +1486,7 @@ impl WorkshopPage {
             footer = footer.child(div().text_color(cx.theme().danger).child(error.clone()));
         }
         footer
+            .child(self.stages_link_menu(data, &edit, cx))
             .child(
                 Button::new("stages-cancel")
                     .label(labels::STAGES_CANCEL)

@@ -78,6 +78,8 @@ pub(super) fn render(
 /// Publication on the shared library: its publications listed on the left; the chosen one's details, then the
 /// room's proposals, links and trials, on the right.
 fn render_publication(page: &mut WorkshopPage, data: &WorkshopData, cx: &mut Context<WorkshopPage>) -> Div {
+    let Some(search) = page.library_search().cloned() else { return div() };
+    let query = search.read(cx).value().trim().to_lowercase();
     let room = WorkshopRoom::Publication;
     let items: Vec<_> = data.work.iter().filter(|item| item.room == room).collect();
     let selected = page
@@ -86,20 +88,29 @@ fn render_publication(page: &mut WorkshopPage, data: &WorkshopData, cx: &mut Con
         .and_then(|id| items.iter().find(|item| &item.id == id).copied())
         .or_else(|| items.first().copied());
     let mut rows = div().flex().flex_col();
+    let mut cards = library::Cards::default();
     if items.is_empty() {
         rows = rows.child(library::list_note(labels::ROOM_NO_WORK, cx));
     }
-    for (index, item) in items.iter().enumerate() {
+    let mut matches = 0;
+    for item in &items {
         let title = current_title(item, data);
+        let meta = labels::workbook_schema_revision(item.current_revision);
+        if !title.to_lowercase().contains(&query) && !meta.to_lowercase().contains(&query) {
+            cards.hidden(item.id.clone());
+            continue;
+        }
+        matches += 1;
         let id = item.id.clone();
         let chosen = selected.is_some_and(|selected| selected.id == item.id);
-        rows = rows.child(
-            library::row(
-                ("room-item", index),
+        cards.push(id.clone(), title.clone(),
+            library::card(
+                gpui::ElementId::Name(id.clone().into()),
                 div().truncate().child(title).into_any_element(),
-                labels::workbook_schema_revision(item.current_revision),
+                meta,
                 chosen,
                 None,
+                (gpui_kit::component::IconName::FileText, item.created_at.checked_mul(1000)),
                 cx,
             )
             .on_click(cx.listener(move |page, _, _, cx| {
@@ -108,6 +119,10 @@ fn render_publication(page: &mut WorkshopPage, data: &WorkshopData, cx: &mut Con
             })),
         );
     }
+    if matches == 0 && !items.is_empty() {
+        rows = rows.child(library::list_note(labels::LIBRARY_NO_MATCHES, cx));
+    }
+    let rows = page.render_library_cards(cards, rows, cx);
     let mut detail = library::panel();
     match selected {
         None => {}
@@ -181,7 +196,7 @@ fn render_publication(page: &mut WorkshopPage, data: &WorkshopData, cx: &mut Con
     let detail = render_links(detail, room, page, data, cx);
     let detail = render_trials(detail, room, page, data, cx);
     library::frame(
-        library::list("publication-rail", rows, cx),
+        library::sidebar("publication-rail", labels::PUBLICATION, div(), &search, rows, cx),
         library::detail("publication-detail", detail),
         cx,
     )

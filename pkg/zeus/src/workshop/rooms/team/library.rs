@@ -4,18 +4,19 @@ use aves::bus::BusRpcContext;
 use corv::{AgentThemeColor, DiscussConfigOption};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, App, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, div, rems,
+    Anchor, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, rems,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, button::ButtonVariants as _,
+    ActiveTheme as _, Disableable as _, FocusableExt as _, Icon, Selectable as _, Sizable as _, button::ButtonVariants as _,
     popover::Popover, scroll::ScrollableElement as _,
+    select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
 };
 use serde::Deserialize;
 use serde_json::{from_value, json};
 
 use crate::workshop::WorkshopPage;
-use hades::utils::agents;
+use hades::utils::{acp_registry, agents};
 use {
     crate::application::theme, crate::components::Button, crate::components::library, crate::labels::workshop as labels,
 };
@@ -84,9 +85,69 @@ struct TeamsState {
     selected: Option<String>,
     draft: Option<TeamDraft>,
     model_options: BTreeMap<String, Option<DiscussConfigOption>>,
+    model_selects: BTreeMap<String, TeamModelSelect>,
     busy: bool,
     menu: Option<String>,
     error: Option<&'static str>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct ModelChoice {
+    value: String,
+    label: SharedString,
+}
+
+impl SelectItem for ModelChoice {
+    type Value = String;
+
+    fn title(&self) -> SharedString { self.label.clone() }
+    fn value(&self) -> &String { &self.value }
+}
+
+struct TeamModelSelect {
+    key: (String, String, String, String),
+    choices: Vec<ModelChoice>,
+    state: Entity<SelectState<SearchableVec<ModelChoice>>>,
+    _events: Subscription,
+}
+
+impl WorkshopPage {
+    pub(in crate::workshop) fn sync_team_model_selects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = &mut self.team.teams;
+        let Some((team, provider, option)) = state.entries.iter()
+            .find(|team| Some(&team.leader_id) == state.selected.as_ref())
+            .and_then(|team| {
+                let provider = team.provider_name.as_ref()?;
+                Some((team, provider, state.model_options.get(provider)?.as_ref()?))
+            }) else {
+                state.model_selects.clear();
+                return;
+            };
+        let choices = std::iter::once(ModelChoice { value: String::new(), label: labels::TEAM_MODEL_DEFAULT.into() })
+            .chain(option.options.iter().map(|choice| ModelChoice {
+                value: choice.value.clone(), label: choice.label.clone().into(),
+            })).collect::<Vec<_>>();
+        let members = team.members.as_deref().unwrap_or_default();
+        state.model_selects.retain(|id, _| members.iter().any(|member| &member.agent_id == id));
+        for member in members {
+            let current = team.member_overrides.as_ref()
+                .and_then(|overrides| overrides.get(&member.agent_id))
+                .and_then(|settings| settings.get(&option.id)).cloned().unwrap_or_default();
+            let key = (team.leader_id.clone(), provider.clone(), option.id.clone(), current.clone());
+            if state.model_selects.get(&member.agent_id).is_some_and(|select| select.key == key && select.choices == choices) {
+                continue;
+            }
+            let select = cx.new(|cx| SelectState::new(SearchableVec::new(choices.clone()), None, window, cx).searchable(true));
+            select.update(cx, |select, cx| select.set_selected_value(&current, window, cx));
+            let (provider, member_id, option_id) = (provider.clone(), member.agent_id.clone(), option.id.clone());
+            let events = cx.subscribe(&select, move |page, _, event: &SelectEvent<SearchableVec<ModelChoice>>, cx| {
+                if let SelectEvent::Confirm(Some(value)) = event && value != &current {
+                    page.save_team_installation(provider.clone(), Some((member_id.clone(), option_id.clone(), value.clone())), cx);
+                }
+            });
+            state.model_selects.insert(member.agent_id.clone(), TeamModelSelect { key, choices: choices.clone(), state: select, _events: events });
+        }
+    }
 }
 
 impl TeamsState {
@@ -158,22 +219,22 @@ fn team_picker(
         })
 }
 
-fn render_teams(header: Div, page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div {
+fn render_teams(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div {
+    let Some(search) = page.library_search() else { return div() };
+    let query = search.read(cx).value().trim().to_lowercase();
     let state = &page.team.teams;
-    let header = header.child(
-        Button::new("team-create")
-            .label(labels::TEAM_NEW_GROUP)
-            .outline()
+    let create = library::new_button("team-create", labels::TEAM_NEW_GROUP)
             .disabled(state.busy)
             .on_click(cx.listener(|page, _, _, cx| {
                 page.team.teams.draft = Some(TeamDraft::default());
                 page.team.teams.selected = None;
                 page.team.teams.error = None;
                 cx.notify();
-            })),
-    );
+            }));
     let mut rail = div().flex().flex_col();
-    for (index, team) in state.visible_teams().enumerate() {
+    let mut cards = library::Cards::default();
+    let mut matches = 0;
+    for team in state.visible_teams() {
         let id = team.leader_id.clone();
         let name = team.name.as_ref().unwrap_or(&id).clone();
         let meta = team
@@ -181,13 +242,23 @@ fn render_teams(header: Div, page: &WorkshopPage, cx: &mut Context<WorkshopPage>
             .as_deref()
             .map(labels::team_provider)
             .unwrap_or_else(|| labels::TEAM_NOT_INSTALLED.to_owned());
-        rail = rail.child(
-            library::row(
-                ("team-group", index),
-                div().child(name).into_any_element(),
+        if !name.to_lowercase().contains(&query) && !meta.to_lowercase().contains(&query) {
+            cards.hidden(id);
+            continue;
+        }
+        matches += 1;
+        let mark = team.provider_name.as_deref().and_then(acp_registry::icon).map_or_else(
+            || gpui::svg().data(crate::components::YACH_MARK).size(rems(1.0))
+                .text_color(cx.theme().muted_foreground).into_any_element(),
+            |icon| crate::components::ProviderIcon::new(Some(icon)).into_any_element(),
+        );
+        let row = library::marked_card(
+                gpui::ElementId::Name(id.clone().into()),
+                div().truncate().child(name.clone()).into_any_element(),
                 meta,
                 state.selected.as_ref() == Some(&id) && state.draft.is_none(),
                 None,
+                (mark, None),
                 cx,
             )
             .on_click(cx.listener(move |page, _, _, cx| {
@@ -196,9 +267,29 @@ fn render_teams(header: Div, page: &WorkshopPage, cx: &mut Context<WorkshopPage>
                     page.team.teams.draft = None;
                     page.refresh_teams(cx);
                 }
-            })),
-        );
+            }));
+        if team.provider_name.is_some() {
+            let page = cx.weak_entity();
+            let leader = team.leader_id.clone();
+            cards.push_with_action(team.leader_id.clone(), name, row, move || {
+                let page = page.clone();
+                let leader = leader.clone();
+                Button::new("team-uninstall").ghost().label(labels::TEAM_UNINSTALL)
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        let _ = page.update(cx, |page, cx| {
+                            page.team_action(Some(("uninstallTeam", json!({"leaderId":leader}))), cx);
+                        });
+                    })
+            });
+        } else {
+            cards.push(team.leader_id.clone(), name, row);
+        }
     }
+    if matches == 0 && !query.is_empty() && !state.busy {
+        rail = rail.child(library::list_note(labels::LIBRARY_NO_MATCHES, cx));
+    }
+    let rail = page.render_library_cards(cards, rail, cx);
     let mut detail = div().flex().flex_col().gap_2().p_3();
     if state.busy {
         detail = detail.child(labels::TEAM_LOADING);
@@ -230,9 +321,8 @@ fn render_teams(header: Div, page: &WorkshopPage, cx: &mut Context<WorkshopPage>
         .h_full()
         .min_h_0()
         .gap_3()
-        .child(header)
         .child(library::frame(
-            library::list("team-groups-scroll", rail, cx),
+            library::sidebar("team-groups-scroll", labels::TEAM_TEAMS, create, search, rail, cx),
             library::detail("team-group-detail", detail),
             cx,
         ))
@@ -276,21 +366,7 @@ fn render_team_group(page: &WorkshopPage, team: &TeamEntry, cx: &mut Context<Wor
     } else {
         installation = installation.child(provider_label);
     }
-    if provider.is_some() {
-        let leader = team.leader_id.clone();
-        installation = installation.child(
-            Button::new("team-uninstall")
-                .label(labels::TEAM_UNINSTALL)
-                .outline()
-                .on_click(cx.listener(move |page, _, _, cx| {
-                    page.team_action(Some(("uninstallTeam", json!({"leaderId":leader}))), cx);
-                })),
-        );
-    }
     view = view.child(installation);
-    let option = provider
-        .and_then(|provider| page.team.teams.model_options.get(provider))
-        .and_then(Option::as_ref);
     for member in team.members.as_deref().unwrap_or_default() {
         let role = if member.agent_id == team.leader_id {
             labels::TEAM_LEADER
@@ -313,44 +389,18 @@ fn render_team_group(page: &WorkshopPage, team: &TeamEntry, cx: &mut Context<Wor
                         .child(role),
                 ),
             );
-        if let (Some(provider), Some(option)) = (provider, option) {
-            let value = team
-                .member_overrides
-                .as_ref()
-                .and_then(|values| values.get(&member.agent_id))
-                .and_then(|settings| settings.get(&option.id));
-            let label = value
-                .map(|value| {
-                    option
-                        .options
-                        .iter()
-                        .find(|choice| &choice.value == value)
-                        .map_or_else(|| value.clone(), |choice| choice.label.clone())
-                })
-                .unwrap_or_else(|| labels::TEAM_MODEL_DEFAULT.to_owned());
-            let choices = std::iter::once((String::new(), labels::TEAM_MODEL_DEFAULT.to_owned(), value.is_none()))
-                .chain(
-                    option
-                        .options
-                        .iter()
-                        .map(|choice| (choice.value.clone(), choice.label.clone(), value == Some(&choice.value))),
-                )
-                .collect();
-            let (provider, member, option) = (provider.to_owned(), member.agent_id.clone(), option.id.clone());
-            row = row.child(team_picker(
-                ["team-model-", &member].concat(),
-                label,
-                choices,
-                active_menu,
-                cx,
-                move |page, value, cx| {
-                    page.save_team_installation(provider.clone(), Some((member.clone(), option.clone(), value)), cx)
-                },
+        if let Some(select) = page.team.teams.model_selects.get(&member.agent_id) {
+            row = row.child(div().w(rems(18.0)).child(
+                Select::new(&select.state).focus_ring(false).id(SharedString::from(member.agent_id.clone()))
+                    .disabled(page.team.teams.busy),
             ));
         }
         view = view.child(row);
     }
-    if provider.is_some() && option.is_none() && team.definition_available {
+    if let Some(provider) = provider
+        && team.definition_available
+        && page.team.teams.model_options.get(provider).and_then(Option::as_ref).is_none()
+    {
         view = view.child(labels::TEAM_MODELS_UNAVAILABLE);
     }
     view
@@ -598,6 +648,7 @@ pub(in crate::workshop) struct TeamState {
     pub(super) responses: ResponseState,
     pub(super) selected: Option<LibraryEntry>,
     pub(super) pending_dialog: Option<PendingDialog>,
+    new_menu_open: bool,
     pub(super) builtin: BuiltinState,
     pub(super) editor: EditorState,
     generation: u64,
@@ -610,6 +661,7 @@ impl TeamState {
     /// Forgets the open entry, as switching between Team's tabs does.
     pub(in crate::workshop) fn clear_selection(&mut self) {
         self.selected = None;
+        self.new_menu_open = false;
     }
 }
 
@@ -645,6 +697,7 @@ impl Default for TeamState {
             responses: ResponseState::default(),
             selected: None,
             pending_dialog: None,
+            new_menu_open: false,
             builtin: BuiltinState::default(),
             editor: EditorState::default(),
             generation: 0,
@@ -773,52 +826,86 @@ fn team_role_pill(leader: bool, cx: &App) -> Div {
     library::pill(label, color, cx)
 }
 
+fn new_asset_menu(segment: TeamSegment, open: bool, cx: &Context<WorkshopPage>) -> Popover {
+    let page = cx.weak_entity();
+    let owner = page.clone();
+    Popover::new("team-new-asset")
+        .anchor(Anchor::TopRight)
+        .open(open)
+        .on_open_change(move |open, _, cx| {
+            let _ = owner.update(cx, |page, cx| {
+                page.team.new_menu_open = *open;
+                cx.notify();
+            });
+        })
+        .trigger(library::new_button("team-new", if segment == TeamSegment::Agents {
+            labels::TEAM_NEW_AGENT
+        } else {
+            labels::TEAM_NEW_SKILL
+        }))
+        .content(move |_, _, _| {
+            let mut menu = div().flex().flex_col().gap_1();
+            for (id, label, mode) in [
+                ("team-scratch", labels::TEAM_FROM_SCRATCH, PendingDialog::New),
+                ("team-url", labels::TEAM_FROM_URL, PendingDialog::Import),
+            ] {
+                let page = page.clone();
+                menu = menu.child(Button::new(id).ghost().label(label).on_click(move |_, window, cx| {
+                    let _ = page.update(cx, |page, cx| {
+                        page.team.new_menu_open = false;
+                        page.team.pending_dialog = Some(mode);
+                        import::open(page, window, cx);
+                        cx.notify();
+                    });
+                }));
+            }
+            menu.into_any_element()
+        })
+}
+
+impl WorkshopPage {
+    fn remove_custom_asset(&mut self, entry: &LibraryEntry, cx: &mut Context<Self>) {
+        let Some(domains) = self.data.domains.clone() else { return };
+        let id = entry.id.clone();
+        let kind = entry.kind;
+        let (operation, payload) = match kind {
+            EntryKind::Agent => ("deleteCustomAgent", json!({"agentId": id})),
+            EntryKind::Skill => ("deleteCustomSkill", json!({"skillId": id})),
+        };
+        let task = domains.runtime.spawn(dispatch(domains.requests, operation, payload));
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |page, cx| {
+                match result.map_err(TeamError::from).and_then(|result| result) {
+                    Ok(_) => {
+                        if page.team.selected.as_ref().is_some_and(|entry| {
+                            entry.origin == EntryOrigin::Custom && entry.kind == kind && entry.id == id
+                        }) {
+                            page.team.selected = None;
+                        }
+                        page.refresh_team(cx);
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "Could not remove Workshop asset");
+                        page.team.error = Some(error);
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+}
+
 pub(super) fn render(segment: TeamSegment, page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div {
-    let mut header = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .justify_end()
-        .gap_2()
-        .min_h_8();
     if segment == TeamSegment::Teams {
-        return render_teams(header, page, cx);
+        return render_teams(page, cx);
     }
     if segment == TeamSegment::Responses {
-        header = header.child(
-            Button::new("team-response-new")
-                .label(labels::TEAM_RESPONSE_NEW)
-                .outline()
-                .on_click(cx.listener(|page, _, window, cx| page.new_team_response(window, cx))),
-        );
-        return div()
-            .flex()
-            .flex_col()
-            .h_full()
-            .min_h_0()
-            .gap_3()
-            .child(header)
-            .child(responses::render(page, cx));
+        return responses::render(page, cx);
     }
-    header = header
-        .child(
-            Button::new("team-import")
-                .label(labels::TEAM_IMPORT)
-                .outline()
-                .on_click(cx.listener(|page, _, window, cx| {
-                    page.team.pending_dialog = Some(PendingDialog::Import);
-                    import::open(page, window, cx);
-                })),
-        )
-        .child(
-            Button::new("team-new")
-                .label(labels::TEAM_NEW)
-                .outline()
-                .on_click(cx.listener(|page, _, window, cx| {
-                    page.team.pending_dialog = Some(PendingDialog::New);
-                    import::open(page, window, cx);
-                })),
-        );
+    let Some(search) = page.library_search() else { return div() };
+    let query = search.read(cx).value().trim().to_lowercase();
+    let create = new_asset_menu(segment, page.team.new_menu_open, cx);
     let entries: &[LibraryEntry] = match segment {
         TeamSegment::Agents => &page.team.agents,
         TeamSegment::Skills => &page.team.skills,
@@ -848,11 +935,14 @@ pub(super) fn render(segment: TeamSegment, page: &WorkshopPage, cx: &mut Context
         });
     }
     let mut rail = div().flex().flex_col();
-    for (index, (entry, leader, member)) in entries.iter().copied().enumerate() {
+    let mut cards = library::Cards::default();
+    let mut matches = 0;
+    for (entry, leader, member) in entries.iter().copied() {
         let chosen = page.team.selected.as_ref().is_some_and(|selected| {
             selected.kind == entry.kind && selected.origin == entry.origin && selected.id == entry.id
         });
         let selected = entry.clone();
+        let key = [if entry.origin == EntryOrigin::BuiltIn { "builtin:" } else { "custom:" }, &entry.id].concat();
         let name = div()
             .flex()
             .items_center()
@@ -887,7 +977,22 @@ pub(super) fn render(segment: TeamSegment, page: &WorkshopPage, cx: &mut Context
                 .when(leader, |roles| roles.child(team_role_pill(true, cx)))
                 .when(member, |roles| roles.child(team_role_pill(false, cx)))
         });
-        let row = library::row(("team-entry", index), name, meta, chosen, roles, cx).on_click(cx.listener(
+        if !entry.name.to_lowercase().contains(&query) && !meta.to_lowercase().contains(&query) {
+            cards.hidden(key);
+            continue;
+        }
+        matches += 1;
+        let color = if entry.origin == EntryOrigin::BuiltIn {
+            cx.theme().green
+        } else if leader {
+            cx.theme().primary
+        } else if member {
+            cx.theme().magenta
+        } else {
+            cx.theme().muted_foreground
+        };
+        let icon = gpui::svg().data(crate::components::YACH_MARK).size(rems(1.0)).text_color(color);
+        let row = library::marked_card(gpui::ElementId::Name(key.clone().into()), name, meta, chosen, roles, (icon, None), cx).on_click(cx.listener(
             move |page, _, window, cx| {
                 page.team.selected = Some(selected.clone());
                 if selected.origin == EntryOrigin::BuiltIn {
@@ -898,21 +1003,27 @@ pub(super) fn render(segment: TeamSegment, page: &WorkshopPage, cx: &mut Context
                 cx.notify();
             },
         ));
-        rail = rail.child(row);
+        if entry.origin == EntryOrigin::Custom {
+            let target = cx.weak_entity();
+            let entry = entry.clone();
+            cards.push_with_action(key, entry.name.clone(), row, move || {
+                let target = target.clone();
+                let entry = entry.clone();
+                Button::new("team-remove-asset").ghost().label(labels::TEAM_REMOVE_ASSET)
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        let _ = target.update(cx, |page, cx| page.remove_custom_asset(&entry, cx));
+                    })
+            });
+        } else {
+            cards.push(key, entry.name.clone(), row);
+        }
     }
-    if entries.is_empty() {
-        rail = rail
-            .child(div().px_3().py_2().child(labels::TEAM_EMPTY))
-            .child(
-                Button::new("team-empty-new")
-                    .label(labels::TEAM_NEW)
-                    .ghost()
-                    .on_click(cx.listener(|page, _, window, cx| {
-                        page.team.pending_dialog = Some(PendingDialog::New);
-                        import::open(page, window, cx);
-                    })),
-            );
+    if matches == 0 && !page.team.loading && !page.team.failed {
+        let note = if query.is_empty() { labels::TEAM_EMPTY } else { labels::LIBRARY_NO_MATCHES };
+        rail = rail.child(library::list_note(note, cx));
     }
+    let rail = page.render_library_cards(cards, rail, cx);
     let mut editor = div().flex().flex_col().flex_1().min_w_0().min_h_0().p_3();
     if let Some(selected) = &page.team.selected {
         editor = if selected.origin == EntryOrigin::BuiltIn {
@@ -928,8 +1039,7 @@ pub(super) fn render(segment: TeamSegment, page: &WorkshopPage, cx: &mut Context
         .flex_col()
         .h_full()
         .min_h_0()
-        .gap_3()
-        .child(header);
+        .gap_3();
     if page.team.loading {
         view = view.child(labels::TEAM_LOADING);
     }
@@ -940,9 +1050,19 @@ pub(super) fn render(segment: TeamSegment, page: &WorkshopPage, cx: &mut Context
                 .on_click(cx.listener(|page, _, _, cx| page.refresh_team(cx))),
         );
     }
+    if !page.team.failed && page.team.error.is_some() {
+        view = view.child(div().text_color(cx.theme().danger).child(labels::TEAM_REMOVE_FAILED));
+    }
     view.child(library::frame(
-        library::list("team-library-scroll", rail, cx),
-        editor,
+        library::sidebar(
+            "team-library-scroll",
+            if segment == TeamSegment::Agents { labels::TEAM_AGENTS } else { labels::TEAM_SKILLS },
+            create,
+            search,
+            rail,
+            cx,
+        ),
+        library::detail("team-library-detail", editor),
         cx,
     ))
 }

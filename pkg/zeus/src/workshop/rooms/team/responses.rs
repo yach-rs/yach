@@ -6,7 +6,7 @@ use gpui::{
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _,
     button::ButtonVariants as _,
-    input::{Input, InputState, Textarea, TextareaState},
+    input::{Editor, EditorState, Input, InputState},
 };
 use uuid::Uuid;
 
@@ -35,7 +35,7 @@ pub(super) struct ResponseState {
 struct Form {
     name: Entity<InputState>,
     description: Entity<InputState>,
-    message: Entity<TextareaState>,
+    message: Entity<EditorState>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -57,7 +57,7 @@ fn form(
         state
     });
     let message = cx.new(|cx| {
-        let mut state = TextareaState::new(window, cx).rows(12);
+        let mut state = EditorState::new(window, cx).language("markdown");
         state.set_value(message, window, cx);
         state
     });
@@ -161,7 +161,36 @@ impl WorkshopPage {
         cx.notify();
     }
 
-    fn write_team_response(&mut self, delete: bool, cx: &mut Context<Self>) {
+    fn delete_team_response(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if self.team.responses.saving { return; }
+        let Some(domains) = self.data.domains.clone() else { return };
+        self.team.responses.saving = true;
+        let task = domains.runtime.spawn(async move {
+            dispatch_delete_saved_response(&domains.requests, DeleteSavedResponseInput { id }).await
+        });
+        cx.spawn(async move |page, cx| {
+            let result = task.await;
+            let _ = page.update(cx, |page, cx| {
+                let state = &mut page.team.responses;
+                state.saving = false;
+                match result {
+                    Ok(Ok(_)) => {
+                        if state.selected == Some(id) {
+                            state.selected = None;
+                            state.form = None;
+                        }
+                        page.refresh_team_responses(cx);
+                    }
+                    Ok(Err(error)) => state.error = Some(error_label(&error)),
+                    Err(_) => state.error = Some(labels::TEAM_RESPONSE_FAILED),
+                }
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
+    fn write_team_response(&mut self, cx: &mut Context<Self>) {
         let state = &mut self.team.responses;
         if state.saving {
             return;
@@ -170,13 +199,10 @@ impl WorkshopPage {
             return;
         };
         let id = state.selected;
-        if delete && id.is_none() {
-            return;
-        }
         let name = form.name.read(cx).value().to_string();
         let description = Some(form.description.read(cx).value().to_string());
         let message = form.message.read(cx).value().to_string();
-        if !delete && (name.trim().is_empty() || message.trim().is_empty()) {
+        if name.trim().is_empty() || message.trim().is_empty() {
             state.error = Some(if name.trim().is_empty() {
                 labels::TEAM_RESPONSE_NAME_BLANK
             } else {
@@ -196,11 +222,7 @@ impl WorkshopPage {
         state.loading = false;
         let editing_generation = state.editing_generation;
         let task = domains.runtime.spawn(async move {
-            if let (true, Some(id)) = (delete, id) {
-                dispatch_delete_saved_response(&domains.requests, DeleteSavedResponseInput { id })
-                    .await
-                    .map(|_| None)
-            } else if let Some(id) = id {
+            if let Some(id) = id {
                 dispatch_update_saved_response(
                     &domains.requests,
                     UpdateSavedResponseInput {
@@ -256,30 +278,52 @@ impl WorkshopPage {
 }
 
 pub(super) fn render(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div {
+    let Some(search) = page.library_search() else { return div() };
+    let query = search.read(cx).value().trim().to_lowercase();
     let state = &page.team.responses;
     let mut rail = div().flex().flex_col();
-    for (index, entry) in state.entries.iter().enumerate() {
+    let mut cards = library::Cards::default();
+    let mut matches = 0;
+    for entry in &state.entries {
         let id = entry.id;
         let meta = if entry.source_session.is_some() {
             labels::TEAM_RESPONSE_SAVED_FROM_CHAT
         } else {
             labels::TEAM_RESPONSE_YOURS
         };
-        rail = rail.child(
-            library::row(
-                ("team-response-entry", index),
+        if !entry.name.to_lowercase().contains(&query) && !meta.to_lowercase().contains(&query) {
+            cards.hidden(id.to_string());
+            continue;
+        }
+        matches += 1;
+        let target = cx.weak_entity();
+        let mark = gpui::svg().data(crate::components::YACH_MARK).size(gpui::rems(1.0)).text_color(cx.theme().green);
+        cards.push_with_action(id.to_string(), entry.name.clone(),
+            library::marked_card(
+                gpui::ElementId::Name(id.to_string().into()),
                 div().child(entry.name.clone()).into_any_element(),
                 meta,
                 state.selected == Some(id),
                 None,
+                (mark, entry.updated_at.checked_mul(1000)),
                 cx,
             )
             .on_click(cx.listener(move |page, _, window, cx| page.select_team_response(id, window, cx))),
+            move || {
+                let target = target.clone();
+                Button::new("team-response-delete").ghost().label(labels::TEAM_RESPONSE_DELETE)
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        let _ = target.update(cx, |page, cx| page.delete_team_response(id, cx));
+                    })
+            },
         );
     }
-    if state.entries.is_empty() && !state.loading && state.error.is_none() {
-        rail = rail.child(library::list_note(labels::TEAM_EMPTY, cx));
+    if matches == 0 && !state.loading && state.error.is_none() {
+        let note = if query.is_empty() { labels::TEAM_EMPTY } else { labels::LIBRARY_NO_MATCHES };
+        rail = rail.child(library::list_note(note, cx));
     }
+    let rail = page.render_library_cards(cards, rail, cx);
     let mut editor = div().flex_1().min_w_0().min_h_0().flex().flex_col().p_3();
     if state.loading {
         editor = editor.child(labels::TEAM_LOADING);
@@ -345,8 +389,8 @@ pub(super) fn render(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div
                     .child(labels::TEAM_RESPONSE_MESSAGE),
             )
             .child(
-                div().flex_1().min_h_0().child(
-                    Textarea::new(&form.message)
+                div().h(gpui::rems(20.0)).flex_none().child(
+                    Editor::new(&form.message)
                         .disabled(state.saving)
                         .w_full()
                         .h_full(),
@@ -360,7 +404,7 @@ pub(super) fn render(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div
                     .child(labels::team_response_source(&source.title)),
             );
         }
-        let mut footer = div()
+        let footer = div()
             .flex()
             .items_center()
             .gap_2()
@@ -372,7 +416,7 @@ pub(super) fn render(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div
                     .label(labels::TEAM_SAVE)
                     .primary()
                     .disabled(state.saving)
-                    .on_click(cx.listener(|page, _, _, cx| page.write_team_response(false, cx))),
+                    .on_click(cx.listener(|page, _, _, cx| page.write_team_response(cx))),
             )
             .child(
                 Button::new("team-response-discard")
@@ -388,19 +432,15 @@ pub(super) fn render(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div
                     })),
             )
             .child(div().flex_1());
-        if state.selected.is_some() {
-            footer = footer.child(
-                Button::new("team-response-delete")
-                    .label(labels::TEAM_RESPONSE_DELETE)
-                    .ghost()
-                    .text_color(cx.theme().danger)
-                    .disabled(state.saving)
-                    .on_click(cx.listener(|page, _, _, cx| page.write_team_response(true, cx))),
-            );
-        }
         editor = editor.child(fields).child(footer);
     } else {
         editor = editor.child(labels::TEAM_SELECT);
     }
-    library::frame(library::list("team-responses-scroll", rail, cx), editor, cx)
+    let create = library::new_button("team-response-new", labels::TEAM_RESPONSE_NEW)
+        .on_click(cx.listener(|page, _, window, cx| page.new_team_response(window, cx)));
+    library::frame(
+        library::sidebar("team-responses-scroll", labels::TEAM_RESPONSES, create, search, rail, cx),
+        library::detail("team-responses-detail", editor),
+        cx,
+    )
 }

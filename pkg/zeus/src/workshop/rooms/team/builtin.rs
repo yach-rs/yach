@@ -1,13 +1,13 @@
 use aves::bus::BusRpcContext;
 use gpui::{
-    Anchor, AnyWindowHandle, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div, px, relative,
+    AnyWindowHandle, AppContext as _, Context, Div, Entity, ParentElement as _,
+    Styled as _, Window, div, rems,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _,
+    ActiveTheme as _, Disableable as _,
     button::ButtonVariants as _,
     input::{Editor, EditorState},
-    popover::Popover,
+    text::TextView,
 };
 use serde::Deserialize;
 use serde_json::{from_value, json};
@@ -29,7 +29,6 @@ pub(super) struct BuiltinState {
     generation: u64,
     loading: bool,
     failed: bool,
-    choosing: bool,
     input: Option<Entity<EditorState>>,
     window: Option<AnyWindowHandle>,
     saving: bool,
@@ -362,54 +361,6 @@ pub(super) fn render(page: &WorkshopPage, selected: &LibraryEntry, cx: &mut Cont
             .any(|(kind, id, _)| *kind == selected.kind && *id == selected.id);
     let muted = cx.theme().muted_foreground;
     let border = cx.theme().border;
-    let provider_label = state
-        .provider
-        .as_deref()
-        .map(labels::team_provider)
-        .unwrap_or_else(|| labels::TEAM_PROVIDER_NONE.to_owned());
-    let target = cx.weak_entity();
-    let open_target = target.clone();
-    let options = state.providers.clone();
-    let current_provider = state.provider.clone();
-    let providers = Popover::new("team-provider-menu")
-        .anchor(Anchor::TopRight)
-        .open(state.choosing)
-        .on_open_change(move |open, _, cx| {
-            let _ = open_target.update(cx, |page, cx| {
-                page.team.builtin.choosing = *open;
-                cx.notify();
-            });
-        })
-        .trigger(
-            Button::new("team-provider")
-                .label(provider_label)
-                .outline()
-                .disabled(state.saving || state.provider.is_none()),
-        )
-        .overlay_closable(true)
-        .content(move |_, _, _| {
-            let mut menu = div().flex().flex_col().w(px(300.0));
-            for (index, provider) in options.iter().enumerate() {
-                let provider = provider.clone();
-                let target = target.clone();
-                menu = menu.child(
-                    Button::new(("team-provider-option", index))
-                        .w_full()
-                        .child(div().w_full().text_left().child(provider.clone()))
-                        .ghost()
-                        .selected(current_provider.as_ref() == Some(&provider))
-                        .on_click(move |_, _, cx| {
-                            let _ = target.update(cx, |page, cx| {
-                                page.team.builtin.provider = Some(provider.clone());
-                                page.team.builtin.choosing = false;
-                                page.refresh_builtin_providers(cx);
-                                cx.notify();
-                            });
-                        }),
-                );
-            }
-            menu.into_any_element()
-        });
     let header = div()
         .flex()
         .items_center()
@@ -423,14 +374,11 @@ pub(super) fn render(page: &WorkshopPage, selected: &LibraryEntry, cx: &mut Cont
                 .text_color(muted)
                 .child(theme::mono_text(selected.id.clone())),
         )
-        .child(div().text_color(muted).child(labels::TEAM_BUILT_IN))
-        .child(div().flex_1())
-        .child(providers);
+        .child(div().text_color(muted).child(labels::TEAM_BUILT_IN));
     let prompt = div()
         .flex()
         .flex_col()
         .min_h_0()
-        .h(relative(0.3))
         .gap_1()
         .py_2()
         .child(theme::ticket_heading(labels::TEAM_SYSTEM_PROMPT))
@@ -441,11 +389,7 @@ pub(super) fn render(page: &WorkshopPage, selected: &LibraryEntry, cx: &mut Cont
         )
         .child(
             div()
-                .id("team-builtin-prompt")
-                .min_h_0()
-                .flex_1()
-                .overflow_y_scroll()
-                .child(body(selected)),
+                .child(TextView::markdown("team-builtin-prompt", body(selected))),
         );
     let mut custom = div()
         .flex()
@@ -478,8 +422,8 @@ pub(super) fn render(page: &WorkshopPage, selected: &LibraryEntry, cx: &mut Cont
     if let Some(input) = &state.input {
         custom = custom.child(
             div()
-                .flex_1()
-                .min_h_0()
+                .h(rems(16.0))
+                .flex_none()
                 .child(Editor::new(input).h_full().disabled(!available)),
         );
     }

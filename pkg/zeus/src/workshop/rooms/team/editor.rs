@@ -436,7 +436,7 @@ pub(super) fn render(page: &WorkshopPage, selected: &LibraryEntry, cx: &mut Cont
     }
     if let Some(file) = form.files.get(form.active) {
         view = view.child(
-            div().flex_1().min_h_0().child(
+            div().h(gpui::rems(24.0)).flex_none().child(
                 Editor::new(&file.input)
                     .h_full()
                     .w_full()

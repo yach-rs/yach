@@ -33,6 +33,9 @@ pub(super) async fn dependency_reason(
         if entry.reopen_reason.is_some() {
             previous = None;
         }
+        if entry.definition.user_workspace() {
+            continue;
+        }
         let (Some(flow_id), Some(execution_id)) = (entry.child_flow_id, entry.execution_id) else {
             continue;
         };
@@ -188,6 +191,9 @@ pub(super) async fn read(
             Some(commit) => committed(commit.to_owned()).await,
             None => None,
         };
+        if entry.definition.user_workspace() {
+            return Ok((landed, None));
+        }
         let (Some(flow_id), Some(execution_id)) = (entry.child_flow_id, entry.execution_id) else {
             return Ok::<_, TicketError>((landed, None));
         };

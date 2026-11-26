@@ -27,9 +27,40 @@ const APPEARANCE_SECTION: &str = "appearance";
 const ASSISTANT_READING_SECTION: &str = "assistant_reading";
 const KEYBINDING_OVERRIDES_SECTION: &str = "keybinding_overrides";
 const SHELL_STATE_SECTION: &str = "shell_state";
+const WORKSHOP_ORDER_SECTION: &str = "workshop_order";
 const TERMINAL_SECTION: &str = "terminal";
 pub(crate) const NOTIFICATIONS_SECTION: &str = "notifications";
 static DESKTOP_SETTINGS_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static WORKSHOP_ORDER_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Machine-local positions for the Workshop libraries, keyed by their stable tab IDs.
+#[derive(Default, Deserialize, Serialize)]
+pub(crate) struct WorkshopOrderSettings {
+    #[serde(default)]
+    pub(crate) tabs: BTreeMap<String, Vec<String>>,
+}
+
+pub(crate) async fn read_workshop_order(bus: &BusRpcContext) -> Result<WorkshopOrderSettings, ConfigError> {
+    let result = dispatch_get_config_section(bus, GetConfigSectionInput {
+        section: WORKSHOP_ORDER_SECTION.to_owned(),
+    }).await?;
+    Ok(serde_json::from_value(result.value)?)
+}
+
+pub(crate) async fn save_workshop_order(
+    bus: &BusRpcContext,
+    tab: &str,
+    ids: Vec<String>,
+) -> Result<(), ConfigError> {
+    let _guard = WORKSHOP_ORDER_WRITE.lock().await;
+    let mut settings = read_workshop_order(bus).await?;
+    settings.tabs.insert(tab.to_owned(), ids);
+    dispatch_save_config_section(bus, SaveConfigSectionInput {
+        section: WORKSHOP_ORDER_SECTION.to_owned(),
+        value: serde_json::to_value(settings)?,
+    }).await?;
+    Ok(())
+}
 use hades::utils::config::{
     CHAT_PROVIDER_SECTION, CONTINUE_IN_SECTION, ChatProviderSettings, ContinueSettings, RECORD_RETENTION_SECTION,
     RecordRetentionSettings,
@@ -368,6 +399,9 @@ pub async fn register(
     service
         .register_section(RegisterSectionInput { registration })
         .await?;
+    service.register_section(RegisterSectionInput {
+        registration: SectionRegistration::new::<WorkshopOrderSettings>(WORKSHOP_ORDER_SECTION)?,
+    }).await?;
     let registration = SectionRegistration::new::<CapabilitySettings>(CAPABILITIES_SECTION)?;
     service
         .register_section(RegisterSectionInput { registration })

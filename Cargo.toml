@@ -22,10 +22,10 @@ zeus = { path = "pkg/zeus" }
 uranus = { path = "pkg/uranus" }
 
 # framework
-aves = { package = "aves", version = "=0.26.0" }
-corv = { package = "aves-corv", version = "=0.26.0" }
-kea = { package = "aves-kea", version = "=0.26.0" }
-tyto = { package = "aves-tyto", version = "=0.26.0" }
+aves = { package = "aves", version = "=0.27.0" }
+corv = { package = "aves-corv", version = "=0.27.0" }
+kea = { package = "aves-kea", version = "=0.27.0" }
+tyto = { package = "aves-tyto", version = "=0.27.0" }
 aves-utils = { git = "https://github.com/aves-rs/aves", tag = "v0.26.0" }
 
 # external

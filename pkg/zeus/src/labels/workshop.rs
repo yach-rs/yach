@@ -76,8 +76,9 @@ pub(crate) fn context_vault_total(count: &str) -> String {
 pub(crate) fn context_documents(count: &str) -> String {
     format!("{count} documents")
 }
-pub(crate) fn workbook_from_template(name: &str) -> String {
-    format!("{name} template")
+pub(crate) fn workbook_document_count(count: usize) -> String {
+    let noun = if count == 1 { "document" } else { "documents" };
+    format!("{count} {noun}")
 }
 pub(crate) const TERRAIN: &str = "Machines";
 pub(crate) const PHASES: &str = "Phases";
@@ -86,6 +87,25 @@ pub(crate) const MANAGE: &str = "Manage";
 pub(crate) const MANAGE_OPENING: &str = "Opening the researcher…";
 pub(crate) const MANAGE_RETRY: &str = "Try again";
 pub(crate) const TEAM_AGENTS: &str = "Agents";
+pub(crate) const LIBRARY_SEARCH: &str = "Search";
+pub(crate) const LIBRARY_NEW: &str = "New";
+pub(crate) const PHASES_FILTER_ALL: &str = "All";
+pub(crate) const PHASES_FILTER: &str = "Filter phases by state";
+pub(crate) const WORKBOOKS_SIDEBAR: &str = "Workbooks";
+pub(crate) const WORKBOOK_CUSTOM: &str = "Custom";
+pub(crate) const LIBRARY_NO_MATCHES: &str = "No matching items.";
+pub(crate) const LIBRARY_ORDER_FAILED: &str = "Could not load or save this list’s order.";
+pub(crate) const LIBRARY_CARD_ACTIONS: &str = "Item actions";
+pub(crate) const LIBRARY_MOVE_UP: &str = "Move up";
+pub(crate) const LIBRARY_MOVE_DOWN: &str = "Move down";
+
+pub(crate) fn library_date(millis: i64) -> Option<String> {
+    use chrono::{Datelike as _, Local};
+
+    let date = chrono::DateTime::from_timestamp_millis(millis)?.with_timezone(&Local);
+    let pattern = if date.year() == Local::now().year() { "%b %-d" } else { "%b %-d, %Y" };
+    Some(date.format(pattern).to_string())
+}
 pub(crate) const TEAM_TEAMS: &str = "Teams";
 pub(crate) const TEAM_NEW_GROUP: &str = "New team";
 pub(crate) const TEAM_CREATE_GROUP: &str = "Create team";
@@ -103,19 +123,25 @@ pub(crate) const TEAM_MODELS_UNAVAILABLE: &str = "The provider has not advertise
 pub(crate) const TEAM_CHANGE_FAILED: &str = "Could not update the team. Try again.";
 pub(crate) const TEAM_INSTALL_WARNINGS: &str = "Team updated, but some previous files could not be removed.";
 pub(crate) const TEAM_SKILLS: &str = "Skills";
-pub(crate) const TEAM_RESPONSES: &str = "Responses";
-pub(crate) const TEAM_RESPONSE_NEW: &str = "New response";
+pub(crate) const TEAM_RESPONSES: &str = "Commands";
+pub(crate) const TEAM_RESPONSE_NEW: &str = "New command";
 pub(crate) const TEAM_RESPONSE_MESSAGE: &str = "Message";
 pub(crate) const TEAM_RESPONSE_DESCRIPTION: &str = "Description (optional)";
 pub(crate) const TEAM_RESPONSE_DESCRIPTION_HINT: &str = "When to use this response";
 pub(crate) const TEAM_RESPONSE_DELETE: &str = "Delete";
 pub(crate) const TEAM_RESPONSE_NAME_BLANK: &str = "Enter a name.";
 pub(crate) const TEAM_RESPONSE_MESSAGE_BLANK: &str = "Enter a message.";
-pub(crate) const TEAM_RESPONSE_FAILED: &str = "Responses could not be loaded or saved. Try again.";
-pub(crate) const TEAM_RESPONSE_NOT_FOUND: &str = "This response no longer exists.";
-pub(crate) const TEAM_RESPONSE_INVALID: &str = "Response data is invalid.";
+pub(crate) const TEAM_RESPONSE_FAILED: &str = "Commands could not be loaded or saved. Try again.";
+pub(crate) const TEAM_RESPONSE_NOT_FOUND: &str = "This command no longer exists.";
+pub(crate) const TEAM_RESPONSE_INVALID: &str = "Command data is invalid.";
 pub(crate) const TEAM_IMPORT: &str = "Import from URL";
 pub(crate) const TEAM_NEW: &str = "New from markdown";
+pub(crate) const TEAM_NEW_AGENT: &str = "New Agent";
+pub(crate) const TEAM_NEW_SKILL: &str = "New Skill";
+pub(crate) const TEAM_FROM_SCRATCH: &str = "From Scratch";
+pub(crate) const TEAM_FROM_URL: &str = "From URL";
+pub(crate) const TEAM_REMOVE_ASSET: &str = "Remove";
+pub(crate) const TEAM_REMOVE_FAILED: &str = "Could not remove this item. Try again.";
 pub(crate) const TEAM_EMPTY: &str = "Nothing here yet.";
 pub(crate) const TEAM_SELECT: &str = "Choose an entry to view it.";
 pub(crate) const TEAM_INTAKE_KIND: &str = "Kind";
@@ -146,7 +172,6 @@ pub(crate) const TEAM_SYSTEM_PROMPT_NOTE: &str = "The built-in agent's instructi
 pub(crate) const TEAM_CUSTOMIZATIONS: &str = "Your customizations";
 pub(crate) const TEAM_SHARED_CUSTOMIZATIONS: &str =
     "Added to the end of the installed agent file, so providers sharing that file see it too";
-pub(crate) const TEAM_PROVIDER_NONE: &str = "No provider available";
 pub(crate) const TEAM_DISCARD: &str = "Discard";
 pub(crate) const TEAM_SESSION_NOTE: &str = "New sessions pick it up; running ones keep theirs.";
 pub(crate) const TEAM_PROVIDER_UNAVAILABLE: &str = "Not installed for this provider, or no provider is available.";
@@ -390,7 +415,6 @@ pub(crate) const STAGES_BRING_BODY: &str = "Tell the phase researcher how you sh
 pub(crate) const STAGES_BRING_HINT: &str =
     "e.g. “plan with me, then build, then run our CI in .github/workflows/ci.yml”";
 pub(crate) const STAGES_SEND: &str = "Send";
-pub(crate) const STAGES_OPEN_RESEARCHER_CHAT: &str = "Open researcher chat";
 pub(crate) const STAGES_STATE_LIVE: &str = "Live";
 pub(crate) const STAGES_STATE_DRAFT: &str = "Draft";
 pub(crate) const STAGES_STATE_DRAFTING: &str = "Drafting";

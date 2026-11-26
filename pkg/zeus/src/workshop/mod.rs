@@ -17,11 +17,13 @@ use gpui::{
     AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, button::ButtonVariants as _};
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _};
+use gpui_kit::component::input::{InputEvent, InputState};
 
 use crate::application::shell::services::DomainServices;
 use crate::chat::EmbeddedChatInputs;
 use crate::components::layout;
+use crate::components::library;
 use crate::components::project_store::ProjectStore;
 use hades::project::ProjectMachineKind;
 use hades::user::WorkshopRoom;
@@ -164,22 +166,6 @@ const TABS: [(&str, &str, TabIcon, WorkshopDestination); 13] = [
     ),
 ];
 
-/// The row above a tab's list holding only its actions, on the right; kept at button height when empty so every
-/// tab's list starts at the same place.
-pub(super) fn action_row(actions: Option<gpui::Div>) -> gpui::Div {
-    div()
-        .flex()
-        .items_center()
-        .justify_end()
-        .gap_2()
-        .min_h_8()
-        .children(actions.map(|actions| actions.flex().items_center().gap_2()))
-}
-
-fn is_phase_room(room: WorkshopRoom) -> bool {
-    matches!(room, WorkshopRoom::Stages | WorkshopRoom::Publication)
-}
-
 pub(crate) struct WorkshopPage {
     selection: WorkshopDestination,
     visible: bool,
@@ -200,6 +186,10 @@ pub(crate) struct WorkshopPage {
     tasks: tasks_room::TasksRoom,
     workbooks: Entity<workbooks_room::WorkbooksRoom>,
     team: rooms::TeamState,
+    library_searches: [Option<(Entity<InputState>, Subscription)>; TABS.len()],
+    order: Entity<library::OrderState>,
+    _order_events: Option<Subscription>,
+    _order_watch: Subscription,
 }
 
 impl EventEmitter<WorkshopPageEvent> for WorkshopPage {}
@@ -220,6 +210,9 @@ impl WorkshopPage {
             })
         });
         let context = cx.new(|_| context::WorkshopContext::new(domains.clone()));
+        let order = cx.new(|_| library::OrderState::default());
+        let order_watch = cx.observe(&order, |_, _, cx| cx.notify());
+        let order_events = domains.as_ref().map(|domains| Self::persist_library_order(&order, domains, cx));
         let context_events = cx.subscribe(&context, |_, _, event, cx| match event {
             context::WorkshopContextEvent::AskResearcher(text) => cx.emit(WorkshopPageEvent::SendResearcherMessage {
                 room: WorkshopRoom::Context,
@@ -247,11 +240,15 @@ impl WorkshopPage {
             stages: stages_room::StagesRoom::default(),
             tasks: Default::default(),
             workbooks: cx.new(|cx| {
-                let mut room = workbooks_room::WorkbooksRoom::new(domains.clone(), cx);
+                let mut room = workbooks_room::WorkbooksRoom::new(domains.clone(), order.clone(), cx);
                 room.refresh(cx);
                 room
             }),
             team: rooms::TeamState::default(),
+            library_searches: Default::default(),
+            order,
+            _order_events: order_events,
+            _order_watch: order_watch,
         };
         page.refresh_floor(cx);
         page.refresh_refined_projects(cx);
@@ -459,6 +456,7 @@ impl Render for WorkshopPage {
             && matches!(
                 self.selection,
                 WorkshopDestination::Manage
+                    | WorkshopDestination::Team(_)
                     | WorkshopDestination::Tasks(_)
                     | WorkshopDestination::Workbooks(_)
                     | WorkshopDestination::Researcher(WorkshopRoom::Stages)
@@ -557,27 +555,35 @@ impl WorkshopPage {
                         })),
                 );
         }
+        if matches!(
+            self.selection,
+            WorkshopDestination::Team(_) | WorkshopDestination::Tasks(_)
+                | WorkshopDestination::Researcher(WorkshopRoom::Stages | WorkshopRoom::Publication)
+        ) {
+            self.prepare_library_search(window, cx);
+        }
         match self.selection {
-            WorkshopDestination::Team(segment) => rooms::render_team(segment, self, cx),
+            WorkshopDestination::Team(segment) => {
+                if segment == TeamSegment::Teams {
+                    self.sync_team_model_selects(window, cx);
+                }
+                rooms::render_team(segment, self, cx)
+            }
             WorkshopDestination::Manage => self.render_manage(window, cx),
             WorkshopDestination::Tasks(segment) => {
-                let body = tasks_room::render_tasks_room(segment, self, cx);
-                let actions = tasks_room::tasks_actions(segment, self, cx);
-                self.phase_page(Some(actions), body, cx)
+                tasks_room::render_tasks_room(segment, self, cx)
             }
-            WorkshopDestination::Workbooks(segment) => {
-                let actions = self.workbook_actions(segment, cx);
-                let body = div()
+            WorkshopDestination::Workbooks(_) => {
+                div()
                     .flex_1()
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .child(self.workbooks.clone());
-                self.phase_page(Some(actions), body, cx)
+                    .child(self.workbooks.clone())
             }
             WorkshopDestination::Researcher(room) => {
                 let unlocked = self.unlocked_rooms[room_index(room)];
-                let body = if !unlocked {
+                if !unlocked {
                     div().child(labels::ROOM_LOCKED)
                 } else if room == WorkshopRoom::Stages {
                     self.render_stages_room(window, cx)
@@ -590,65 +596,30 @@ impl WorkshopPage {
                         .child(self.context.clone())
                 } else {
                     rooms::render(room, self, window, cx)
-                };
-                if !is_phase_room(room) {
-                    return body;
                 }
-                let actions = (unlocked && room == WorkshopRoom::Stages)
-                    .then(|| self.stages_actions(cx))
-                    .flatten();
-                self.phase_page(actions, body, cx)
             }
         }
     }
 
-    /// A Phases tab: its action row, then its body.
-    fn phase_page(&self, actions: Option<gpui::Div>, body: gpui::Div, _: &mut Context<Self>) -> gpui::Div {
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(action_row(actions))
-            .child(body)
+    fn prepare_library_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let slot = &mut self.library_searches[Self::tab_of(self.selection)];
+        if slot.is_none() {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(labels::LIBRARY_SEARCH));
+            let subscription = cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            });
+            *slot = Some((input, subscription));
+        }
     }
 
-    /// The workbook lenses' actions: New workbook for global workbooks; templates and New schema for ticket ones.
-    fn workbook_actions(&self, segment: WorkbookSegment, cx: &mut Context<Self>) -> gpui::Div {
-        let room = self.workbooks.clone();
-        let mut actions = div().flex().items_center().gap_2();
-        match segment {
-            WorkbookSegment::Global => {
-                actions = actions.child(
-                    Button::new("workbook-global-new")
-                        .label(labels::WORKBOOK_GLOBAL_NEW)
-                        .outline()
-                        .on_click(move |_, window, cx| room.update(cx, |room, cx| room.new_global(window, cx))),
-                );
-            }
-            WorkbookSegment::Ticket => {
-                for (index, template) in self.workbooks.read(cx).templates().iter().enumerate() {
-                    let name = template.name.clone();
-                    let room = room.clone();
-                    actions = actions.child(
-                        Button::new(("workbook-template", index))
-                            .label(labels::workbook_from_template(&template.name))
-                            .ghost()
-                            .on_click(move |_, window, cx| {
-                                room.update(cx, |room, cx| room.start_from_template(&name, window, cx))
-                            }),
-                    );
-                }
-                actions = actions.child(
-                    Button::new("workbook-schema-new")
-                        .label(labels::WORKBOOK_SCHEMA_NEW)
-                        .outline()
-                        .on_click(move |_, window, cx| room.update(cx, |room, cx| room.new_schema(window, cx))),
-                );
-            }
-        }
-        actions
+    fn library_search(&self) -> Option<&Entity<InputState>> {
+        self.library_searches[Self::tab_of(self.selection)].as_ref().map(|(input, _)| input)
+    }
+
+    fn render_library_cards(&self, cards: library::Cards, rows: gpui::Div, cx: &gpui::App) -> gpui::Div {
+        cards.render(rows, TABS[Self::tab_of(self.selection)].0, &self.order, cx)
     }
 
     /// Unlock all, shown while any room is locked; Sonya grants it from the app-level conversation.

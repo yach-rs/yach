@@ -82,6 +82,8 @@ impl YachUserInterface {
                             chat.next_tab(cx);
                         }
                         chat.focus_selected_composer(window, cx);
+                        // The new tab's input is drawn on the next frame; focus it again once it is.
+                        cx.on_next_frame(window, |chat, window, cx| chat.focus_selected_composer(window, cx));
                     });
                 }
             }
@@ -736,7 +738,11 @@ impl YachUserInterface {
                     shell.pending_chat_events.push(event.clone());
                     cx.notify();
                 }
-                TicketPageEvent::Dashboard => shell.select_workspace(Workspace::Dashboard, cx),
+                // A ticket page kept while another page shows (its ticket archived meanwhile) never navigates away.
+                TicketPageEvent::Dashboard if shell.workspace == Workspace::Ticket => {
+                    shell.select_workspace(Workspace::Dashboard, cx)
+                }
+                TicketPageEvent::Dashboard => {}
                 TicketPageEvent::ExecuteCommand(id, context) => {
                     shell
                         .pending_host_events

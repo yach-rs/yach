@@ -17,6 +17,7 @@ Owns the retained chat page, persistent conversation tabs, per-session composers
 - The inspector is read-only. Never send into a child session; the composer reserves, admits, starts and disposes through the bridge.
 - Yach sends no child cancel to inspectors. Disposal is the only child lifecycle operation from the parent.
 - Fixed dashboard tickets are fixture values. Chat must not require fixed messages or fake transcripts.
+- The build rail (`builds_rail.rs`) runs on the current running stage only. The rail's run list, run and read calls are privileged Ticket operations. The build catalog read is the public Workshop `listProjectBuilds`. Run output and live logs come from the Hermes build feed (`store.build_run`), not from a watcher in this folder. Do not add a local watcher or log reader.
 - Launch-limitation disclosure is presentation only. Render Corv's persisted facts as one icon; add no permission policy, fallback or enforcement.
 
 ## Tabs, close and remove

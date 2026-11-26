@@ -11,5 +11,6 @@ This folder holds the Workshop bus domain: trials, revisions, links and Bill evi
 - Bill evidence is verified from persisted associations and anchors only, and the award goes through `UserSudoService`.
 - Backend user-facing text lives in `pkg/hades/src/labels/`; UI text belongs to Zeus. Do not add inline display strings.
 - Stage task setup is a `StageTaskSetup` value inside stage definitions. Linking checks eligibility through the Tasks domain's public `checkTaskSetupEligibility` operation; never call its seam helpers from this folder.
+- Build payloads (`RoomPayload::Build`) are saved only through the privileged `saveBuild` path. Agent submission operations never accept them. A build's scope cannot change on save (`BuildScopeChanged`). Linked global builds follow their revision; project-scoped builds are never offered to another project. See [build management](../../../../docs/engineering/architecture/build-management.md).
 - Do not change sibling repositories (`../aves`, `../sluice`) from this folder.
 - Tests for the actor live in `actor/tests.rs`; run them with `direnv exec . make test`, which takes no selector, so run the full target.

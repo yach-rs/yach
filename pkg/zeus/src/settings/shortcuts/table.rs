@@ -104,7 +104,7 @@ fn render_loaded(view: &KeyboardShortcuts, cx: &mut Context<KeyboardShortcuts>) 
     div()
         .flex_1()
         .min_h(px(0.0))
-        .overflow_scrollbar()
+        .overflow_y_scrollbar()
         .child(
             div()
                 .min_w(px(TABLE_MIN_WIDTH))

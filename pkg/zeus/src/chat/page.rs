@@ -622,11 +622,9 @@ impl ChatPage {
         if self.read_only(id) || !self.session_attached(id) {
             return;
         }
-        if let Some(composer) = self.composers.get(&id) {
-            composer
-                .view
-                .update(cx, |composer, cx| composer.focus_input(window, cx));
-        }
+        // A tab not shown since launch has no input yet; make it now so it can take focus.
+        let composer = self.ensure_composer(id, window, cx);
+        composer.update(cx, |composer, cx| composer.focus_input(window, cx));
     }
 
     fn session_attached(&self, id: DiscussSessionId) -> bool {

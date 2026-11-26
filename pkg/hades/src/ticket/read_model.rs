@@ -895,6 +895,8 @@ fn blocked_reason(entry: &TicketEntry, landing: Option<&StageLandingState>) -> O
         return Some(LandingNote::HandoffPending);
     }
     match landing {
+        // A phase run in the project folder never lands; there is nothing to wait for.
+        Some(StageLandingState::NotLanded { .. }) if entry.definition.user_workspace() => None,
         Some(StageLandingState::NotLanded { reason }) => Some(
             reason
                 .clone()
@@ -1384,6 +1386,10 @@ fn has_failure(entry: &TicketEntry) -> bool {
     if entry.launch_failure.is_some() || entry.status == EntryStatus::LaunchFailed {
         return true;
     }
+    // A phase run in the project folder never lands, so its missing landing is not a failure.
+    if entry.definition.user_workspace() {
+        return false;
+    }
     entry.handoff_pending()
         || entry.sequence_state.as_ref().is_some_and(|state| {
             state.gate == GateEvaluation::Open && matches!(state.landing, StageLandingState::NotLanded { .. })
@@ -1516,6 +1522,26 @@ mod tests {
         assert_eq!(entry.landed_commit(), None);
         assert!(has_failure(&entry));
         assert!(blocked_reason(&entry, Some(&not_landed)).is_some());
+    }
+
+    #[test]
+    fn project_folder_stage_without_a_landing_is_not_a_failure() {
+        let mut entry = stage_entry(StageLandingState::NotLanded { reason: None }, false);
+        entry.definition = SequenceDefinition::Stage {
+            stage: crate::ticket::types::StageDefinition {
+                name: None,
+                child: ChildSource::Referenced {
+                    flow_id: FlowId(Uuid::nil()),
+                },
+                gate: crate::gate::GatePolicySelection::UserOpen,
+                task: Default::default(),
+                permission_set_ids: Vec::new(),
+                workspace: crate::ticket::types::StageWorkspace::User,
+                workbook: None,
+                global_workbooks: Vec::new(),
+            },
+        };
+        assert!(!has_failure(&entry));
     }
 
     #[test]

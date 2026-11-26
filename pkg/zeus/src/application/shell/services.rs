@@ -15,6 +15,7 @@ use hades::enclave::{EnclaveCredentialService, EnclaveManagementService};
 use hades::gate::GateSudoService;
 use hades::project::ProjectSudoService;
 use hades::publishing::PublishingSudoService;
+use hades::reviews::ReviewSudoService;
 use hades::ticket::TicketSudoService;
 use hades::user::UserSudoService;
 use hades::utils::credentials::{CredentialOwner, CredentialSupplyState};
@@ -42,6 +43,7 @@ pub(crate) struct DomainServices {
     pub(crate) project: Arc<dyn ProjectSudoService>,
     pub(crate) ticket: Arc<dyn TicketSudoService>,
     pub(crate) gate: Arc<dyn GateSudoService>,
+    pub(crate) reviews: Arc<dyn ReviewSudoService>,
     pub(crate) user: Arc<dyn UserSudoService>,
     pub(crate) discuss: Option<Arc<dyn DiscussStreamingService>>,
     pub(crate) workshop: Option<Arc<dyn WorkshopSudoService>>,
@@ -83,6 +85,7 @@ impl DomainServices {
             project: hades::project::unavailable_test_service(),
             ticket: hades::ticket::unavailable_test_service(),
             gate: hades::gate::unavailable_test_service(),
+            reviews: Arc::new(test_reviews::Unavailable),
             user: hades::user::unavailable_test_service(),
             discuss: None,
             workshop: None,
@@ -151,6 +154,7 @@ impl UserInterfaceInputs {
             project: application.project_sudo_service(),
             ticket: application.ticket_sudo_service(),
             gate: application.gate_sudo_service(),
+            reviews: application.reviews_sudo_service(),
             user: application.user_sudo_service(),
             discuss: Some(application.discuss_streaming_service()),
             workshop: Some(application.workshop_sudo_service()),
@@ -181,6 +185,41 @@ impl UserInterfaceInputs {
             credential_owner,
             credential_supply,
             config_dir,
+        }
+    }
+}
+
+#[cfg(test)]
+mod test_reviews {
+    use hades::reviews::{
+        DecideFindingAsUserInput, FinalizeReviewAsUserInput, FindingDecidedOutput, ReviewError, ReviewFinalizedOutput,
+        ReviewSudoService,
+    };
+    use std::{future::Future, pin::Pin};
+
+    pub(super) struct Unavailable;
+
+    impl ReviewSudoService for Unavailable {
+        fn decide_finding_as_user<'a, 'b>(
+            &'a self,
+            _: DecideFindingAsUserInput,
+        ) -> Pin<Box<dyn Future<Output = Result<FindingDecidedOutput, ReviewError>> + Send + 'b>>
+        where
+            'a: 'b,
+            Self: 'b,
+        {
+            Box::pin(async { Err(ReviewError::ChannelSend) })
+        }
+
+        fn finalize_review_as_user<'a, 'b>(
+            &'a self,
+            _: FinalizeReviewAsUserInput,
+        ) -> Pin<Box<dyn Future<Output = Result<ReviewFinalizedOutput, ReviewError>> + Send + 'b>>
+        where
+            'a: 'b,
+            Self: 'b,
+        {
+            Box::pin(async { Err(ReviewError::ChannelSend) })
         }
     }
 }

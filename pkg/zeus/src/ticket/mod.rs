@@ -12,6 +12,7 @@ pub(crate) mod just_do_it_commands;
 pub(crate) mod new_ticket;
 pub(crate) mod page;
 pub(crate) mod review;
+mod reviews;
 pub(crate) mod strip;
 pub(crate) mod tasks;
 pub(crate) mod ticket_share;

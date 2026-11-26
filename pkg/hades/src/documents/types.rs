@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use crate::labels::documents as labels;
 use crate::ticket::{TicketError, TicketId};
+pub use crate::utils::session_attribution::UnresolvedSessionClass;
 
 /// Identity of a workbook schema.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
@@ -164,19 +165,6 @@ pub struct TicketDocument {
 pub struct DocumentSnapshot {
     pub version: i64,
     pub content: String,
-}
-
-/// Session classes that cannot be resolved to a filing stage.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum UnresolvedSessionClass {
-    ReviewerFlowAgent,
-    WorkshopResearcher,
-    ProjectOrApplicationSonya,
-    TicketSonyaOutsideConversation,
-    /// Ad-hoc chats, delegated-harness subagents and flow agents with no recorded session mapping.
-    /// The delegation root files on behalf of delegated-harness subagents.
-    Unrecorded,
 }
 
 /// Failures of a documents operation.

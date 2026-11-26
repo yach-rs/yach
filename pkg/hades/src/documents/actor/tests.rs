@@ -617,17 +617,6 @@ async fn attributed_failure_broadcasts_change() {
 }
 
 #[test]
-fn flow_node_identity_is_rejected_before_ticket_resolution() {
-    assert!(matches!(
-        crate::documents::forwarder::reject_flow_node(true),
-        Err(DocumentsError::StageUnresolved(
-            crate::documents::UnresolvedSessionClass::ReviewerFlowAgent
-        ))
-    ));
-    assert!(crate::documents::forwarder::reject_flow_node(false).is_ok());
-}
-
-#[test]
 fn filing_rejects_archived_and_inactive_tickets() {
     use crate::documents::filing::guard_ticket;
     use crate::ticket::TicketState;
@@ -709,10 +698,11 @@ mod filing_forwarder_tests {
     };
 
     use super::filing_request;
-    use crate::documents::forwarder::{StageResolver, attribute_filing};
+    use crate::documents::forwarder::attribute_filing;
     use crate::documents::messages::DocumentsRequestPayload;
     use crate::documents::{DocumentsError, UnresolvedSessionClass};
-    use crate::ticket::{SessionStageResolution, TicketId};
+    use crate::ticket::{SessionStageResolution, TicketError, TicketId};
+    use crate::utils::session_attribution::StageResolver;
 
     const SESSION: &str = "00000000-0000-4000-8000-000000000001";
 
@@ -746,7 +736,7 @@ mod filing_forwarder_tests {
 
     #[async_trait::async_trait]
     impl StageResolver for Stages {
-        async fn resolve_stage(&self, session_id: DiscussSessionId) -> Result<SessionStageResolution, DocumentsError> {
+        async fn resolve_stage(&self, session_id: DiscussSessionId) -> Result<SessionStageResolution, TicketError> {
             assert_eq!(session_id.to_string(), SESSION);
             self.calls.fetch_add(1, Ordering::SeqCst);
             Ok(self.resolution.clone())
@@ -836,6 +826,30 @@ mod filing_forwarder_tests {
             Err(DocumentsError::IdentityResolution(DiscussError::SessionIdentityUnknown))
         ));
         assert_eq!(stages.calls.load(Ordering::SeqCst), 0);
+    }
+
+    struct FailedStages;
+
+    #[async_trait::async_trait]
+    impl StageResolver for FailedStages {
+        async fn resolve_stage(&self, _session_id: DiscussSessionId) -> Result<SessionStageResolution, TicketError> {
+            Err(TicketError::StageRequired)
+        }
+    }
+
+    #[tokio::test]
+    async fn resolver_transport_failure_keeps_documents_conversion() {
+        let result = attribute_filing(
+            filing_request("body", None, None),
+            projection(),
+            &identity(false),
+            &FailedStages,
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(DocumentsError::Ticket(TicketError::StageRequired))
+        ));
     }
 }
 

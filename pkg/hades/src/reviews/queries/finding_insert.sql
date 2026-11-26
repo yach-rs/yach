@@ -1,0 +1,1 @@
+INSERT INTO findings (id, review_id, actor_kind, actor_provider, actor_name, actor_session_id, title, expected, actual, impact, risk, evidence, position, requested_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)

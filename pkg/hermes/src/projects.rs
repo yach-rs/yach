@@ -25,6 +25,7 @@ use hades::project::{
     dispatch_get_project_canvas_context, dispatch_list_execution_records, dispatch_list_project_routines,
     dispatch_list_project_ticket_order, dispatch_list_projects, dispatch_read_project_checks,
 };
+use hades::reviews::ReviewBroadcast;
 use hades::tasks::TaskBroadcast;
 use hades::ticket::{
     GetTicketDetailInput, ListTicketViewsInput, TicketBroadcast, TicketDetail, TicketError, TicketId, TicketReadView,
@@ -599,7 +600,8 @@ impl SharedProjects {
         }
         match event {
             YachBroadcast::Task(TaskBroadcast::TasksChanged { ticket_id })
-            | YachBroadcast::Documents(DocumentsBroadcast::DocumentsChanged { ticket_id }) => {
+            | YachBroadcast::Documents(DocumentsBroadcast::DocumentsChanged { ticket_id })
+            | YachBroadcast::Reviews(ReviewBroadcast::ReviewsChanged { ticket_id }) => {
                 let project_id = {
                     let mut state = self.state();
                     Self::mark_queries(&mut state, Scope::Ticket, Some(&ticket_id.0));

@@ -7,6 +7,7 @@ pub mod gate;
 mod labels;
 pub mod project;
 pub mod publishing;
+pub mod reviews;
 pub mod tasks;
 pub mod ticket;
 pub mod user;

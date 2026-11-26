@@ -14,6 +14,7 @@ pub(crate) mod masthead;
 pub(crate) mod placement_chooser;
 pub(crate) mod project_store;
 mod provider_mark;
+pub(crate) mod reviews;
 mod rotation;
 pub(crate) mod sonya_bar;
 pub(crate) mod task_order;

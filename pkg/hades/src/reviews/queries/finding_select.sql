@@ -1,0 +1,1 @@
+SELECT review_id, actor_kind, actor_provider, actor_name, actor_session_id, title, expected, actual, impact, risk, evidence, remediation_task, revision_marker, requested_at, finalized_at FROM findings WHERE id = ?1

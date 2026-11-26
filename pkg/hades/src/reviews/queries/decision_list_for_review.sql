@@ -1,0 +1,1 @@
+SELECT d.finding_id, d.sequence, d.kind, d.actor_kind, d.actor_provider, d.actor_name, d.actor_session_id, d.reason, d.decided_at FROM decisions AS d JOIN findings AS f ON f.id = d.finding_id WHERE f.review_id = ?1 ORDER BY f.position, d.sequence;

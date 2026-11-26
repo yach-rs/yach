@@ -34,25 +34,25 @@ use {
     crate::application::theme::ticket_heading, crate::chat::composer::Composer, crate::chat::composer::ComposerEvent,
     crate::chat::fullscreen::FullscreenContent, crate::chat::fullscreen::FullscreenEvent,
     crate::chat::fullscreen::FullscreenView, crate::chat::reading::AssistantReadingView,
-    crate::chat::requests::RequestsEvent, crate::chat::requests::RequestsView, crate::chat::tasks_rail::TasksRail,
-    crate::chat::tool_rail::PanelClick, crate::chat::tool_rail::SubagentSide, crate::chat::tool_rail::SubagentSwitch,
-    crate::chat::tool_rail::render_panel, crate::chat::tool_rail::render_tool_details,
-    crate::chat::transcript::HistoryLoad, crate::chat::transcript::TranscriptAction,
-    crate::chat::transcript::TranscriptControls, crate::chat::transcript::TranscriptExpansion,
-    crate::chat::transcript::TranscriptInputs, crate::chat::transcript::TranscriptPane,
-    crate::chat::transcript::TranscriptUiAction, crate::chat::transcript::TranscriptUiHandler,
-    crate::chat::view_model::AcknowledgedUserTurn, crate::chat::view_model::AdvertisedCommand,
-    crate::chat::view_model::DispatchProjection, crate::chat::view_model::TranscriptItem,
-    crate::chat::view_model::TranscriptProjection, crate::chat::view_model::TurnIdentity,
-    crate::chat::workbook_rail::WorkbookRail, crate::commands::CommandContext, crate::components::Button,
-    crate::components::Destination, crate::components::layout::info_bar, crate::components::layout::page_header,
-    crate::components::marks::compact_track_window, crate::components::nav_button,
-    crate::components::project_store::ProjectStore, crate::labels::chat as labels,
-    crate::labels::tickets_commands as command_labels, crate::labels::tickets_ui as ticket_labels,
-    crate::labels::workshop as workshop_labels, crate::project::flyover::ProjectFlyover,
-    crate::project::flyover::ProjectFlyoverEvent, crate::settings::store::AssistantReadingSettings,
-    crate::ticket::TicketFlyover, crate::ticket::TicketFlyoverEvent, crate::ticket::TicketPageEvent,
-    crate::ticket::commands::gate_controls, crate::ticket::commands::stage_run,
+    crate::chat::requests::RequestsEvent, crate::chat::requests::RequestsView, crate::chat::reviews_rail::ReviewsRail,
+    crate::chat::tasks_rail::TasksRail, crate::chat::tool_rail::PanelClick, crate::chat::tool_rail::SubagentSide,
+    crate::chat::tool_rail::SubagentSwitch, crate::chat::tool_rail::render_panel,
+    crate::chat::tool_rail::render_tool_details, crate::chat::transcript::HistoryLoad,
+    crate::chat::transcript::TranscriptAction, crate::chat::transcript::TranscriptControls,
+    crate::chat::transcript::TranscriptExpansion, crate::chat::transcript::TranscriptInputs,
+    crate::chat::transcript::TranscriptPane, crate::chat::transcript::TranscriptUiAction,
+    crate::chat::transcript::TranscriptUiHandler, crate::chat::view_model::AcknowledgedUserTurn,
+    crate::chat::view_model::AdvertisedCommand, crate::chat::view_model::DispatchProjection,
+    crate::chat::view_model::TranscriptItem, crate::chat::view_model::TranscriptProjection,
+    crate::chat::view_model::TurnIdentity, crate::chat::workbook_rail::WorkbookRail, crate::commands::CommandContext,
+    crate::components::Button, crate::components::Destination, crate::components::layout::info_bar,
+    crate::components::layout::page_header, crate::components::marks::compact_track_window,
+    crate::components::nav_button, crate::components::project_store::ProjectStore, crate::labels::chat as labels,
+    crate::labels::reviews as reviews_labels, crate::labels::tickets_commands as command_labels,
+    crate::labels::tickets_ui as ticket_labels, crate::labels::workshop as workshop_labels,
+    crate::project::flyover::ProjectFlyover, crate::project::flyover::ProjectFlyoverEvent,
+    crate::settings::store::AssistantReadingSettings, crate::ticket::TicketFlyover, crate::ticket::TicketFlyoverEvent,
+    crate::ticket::TicketPageEvent, crate::ticket::commands::gate_controls, crate::ticket::commands::stage_run,
 };
 
 mod agent_menu;
@@ -75,6 +75,7 @@ const SIDEBAR_EDGE: f32 = 8.0;
 struct SessionSurface {
     tasks: HashMap<DiscussSessionId, Entity<TasksRail>>,
     workbooks: HashMap<DiscussSessionId, Entity<WorkbookRail>>,
+    reviews: HashMap<DiscussSessionId, Entity<ReviewsRail>>,
     bridge: DiscussBridge,
     runtime: Handle,
     requests: Option<Entity<RequestsView>>,
@@ -154,6 +155,7 @@ impl SessionSurface {
         Self {
             tasks: HashMap::new(),
             workbooks: HashMap::new(),
+            reviews: HashMap::new(),
             bridge,
             runtime,
             requests: None,
@@ -801,6 +803,7 @@ impl ChatPage {
         if let Some(id) = self.session_id {
             self.surface.tasks.remove(&id);
             self.surface.workbooks.remove(&id);
+            self.surface.reviews.remove(&id);
         }
         self.project_panel = None;
         self._project_panel_events = None;
@@ -988,6 +991,7 @@ impl ChatPage {
             let number = entry.stage_number;
             let name = stage.name.clone().unwrap_or_default();
             let workbook_ticket = ticket.clone();
+            let reviews_ticket = ticket.clone();
             let workbook_name = name.clone();
             let workbook = stage.workbook.clone();
             let workbook_globals = stage.global_workbooks.clone();
@@ -1043,6 +1047,23 @@ impl ChatPage {
                                         )
                                     });
                                     this.surface.workbooks.insert(session, rail);
+                                }
+                            }
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("chat-reviews-rail")
+                        .outline()
+                        .small()
+                        .label(reviews_labels::RAIL_BUTTON)
+                        .selected(self.surface.reviews.contains_key(&session))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.surface.reviews.remove(&session).is_none() {
+                                this.clear_sidebar_for_panel(cx);
+                                if let Some(domains) = this.workshop_domains.clone() {
+                                    let rail = cx.new(|cx| ReviewsRail::new(reviews_ticket.clone(), domains, cx));
+                                    this.surface.reviews.insert(session, rail);
                                 }
                             }
                             cx.notify();
@@ -1872,6 +1893,23 @@ impl ChatPage {
             });
             sidebar.push(render_panel(
                 workshop_labels::WORKBOOK_RAIL_TITLE,
+                None,
+                None,
+                close,
+                rail.clone().into_any_element(),
+                cx,
+            ));
+        }
+        if let Some(rail) = self.surface.reviews.get(&id) {
+            let weak = cx.weak_entity();
+            let close: PanelClick = Box::new(move |_, _, cx| {
+                let _ = weak.update(cx, |page, cx| {
+                    page.surface.reviews.remove(&id);
+                    cx.notify();
+                });
+            });
+            sidebar.push(render_panel(
+                reviews_labels::RAIL_TITLE,
                 None,
                 None,
                 close,

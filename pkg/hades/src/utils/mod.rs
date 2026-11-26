@@ -1,4 +1,5 @@
 pub(super) mod migrations;
+pub(crate) mod session_attribution;
 
 pub mod acp_registry;
 pub mod agents;

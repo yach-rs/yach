@@ -12,6 +12,7 @@ use gpui_kit::component::{
 use tokio::sync::watch;
 
 use super::context_wall::{ContextEvent, ContextWall};
+use super::reviews::TicketReviews;
 use super::tasks::TaskGraph;
 use super::upcoming_stages::UpcomingStages;
 
@@ -50,6 +51,7 @@ use {crate::settings::store::AssistantReadingSettings, crate::settings::store::W
 pub(crate) enum Tab {
     Flows,
     Context,
+    Reviews,
 }
 
 pub(crate) enum TicketPageEvent {
@@ -76,6 +78,7 @@ pub(crate) struct TicketPage {
     failed: bool,
     canvas: Entity<CanvasView>,
     context_wall: Entity<ContextWall>,
+    reviews: Option<Entity<TicketReviews>>,
     _context_events: Subscription,
     continuation: Entity<ContinueIn>,
     width: f64,
@@ -219,6 +222,7 @@ impl TicketPage {
                 let tab = match page.tab {
                     Tab::Flows => "Flows",
                     Tab::Context => "Context",
+                    Tab::Reviews => crate::labels::reviews::TAB_TITLE,
                 };
                 let surface = if page.surface == CanvasSurface::Flyover {
                     "ticket flyover"
@@ -250,6 +254,7 @@ impl TicketPage {
             failed: false,
             canvas,
             context_wall,
+            reviews: None,
             _context_events: context_events,
             continuation,
             width,
@@ -716,6 +721,9 @@ impl TicketPage {
             });
         }
         let panel_detail = detail.clone();
+        if let Some(reviews) = &page.reviews {
+            reviews.update(cx, |reviews, cx| reviews.set_archived(detail.archived, cx));
+        }
         page.upcoming.update(cx, |editor, cx| {
             editor.sync(&detail.view.ticket, detail.next_shape_revision, cx)
         });
@@ -842,7 +850,12 @@ impl TicketPage {
 
     /// Moves `step` tabs along, wrapping at either end (Ctrl+Tab, Ctrl+Shift+Tab).
     pub(crate) fn cycle_tab(&mut self, step: isize, cx: &mut Context<Self>) {
-        if let Some(tab) = crate::components::frame::cycled(&[Tab::Flows, Tab::Context], Some(&self.tab), step) {
+        let tabs: &[Tab] = if self.surface == CanvasSurface::Flyover {
+            &[Tab::Flows, Tab::Context]
+        } else {
+            &[Tab::Flows, Tab::Context, Tab::Reviews]
+        };
+        if let Some(tab) = crate::components::frame::cycled(tabs, Some(&self.tab), step) {
             self.open_tab(tab, cx);
             cx.notify();
         }
@@ -850,6 +863,11 @@ impl TicketPage {
 
     fn open_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.stage_rename = None;
+        if tab == Tab::Reviews && self.reviews.is_none() {
+            let archived = self.detail.as_ref().is_none_or(|detail| detail.archived);
+            self.reviews =
+                Some(cx.new(|cx| TicketReviews::new(self.ticket_id.clone(), self.domains.clone(), archived, cx)));
+        }
         self.tab = tab;
         self.sync_canvas(cx);
     }
@@ -1154,10 +1172,19 @@ impl Render for TicketPage {
                 labels::CONTEXT,
                 frame::TabIcon::Context,
             ),
+            (
+                Tab::Reviews,
+                "ticket-tab-reviews",
+                crate::labels::reviews::TAB_TITLE,
+                frame::TabIcon::Now,
+            ),
         ]
         .into_iter()
         .enumerate()
         {
+            if !page && tab == Tab::Reviews {
+                continue;
+            }
             tabs = tabs.child(
                 frame::tab_segment(id, label, icon, true, self.tab == tab, index == 0, cx)
                     .on_click(cx.listener(move |page, _, _, cx| page.open_tab(tab, cx))),
@@ -1517,6 +1544,17 @@ impl Render for TicketPage {
                     .w_full()
                     .overflow_y_scroll()
                     .child(self.context_wall.clone()),
+            );
+        }
+        if self.tab == Tab::Reviews {
+            return root.child(
+                div()
+                    .id("ticket-reviews-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .children(self.reviews.clone()),
             );
         }
         root.child(

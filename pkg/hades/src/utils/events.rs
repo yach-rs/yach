@@ -15,6 +15,7 @@ use crate::enclave::EnclaveBroadcast;
 use crate::gate::GateBroadcast;
 use crate::project::ProjectBroadcast;
 use crate::publishing::PublishingBroadcast;
+use crate::reviews::ReviewBroadcast;
 use crate::tasks::TaskBroadcast;
 use crate::ticket::TicketBroadcast;
 use crate::user::UserBroadcast;
@@ -51,6 +52,8 @@ pub enum YachBroadcast {
     Task(TaskBroadcast),
     /// Ticket document bundle changes.
     Documents(DocumentsBroadcast),
+    /// Ticket review changes.
+    Reviews(ReviewBroadcast),
     /// Per-user unlock changes.
     User(UserBroadcast),
     /// Local enclave root custody state changes.
@@ -153,6 +156,12 @@ impl From<TaskBroadcast> for YachBroadcast {
 impl From<DocumentsBroadcast> for YachBroadcast {
     fn from(event: DocumentsBroadcast) -> Self {
         Self::Documents(event)
+    }
+}
+
+impl From<ReviewBroadcast> for YachBroadcast {
+    fn from(event: ReviewBroadcast) -> Self {
+        Self::Reviews(event)
     }
 }
 

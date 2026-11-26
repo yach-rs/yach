@@ -32,6 +32,7 @@ use crate::enclave::EnclaveError;
 use crate::gate::GateError;
 use crate::project::ProjectError;
 use crate::publishing::PublishingError;
+use crate::reviews::ReviewError;
 use crate::tasks::TaskError;
 use crate::ticket::{TicketError, TicketStorageError};
 use crate::user::UserError;
@@ -113,6 +114,9 @@ pub enum YachError {
     /// A documents operation failed.
     #[error(transparent)]
     Documents(#[from] DocumentsError),
+    /// A reviews operation failed.
+    #[error(transparent)]
+    Reviews(#[from] ReviewError),
     /// A User operation failed.
     #[error(transparent)]
     User(#[from] UserError),
@@ -189,6 +193,7 @@ pub(crate) fn client_error_details(error: &YachError) -> Value {
         YachError::Ticket(error) => ("ticket", error.rpc_code()),
         YachError::Task(error) => ("ticket_tasks", error.rpc_code()),
         YachError::Documents(error) => ("documents", error.rpc_code()),
+        YachError::Reviews(error) => ("ticket_reviews", error.rpc_code()),
         YachError::User(error) => ("user", error.rpc_code()),
         YachError::Workshop(error) => ("workshop", error.rpc_code()),
         YachError::Enclave(error) => ("enclave", error.rpc_code()),

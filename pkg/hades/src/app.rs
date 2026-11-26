@@ -42,6 +42,7 @@ use crate::project::{
     ProjectDomain, ProjectSudoService, ensure_sonya_project, project_operation_descriptors_with_root_error,
 };
 use crate::publishing::{PublishingDomain, PublishingSudoService, publishing_operation_descriptors_with_root_error};
+use crate::reviews::{ReviewDomain, ReviewSudoService, review_operation_descriptors_with_root_error};
 use crate::tasks::{TaskDomain, task_operation_descriptors_with_root_error};
 use crate::ticket::{ProjectId, TicketDomain, TicketSudoService, ticket_operation_descriptors_with_root_error};
 use crate::user::{LocalSonyaProjectId, UserDomain, UserSudoService, user_operation_descriptors_with_root_error};
@@ -221,6 +222,8 @@ static TASK_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, Y
     LazyLock::new(task_operation_descriptors_with_root_error::<YachError>);
 static DOCUMENTS_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
     LazyLock::new(documents_operation_descriptors_with_root_error::<YachError>);
+static REVIEW_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
+    LazyLock::new(review_operation_descriptors_with_root_error::<YachError>);
 fn domains() -> Vec<DomainDescriptor<EventBus<YachBroadcast>>> {
     vec![
         // aves core domains
@@ -239,6 +242,7 @@ fn domains() -> Vec<DomainDescriptor<EventBus<YachBroadcast>>> {
         DomainDescriptor::for_domain::<GateDomain>("gate"),
         DomainDescriptor::for_domain::<TaskDomain>("ticket_tasks"),
         DomainDescriptor::for_domain::<DocumentsDomain>("documents"),
+        DomainDescriptor::for_domain::<ReviewDomain>("ticket_reviews"),
         DomainDescriptor::for_domain::<UserDomain>("user"),
         DomainDescriptor::for_domain::<EnclaveDomain>("enclave"),
         DomainDescriptor::for_domain::<PublishingDomain>("publishing"),
@@ -264,6 +268,7 @@ fn agent_publications() -> Vec<DomainPublication<BusRpcContext, YachError>> {
         ("yach workshop", "workshop", WORKSHOP_OPERATIONS.as_slice()),
         ("yach tasks", "ticket_tasks", TASK_OPERATIONS.as_slice()),
         ("yach documents", "documents", DOCUMENTS_OPERATIONS.as_slice()),
+        ("yach reviews", "ticket_reviews", REVIEW_OPERATIONS.as_slice()),
         ("yach user", "user", USER_OPERATIONS.as_slice()),
         ("yach scripts", "scripts", &[]),
     ]
@@ -287,6 +292,7 @@ fn remote_operations() -> Vec<&'static [RequestOperationDescriptor<BusRpcContext
             } else if domain.route_slug == "workshop"
                 || domain.route_slug == "ticket_tasks"
                 || domain.route_slug == "documents"
+                || domain.route_slug == "ticket_reviews"
             {
                 &[]
             } else {
@@ -563,6 +569,14 @@ impl YachBackend {
             .expect("Discuss streaming service must be published")
     }
 
+    /// Returns the user-only review decision service.
+    pub fn reviews_sudo_service(&self) -> Arc<dyn ReviewSudoService> {
+        self.runtime
+            .service_reader::<dyn ReviewSudoService>()
+            .get()
+            .expect("Review sudo service must be published")
+    }
+
     /// Returns the runtime-owned enclave root-custody management service.
     pub fn enclave_management_service(&self) -> Arc<dyn EnclaveManagementService> {
         self.runtime
@@ -607,6 +621,30 @@ async fn disabled_listener(protocol: &'static str) -> Result<(), BusControlError
 #[cfg(test)]
 mod tests {
     use super::{agent_publications, remote_operations};
+
+    #[test]
+    fn reviews_are_published_locally_but_not_remotely() {
+        let publications = agent_publications();
+        let index = publications
+            .iter()
+            .position(|domain| domain.route_slug == "ticket_reviews")
+            .unwrap();
+        let reviews = &publications[index];
+        assert_eq!(reviews.server_name, "yach reviews");
+        assert!(!reviews.operations.is_empty());
+        let remote = remote_operations();
+        assert!(remote[index].is_empty());
+        for operation in reviews.operations {
+            assert!(
+                remote
+                    .iter()
+                    .flat_map(|operations| operations.iter())
+                    .all(|other| other.qualified_operation != operation.qualified_operation),
+                "{} must not be remotely published",
+                operation.qualified_operation
+            );
+        }
+    }
 
     #[test]
     fn local_creation_is_available_but_directory_authority_is_not_remote() {

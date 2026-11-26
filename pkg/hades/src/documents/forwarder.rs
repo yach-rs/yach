@@ -1,40 +1,12 @@
 use aves::auth::AuthProjection;
 use aves::bus::BusRpcContext;
 use aves::runtime::ServiceReader;
-use corv::{DiscussIdentityService, DiscussSessionId, ResolveSessionIdentityInput};
+use corv::DiscussIdentityService;
 use tokio::sync::mpsc;
 
 use super::messages::{DocumentsRequest, DocumentsRequestPayload};
-use super::types::{DocumentsError, FilingAttribution, UnresolvedSessionClass};
-use crate::ticket::{ResolveSessionStageInput, SessionStageResolution, dispatch_resolve_session_stage};
-
-pub(super) fn reject_flow_node(is_flow_node: bool) -> Result<(), DocumentsError> {
-    if is_flow_node {
-        Err(DocumentsError::StageUnresolved(
-            UnresolvedSessionClass::ReviewerFlowAgent,
-        ))
-    } else {
-        Ok(())
-    }
-}
-
-/// Resolves a verified session without depending on Ticket's implementation.
-#[async_trait::async_trait]
-pub(super) trait StageResolver: Send + Sync {
-    async fn resolve_stage(&self, session_id: DiscussSessionId) -> Result<SessionStageResolution, DocumentsError>;
-}
-
-#[async_trait::async_trait]
-impl StageResolver for BusRpcContext {
-    async fn resolve_stage(&self, session_id: DiscussSessionId) -> Result<SessionStageResolution, DocumentsError> {
-        Ok(
-            dispatch_resolve_session_stage(self, ResolveSessionStageInput { session_id })
-                .await
-                .map_err(DocumentsError::from)?
-                .resolution,
-        )
-    }
-}
+use super::types::{DocumentsError, FilingAttribution};
+use crate::utils::session_attribution::{SessionBindingError, StageResolver, resolve_session_binding};
 
 /// Attribute only after both the verified identity and its stage have resolved.
 pub(super) async fn attribute_filing(
@@ -43,31 +15,22 @@ pub(super) async fn attribute_filing(
     identity: &ServiceReader<dyn DiscussIdentityService>,
     stages: &impl StageResolver,
 ) -> Result<DocumentsRequestPayload, DocumentsError> {
-    let service = identity.get().ok_or(DocumentsError::ChannelReceive)?;
-    let resolved = service
-        .resolve_session_identity(ResolveSessionIdentityInput {
-            issuer: projection.issuer,
-            subject: projection.sub,
-        })
+    let binding = resolve_session_binding(projection, identity, stages)
         .await
-        .map_err(DocumentsError::IdentityResolution)?;
-    reject_flow_node(resolved.node_execution_id.is_some())?;
-    let session_id = resolved.discuss_session_id;
-    let (ticket_id, stage_number) = match stages.resolve_stage(session_id).await? {
-        SessionStageResolution::Resolved {
-            ticket_id,
-            stage_number,
-        } => (ticket_id, stage_number),
-        SessionStageResolution::Absent { class } => return Err(DocumentsError::StageUnresolved(class)),
-    };
+        .map_err(|error| match error {
+            SessionBindingError::IdentityUnavailable => DocumentsError::ChannelReceive,
+            SessionBindingError::IdentityResolution(error) => DocumentsError::IdentityResolution(error),
+            SessionBindingError::Unresolved(class) => DocumentsError::StageUnresolved(class),
+            SessionBindingError::Resolver(error) => DocumentsError::from(error),
+        })?;
     Ok(DocumentsRequestPayload::AttributedFiling {
         payload: Box::new(payload),
         attribution: FilingAttribution {
-            ticket_id,
-            stage_number,
-            session_id: session_id.to_string(),
-            provider: resolved.agent_provider,
-            agent: resolved.agent_name,
+            ticket_id: binding.ticket_id,
+            stage_number: binding.stage_number,
+            session_id: binding.session_id.to_string(),
+            provider: binding.agent_provider,
+            agent: binding.agent_name,
         },
     })
 }

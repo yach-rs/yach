@@ -104,11 +104,15 @@ impl ChatPage {
         domains: &DomainServices,
         cx: &mut Context<Self>,
     ) -> Self {
-        let bridge_watch = watch_bridge_with(&bridge, cx, |page, cx| page.bridge_changed(cx));
+        let bridge_watch = watch_bridge_with(&bridge, cx, |page, cx| {
+            page.bridge_changed(cx);
+            page.advance_moment(cx);
+        });
         let project_store =
             ProjectStore::global(cx).map(|store| cx.observe(&store, |page: &mut Self, _, cx| page.read_sessions(cx)));
         let tickets_unit = ProjectStore::watch_tickets(cx, |page: &mut Self, cx| {
             page.sync_ticket_links(cx);
+            page.advance_moment(cx);
             cx.notify();
         });
         // The store holds the session list and announces when it may have changed.
@@ -203,6 +207,7 @@ impl ChatPage {
             _ticket_panel_events: None,
             approving: None,
             approve_error: None,
+            approve_moment: None,
             _bridge_watch: bridge_watch,
             _project_store: project_store,
             _tickets_unit: tickets_unit,
@@ -488,6 +493,7 @@ impl ChatPage {
                         Err(error) => SessionListLoad::Failed(Arc::new(error)),
                     };
                     this.restore_selected_tab(cx);
+                    this.advance_moment(cx);
                     if let Some(id) = this.requested_session.take() {
                         if let Some(session) = this.session_info(id).cloned() {
                             this.select_session(session, cx);

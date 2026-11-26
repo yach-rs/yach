@@ -56,6 +56,7 @@ use {
 };
 
 mod agent_menu;
+mod approve_moment;
 mod header;
 mod input_area;
 mod lifecycle;
@@ -449,6 +450,8 @@ pub(crate) struct ChatPage {
     approving: Option<TicketId>,
     /// Why the about bar's last Approve for this ticket did not go through.
     approve_error: Option<(TicketId, &'static str)>,
+    /// The band's moment after a successful Approve.
+    approve_moment: Option<approve_moment::ApproveMoment>,
 }
 
 /// Whether the shown session's connection to its provider is up.
@@ -1088,6 +1091,7 @@ impl ChatPage {
         };
         self.approving = Some(ticket.clone());
         self.approve_error = None;
+        let shown = self.session_id;
         let id = ticket.clone();
         let spawned = domains.runtime.clone().spawn(async move {
             // A fresh read: the approval must not rest on a held ticket.
@@ -1125,7 +1129,8 @@ impl ChatPage {
                     run,
                 })
                 .await
-                .map_err(|_| command_labels::DECISION_FAILED)
+                .map_err(|_| command_labels::DECISION_FAILED)?;
+            Ok(detail.view.clone())
         });
         cx.spawn(async move |weak, cx| {
             let result = spawned
@@ -1133,7 +1138,14 @@ impl ChatPage {
                 .unwrap_or(Err(command_labels::DECISION_FAILED));
             let _ = weak.update(cx, |this, cx| {
                 this.approving = None;
-                this.approve_error = result.err().map(|reason| (ticket, reason));
+                match result {
+                    Ok(view) => {
+                        if let Some(shown) = shown {
+                            this.begin_moment(&view, stage, shown, cx);
+                        }
+                    }
+                    Err(reason) => this.approve_error = Some((ticket, reason)),
+                }
                 cx.notify();
             });
         })
@@ -2204,9 +2216,13 @@ impl Render for ChatPage {
         } else if self.requested_session.is_some() {
             page = page.child(labels::SESSIONS_LOADING);
         } else if let Some(id) = self.session_id.filter(|_| !self.selecting_provider) {
-            let (session, detached) = self.render_session(id, window, cx);
-            page = page.child(session);
-            sidebar = detached;
+            if let Some(band) = self.moment_band(id, window, cx) {
+                page = page.child(band);
+            } else {
+                let (session, detached) = self.render_session(id, window, cx);
+                page = page.child(session);
+                sidebar = detached;
+            }
         } else {
             page = match &self.providers {
                 ProviderLoad::Loading => page.child(labels::PROVIDERS_LOADING),

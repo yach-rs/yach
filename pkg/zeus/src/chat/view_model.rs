@@ -1326,16 +1326,33 @@ impl TranscriptProjection {
         speaker: Speaker,
         parts: Vec<MessagePart>,
     ) {
+        // Only the newest turn may continue: once another speaker's turn follows a still-streaming turn (a
+        // message sent while background work kept the agent's turn open), new text starts below it.
+        let live = |turn: &Turn| {
+            matches!(&turn.identity, TurnIdentity::Live { session: owner, generation: epoch, .. } if *owner == session && *epoch == generation)
+        };
         let turn = self.items.iter_mut().rev().find_map(|item| match item {
-            TranscriptItem::Turn(turn) if turn.speaker == speaker && turn.lifecycle == TurnLifecycle::Streaming
-                && matches!(&turn.identity, TurnIdentity::Live { session: owner, generation: epoch, .. } if *owner == session && *epoch == generation) => Some(turn),
+            TranscriptItem::Turn(turn) => Some(turn),
             _ => None,
         });
-        if let Some(turn) = turn {
+        let continues = turn
+            .as_ref()
+            .is_some_and(|turn| turn.speaker == speaker && turn.lifecycle == TurnLifecycle::Streaming && live(turn));
+        if let Some(turn) = turn.filter(|_| continues) {
             for part in parts {
                 append_part(&mut turn.parts, part);
             }
         } else {
+            // An earlier turn of this speaker left streaming above the new one ends where it stopped.
+            for item in &mut self.items {
+                if let TranscriptItem::Turn(turn) = item
+                    && turn.speaker == speaker
+                    && turn.lifecycle == TurnLifecycle::Streaming
+                    && live(turn)
+                {
+                    turn.lifecycle = TurnLifecycle::Complete;
+                }
+            }
             self.push(TranscriptItem::Turn(Turn {
                 identity: TurnIdentity::Live {
                     session,
@@ -2780,6 +2797,46 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn reply_after_a_message_sent_during_an_open_turn_appears_below_it() {
+        let session = DiscussSessionId::new();
+        let chunk = |kind: &str, text: &str| {
+            event(
+                session,
+                "session/update",
+                serde_json::json!({"sessionUpdate":kind,"content":{"type":"text","text":text}}),
+            )
+        };
+        let mut projection = TranscriptProjection::default();
+        projection.consume_snapshot(
+            session,
+            0,
+            0,
+            0,
+            &[
+                chunk("agent_message_chunk", "working"),
+                chunk("user_message_chunk", "steer"),
+                chunk("agent_message_chunk", "reply"),
+            ],
+        );
+        let turns: Vec<_> = projection
+            .items()
+            .iter()
+            .filter_map(|item| match item {
+                TranscriptItem::Turn(turn) => Some((turn.speaker, turn_plain_text(turn), turn.lifecycle)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            turns,
+            [
+                (Speaker::Assistant, Some("working".to_owned()), TurnLifecycle::Complete),
+                (Speaker::User, Some("steer".to_owned()), TurnLifecycle::Streaming),
+                (Speaker::Assistant, Some("reply".to_owned()), TurnLifecycle::Streaming),
+            ]
+        );
     }
 
     #[test]

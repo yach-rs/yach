@@ -4575,6 +4575,8 @@ impl Actor {
             ProjectRequestPayload::ListMachineRemovals => Ok(ProjectResponse::MachineRemovalsListed {
                 removals: removal::statuses(&self.config_dir).await?,
             }),
+            // The request forwarder releases the startup work; the actor has nothing to start.
+            ProjectRequestPayload::StartRuntime => Ok(ProjectResponse::RuntimeStarted),
             ProjectRequestPayload::ListRotationDeliveries => Ok(ProjectResponse::RotationDeliveriesListed {
                 pending_peers: rotation_delivery::pending(&self.config_dir)
                     .await?

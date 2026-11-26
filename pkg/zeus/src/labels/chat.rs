@@ -21,6 +21,42 @@ pub(crate) fn subagents_working(count: usize) -> String {
     }
 }
 
+pub(crate) const MOMENT_DISMISS: &str = "Dismiss";
+pub(crate) const MOMENT_CLOSE_TAB: &str = "Close tab";
+pub(crate) const MOMENT_STEP_GATE: &str = "Opening the gate";
+pub(crate) const MOMENT_STEP_PHASE: &str = "Starting the phase";
+pub(crate) const MOMENT_STEP_SESSION: &str = "Starting the session";
+pub(crate) const MOMENT_LAUNCH_FAILED: &str = "The next phase couldn’t start.";
+
+/// The celebration's title when the approved gate was the ticket's last.
+pub(crate) fn moment_done(ticket: &str) -> String {
+    format!("{ticket} is done.")
+}
+
+/// The celebration's title while an automated phase runs.
+pub(crate) fn moment_working(phase: &str) -> String {
+    format!("Bill is working on {phase}.")
+}
+
+/// The filling yak's title while the next phase starts.
+pub(crate) fn moment_getting_ready(phase: &str) -> String {
+    format!("Getting {phase} ready")
+}
+
+/// The step the yak is on, as the line under the title.
+pub(crate) fn moment_step_line(step: &str) -> String {
+    format!("{step}…")
+}
+
+/// The quiet line under a finished ticket's title.
+pub(crate) fn moment_phases(count: usize) -> String {
+    if count == 1 {
+        "1 phase".to_owned()
+    } else {
+        format!("{count} phases")
+    }
+}
+
 pub(crate) fn subagent_status_unknown(name: &str) -> String {
     format!("{name}: status unknown")
 }

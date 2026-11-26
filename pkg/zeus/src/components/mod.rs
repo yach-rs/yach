@@ -11,6 +11,7 @@ pub(crate) mod library;
 pub(crate) mod machine_row;
 pub(crate) mod marks;
 pub(crate) mod masthead;
+pub(crate) mod moment;
 pub(crate) mod placement_chooser;
 pub(crate) mod project_store;
 mod provider_mark;
@@ -23,7 +24,7 @@ pub(crate) mod workbook_editor;
 
 pub(crate) use app_spinner::{AppSpinner, YACH_MARK};
 pub(crate) use back_button::{Destination, nav_button};
-pub(crate) use bill_art::bill_art_path;
+pub(crate) use bill_art::{BILL_SCENES, bill_art_path};
 pub(crate) use docs_browser::{DocsBrowser, DocsBrowserEvent, DocsLoad, WorkbookPicker};
 
 pub(crate) use gpui_kit::component::Icon;

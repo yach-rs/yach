@@ -2,6 +2,22 @@ use std::path::{Path, PathBuf};
 
 use hades::user::BillScene;
 
+/// Every scene an earned Bill can show; Welcome is reserved for the first Bill.
+pub(crate) const BILL_SCENES: [BillScene; 12] = [
+    BillScene::Cache,
+    BillScene::Cleanup,
+    BillScene::Debugging,
+    BillScene::Dependency,
+    BillScene::Friday,
+    BillScene::Localhost,
+    BillScene::Meeting,
+    BillScene::Prototype,
+    BillScene::Rebase,
+    BillScene::Review,
+    BillScene::Standup,
+    BillScene::Tests,
+];
+
 pub(crate) fn bill_art_path(scene: BillScene) -> PathBuf {
     let filename = match scene {
         BillScene::Welcome => "bill-welcome.png",
@@ -20,6 +36,6 @@ pub(crate) fn bill_art_path(scene: BillScene) -> PathBuf {
     };
 
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("pkg/content/logos/bill")
+        .join("../content/logos/bill")
         .join(filename)
 }

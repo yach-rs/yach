@@ -475,6 +475,34 @@ async fn dynamic_writes_validate_identity_payload_dependencies_and_broadcast() {
 }
 
 #[tokio::test]
+async fn correction_preserves_identity_and_locks_when_its_own_stage_starts() {
+    let (_dir, actor, _events) = setup().await;
+    seed(&actor).await;
+    let schema = schema(&actor).await;
+    attach_schema(&actor, &schema).await;
+    attach(&actor, 2, &StageTaskSetup::Dynamic { schema_id: schema.id }).await;
+    let plan = read_stage(&actor, 2).await.plan.unwrap().plan_id;
+    let first = actor.add_stage_task(add_input(2, plan)).await.unwrap();
+    let second = actor.add_stage_task(add_input(2, plan)).await.unwrap();
+    let db = open_local_db(&actor.config_dir).await.unwrap();
+    let conn = connect_database(&db).await.unwrap();
+    let start = "UPDATE ticket_stages SET status = '\"running\"' WHERE ticket_id = 'ticket' AND stage_number = ?1";
+    conn.execute(start, (1_i64,)).await.unwrap();
+    let corrected = actor.write_task(first.id, Some("Corrected".into()), None, Some(vec![second.id]), false).await.unwrap();
+    assert_eq!(corrected.id, first.id);
+    assert_eq!(corrected.title, "Corrected");
+    assert_eq!(corrected.payload, first.payload);
+    assert!(matches!(actor.write_task(second.id, Some("Rejected".into()), None, Some(vec![first.id]), false).await, Err(TaskError::DependencyNotAllowed)));
+    let stage = read_stage(&actor, 2).await;
+    assert_eq!(stage.dependencies.len(), 1);
+    assert_eq!(stage.tasks.iter().find(|t| t.id == second.id).unwrap().title, second.title);
+    conn.execute(start, (2_i64,)).await.unwrap();
+    for payload_only in [false, true] {
+        assert!(matches!(actor.write_task(first.id, None, Some(payload()), None, payload_only).await, Err(TaskError::StageNotEnabled)));
+    }
+}
+
+#[tokio::test]
 async fn runtime_rejects_affixed_add_and_inactive_or_archived_writes() {
     let (_dir, actor, _events) = setup().await;
     seed(&actor).await;

@@ -262,6 +262,9 @@ pub enum ProjectRequestPayload {
     #[privileged(reason = "Only local settings may inspect rotation delivery progress")]
     #[serde(skip)]
     ListRotationDeliveries,
+    #[privileged(reason = "Project's startup work begins only when the runtime starts the domain")]
+    #[serde(skip)]
+    StartRuntime,
     #[operation(name = "applyMachineUnbinding", kind = "mutation", response = MachineUnbindingAppliedOutput, response_variant = "MachineUnbindingApplied")]
     ApplyMachineUnbinding { unbinding: SignedBody<MachineUnbound> },
     #[operation(name = "applyRotatedCertificates", kind = "mutation", response = RotatedCertificatesAppliedOutput, response_variant = "RotatedCertificatesApplied")]
@@ -895,6 +898,7 @@ mod responses {
         RotationDeliveriesListed {
             pending_peers: Vec<String>,
         },
+        RuntimeStarted,
         PairingBundleRead {
             bundle: PairingBundle,
         },
@@ -1110,7 +1114,7 @@ pub use responses::{
     ProjectsListedOutput, PublicationContextReadOutput, PublicationRecordsReadOutput, ReceivedStoriesListedOutput,
     ReceivedStoryDeletedOutput, ReceivedStoryNoticeDismissedOutput, ReceivedStoryNoticesListedOutput,
     ReceivedStoryOpenedOutput, RecordDependencyCheckedOutput, RepositoryPackPublishedOutput,
-    ResearcherProjectEnsuredOutput, RotatedCertificatesAppliedOutput, RotationDeliveriesListedOutput,
+    ResearcherProjectEnsuredOutput, RotatedCertificatesAppliedOutput, RotationDeliveriesListedOutput, RuntimeStartedOutput,
     ShareGrantSetOutput, SharedRecipientEnvelopeReadOutput, SharedStoriesListedOutput, SharedStoryOpenedOutput,
     SharingAcceptanceSubmittedOutput, SharingAcceptancesListedOutput, SharingChainPolicySetOutput,
     SharingDecisionDeliveredOutput, SharingIdentityReadOutput, SharingInvitationDeliveredOutput,

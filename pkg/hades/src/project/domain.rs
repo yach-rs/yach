@@ -1,6 +1,8 @@
 use aves::auth::{AuthProjection, MachineIssuerId};
-use aves::bus::EventBus;
-use aves::runtime::{ConstructionFacade, DomainCallbacks, DomainDescriptorFactory, DomainFuture};
+use aves::bus::{BusRpcContext, EventBus};
+use aves::runtime::{
+    ConstructionFacade, DomainCallbacks, DomainDescriptorFactory, DomainFuture, dispatch_lifecycle_request,
+};
 use aves::utils::errors::SharedInfraError;
 
 use crate::utils::events::YachBroadcast;
@@ -57,6 +59,7 @@ use super::messages::{
     PublicationRecordsReadOutput, ReadPublicationContextInput, ReadPublicationRecordsInput,
 };
 use super::messages::{ProjectPrivilegedSetProjectVaultRoot, ProjectVaultRootSetOutput, SetProjectVaultRootInput};
+use super::messages::{ProjectPrivilegedStartRuntime, RuntimeStartedOutput, StartRuntimeInput};
 use super::types::ProjectError;
 
 /// Marker for Yach's project and handed-over repository domain.
@@ -84,6 +87,7 @@ aves::domain! {
         StartMachineRemoval => MachineRemovalStarted,
         ListMachineRemovals => MachineRemovalsListed,
         ListRotationDeliveries => RotationDeliveriesListed,
+        StartRuntime => RuntimeStarted,
         HandOffProjectTask => ProjectTaskHandedOff,
         LaunchDelegatedStage => DelegationUpdated,
         LaunchDelegatedTrial => DelegationUpdated,
@@ -220,8 +224,17 @@ where
         }
         DomainCallbacks {
             new: construct,
-            start: |_| Box::pin(async {}),
+            start: |context| Box::pin(start(context)),
             stop: |_| Box::pin(async {}),
         }
     }
+}
+
+/// Releases Project's startup work, which sends on the bus, once every domain is registered.
+async fn start(context: BusRpcContext) {
+    let _ = dispatch_lifecycle_request::<ProjectDomain, _, _, _>(context, |reply_to| ProjectRequest {
+        reply_to,
+        payload: ProjectRequestPayload::StartRuntime,
+    })
+    .await;
 }

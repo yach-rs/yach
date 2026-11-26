@@ -78,7 +78,8 @@ pub use session::{SessionDriver, SessionStageResolution};
 pub use storage_error::TicketStorageError;
 pub use types::TicketEntry;
 pub use types::{
-    ApprovalBehavior, ChildSource, EntryStatus, FinishedStage, InteractiveConfig, ProjectId, PublicationPin,
+    ApprovalBehavior, ChildSource, EntryStatus, FinishedStage, InteractiveConfig, InteractiveSessionState, ProjectId,
+    PublicationPin,
     SequenceDefinition, StageDefinition, StageWorkspace, Ticket, TicketError, TicketId, TicketState,
     WorkshopProvenance,
 };

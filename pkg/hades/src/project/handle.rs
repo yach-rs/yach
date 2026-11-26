@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::enclave::{EnclaveBroadcast, EnclaveManagementService, EnclaveRootSigningService, ReadRotationBundleInput};
 use crate::gate::GateSudoService;
@@ -36,10 +36,15 @@ async fn forward_project_requests(
     mut requests: mpsc::Receiver<(ProjectRequest, AuthProjection)>,
     forwarded: mpsc::Sender<(ProjectRequest, AuthProjection)>,
     actor: mpsc::Sender<ProjectRequest>,
+    started: watch::Sender<bool>,
 ) {
     while let Some((request, projection)) = requests.recv().await {
         let ProjectRequest { payload, reply_to } = request;
         match payload {
+            ProjectRequestPayload::StartRuntime => {
+                started.send_replace(true);
+                let _ = reply_to.send(Ok(super::messages::ProjectResponse::RuntimeStarted));
+            }
             ProjectRequestPayload::RespondToSharingInvitation {
                 notice_key,
                 expected_revision,
@@ -68,6 +73,15 @@ async fn forward_project_requests(
             }
         }
     }
+}
+
+/// Runs `work` once the runtime has started the domain; it never runs if the domain is torn down first.
+fn after_start(mut started: watch::Receiver<bool>, work: impl Future<Output = ()> + Send + 'static) {
+    tokio::spawn(async move {
+        if started.wait_for(|started| *started).await.is_ok() {
+            work.await;
+        }
+    });
 }
 
 /// Captures optional peer inputs without assuming the Machine service is installed.
@@ -110,31 +124,31 @@ where
         hook.set_ticket_reader(tickets.clone());
         hook.set_execution_chain(context.clone(), machine_signing.clone(), enclave.clone());
     }
+    // Startup work sends on the bus, so it waits for `start`, when every domain is registered.
+    let (started_tx, started) = watch::channel(false);
     if let Some(peer) = peer.clone() {
         let config = config_dir.clone();
         let bus = context.clone();
-        tokio::spawn(async move {
+        after_start(started.clone(), async move {
             if let Err(error) = super::routine_handoff::retry_pending(&config, &bus, &peer).await {
                 tracing::warn!(%error, "task handoff startup recovery deferred");
             }
         });
     }
-    tokio::spawn(super::delegation::results::recover(
-        config_dir.clone(),
-        context.clone(),
-        peer.clone(),
-    ));
-    tokio::spawn(super::shared_records::reconcile(
-        config_dir.clone(),
-        context.clone(),
-        peer.clone(),
-    ));
+    after_start(
+        started.clone(),
+        super::delegation::results::recover(config_dir.clone(), context.clone(), peer.clone()),
+    );
+    after_start(
+        started.clone(),
+        super::shared_records::reconcile(config_dir.clone(), context.clone(), peer.clone()),
+    );
     {
         let config = config_dir.clone();
         let bus = context.clone();
         let machine_signing = machine_signing.clone();
         let peer = peer.clone();
-        tokio::spawn(async move {
+        after_start(started.clone(), async move {
             if let Err(error) =
                 super::rotation_delivery::retry_pending(&config, &bus, &machine_signing, peer.as_ref()).await
             {
@@ -145,12 +159,10 @@ where
     let flow_events = facade.bus_mut().subscribe();
     let rotation_events = facade.bus_mut().subscribe();
     let sharing_events = facade.bus_mut().subscribe();
-    tokio::spawn(reconcile_rotations(
-        config_dir.clone(),
-        context.clone(),
-        enclave.clone(),
-        rotation_events,
-    ));
+    after_start(
+        started.clone(),
+        reconcile_rotations(config_dir.clone(), context.clone(), enclave.clone(), rotation_events),
+    );
     let channels = facade
         .bus_mut()
         .register::<ProjectDomain, ProjectRequest, ProjectBroadcast>();
@@ -160,14 +172,18 @@ where
         channels.requests_rx,
         forwarded_requests,
         actor_tasks.clone(),
+        started_tx,
     ));
     let (actor_broadcast_tx, actor_broadcast_rx) = mpsc::channel(DEFAULT_BUFFER_SIZE);
-    tokio::spawn(discover_shared_stories(
-        config_dir.clone(),
-        context.clone(),
-        sharing_events,
-        actor_broadcast_tx.clone(),
-    ));
+    after_start(
+        started.clone(),
+        discover_shared_stories(
+            config_dir.clone(),
+            context.clone(),
+            sharing_events,
+            actor_broadcast_tx.clone(),
+        ),
+    );
     tokio::spawn(refresh_scheduled_projects(
         config_dir.clone(),
         flow_events,
@@ -190,15 +206,18 @@ where
                 peer: peer.clone(),
                 broadcasts: actor_broadcast_tx.clone(),
             };
-            tokio::spawn(run_landing_worker_with_results(
-                hook,
-                landing_rx,
-                result_rx,
-                disable_rx,
-                context.clone(),
-                config_dir.clone(),
-                Some(removal),
-            ));
+            after_start(
+                started.clone(),
+                run_landing_worker_with_results(
+                    hook,
+                    landing_rx,
+                    result_rx,
+                    disable_rx,
+                    context.clone(),
+                    config_dir.clone(),
+                    Some(removal),
+                ),
+            );
         }
         None => {
             let config = config_dir.clone();
@@ -207,7 +226,7 @@ where
             let machine_signing = machine_signing.clone();
             let peer = peer.clone();
             let broadcasts = actor_broadcast_tx.clone();
-            tokio::spawn(async move {
+            after_start(started.clone(), async move {
                 let mut retry = tokio::time::interval(std::time::Duration::from_secs(30));
                 loop {
                     retry.tick().await;

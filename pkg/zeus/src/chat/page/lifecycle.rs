@@ -25,7 +25,7 @@ use hades::{
     utils::acp_registry,
     utils::config::{
         ChatProviderSettings, load_chat_provider_settings, load_last_chat_provider, load_provider_image_dirs,
-        remove_chat_session_settings, save_provider_agent, save_provider_model_effort,
+        remove_chat_session_settings, save_provider_agent, save_provider_agent_model, save_provider_model_effort,
     },
 };
 use hermes::{BridgeError, DiscussBridge, Scope};
@@ -204,6 +204,7 @@ impl ChatPage {
             project_panel: None,
             _project_panel_events: None,
             ticket_panel: None,
+            sidebar_shown: false,
             _ticket_panel_events: None,
             approving: None,
             approve_error: None,
@@ -1181,6 +1182,22 @@ impl ChatPage {
                 && option.options.iter().any(|choice| choice.value == *value))
             .then(|| (option.id.clone(), value.clone()))
         });
+        // The model this agent last ran on, while the provider still offers it.
+        let model = || {
+            let agent = options
+                .iter()
+                .find(|option| Some(option.id.as_str()) == agent_id)?;
+            let value = pending
+                .settings
+                .provider_agent_models
+                .get(&pending.provider)?
+                .get(&agent.value)?;
+            let option = options.iter().find(|option| is_model(option))?;
+            (!pending.attempted.contains(&option.id)
+                && option.value != *value
+                && option.options.iter().any(|choice| choice.value == *value))
+            .then(|| (option.id.clone(), value.clone()))
+        };
         let effort = || {
             let model = options.iter().find(|option| is_model(option))?;
             let remembered = pending
@@ -1197,7 +1214,7 @@ impl ChatPage {
                 .then(|| (option.id.clone(), value.clone()))
             })
         };
-        if let Some((option, value)) = agent.or_else(effort) {
+        if let Some((option, value)) = agent.or_else(model).or_else(effort) {
             if let Some(pending) = self.pending_new_defaults.get_mut(&id) {
                 pending.attempted.insert(option.clone());
                 pending.in_flight = Some((option.clone(), value.clone()));
@@ -1353,6 +1370,10 @@ impl ChatPage {
             .iter()
             .find(|option| is_model(option))
             .map(|option| option.value.clone());
+        let current_agent = options
+            .iter()
+            .find(|option| Some(&option.id) == agent_id.as_ref())
+            .map(|option| option.value.clone());
         let chosen_id = config_id.clone();
         let chosen_value = value.clone();
         let restoring_defaults = restoring_session_agent || self.pending_new_defaults.contains_key(&id);
@@ -1406,6 +1427,14 @@ impl ChatPage {
                         save_provider_agent(&bus, &provider, id, &save_value)
                             .await
                             .is_err()
+                    } else if model_change {
+                        if let Some(agent) = current_agent {
+                            save_provider_agent_model(&bus, &provider, &agent, &save_value)
+                                .await
+                                .is_err()
+                        } else {
+                            false
+                        }
                     } else if effort {
                         if let Some(model) = save_model {
                             save_provider_model_effort(&bus, &provider, &model, &save_id, &save_value)
@@ -1505,7 +1534,22 @@ impl ChatPage {
                             let options = this.options.options.clone().unwrap_or_default();
                             let runtime = this.runtime.clone();
                             let task = runtime.spawn(async move {
-                                if model_change && !preference_failed {
+                                if agent && !restoring_defaults && !preference_failed {
+                                    // A switched-to agent resumes the model it last ran on.
+                                    load_chat_provider_settings(&bus)
+                                        .await
+                                        .ok()
+                                        .and_then(|settings| {
+                                            let value = settings
+                                                .provider_agent_models
+                                                .get(&provider)?
+                                                .get(&chosen_value)?;
+                                            let option = options.iter().find(|option| is_model(option))?;
+                                            (option.value != *value
+                                                && option.options.iter().any(|choice| choice.value == *value))
+                                            .then(|| (option.id.clone(), value.clone()))
+                                        })
+                                } else if model_change && !preference_failed {
                                     load_chat_provider_settings(&bus)
                                         .await
                                         .ok()

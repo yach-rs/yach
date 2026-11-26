@@ -9,9 +9,11 @@ use gpui_kit::component::{
 
 use crate::application::shell::services::DomainServices;
 use crate::commands::CommandContext;
+use crate::components::frame::cycled;
 use crate::components::layout;
 use crate::components::{Input, InputEvent, InputState, WindowExt as _};
 use hades::project::{AttachProjectTaskInput, dispatch_attach_project_routine};
+use hades::ticket::TicketId;
 use hades::user::{UserState, WorkshopRoom};
 use {crate::components::Button, crate::labels::project_view as labels, crate::labels::workshop as workshop_labels};
 use {
@@ -191,6 +193,49 @@ impl Render for NewRoutine {
 }
 
 impl ProjectView {
+    /// The ticket rows the Work tab shows, in their order.
+    fn shown_ticket_ids(&self) -> Vec<TicketId> {
+        let Some(rows) = &self.rows else {
+            return Vec::new();
+        };
+        self.order
+            .iter()
+            .filter(|id| {
+                rows.iter()
+                    .any(|row| row.view.ticket.id == **id && self.filter.matches_ticket(&row.view))
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Moves the keyboard selection `step` rows along the Work tab's tickets.
+    pub(crate) fn move_ticket_selection(&mut self, step: isize, cx: &mut Context<Self>) {
+        if self.current_tab() != ProjectTab::Changes {
+            return;
+        }
+        self.selected_ticket = cycled(&self.shown_ticket_ids(), self.selected_ticket.as_ref(), step);
+        cx.notify();
+    }
+
+    /// Opens the selected ticket's page, or its flyover when `flyover` is set.
+    pub(crate) fn open_selected_ticket(&mut self, flyover: bool, cx: &mut Context<Self>) {
+        if self.current_tab() != ProjectTab::Changes {
+            return;
+        }
+        let Some(id) = self
+            .selected_ticket
+            .clone()
+            .filter(|id| self.shown_ticket_ids().contains(id))
+        else {
+            return;
+        };
+        cx.emit(if flyover {
+            ProjectViewEvent::OpenTicket(id)
+        } else {
+            ProjectViewEvent::OpenTicketPage(id)
+        });
+    }
+
     pub(super) fn open_new_routine(&self, window: &mut Window, cx: &mut Context<Self>) {
         if window.has_active_dialog(cx) {
             return;

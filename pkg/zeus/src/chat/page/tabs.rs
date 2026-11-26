@@ -199,6 +199,13 @@ impl ChatPage {
         cx.notify();
     }
 
+    /// Ctrl+W: closes the shown conversation's tab; the conversation itself stays open with its provider.
+    pub(crate) fn close_current_tab(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.tabs.settings.selected_tab.or(self.session_id) {
+            self.close_tab(id, cx);
+        }
+    }
+
     /// Puts `new` in `old`'s place and shows it, as if `old` were closed and `new` opened from the ticket.
     pub(super) fn replace_tab(&mut self, old: DiscussSessionId, new: DiscussSessionId, cx: &mut Context<Self>) {
         if self.tabs.loaded {

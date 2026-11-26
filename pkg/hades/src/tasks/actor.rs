@@ -187,11 +187,20 @@ impl TaskActor {
                 Ok(TaskResponse::StageTaskRead { detail })
             }
             TaskRequestPayload::SetTaskPayload { task_id, payload } => {
-                let task = self.write_task(task_id, None, Some(payload), None, true).await?;
+                let task = self
+                    .write_task(task_id, None, Some(payload), None, true)
+                    .await?;
                 Ok(TaskResponse::TaskPayloadSet { task })
             }
-            TaskRequestPayload::EditTask { task_id, title, payload, depends_on } => {
-                let task = self.write_task(task_id, title, payload, depends_on, false).await?;
+            TaskRequestPayload::EditTask {
+                task_id,
+                title,
+                payload,
+                depends_on,
+            } => {
+                let task = self
+                    .write_task(task_id, title, payload, depends_on, false)
+                    .await?;
                 Ok(TaskResponse::TaskEdited { task })
             }
             TaskRequestPayload::CountWorkbookReferences { workbook_id } => {

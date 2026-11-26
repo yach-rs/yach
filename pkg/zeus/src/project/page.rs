@@ -176,6 +176,8 @@ pub(crate) struct ProjectView {
     pub(crate) terrain_details: bool,
     manage_details: bool,
     filter: FlowsFilter,
+    /// The ticket row the keyboard selection is on.
+    selected_ticket: Option<TicketId>,
     pub(crate) order: Vec<TicketId>,
     pub(crate) controls: HashMap<TicketId, Entity<ContinueIn>>,
     pub(crate) focus: HashMap<TicketId, FocusHandle>,
@@ -349,6 +351,7 @@ impl ProjectView {
             terrain_details: false,
             manage_details: false,
             filter: FlowsFilter::All,
+            selected_ticket: None,
             order: Vec::new(),
             controls: HashMap::new(),
             focus: HashMap::new(),
@@ -1086,6 +1089,9 @@ impl ProjectView {
             .h(px(50.0))
             .border_b_1()
             .border_color(cx.theme().border)
+            .when(self.selected_ticket.as_ref() == Some(id), |row| {
+                row.bg(cx.theme().secondary)
+            })
             .cursor_pointer()
             .on_drop(cx.listener(move |view, drag: &TicketDrag, _, cx| view.move_before(&drag.id, &target, cx)))
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(ProjectViewEvent::OpenTicket(open.clone()))))

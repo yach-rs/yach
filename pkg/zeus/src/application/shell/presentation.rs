@@ -9,12 +9,12 @@ use super::view::{FirstTouchScreen, LaunchStep, YachUserInterface};
 use super::workspace::Workspace;
 use crate::app::queue_desktop_action;
 use crate::application::theme::{code_text, ticket_heading};
+use crate::components::YACH_MARK;
 use crate::components::layout::PAGE_PADDING;
+use crate::components::moment::{StepFailure, StepState, step_screen};
 use crate::labels::tickets_ui as labels;
 use crate::labels::{first_touch, palette};
 use crate::utils::desktop_action::DesktopAction;
-use crate::components::YACH_MARK;
-use crate::components::moment::{StepFailure, StepState, step_screen};
 use {crate::components::Button, crate::labels::shortcuts};
 
 /// Terminal keeps a small inset of its own so its text never touches the window edge.

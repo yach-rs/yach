@@ -1328,9 +1328,7 @@ impl TranscriptProjection {
     ) {
         // Only the newest turn may continue: once another speaker's turn follows a still-streaming turn (a
         // message sent while background work kept the agent's turn open), new text starts below it.
-        let live = |turn: &Turn| {
-            matches!(&turn.identity, TurnIdentity::Live { session: owner, generation: epoch, .. } if *owner == session && *epoch == generation)
-        };
+        let live = |turn: &Turn| matches!(&turn.identity, TurnIdentity::Live { session: owner, generation: epoch, .. } if *owner == session && *epoch == generation);
         let turn = self.items.iter_mut().rev().find_map(|item| match item {
             TranscriptItem::Turn(turn) => Some(turn),
             _ => None,
@@ -2825,7 +2823,7 @@ mod tests {
             .items()
             .iter()
             .filter_map(|item| match item {
-                TranscriptItem::Turn(turn) => Some((turn.speaker, turn_plain_text(turn), turn.lifecycle)),
+                TranscriptItem::Turn(turn) => Some((turn.speaker, turn_plain_text(turn), turn.lifecycle.clone())),
                 _ => None,
             })
             .collect();

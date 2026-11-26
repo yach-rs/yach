@@ -66,6 +66,72 @@ impl YachUserInterface {
         self.cycle_page_tab(-1, window, cx);
     }
 
+    /// Up/Down and J/K: moves the ticket selection on the dashboard or the project page.
+    pub(crate) fn move_ticket_selection(&mut self, step: isize, cx: &mut Context<Self>) {
+        if self.overlays.read(cx).has_overlay() {
+            return;
+        }
+        match self.workspace {
+            Workspace::Dashboard => self
+                .dashboard
+                .update(cx, |dashboard, cx| dashboard.move_ticket_selection(step, cx)),
+            Workspace::Project => {
+                if let Some(view) = &self.project_view {
+                    view.update(cx, |view, cx| view.move_ticket_selection(step, cx));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Enter opens the selected ticket's page; Shift+Enter its flyover.
+    pub(crate) fn open_selected_ticket(&mut self, flyover: bool, cx: &mut Context<Self>) {
+        if self.overlays.read(cx).has_overlay() {
+            return;
+        }
+        match self.workspace {
+            Workspace::Dashboard => self
+                .dashboard
+                .update(cx, |dashboard, cx| dashboard.open_selected_ticket(flyover, cx)),
+            Workspace::Project => {
+                if let Some(view) = &self.project_view {
+                    view.update(cx, |view, cx| view.open_selected_ticket(flyover, cx));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Opens the project of the dashboard's selected project tab.
+    pub(crate) fn open_selected_project(&mut self, cx: &mut Context<Self>) {
+        if self.workspace == Workspace::Dashboard {
+            self.dashboard
+                .update(cx, |dashboard, cx| dashboard.open_selected_project(cx));
+        }
+    }
+
+    /// Closes the Chat page's shown tab, then focuses the tab shown in its place.
+    pub(crate) fn close_chat_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace == Workspace::Chat
+            && !self.overlays.read(cx).has_overlay()
+            && let Some(chat) = &self.chat
+        {
+            chat.update(cx, |chat, cx| {
+                chat.close_current_tab(cx);
+                cx.on_next_frame(window, |chat, window, cx| chat.focus_selected_composer(window, cx));
+            });
+        }
+    }
+
+    /// Switches the shown work conversation to its next agent.
+    pub(crate) fn cycle_chat_agent(&mut self, step: isize, cx: &mut Context<Self>) {
+        if self.workspace == Workspace::Chat
+            && let Some(chat) = &self.chat
+        {
+            chat.update(cx, |chat, cx| chat.cycle_agent(step, cx));
+        }
+    }
+
     /// Ctrl+Tab and Ctrl+Shift+Tab: moves along the current page's own tabs; pages without tabs ignore them.
     fn cycle_page_tab(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         if self.overlays.read(cx).has_overlay() {

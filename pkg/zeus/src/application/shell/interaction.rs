@@ -2,6 +2,7 @@ use gpui::{Context, Div, Window};
 use linkme::distributed_slice;
 
 use super::app_row::WorkspaceChoice;
+use super::workspace::Workspace as ShellWorkspace;
 use crate::app::queue_desktop_action;
 use crate::application::shell::YachUserInterface;
 use crate::commands::{
@@ -527,3 +528,144 @@ impl Command for BackToProject {
         install_handler::<Self>(root, cx)
     }
 }
+
+/// A keyboard command over the shown page: its id, label, scope, default and alternate keys, and what it does.
+macro_rules! page_command {
+    (
+        $name:ident, $registration:ident, $id:literal, $label:ident, $scope:expr, $shortcut:literal, $alternate:expr,
+        |$shell:ident, $window:ident, $cx:ident| $body:expr
+    ) => {
+        #[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
+        #[action(namespace = yach, no_json)]
+        struct $name;
+
+        #[distributed_slice(COMMANDS)]
+        static $registration: &dyn Command = &$name;
+
+        impl Command for $name {
+            fn id(&self) -> &'static str {
+                $id
+            }
+            fn label(&self) -> &'static str {
+                palette_labels::$label
+            }
+            fn scope(&self) -> CommandScope {
+                $scope
+            }
+            fn default_shortcut(&self) -> Option<&'static str> {
+                Some($shortcut)
+            }
+            fn alternate_shortcut(&self) -> Option<&'static str> {
+                $alternate
+            }
+            fn menu(&self) -> Option<MenuPlacement> {
+                None
+            }
+            fn execute(
+                &self,
+                $shell: &mut YachUserInterface,
+                _: CommandContext,
+                $window: &mut Window,
+                $cx: &mut Context<YachUserInterface>,
+            ) {
+                $body
+            }
+            fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
+                install_handler::<Self>(root, cx)
+            }
+        }
+    };
+}
+
+const TICKET_LISTS: CommandScope = CommandScope::Workspaces(&[Workspace::Dashboard, Workspace::Project]);
+
+page_command!(
+    NextTicket,
+    NEXT_TICKET,
+    "yach.ticket-list.next",
+    NEXT_TICKET,
+    TICKET_LISTS,
+    "down",
+    Some("j"),
+    |shell, _window, cx| shell.move_ticket_selection(1, cx)
+);
+page_command!(
+    PreviousTicket,
+    PREVIOUS_TICKET,
+    "yach.ticket-list.previous",
+    PREVIOUS_TICKET,
+    TICKET_LISTS,
+    "up",
+    Some("k"),
+    |shell, _window, cx| shell.move_ticket_selection(-1, cx)
+);
+page_command!(
+    OpenSelectedTicket,
+    OPEN_SELECTED_TICKET,
+    "yach.ticket-list.open",
+    OPEN_SELECTED_TICKET,
+    TICKET_LISTS,
+    "enter",
+    None,
+    |shell, _window, cx| shell.open_selected_ticket(false, cx)
+);
+page_command!(
+    OpenSelectedTicketFlyover,
+    OPEN_SELECTED_TICKET_FLYOVER,
+    "yach.ticket-list.open-flyover",
+    OPEN_SELECTED_TICKET_FLYOVER,
+    TICKET_LISTS,
+    "shift-enter",
+    None,
+    |shell, _window, cx| shell.open_selected_ticket(true, cx)
+);
+page_command!(
+    OpenSelectedProject,
+    OPEN_SELECTED_PROJECT,
+    "yach.dashboard.open-selected-project",
+    OPEN_SELECTED_PROJECT,
+    CommandScope::Workspaces(&[Workspace::Dashboard]),
+    "secondary-o",
+    None,
+    |shell, _window, cx| shell.open_selected_project(cx)
+);
+page_command!(
+    GoToDashboard,
+    GO_TO_DASHBOARD,
+    "yach.go-to-dashboard",
+    GO_TO_DASHBOARD,
+    CommandScope::Workspaces(&[Workspace::Project, Workspace::Ticket]),
+    "secondary-shift-d",
+    None,
+    |shell, _window, cx| shell.select_workspace(ShellWorkspace::Dashboard, cx)
+);
+page_command!(
+    NextAgent,
+    NEXT_AGENT,
+    "yach.chat.next-agent",
+    NEXT_AGENT,
+    CommandScope::Workspaces(&[Workspace::Chat]),
+    "secondary-.",
+    None,
+    |shell, _window, cx| shell.cycle_chat_agent(1, cx)
+);
+page_command!(
+    PreviousAgent,
+    PREVIOUS_AGENT,
+    "yach.chat.previous-agent",
+    PREVIOUS_AGENT,
+    CommandScope::Workspaces(&[Workspace::Chat]),
+    "secondary-shift-.",
+    None,
+    |shell, _window, cx| shell.cycle_chat_agent(-1, cx)
+);
+page_command!(
+    CloseChatTab,
+    CLOSE_CHAT_TAB,
+    "yach.chat.close-tab",
+    CLOSE_CHAT_TAB,
+    CommandScope::Workspaces(&[Workspace::Chat]),
+    "secondary-w",
+    None,
+    |shell, window, cx| shell.close_chat_tab(window, cx)
+);

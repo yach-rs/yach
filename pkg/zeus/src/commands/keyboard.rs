@@ -216,18 +216,42 @@ fn runtime_bindings(provider: &EffectiveBindingProvider, cx: &App) -> Vec<KeyBin
             {
                 result.push(key_binding);
             }
+            if row.source == BindingSource::Default
+                && let Some(alternate) = command
+                    .alternate_shortcut()
+                    .filter(|sequence| valid_keystrokes(sequence))
+                && let Some(key_binding) = key_binding(*command, alternate, row.workspace, cx)
+            {
+                result.push(key_binding);
+            }
         }
     }
     result
 }
 
+/// The binding context for a sequence: keys typed without Ctrl, Alt or the platform key never fire while
+/// a text input has focus, so `j` or Enter keep typing there.
+fn binding_context(sequence: &str, workspace: Workspace) -> Option<Rc<KeyBindingContextPredicate>> {
+    let plain = parse_sequence(sequence)?.iter().all(|stroke| {
+        let modifiers = stroke.modifiers;
+        !(modifiers.control || modifiers.alt || modifiers.platform || modifiers.function)
+    });
+    let context = workspace_key_context(workspace);
+    let predicate = if plain {
+        KeyBindingContextPredicate::parse(&[context, " && !Input"].concat())
+    } else {
+        KeyBindingContextPredicate::parse(context)
+    };
+    predicate.ok().map(Rc::new)
+}
+
 fn key_binding(command: &'static dyn Command, sequence: &str, workspace: Workspace, cx: &App) -> Option<KeyBinding> {
-    let context = Rc::new(KeyBindingContextPredicate::parse(workspace_key_context(workspace)).ok()?);
+    let context = binding_context(sequence, workspace)?;
     KeyBinding::load(sequence, command.action(), Some(context), false, None, cx).ok()
 }
 
 fn unbind_binding(command: &'static dyn Command, sequence: &str, workspace: Workspace, cx: &App) -> Option<KeyBinding> {
-    let context = Rc::new(KeyBindingContextPredicate::parse(workspace_key_context(workspace)).ok()?);
+    let context = binding_context(sequence, workspace)?;
     KeyBinding::load(
         sequence,
         Box::new(Unbind(command.action().name().into())),

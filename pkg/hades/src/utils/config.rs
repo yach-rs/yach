@@ -33,6 +33,8 @@ pub struct ChatProviderSettings {
     pub provider_agents: BTreeMap<String, String>,
     pub session_agents: HashMap<DiscussSessionId, String>,
     pub provider_model_efforts: BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>>,
+    /// Per provider, the model each agent or team leader last ran on.
+    pub provider_agent_models: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 pub async fn load_chat_provider_settings(context: &BusRpcContext) -> Result<ChatProviderSettings, ConfigError> {
@@ -157,6 +159,24 @@ pub async fn save_provider_agent(
             .provider_agents
             .insert(provider.to_owned(), agent.to_owned());
         settings.session_agents.insert(session, agent.to_owned());
+        Ok(())
+    })
+    .await
+}
+
+/// Records the model an agent or team leader was last switched to on a provider.
+pub async fn save_provider_agent_model(
+    context: &BusRpcContext,
+    provider: &str,
+    agent: &str,
+    model: &str,
+) -> Result<(), ConfigError> {
+    update_chat_provider_settings(context, async |settings: &mut ChatProviderSettings| {
+        settings
+            .provider_agent_models
+            .entry(provider.to_owned())
+            .or_default()
+            .insert(agent.to_owned(), model.to_owned());
         Ok(())
     })
     .await

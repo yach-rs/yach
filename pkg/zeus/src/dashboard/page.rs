@@ -62,6 +62,8 @@ pub(crate) struct Dashboard {
     pub(crate) order_read_failed: bool,
     pub(crate) row_errors: HashMap<TicketId, &'static str>,
     pub(crate) selected_project: Option<ProjectId>,
+    /// The ticket row the keyboard selection is on.
+    pub(super) selected_ticket: Option<TicketId>,
     masthead: Entity<Masthead>,
     build_box: Option<Entity<BuildBox>>,
     _build_box_events: Option<Subscription>,
@@ -108,6 +110,7 @@ impl Dashboard {
             order_read_failed: false,
             row_errors: HashMap::new(),
             selected_project: None,
+            selected_ticket: None,
             masthead,
             build_box: None,
             _build_box_events: None,

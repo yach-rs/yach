@@ -30,15 +30,8 @@ const DISMISS: &str = include_str!("queries/dismiss_project_patch.sql");
 
 #[derive(Clone)]
 pub(super) enum Current {
-    #[cfg(test)]
-    TaskRevision,
-    Profile {
-        name: String,
-        settings: Value,
-    },
-    Placement {
-        machine: Option<String>,
-    },
+    Profile { name: String, settings: Value },
+    Placement { machine: Option<String> },
 }
 
 #[async_trait]
@@ -212,8 +205,6 @@ async fn apply_patch(owner: &dyn PatchOwner, patch: &ProjectPatch) -> Result<(),
     }
     let current = owner.current(patch).await?;
     let stale = match (patch, &current) {
-        #[cfg(test)]
-        (ProjectPatch::Task { .. }, Current::TaskRevision) => false,
         (ProjectPatch::Profile { expected_settings, .. }, Current::Profile { settings, .. }) => {
             expected_settings != settings
         }

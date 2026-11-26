@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::{ChatPage, OptionChoice};
+use crate::components::frame::cycled;
 use hades::app::discuss_context_operation;
 use hades::utils::{acp_registry, agents};
 use {
@@ -217,7 +218,31 @@ type MenuState = (
     bool,
 );
 
+impl ChatPage {
+    /// Switches a work conversation to the next agent in its menu; an agent-owned conversation keeps its agent.
+    pub(crate) fn cycle_agent(&mut self, step: isize, cx: &mut Context<Self>) {
+        self.agent_menu.update(cx, |menu, cx| menu.cycle(step, cx));
+    }
+}
+
 impl AgentMenu {
+    fn cycle(&mut self, step: isize, cx: &mut Context<Self>) {
+        if self.agent_owned || self.disabled {
+            return;
+        }
+        let Some((_, _, current)) = &self.option else {
+            return;
+        };
+        let values: Vec<_> = self
+            .choices
+            .iter()
+            .map(|choice| choice.value.clone())
+            .collect();
+        if let Some(next) = cycled(&values, Some(current), step) {
+            self.choose(next, cx);
+        }
+    }
+
     fn matching(&self) -> Vec<&OptionChoice> {
         let query = self.query.trim().to_lowercase();
         self.choices

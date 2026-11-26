@@ -75,6 +75,10 @@ pub(crate) trait Command: Action + Sync {
     fn label(&self) -> &'static str;
     fn scope(&self) -> CommandScope;
     fn default_shortcut(&self) -> Option<&'static str>;
+    /// A second key bound alongside the default while the default is not overridden (`j` beside Down).
+    fn alternate_shortcut(&self) -> Option<&'static str> {
+        None
+    }
     fn menu(&self) -> Option<MenuPlacement>;
     fn available(&self, workspace: Workspace, context: &CommandContext) -> bool {
         match self.scope() {

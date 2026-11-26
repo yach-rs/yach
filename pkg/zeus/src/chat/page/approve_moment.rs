@@ -12,9 +12,7 @@ use gpui::{
 };
 use gpui_kit::component::{ActiveTheme as _, button::ButtonVariants as _};
 
-use hades::ticket::{
-    ChildSource, EntryStatus, InteractiveSessionState, SequenceDefinition, TicketId, TicketReadView,
-};
+use hades::ticket::{ChildSource, EntryStatus, InteractiveSessionState, SequenceDefinition, TicketId, TicketReadView};
 use hades::user::BillScene;
 
 use super::ChatPage;
@@ -159,9 +157,9 @@ impl ChatPage {
         let Some(progress) = self.moment_progress(&view) else {
             return;
         };
-        let failure = progress
-            .failed
-            .then(|| crate::labels::ticket::current_fact(view.current_fact.text, view.current_fact.instruction_uncertain));
+        let failure = progress.failed.then(|| {
+            crate::labels::ticket::current_fact(view.current_fact.text, view.current_fact.instruction_uncertain)
+        });
         if let Some(moment) = self.approve_moment.as_mut() {
             moment.failure = failure;
             moment.next_session = progress.ready;
@@ -177,7 +175,10 @@ impl ChatPage {
             self.slide_to(Layer::Celebrate, cx);
             return;
         }
-        if let Some(session) = progress.ready.filter(|session| self.session_info(*session).is_some()) {
+        if let Some(session) = progress
+            .ready
+            .filter(|session| self.session_info(*session).is_some())
+        {
             let previous = self.approve_moment.as_ref().map(|moment| moment.previous);
             if let Some(previous) = previous {
                 self.replace_tab(previous, session, cx);
@@ -322,11 +323,9 @@ impl ChatPage {
                     .into_any_element()
             } else {
                 element
-                    .with_animation(
-                        ElementId::Integer(generation * 2 + 1),
-                        animation,
-                        |layer, progress| layer.top(relative(-progress)),
-                    )
+                    .with_animation(ElementId::Integer(generation * 2 + 1), animation, |layer, progress| {
+                        layer.top(relative(-progress))
+                    })
                     .into_any_element()
             }
         });
@@ -366,7 +365,9 @@ impl ChatPage {
         let reached = [
             true,
             progress.as_ref().is_some_and(|progress| progress.started),
-            progress.as_ref().is_some_and(|progress| progress.ready.is_some()),
+            progress
+                .as_ref()
+                .is_some_and(|progress| progress.ready.is_some()),
         ];
         let labels_in_order = [
             labels::MOMENT_STEP_GATE,

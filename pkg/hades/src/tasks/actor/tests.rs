@@ -488,17 +488,38 @@ async fn correction_preserves_identity_and_locks_when_its_own_stage_starts() {
     let conn = connect_database(&db).await.unwrap();
     let start = "UPDATE ticket_stages SET status = '\"running\"' WHERE ticket_id = 'ticket' AND stage_number = ?1";
     conn.execute(start, (1_i64,)).await.unwrap();
-    let corrected = actor.write_task(first.id, Some("Corrected".into()), None, Some(vec![second.id]), false).await.unwrap();
+    let corrected = actor
+        .write_task(first.id, Some("Corrected".into()), None, Some(vec![second.id]), false)
+        .await
+        .unwrap();
     assert_eq!(corrected.id, first.id);
     assert_eq!(corrected.title, "Corrected");
     assert_eq!(corrected.payload, first.payload);
-    assert!(matches!(actor.write_task(second.id, Some("Rejected".into()), None, Some(vec![first.id]), false).await, Err(TaskError::DependencyNotAllowed)));
+    assert!(matches!(
+        actor
+            .write_task(second.id, Some("Rejected".into()), None, Some(vec![first.id]), false)
+            .await,
+        Err(TaskError::DependencyNotAllowed)
+    ));
     let stage = read_stage(&actor, 2).await;
     assert_eq!(stage.dependencies.len(), 1);
-    assert_eq!(stage.tasks.iter().find(|t| t.id == second.id).unwrap().title, second.title);
+    assert_eq!(
+        stage
+            .tasks
+            .iter()
+            .find(|t| t.id == second.id)
+            .unwrap()
+            .title,
+        second.title
+    );
     conn.execute(start, (2_i64,)).await.unwrap();
     for payload_only in [false, true] {
-        assert!(matches!(actor.write_task(first.id, None, Some(payload()), None, payload_only).await, Err(TaskError::StageNotEnabled)));
+        assert!(matches!(
+            actor
+                .write_task(first.id, None, Some(payload()), None, payload_only)
+                .await,
+            Err(TaskError::StageNotEnabled)
+        ));
     }
 }
 

@@ -300,16 +300,26 @@ impl TaskActor {
             return Err(TaskError::StageNotEnabled);
         }
         if let Some(dependencies) = depends_on {
-            tx.execute(CLEAR_DEPENDENCIES, (task_id.0.to_string(),)).await?;
+            tx.execute(CLEAR_DEPENDENCIES, (task_id.0.to_string(),))
+                .await?;
             for target in dependencies.into_iter().collect::<HashSet<_>>() {
-                let mut rows = tx.query(EDIT_DEPENDENCY_ALLOWED, (
-                    target.0.to_string(), ticket_id.0.as_str(), i64::from(stage_number), task_id.0.to_string(),
-                )).await?;
+                let mut rows = tx
+                    .query(
+                        EDIT_DEPENDENCY_ALLOWED,
+                        (
+                            target.0.to_string(),
+                            ticket_id.0.as_str(),
+                            i64::from(stage_number),
+                            task_id.0.to_string(),
+                        ),
+                    )
+                    .await?;
                 if rows.next().await?.is_none() {
                     return Err(TaskError::DependencyNotAllowed);
                 }
                 drop(rows);
-                tx.execute(INSERT_DEPENDENCY, (task_id.0.to_string(), target.0.to_string())).await?;
+                tx.execute(INSERT_DEPENDENCY, (task_id.0.to_string(), target.0.to_string()))
+                    .await?;
             }
         }
         let mut rows = tx.query(TASK, (task_id.0.to_string(),)).await?;

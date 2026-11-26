@@ -448,6 +448,8 @@ pub(crate) struct ChatPage {
     _project_panel_events: Option<Subscription>,
     /// The ticket docked in the sidebar, opened from the about bar.
     ticket_panel: Option<Entity<TicketFlyover>>,
+    /// Whether the last render showed the supplemental sidebar, which Escape closes.
+    sidebar_shown: bool,
     _ticket_panel_events: Option<Subscription>,
     /// The ticket whose current stage the about bar is approving.
     approving: Option<TicketId>,
@@ -801,6 +803,17 @@ impl ChatPage {
         }));
         self.ticket_panel = Some(panel);
         cx.notify();
+    }
+
+    /// Escape: closes the supplemental sidebar when one is shown; reports whether it did.
+    fn close_sidebar(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.sidebar_shown {
+            return false;
+        }
+        self.clear_sidebar_for_panel(cx);
+        self.sidebar_shown = false;
+        cx.notify();
+        true
     }
 
     fn close_sidebar_panels(&mut self) {
@@ -2073,6 +2086,7 @@ impl ChatPage {
             .min_h_0()
             .child(history);
         let sidebar = self.render_supplemental_sidebar(id, composer_view.as_ref(), cx);
+        self.sidebar_shown = !sidebar.is_empty();
         // A wide conversation keeps the sidebar beside its transcript; a narrow one hands it to the page.
         let outside = self.sidebar_outside();
         let mut detached = None;
@@ -2162,6 +2176,7 @@ impl SessionFacts {
 
 impl Render for ChatPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sidebar_shown = false;
         if let Some(fullscreen) = self.surface.fullscreen_for_render(window, cx) {
             return div()
                 .size_full()
@@ -2228,6 +2243,11 @@ impl Render for ChatPage {
         let mut page = div()
             .size_full()
             .track_focus(&self.surface.page_focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() && this.close_sidebar(cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .flex()
             .flex_col()
             .gap_4()

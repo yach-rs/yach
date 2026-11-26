@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use aves::flow::FlowExecutionId;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Context, Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
     Styled as _, Window, div, px,
@@ -8,6 +9,7 @@ use gpui::{
 use gpui_kit::component::{ActiveTheme as _, button::ButtonVariants as _};
 
 use super::page::{Dashboard, DashboardEvent};
+use crate::components::frame::cycled;
 use crate::components::marks::{compact_track, ticket_dot};
 use crate::project::workspace_setup;
 use hades::gate::GateEvaluation;
@@ -110,6 +112,41 @@ impl Dashboard {
             })
             .cloned()
             .collect()
+    }
+
+    /// Needs you then In flight, in the order the two groups show them.
+    fn shown_ticket_ids(&self) -> Vec<TicketId> {
+        let mut ids = self.group_order(true);
+        ids.extend(self.group_order(false));
+        ids
+    }
+
+    /// Moves the keyboard selection `step` rows along the shown tickets.
+    pub(crate) fn move_ticket_selection(&mut self, step: isize, cx: &mut Context<Self>) {
+        self.selected_ticket = cycled(&self.shown_ticket_ids(), self.selected_ticket.as_ref(), step);
+        cx.notify();
+    }
+
+    /// Opens the selected ticket's page, or its flyover when `flyover` is set; with no ticket selected, Enter
+    /// opens the selected project.
+    pub(crate) fn open_selected_ticket(&mut self, flyover: bool, cx: &mut Context<Self>) {
+        match self
+            .selected_ticket
+            .clone()
+            .filter(|id| self.shown_ticket_ids().contains(id))
+        {
+            Some(id) if flyover => cx.emit(DashboardEvent::OpenTicket(id)),
+            Some(id) => cx.emit(DashboardEvent::OpenTicketPage(id)),
+            None if !flyover => self.open_selected_project(cx),
+            None => {}
+        }
+    }
+
+    /// Opens the project of the selected project tab.
+    pub(crate) fn open_selected_project(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.selected_project.clone() {
+            cx.emit(DashboardEvent::OpenProject(id));
+        }
     }
 
     /// Launches the row's current phase; one waiting on unapproved workspace setup asks for approval instead.
@@ -287,6 +324,9 @@ impl Dashboard {
             .h(px(50.0))
             .border_b_1()
             .border_color(cx.theme().border)
+            .when(self.selected_ticket.as_ref() == Some(&id), |row| {
+                row.bg(cx.theme().secondary)
+            })
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(DashboardEvent::OpenTicket(open.clone()))))
             .child(dot)
             .child(

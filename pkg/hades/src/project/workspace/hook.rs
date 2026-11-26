@@ -701,13 +701,14 @@ impl YachWorkspaceHook {
             .ok_or(WorkspaceError::RootRecordNotFound)?;
         let settings = self.settings.clone();
         let root = context.execution_root.clone();
-        let message = self.commit_message(context.flow_id, context.execution_id).await;
+        let message = self
+            .commit_message(context.flow_id, context.execution_id)
+            .await;
         let runtime = Handle::current();
-        let identity = tokio::task::spawn_blocking(move || {
-            runtime.block_on(checkpoint_jj(&settings, &root, message.as_deref()))
-        })
-            .await
-            .map_err(WorkspaceError::JobRecordWorker)??;
+        let identity =
+            tokio::task::spawn_blocking(move || runtime.block_on(checkpoint_jj(&settings, &root, message.as_deref())))
+                .await
+                .map_err(WorkspaceError::JobRecordWorker)??;
         let db = open_local_db(&self.config_dir).await?;
         connect_database(&db)
             .await?

@@ -281,7 +281,7 @@ impl YachWorkspaceHook {
                         runtime.block_on(checkpoint_jj(&settings, &mount, message.as_deref()))
                     })
                     .await
-                            .map_err(WorkspaceError::JobRecordWorker)?;
+                    .map_err(WorkspaceError::JobRecordWorker)?;
                     // Lost commits can never land: free the workspace now rather than keep it forever.
                     if let Err(WorkspaceError::BackingObjectsMissing(_)) = &identity
                         && let Err(error) = cleanup_execution_workspace(&root).await

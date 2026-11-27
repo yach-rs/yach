@@ -6,13 +6,13 @@ use hades::utils::events::YachBroadcast;
 use hades::workshop::{
     CopyWorkInput, LinkMode, LinkRow, LinkWorkInput, ListWorkshopWorkInput, WorkItemRow, dispatch_list_workshop_work,
 };
+use hermes::GlobalUnit;
 use {
     crate::application::shell::services::DomainServices, crate::components::Button,
-    crate::components::project_store::stored_linked_sets, crate::components::project_store::stored_publication_pin,
-    crate::components::project_store::room_key, crate::components::project_store::stored_room_links,
+    crate::components::project_store::room_key, crate::components::project_store::stored_linked_sets,
+    crate::components::project_store::stored_publication_pin, crate::components::project_store::stored_room_links,
     crate::labels::workshop as labels,
 };
-use hermes::GlobalUnit;
 
 const ROOMS: [(WorkshopRoom, &str, &str); 4] = [
     (WorkshopRoom::Stages, "stages", labels::STAGES),
@@ -217,9 +217,13 @@ impl ProjectEntry {
         let store = self.domains.store.clone();
         let task = self.domains.runtime.spawn(async move {
             store
-                .query_global(GlobalUnit::Workshop, &["work:", room_key(room)].concat(), |requests| async move {
-                    dispatch_list_workshop_work(&requests, ListWorkshopWorkInput { room: Some(room) }).await
-                })
+                .query_global(
+                    GlobalUnit::Workshop,
+                    &["work:", room_key(room)].concat(),
+                    |requests| async move {
+                        dispatch_list_workshop_work(&requests, ListWorkshopWorkInput { room: Some(room) }).await
+                    },
+                )
                 .await
                 .map(|output| output.items.clone())
                 .map_err(|_| ())

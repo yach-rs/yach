@@ -6,8 +6,8 @@ use crate::application::{shell::services::DomainServices, theme};
 use crate::components::project_store::ProjectStore;
 use crate::labels::workshop as labels;
 use hades::enclave::RootStatus;
-use hades::project::canvas::{ProjectCanvasContext, ProjectCanvasCredentialState};
 use hades::project::ReadDelegationForFlowInput;
+use hades::project::canvas::{ProjectCanvasContext, ProjectCanvasCredentialState};
 use hades::ticket::TicketDetail;
 use hermes::{GlobalUnit, StoreChange};
 use tokio::sync::broadcast::error::RecvError;
@@ -49,16 +49,12 @@ impl RefinedTerrain {
                     Err(RecvError::Closed) => break,
                     Ok(_) => false,
                 };
-                match refresh {
-                    true => {
-                        if weak
-                            .update(cx, |view: &mut Self, cx| view.refresh(cx))
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                    false => {}
+                if refresh
+                    && weak
+                        .update(cx, |view: &mut Self, cx| view.refresh(cx))
+                        .is_err()
+                {
+                    break;
                 }
             }
         });

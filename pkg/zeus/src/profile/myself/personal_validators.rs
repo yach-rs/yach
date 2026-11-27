@@ -251,7 +251,9 @@ impl MyselfPage {
                 page.personal_validators.busy = false;
                 match result {
                     Ok(Ok(output)) => {
-                        page.domains.store.invalidate_global(GlobalUnit::PersonalChain);
+                        page.domains
+                            .store
+                            .invalidate_global(GlobalUnit::PersonalChain);
                         page.personal_validators.roster = Load::Ready(output.update.roster.clone());
                         page.personal_validators.dirty = output.update.power_status
                             != PersonalValidatorSubmissionState::Committed

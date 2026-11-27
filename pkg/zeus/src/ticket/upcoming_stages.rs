@@ -7,11 +7,11 @@ use gpui_kit::component::{
 };
 
 use super::new_ticket::{rearrange, set_option, stage_row};
+use crate::components::project_store::stored_linked_sets;
 use hades::ticket::{
     EntryStatus, SequenceDefinition, SetUpcomingStagesInput, StageDefinition, Ticket, TicketState, UpcomingStageEntry,
     dispatch_set_upcoming_stages,
 };
-use crate::components::project_store::stored_linked_sets;
 use hades::workshop::LinkedStageSet;
 use {
     crate::application::shell::services::DomainServices, crate::application::theme, crate::components::Button,

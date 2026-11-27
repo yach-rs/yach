@@ -639,5 +639,6 @@ impl Render for FlowArea {
 
 /// Creates a Tickets area that reads and saves the owners' typed Config sections.
 pub(super) fn view(cx: &mut App, runtime: &Handle, context: BusRpcContext, data_dir: &Path) -> AreaView {
-    cx.new(|cx| FlowArea::new(runtime, context, data_dir, cx)).into()
+    cx.new(|cx| FlowArea::new(runtime, context, data_dir, cx))
+        .into()
 }

@@ -244,7 +244,12 @@ fn panel_body(body: AnyElement, handle: ScrollHandle, focus: FocusHandle, cx: &A
                         })
                         .child(body),
                 )
-                .child(div().absolute().inset_0().child(Scrollbar::vertical(&handle).mode(ScrollbarMode::Always))),
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(Scrollbar::vertical(&handle).mode(ScrollbarMode::Always)),
+                ),
         )
         .child(panel_scroll_footer(handle, focus, cx))
 }

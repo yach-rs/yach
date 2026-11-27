@@ -17,18 +17,18 @@ use super::tasks::TaskGraph;
 use super::upcoming_stages::UpcomingStages;
 
 use crate::components::project_store::ProjectStore;
+use crate::components::project_store::stored_room_links;
 use crate::components::sonya_bar::SonyaBar;
 use crate::components::task_workbooks::TaskWorkbookChoices;
 use hades::project::canvas::{CanvasBuiltins, CanvasSelection, CanvasSelectionKind, CanvasSurface};
 use hades::project::{EnsureMode, EnsureSonyaScopeSessionInput, SonyaScope, dispatch_ensure_sonya_scope_session};
 use hades::tasks::{ListStageTasksInput, SetTaskPayloadInput, dispatch_list_stage_tasks, dispatch_set_task_payload};
 use hades::ticket::{
-    CloseReason, EntryStatus, LaunchCurrentStageInput, LaunchFailure, RenameStageInput, RenameTicketInput,
-    SequenceDefinition, Ticket, TicketDetail, TicketEntry, TicketError, TicketId, TicketState,
-    dispatch_launch_current_stage, dispatch_rename_stage, dispatch_rename_ticket,
+    EntryStatus, LaunchCurrentStageInput, LaunchFailure, RenameStageInput, RenameTicketInput, SequenceDefinition,
+    Ticket, TicketDetail, TicketEntry, TicketError, TicketId, TicketState, dispatch_launch_current_stage,
+    dispatch_rename_stage, dispatch_rename_ticket,
 };
 use hades::user::WorkshopRoom;
-use crate::components::project_store::stored_room_links;
 use hades::workshop::LinkMode;
 use hermes::{DiscussBridge, Scope};
 use {
@@ -1025,6 +1025,10 @@ impl Render for TicketPage {
             gate_controls: Some(crate::ticket::commands::gate_controls(detail)),
         };
         let share_context = context.clone();
+        let action_available = |id| {
+            crate::commands::registered_command(id)
+                .is_some_and(|command| command.available(crate::settings::store::Workspace::Ticket, &context))
+        };
         let project_id = detail.view.ticket.project_id.clone();
         let record = &detail.view.record;
         let badge = match record.level {
@@ -1037,7 +1041,7 @@ impl Render for TicketPage {
             .label(share_labels::OPEN)
             .outline()
             .small()
-            .disabled(!self.interactive())
+            .disabled(!action_available(ticket_commands::SHARE_ID))
             .on_click(cx.listener(move |_, _, _, cx| {
                 cx.emit(TicketPageEvent::ExecuteCommand(
                     ticket_commands::SHARE_ID,
@@ -1050,23 +1054,9 @@ impl Render for TicketPage {
         // ticket stuck on a phase whose work was lost offers Archive alone; any other active ticket offers
         // Cancel.
         let ticket = &detail.view.ticket;
-        let closing = match &ticket.state {
-            TicketState::Closed { reason } => Some((
-                true,
-                matches!(
-                    reason,
-                    CloseReason::Completed | CloseReason::Published | CloseReason::Cancelled
-                ),
-                false,
-            )),
-            TicketState::Active if ticket.landing_lost() => Some((false, true, false)),
-            TicketState::Active => Some((false, false, true)),
-            _ => None,
-        };
-        let ticket_actions = match closing {
-            Some((reopenable, archivable, cancellable)) if self.tab == Tab::Flows && !detail.archived => {
-                let mut actions = div().flex().items_center().gap_3();
-                for (id, label, command) in [
+        let ticket_actions = (self.tab == Tab::Flows)
+            .then(|| {
+                let actions = [
                     (
                         "ticket-cancel",
                         crate::labels::ticket::CANCEL_TICKET,
@@ -1082,22 +1072,22 @@ impl Render for TicketPage {
                         crate::labels::ticket::ARCHIVE_TICKET,
                         ticket_commands::ARCHIVE_ID,
                     ),
-                ] {
-                    if (command == ticket_commands::ARCHIVE_ID && !archivable)
-                        || (command == ticket_commands::REOPEN_ID && !reopenable)
-                        || (command == ticket_commands::CANCEL_ID && !cancellable)
-                    {
-                        continue;
-                    }
+                ]
+                .into_iter()
+                .filter(|(_, _, command)| action_available(command))
+                .map(|(id, label, command)| {
                     let context = context.clone();
-                    actions = actions.child(Button::new(id).label(label).outline().on_click(cx.listener(
-                        move |_, _, _, cx| cx.emit(TicketPageEvent::ExecuteCommand(command, context.clone())),
-                    )));
-                }
-                Some(actions)
-            }
-            _ => None,
-        };
+                    Button::new(id)
+                        .label(label)
+                        .outline()
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(TicketPageEvent::ExecuteCommand(command, context.clone()))
+                        }))
+                })
+                .collect::<Vec<_>>();
+                (!actions.is_empty()).then(|| div().flex().items_center().gap_3().children(actions))
+            })
+            .flatten();
         // A phase waiting on workspace setup offers the approval dialog; approving launches it.
         let setup_action = (ticket.setup_approval_due() && self.tab == Tab::Flows && !detail.archived).then(|| {
             let (ticket_id, project) = (ticket.id.clone(), ticket.project_id.clone());
@@ -1283,10 +1273,7 @@ impl Render for TicketPage {
         });
         let phase_actions = selected_phase.map(|entry| {
             // Move to acts on the current stage, only before it starts, and never on a user workspace.
-            let can_move = entry.stage_number == detail.view.ticket.current_stage
-                && self.interactive()
-                && entry.status == EntryStatus::Upcoming
-                && !entry.definition.user_workspace();
+            let can_move = entry.stage_number == controls.stage_number && controls.move_enabled;
             let move_context = context.clone();
             let move_to = Button::new("ticket-flow-move")
                 .label(crate::labels::tickets_commands::MOVE_TO)

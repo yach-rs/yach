@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Stateful,
+    AnyElement, App, Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, div, px, svg,
 };
 use gpui_kit::component::{ActiveTheme as _, tooltip::Tooltip};
@@ -31,10 +31,15 @@ pub(crate) enum MarkState {
     Unavailable,
 }
 
-/// The five states represented in the status bar legend, in cell order.
-pub(crate) const MARK_LEGEND_ORDER: [MarkState; 5] = [
+/// Stage status summary order, matching the strip's state order.
+pub(crate) const MARK_LEGEND_ORDER: [MarkState; 10] = [
     MarkState::Upcoming,
     MarkState::Running,
+    MarkState::Waiting,
+    MarkState::Failed,
+    MarkState::CancelledNeverStarted,
+    MarkState::Warning,
+    MarkState::Unavailable,
     MarkState::DecisionDue,
     MarkState::ApprovalDue,
     MarkState::Landed,
@@ -445,7 +450,8 @@ pub(crate) fn task_progress_color(progress: TaskProgress, cx: &App) -> gpui::Hsl
 }
 
 /// One legend entry: a mark exactly as drawn, then its label, as in the status bar's legend.
-pub(crate) fn legend_entry(mark: impl IntoElement, label: &'static str) -> Div {
+pub(crate) fn legend_entry(mark: impl IntoElement, label: impl Into<SharedString>) -> Div {
+    let label: SharedString = label.into();
     div()
         .flex()
         .items_center()

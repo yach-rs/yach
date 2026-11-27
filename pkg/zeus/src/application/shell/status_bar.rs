@@ -13,9 +13,9 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, tooltip::Tooltip
 use crate::application::theme::mono_text;
 use crate::chat::{ChatPage, SessionConnection, ShownSession};
 use crate::components::layout::PAGE_PADDING;
+use crate::components::machine_row::{stored_machine_status, stored_root_state};
 use crate::labels::{status_bar as labels, tickets_ui as ticket_labels};
 use crate::utils::bus_watch::watch_bridge_with;
-use crate::components::machine_row::{stored_machine_status, stored_root_state};
 use hades::enclave::RootStatus;
 use hades::project::ProjectMachineKind;
 use hades::ticket::{EntryStatus, SequenceDefinition, TicketState};
@@ -365,6 +365,14 @@ impl StatusBar {
 }
 
 fn dot(state: MarkState, cx: &App) -> Div {
+    if state == MarkState::Unavailable {
+        return div()
+            .size(px(8.0))
+            .border_1()
+            .border_dashed()
+            .border_color(state.color(cx))
+            .flex_none();
+    }
     state.mark(cx).size(px(8.0)).rounded_full().flex_none()
 }
 
@@ -395,16 +403,14 @@ fn idle_dot(cx: &App) -> Div {
 }
 
 fn labelled_group(id: &'static str, label: &'static str, mark: Div, cx: &App) -> Stateful<Div> {
-    group(id, label.to_owned())
-        .flex_none()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .child(mark)
-                .child(div().text_color(cx.theme().foreground).child(label)),
-        )
+    group(id, label.to_owned()).flex_none().child(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(mark)
+            .child(div().text_color(cx.theme().foreground).child(label)),
+    )
 }
 
 fn same_kind(left: AgentActivity, right: AgentActivity) -> bool {
@@ -499,20 +505,27 @@ impl Render for StatusBar {
             .text_color(cx.theme().muted_foreground)
             .overflow_hidden()
             .child(strip);
-        for state in MARK_LEGEND_ORDER {
-            let label = match state {
-                MarkState::Upcoming => labels::UPCOMING,
-                MarkState::Running => labels::CURRENT,
-                MarkState::DecisionDue => labels::DECISION,
-                MarkState::ApprovalDue => labels::APPROVAL,
-                MarkState::Landed => labels::COMPLETED,
-                MarkState::Waiting => ticket_labels::WAITING,
-                MarkState::Failed => ticket_labels::FAILED,
-                MarkState::CancelledNeverStarted => ticket_labels::NEVER_STARTED,
-                MarkState::Warning => labels::CURRENT,
-                MarkState::Unavailable => labels::STAGES_UNAVAILABLE,
-            };
-            bar = bar.child(legend_entry(dot(state, cx), label));
+        if let Fact::Available(stages) = &self.facts.stages {
+            for state in MARK_LEGEND_ORDER {
+                let count = stages.iter().filter(|cell| cell.state == state).count();
+                if count == 0 {
+                    continue;
+                }
+                let status = match state {
+                    MarkState::Upcoming => labels::UPCOMING,
+                    MarkState::Running => labels::CURRENT,
+                    MarkState::DecisionDue => labels::DECISION,
+                    MarkState::ApprovalDue => labels::APPROVAL,
+                    MarkState::Landed => labels::COMPLETED,
+                    MarkState::Waiting => labels::WAITING,
+                    MarkState::Failed => labels::FAILED,
+                    MarkState::CancelledNeverStarted => labels::NEVER_STARTED,
+                    MarkState::Warning => labels::WARNING,
+                    MarkState::Unavailable => labels::UNAVAILABLE,
+                };
+                let cell = state.mark(cx).w(px(12.0)).h(px(8.0)).flex_none();
+                bar = bar.child(legend_entry(cell, labels::stage_count(count, status)));
+            }
         }
 
         let agents = self.agents_group(cx);

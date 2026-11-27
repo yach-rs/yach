@@ -1,9 +1,18 @@
 // Stage legend, in display order.
-pub(crate) const UPCOMING: &str = "Upcoming";
-pub(crate) const CURRENT: &str = "Current";
-pub(crate) const DECISION: &str = "Decision";
-pub(crate) const APPROVAL: &str = "Approval";
-pub(crate) const COMPLETED: &str = "Completed";
+pub(crate) const UPCOMING: &str = "upcoming";
+pub(crate) const CURRENT: &str = "current";
+pub(crate) const DECISION: &str = "need a decision";
+pub(crate) const APPROVAL: &str = "need approval";
+pub(crate) const COMPLETED: &str = "completed";
+pub(crate) const WAITING: &str = "waiting";
+pub(crate) const FAILED: &str = "failed";
+pub(crate) const NEVER_STARTED: &str = "never started";
+pub(crate) const WARNING: &str = "with warnings";
+pub(crate) const UNAVAILABLE: &str = "unavailable";
+
+pub(crate) fn stage_count(count: usize, status: &str) -> String {
+    format!("{count} {status}")
+}
 
 // Agents, machines, and identity.
 pub(crate) const AGENTS_IDLE: &str = "Agents idle";

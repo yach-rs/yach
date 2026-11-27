@@ -279,7 +279,9 @@ async fn discuss_query(store: &SharedProjects, name: &'static str) -> Result<Val
     let operation = discuss_context_operation(name).ok_or(())?;
     store
         .query_global(GlobalUnit::DiscussCatalog, name, |requests| async move {
-            (operation.dispatch)(requests, json!({})).await.map_err(|_| ())
+            (operation.dispatch)(requests, json!({}))
+                .await
+                .map_err(|_| ())
         })
         .await
         .map(|value| value.as_ref().clone())
@@ -292,8 +294,7 @@ async fn session_agents(
     providers: Option<Vec<ProviderRuntimeState>>,
 ) -> Result<Vec<SessionAgent>, ()> {
     let providers = providers.ok_or(())?;
-    let claims: AgentClaims =
-        from_value(discuss_query(store, "listProviderInstalledAssets").await?).map_err(|_| ())?;
+    let claims: AgentClaims = from_value(discuss_query(store, "listProviderInstalledAssets").await?).map_err(|_| ())?;
     let custom: CustomAgents = from_value(discuss_query(store, "listCustomAgents").await?).map_err(|_| ())?;
     let catalog = agents::library();
     let name = |id: &str| {
@@ -589,7 +590,13 @@ impl WorkshopPage {
                     .await
                 })
                 .await
-                .map(|output| output.policies.iter().map(|policy| policy.id.clone()).collect())
+                .map(|output| {
+                    output
+                        .policies
+                        .iter()
+                        .map(|policy| policy.id.clone())
+                        .collect()
+                })
                 .map_err(|_| ());
             let session_agents = session_agents(&store, providers).await;
             let todo_schemas = store

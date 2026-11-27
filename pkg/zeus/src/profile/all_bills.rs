@@ -10,8 +10,7 @@ use hades::user::{Bill, BillNumber, UserState};
 use hermes::UserUnit;
 use {
     crate::application::shell::services::DomainServices, crate::application::theme, crate::components::Button,
-    crate::components::bill_art_path, crate::components::project_store::ProjectStore,
-    crate::labels::profile as labels,
+    crate::components::bill_art_path, crate::components::project_store::ProjectStore, crate::labels::profile as labels,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

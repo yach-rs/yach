@@ -16,14 +16,14 @@ use crate::application::theme;
 use crate::labels::project_view as labels;
 use aves::coordination::{DomainId, MachineBound, PublicKey, SignedBody, UserId};
 use hades::enclave::{
-    ReadCertificateAnchorInput, ReadCertifiedMachinesInput, ReadRootStateInput, ReadSonyaPublicKeyInput,
-    RootMechanism, RootStatus,
+    ReadCertificateAnchorInput, ReadCertifiedMachinesInput, ReadRootStateInput, ReadSonyaPublicKeyInput, RootMechanism,
+    RootStatus,
 };
-use hermes::GlobalUnit;
 use hades::project::canvas::ProjectCanvasAvailability;
 use hades::project::delegation::DelegationPhase;
 use hades::project::{ProjectDirtyCount, ProjectRefComparison};
 use hades::ticket::TicketDetail;
+use hermes::GlobalUnit;
 
 /// Independently read public certification and local Sonya key facts.
 #[derive(Default)]
@@ -80,10 +80,14 @@ pub(crate) async fn stored_root_state(domains: &DomainServices) -> Result<(RootS
     domains
         .store
         .query_global(GlobalUnit::Enclave, "root", |_| async move {
-            enclave.ok_or(())?.read_root_state(ReadRootStateInput {}).await.map_err(|_| ())
+            enclave
+                .ok_or(())?
+                .read_root_state(ReadRootStateInput {})
+                .await
+                .map_err(|_| ())
         })
         .await
-        .map(|output| (output.status.clone(), output.mechanisms.clone()))
+        .map(|output| (output.status, output.mechanisms.clone()))
 }
 
 /// The user's certified machines, held by the store until an enclave or profile change.
@@ -135,7 +139,7 @@ pub(crate) async fn stored_anchor(domains: &DomainServices) -> Result<(PublicKey
                 .map_err(|_| ())
         })
         .await
-        .map(|output| (output.public_key.clone(), output.domain.clone()))
+        .map(|output| (output.public_key, output.domain))
 }
 
 fn certification_line(facts: &CertificationFacts, key: &str) -> &'static str {
@@ -166,7 +170,10 @@ fn sonya_line(facts: &CertificationFacts, key: &str, local: bool) -> String {
 /// Independent reads continue to work when a project has no local checkout.
 pub(crate) async fn read_machine_facts(domains: &DomainServices) -> (Option<MachineStatus>, Option<RootStatus>) {
     let machine = stored_machine_status(domains).await.ok();
-    let root = stored_root_state(domains).await.ok().map(|(status, _)| status);
+    let root = stored_root_state(domains)
+        .await
+        .ok()
+        .map(|(status, _)| status);
     (machine, root)
 }
 

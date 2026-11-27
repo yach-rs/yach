@@ -211,48 +211,54 @@ impl Render for ApplicationSettings {
             .rounded(px(2.0))
             .min_h(px(32.0))
             .on_click(move |_, window, cx| close(window, cx));
-        let mut navigation: Vec<_> = ORDER
+        let navigation: Vec<_> = ORDER
             .iter()
             .copied()
             .map(|area| {
-                Button::new(area.jump_id())
+                let link = Button::new(area.jump_id())
                     .text()
                     .label(area.title())
                     .rounded(px(2.0))
                     .min_h(px(32.0))
-                    .on_click(cx.listener(move |this, _, window, cx| this.jump_to(area, None, window, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.jump_to(area, None, window, cx)));
+                let mut entry = div().flex().flex_col().items_start().child(link);
+                if area == super::accounts::AREA {
+                    let mut group = div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .ml_3()
+                        .pl_1()
+                        .border_l_1()
+                        .border_color(cx.theme().border);
+                    for (id, label, target) in [
+                        (
+                            "settings-jump-email",
+                            account_labels::EMAIL,
+                            super::accounts::GroupTarget::Email,
+                        ),
+                        (
+                            "settings-jump-chat",
+                            account_labels::CHAT,
+                            super::accounts::GroupTarget::Chat,
+                        ),
+                    ] {
+                        group = group.child(
+                            Button::new(id)
+                                .text()
+                                .label(label)
+                                .rounded(px(2.0))
+                                .min_h(px(32.0))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.jump_to(area, Some(target), window, cx);
+                                })),
+                        );
+                    }
+                    entry = entry.child(group);
+                }
+                entry
             })
             .collect();
-        navigation.push(
-            Button::new("settings-jump-email")
-                .text()
-                .label(account_labels::EMAIL)
-                .rounded(px(2.0))
-                .min_h(px(32.0))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.jump_to(
-                        super::accounts::AREA,
-                        Some(super::accounts::GroupTarget::Email),
-                        window,
-                        cx,
-                    )
-                })),
-        );
-        navigation.push(
-            Button::new("settings-jump-chat")
-                .text()
-                .label(account_labels::CHAT)
-                .rounded(px(2.0))
-                .min_h(px(32.0))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.jump_to(
-                        super::accounts::AREA,
-                        Some(super::accounts::GroupTarget::Chat),
-                        window,
-                        cx,
-                    )
-                })),
-        );
 
         div()
             .id("settings-sheet")

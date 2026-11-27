@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use corv::{
     AcpAgentMessagePayload, AcpDispatchPayload, ConfigOptionsOutput, DiscussBroadcast, DiscussMcpStatus,
-    DiscussSessionId, DiscussStreamEvent, DiscussSubagentRecord, DiscussSubagentSurfaceState, DiscussUtilityPayload,
-    DiscussSessionModes, ElicitationRequestId, PermissionRequestId, ProviderRuntimeState,
+    DiscussSessionId, DiscussSessionModes, DiscussStreamEvent, DiscussSubagentRecord, DiscussSubagentSurfaceState,
+    DiscussUtilityPayload, ElicitationRequestId, PermissionRequestId, ProviderRuntimeState,
 };
 
 use super::super::BridgeError;
@@ -284,12 +284,16 @@ impl State {
 
     /// The session's current connection generation, when the bridge tracks it.
     pub(super) fn connection_generation(&self, id: DiscussSessionId) -> Option<u64> {
-        self.sessions.get(&id).map(|session| session.connection_generation)
+        self.sessions
+            .get(&id)
+            .map(|session| session.connection_generation)
     }
 
     /// The installed providers by name; `None` until they were first listed.
     pub(super) fn installed_providers(&self) -> Option<Vec<ProviderRuntimeState>> {
-        let mut providers: Vec<_> = self.providers_listed.then(|| self.providers.values().cloned().collect())?;
+        let mut providers: Vec<_> = self
+            .providers_listed
+            .then(|| self.providers.values().cloned().collect())?;
         providers.sort_by(|a: &ProviderRuntimeState, b| a.provider_name.cmp(&b.provider_name));
         Some(providers)
     }

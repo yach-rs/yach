@@ -107,7 +107,12 @@ impl Actor {
         let changed = result.as_ref().ok().and_then(root_state_broadcast);
         let trust_changed = trust_write && result.is_ok();
         let _ = reply_to.send(result);
-        if trust_changed && self.broadcasts.send(EnclaveBroadcast::TrustChanged).is_err() {
+        if trust_changed
+            && self
+                .broadcasts
+                .send(EnclaveBroadcast::TrustChanged)
+                .is_err()
+        {
             tracing::warn!("Trust broadcast dropped; no listener is attached");
         }
         let Some(status) = changed else {

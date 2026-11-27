@@ -775,7 +775,9 @@ impl SharedProjects {
                 };
                 self.announce(StoreChange::Ticket { ticket_id, project_id });
             }
-            YachBroadcast::Workshop(WorkshopBroadcast::Trials | WorkshopBroadcast::Suggestions | WorkshopBroadcast::Drafts) => {
+            YachBroadcast::Workshop(
+                WorkshopBroadcast::Trials | WorkshopBroadcast::Suggestions | WorkshopBroadcast::Drafts,
+            ) => {
                 self.invalidate_global(GlobalUnit::Workshop);
             }
             YachBroadcast::Gate(GateBroadcast::PoliciesChanged) => self.invalidate_global(GlobalUnit::Policies),

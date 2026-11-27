@@ -1,8 +1,6 @@
 pub(crate) const TITLE: &str = "Keyboard Shortcuts";
 pub(crate) const CLOSE_WITH_ESCAPE: &str = "Close · Esc";
 pub(crate) const ACTION: &str = "Action";
-pub(crate) const ARGUMENTS: &str = "Arguments";
-pub(crate) const NO_ARGUMENTS: &str = "None";
 pub(crate) const KEYSTROKES: &str = "Keystrokes";
 pub(crate) const WORKSPACE: &str = "Workspace";
 pub(crate) const SOURCE: &str = "Source";
@@ -45,5 +43,5 @@ pub(crate) fn workspace_scope(workspaces: &[&str]) -> String {
 }
 
 pub(crate) fn binding_row_accessibility(action: &str, keystrokes: &str, workspace: &str, source: &str) -> String {
-    format!("{action}, {NO_ARGUMENTS}, {keystrokes}, {workspace}, {source}")
+    format!("{action}, {keystrokes}, {workspace}, {source}")
 }

@@ -17,10 +17,10 @@ use super::overlay::KeyboardShortcuts;
 use super::types::{BindingKey, LoadState};
 
 /// The Action column grows from its width; the other columns keep theirs.
-const COLUMN_WIDTHS: [f32; 5] = [300.0, 160.0, 260.0, 200.0, 120.0];
+const COLUMN_WIDTHS: [f32; 4] = [300.0, 260.0, 200.0, 120.0];
 const COLUMN_GAP: f32 = 16.0;
 const ROW_INSET: f32 = 8.0;
-const TABLE_MIN_WIDTH: f32 = 300.0 + 160.0 + 260.0 + 200.0 + 120.0 + COLUMN_GAP * 4.0 + ROW_INSET * 2.0;
+const TABLE_MIN_WIDTH: f32 = 300.0 + 260.0 + 200.0 + 120.0 + COLUMN_GAP * 3.0 + ROW_INSET * 2.0;
 
 pub(super) fn search(view: &KeyboardShortcuts) -> impl IntoElement {
     Input::new(&view.search)
@@ -129,10 +129,9 @@ fn render_header(cx: &Context<KeyboardShortcuts>) -> impl IntoElement {
         .text_size(rems(0.75))
         .text_color(cx.theme().muted_foreground)
         .child(column(shortcuts::ACTION, 0))
-        .child(column(shortcuts::ARGUMENTS, 1))
-        .child(column(shortcuts::KEYSTROKES, 2))
-        .child(column(shortcuts::WORKSPACE, 3))
-        .child(column(shortcuts::SOURCE, 4))
+        .child(column(shortcuts::KEYSTROKES, 1))
+        .child(column(shortcuts::WORKSPACE, 2))
+        .child(column(shortcuts::SOURCE, 3))
 }
 
 fn render_row(view: &KeyboardShortcuts, binding: EffectiveBinding, cx: &mut Context<KeyboardShortcuts>) -> AnyElement {
@@ -180,14 +179,13 @@ fn render_row(view: &KeyboardShortcuts, binding: EffectiveBinding, cx: &mut Cont
                 .px(px(ROW_INSET))
                 .w_full()
                 .child(column(binding.label, 0))
-                .child(column(shortcuts::NO_ARGUMENTS, 1).when(quiet, |cell| cell.text_color(muted)))
                 .child(if bound {
-                    column(mono_text(keystrokes), 2)
+                    column(mono_text(keystrokes), 1)
                 } else {
-                    column(keystrokes, 2).when(quiet, |cell| cell.text_color(muted))
+                    column(keystrokes, 1).when(quiet, |cell| cell.text_color(muted))
                 })
-                .child(column(workspace, 3))
-                .child(column(source, 4).when(quiet, |cell| cell.text_color(muted))),
+                .child(column(workspace, 2))
+                .child(column(source, 3).when(quiet, |cell| cell.text_color(muted))),
         )
         .into_any_element()
 }
@@ -221,7 +219,6 @@ fn matches_query(binding: &EffectiveBinding, query: &str) -> bool {
             .to_lowercase()
             .contains(query)
         || source_label(binding.source).to_lowercase().contains(query)
-        || shortcuts::NO_ARGUMENTS.to_lowercase().contains(query)
 }
 
 fn row_id(key: BindingKey) -> ElementId {

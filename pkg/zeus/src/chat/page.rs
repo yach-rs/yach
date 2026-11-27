@@ -2189,6 +2189,11 @@ impl Render for ChatPage {
                 }))
                 .child(fullscreen);
         }
+        let dismiss_sidebar = cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() && this.close_sidebar(cx) {
+                cx.stop_propagation();
+            }
+        });
         if let Some(id) = self.embedded_session {
             let mut view = div().size_full().min_h_0().flex().flex_col();
             let mut sidebar = None;
@@ -2210,7 +2215,10 @@ impl Render for ChatPage {
                         .child(error.to_string());
                 }
             }
-            return self.reading_column(view.pb(px(crate::components::layout::PAGE_PADDING)), sidebar);
+            return self
+                .reading_column(view.pb(px(crate::components::layout::PAGE_PADDING)), sidebar)
+                .track_focus(&self.surface.page_focus)
+                .on_key_down(dismiss_sidebar);
         }
         let providers_for_render = self.providers_for_render();
         let shown_session = self.session_id.filter(|_| {
@@ -2243,11 +2251,7 @@ impl Render for ChatPage {
         let mut page = div()
             .size_full()
             .track_focus(&self.surface.page_focus)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() && this.close_sidebar(cx) {
-                    cx.stop_propagation();
-                }
-            }))
+            .on_key_down(dismiss_sidebar)
             .flex()
             .flex_col()
             .gap_4()

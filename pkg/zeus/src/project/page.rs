@@ -4,8 +4,7 @@ use aves::machine::MachineStatus;
 use corv::SessionLaunchConfig;
 use gpui::{
     AnyElement, AsyncWindowContext, Context, ElementId, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Render, Styled as _, Subscription, Window, div, prelude::*,
-    px,
+    IntoElement, KeyDownEvent, ParentElement as _, Render, Styled as _, Subscription, Window, div, prelude::*, px,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, button::ButtonVariants as _,

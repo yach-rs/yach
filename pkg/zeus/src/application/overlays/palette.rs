@@ -141,7 +141,8 @@ impl CommandPaletteOverlay {
         self.model.set_context(context.clone());
         self.workspace = workspace;
         self.model.reset();
-        self.scroll_handle.scroll_to_top_of_item(0);
+        self.scroll_handle
+            .scroll_to_top_of_item(self.model.selected_index());
         self.search
             .update(cx, |input, cx| input.set_value(String::new(), window, cx));
         self.transition = transition;
@@ -174,7 +175,8 @@ impl CommandPaletteOverlay {
 
     fn search_changed(&mut self, query: String) {
         self.model.set_query(query);
-        self.scroll_handle.scroll_to_top_of_item(0);
+        self.scroll_handle
+            .scroll_to_top_of_item(self.model.selected_index());
     }
 
     fn move_selection(&mut self, direction: i8, cx: &mut Context<Self>) {
@@ -206,7 +208,10 @@ impl Render for CommandPaletteOverlay {
                 )
             })
             .collect::<Vec<_>>();
-        let selected_index = self.model.selected_index();
+        let selected_index = self
+            .model
+            .selected_command()
+            .map(|_| self.model.selected_index());
         let search = self.search.clone();
         let scroll_handle = self.scroll_handle.clone();
         let focus_handle = search.read(cx).focus_handle(cx).clone();
@@ -327,7 +332,7 @@ fn render_content(
     entity: &Entity<CommandPaletteOverlay>,
     search: &Entity<components::InputState>,
     actions: &[(&'static dyn Command, Option<String>, Option<&'static str>)],
-    selected_index: usize,
+    selected_index: Option<usize>,
     scroll_handle: &ScrollHandle,
     result_height: f32,
     cx: &mut Context<gpui_kit::component::popover::PopoverState>,
@@ -385,8 +390,8 @@ fn render_content(
                             .role(Role::MenuItem)
                             .w_full()
                             .border_1()
-                            .selected(index == selected_index)
-                            .when(index == selected_index, |button| {
+                            .selected(Some(index) == selected_index)
+                            .when(Some(index) == selected_index, |button| {
                                 button.bg(selected_background).border_color(selected_border)
                             })
                             .disabled(reason.is_some())
@@ -426,7 +431,7 @@ fn render_content(
                 .text_xs()
                 .text_color(muted)
                 .child(labels::NAVIGATE_HINT)
-                .child(labels::RUN_HINT)
+                .when(selected_index.is_some(), |footer| footer.child(labels::RUN_HINT))
                 .child(labels::CLOSE_HINT),
         )
 }

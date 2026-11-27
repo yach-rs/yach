@@ -13,11 +13,11 @@ use crate::chat::{ChatPage, ChatPageEvent};
 use crate::components::layout;
 use crate::components::project_store::ProjectStore;
 use hades::user::{Researcher, WorkshopRoom};
-use hermes::GlobalUnit;
 use hades::workshop::{
     ListWorkshopSuggestionsInput, OpenResearcherSessionInput, SuggestionKind, SuggestionRow, SuggestionState,
     dispatch_list_workshop_suggestions, dispatch_open_researcher_session,
 };
+use hermes::GlobalUnit;
 use {crate::components::Button, crate::labels::workshop as labels};
 use {
     crate::components::frame::TabIcon, crate::components::frame::icon_segment, crate::components::frame::tab_group,

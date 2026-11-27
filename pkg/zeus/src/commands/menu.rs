@@ -1,7 +1,8 @@
 //! Typed projection of registered commands for the application menu.
 
 use crate::commands::{
-    Command as RegisteredCommand, CommandContext, MenuSection, MenuSubsection, available_in, ordered_menu_commands,
+    Command as RegisteredCommand, CommandContext, CommandScope, MenuSection, MenuSubsection, available_in,
+    ordered_menu_commands,
 };
 use crate::labels::menubar as labels;
 use crate::settings::store::Workspace;
@@ -58,11 +59,12 @@ pub(crate) enum Section {
     Preferences,
     Shortcuts,
     Commands,
+    Ticket,
 }
 
 impl Section {
-    const fn all() -> [Self; 3] {
-        [Self::Preferences, Self::Shortcuts, Self::Commands]
+    const fn all() -> [Self; 4] {
+        [Self::Preferences, Self::Shortcuts, Self::Commands, Self::Ticket]
     }
 }
 
@@ -109,7 +111,11 @@ pub(crate) fn category_commands(
             let placement = command.menu()?;
             (Category::from(placement.section) == category).then(|| Command {
                 command,
-                section: placement.subsection.map(Section::from),
+                section: if category == Category::Tools && command.scope() == CommandScope::Ticket {
+                    Some(Section::Ticket)
+                } else {
+                    placement.subsection.map(Section::from)
+                },
                 shortcut: shortcut_for_command(command.id(), workspace)
                     .and_then(|sequence| labels::format_keystrokes(&sequence)),
             })

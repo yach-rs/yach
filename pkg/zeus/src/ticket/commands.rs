@@ -14,11 +14,11 @@ use crate::ticket::begin_messaging_review;
 use hades::gate::{CastUserVoteInput, OverrideGateInput, StageRunBasis, VoteDecision};
 use hades::project::{ListSonyaScopeSessionsInput, SonyaScope, dispatch_list_sonya_scope_sessions};
 use hades::ticket::{
-    ApprovalBehavior, ApproveStageInput, ArchiveTicketInput, CancelTicketInput, CurrentGateTargetInput, EntryStatus,
-    ListTicketSessionsInput, ProjectId, RequestMessagingApprovalInput, RetryReviewInput, SequenceDefinition,
-    SetUpcomingStagesInput, TicketDetail, TicketEntry, TicketId, TicketState, UpcomingStageEntry,
-    dispatch_current_gate_target, dispatch_list_ticket_sessions, dispatch_request_messaging_approval,
-    dispatch_retry_review, dispatch_set_upcoming_stages,
+    ApprovalBehavior, ApproveStageInput, ArchiveTicketInput, CancelTicketInput, CloseReason, CurrentGateTargetInput,
+    EntryStatus, ListTicketSessionsInput, ProjectId, RequestMessagingApprovalInput, RetryReviewInput, ReviewPurpose,
+    ReviewStatus, SequenceDefinition, SetUpcomingStagesInput, TicketDetail, TicketEntry, TicketId, TicketState,
+    UpcomingStageEntry, dispatch_current_gate_target, dispatch_list_ticket_sessions,
+    dispatch_request_messaging_approval, dispatch_retry_review, dispatch_set_upcoming_stages,
 };
 
 use hades::workshop::{GetJustDoItSetInput, dispatch_get_just_do_it_set};
@@ -49,6 +49,21 @@ pub(crate) struct GateControls {
     pub(crate) override_enabled: bool,
     pub(crate) decline_explanation: &'static str,
     pub(crate) decline_enabled: bool,
+    pub(crate) move_enabled: bool,
+    share_enabled: bool,
+    cancel_enabled: bool,
+    archive_enabled: bool,
+    reopen_enabled: bool,
+    retry_review_enabled: bool,
+}
+
+fn available_in_ticket(
+    workspace: Workspace,
+    context: &CommandContext,
+    enabled: impl FnOnce(GateControls) -> bool,
+) -> bool {
+    workspace == Workspace::Ticket
+        && matches!(context, CommandContext::Ticket { gate_controls: Some(controls), .. } if enabled(*controls))
 }
 
 pub(crate) fn stage_run(entry: &TicketEntry) -> Option<StageRunBasis> {
@@ -70,10 +85,10 @@ pub(crate) fn gate_controls(detail: &TicketDetail) -> GateControls {
     let stage = current.and_then(|index| ticket.entries.get(index));
     let active = ticket.state == TicketState::Active
         && stage.is_some_and(|entry| matches!(entry.definition, SequenceDefinition::Stage { .. }));
-    let ready_gate = current
+    let gate = current
         .and_then(|index| detail.view.gates.get(index))
-        .and_then(Option::as_ref)
-        .is_some_and(|gate| gate.flow_completed || gate.approvable_now);
+        .and_then(Option::as_ref);
+    let ready_gate = gate.is_some_and(|gate| gate.flow_completed || gate.approvable_now);
     let behavior = detail
         .stages
         .as_ref()
@@ -90,6 +105,19 @@ pub(crate) fn gate_controls(detail: &TicketDetail) -> GateControls {
             Some(StageRunBasis::Execution { .. }) => entry.status == EntryStatus::Running,
             None => false,
         });
+    let (reopen, archive, cancel) = match &ticket.state {
+        TicketState::Closed { reason } => (
+            true,
+            matches!(
+                reason,
+                CloseReason::Completed | CloseReason::Published | CloseReason::Cancelled
+            ),
+            false,
+        ),
+        TicketState::Active if ticket.landing_lost() => (false, true, false),
+        TicketState::Active => (false, false, true),
+        _ => (false, false, false),
+    };
     GateControls {
         stage_number: ticket.current_stage,
         approve_enabled,
@@ -106,6 +134,23 @@ pub(crate) fn gate_controls(detail: &TicketDetail) -> GateControls {
             labels::UNAVAILABLE
         },
         decline_enabled: active && stage.is_some_and(|entry| entry.execution_id.is_some()),
+        move_enabled: active
+            && stage.is_some_and(|entry| entry.status == EntryStatus::Upcoming && !entry.definition.user_workspace()),
+        share_enabled: ticket.state == TicketState::Active,
+        cancel_enabled: !detail.archived && cancel,
+        archive_enabled: !detail.archived && archive,
+        reopen_enabled: !detail.archived && reopen,
+        retry_review_enabled: active
+            && gate.is_some_and(|gate| {
+                gate.progress
+                    .as_ref()
+                    .and_then(|progress| progress.execution_id())
+                    .is_some()
+                    && gate.reviews.iter().any(|review| {
+                        matches!(review.purpose, ReviewPurpose::Agent)
+                            && matches!(review.status, ReviewStatus::Failed | ReviewStatus::CompletedWithoutVote)
+                    })
+            }),
     }
 }
 
@@ -254,17 +299,11 @@ macro_rules! gate_command {
                 CommandScope::Ticket
             }
             fn available(&self, workspace: Workspace, context: &CommandContext) -> bool {
-                workspace == Workspace::Ticket
-                    && match context {
-                        CommandContext::Ticket { gate_controls, .. } if $id == APPROVE_ID => {
-                            gate_controls.is_some_and(|controls| controls.approve_enabled)
-                        }
-                        CommandContext::Ticket { gate_controls, .. } if $id == DECLINE_ID => {
-                            gate_controls.is_some_and(|controls| controls.decline_enabled)
-                        }
-                        CommandContext::Ticket { .. } => true,
-                        _ => false,
-                    }
+                available_in_ticket(workspace, context, |controls| match $id {
+                    APPROVE_ID => controls.approve_enabled,
+                    DECLINE_ID => controls.decline_enabled,
+                    _ => controls.override_enabled,
+                })
             }
             fn default_shortcut(&self) -> Option<&'static str> {
                 None
@@ -301,6 +340,9 @@ struct MoveTicketStage;
 static MOVE_TICKET_STAGE: &dyn Command = &MoveTicketStage;
 
 impl Command for MoveTicketStage {
+    fn available(&self, workspace: Workspace, context: &CommandContext) -> bool {
+        available_in_ticket(workspace, context, |controls| controls.move_enabled)
+    }
     fn id(&self) -> &'static str {
         MOVE_TO_ID
     }
@@ -364,6 +406,9 @@ struct ShareTicket;
 static SHARE_TICKET: &dyn Command = &ShareTicket;
 
 impl Command for ShareTicket {
+    fn available(&self, workspace: Workspace, context: &CommandContext) -> bool {
+        available_in_ticket(workspace, context, |controls| controls.share_enabled)
+    }
     fn id(&self) -> &'static str {
         SHARE_ID
     }
@@ -408,6 +453,9 @@ struct ArchiveTicket;
 static ARCHIVE_TICKET: &dyn Command = &ArchiveTicket;
 
 impl Command for ArchiveTicket {
+    fn available(&self, workspace: Workspace, context: &CommandContext) -> bool {
+        available_in_ticket(workspace, context, |controls| controls.archive_enabled)
+    }
     fn id(&self) -> &'static str {
         ARCHIVE_ID
     }
@@ -520,6 +568,9 @@ struct CancelTicket;
 static CANCEL_TICKET: &dyn Command = &CancelTicket;
 
 impl Command for CancelTicket {
+    fn available(&self, workspace: Workspace, context: &CommandContext) -> bool {
+        available_in_ticket(workspace, context, |controls| controls.cancel_enabled)
+    }
     fn id(&self) -> &'static str {
         CANCEL_ID
     }
@@ -603,6 +654,9 @@ struct ReopenTicket;
 static REOPEN_TICKET: &dyn Command = &ReopenTicket;
 
 impl Command for ReopenTicket {
+    fn available(&self, workspace: Workspace, context: &CommandContext) -> bool {
+        available_in_ticket(workspace, context, |controls| controls.reopen_enabled)
+    }
     fn id(&self) -> &'static str {
         REOPEN_ID
     }
@@ -763,8 +817,11 @@ static REQUEST_MESSAGING: &dyn Command = &RequestMessagingCommand { input: None 
 static OPEN_RECONCILIATION: &dyn Command = &OpenReconciliationCommand;
 
 macro_rules! review_command {
-    ($name:ident, $id:literal, $label:ident, $execute:ident) => {
+    ($name:ident, $id:literal, $label:ident, $execute:ident, $enabled:ident) => {
         impl Command for $name {
+            fn available(&self, workspace: Workspace, context: &CommandContext) -> bool {
+                available_in_ticket(workspace, context, |controls| controls.$enabled)
+            }
             fn id(&self) -> &'static str {
                 $id
             }
@@ -796,18 +853,26 @@ macro_rules! review_command {
     };
 }
 
-review_command!(RetryReviewCommand, "ticket.review.retry", RETRY_REVIEW, run);
+review_command!(
+    RetryReviewCommand,
+    "ticket.review.retry",
+    RETRY_REVIEW,
+    run,
+    retry_review_enabled
+);
 review_command!(
     RequestMessagingCommand,
     "ticket.review.request_messaging",
     REQUEST_MESSAGING,
-    run
+    run,
+    override_enabled
 );
 review_command!(
     OpenReconciliationCommand,
     "ticket.review.open_reconciliation",
     OPEN_RECONCILIATION,
-    run
+    run,
+    override_enabled
 );
 
 impl RetryReviewCommand {

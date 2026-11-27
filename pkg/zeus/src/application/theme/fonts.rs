@@ -303,6 +303,7 @@ pub(crate) fn pairing_preview(
     pairing: &TypographyPairing,
     heading: &'static str,
     body: &'static str,
+    code: &'static str,
 ) -> impl IntoElement {
     div()
         .w_full()
@@ -321,9 +322,15 @@ pub(crate) fn pairing_preview(
         )
         .child(
             div()
-                .font_family(pairing.reading_family)
-                .text_size(rems(1.0))
+                .font_family(pairing.interface_family)
+                .text_size(px(13.0))
                 .child(body),
+        )
+        .child(
+            div()
+                .font_family(pairing.code_family)
+                .text_size(px(13.0))
+                .child(code),
         )
 }
 

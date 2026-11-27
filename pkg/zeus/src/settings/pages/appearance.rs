@@ -405,6 +405,7 @@ impl Render for AppearanceArea {
                     pairing,
                     labels::TYPOGRAPHY_PREVIEW_HEADING,
                     labels::TYPOGRAPHY_PREVIEW_BODY,
+                    labels::TYPOGRAPHY_PREVIEW_CODE,
                 ))
             })
     }

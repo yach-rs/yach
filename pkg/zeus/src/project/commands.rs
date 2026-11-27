@@ -5,8 +5,8 @@ use gpui_kit::component::Disableable as _;
 use linkme::distributed_slice;
 
 use crate::application::shell::{YachUserInterface, services::DomainServices};
-use crate::components::machine_row::stored_machine_status;
 use crate::commands::{COMMANDS, Command, CommandContext, CommandScope, MenuPlacement, install_handler};
+use crate::components::machine_row::stored_machine_status;
 use crate::labels::machines as machine_labels;
 use crate::labels::project_view as labels;
 use crate::settings::store::Workspace;

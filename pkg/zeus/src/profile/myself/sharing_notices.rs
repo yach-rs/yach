@@ -7,10 +7,9 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _};
 
 use crate::components::Button;
 use crate::components::layout::section_header;
+use crate::components::machine_row::stored_anchor;
 use crate::labels::profile::sharing_notices as labels;
 use crate::labels::project_view;
-use crate::components::machine_row::stored_anchor;
-use hermes::GlobalUnit;
 use hades::project::{
     DismissReceivedStoryNoticeInput, ListReceivedStoryNoticesInput, ListSharingReceiptsInput, ProjectError,
     ReceivedStoryNotice, RespondToSharingInvitationInput, SharingInvitationResponse, SharingReceipt,
@@ -18,6 +17,7 @@ use hades::project::{
     dispatch_list_received_story_notices, dispatch_list_sharing_receipts, dispatch_respond_to_sharing_invitation,
 };
 use hades::user::{PersonalChainState, ReadPersonalChainStateInput, dispatch_read_personal_chain_state};
+use hermes::GlobalUnit;
 
 use super::{Load, MyselfEvent, MyselfPage};
 
@@ -121,7 +121,7 @@ impl MyselfPage {
                 .await;
             let hosted_domain = match chain.as_deref() {
                 Ok(output) => match &output.state {
-                    PersonalChainState::Hosted { domain, .. } => Some(domain.clone()),
+                    PersonalChainState::Hosted { domain, .. } => Some(*domain),
                     _ => None,
                 },
                 _ => None,

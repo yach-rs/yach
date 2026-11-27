@@ -11,10 +11,10 @@ use tokio::time::timeout;
 
 use corv::{
     AnswerElicitationInput, AnswerPermissionInput, CancelElicitationInput, CancelSessionInput, CancelTurnInput,
-    DiscussBroadcast, DiscussConfigOption, DiscussElicitationAnswer, DiscussError, DiscussImageAttachment,
-    DiscussResourceLink, DiscussSessionId, DiscussSessionInfo, DiscussSettings, DiscussStreamEvent,
-    DiscussStreamingService, DisposeInspectorInput, GetConfigOptionsInput, InspectorBinding, InstallTeamInput,
-    ConfigOptionsOutput, DiscussSessionModes, GetSessionModesInput, ListProvidersInput, NewSessionInput,
+    ConfigOptionsOutput, DiscussBroadcast, DiscussConfigOption, DiscussElicitationAnswer, DiscussError,
+    DiscussImageAttachment, DiscussResourceLink, DiscussSessionId, DiscussSessionInfo, DiscussSessionModes,
+    DiscussSettings, DiscussStreamEvent, DiscussStreamingService, DisposeInspectorInput, GetConfigOptionsInput,
+    GetSessionModesInput, InspectorBinding, InstallTeamInput, ListProvidersInput, NewSessionInput,
     ProviderRuntimeState, ReserveInspectorInput, SendUserTurnInput, SessionLaunchConfig, StartInspectorInput,
     dispatch_get_config_options, dispatch_get_session_modes, dispatch_install_team, dispatch_list_providers,
     send_new_session,
@@ -793,8 +793,12 @@ impl DiscussBridge {
             }
             Err(_) => None,
         };
-        let bus = self.bus_requests.as_ref().ok_or(DiscussError::ChannelSend)?;
-        let output = Arc::new(dispatch_get_config_options(bus, GetConfigOptionsInput { discuss_session_id: id }).await?);
+        let bus = self
+            .bus_requests
+            .as_ref()
+            .ok_or(DiscussError::ChannelSend)?;
+        let output =
+            Arc::new(dispatch_get_config_options(bus, GetConfigOptionsInput { discuss_session_id: id }).await?);
         if let (Some(generation), Ok(mut state)) = (generation, self.state.lock()) {
             state.hold_options(id, generation, Arc::clone(&output));
         }

@@ -19,7 +19,10 @@ use crate::gate::{GateError, GateSudoService};
 use crate::project::{GetProjectInput, ProjectError, ProjectSudoService, dispatch_get_project};
 use crate::tasks::attach_stage_tasks;
 use crate::utils::database::open_local_db;
-use crate::workshop::{GetJustDoItSetInput, dispatch_get_just_do_it_set};
+use crate::workshop::{
+    GetJustDoItSetInput, JUST_DO_IT_SET, ListLinkedStageDefinitionsInput, dispatch_get_just_do_it_set,
+    dispatch_list_linked_stage_definitions,
+};
 
 use super::capabilities::CapabilityStore;
 use super::completion::SequenceEvent;
@@ -38,7 +41,8 @@ use super::review::{self, MessagingRequest, RetryRequest};
 use super::session::SessionStore;
 use super::types::{
     ChildSource, EntryStatus, FinishedStage, ProjectId, PublicationContext, PublicationPin, SequenceDefinition,
-    StageIdentity, StageLaunch, Ticket, TicketEntry, TicketError, TicketId, TicketShapeError, TicketState,
+    StageDefinition, StageIdentity, StageLaunch, Ticket, TicketEntry, TicketError, TicketId, TicketShapeError,
+    TicketState,
 };
 use super::{approve, archive, capture, engine, launch, messages, placement, reconcile, settle, shape, values};
 
@@ -1481,7 +1485,7 @@ impl Actor {
                 work_instruction,
             } = &request.payload
             {
-                let set = match dispatch_get_just_do_it_set(&context, GetJustDoItSetInput {}).await {
+                let mut set = match dispatch_get_just_do_it_set(&context, GetJustDoItSetInput {}).await {
                     Ok(output) => output.set,
                     Err(error) => {
                         tracing::warn!(%error, "The Just do it phase set could not be read");
@@ -1491,6 +1495,7 @@ impl Actor {
                         return OperationCompletion::Complete;
                     }
                 };
+                Self::attach_just_do_it_provenance(&context, project_id, &mut set.stages).await;
                 request.payload = TicketRequestPayload::CreateResolvedJustDoIt {
                     project_id: project_id.clone(),
                     title: title.clone(),
@@ -1508,6 +1513,41 @@ impl Actor {
                 .map(|_| ());
             OperationCompletion::Validation(Box::new((request, result)))
         });
+    }
+
+    /// Records the project's link to the Just do it set on each phase, as a linked set's phases carry it, so
+    /// build grants for those phases apply. A phase whose Flow the linked revision lacks keeps none.
+    async fn attach_just_do_it_provenance(context: &BusRpcContext, project_id: &str, stages: &mut [StageDefinition]) {
+        let linked = match dispatch_list_linked_stage_definitions(
+            context,
+            ListLinkedStageDefinitionsInput {
+                project_id: project_id.to_owned(),
+            },
+        )
+        .await
+        {
+            Ok(output) => output.sets,
+            Err(error) => {
+                tracing::warn!(%error, "The project's linked phase sets could not be read for Just do it");
+                return;
+            }
+        };
+        let just_do_it = JUST_DO_IT_SET.to_string();
+        let Some(set) = linked.iter().find(|set| set.work_item_id == just_do_it) else {
+            return;
+        };
+        for stage in stages {
+            let ChildSource::Pinned { definition, provenance } = &mut stage.child else {
+                continue;
+            };
+            *provenance = set.stages.iter().find_map(|linked| match &linked.child {
+                ChildSource::Pinned {
+                    definition: linked_definition,
+                    provenance: Some(linked_provenance),
+                } if linked_definition.flow_id == definition.flow_id => Some(linked_provenance.clone()),
+                _ => None,
+            });
+        }
     }
 
     fn complete_reconcile(&self, completed: Option<Result<bool, JoinError>>, work: &mut SequenceWork) {

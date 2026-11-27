@@ -134,7 +134,9 @@ pub use responses::{
 /// Outbound task changes.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum TaskBroadcast {
-    TasksChanged { ticket_id: TicketId },
+    TasksChanged {
+        ticket_id: TicketId,
+    },
     /// A task schema, a task list or a schema's project attachments changed.
     SchemasChanged,
 }

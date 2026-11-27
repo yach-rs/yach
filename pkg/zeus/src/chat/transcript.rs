@@ -18,8 +18,7 @@ use gpui_kit::component::text::TableData;
 use {
     crate::application::TypographyPairing, crate::application::theme::code_text, crate::chat::fullscreen::MessageImage,
     crate::chat::fullscreen::SafeImagePlugin, crate::chat::fullscreen::open_web_link,
-    crate::chat::fullscreen::safe_image_source, crate::chat::page::ChatPage,
-    crate::chat::tool_rail::scroll_link,
+    crate::chat::fullscreen::safe_image_source, crate::chat::page::ChatPage, crate::chat::tool_rail::scroll_link,
     crate::chat::transcript_rows::ActivityLayer, crate::chat::transcript_rows::ActivitySlots,
     crate::chat::transcript_turn::error_block, crate::chat::view_model::BoundaryReason,
     crate::chat::view_model::DispatchProjection, crate::chat::view_model::MessagePart,
@@ -864,8 +863,7 @@ impl TranscriptBody {
 }
 
 fn can_scroll_to_latest(list: &ListState) -> bool {
-    !list.is_following_tail()
-        && list.max_offset_for_scrollbar().y + list.scroll_px_offset_for_scrollbar().y > px(1.0)
+    !list.is_following_tail() && list.max_offset_for_scrollbar().y + list.scroll_px_offset_for_scrollbar().y > px(1.0)
 }
 
 impl Render for TranscriptBody {

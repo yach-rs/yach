@@ -9,10 +9,9 @@ use serde::Serialize;
 use hades::enclave::EnclaveBroadcast;
 use hades::gate::GateBroadcast;
 use hades::user::{
-    GetUserPublicIdentityInput, GetUserStateInput, ListSavedResponsesInput, ListStickyNotesInput,
-    ReadLocalAvatarInput, SavedResponse, StickyNote, UserBroadcast, UserPublicIdentity, UserState,
-    dispatch_get_user_public_identity, dispatch_get_user_state, dispatch_list_saved_responses,
-    dispatch_list_sticky_notes, dispatch_read_local_avatar,
+    GetUserPublicIdentityInput, GetUserStateInput, ListSavedResponsesInput, ListStickyNotesInput, ReadLocalAvatarInput,
+    SavedResponse, StickyNote, UserBroadcast, UserPublicIdentity, UserState, dispatch_get_user_public_identity,
+    dispatch_get_user_state, dispatch_list_saved_responses, dispatch_list_sticky_notes, dispatch_read_local_avatar,
 };
 use hades::utils::events::YachBroadcast;
 

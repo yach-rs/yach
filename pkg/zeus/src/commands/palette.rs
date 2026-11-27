@@ -75,21 +75,27 @@ impl PaletteModel {
             commands.push(approve);
         }
         self.results = matching_commands_from(&self.query, &commands);
-        self.selected_index = self
-            .selected_index
-            .min(self.results.len().saturating_sub(1));
+        if self.selected_command().is_none() {
+            self.selected_index = self
+                .results
+                .iter()
+                .position(|command| command.available(self.workspace, &self.context))
+                .unwrap_or(0);
+        }
     }
 
     pub(crate) fn move_selection(&mut self, direction: i8) {
-        let Some(last_index) = self.results.len().checked_sub(1) else {
-            self.selected_index = 0;
-            return;
-        };
-        self.selected_index = if direction < 0 {
-            self.selected_index.saturating_sub(1)
+        let available = |index: usize| self.results[index].available(self.workspace, &self.context);
+        let next = if direction < 0 {
+            (0..self.selected_index)
+                .rev()
+                .find(|&index| available(index))
         } else {
-            self.selected_index.saturating_add(1).min(last_index)
+            (self.selected_index + 1..self.results.len()).find(|&index| available(index))
         };
+        if let Some(index) = next {
+            self.selected_index = index;
+        }
     }
 
     pub(crate) fn selected_command(&self) -> Option<&'static dyn Command> {
@@ -107,7 +113,9 @@ impl PaletteModel {
             CommandContext::Ticket {
                 gate_controls: Some(controls),
                 ..
-            } => controls.approve_reason,
+            } => controls
+                .approve_reason
+                .or(Some(crate::labels::tickets_commands::UNAVAILABLE)),
             _ => Some(crate::labels::tickets_commands::LOAD_FAILED),
         }
     }
@@ -303,6 +311,22 @@ mod tests {
         model.set_query("no match".to_owned());
         model.move_selection(1);
         assert_eq!(model.selected_index(), 0);
+        assert!(model.selected_command().is_none());
+    }
+
+    #[test]
+    fn unavailable_rows_are_visible_but_never_selected() {
+        let mut model = PaletteModel::with_catalog(Workspace::Chat, CommandContext::None, |_, _| {
+            vec![&READ, &WRITE, &READ, &GLOBAL]
+        });
+        assert_eq!(model.selected_index(), 1);
+        model.move_selection(1);
+        assert_eq!(model.selected_index(), 3);
+        model.move_selection(-1);
+        assert_eq!(model.selected_index(), 1);
+
+        model.set_query("Read".to_owned());
+        assert_eq!(result_ids(&model), ["mock.read", "mock.read"]);
         assert!(model.selected_command().is_none());
     }
 

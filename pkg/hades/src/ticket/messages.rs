@@ -17,11 +17,12 @@ use super::capabilities::{CapabilitySubject, FlowPermissionGrant, PermissionRule
 use super::capture::TicketLandingCapture;
 use super::domain::TicketDomain;
 use super::join_results::JoinOutcome;
+use super::my_work::MyWorkCaller;
 use super::read_model::{TicketDetail, TicketReadView};
 use super::record_levels::TicketRecordView;
 use super::session::{SessionDriver, SessionStageResolution};
 use super::types::{
-    BuildGrant, BuildRun, InteractiveConfig, PublicationContext, PublicationPin, SequenceDefinition, StageIdentity,
+    BuildGrant, BuildRun, InteractiveConfig, MyWork, PublicationContext, PublicationPin, SequenceDefinition, StageIdentity,
     StageLaunch, Ticket, TicketError, TicketId, TicketState,
 };
 
@@ -217,6 +218,13 @@ pub enum TicketRequestPayload {
     #[privileged(reason = "Only the user may read private build output")]
     #[serde(skip)]
     ReadBuildRun { run_id: Uuid },
+    /// Call this first: your project, ticket and phase, the folder you work in and the builds you may run,
+    /// resolved from your verified identity. Sessions outside a ticket phase learn what kind of session they are.
+    #[operation(name = "myWork", kind = "query", response = MyWorkFoundOutput, response_variant = "MyWorkFound")]
+    MyWork,
+    /// An internal request bound to a verified caller.
+    #[serde(skip)]
+    AttributedMyWork { caller: MyWorkCaller },
     #[operation(name = "listBuildGrants", kind = "query", response = BuildGrantsListedOutput, response_variant = "BuildGrantsListed")]
     ListBuildGrants { project_id: String },
     #[privileged(reason = "Only the user may cancel a ticket's remaining work")]
@@ -346,7 +354,7 @@ pub enum TicketRequestPayload {
 )]
 mod responses {
     use super::{
-        BTreeMap, BuildGrant, BuildRun, BuildStep, DiscussSessionId, FlowPermissionGrant, JoinOutcome, PathBuf,
+        BTreeMap, BuildGrant, BuildRun, BuildStep, DiscussSessionId, FlowPermissionGrant, JoinOutcome, MyWork, PathBuf,
         PermissionSet, PublicationContext, SessionDriver, SessionStageResolution, StageLaunch, Ticket, TicketDetail,
         TicketId, TicketLandingCapture, TicketReadView, TicketRecordView, TicketState, Value,
     };
@@ -424,6 +432,9 @@ mod responses {
         },
         BuildStarted {
             run: BuildRun,
+        },
+        MyWorkFound {
+            work: MyWork,
         },
         RemoteBuildAuthorized {
             build_name: String,
@@ -519,7 +530,7 @@ pub use responses::{
     FlowPermissionWithheldOutput, GlobalCapabilityReferencesSetOutput, InteractiveFailureRecordedOutput,
     InteractiveSessionCancelledOutput, InteractiveSessionRootFoundOutput, InteractiveSessionStartedOutput,
     InteractiveSessionTickedOutput, JoinOutcomeFoundOutput, JoinOutcomeRecordedOutput, JustDoItCreatedOutput,
-    JustDoItStageCheckedOutput, LandingCapturedOutput, MessagingApprovalRequestedOutput, PermissionRulesSetOutput,
+    JustDoItStageCheckedOutput, LandingCapturedOutput, MessagingApprovalRequestedOutput, MyWorkFoundOutput, PermissionRulesSetOutput,
     PermissionSetAddedOutput, PermissionSetsListedOutput, ProjectCapabilitiesAttachedOutput,
     ProjectCapabilitiesResolvedOutput, ProjectTicketIdsListedOutput, PublicationContextReadOutput,
     RemoteBuildAuthorizedOutput, ReviewRetriedOutput, SequencesReconciledOutput, SessionDriverFoundOutput,

@@ -13,7 +13,7 @@ use uuid::Uuid;
 use super::build_grants::BuildGrantDeny;
 use super::capabilities::CapabilitySubject;
 use super::storage_error::TicketStorageError;
-use crate::documents::StageWorkbook;
+use crate::documents::{StageWorkbook, UnresolvedSessionClass};
 use crate::gate::GateError;
 use crate::gate::GatePolicySelection;
 use crate::labels::builds as labels;
@@ -663,6 +663,53 @@ impl Ticket {
     }
 }
 
+/// The ticket phase a verified agent is working in, or why it is working in none.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum MyWork {
+    /// The caller works in one ticket phase.
+    Assigned(Box<AssignedWork>),
+    /// The caller's session belongs to no ticket phase.
+    Unassigned { class: UnresolvedSessionClass },
+}
+
+/// What an agent needs to orient itself in its ticket phase.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AssignedWork {
+    pub project_id: ProjectId,
+    pub project_name: String,
+    pub ticket_id: TicketId,
+    pub ticket_title: String,
+    pub ticket_state: TicketState,
+    /// The instruction the ticket was created with, if any.
+    pub work_instruction: Option<String>,
+    /// The phase's identity within its ticket.
+    pub stage_number: u32,
+    pub phase_name: String,
+    pub phase_status: EntryStatus,
+    /// Whether this phase is the ticket's current one.
+    pub current: bool,
+    #[schemars(with = "Option<String>")]
+    pub flow_id: Option<FlowId>,
+    #[schemars(with = "Option<String>")]
+    pub execution_id: Option<FlowExecutionId>,
+    /// The folder the phase's session works in.
+    pub workspace: Option<PathBuf>,
+    /// Whether that folder is the user's project folder rather than a dedicated execution directory.
+    pub project_folder: bool,
+    /// Builds the user approved for this phase, runnable with `runBuild`.
+    pub builds: Vec<ApprovedBuild>,
+}
+
+/// A build an agent may run in its phase.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovedBuild {
+    pub build_id: Uuid,
+    pub name: String,
+}
+
 /// Identity supplied to each child Flow's blackboard by the later launch protocol.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -733,6 +780,9 @@ pub enum TicketError {
     #[error(transparent)]
     #[specta(skip)]
     Task(#[from] TaskError),
+    /// The caller's verified identity could not be resolved to a session.
+    #[error("Your identity could not be verified.")]
+    CallerUnverified,
     /// An origin was supplied more than once.
     #[error("A stage origin cannot appear more than once.")]
     DuplicateStageOrigin,
@@ -922,6 +972,7 @@ impl TicketError {
             Self::BuildGrant(_) => "build_grant_denied",
             Self::BuildGrantLookup(_) => "build_grant_lookup_failed",
             Self::Task(error) => error.rpc_code(),
+            Self::CallerUnverified => "caller_unverified",
             Self::DuplicateStageOrigin => "duplicate_stage_origin",
             Self::UnknownStageOrigin => "unknown_stage_origin",
             Self::FrozenStageOrigin => "frozen_stage_origin",

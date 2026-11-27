@@ -127,6 +127,110 @@ async fn session_stage_resolution_uses_the_session_stage() {
     ));
 }
 
+struct MyWorkIdentity {
+    session: Option<corv::DiscussSessionId>,
+}
+
+#[async_trait::async_trait]
+impl corv::DiscussIdentityService for MyWorkIdentity {
+    async fn resolve_session_identity(
+        &self,
+        _: corv::ResolveSessionIdentityInput,
+    ) -> Result<corv::SessionIdentityResolvedOutput, DiscussError> {
+        let session = self.session.ok_or(DiscussError::SessionIdentityUnknown)?;
+        Ok(corv::SessionIdentityResolvedOutput {
+            discuss_session_id: session,
+            agent_provider: "provider".into(),
+            agent_name: "agent".into(),
+            node_execution_id: None,
+        })
+    }
+}
+
+fn my_work_projection() -> aves::auth::AuthProjection {
+    aves::auth::AuthProjection::new(
+        aves::auth::MachineIssuerId::from(iroh::SecretKey::from_bytes(&[1; 32]).public()),
+        "verified-subject".into(),
+        Vec::new(),
+    )
+}
+
+#[tokio::test]
+async fn my_work_resolves_the_verified_session_never_caller_ids() {
+    use crate::documents::UnresolvedSessionClass;
+    use crate::ticket::my_work::{MyWorkCaller, attribute};
+    use crate::ticket::types::TicketError;
+    use aves::runtime::ServiceReader;
+    use corv::DiscussSessionId;
+    use std::sync::Arc;
+
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let db = open_local_db(dir.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    connection.execute(SEED_ACTIVE_TICKET, ()).await.unwrap();
+    let json = serde_json::to_string(&task_stage("plan")).unwrap();
+    connection.execute("INSERT INTO ticket_stages (ticket_id, stage_number, definition, status) VALUES ('ticket-1', 1, ?1, '\"running\"')", (json,)).await.unwrap();
+    let session = DiscussSessionId::new();
+    connection.execute("INSERT INTO ticket_interactive_sessions (ticket_id, stage_number, session_id, execution_id, execution_root) VALUES ('ticket-1', 1, ?1, 'execution', '')", (session.to_string(),)).await.unwrap();
+
+    let identity = |session| ServiceReader::from_published_test_service(Arc::new(MyWorkIdentity { session }) as Arc<dyn corv::DiscussIdentityService>);
+    let caller = attribute(my_work_projection(), &identity(Some(session)), dir.path().to_path_buf())
+        .await
+        .unwrap();
+    assert!(
+        matches!(caller, MyWorkCaller::Phase { ticket_id, stage_number: 1, session_id } if ticket_id.0 == "ticket-1" && session_id == session)
+    );
+    let caller = attribute(
+        my_work_projection(),
+        &identity(Some(DiscussSessionId::new())),
+        dir.path().to_path_buf(),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        caller,
+        MyWorkCaller::Unassigned(UnresolvedSessionClass::Unrecorded)
+    ));
+    assert!(matches!(
+        attribute(my_work_projection(), &identity(None), dir.path().to_path_buf()).await,
+        Err(TicketError::CallerUnverified)
+    ));
+}
+
+#[tokio::test]
+async fn my_work_reports_why_a_session_has_no_phase() {
+    use crate::documents::UnresolvedSessionClass;
+    use crate::ticket::messages::{TicketRequest, TicketResponse};
+    use crate::ticket::my_work::MyWorkCaller;
+    use crate::ticket::types::MyWork;
+    use tokio::sync::oneshot;
+    use tokio::task::JoinSet;
+
+    let dir = tempdir().unwrap();
+    let actor = task_test_actor(dir.path());
+    let (reply_to, reply) = oneshot::channel();
+    let mut operations = JoinSet::new();
+    actor.start_my_work(
+        TicketRequest {
+            payload: TicketRequestPayload::AttributedMyWork {
+                caller: MyWorkCaller::Unassigned(UnresolvedSessionClass::WorkshopResearcher),
+            },
+            reply_to,
+        },
+        &mut operations,
+    );
+    operations.join_next().await.unwrap().unwrap();
+    assert!(matches!(
+        reply.await.unwrap().unwrap(),
+        TicketResponse::MyWorkFound {
+            work: MyWork::Unassigned {
+                class: UnresolvedSessionClass::WorkshopResearcher
+            }
+        }
+    ));
+}
+
 fn task_test_actor(directory: &Path) -> super::Actor {
     use aves::bus::BusRpcContext;
     use aves::runtime::ServiceReader;

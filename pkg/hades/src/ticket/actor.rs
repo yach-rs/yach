@@ -302,6 +302,10 @@ impl Actor {
                         .await;
                     return;
                 }
+                TicketRequestPayload::AttributedMyWork { .. } => {
+                    self.start_my_work(request, &mut work.operations);
+                    return;
+                }
                 TicketRequestPayload::ListBuildRuns { .. } | TicketRequestPayload::ReadBuildRun { .. } => {
                     self.read_build_runs(request, &mut work.operations);
                     return;
@@ -421,6 +425,8 @@ impl Actor {
                 | TicketRequestPayload::ExecutorRunBuild { .. }
                 | TicketRequestPayload::AuthorizeRemoteBuild { .. } => unreachable!(),
                 TicketRequestPayload::RunBuild { .. } => Err(TicketError::BuildAttributionDenied),
+                TicketRequestPayload::MyWork => Err(TicketError::CallerUnverified),
+                TicketRequestPayload::AttributedMyWork { .. } => unreachable!(),
                 TicketRequestPayload::UpsertTicketValue { .. } => unreachable!(),
                 TicketRequestPayload::RetryReview { .. } => unreachable!(),
                 TicketRequestPayload::RequestMessagingApproval { .. } => unreachable!(),

@@ -41,7 +41,7 @@ Product rules: [PRD 1025](../../product/planning/02.designed/1025-review-managem
 | SQL | `pkg/hades/src/reviews/queries/*.sql` |
 | Schema | `pkg/migrations/0107_reviews.sql` |
 
-Shared session attribution lives in `pkg/hades/src/utils/session_attribution.rs`. The Documents forwarder uses the same helper.
+Shared session attribution lives in `pkg/hades/src/utils/session_attribution.rs`. The Documents forwarder uses the same helper, and so does Ticket's public `myWork` query (`pkg/hades/src/ticket/my_work.rs`), which tells a verified agent its project, ticket, phase, workspace and approved builds, or which kind of session it is when it has no phase.
 
 ## Request path
 

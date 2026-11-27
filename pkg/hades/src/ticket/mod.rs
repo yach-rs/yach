@@ -20,6 +20,7 @@ mod interactive_node;
 mod join_results;
 mod launch;
 mod messages;
+mod my_work;
 mod placement;
 #[expect(
     clippy::disallowed_macros,

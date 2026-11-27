@@ -20,6 +20,7 @@ use super::actor::{Actor, OperationCompletion};
 use super::build_grants::grant_for;
 use super::build_runs::{BuildAdmission, BuildRunRequest};
 use super::messages::{TicketRequest, TicketRequestPayload};
+use super::my_work::attribute;
 use super::session::{SessionStageResolution, SessionStore};
 use super::storage_error::TicketStorageError;
 use super::types::{EntryStatus, SequenceDefinition, TicketError, TicketId, TicketState};
@@ -184,7 +185,7 @@ async fn remote_correlation(
     found.ok_or(TicketError::BuildAttributionDenied)
 }
 
-/// Resolve only build calls before the generated Ticket handler.
+/// Resolve build and `myWork` calls before the generated Ticket handler.
 pub(super) async fn forward(
     mut requests: mpsc::Receiver<(TicketRequest, AuthProjection)>,
     forwarded: mpsc::Sender<(TicketRequest, AuthProjection)>,
@@ -273,6 +274,24 @@ pub(super) async fn forward(
                                     .0
                                     .reply_to
                                     .send(Err(TicketError::BuildAttributionDenied));
+                            }
+                        }
+                        Err(error) => {
+                            let _ = reply_to.send(Err(error));
+                        }
+                    }
+                });
+            }
+            TicketRequestPayload::MyWork => {
+                let identity = identity.clone();
+                let actor = actor.clone();
+                let config = config.clone();
+                tokio::spawn(async move {
+                    match attribute(projection, &identity, config).await {
+                        Ok(caller) => {
+                            let payload = TicketRequestPayload::AttributedMyWork { caller };
+                            if let Err(error) = actor.send(TicketRequest { payload, reply_to }).await {
+                                let _ = error.0.reply_to.send(Err(TicketError::CallerUnverified));
                             }
                         }
                         Err(error) => {

@@ -21,7 +21,7 @@ use super::types::{Project, ProjectError};
 use super::workspace::{RootStore, WorkspaceError};
 use crate::ticket::AuthorizeRemoteBuildInput;
 use crate::utils::database::open_local_db;
-use crate::workshop::{BuildPayload, BuildScope, ROOM_PAYLOAD_VERSION, validate_build};
+use crate::workshop::{BuildPayload, ROOM_PAYLOAD_VERSION, validate_build};
 
 const LIST_EXECUTOR_RUNNING: &str = include_str!("delegation/queries/list_executor_running.sql");
 
@@ -132,7 +132,6 @@ impl Actor {
                             .map_err(|error| ProjectError::RemoteBuildTransport(Box::new(error)))?;
                         validate_build(&BuildPayload {
                             payload_version: ROOM_PAYLOAD_VERSION,
-                            scope: BuildScope::Global,
                             name: output.build_name.clone(),
                             steps: output.steps.clone(),
                         })

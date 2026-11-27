@@ -43,7 +43,7 @@ static TEAMS: LazyLock<Vec<TeamDefinition>> = LazyLock::new(|| {
                 SkillId::new("canvas-builder").unwrap(),
                 SkillId::new("onboarding").unwrap(),
             ],
-            version: Version::new(0, 3, 0),
+            version: Version::new(0, 3, 1),
         },
         TeamDefinition {
             leader: AgentId::new("phase-researcher").unwrap(),
@@ -64,7 +64,7 @@ static TEAMS: LazyLock<Vec<TeamDefinition>> = LazyLock::new(|| {
             leader: AgentId::new("machines-researcher").unwrap(),
             followers: Vec::new(),
             skills: Vec::new(),
-            version: Version::new(0, 3, 0),
+            version: Version::new(0, 3, 1),
         },
     ]
 });
@@ -73,7 +73,7 @@ static AGENTS: LazyLock<Vec<AgentDefinition>> = LazyLock::new(|| {
     vec![
         AgentDefinition {
             id: AgentId::new("chief-of-staff").unwrap(),
-            version: Version::new(0, 3, 0),
+            version: Version::new(0, 3, 1),
             role: AgentRole::Leader,
             name: CHIEF_OF_STAFF_NAME,
             job_title: CHIEF_OF_STAFF_JOB_TITLE,
@@ -100,7 +100,7 @@ static AGENTS: LazyLock<Vec<AgentDefinition>> = LazyLock::new(|| {
         },
         AgentDefinition {
             id: AgentId::new("machines-researcher").unwrap(),
-            version: Version::new(0, 3, 0),
+            version: Version::new(0, 3, 1),
             role: AgentRole::Leader,
             name: MACHINES_RESEARCHER_NAME,
             job_title: MACHINES_RESEARCHER_TITLE,

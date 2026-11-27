@@ -8,12 +8,11 @@ use uuid::Uuid;
 use super::actor::Actor;
 use super::apply_builds::validate_build;
 use super::messages::WorkshopResponse;
-use super::types::{BuildPayload, BuildScope, ProjectBuild, ROOM_PAYLOAD_VERSION, RoomPayload, WorkshopError};
+use super::types::{BuildPayload, ProjectBuild, ROOM_PAYLOAD_VERSION, RoomPayload, WorkshopError};
 use crate::user::WorkshopRoom;
 use crate::utils::database::open_local_db;
 
 const ITEM: &str = include_str!("queries/accept_item.sql");
-const REVISIONS: &str = include_str!("queries/list_revisions.sql");
 const INSERT_ITEM: &str = include_str!("queries/accept_insert_item.sql");
 const UPDATE_ITEM: &str = include_str!("queries/accept_update_item.sql");
 const INSERT_REVISION: &str = include_str!("queries/accept_insert_revision.sql");
@@ -45,21 +44,6 @@ impl Actor {
             }
             let previous: i64 = row.get(1)?;
             drop(rows);
-            let mut rows = transaction.query(REVISIONS, (id.as_str(),)).await?;
-            let mut initial = None;
-            while let Some(row) = rows.next().await? {
-                if row.get::<i64>(2)? == 1 {
-                    initial = Some(RoomPayload::decode(&row.get::<String>(3)?)?);
-                    break;
-                }
-            }
-            drop(rows);
-            let Some(RoomPayload::Build(first)) = initial else {
-                return Err(WorkshopError::InvalidInput);
-            };
-            if first.scope != payload.scope {
-                return Err(WorkshopError::BuildScopeChanged);
-            }
             let next = previous.checked_add(1).ok_or(WorkshopError::InvalidInput)?;
             if transaction
                 .execute(UPDATE_ITEM, (id.as_str(), next, previous))
@@ -98,6 +82,7 @@ impl Actor {
         Ok((item, revision))
     }
 
+    /// The builds linked to a project, each at the revision last applied to it.
     pub(super) async fn list_project_builds(&self, project_id: &str) -> Result<Vec<ProjectBuild>, WorkshopError> {
         let database = open_local_db(&self.config_dir).await?;
         let connection = connect_database(&database).await?;
@@ -107,19 +92,11 @@ impl Actor {
             let RoomPayload::Build(payload) = RoomPayload::decode(&row.get::<String>(1)?)? else {
                 return Err(WorkshopError::InvalidInput);
             };
-            let linked = row.get::<Option<String>>(2)?.is_some();
-            let available = match &payload.scope {
-                BuildScope::Global => linked,
-                BuildScope::Project(project) => !linked && project.0 == project_id,
-            };
-            if available {
-                builds.push(ProjectBuild {
-                    work_item_id: row.get(0)?,
-                    name: payload.name,
-                    scope: payload.scope,
-                    steps: payload.steps,
-                });
-            }
+            builds.push(ProjectBuild {
+                work_item_id: row.get(0)?,
+                name: payload.name,
+                steps: payload.steps,
+            });
         }
         Ok(builds)
     }

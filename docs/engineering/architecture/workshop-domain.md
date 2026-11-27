@@ -148,4 +148,4 @@ These are recorded decisions, not defects being fixed:
 - [Publishing domain](publishing-domain.md) — publication pins and operation outcomes.
 - [User domain](user-domain.md) — Bill awards.
 - [Tasks domain](tasks-domain.md) — stage task schemas, lists and eligibility at linking.
-- [Build management](build-management.md) — build payloads, scope and availability.
+- [Build management](build-management.md) — build payloads, project links and availability.

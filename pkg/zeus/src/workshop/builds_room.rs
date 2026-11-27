@@ -5,7 +5,7 @@ use gpui::{
     Styled as _, Subscription, Window, div,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, Sizable as _,
     button::ButtonVariants as _,
     input::{Input, InputState},
 };
@@ -14,9 +14,8 @@ use uuid::Uuid;
 use super::{WorkshopPage, data::WorkshopData};
 use crate::components::{Button, library};
 use crate::labels::builds as labels;
-use hades::ticket::ProjectId;
 use hades::workshop::{
-    BuildPayload, BuildScope, BuildStep, BuildValidationError, LinkWorkInput, ROOM_PAYLOAD_VERSION, RoomPayload,
+    BuildPayload, BuildStep, BuildValidationError, LinkWorkInput, ROOM_PAYLOAD_VERSION, RoomPayload,
     SaveBuildInput, UnlinkWorkInput, WorkItemRow, WorkshopError, dispatch_save_build,
 };
 
@@ -35,7 +34,6 @@ struct BuildError {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ErrorField {
     Name,
-    Scope,
     Steps,
     Interpreter,
     Command,
@@ -46,7 +44,6 @@ enum ErrorField {
 
 struct BuildForm {
     id: Option<Uuid>,
-    scope: BuildScope,
     name: Entity<InputState>,
     steps: Vec<StepForm>,
     _subscription: Subscription,
@@ -108,7 +105,6 @@ fn build_form(
     let (name, subscription) = input(payload.name, window, cx);
     BuildForm {
         id,
-        scope: payload.scope,
         name,
         steps: payload
             .steps
@@ -129,24 +125,29 @@ fn current(item: &WorkItemRow) -> Option<&BuildPayload> {
         })
 }
 
-fn scope_label(scope: &BuildScope, data: &WorkshopData) -> String {
-    match scope {
-        BuildScope::Global => labels::GLOBAL.to_owned(),
-        BuildScope::Project(id) => labels::project_scope(
-            data.projects
+/// The names of the projects a build is linked to, or a note that it is linked to none.
+fn linked_label(item_id: &str, data: &WorkshopData) -> String {
+    let names: Vec<&str> = data
+        .projects
+        .iter()
+        .filter(|project| {
+            data.links
                 .iter()
-                .find(|project| project.id == id.0)
-                .map_or(id.0.as_str(), |project| project.name.as_str()),
-        ),
+                .any(|link| !link.detached && link.work_item_id == item_id && link.project_id == project.id)
+        })
+        .map(|project| project.name.as_str())
+        .collect();
+    if names.is_empty() {
+        labels::NOT_LINKED.to_owned()
+    } else {
+        labels::linked_projects(&names)
     }
 }
 
 fn field_error(error: &WorkshopError) -> ErrorField {
     match error {
-        WorkshopError::BuildScopeChanged => ErrorField::Scope,
         WorkshopError::InvalidBuild(error) => match error {
             BuildValidationError::Name => ErrorField::Name,
-            BuildValidationError::Scope => ErrorField::Scope,
             BuildValidationError::Steps | BuildValidationError::Size => ErrorField::Steps,
             BuildValidationError::Interpreter => ErrorField::Interpreter,
             BuildValidationError::Command => ErrorField::Command,
@@ -163,7 +164,6 @@ impl WorkshopPage {
         }
         let payload = BuildPayload {
             payload_version: ROOM_PAYLOAD_VERSION,
-            scope: BuildScope::Global,
             name: String::new(),
             steps: vec![empty_step()],
         };
@@ -244,7 +244,6 @@ impl WorkshopPage {
             work_item_id: form.id,
             payload: BuildPayload {
                 payload_version: ROOM_PAYLOAD_VERSION,
-                scope: form.scope.clone(),
                 name: form.name.read(cx).value().to_string(),
                 steps,
             },
@@ -405,7 +404,7 @@ pub(super) fn render(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div
                 let Ok(id) = Uuid::parse_str(&item.id) else {
                     continue;
                 };
-                let meta = scope_label(&payload.scope, data);
+                let meta = linked_label(&item.id, data);
                 if !payload.name.to_lowercase().contains(&query) && !meta.to_lowercase().contains(&query) {
                     cards.hidden(item.id.clone());
                     continue;
@@ -463,33 +462,6 @@ pub(super) fn render(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div
 }
 
 fn editor(page: &WorkshopPage, data: &WorkshopData, form: &BuildForm, cx: &mut Context<WorkshopPage>) -> Div {
-    let mut scope = div().flex().flex_wrap().gap_2();
-    let mut choices = vec![(BuildScope::Global, labels::GLOBAL.to_owned())];
-    choices.extend(data.projects.iter().map(|project| {
-        (
-            BuildScope::Project(ProjectId(project.id.clone())),
-            labels::project_scope(&project.name),
-        )
-    }));
-    for (index, (choice, label)) in choices.into_iter().enumerate() {
-        let selected = form.scope == choice;
-        scope = scope.child(
-            Button::new(("build-scope", index))
-                .label(label)
-                .outline()
-                .small()
-                .selected(selected)
-                .disabled(page.builds.busy || form.id.is_some())
-                .on_click(cx.listener(move |page, _, _, cx| {
-                    if let Some(form) = &mut page.builds.form
-                        && form.id.is_none()
-                    {
-                        form.scope = choice.clone();
-                    }
-                    cx.notify();
-                })),
-        );
-    }
     let mut steps = div()
         .flex()
         .flex_col()
@@ -570,16 +542,6 @@ fn editor(page: &WorkshopPage, data: &WorkshopData, form: &BuildForm, cx: &mut C
         .child(library::heading(labels::BUILDS, None))
         .children(error_at(page, ErrorField::General, cx))
         .child(text_field(labels::NAME, &form.name, ErrorField::Name, page, cx))
-        .child(library::field(
-            labels::SCOPE,
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(scope)
-                .children(error_at(page, ErrorField::Scope, cx)),
-            cx,
-        ))
         .child(library::section(labels::STEPS, Some(div().child(add)), steps))
         .children(project_links(page, data, form, cx));
     let cancel = Button::new("build-cancel")
@@ -610,9 +572,6 @@ fn project_links(
     form: &BuildForm,
     cx: &mut Context<WorkshopPage>,
 ) -> Option<Div> {
-    if form.scope != BuildScope::Global {
-        return None;
-    }
     let id = form.id?;
     let item = data
         .builds

@@ -9,7 +9,7 @@ use thiserror::Error;
 use crate::labels::builds as labels;
 
 use super::apply::{AppliedTarget, ApplyContext, ApplyFailure, RoomApplier};
-use super::types::{BuildPayload, BuildScope, LinkRow, RoomPayload, WorkRevision};
+use super::types::{BuildPayload, LinkRow, RoomPayload, WorkRevision};
 
 const MAX_NAME_BYTES: usize = 200;
 const MAX_STEPS: usize = 64;
@@ -39,9 +39,6 @@ pub enum BuildValidationError {
     /// The aggregate step bytes exceed 64 KiB.
     #[error("{}", labels::INPUT_TOO_LARGE)]
     Size,
-    /// A project-scoped build cannot be applied to a project.
-    #[error("{}", labels::INVALID_SCOPE)]
-    Scope,
 }
 
 impl BuildValidationError {
@@ -53,7 +50,6 @@ impl BuildValidationError {
             Self::Interpreter => "build_invalid_interpreter",
             Self::Cwd => "build_invalid_cwd",
             Self::Size => "build_input_too_large",
-            Self::Scope => "build_invalid_scope",
         }
     }
 }
@@ -106,9 +102,6 @@ impl RoomApplier for BuildApplier {
             return Err(ApplyFailure::InvalidStage);
         };
         validate_build(payload)?;
-        if !matches!(payload.scope, BuildScope::Global) {
-            return Err(BuildValidationError::Scope.into());
-        }
         Ok(AppliedTarget::Build {
             revision: revision.revision,
         })

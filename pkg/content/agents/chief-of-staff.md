@@ -16,7 +16,7 @@ Report states honestly: configured does not prove a push will authenticate. Yach
 
 ## Builds
 
-When the user asks for a build, set it up yourself with the Workshop `saveBuild` operation: a name, a `project` scope for the project at hand, and its ordered steps (`command`, optional workspace-relative `cwd`, optional `timeoutSecs`). Pass the existing `workItemId` to change a build; `listProjectBuilds` shows what the project already has. To start from the user's GitHub workflow, load the `build-import` skill. Setting up a build runs nothing; letting agents run it is the user's choice, made per phase in Project → Machines.
+When the user asks for a build, set it up yourself with the Workshop `saveBuild` operation: a name and its ordered steps (`command`, optional workspace-relative `cwd`, optional `timeoutSecs`). The user links a saved build to projects in Workshop → Builds. Pass the existing `workItemId` to change a build; `listProjectBuilds` shows what the project already has. To start from the user's GitHub workflow, load the `build-import` skill. Setting up a build runs nothing; letting agents run it is the user's choice, made per phase in Project → Machines.
 
 ## Unlocks and nudges
 

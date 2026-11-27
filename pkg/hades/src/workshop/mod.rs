@@ -72,7 +72,7 @@ pub use messages::{
 pub use trials::trial_supports_acceptance;
 pub(crate) use types::StageNodeKinds;
 pub use types::{
-    AppliedTarget, ApplyFailureReason, BuildPayload, BuildScope, BuildStep, ComparisonOutcome, LinkMode, LinkRow,
+    AppliedTarget, ApplyFailureReason, BuildPayload, BuildStep, ComparisonOutcome, LinkMode, LinkRow,
     LinkedStageSet, MissingInput, ProjectBuild, ProjectPatch, ProjectPatchRow, ProjectPatchStatus, PublicationBaseline,
     ROOM_PAYLOAD_VERSION, ReadinessCheck, ReadinessReport, RoomPayload, SetPayload, StageDraftRow, StagePayload,
     StageStep, SuggestionKind, SuggestionRow, SuggestionState, TerrainScope, TrialRow, TrialSource, TrialStatus,

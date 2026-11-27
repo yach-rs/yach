@@ -30,15 +30,14 @@ A **build** is a named, ordered list of shell steps stored as a Workshop work it
 
 | Piece | Where | Notes |
 |---|---|---|
-| Payload | `RoomPayload::Build(BuildPayload)` | `{ payloadVersion, scope, name, steps }` |
-| Scope | `BuildScope::Global \| Project(ProjectId)` | Chosen at creation. Changing it on save fails with `BuildScopeChanged`. |
+| Payload | `RoomPayload::Build(BuildPayload)` | `{ payloadVersion, name, steps }` |
 | Step | `BuildStep` | `interpreter` (default `sh`), `command`, optional `cwd` (workspace-relative), optional `timeout_secs`. |
-| Availability | `list_project_builds` | Global builds linked to the project, plus project-scoped builds that are unlinked and match it. |
+| Availability | `list_project_builds` | The builds linked to the project, at the revision last applied to it. |
 | Grant | `ticket_build_grants` | `(project, set work item, phase flow id, build work item)`. |
 | Run row | `ticket_build_runs` | Machine, workspace identity, build, state, exit code, failure category, timestamps. No output. |
 | Logs | files | `<log dir>/<run id>.stdout` and `.stderr`. See [Logs](#logs-and-the-live-feed). |
 
-Migration `0108_build_runs.sql` adds the grant and run tables and `projects.build_log_dir`. The partial unique index `ticket_build_running_claim` on `(machine_id, workspace_identity, build_work_item_id) WHERE state = 'running'` is the dedup claim.
+A build has no scope: it is linked to any number of projects like other Workshop work. Migration `0109_builds_without_scope.sql` turned each formerly project-scoped build into a link to that project. Migration `0108_build_runs.sql` adds the grant and run tables and `projects.build_log_dir`. The partial unique index `ticket_build_running_claim` on `(machine_id, workspace_identity, build_work_item_id) WHERE state = 'running'` is the dedup claim.
 
 ## Who may run a build
 
@@ -123,7 +122,7 @@ The grant and phase checks in the run path run after attribution.
 ## Usage
 
 ```text
-1. Workshop → Builds: save "check", scope Global, one step:
+1. Workshop → Builds: save "check", one step:
      command: direnv exec . make check
      cwd: .
      (timeout unset → 600 s)

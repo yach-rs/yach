@@ -500,6 +500,11 @@ const MIGRATIONS: [Migration; 99] = [
         name: "build_runs",
         sql: include_str!("../../../migrations/0108_build_runs.sql"),
     },
+    Migration {
+        version: 109,
+        name: "builds_without_scope",
+        sql: include_str!("../../../migrations/0109_builds_without_scope.sql"),
+    },
 ];
 
 pub(crate) async fn apply_all_migrations(config_dir: &Path) -> Result<(), DatabaseError> {

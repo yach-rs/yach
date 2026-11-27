@@ -8,8 +8,7 @@ pub(crate) const LOADING: &str = "Loading builds…";
 pub(crate) const LOAD_FAILED: &str = "Builds could not be loaded.";
 pub(crate) const NO_MATCHES: &str = "No matching builds.";
 pub(crate) const NAME: &str = "Name";
-pub(crate) const SCOPE: &str = "Scope";
-pub(crate) const GLOBAL: &str = "Global";
+pub(crate) const NOT_LINKED: &str = "Not linked to a project";
 pub(crate) const STEPS: &str = "Steps";
 pub(crate) const ADD_STEP: &str = "Add step";
 pub(crate) const INTERPRETER: &str = "Interpreter";
@@ -28,8 +27,9 @@ pub(crate) const PROJECTS: &str = "Apply to projects";
 pub(crate) const APPLY: &str = "Apply";
 pub(crate) const UNLINK: &str = "Remove";
 pub(crate) const NO_PROJECTS: &str = "No projects available.";
-pub(crate) fn project_scope(name: &str) -> String {
-    format!("Project · {name}")
+/// The projects a build is linked to, listed on its library card.
+pub(crate) fn linked_projects(names: &[&str]) -> String {
+    names.join(", ")
 }
 pub(crate) fn step(number: usize) -> String {
     format!("Step {number}")

@@ -15,7 +15,7 @@ use super::apply_builds::BuildValidationError;
 use crate::documents::StageWorkbook;
 use crate::gate::GatePolicySelection;
 use crate::tasks::StageTaskSetup;
-use crate::ticket::{ProjectId, StageWorkspace};
+use crate::ticket::StageWorkspace;
 
 /// The supported version of serialized room payloads.
 pub const ROOM_PAYLOAD_VERSION: u32 = 1;
@@ -59,9 +59,6 @@ pub enum WorkshopError {
     /// A build definition failed validation.
     #[error(transparent)]
     InvalidBuild(#[from] BuildValidationError),
-    /// A build revision attempted to change its ownership scope.
-    #[error("{}", crate::labels::builds::SCOPE_CHANGED)]
-    BuildScopeChanged,
     // --- bill evidence (subtask 14) ---
     /// The required Bill evidence cannot be established.
     #[error("Workshop Bill evidence could not be verified")]
@@ -189,7 +186,6 @@ impl WorkshopError {
             Self::NotFound => "not_found",
             Self::InvalidInput => "invalid_input",
             Self::InvalidBuild(error) => error.as_str(),
-            Self::BuildScopeChanged => "build_scope_changed",
             Self::EvidenceUnavailable => "evidence_unavailable",
             Self::InvalidTransition => "invalid_transition",
             Self::JustDoItProviderUnknown => "just_do_it_provider_unknown",
@@ -317,7 +313,6 @@ impl RoomPayload {
 #[serde(rename_all = "camelCase")]
 pub struct BuildPayload {
     pub payload_version: u32,
-    pub scope: BuildScope,
     pub name: String,
     pub steps: Vec<BuildStep>,
 }
@@ -328,16 +323,7 @@ pub struct BuildPayload {
 pub struct ProjectBuild {
     pub work_item_id: String,
     pub name: String,
-    pub scope: BuildScope,
     pub steps: Vec<BuildStep>,
-}
-
-/// The ownership scope of a build.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum BuildScope {
-    Global,
-    Project(ProjectId),
 }
 
 /// One shell instruction executed in the selected workspace.

@@ -20,6 +20,146 @@ use uuid::Uuid;
 
 const SEED_ACTIVE_TICKET: &str = "INSERT INTO tickets (id, project_id, title, state, current_stage, shape_path) VALUES ('ticket-1', 'project-1', 'ticket', '\"active\"', 1, '')";
 
+async fn send_tag(actor: &super::Actor, ticket_id: &TicketId, tag: &str) {
+    let (reply_to, reply) = tokio::sync::oneshot::channel();
+    let mut operations = tokio::task::JoinSet::new();
+    actor.start_tag_write(
+        super::TicketRequest {
+            payload: TicketRequestPayload::AddTicketTag {
+                ticket_id: ticket_id.clone(),
+                tag: tag.to_owned(),
+            },
+            reply_to,
+        },
+        &mut operations,
+    );
+    assert!(matches!(
+        reply.await.unwrap(),
+        Ok(super::TicketResponse::TicketTagAdded)
+    ));
+    operations.join_next().await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn adding_tag_broadcasts_one_ticket_change() {
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let db = open_local_db(dir.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    connection.execute(SEED_ACTIVE_TICKET, ()).await.unwrap();
+    let mut actor = task_test_actor(dir.path());
+    let (sender, mut events) = tokio::sync::mpsc::channel(4);
+    actor.broadcasts = sender;
+    let id = TicketId("ticket-1".into());
+    send_tag(&actor, &id, "Pub").await;
+    assert!(matches!(events.try_recv(), Ok(super::TicketBroadcast::TicketChanged { ticket_id }) if ticket_id == id));
+    assert!(matches!(
+        events.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
+}
+
+#[tokio::test]
+async fn duplicate_tag_does_not_write_or_broadcast() {
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let db = open_local_db(dir.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    connection.execute(SEED_ACTIVE_TICKET, ()).await.unwrap();
+    let mut actor = task_test_actor(dir.path());
+    let (sender, mut events) = tokio::sync::mpsc::channel(4);
+    actor.broadcasts = sender;
+    let id = TicketId("ticket-1".into());
+    send_tag(&actor, &id, "Pub").await;
+    events.try_recv().unwrap();
+    connection
+        .execute("CREATE TABLE tag_write_audit (n INTEGER NOT NULL)", ())
+        .await
+        .unwrap();
+    connection.execute("CREATE TRIGGER tag_write_audit_trigger AFTER UPDATE ON tickets BEGIN INSERT INTO tag_write_audit VALUES (1); END", ()).await.unwrap();
+    send_tag(&actor, &id, " Pub ").await;
+    assert!(matches!(
+        events.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
+    let mut rows = connection
+        .query("SELECT COUNT(*) FROM tag_write_audit", ())
+        .await
+        .unwrap();
+    assert_eq!(rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(), 0);
+}
+
+#[test]
+fn ticket_tags_round_trip_and_default_for_older_payloads() {
+    use crate::ticket::Ticket;
+
+    let old = serde_json::json!({
+        "id": "ticket-1", "projectId": "project-1", "title": "Ticket",
+        "state": "active", "currentStage": 1, "entries": []
+    });
+    let ticket: Ticket = serde_json::from_value(old).unwrap();
+    assert!(ticket.tags.is_empty());
+    let mut tagged = ticket;
+    tagged.tags.push("Pub".into());
+    let value = serde_json::to_value(&tagged).unwrap();
+    assert_eq!(value["tags"], serde_json::json!(["Pub"]));
+    let decoded: Ticket = serde_json::from_value(value).unwrap();
+    assert_eq!(decoded.tags, ["Pub"]);
+}
+
+#[tokio::test]
+async fn tags_are_persisted_validated_and_idempotent() {
+    use crate::ticket::tags;
+    use crate::ticket::types::TicketError;
+
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let db = open_local_db(dir.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    connection.execute(SEED_ACTIVE_TICKET, ()).await.unwrap();
+    let id = TicketId("ticket-1".into());
+    assert!(tags::add(dir.path(), &id, " Pub ").await.unwrap());
+    assert!(!tags::add(dir.path(), &id, "Pub").await.unwrap());
+    assert!(tags::add(dir.path(), &id, "pub").await.unwrap());
+    let mut rows = connection
+        .query("SELECT tags_json FROM tickets WHERE id = ?1", (id.0.as_str(),))
+        .await
+        .unwrap();
+    let row = rows.next().await.unwrap().unwrap();
+    assert_eq!(row.get::<String>(0).unwrap(), r#"["Pub","pub"]"#);
+    drop(rows);
+    for invalid in [" ", "a\nb", &"x".repeat(65)] {
+        assert!(matches!(
+            tags::add(dir.path(), &id, invalid).await,
+            Err(TicketError::InvalidTag)
+        ));
+    }
+    for number in 0..30 {
+        assert!(
+            tags::add(dir.path(), &id, &number.to_string())
+                .await
+                .unwrap()
+        );
+    }
+    assert!(matches!(
+        tags::add(dir.path(), &id, "overflow").await,
+        Err(TicketError::TooManyTags)
+    ));
+    assert!(!tags::add(dir.path(), &id, "pub").await.unwrap());
+    assert!(matches!(
+        tags::add(dir.path(), &TicketId("missing".into()), "tag").await,
+        Err(TicketError::NotFound)
+    ));
+    connection
+        .execute("INSERT INTO ticket_archives (ticket_id) VALUES ('ticket-1')", ())
+        .await
+        .unwrap();
+    assert!(matches!(
+        tags::add(dir.path(), &id, "tag").await,
+        Err(TicketError::NotFound)
+    ));
+}
+
 #[test]
 fn legacy_upcoming_stage_decodes_without_origin_or_task_setup() {
     use crate::ticket::messages::UpcomingStageEntry;
@@ -1607,6 +1747,7 @@ fn stage_sessions_are_named_project_ticket_step() {
         project_id: ProjectId("project-1".to_owned()),
         title: "Tidy the README".to_owned(),
         work_instruction: None,
+        tags: Vec::new(),
         state: TicketState::Active,
         current_stage: 1,
         entries: vec![

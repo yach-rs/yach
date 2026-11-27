@@ -36,6 +36,7 @@ mod session_tooling;
 mod settle;
 mod shape;
 mod storage_error;
+mod tags;
 mod types;
 mod values;
 

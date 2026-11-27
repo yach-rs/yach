@@ -851,6 +851,7 @@ mod tests {
             project_id: ProjectId("project-1".to_owned()),
             title: "ticket".to_owned(),
             work_instruction: None,
+            tags: Vec::new(),
             state: TicketState::Active,
             current_stage: 1,
             entries: vec![TicketEntry {

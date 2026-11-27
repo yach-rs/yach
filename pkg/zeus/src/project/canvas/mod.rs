@@ -1,8 +1,10 @@
 //! Foreground rendering of the backend-owned, theme-neutral canvas contract.
 
 mod blocks;
+mod diagram;
 mod errors;
 pub(crate) mod host;
+mod markdown;
 mod render;
 mod session_block;
 

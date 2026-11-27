@@ -63,6 +63,7 @@ impl ReferenceLookup for Lookups {
             project_id: ProjectId("project".into()),
             title: "Ticket".into(),
             work_instruction: None,
+            tags: Vec::new(),
             state: TicketState::Active,
             current_stage: 1,
             entries: vec![],

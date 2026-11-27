@@ -136,6 +136,9 @@ pub enum TicketRequestPayload {
         name: String,
         value: Value,
     },
+    /// Add a tag to a ticket; an existing tag is unchanged.
+    #[operation(name = "addTicketTag", kind = "mutation", response = TicketTagAddedOutput, response_variant = "TicketTagAdded")]
+    AddTicketTag { ticket_id: TicketId, tag: String },
     #[privileged(reason = "Project captures durable ticket values for landing and canvas checks")]
     #[serde(skip)]
     CaptureTicketValues { ticket_id: TicketId },
@@ -406,6 +409,7 @@ mod responses {
             detail: TicketDetail,
         },
         TicketValueUpserted,
+        TicketTagAdded,
         StagePlacementSet,
         StageRenamed,
         TicketRenamed {
@@ -552,8 +556,8 @@ pub use responses::{
     StageApprovedOutput, StageBaseRefreshedOutput, StageLaunchedOutput, StagePlacementSetOutput, StageRenamedOutput,
     TicketArchiveRequestedOutput, TicketCancellationRequestedOutput, TicketCreatedOutput, TicketDetailFoundOutput,
     TicketFoundOutput, TicketRecordFoundOutput, TicketRenamedOutput, TicketResponse, TicketSessionsListedOutput,
-    TicketValueUpsertedOutput, TicketValuesCapturedOutput, TicketViewsListedOutput, TicketsListedOutput,
-    UpcomingStagesSetOutput,
+    TicketTagAddedOutput, TicketValueUpsertedOutput, TicketValuesCapturedOutput, TicketViewsListedOutput,
+    TicketsListedOutput, UpcomingStagesSetOutput,
 };
 
 /// Changes to ticket records.

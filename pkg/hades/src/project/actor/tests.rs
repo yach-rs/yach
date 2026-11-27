@@ -2725,6 +2725,7 @@ async fn publication_records_read_returns_unattested_then_attested() {
         project_id: project_id.clone(),
         title: "Ticket".into(),
         work_instruction: None,
+        tags: Vec::new(),
         state: TicketState::Active,
         current_stage: 2,
         entries: Vec::new(),

@@ -67,13 +67,17 @@ layout-rs = { version = "=0.1.3" }
 linkme = { version = "=0.3.38" }
 log = { version = "=0.4.35" }
 markdown = { version = "=1.0.0" }
+merman = { version = "=0.7.0" }
+merman-render = { version = "=0.7.0" }
 notify = { version = "=9.0.0" }
 notify-rust = { version = "=4.19.0", features = ["images_no_default_features"] }
 parquet = { version = "=60.2.0", features = ["zstd"] }
 regex = { version = "=1.13.2" }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls"] }
+resvg = { version = "=0.46.0", default-features = false, features = ["text"] }
 rhai = { version = "=1.27.0", features = ["internals"] }
 rio-vt = { version = "=0.5.32" }
+roxmltree = { version = "=0.21.2" }
 rspc = { version = "=0.4.1", features = ["typescript"] }
 semver = { version = "=1.0.28" }
 schemars = { version = "=1.2.3", features = ["uuid1"] }

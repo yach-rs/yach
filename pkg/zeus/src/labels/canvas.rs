@@ -43,6 +43,53 @@ pub(crate) const GRAPH_PARENTS: &str = "Parents";
 pub(crate) const GRAPH_ROOT: &str = "Root commit";
 pub(crate) const GRAPH_BOUNDARY: &str = "Some parent commits are outside this history window.";
 
+pub(crate) const MARKDOWN_PENDING: &str = "Rendering Markdown…";
+pub(crate) const MERMAID_PENDING: &str = "Rendering diagram…";
+
+pub(crate) fn mermaid_configuration_rejected(path: &str) -> String {
+    format!("Diagram at {path}: author directives and frontmatter configuration are not supported.")
+}
+
+pub(crate) fn mermaid_parse_error(path: &str) -> String {
+    format!("Diagram at {path}: Mermaid could not be parsed.")
+}
+
+pub(crate) fn mermaid_diagram_type_rejected(path: &str) -> String {
+    format!("Diagram at {path}: only flowchart and graph diagrams are supported.")
+}
+
+pub(crate) fn mermaid_construct_rejected(path: &str) -> String {
+    format!("Diagram at {path}: author styling, clicks and external resources are not supported.")
+}
+
+pub(crate) fn mermaid_bound_exceeded(path: &str) -> String {
+    format!("Diagram at {path}: the limit is 256 nodes and 512 edges.")
+}
+
+pub(crate) fn mermaid_svg_rejected(path: &str) -> String {
+    format!("Diagram at {path}: SVG is malformed or contains an image, foreign object or external reference.")
+}
+
+pub(crate) fn mermaid_rasterization_failed(path: &str) -> String {
+    format!("Diagram at {path}: rasterization failed.")
+}
+
+pub(crate) fn mermaid_raster_oversize(path: &str) -> String {
+    format!("Diagram at {path}: the raster is too large.")
+}
+
+pub(crate) fn mermaid_raster_budget_exceeded(path: &str) -> String {
+    format!("Diagram at {path}: the retained raster budget is exhausted.")
+}
+
+pub(crate) fn graph_node_placement(path: &str, node: &str) -> String {
+    format!("Graph at {path}: node {node} does not have exactly one placement.")
+}
+
+pub(crate) fn graph_uncovered_edge(path: &str, from: &str, to: &str) -> String {
+    format!("Graph at {path}: edge {from} → {to} could not be drawn.")
+}
+
 pub(crate) fn graph_landing(ticket: &str, stage: u32) -> String {
     format!("{ticket} · phase {stage}")
 }

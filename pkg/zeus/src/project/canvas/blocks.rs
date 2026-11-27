@@ -15,7 +15,10 @@ use {
     crate::components::layout::section_header, crate::labels::canvas as labels,
 };
 
-use super::render::{CanvasEvent, CanvasHost, CanvasView};
+use super::{
+    diagram, markdown,
+    render::{CanvasEvent, CanvasHost, CanvasView},
+};
 
 // Phosphor Icons, Copyright (c) 2023 Phosphor Icons, MIT License.
 // Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -43,6 +46,7 @@ pub(super) struct RenderState<'a> {
     pub(super) read_only: bool,
     pub(super) accordion_state: &'a Rc<RefCell<HashMap<String, usize>>>,
     pub(super) graph_selection: &'a Rc<RefCell<HashMap<String, String>>>,
+    pub(super) mermaid: &'a super::render::SharedMermaidCache,
 }
 
 /// Render only the validated tree; interaction is forwarded to the owning shell.
@@ -63,6 +67,17 @@ pub(super) fn render_block(
             .child(section_header(text, cx))
             .into_any_element(),
         CanvasBlock::Text { text } => div().child(text).into_any_element(),
+        CanvasBlock::Markdown { text } => markdown::render_markdown(text, path, state, window, cx),
+        CanvasBlock::Graph {
+            direction,
+            nodes,
+            edges,
+        } => diagram::render_graph(direction, nodes, edges, path, state, window, cx),
+        CanvasBlock::Drawing {
+            width,
+            height,
+            elements,
+        } => diagram::render_drawing(width, height, elements, path, state, window, cx),
         CanvasBlock::Code { text } => code_text(text).into_any_element(),
         CanvasBlock::LabelValue { label, value } => div()
             .flex()
@@ -539,6 +554,37 @@ fn command_button(
     read_only: bool,
     cx: &mut Context<CanvasView>,
 ) -> AnyElement {
+    let resolution = resolve_command(&call, workspace, context, read_only);
+    let mut button = Button::new(["canvas-command-", &path].concat())
+        .label(label)
+        .disabled(resolution.is_err())
+        .outline();
+    if let Ok((id, context)) = &resolution {
+        let id = *id;
+        let context = context.clone();
+        button =
+            button.on_click(cx.listener(move |_, _, _, cx| cx.emit(CanvasEvent::ExecuteCommand(id, context.clone()))));
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(button)
+        .children(
+            resolution
+                .err()
+                .map(|reason| div().text_color(cx.theme().muted_foreground).child(reason)),
+        )
+        .into_any_element()
+}
+
+/// Resolve a canvas command into its dispatch identity and context, or its disabled reason.
+pub(super) fn resolve_command(
+    call: &CommandCall,
+    workspace: Workspace,
+    context: &CommandContext,
+    read_only: bool,
+) -> Result<(&'static str, CommandContext), &'static str> {
     let command = registered_command(&call.identity);
     let requested_scope = match &call.scope {
         CommandScope::Global => Some(RegistryScope::Global),
@@ -557,26 +603,12 @@ fn command_button(
         _ => false,
     };
     let available = !read_only && matches_scope && command.is_some_and(|command| command.available(workspace, context));
-    let reason = if command.is_none() {
-        labels::UNKNOWN_COMMAND
-    } else {
-        labels::UNAVAILABLE_COMMAND
-    };
-    let mut button = Button::new(["canvas-command-", &path].concat())
-        .label(label)
-        .disabled(!available)
-        .outline();
-    if let Some(command) = command.filter(|_| available) {
-        let context = context.clone();
-        button = button.on_click(
-            cx.listener(move |_, _, _, cx| cx.emit(CanvasEvent::ExecuteCommand(command.id(), context.clone()))),
-        );
-    }
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(button)
-        .children((!available).then(|| div().text_color(cx.theme().muted_foreground).child(reason)))
-        .into_any_element()
+    command
+        .filter(|_| available)
+        .map(|command| (command.id(), context.clone()))
+        .ok_or(if command.is_none() {
+            labels::UNKNOWN_COMMAND
+        } else {
+            labels::UNAVAILABLE_COMMAND
+        })
 }

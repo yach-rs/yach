@@ -25,7 +25,7 @@ Return `canvas([...])`. Scripts arrange themed blocks; never select colors, font
 
 Ticket scripts receive `ticket`: `title`, `project_id`, `project_name`, `stages`, `selected`, `surface`, `width`, `commits`, `display_level`, `fields`, `raw_files`, and `session_available` where supplied. Optional facts may be absent; `selected` can be unit. `fields` maps project-defined slot names to their schema-validated values. Do not assume every ticket has a session, slot, commit, or selected stage. `live_session()` requires an available session, including during upload validation.
 
-Project scripts receive `project`, not `ticket`. Fields include `project_id`, `project_name`, `tickets`, `tasks`, `history`, `user_copy`, `dirty_count`, `fields`, `knowledge`, `ownership`, `ownership_status`, `readiness`, `actors`, `ticket_refs`, and `ticket_refs_truncated`. `fields` contains project slot values. Check `knowledge.status` before using `documents`: `available` means a successful read; `unavailable` means the list could not be read and `error_kind` identifies `operation_unavailable`, `dispatch`, or `invalid_response`. An unavailable empty `documents` array is not an empty vault. Available results are bounded and vault-wide, not project-filtered; `possibly_truncated` warns that the limit was reached. Ownership status distinguishes missing, read failure, and present. Do not claim absent or truncated data is complete.
+Project scripts receive `project`, not `ticket`. Fields include `project_id`, `project_name`, `tickets`, `tasks`, `history`, `user_copy`, `dirty_count`, `fields`, `knowledge`, `ownership`, `ownership_status`, `readiness`, `actors`, `ticket_refs`, and `ticket_refs_truncated`. Each `tickets` entry carries its ticket under `ticket`, including `tags`: user-assigned labels in insertion order, possibly empty. `fields` contains project slot values. Check `knowledge.status` before using `documents`: `available` means a successful read; `unavailable` means the list could not be read and `error_kind` identifies `operation_unavailable`, `dispatch`, or `invalid_response`. An unavailable empty `documents` array is not an empty vault. Available results are bounded and vault-wide, not project-filtered; `possibly_truncated` warns that the limit was reached. Ownership status distinguishes missing, read failure, and present. Do not claim absent or truncated data is complete.
 
 Machine facts include `machine_status`, `root_status`, `peers`, `stage_placements`, `delivery`, and `known_user_key`. Optional values serialize as `()` when unavailable. `peers` lists admitted machine keys and `liveness` is `unavailable`, not an online claim. A stage placement's `machine_key` is `()` for its local default; an unavailable placement list is `()`, not empty. `delivery.network` and `delivery.pusher` repeat readiness evidence, not configured ports. `known_user_key` is only the user's root public key when known. Inspect `root_status.state` to distinguish `rootless` from `locked`; an unavailable `root_status` is neither. Task placement, Sonya keys and peer working directories are not supplied.
 
@@ -35,6 +35,9 @@ The restricted engine starts with `Engine::new_raw`: use registered functions be
 
 - `canvas(children)`, `row(children)`, `column(children)`; rows and columns must not be empty.
 - `section_heading(text)`, `text(text)`, `code(text)`, `label_value(label, value)`, `avatar(name, identity)`.
+- `markdown(text)`: nonblank Markdown rendered with the theme. See [Diagrams](#diagrams) for fenced Mermaid.
+- `graph(direction, nodes, edges)`: a connected diagram laid out by Yach. See [Diagrams](#diagrams).
+- `drawing(width, height, elements)`: positioned primitives in author coordinates. See [Diagrams](#diagrams).
 - `status_line(status, reason)`, with status `passed`, `failed`, `running`, or `waiting`.
 - `ticked_list(items)`, where items are maps such as `#{ text: "Checked", ticked: true }`.
 - `table(columns, rows)`, arrays of strings; each row must match the nonempty column list.
@@ -45,6 +48,55 @@ The restricted engine starts with `Engine::new_raw`: use registered functions be
 - `command_button(label, command, scope, scope_id)`: scope is `global`, `project`, or `ticket`; project and ticket scopes need nonempty target IDs. Global still takes a string scope ID.
 
 Text, code and headings must be nonblank; label/value labels and command labels and identities must be nonblank. Use only values of the constructor's expected type.
+
+## Diagrams
+
+Pick the simplest block that shows the structure. Yach owns layout, colours, fonts and sizes for all three; scripts supply only content and structure.
+
+**`graph(direction, nodes, edges)`** draws components and their relationships, for example an architecture map.
+
+- `direction` is `"left_to_right"` or `"top_to_bottom"`.
+- `nodes` is a nonempty array of maps `#{ id, label, command }`. `id` is nonblank and unique; `label` is a string. Long labels wrap and the card grows; nothing is trimmed.
+- `command` is optional (omit it or use `()`). When present it is a map `#{ command, scope, scope_id }` (`identity` is accepted in place of `command`), following the same rules as `command_button`. Selecting the node invokes that registered command; there is no other node interaction.
+- `edges` is an array of maps `#{ from, to }` naming declared node ids. Edges are directed. An unknown endpoint or a repeated `from`/`to` pair is refused. Unconnected nodes are allowed and still placed.
+- If a node or edge cannot be drawn, the block shows a named diagnostic instead of silently omitting it.
+
+**`drawing(width, height, elements)`** places primitives freely. `width` and `height` are positive finite numbers that define the coordinate space; positions scale against them, and anything outside is clipped. Elements are maps with a `type`:
+
+- `#{ type: "text", x, y, text }` with nonblank text
+- `#{ type: "line", x1, y1, x2, y2 }`
+- `#{ type: "box", x, y, width, height }`
+- `#{ type: "circle", x, y, radius }`
+
+All coordinates must be finite numbers; integers are accepted. Primitives carry no styling and no commands.
+
+**`markdown(text)`** renders Markdown. A fenced code block tagged `mermaid` renders as a diagram, under these limits:
+
+- only `flowchart` and `graph` diagrams
+- at most 256 nodes and 512 edges
+- no `%%{…}%%` directives and no frontmatter configuration
+- no `classDef`, `style`, `linkStyle`, `click`, links, tooltips, callbacks or images
+
+A Mermaid block that breaks a limit or fails to parse shows its reason in place; the rest of the canvas still renders. Mermaid nodes cannot invoke commands; use `graph` when a component must open related work.
+
+Relating components to work stays project-owned: keep the architecture and its links in project slot values or derive them from `project.tickets` (for example by `ticket.tags`; Ticket `addTicketTag` with `ticket_id` and `tag` adds one, 1–64 characters, at most 32 per ticket, and an existing tag is left unchanged), and point node commands at registered ticket or project commands. Do not drop tickets that do not fit: show them elsewhere or say how many are not shown.
+
+Architecture example for the project Now tab:
+
+```rhai
+canvas([
+    section_heading("Architecture"),
+    graph("left_to_right", [
+        #{ id: "ui", label: "Native UI" },
+        #{ id: "backend", label: "Backend domains",
+           command: #{ command: "yach.show-everything", scope: "project", scope_id: project.project_id } },
+        #{ id: "store", label: "Database" }
+    ], [
+        #{ from: "ui", to: "backend" },
+        #{ from: "backend", to: "store" }
+    ])
+])
+```
 
 Ticket tab example, usable with the representative ticket input:
 

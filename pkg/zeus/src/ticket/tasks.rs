@@ -9,15 +9,10 @@ use gpui::{
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, scroll::ScrollableElement as _, tooltip::Tooltip,
 };
-use layout::core::base::Orientation;
-use layout::core::format::{ClipHandle, RenderBackend};
-use layout::core::geometry::{Point as LayoutPoint, Position};
-use layout::core::style::StyleAttr;
-use layout::std_shapes::shapes::{Arrow, Element, LineEndKind, ShapeKind};
-use layout::topo::layout::VisualGraph;
 
 use crate::application::theme;
 use crate::components::Button;
+use crate::components::diagram_layout::{self, NodeSize, Placement};
 use crate::components::marks;
 use crate::components::marks::legend_entry;
 use crate::components::task_workbooks::{TaskWorkbookChoices, task_workbook_ids, workbook_labels};
@@ -247,178 +242,55 @@ fn legend(cx: &App) -> Div {
         ))
 }
 
-/// Cards placed and edges routed by layout-rs's layered DAG layout, in top-left-origin pixels.
-struct Placement {
-    cards: Vec<Option<(f32, f32)>>,
-    edges: Vec<PlacedEdge>,
-    width: f32,
-    height: f32,
-}
-
-/// One dependency edge: the task it leaves, the task it enters, and the points it passes between them.
-struct PlacedEdge {
-    from: usize,
-    to: usize,
-    via: Vec<(f32, f32)>,
-}
-
-/// Collects the routed edges layout-rs plays back; cards are drawn by GPUI, so the rest is ignored.
-#[derive(Default)]
-struct EdgeRecorder {
-    edges: Vec<Vec<(LayoutPoint, LayoutPoint)>>,
-}
-
-impl RenderBackend for EdgeRecorder {
-    fn draw_rect(&mut self, _: LayoutPoint, _: LayoutPoint, _: &StyleAttr, _: Option<String>, _: Option<ClipHandle>) {}
-    fn draw_line(&mut self, _: LayoutPoint, _: LayoutPoint, _: &StyleAttr, _: Option<String>) {}
-    fn draw_circle(&mut self, _: LayoutPoint, _: LayoutPoint, _: &StyleAttr, _: Option<String>) {}
-    fn draw_text(&mut self, _: LayoutPoint, _: &str, _: &StyleAttr) {}
-    fn draw_arrow(
-        &mut self,
-        path: &[(LayoutPoint, LayoutPoint)],
-        _: bool,
-        _: (bool, bool),
-        _: &StyleAttr,
-        _: Option<String>,
-        _: &str,
-    ) {
-        if path.len() >= 2 {
-            self.edges.push(path.to_vec());
-        }
-    }
-    fn create_clip(&mut self, _: LayoutPoint, _: LayoutPoint, _: usize) -> ClipHandle {
-        0
-    }
-}
-
-/// Lays the connected tasks out left to right (top to bottom in the flyover), edges from dependency to dependent.
+/// Lays connected tasks out in dependency order, leaving isolated tasks outside the graph.
 fn place(stage: &StageTasks, connected: &[bool], vertical: bool) -> Placement {
-    let orientation = if vertical {
-        Orientation::TopToBottom
+    let (halo_x, halo_y) = if vertical {
+        (NODE_GAP, LAYER_GAP)
     } else {
-        Orientation::LeftToRight
+        (LAYER_GAP, NODE_GAP)
     };
-    let mut graph = VisualGraph::new(orientation);
-    let size = LayoutPoint::new(f64::from(NODE_WIDTH), f64::from(NODE_HEIGHT));
-    let handles: Vec<_> = stage
-        .tasks
-        .iter()
-        .enumerate()
-        .map(|(index, _)| {
-            connected[index].then(|| {
-                let mut element = Element::create(ShapeKind::new_box(""), StyleAttr::simple(), orientation, size);
-                // Wide gaps along the flow leave room for the curves; siblings within a layer sit close.
-                let halo = if vertical {
-                    LayoutPoint::new(f64::from(NODE_GAP), f64::from(LAYER_GAP))
-                } else {
-                    LayoutPoint::new(f64::from(LAYER_GAP), f64::from(NODE_GAP))
-                };
-                element.pos = Position::new(LayoutPoint::zero(), size, LayoutPoint::zero(), halo);
-                graph.add_node(element)
-            })
-        })
-        .collect();
     let indices: HashMap<_, _> = stage
         .tasks
         .iter()
         .enumerate()
         .map(|(index, task)| (task.id, index))
         .collect();
-    for edge in &stage.dependencies {
-        let from = indices
-            .get(&edge.depends_on)
-            .and_then(|index| handles[*index]);
-        let to = indices.get(&edge.task_id).and_then(|index| handles[*index]);
-        if let (Some(from), Some(to)) = (from, to) {
-            let arrow = Arrow {
-                end: LineEndKind::None,
-                ..Arrow::default()
-            };
-            graph.add_edge(arrow, from, to);
-        }
-    }
-    let mut recorder = EdgeRecorder::default();
-    if graph.num_nodes() > 0 {
-        graph.do_it(false, false, false, &mut recorder);
-    }
-    let boxes: Vec<_> = handles
-        .iter()
-        .map(|handle| handle.map(|handle| graph.pos(handle).bbox(false)))
+    let included: Vec<_> = (0..stage.tasks.len())
+        .filter(|&index| connected[index])
         .collect();
-    // Shift everything so the drawing starts at the origin.
-    let points = boxes
-        .iter()
-        .flatten()
-        .flat_map(|(top_left, bottom_right)| [*top_left, *bottom_right])
-        .chain(recorder.edges.iter().flatten().flat_map(|(a, b)| [*a, *b]));
-    let (mut min, mut max) = (LayoutPoint::splat(f64::MAX), LayoutPoint::splat(f64::MIN));
-    for point in points {
-        min = LayoutPoint::new(min.x.min(point.x), min.y.min(point.y));
-        max = LayoutPoint::new(max.x.max(point.x), max.y.max(point.y));
+    let mut compact = vec![None; stage.tasks.len()];
+    for (index, &original) in included.iter().enumerate() {
+        compact[original] = Some(index);
     }
-    if min.x > max.x {
-        return Placement {
-            cards: vec![None; stage.tasks.len()],
-            edges: Vec::new(),
-            width: 0.0,
-            height: 0.0,
+    let sizes = vec![
+        NodeSize {
+            width: NODE_WIDTH,
+            height: NODE_HEIGHT,
+            halo_x,
+            halo_y,
         };
-    }
-    let shift = |point: LayoutPoint| ((point.x - min.x) as f32, (point.y - min.y) as f32);
-    // Each recorded curve is matched back to its two cards by its ends; only its middle points are kept, as
-    // the ends are redrawn at the cards' ports.
-    let nearest = |point: LayoutPoint| {
-        boxes
-            .iter()
-            .enumerate()
-            .filter_map(|(index, card)| {
-                card.map(|(top_left, bottom_right)| {
-                    let dx = (top_left.x - point.x)
-                        .max(point.x - bottom_right.x)
-                        .max(0.0);
-                    let dy = (top_left.y - point.y)
-                        .max(point.y - bottom_right.y)
-                        .max(0.0);
-                    (index, dx * dx + dy * dy)
-                })
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(index, _)| index)
-    };
-    let depends: HashSet<_> = stage
+        included.len()
+    ];
+    let edges: Vec<_> = stage
         .dependencies
         .iter()
-        .filter_map(|edge| Some((*indices.get(&edge.depends_on)?, *indices.get(&edge.task_id)?)))
-        .collect();
-    let edges = recorder
-        .edges
-        .into_iter()
-        .filter_map(|path| {
-            let anchors: Vec<_> = std::iter::once(path[0].0)
-                .chain(path.iter().skip(1).map(|pair| pair.1))
-                .collect();
-            let (mut from, mut to) = (nearest(*anchors.first()?)?, nearest(*anchors.last()?)?);
-            let mut via: Vec<_> = anchors[1..anchors.len() - 1]
-                .iter()
-                .map(|point| shift(*point))
-                .collect();
-            // A cycle's edge may come back reversed; keep the dependency's direction.
-            if !depends.contains(&(from, to)) && depends.contains(&(to, from)) {
-                (from, to) = (to, from);
-                via.reverse();
-            }
-            (from != to).then_some(PlacedEdge { from, to, via })
+        .filter_map(|edge| {
+            let from = compact[*indices.get(&edge.depends_on)?]?;
+            let to = compact[*indices.get(&edge.task_id)?]?;
+            Some((from, to))
         })
         .collect();
-    Placement {
-        cards: boxes
-            .iter()
-            .map(|card| card.map(|(top_left, _)| shift(top_left)))
-            .collect(),
-        edges,
-        width: (max.x - min.x) as f32,
-        height: (max.y - min.y) as f32,
+    let mut placement = diagram_layout::place(&sizes, &edges, vertical);
+    let mut cards = vec![None; stage.tasks.len()];
+    for (index, &original) in included.iter().enumerate() {
+        cards[original] = placement.cards[index];
     }
+    for edge in &mut placement.edges {
+        edge.from = included[edge.from];
+        edge.to = included[edge.to];
+    }
+    placement.cards = cards;
+    placement
 }
 
 /// Draws each edge from the dependency's outgoing side to the dependent's incoming side through its routed middle

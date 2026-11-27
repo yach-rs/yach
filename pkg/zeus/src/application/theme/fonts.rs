@@ -64,6 +64,11 @@ const BUNDLED_FONT_DATA: [&[u8]; 36] = [
     include_bytes!("../../../../content/fonts/FiraCode-Regular.ttf"),
 ];
 
+/// The bundled font files, for in-memory font databases.
+pub(crate) fn bundled_font_data() -> &'static [&'static [u8]] {
+    &BUNDLED_FONT_DATA
+}
+
 type AssistantHighlighter = dyn Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync;
 
 static MONOCHROME_HIGHLIGHTER: LazyLock<Arc<AssistantHighlighter>> = LazyLock::new(|| Arc::new(|_| Vec::new()));

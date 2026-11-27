@@ -4,6 +4,7 @@
 mod app_spinner;
 mod back_button;
 mod bill_art;
+pub(crate) mod diagram_layout;
 mod docs_browser;
 pub(crate) mod frame;
 pub(crate) mod layout;

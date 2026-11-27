@@ -1,4 +1,8 @@
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
+
+use crate::labels::project as labels;
 
 use super::builtins::{CanvasBuiltins, CanvasSession};
 
@@ -27,6 +31,19 @@ pub enum CanvasBlock {
     },
     Text {
         text: String,
+    },
+    Markdown {
+        text: String,
+    },
+    Graph {
+        direction: GraphDirection,
+        nodes: Vec<DiagramNode>,
+        edges: Vec<DiagramEdge>,
+    },
+    Drawing {
+        width: f64,
+        height: f64,
+        elements: Vec<DrawingElement>,
     },
     LabelValue {
         label: String,
@@ -78,6 +95,39 @@ pub enum CanvasBlock {
     Accordion {
         sections: Vec<AccordionSection>,
     },
+}
+
+/// The requested orientation of a connected diagram.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphDirection {
+    LeftToRight,
+    TopToBottom,
+}
+
+/// An author-supplied graph node and optional registered command.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct DiagramNode {
+    pub id: String,
+    pub label: String,
+    pub command: Option<CommandCall>,
+}
+
+/// A directed connection between declared graph nodes.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct DiagramEdge {
+    pub from: String,
+    pub to: String,
+}
+
+/// Drawing primitives in author coordinates, without styling or executable content.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DrawingElement {
+    Text { x: f64, y: f64, text: String },
+    Line { x1: f64, y1: f64, x2: f64, y2: f64 },
+    Box { x: f64, y: f64, width: f64, height: f64 },
+    Circle { x: f64, y: f64, radius: f64 },
 }
 
 /// A titled section whose contents are validated canvas blocks.
@@ -147,8 +197,35 @@ pub struct CanvasError {
 }
 
 /// Structural failures in decoded canvas output.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error, Serialize, Deserialize, specta::Type)]
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error, Serialize, Deserialize, specta::Type)]
 pub enum CanvasValidationError {
+    /// A graph node has no identity.
+    #[error("{}", labels::DIAGRAM_EMPTY_NODE_ID)]
+    EmptyNodeId,
+    /// Node identities must be unique.
+    #[error("{}", labels::DIAGRAM_DUPLICATE_NODE)]
+    DuplicateNodeId,
+    /// Parallel edges cannot be represented faithfully.
+    #[error("{}", labels::DIAGRAM_DUPLICATE_EDGE)]
+    DuplicateEdge,
+    /// An edge references an undeclared node.
+    #[error("{} {}", labels::DIAGRAM_UNKNOWN_ENDPOINT, .0)]
+    UnknownEdgeEndpoint(String),
+    /// A graph has no nodes.
+    #[error("{}", labels::DIAGRAM_EMPTY_GRAPH)]
+    EmptyGraph,
+    /// A graph direction token is unknown.
+    #[error("{}", labels::DIAGRAM_DIRECTION)]
+    InvalidGraphDirection,
+    /// Drawing dimensions are not positive and finite.
+    #[error("{}", labels::DRAWING_DIMENSIONS)]
+    InvalidDrawingDimensions,
+    /// A drawing coordinate is not finite.
+    #[error("{}", labels::DRAWING_COORDINATES)]
+    NonFiniteDrawingCoordinate,
+    /// A drawing text run is empty.
+    #[error("{}", labels::DRAWING_EMPTY_TEXT)]
+    EmptyDrawingText,
     /// A text-bearing block has no text.
     #[error("Canvas text must not be empty.")]
     EmptyText,
@@ -242,7 +319,9 @@ pub enum CanvasErrorKind {
 impl CanvasBlock {
     pub(crate) fn validate(&self) -> Result<(), CanvasValidationError> {
         match self {
-            Self::SectionHeading { text } | Self::Text { text } | Self::Code { text } if text.trim().is_empty() => {
+            Self::SectionHeading { text } | Self::Text { text } | Self::Code { text } | Self::Markdown { text }
+                if text.trim().is_empty() =>
+            {
                 Err(CanvasValidationError::EmptyText)
             }
             Self::LabelValue { label, .. } if label.trim().is_empty() => Err(CanvasValidationError::EmptyLabel),
@@ -250,18 +329,14 @@ impl CanvasBlock {
                 if label.trim().is_empty() || command.identity.trim().is_empty() {
                     return Err(CanvasValidationError::CommandFieldsRequired);
                 }
-                if let CommandScope::Project { project_id } = &command.scope
-                    && project_id.trim().is_empty()
-                {
-                    return Err(CanvasValidationError::EmptyScopeId);
-                }
-                if let CommandScope::Ticket { ticket_id } = &command.scope
-                    && ticket_id.trim().is_empty()
-                {
-                    return Err(CanvasValidationError::EmptyScopeId);
-                }
-                Ok(())
+                validate_command(command)
             }
+            Self::Graph { nodes, edges, .. } => validate_graph(nodes, edges),
+            Self::Drawing {
+                width,
+                height,
+                elements,
+            } => validate_drawing(*width, *height, elements),
             Self::Row { children } | Self::Column { children } => {
                 if children.is_empty() {
                     return Err(CanvasValidationError::EmptyContainer);
@@ -342,6 +417,21 @@ fn decode_node(value: rhai::Dynamic, builtins: &CanvasBuiltins, script: &str) ->
     let block = match kind.as_str() {
         "section_heading" => CanvasBlock::SectionHeading { text: text("text")? },
         "text" => CanvasBlock::Text { text: text("text")? },
+        "markdown" => CanvasBlock::Markdown { text: text("text")? },
+        "graph" => CanvasBlock::Graph {
+            direction: match text("direction")?.as_str() {
+                "left_to_right" => GraphDirection::LeftToRight,
+                "top_to_bottom" => GraphDirection::TopToBottom,
+                _ => return Err(invalid(script, CanvasValidationError::InvalidGraphDirection)),
+            },
+            nodes: decode_diagram_nodes(map.get("nodes"), script)?,
+            edges: decode_diagram_edges(map.get("edges"), script)?,
+        },
+        "drawing" => CanvasBlock::Drawing {
+            width: number(&map, "width", script)?,
+            height: number(&map, "height", script)?,
+            elements: decode_drawing(map.get("elements"), script)?,
+        },
         "code" => CanvasBlock::Code { text: text("text")? },
         "label_value" => CanvasBlock::LabelValue {
             label: text("label")?,
@@ -362,23 +452,10 @@ fn decode_node(value: rhai::Dynamic, builtins: &CanvasBuiltins, script: &str) ->
         "accordion" => CanvasBlock::Accordion {
             sections: decode_sections(map.get("sections"), builtins, script)?,
         },
-        "command_button" => {
-            let identity = text("command")?;
-            let scope = match text("scope")?.as_str() {
-                "global" => CommandScope::Global,
-                "project" => CommandScope::Project {
-                    project_id: text("scope_id")?,
-                },
-                "ticket" => CommandScope::Ticket {
-                    ticket_id: text("scope_id")?,
-                },
-                _ => return Err(invalid(script, CanvasValidationError::InvalidCommandScope)),
-            };
-            CanvasBlock::CommandButton {
-                label: text("label")?,
-                command: CommandCall { identity, scope },
-            }
-        }
+        "command_button" => CanvasBlock::CommandButton {
+            label: text("label")?,
+            command: decode_command(&map, script)?,
+        },
         "live_session" => CanvasBlock::LiveSession {
             session: builtins
                 .ticket
@@ -593,6 +670,189 @@ fn decode_commits(value: Option<&rhai::Dynamic>, script: &str) -> Result<Vec<Com
         .collect()
 }
 
+fn field(map: &rhai::Map, key: &str, script: &str) -> Result<String, CanvasError> {
+    map.get(key)
+        .and_then(|v| v.clone().try_cast::<String>())
+        .ok_or_else(|| invalid(script, CanvasValidationError::InvalidField))
+}
+
+fn number(map: &rhai::Map, key: &str, script: &str) -> Result<f64, CanvasError> {
+    map.get(key)
+        .and_then(|v| {
+            v.as_float()
+                .ok()
+                .or_else(|| v.as_int().ok().map(|n| n as f64))
+        })
+        .ok_or_else(|| invalid(script, CanvasValidationError::InvalidField))
+}
+
+fn maps(value: Option<&rhai::Dynamic>, script: &str) -> Result<Vec<rhai::Map>, CanvasError> {
+    value
+        .and_then(|v| v.clone().try_cast::<rhai::Array>())
+        .ok_or_else(|| invalid(script, CanvasValidationError::InvalidField))?
+        .into_iter()
+        .map(|v| {
+            v.try_cast::<rhai::Map>()
+                .ok_or_else(|| invalid(script, CanvasValidationError::InvalidField))
+        })
+        .collect()
+}
+
+fn decode_command(map: &rhai::Map, script: &str) -> Result<CommandCall, CanvasError> {
+    let identity = if map.contains_key("identity") {
+        field(map, "identity", script)?
+    } else {
+        field(map, "command", script)?
+    };
+    let scope = match field(map, "scope", script)?.as_str() {
+        "global" => CommandScope::Global,
+        "project" => CommandScope::Project {
+            project_id: field(map, "scope_id", script)?,
+        },
+        "ticket" => CommandScope::Ticket {
+            ticket_id: field(map, "scope_id", script)?,
+        },
+        _ => return Err(invalid(script, CanvasValidationError::InvalidCommandScope)),
+    };
+    Ok(CommandCall { identity, scope })
+}
+
+fn decode_diagram_nodes(value: Option<&rhai::Dynamic>, script: &str) -> Result<Vec<DiagramNode>, CanvasError> {
+    maps(value, script)?
+        .into_iter()
+        .map(|map| {
+            let command = match map.get("command") {
+                None => None,
+                Some(value) if value.is_unit() => None,
+                Some(value) => {
+                    let command = value
+                        .clone()
+                        .try_cast::<rhai::Map>()
+                        .ok_or_else(|| invalid(script, CanvasValidationError::InvalidField))?;
+                    Some(decode_command(&command, script)?)
+                }
+            };
+            Ok(DiagramNode {
+                id: field(&map, "id", script)?,
+                label: field(&map, "label", script)?,
+                command,
+            })
+        })
+        .collect()
+}
+
+fn decode_diagram_edges(value: Option<&rhai::Dynamic>, script: &str) -> Result<Vec<DiagramEdge>, CanvasError> {
+    maps(value, script)?
+        .into_iter()
+        .map(|map| {
+            Ok(DiagramEdge {
+                from: field(&map, "from", script)?,
+                to: field(&map, "to", script)?,
+            })
+        })
+        .collect()
+}
+
+fn decode_drawing(value: Option<&rhai::Dynamic>, script: &str) -> Result<Vec<DrawingElement>, CanvasError> {
+    maps(value, script)?
+        .into_iter()
+        .map(|map| {
+            let n = |key| number(&map, key, script);
+            match field(&map, "type", script)?.as_str() {
+                "text" => Ok(DrawingElement::Text {
+                    x: n("x")?,
+                    y: n("y")?,
+                    text: field(&map, "text", script)?,
+                }),
+                "line" => Ok(DrawingElement::Line {
+                    x1: n("x1")?,
+                    y1: n("y1")?,
+                    x2: n("x2")?,
+                    y2: n("y2")?,
+                }),
+                "box" => Ok(DrawingElement::Box {
+                    x: n("x")?,
+                    y: n("y")?,
+                    width: n("width")?,
+                    height: n("height")?,
+                }),
+                "circle" => Ok(DrawingElement::Circle {
+                    x: n("x")?,
+                    y: n("y")?,
+                    radius: n("radius")?,
+                }),
+                _ => Err(invalid(script, CanvasValidationError::InvalidField)),
+            }
+        })
+        .collect()
+}
+
+fn validate_command(command: &CommandCall) -> Result<(), CanvasValidationError> {
+    if command.identity.trim().is_empty() {
+        return Err(CanvasValidationError::CommandFieldsRequired);
+    }
+    match &command.scope {
+        CommandScope::Project { project_id } if project_id.trim().is_empty() => {
+            Err(CanvasValidationError::EmptyScopeId)
+        }
+        CommandScope::Ticket { ticket_id } if ticket_id.trim().is_empty() => Err(CanvasValidationError::EmptyScopeId),
+        _ => Ok(()),
+    }
+}
+
+fn validate_graph(nodes: &[DiagramNode], edges: &[DiagramEdge]) -> Result<(), CanvasValidationError> {
+    if nodes.is_empty() {
+        return Err(CanvasValidationError::EmptyGraph);
+    }
+    let mut ids = HashSet::new();
+    for node in nodes {
+        if node.id.trim().is_empty() {
+            return Err(CanvasValidationError::EmptyNodeId);
+        }
+        if !ids.insert(node.id.as_str()) {
+            return Err(CanvasValidationError::DuplicateNodeId);
+        }
+        if let Some(command) = &node.command {
+            validate_command(command)?;
+        }
+    }
+    let mut pairs = HashSet::new();
+    for edge in edges {
+        for endpoint in [&edge.from, &edge.to] {
+            if !ids.contains(endpoint.as_str()) {
+                return Err(CanvasValidationError::UnknownEdgeEndpoint(endpoint.clone()));
+            }
+        }
+        if !pairs.insert((&edge.from, &edge.to)) {
+            return Err(CanvasValidationError::DuplicateEdge);
+        }
+    }
+    Ok(())
+}
+
+fn validate_drawing(width: f64, height: f64, elements: &[DrawingElement]) -> Result<(), CanvasValidationError> {
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return Err(CanvasValidationError::InvalidDrawingDimensions);
+    }
+    for element in elements {
+        let finite = match element {
+            DrawingElement::Text { x, y, text } => {
+                if text.trim().is_empty() {
+                    return Err(CanvasValidationError::EmptyDrawingText);
+                }
+                [*x, *y].into_iter().all(f64::is_finite)
+            }
+            DrawingElement::Line { x1, y1, x2, y2 } => [*x1, *y1, *x2, *y2].into_iter().all(f64::is_finite),
+            DrawingElement::Box { x, y, width, height } => [*x, *y, *width, *height].into_iter().all(f64::is_finite),
+            DrawingElement::Circle { x, y, radius } => [*x, *y, *radius].into_iter().all(f64::is_finite),
+        };
+        if !finite {
+            return Err(CanvasValidationError::NonFiniteDrawingCoordinate);
+        }
+    }
+    Ok(())
+}
+
 fn integer(map: &rhai::Map, key: &str, script: &str) -> Result<u64, CanvasError> {
     map.get(key)
         .and_then(|value| value.as_int().ok())
@@ -607,5 +867,100 @@ fn invalid(script: &str, reason: CanvasValidationError) -> CanvasError {
         column: None,
         reason: reason.into(),
         kind: CanvasErrorKind::InvalidTree,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CanvasBlock, CanvasErrorReason, CanvasValidationError, DrawingElement};
+    use crate::project::canvas::{CanvasBuiltins, CanvasEngine, evaluate_script};
+
+    fn evaluate(source: &str) -> Result<Vec<CanvasBlock>, CanvasErrorReason> {
+        evaluate_script(&CanvasEngine::new(), "test", source, &CanvasBuiltins::representative())
+            .map_err(|error| error.reason)
+    }
+
+    #[test]
+    fn mixed_blocks_decode_and_commands_match() {
+        let blocks = evaluate(r#"canvas([row([markdown("hello"), graph("left_to_right", [#{id:"a", label:"A", command:#{identity:"open", scope:"project", scope_id:"p"}}], []), drawing(100, 100, [#{type:"text", x:1, y:2, text:"A"}]), command_button("A", "open", "project", "p")])])"#).unwrap();
+        let CanvasBlock::Row { children } = &blocks[0] else {
+            panic!("expected row")
+        };
+        assert!(matches!(&children[0], CanvasBlock::Markdown { text } if text == "hello"));
+        let CanvasBlock::Graph { nodes, .. } = &children[1] else {
+            panic!("expected graph")
+        };
+        let CanvasBlock::CommandButton { command, .. } = &children[3] else {
+            panic!("expected button")
+        };
+        assert_eq!(nodes[0].command.as_ref(), Some(command));
+    }
+
+    #[test]
+    fn graph_validation_rejects_invalid_structure() {
+        for (source, expected) in [
+            (
+                r#"canvas([graph("left_to_right", [], [])])"#,
+                CanvasValidationError::EmptyGraph,
+            ),
+            (
+                r#"canvas([graph("left_to_right", [#{id:"", label:"A"}], [])])"#,
+                CanvasValidationError::EmptyNodeId,
+            ),
+            (
+                r#"canvas([graph("left_to_right", [#{id:"a", label:"A"}, #{id:"a", label:"B"}], [])])"#,
+                CanvasValidationError::DuplicateNodeId,
+            ),
+            (
+                r#"canvas([graph("left_to_right", [#{id:"a", label:"A"}], [#{from:"a", to:"a"}, #{from:"a", to:"a"}])])"#,
+                CanvasValidationError::DuplicateEdge,
+            ),
+            (
+                r#"canvas([graph("left_to_right", [#{id:"a", label:"A"}], [#{from:"a", to:"missing"}])])"#,
+                CanvasValidationError::UnknownEdgeEndpoint("missing".into()),
+            ),
+            (
+                r#"canvas([graph("sideways", [], [])])"#,
+                CanvasValidationError::InvalidGraphDirection,
+            ),
+            (
+                r#"canvas([graph("left_to_right", [#{id:"a", label:"A", command:#{identity:"open", scope:"bad"}}], [])])"#,
+                CanvasValidationError::InvalidCommandScope,
+            ),
+            (r#"canvas([markdown("")])"#, CanvasValidationError::EmptyText),
+            (
+                r#"canvas([drawing(0, 10, [])])"#,
+                CanvasValidationError::InvalidDrawingDimensions,
+            ),
+        ] {
+            assert_eq!(evaluate(source).unwrap_err(), CanvasErrorReason::Validation(expected));
+        }
+    }
+
+    #[test]
+    fn drawing_rejects_non_finite_coordinates_and_empty_text() {
+        let drawing = |element| CanvasBlock::Drawing {
+            width: 10.0,
+            height: 10.0,
+            elements: vec![element],
+        };
+        assert_eq!(
+            drawing(DrawingElement::Circle {
+                x: f64::NAN,
+                y: 0.0,
+                radius: 1.0
+            })
+            .validate(),
+            Err(CanvasValidationError::NonFiniteDrawingCoordinate)
+        );
+        assert_eq!(
+            drawing(DrawingElement::Text {
+                x: 0.0,
+                y: 0.0,
+                text: " ".into()
+            })
+            .validate(),
+            Err(CanvasValidationError::EmptyDrawingText)
+        );
     }
 }

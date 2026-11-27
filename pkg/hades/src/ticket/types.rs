@@ -631,6 +631,9 @@ pub struct Ticket {
     /// The full work instruction supplied when the ticket was created.
     #[serde(default)]
     pub work_instruction: Option<String>,
+    /// User-assigned tags, in insertion order.
+    #[serde(default)]
+    pub tags: Vec<String>,
     pub state: TicketState,
     pub current_stage: u32,
     pub entries: Vec<TicketEntry>,
@@ -761,6 +764,12 @@ pub enum TicketShapeError {
 /// Failures validating or persisting a ticket and its immutable shape.
 #[derive(Debug, Error, specta::Type)]
 pub enum TicketError {
+    /// The tag is empty, too long, or contains a control character.
+    #[error("{}", labels::INVALID_TAG)]
+    InvalidTag,
+    /// The ticket already has the maximum number of tags.
+    #[error("{}", labels::TOO_MANY_TAGS)]
+    TooManyTags,
     /// Caller identity or current phase evidence could not be verified.
     #[error("{}", labels::ATTRIBUTION_DENIED)]
     BuildAttributionDenied,
@@ -974,6 +983,8 @@ impl rspc::Error for TicketError {
 impl TicketError {
     pub(crate) fn rpc_code(&self) -> &'static str {
         match self {
+            Self::InvalidTag => "invalid_tag",
+            Self::TooManyTags => "too_many_tags",
             Self::BuildAttributionDenied => "build_attribution_denied",
             Self::BuildNoRunContext => "build_no_run_context",
             Self::BuildWorkspaceUnreachable => "build_workspace_unreachable",

@@ -238,6 +238,11 @@ impl Actor {
                     self.start_value_write(request, &mut work.operations);
                     return;
                 }
+                TicketRequestPayload::AddTicketTag { ticket_id, .. } => {
+                    work.track_ticket(ticket_id.clone());
+                    self.start_tag_write(request, &mut work.operations);
+                    return;
+                }
                 TicketRequestPayload::RetryReview { ticket_id, .. } => {
                     work.track_ticket(TicketId(ticket_id.clone()));
                     self.start_review_retry(request, &mut work.operations).await;
@@ -433,7 +438,9 @@ impl Actor {
                 TicketRequestPayload::AwaitBuildResult { .. } => Err(TicketError::BuildAttributionDenied),
                 TicketRequestPayload::AttributedAwaitBuildResult { .. } => unreachable!(),
                 TicketRequestPayload::AttributedMyWork { .. } => unreachable!(),
-                TicketRequestPayload::UpsertTicketValue { .. } => unreachable!(),
+                TicketRequestPayload::UpsertTicketValue { .. } | TicketRequestPayload::AddTicketTag { .. } => {
+                    unreachable!()
+                }
                 TicketRequestPayload::RetryReview { .. } => unreachable!(),
                 TicketRequestPayload::RequestMessagingApproval { .. } => unreachable!(),
                 TicketRequestPayload::ListTickets { project_id } => Ok(TicketResponse::TicketsListed {
@@ -707,6 +714,7 @@ impl Actor {
             project_id: ProjectId(project_id),
             title,
             work_instruction,
+            tags: Vec::new(),
             state: TicketState::Active,
             current_stage: 1,
             entries,
@@ -1371,6 +1379,28 @@ impl Actor {
                     .await;
             }
             let _ = request.reply_to.send(result);
+            OperationCompletion::Ticket(ticket_id)
+        });
+    }
+
+    fn start_tag_write(&self, request: TicketRequest, operations: &mut JoinSet<OperationCompletion>) {
+        let config_dir = self.config_dir.clone();
+        let broadcasts = self.broadcasts.clone();
+        operations.spawn(async move {
+            let TicketRequestPayload::AddTicketTag { ticket_id, tag } = request.payload else {
+                unreachable!()
+            };
+            let result = super::tags::add(&config_dir, &ticket_id, &tag).await;
+            if matches!(result, Ok(true)) {
+                let _ = broadcasts
+                    .send(TicketBroadcast::TicketChanged {
+                        ticket_id: ticket_id.clone(),
+                    })
+                    .await;
+            }
+            let _ = request
+                .reply_to
+                .send(result.map(|_| TicketResponse::TicketTagAdded));
             OperationCompletion::Ticket(ticket_id)
         });
     }

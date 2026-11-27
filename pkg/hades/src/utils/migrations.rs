@@ -510,6 +510,11 @@ const MIGRATIONS: [Migration; 101] = [
         name: "sticky_notes",
         sql: include_str!("../../../migrations/0109_sticky_notes.sql"),
     },
+    Migration {
+        version: 111,
+        name: "ticket_tags",
+        sql: include_str!("../../../migrations/0111_ticket_tags.sql"),
+    },
 ];
 
 pub(crate) async fn apply_all_migrations(config_dir: &Path) -> Result<(), DatabaseError> {

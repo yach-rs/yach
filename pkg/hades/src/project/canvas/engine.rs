@@ -41,6 +41,23 @@ impl CanvasEngine {
             node("section_heading", [("text", text.into())])
         });
         engine.register_fn("text", |text: String| node("text", [("text", text.into())]));
+        engine.register_fn("markdown", |text: String| node("markdown", [("text", text.into())]));
+        engine.register_fn("graph", |direction: String, nodes: rhai::Array, edges: rhai::Array| {
+            node(
+                "graph",
+                [
+                    ("direction", direction.into()),
+                    ("nodes", nodes.into()),
+                    ("edges", edges.into()),
+                ],
+            )
+        });
+        engine.register_fn("drawing", |width: Dynamic, height: Dynamic, elements: rhai::Array| {
+            node(
+                "drawing",
+                [("width", width), ("height", height), ("elements", elements.into())],
+            )
+        });
         engine.register_fn("label_value", |label: String, value: String| {
             node("label_value", [("label", label.into()), ("value", value.into())])
         });

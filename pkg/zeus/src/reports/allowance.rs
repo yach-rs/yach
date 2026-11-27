@@ -1,17 +1,21 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, FixedOffset, Utc};
+use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
 use corv::{DiscussAllowanceProjection, DiscussAllowanceWindow, DiscussAllowanceWindows, DiscussError};
 use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _, div, px, relative,
+    AnyElement, Context, Div, ElementId, Hsla, IntoElement, ParentElement as _, PathBuilder, Pixels, Point, Styled as _,
+    canvas, div, point, px, relative,
 };
-use gpui_kit::component::{ActiveTheme as _, chart::LineChart, popover::Popover};
+use gpui_kit::component::{
+    ActiveTheme as _, Selectable as _,
+    accordion::Accordion,
+    button::{Button, ButtonGroup},
+};
 
 use hades::utils::acp_registry;
 use hades::utils::error::YachError;
 use {
-    crate::application::shell::services::DomainServices, crate::application::theme, crate::components::Button,
+    crate::application::shell::services::DomainServices, crate::application::theme, crate::components::ProviderIcon,
     crate::labels::reports as labels,
 };
 
@@ -39,6 +43,44 @@ pub(super) struct AllowanceCompletion {
     result: AllowanceResult,
 }
 
+/// Which pace visual each allowance window shows; the user compares both.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AllowanceChart {
+    Burn,
+    Pace,
+}
+
+/// One window's use over its current span, measured against even pace.
+struct Trend {
+    start: i64,
+    reset: i64,
+    samples: Vec<(i64, f64)>,
+    elapsed: f64,
+    used: f64,
+    projected: f64,
+}
+
+impl Trend {
+    /// Fraction of the window a timestamp sits at.
+    fn x(&self, at: i64) -> f32 {
+        ((at - self.start) as f64 / (self.reset - self.start) as f64).clamp(0.0, 1.0) as f32
+    }
+
+    /// Hot when use would run out before the reset, cold when well under pace; nothing before 10% elapsed.
+    fn colour(&self, cx: &Context<ReportsPage>) -> Hsla {
+        let theme = cx.theme();
+        if self.elapsed < 0.1 {
+            theme.blue
+        } else if self.projected > 100.0 {
+            theme.warning
+        } else if self.projected < 50.0 {
+            theme.success
+        } else {
+            theme.blue
+        }
+    }
+}
+
 pub(super) struct AllowanceState {
     domains: DomainServices,
     generation: u64,
@@ -47,6 +89,8 @@ pub(super) struct AllowanceState {
     current: Option<CurrentAllowanceReply>,
     history: Option<AllowanceHistoryReply>,
     last_fetched: Option<DateTime<Utc>>,
+    expanded_resets: BTreeSet<(String, Option<String>)>,
+    chart: AllowanceChart,
 }
 
 impl AllowanceState {
@@ -59,6 +103,8 @@ impl AllowanceState {
             current: None,
             history: None,
             last_fetched: None,
+            expanded_resets: BTreeSet::new(),
+            chart: AllowanceChart::Burn,
         }
     }
 
@@ -139,31 +185,35 @@ impl AllowanceState {
         }
     }
 
-    pub(super) fn far_right_slot(&self, _cx: &mut Context<ReportsPage>) -> Option<AnyElement> {
-        if self.current.is_none() && matches!(self.current_state, SourceState::Failed(_) | SourceState::NoObservations)
-        {
-            return Some(
-                div()
-                    .child(labels::UNAVAILABLE_SLOT_FAILED)
-                    .into_any_element(),
-            );
-        }
-        let entries = self
-            .current
-            .as_ref()
-            .map(|reply| reply.entries.as_slice())
-            .unwrap_or_default();
-        Some(unavailable_disclosure(entries, "allowance-unavailable"))
-    }
-
     pub(super) fn render_body(&self, cx: &mut Context<ReportsPage>) -> impl IntoElement {
+        let now = Utc::now();
         let entries = self
             .current
             .as_ref()
             .map(|reply| reply.entries.as_slice())
             .unwrap_or_default();
-        let mut balances = div().flex().flex_col().gap_3().w(relative(0.7)).min_w_0();
-        balances = balances.children(source_message(&self.current_state));
+        let readings = self.recent_readings(entries, now);
+        let chart = self.chart;
+        let switcher = ButtonGroup::new("allowance-chart")
+            .child(Button::new("allowance-chart-burn").label(labels::CHART_BURN).selected(chart == AllowanceChart::Burn))
+            .child(Button::new("allowance-chart-pace").label(labels::CHART_PACE).selected(chart == AllowanceChart::Pace))
+            .on_click(cx.listener(|page, indices: &Vec<usize>, _, cx| {
+                page.allowance.chart = match indices.last() {
+                    Some(1) => AllowanceChart::Pace,
+                    _ => AllowanceChart::Burn,
+                };
+                cx.notify();
+            }));
+        let mut balances = div()
+            .flex()
+            .flex_col()
+            .gap(px(24.0))
+            .w_full()
+            .min_w_0()
+            .child(div().flex().justify_end().child(switcher));
+        if !matches!(self.current_state, SourceState::NoObservations) || readings.is_empty() {
+            balances = balances.children(source_message(&self.current_state));
+        }
         balances = balances.children(source_message(&self.history_state));
         if self
             .history
@@ -172,29 +222,60 @@ impl AllowanceState {
         {
             balances = balances.child(labels::TRUNCATED);
         }
-        if self
-            .current
-            .as_ref()
-            .is_some_and(|data| data.entries.is_empty())
-        {
-            balances = balances.child(labels::NO_OBSERVATIONS);
+        if readings.is_empty() && matches!(self.current_state, SourceState::Ready) {
+            balances = balances.child(if entries.is_empty() {
+                labels::NO_OBSERVATIONS
+            } else {
+                labels::ALLOWANCES_UNAVAILABLE
+            });
         }
-        for entry in entries.iter().filter(|entry| !unavailable(entry)) {
-            balances = balances.child(self.provider(entry, cx));
-        }
-        div()
-            .flex()
-            .gap_5()
-            .w_full()
-            .child(balances)
-            .child(reset_agenda(entries, cx))
+        balances = balances.children(readings.into_iter().map(|(entry, at)| self.provider(entry, at, now, cx)));
+        balances
     }
 
-    fn provider(&self, entry: &DiscussAllowanceProjection, cx: &mut Context<ReportsPage>) -> AnyElement {
+    /// Prefer the freshest usable provider observation, regardless of which report returned it.
+    fn recent_readings<'a>(
+        &'a self,
+        current: &'a [DiscussAllowanceProjection],
+        now: DateTime<Utc>,
+    ) -> Vec<(&'a DiscussAllowanceProjection, DateTime<Utc>)> {
+        let cutoff = now - TimeDelta::hours(24);
+        let history = self.history.iter().flat_map(|reply| &reply.report.rows)
+            .flat_map(|row| &row.observations)
+            .filter(|sample| sample.observed_at_ms >= cutoff.timestamp_millis())
+            .map(|sample| &sample.projection);
+        let mut readings = BTreeMap::new();
+        for entry in current.iter().chain(history).filter(|entry| !unavailable(entry)) {
+            // Repeated snapshots of stale data must not move the original fetch time forward.
+            let Some(at) = entry.fetched_at.as_deref().and_then(parse_time).map(|at| at.to_utc()) else {
+                continue;
+            };
+            if at < cutoff {
+                continue;
+            }
+            let reading = readings.entry((entry.provider.as_str(), entry.account.as_deref())).or_insert((entry, at));
+            if at > reading.1 {
+                *reading = (entry, at);
+            }
+        }
+        readings.into_values().collect()
+    }
+
+    fn provider(
+        &self,
+        entry: &DiscussAllowanceProjection,
+        observed_at: DateTime<Utc>,
+        now: DateTime<Utc>,
+        cx: &mut Context<ReportsPage>,
+    ) -> AnyElement {
         let mut header = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_3()
+            .px(px(20.0))
+            .py(px(16.0))
+            .child(ProviderIcon::new(acp_registry::icon(&entry.display_provider)))
             .child(theme::section_heading(
                 acp_registry::display_name(&entry.display_provider)
                     .map(crate::labels::providers::provider_name)
@@ -203,10 +284,33 @@ impl AllowanceState {
         if entry.stale.is_some() {
             header = header.child(labels::STALE);
         }
-        if let Some(at) = entry.fetched_at.as_deref().and_then(parse_time) {
-            header = header.child(labels::observed_at(&at.to_utc()));
+        let observation_color = if now - observed_at > TimeDelta::minutes(30) {
+            cx.theme().warning
+        } else {
+            cx.theme().muted_foreground
+        };
+        header = header.child(
+            div()
+                .ml_auto()
+                .text_size(px(12.0))
+                .text_color(observation_color)
+                .child(labels::observed_at(&observed_at)),
+        );
+        let mut card = div()
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(header);
+        if let Some(windows) = &entry.windows {
+            for (key, name, window) in window_list(windows) {
+                card = card.child(self.window_row(entry, key, name, window, cx));
+            }
         }
-        for pool in entry.pools.iter().flatten() {
+        card.child(self.saved_resets_footer(entry, cx)).into_any_element()
+    }
+
+    fn saved_resets_footer(&self, entry: &DiscussAllowanceProjection, cx: &mut Context<ReportsPage>) -> Div {
+        let footer = div().border_t_1().border_color(cx.theme().border).text_color(cx.theme().muted_foreground);
+        let credits = div().flex().flex_wrap().items_center().gap(px(24.0)).children(entry.pools.iter().flatten().map(|pool| {
             let amount = if pool.unlimited == Some(true) {
                 labels::UNLIMITED.to_owned()
             } else {
@@ -219,41 +323,58 @@ impl AllowanceState {
                     _ => labels::UNAVAILABLE.to_owned(),
                 }
             };
-            header = header.child(
-                div()
-                    .child(pool.label.clone())
-                    .child(labels::prepaid_credits(&amount))
-                    .children(
-                        pool.expires_at
-                            .as_deref()
-                            .and_then(parse_time)
-                            .map(|at| labels::expires(&at)),
-                    ),
-            );
-        }
-        if let Some(saved) = &entry.saved_resets {
-            header = header.child(
-                div()
-                    .child(labels::saved_resets(saved.available_count))
-                    .children(
-                        saved
-                            .soonest_expires_at
-                            .as_deref()
-                            .and_then(parse_time)
-                            .map(|at| labels::expires(&at)),
-                    ),
-            );
-        }
-        let mut card = div()
-            .border_1()
-            .border_color(cx.theme().border)
-            .child(header);
-        if let Some(windows) = &entry.windows {
-            for (key, name, window) in window_list(windows) {
-                card = card.child(self.window_row(entry, key, name, window, cx));
-            }
-        }
-        card.into_any_element()
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(labels::prepaid_credits(&amount))
+                .children(pool.expires_at.as_deref().and_then(parse_time).map(|at| labels::expires(&at)))
+        }));
+        let Some(saved) = entry.saved_resets.as_ref().filter(|saved| saved.available_count > 0) else {
+            return footer.px(px(20.0)).py(px(12.0)).flex().flex_wrap().items_center().gap(px(24.0)).child(labels::NO_SAVED_RESETS).child(credits);
+        };
+        let key = (entry.provider.clone(), entry.account.clone());
+        let open = self.expanded_resets.contains(&key);
+        let id = ElementId::from((ElementId::from("allowance-resets"), entry.provider.clone()));
+        let id = ElementId::from((id, entry.account.as_deref().unwrap_or_default().to_owned()));
+        let mut expiries: Vec<_> = saved
+            .credit_expiries
+            .iter()
+            .filter_map(|value| parse_time(value))
+            .collect();
+        expiries.sort_unstable();
+        let missing = saved.available_count.saturating_sub(u32::try_from(expiries.len()).unwrap_or(u32::MAX));
+        let dates = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .children(expiries.iter().map(labels::expires))
+            .children((missing > 0).then(|| labels::missing_reset_expiries(missing)));
+        let soonest = saved.soonest_expires_at.as_deref().and_then(parse_time).or_else(|| expiries.first().copied());
+        let heading = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(labels::saved_resets(saved.available_count))
+            .children(soonest.as_ref().map(labels::expires))
+            .child(div().ml(px(16.0)).child(credits));
+        let page = cx.weak_entity();
+        footer.px(px(20.0)).child(
+            Accordion::new(id)
+                .bordered(false)
+                .item(|item| item.title(heading).open(open).child(dates))
+                .on_toggle_click(move |indices, _, cx| {
+                    let _ = page.update(cx, |page, cx| {
+                        if indices.is_empty() {
+                            page.allowance.expanded_resets.remove(&key);
+                        } else {
+                            page.allowance.expanded_resets.insert(key.clone());
+                        }
+                        cx.notify();
+                    });
+                }),
+        )
     }
 
     fn window_row(
@@ -264,54 +385,80 @@ impl AllowanceState {
         window: &DiscussAllowanceWindow,
         cx: &mut Context<ReportsPage>,
     ) -> AnyElement {
-        let percent = if window.used_percent.is_finite() {
-            window.used_percent.clamp(0.0, 100.0)
-        } else {
-            0.0
+        let trend = self.trend(entry, key, window);
+        let visual = match (self.chart, &trend) {
+            (AllowanceChart::Burn, Some(trend)) => Self::burn_chart(trend, cx),
+            (AllowanceChart::Pace, Some(trend)) => Self::pace_bar(trend, cx),
+            (_, None) => div().h(px(64.0)).into_any_element(),
         };
-        let mut row = div()
+        let mut figures = div()
+            .w(px(150.0))
+            .flex_shrink_0()
             .flex()
-            .items_center()
-            .gap_3()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .p_2()
+            .flex_col()
+            .gap_1()
             .child(
                 div()
-                    .w(px(140.0))
+                    .flex()
+                    .items_end()
+                    .gap_2()
+                    .child(div().text_size(px(24.0)).child(theme::mono_text(labels::percent_used(window.used_percent))))
+                    .child(div().text_color(cx.theme().muted_foreground).child(labels::USED)),
+            )
+            .children(
+                window
+                    .resets_at
+                    .as_deref()
+                    .and_then(parse_time)
+                    .map(|at| div().text_color(cx.theme().muted_foreground).child(labels::reset_moment(&at))),
+            );
+        if window.used_percent >= 100.0 {
+            figures = figures.child(div().text_color(cx.theme().warning).child(labels::LIMIT_REACHED));
+        }
+        div()
+            .flex()
+            .items_center()
+            .gap(px(24.0))
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .px(px(20.0))
+            .py(px(16.0))
+            .child(
+                div()
+                    .w(px(164.0))
+                    .min_w_0()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(16.0))
                     .child(name)
                     .children(window.window_minutes.map(labels::window_span)),
             )
-            .child(labels::percent(window.used_percent))
-            .child(
-                div()
-                    .flex_1()
-                    .h(px(8.0))
-                    .rounded_full()
-                    .bg(cx.theme().border)
-                    .child(
-                        div()
-                            .h_full()
-                            .w(relative(percent as f32 / 100.0))
-                            .rounded_full()
-                            .bg(cx.theme().primary),
-                    ),
-            )
-            .child(labels::percent_used(window.used_percent));
-        if window.used_percent >= 100.0 {
-            row = row.child(labels::LIMIT_REACHED);
-        }
-        row.child(self.sparkline(entry, key, window, cx))
+            .child(div().flex_1().min_w_0().child(visual))
+            .child(figures)
             .into_any_element()
     }
 
-    fn sparkline(
+    /// The window's observations inside its current span, with its pace figures.
+    fn trend(
         &self,
         entry: &DiscussAllowanceProjection,
         key: WindowKey<'_>,
         window: &DiscussAllowanceWindow,
-        cx: &mut Context<ReportsPage>,
-    ) -> AnyElement {
+    ) -> Option<Trend> {
+        let reset = window.resets_at.as_deref().and_then(parse_time)?.timestamp_millis();
+        let duration = window.window_minutes?.checked_mul(60_000).filter(|duration| *duration > 0)?;
+        let start = reset.checked_sub(duration)?;
+        // A sample belongs to this window only when it reported the same reset; earlier windows' levels would
+        // otherwise draw a spike at the start.
+        let same_window = |sample: &DiscussAllowanceWindow| {
+            sample
+                .resets_at
+                .as_deref()
+                .and_then(parse_time)
+                .is_none_or(|at| (at.timestamp_millis() - reset).abs() <= 3_600_000)
+        };
         let mut samples = self
             .history
             .iter()
@@ -324,33 +471,158 @@ impl AllowanceState {
                     .windows
                     .as_ref()
                     .and_then(|windows| find_window(windows, key))
+                    .filter(|window| same_window(*window))
                     .map(|window| (sample.observed_at_ms, window.used_percent))
             })
-            .filter(|(_, percent)| percent.is_finite())
+            .filter(|(at, percent)| (start..=reset).contains(at) && percent.is_finite())
             .collect::<Vec<_>>();
-        samples.sort_by_key(|sample| sample.0);
-        if samples.len() < 2 {
-            return div().into_any_element();
+        let used = if window.used_percent.is_finite() { window.used_percent.clamp(0.0, 100.0) } else { 0.0 };
+        let now = Utc::now().timestamp_millis().clamp(start, reset);
+        if samples.iter().all(|sample| sample.0 < now) {
+            samples.push((now, used));
         }
-        let start = samples.len().saturating_sub(20);
-        let points: Vec<_> = samples.into_iter().skip(start).collect();
-        div()
-            .w(px(80.0))
-            .h(px(24.0))
+        samples.sort_by_key(|sample| sample.0);
+        let elapsed = (now - start) as f64 / duration as f64;
+        let projected = if elapsed > 0.0 { used / elapsed } else { 0.0 };
+        Some(Trend { start, reset, samples, elapsed, used, projected })
+    }
+
+    /// Option A: filled use up to now, the even-pace diagonal, a dashed projection to the reset and the 100% line.
+    fn burn_chart(trend: &Trend, cx: &Context<ReportsPage>) -> AnyElement {
+        let colour = trend.colour(cx);
+        let guide = cx.theme().muted_foreground.opacity(0.6);
+        let points: Vec<(f32, f32)> = trend
+            .samples
+            .iter()
+            .map(|(at, used)| (trend.x(*at), (used / 100.0).clamp(0.0, 1.0) as f32))
+            .collect();
+        let now = (trend.elapsed as f32, (trend.used / 100.0) as f32);
+        let end = if trend.projected > 100.0 && trend.used > 0.0 {
+            ((trend.elapsed * 100.0 / trend.used) as f32, 1.0)
+        } else {
+            (1.0, (trend.projected / 100.0).clamp(0.0, 1.0) as f32)
+        };
+        let hot = trend.projected > 100.0 && trend.elapsed >= 0.1;
+        canvas(|_, _, _| (), move |bounds, (), window, _| {
+            let at = |(x, y): (f32, f32)| {
+                point(bounds.left() + bounds.size.width * x, bounds.bottom() - px(4.0) - (bounds.size.height - px(8.0)) * y)
+            };
+            let mut lines = PathBuilder::stroke(px(1.0));
+            dashes(&mut lines, at((0.0, 1.0)), at((1.0, 1.0)), bounds.size.width);
+            lines.move_to(at((0.0, 0.0)));
+            lines.line_to(at((1.0, 1.0)));
+            if let Ok(path) = lines.build() {
+                window.paint_path(path, guide);
+            }
+            if let (Some(first), Some(last)) = (points.first(), points.last()) {
+                let mut area = PathBuilder::fill();
+                area.move_to(at((first.0, 0.0)));
+                for sample in &points {
+                    area.line_to(at(*sample));
+                }
+                area.line_to(at((last.0, 0.0)));
+                area.close();
+                if let Ok(path) = area.build() {
+                    window.paint_path(path, colour.opacity(0.28));
+                }
+                let mut line = PathBuilder::stroke(px(2.0));
+                line.move_to(at(*first));
+                for sample in &points[1..] {
+                    line.line_to(at(*sample));
+                }
+                if let Ok(path) = line.build() {
+                    window.paint_path(path, colour);
+                }
+            }
+            let mut projection = PathBuilder::stroke(px(1.5));
+            dashes(&mut projection, at(now), at(end), bounds.size.width * (end.0 - now.0).max(0.0));
+            if let Ok(path) = projection.build() {
+                window.paint_path(path, colour);
+            }
+            for (centre, radius) in [(now, 4.0), (end, 3.5)].into_iter().take(if hot { 2 } else { 1 }) {
+                let mut dot = PathBuilder::fill();
+                let centre = at(centre);
+                for step in 0..12 {
+                    let angle = step as f32 * std::f32::consts::TAU / 12.0;
+                    let corner = point(centre.x + px(radius * angle.cos()), centre.y + px(radius * angle.sin()));
+                    if step == 0 { dot.move_to(corner) } else { dot.line_to(corner) }
+                }
+                dot.close();
+                if let Ok(path) = dot.build() {
+                    window.paint_path(path, colour);
+                }
+            }
+        })
+        .w_full()
+        .h(px(64.0))
+        .into_any_element()
+    }
+
+    /// Option B: a thick bar with use, a ghost to projected use, a tick at today's even pace, and daily use beneath.
+    fn pace_bar(trend: &Trend, cx: &Context<ReportsPage>) -> AnyElement {
+        let colour = trend.colour(cx);
+        let theme = cx.theme();
+        let fraction = |value: f64| relative((value / 100.0).clamp(0.0, 1.0) as f32);
+        let track = div()
+            .relative()
+            .w_full()
+            .h(px(14.0))
+            .rounded_full()
+            .bg(theme.border)
+            .child(div().absolute().left_0().top_0().h_full().w(fraction(trend.projected)).rounded_full().bg(colour.opacity(0.35)))
+            .child(div().absolute().left_0().top_0().h_full().w(fraction(trend.used)).rounded_full().bg(colour))
             .child(
-                LineChart::new(points)
-                    .id(("allowance-sparkline", window as *const DiscussAllowanceWindow as usize))
-                    .x(|point: &(i64, f64)| point.0.to_string())
-                    .y(|point| point.1)
-                    .x_axis(false)
-                    .y_axis(false)
-                    .grid(false)
-                    .interactive(false)
-                    .appear(false)
-                    .y_padding(2.0, 2.0)
-                    .stroke(cx.theme().primary),
-            )
-            .into_any_element()
+                div()
+                    .absolute()
+                    .top(px(-3.0))
+                    .left(relative(trend.elapsed.clamp(0.0, 1.0) as f32))
+                    .w(px(2.0))
+                    .h(px(20.0))
+                    .bg(theme.foreground),
+            );
+        let pace = div()
+            .relative()
+            .w_full()
+            .h(px(20.0))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(relative(trend.elapsed.clamp(0.0, 1.0) as f32))
+                    .ml(px(6.0))
+                    .text_size(px(12.0))
+                    .text_color(theme.muted_foreground)
+                    .child(labels::PACE),
+            );
+        let days = ((trend.reset - trend.start) / 86_400_000).clamp(0, 31) as usize;
+        let mut daily = vec![None::<f64>; days];
+        for (at, used) in &trend.samples {
+            if let Some(day) = daily.get_mut(((at - trend.start) / 86_400_000) as usize) {
+                *day = Some(day.map_or(*used, |known| known.max(*used)));
+            }
+        }
+        let mut previous = 0.0;
+        let increments: Vec<Option<f64>> = daily
+            .iter()
+            .map(|day| {
+                day.map(|used| {
+                    let increment = (used - previous).max(0.0);
+                    previous = used;
+                    increment
+                })
+            })
+            .collect();
+        let peak = increments.iter().flatten().fold(0.0_f64, |peak, value| peak.max(*value));
+        let histogram = (days > 1).then(|| {
+            div().mt(px(8.0)).h(px(20.0)).flex().items_end().gap(px(4.0)).children(increments.iter().map(|increment| {
+                let height = match increment {
+                    Some(value) if peak > 0.0 => (20.0 * value / peak).max(2.0) as f32,
+                    _ => 0.0,
+                };
+                div().w(px(12.0)).h(px(height)).bg(colour.opacity(0.5))
+            }))
+        });
+        div().w_full().flex().flex_col().child(pace).child(track).children(histogram).into_any_element()
     }
 }
 
@@ -426,56 +698,18 @@ fn find_window<'a>(windows: &'a DiscussAllowanceWindows, key: WindowKey<'_>) -> 
     }
 }
 
-/// Render unavailable observations consistently across report tabs.
-pub(super) fn unavailable_disclosure(entries: &[DiscussAllowanceProjection], popover_id: &'static str) -> AnyElement {
-    let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for entry in entries.iter().filter(|entry| unavailable(entry)) {
-        groups
-            .entry(
-                entry
-                    .error_class
-                    .clone()
-                    .unwrap_or_else(|| labels::UNAVAILABLE_UNKNOWN_CLASS.to_owned()),
-            )
-            .or_default()
-            .push(
-                acp_registry::display_name(&entry.display_provider)
-                    .map(crate::labels::providers::provider_name)
-                    .unwrap_or_else(|| entry.display_provider.clone()),
-            );
-    }
-    let count = groups.values().map(Vec::len).sum();
-    let trigger = Button::new("allowance-unavailable-trigger")
-        .label(labels::unavailable_count(count))
-        .outline();
-    Popover::new(popover_id)
-        .trigger(trigger)
-        .overlay_closable(true)
-        .content(move |_, _, cx| {
-            let mut content = div()
-                .id("allowance-unavailable-content")
-                .max_h(px(480.0))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap_2();
-            for (class, providers) in &groups {
-                content = content.child(
-                    div()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(labels::unavailable_group(class)),
-                );
-                for provider in providers {
-                    content = content.child(div().pl_3().child(provider.clone()));
-                }
-            }
-            content.into_any_element()
-        })
-        .into_any_element()
-}
-
 fn unavailable(entry: &DiscussAllowanceProjection) -> bool {
     entry.error.is_some() || entry.error_class.is_some()
+}
+
+/// Adds a dashed line from `from` to `to`, one dash per ~9px of `length`.
+fn dashes(path: &mut PathBuilder, from: Point<Pixels>, to: Point<Pixels>, length: Pixels) {
+    let count = (length.as_f32() / 9.0).max(1.0) as usize;
+    let along = |fraction: f32| point(from.x + (to.x - from.x) * fraction, from.y + (to.y - from.y) * fraction);
+    for index in 0..count {
+        path.move_to(along(index as f32 / count as f32));
+        path.line_to(along((index as f32 + 0.55) / count as f32));
+    }
 }
 
 fn parse_time(value: &str) -> Option<DateTime<FixedOffset>> {
@@ -491,64 +725,3 @@ fn source_message(state: &SourceState) -> Option<String> {
     }
 }
 
-type ResetProviders = BTreeMap<String, (String, Vec<String>)>;
-type ResetAgenda = BTreeMap<i64, (DateTime<FixedOffset>, ResetProviders)>;
-
-fn reset_agenda(entries: &[DiscussAllowanceProjection], cx: &mut Context<ReportsPage>) -> AnyElement {
-    let mut resets: ResetAgenda = BTreeMap::new();
-    let now = Utc::now();
-    for entry in entries.iter().filter(|entry| !unavailable(entry)) {
-        for (_, name, window) in entry.windows.iter().flat_map(window_list) {
-            if let Some(at) = window
-                .resets_at
-                .as_deref()
-                .and_then(parse_time)
-                .filter(|at| at.to_utc() >= now)
-            {
-                resets
-                    .entry(at.timestamp().div_euclid(60))
-                    .or_insert_with(|| (at, BTreeMap::new()))
-                    .1
-                    .entry(entry.provider.clone())
-                    .or_insert_with(|| {
-                        (
-                            acp_registry::display_name(&entry.display_provider)
-                                .map(crate::labels::providers::provider_name)
-                                .unwrap_or_else(|| entry.display_provider.clone()),
-                            Vec::new(),
-                        )
-                    })
-                    .1
-                    .push(name);
-            }
-        }
-    }
-    let mut agenda = div()
-        .flex_1()
-        .min_w_0()
-        .border_l_1()
-        .border_color(cx.theme().border)
-        .pl_4()
-        .child(theme::section_heading(labels::RESETS_HEADING))
-        .child(labels::RESETS_SUBTITLE);
-    for (_, (at, providers)) in resets {
-        let mut item = div()
-            .flex()
-            .flex_col()
-            .py_3()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .child(labels::reset_moment(&at));
-        for (_, (provider, names)) in providers {
-            item = item.child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(provider)
-                    .child(labels::reset_windows_joined(&names)),
-            );
-        }
-        agenda = agenda.child(item);
-    }
-    agenda.into_any_element()
-}

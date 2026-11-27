@@ -1,6 +1,6 @@
 //! Identity & machines settings text: root custody, unlock mechanisms and certified keys.
 
-pub(crate) const AREA_TITLE: &str = "Identity & machines";
+pub(crate) const AREA_TITLE: &str = "Machines";
 pub(crate) const LOADING: &str = "Loading identity…";
 pub(crate) const UNAVAILABLE: &str = "Identity status is unavailable on this machine. Nothing shown here is current.";
 pub(crate) const LOAD_FAILED: &str = "Retry to read the current identity state.";
@@ -21,6 +21,7 @@ pub(crate) const STATE_PLAINTEXT: &str = "Stored unencrypted in this machine's k
 pub(crate) const STATE_LOCKED: &str = "Locked. Unlock with a security mechanism to use root actions.";
 pub(crate) const STATE_UNLOCKED: &str = "Unlocked for this session.";
 pub(crate) const ROTATE: &str = "Rotate keys";
+pub(crate) const OPEN_KEYS: &str = "Open identity keys";
 pub(crate) const REMOVAL_ROTATION_SUGGESTION: &str = "A machine was removed. Consider rotating your keys.";
 pub(crate) const REMOVAL_ROTATION_UNAVAILABLE: &str = "Rotation needs an unlocked local root and an unlock mechanism.";
 pub(crate) const ROTATE_LOCKED: &str = "Unlock the root to rotate it. Add an unlock mechanism if none exists.";

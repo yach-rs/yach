@@ -53,7 +53,7 @@ impl Dashboard {
         }
     }
 
-    pub(crate) fn ticket_groups_slot(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn ticket_groups_slot(&self, compact_empty: bool, cx: &mut Context<Self>) -> Div {
         let mut groups = div().flex().flex_col();
         if self.tickets.is_none() || self.selected_project.is_none() || !matches!(self.projects, Some(Ok(_))) {
             return groups;
@@ -70,6 +70,10 @@ impl Dashboard {
             (true, labels::NEEDS_YOU, labels::NEEDS_YOU_EMPTY),
             (false, labels::IN_FLIGHT, labels::IN_FLIGHT_EMPTY),
         ] {
+            if compact_empty && !needs_you {
+                groups = groups.child(div().text_size(px(12.0)).text_color(cx.theme().muted_foreground).child(empty));
+                continue;
+            }
             groups = groups.child(div().mt(px(24.0)).child(section_header(title, cx)));
             let ids = self.group_order(needs_you);
             if ids.is_empty() {
@@ -331,17 +335,15 @@ impl Dashboard {
             .child(dot)
             .child(
                 div()
-                    .w(px(230.0))
                     .min_w_0()
                     .truncate()
                     .child(view.ticket.title.clone()),
             )
-            .child(compact_track(view, cx))
             .child(
                 div()
-                    .flex_1()
                     .min_w_0()
-                    .text_right()
+                    .flex_shrink_0()
+                    .max_w(px(240.0))
                     .truncate()
                     .text_size(px(12.0))
                     .text_color(cx.theme().muted_foreground)
@@ -358,6 +360,8 @@ impl Dashboard {
                     .text_color(cx.theme().danger)
                     .child(error)
             }))
+            .child(div().flex_1().min_w_0())
+            .child(compact_track(view, cx))
             .child(
                 div()
                     .w(px(120.0))

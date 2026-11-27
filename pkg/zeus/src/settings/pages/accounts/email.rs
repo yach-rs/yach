@@ -6,8 +6,8 @@ use gpui::{App, Context, Entity, EventEmitter, IntoElement, Render, Subscription
 use gpui_kit::component::{
     ActiveTheme as _,
     button::ButtonVariants as _,
-    checkbox::Checkbox,
     input::{Input, InputContentType, InputEvent, InputState},
+    switch::Switch,
 };
 use tokio::{runtime::Handle, sync::oneshot};
 use tyto::{
@@ -645,12 +645,12 @@ impl EmailSetup {
                     .items_center()
                     .gap(px(8.0))
                     .child(
-                        Checkbox::new("email-reading-capability")
+                        Switch::new("email-reading-capability")
                             .checked(self.reading)
+                            .label(labels::READING)
                             .accessibility_label(labels::READING)
-                            .on_change(cx.listener(|this, value, _, cx| this.capability(true, *value, cx))),
-                    )
-                    .child(labels::READING),
+                            .on_change(cx.listener(|this, value: &bool, _, cx| this.capability(true, *value, cx))),
+                    ),
             )
             .child(
                 div()
@@ -658,12 +658,12 @@ impl EmailSetup {
                     .items_center()
                     .gap(px(8.0))
                     .child(
-                        Checkbox::new("email-sending-capability")
+                        Switch::new("email-sending-capability")
                             .checked(self.sending)
+                            .label(labels::SENDING)
                             .accessibility_label(labels::SENDING)
-                            .on_change(cx.listener(|this, value, _, cx| this.capability(false, *value, cx))),
-                    )
-                    .child(labels::SENDING),
+                            .on_change(cx.listener(|this, value: &bool, _, cx| this.capability(false, *value, cx))),
+                    ),
             )
             .child(
                 form_actions()

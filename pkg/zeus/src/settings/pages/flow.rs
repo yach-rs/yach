@@ -603,7 +603,7 @@ impl Render for ExecutionFolderField {
     }
 }
 
-/// Tickets area: the completed-run count, the discarded-record retention, then the phase workspaces folder.
+/// Tickets area: the phase workspaces folder, then routine and discarded-record retention.
 struct FlowArea {
     completed: Entity<RetentionField>,
     discarded: Entity<RetentionField>,
@@ -631,9 +631,9 @@ impl Render for FlowArea {
             .flex()
             .flex_col()
             .gap(px(24.0))
+            .child(self.folder.clone())
             .child(self.completed.clone())
             .child(self.discarded.clone())
-            .child(self.folder.clone())
     }
 }
 

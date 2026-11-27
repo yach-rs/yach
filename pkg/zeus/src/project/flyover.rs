@@ -507,8 +507,7 @@ impl Render for ProjectFlyover {
         if self.docked {
             return div()
                 .id("project-flyover-docked")
-                .size_full()
-                .min_h_0()
+                .w_full()
                 .flex()
                 .flex_col()
                 .child(
@@ -533,9 +532,6 @@ impl Render for ProjectFlyover {
                         .mt_3()
                         .border_t_1()
                         .border_color(cx.theme().border)
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
                         .children(sections),
                 );
         }

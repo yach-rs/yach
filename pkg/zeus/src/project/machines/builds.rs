@@ -5,8 +5,8 @@ use gpui::{
 };
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _,
-    checkbox::Checkbox,
     input::{Input, InputState},
+    switch::Switch,
 };
 use hades::project::SetBuildLogDirInput;
 use hades::ticket::{
@@ -402,7 +402,7 @@ impl Render for View {
                             .into(),
                         );
                         phase = phase.child(
-                            Checkbox::new(id)
+                            Switch::new(id)
                                 .label(build.name.clone())
                                 .checked(checked)
                                 .disabled(self.busy || self.loading)

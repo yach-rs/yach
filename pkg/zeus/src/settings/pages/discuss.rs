@@ -1,22 +1,13 @@
 use std::sync::Arc;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Context, Entity, IntoElement, Render, Subscription, Window, div, px, rems};
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _,
-    input::{Input, InputEvent, InputState},
-};
-use serde_json::{Map, Value, json};
-use tokio::{
-    runtime::Handle,
-    sync::{oneshot, watch},
-};
+use gpui::{App, Context, Entity, IntoElement, Render, Subscription, Window, div, px};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _};
+use serde_json::{Value, json};
+use tokio::{runtime::Handle, sync::oneshot};
 
 use super::discuss_provider::{ProviderEditEvent, ProviderEditor};
-use aves::{
-    bus::BusRpcContext,
-    config::{SaveConfigSectionInput, dispatch_save_config_section},
-};
+use aves::bus::BusRpcContext;
 use corv::{
     DiscussSettings, ListProvidersInput, ProviderRuntimeState, ProviderRuntimeStatus, RemoveProviderInput,
     StartProviderInput, StopProviderInput, dispatch_list_providers, dispatch_remove_provider, dispatch_start_provider,
@@ -24,11 +15,8 @@ use corv::{
 };
 
 use crate::settings::{
-    edit::{
-        ApplyBehavior, CommitTrigger, EditFeedback, EditSnapshot, InputValidity, LiveEditController, SaveFuture,
-        read_section,
-    },
-    pages::types::{AreaView, action, hint, preference_row},
+    edit::read_section,
+    pages::types::{AreaView, action, hint},
 };
 use hades::utils::acp_registry;
 use hades::utils::error::YachError;
@@ -48,10 +36,6 @@ enum LoadState {
 struct DiscussArea {
     load: LoadState,
     settings_cache: Option<DiscussSettings>,
-    workspace: Option<Arc<LiveEditController<Option<String>>>>,
-    workspace_state: Option<watch::Receiver<EditSnapshot<Option<String>>>>,
-    workspace_input: Option<Entity<InputState>>,
-    _workspace_subscription: Option<Subscription>,
     providers: Vec<ProviderRuntimeState>,
     provider_error: Option<Arc<YachError>>,
     provider_generation: u64,
@@ -74,10 +58,6 @@ impl DiscussArea {
         let mut area = Self {
             load: LoadState::Loading,
             settings_cache: None,
-            workspace: None,
-            workspace_state: None,
-            workspace_input: None,
-            _workspace_subscription: None,
             providers: Vec::new(),
             provider_error: None,
             provider_generation: 0,
@@ -110,7 +90,10 @@ impl DiscussArea {
             if let Ok(result) = rx.await {
                 let _ = weak.update(app, |this, cx| {
                     match result {
-                        Ok(settings) => this.start_editing(settings, cx),
+                        Ok(settings) => {
+                            this.settings_cache = Some(settings);
+                            this.load = LoadState::Ready;
+                        }
                         Err(error) => this.load = LoadState::Failed(Arc::new(error)),
                     }
                     cx.notify();
@@ -119,39 +102,6 @@ impl DiscussArea {
         })
         .detach();
         self.refresh_providers(cx);
-    }
-
-    fn start_editing(&mut self, settings: DiscussSettings, cx: &mut Context<Self>) {
-        self.settings_cache = Some(settings.clone());
-        let workspace_context = self.context.clone();
-        let workspace = Arc::new(LiveEditController::new(
-            &self.runtime,
-            settings
-                .agents_workspace
-                .map(|path| path.to_string_lossy().into_owned()),
-            CommitTrigger::Blur,
-            ApplyBehavior::Live,
-            patch_saver::<Option<String>>(workspace_context, "agents_workspace", |value| {
-                value.map_or(Value::Null, |path| json!(path))
-            }),
-        ));
-        self.observe_edits(workspace.subscribe(), cx);
-        self.workspace_state = Some(workspace.subscribe());
-        self.workspace = Some(workspace);
-        self.load = LoadState::Ready;
-    }
-
-    fn observe_edits<T: Clone + Send + Sync + 'static>(
-        &self,
-        mut state: watch::Receiver<EditSnapshot<T>>,
-        cx: &mut Context<Self>,
-    ) {
-        cx.spawn(async move |weak, app| {
-            while state.changed().await.is_ok() {
-                let _ = weak.update(app, |_, cx| cx.notify());
-            }
-        })
-        .detach();
     }
 
     fn refresh_providers(&mut self, cx: &mut Context<Self>) {
@@ -316,103 +266,10 @@ impl DiscussArea {
         .detach();
     }
 
-    fn workspace_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<InputState>> {
-        if self.workspace_input.is_none() {
-            let value = self
-                .workspace_state
-                .as_ref()?
-                .borrow()
-                .persisted
-                .clone()
-                .unwrap_or_default();
-            let input = cx.new(|cx| {
-                let mut state = InputState::new(window, cx);
-                state.set_value(value, window, cx);
-                state
-            });
-            let subscription = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Blur) {
-                    if let Some(edit) = &this.workspace {
-                        let value = input.read(cx).value().to_string();
-                        edit.on_blur((!value.is_empty()).then_some(value));
-                    }
-                    cx.notify();
-                }
-            });
-            self.workspace_input = Some(input.clone());
-            self._workspace_subscription = Some(subscription);
-        }
-        self.workspace_input.clone()
-    }
-
-    fn render_edit_feedback<T: Clone>(
-        snapshot: &EditSnapshot<T>,
-        field: &'static str,
-        retry: impl Fn(&mut Self) + 'static,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let text = match snapshot.feedback {
-            EditFeedback::Pending => Some(labels::PENDING),
-            EditFeedback::Failed => None,
-            EditFeedback::AwaitingRuntime | EditFeedback::SavedButNotReapplied => Some(labels::DISCUSS_SAVED),
-            _ => None,
-        };
-        let mut row = div().text_size(rems(0.875));
-        if let Some(text) = text {
-            row = row.child(text);
-        }
-        if snapshot.validity == InputValidity::Invalid {
-            row = row.child(labels::INVALID_SETTING);
-        }
-        if snapshot.feedback == EditFeedback::Failed {
-            if let Some(error) = &snapshot.failure {
-                row = row.child(error.to_string());
-            }
-            row = row.child(
-                Button::new(labels::field_retry_id(field))
-                    .label(labels::RETRY)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        retry(this);
-                        cx.notify();
-                    })),
-            );
-        }
-        row.into_any_element()
-    }
-}
-
-fn patch_saver<T>(
-    context: BusRpcContext,
-    key: &'static str,
-    encode: impl Fn(T) -> Value + Send + Sync + 'static,
-) -> impl Fn(T) -> SaveFuture + Send + Sync + 'static
-where
-    T: Send + 'static,
-{
-    let encode = Arc::new(encode);
-    move |value| {
-        let context = context.clone();
-        let encode = encode.clone();
-        Box::pin(async move {
-            dispatch_save_config_section(&context, single_field_patch(key, encode(value)))
-                .await
-                .map_err(YachError::from)?;
-            Ok(())
-        })
-    }
-}
-
-fn single_field_patch(key: &str, value: Value) -> SaveConfigSectionInput {
-    let mut fields = Map::new();
-    fields.insert(key.to_owned(), value);
-    SaveConfigSectionInput {
-        section: SECTION.to_owned(),
-        value: Value::Object(fields),
-    }
 }
 
 impl Render for DiscussArea {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match &self.load {
             LoadState::Loading => return div().child(labels::LOADING),
             LoadState::Failed(error) => {
@@ -430,39 +287,7 @@ impl Render for DiscussArea {
             }
             LoadState::Ready => (),
         }
-        let workspace = self.workspace_input(window, cx);
-        let workspace_state = self
-            .workspace_state
-            .as_ref()
-            .map(|state| state.borrow().clone());
-        let mut root = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(16.0))
-            .child(ticket_heading(labels::PREFERENCES_GROUP))
-            .children(workspace.map(|input| {
-                preference_row(
-                    labels::WORKSPACE,
-                    Some(labels::PREFERENCES_NOT_LIVE),
-                    Input::new(&input)
-                        .aria_label(labels::WORKSPACE)
-                        .w(px(320.0)),
-                    cx,
-                )
-            }));
-        if let Some(state) = workspace_state {
-            root = root.child(Self::render_edit_feedback(
-                &state,
-                "agents-workspace",
-                |this| {
-                    if let Some(edit) = &this.workspace {
-                        edit.retry()
-                    }
-                },
-                cx,
-            ));
-        }
+        let mut root = div().w_full().flex().flex_col().gap(px(16.0));
         root = root.child(div().flex().flex_row().items_center().justify_between().gap(px(16.0)).child(ticket_heading(labels::PROVIDERS)).child(Button::new("discuss-provider-add").label(labels::ADD_PROVIDER).on_click(cx.listener(|this, _, _, cx| {
             let value = json!({"type":"stdio","name":"","command":"","args":[],"env":[],"meta":null,"default_session_config":null,"application_mcp_enabled":false,"workspace_copy_sources":null});
             this.open_provider_editor(String::new(), value, cx);
@@ -640,17 +465,3 @@ pub(super) fn view(cx: &mut App, runtime: &Handle, context: BusRpcContext) -> Ar
     cx.new(|cx| DiscussArea::new(runtime, context, cx)).into()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn workspace_patch_preserves_clear_and_path_values() {
-        let cleared = single_field_patch("agents_workspace", Value::Null);
-        assert_eq!(cleared.section, SECTION);
-        assert_eq!(cleared.value, json!({"agents_workspace": null}));
-
-        let path = single_field_patch("agents_workspace", json!("/home/user/workspace"));
-        assert_eq!(path.value, json!({"agents_workspace": "/home/user/workspace"}));
-    }
-}

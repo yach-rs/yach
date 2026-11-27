@@ -15,7 +15,6 @@ use tokio::{
 
 use aves::bus::BusRpcContext;
 
-use crate::labels::accounts as account_labels;
 use hades::app::YachBackend;
 use hades::enclave::EnclaveCredentialService;
 use hades::publishing::PublishingSudoService;
@@ -37,15 +36,19 @@ type BoxedCloseHandler = Box<dyn Fn(&mut Window, &mut App)>;
 
 /// Visual order of the sections. Desktop has no section of its own: Notifications shows it.
 pub(super) const ORDER: [Area; 8] = [
-    Area::Discuss,
-    super::identity::AREA,
     super::flow::AREA,
+    Area::Discuss,
     super::knowledge::AREA,
+    Area::Identity,
+    super::terminal::AREA,
     super::appearance::AREA,
     super::notifications::AREA,
-    super::terminal::AREA,
     super::accounts::AREA,
 ];
+
+fn visible_areas() -> impl Iterator<Item = Area> {
+    ORDER.into_iter().filter(|&area| area != super::accounts::AREA)
+}
 
 /// The full-window Settings sheet; area views own their respective data and controls.
 pub(crate) struct ApplicationSettings {
@@ -55,8 +58,6 @@ pub(crate) struct ApplicationSettings {
     anchors: [ScrollAnchor; 9],
     expanded: [bool; 9],
     areas: [AnyView; 9],
-    accounts: Option<Entity<super::accounts::AccountsArea>>,
-    identity: Option<Entity<super::identity::IdentityArea>>,
 }
 
 impl ApplicationSettings {
@@ -76,59 +77,28 @@ impl ApplicationSettings {
             scroll_handle,
             expanded: [false; 9],
             areas,
-            accounts: None,
-            identity: None,
         }
     }
 
     /// Focuses the sheet after the overlay coordinator opens or resumes it.
     pub(crate) fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(identity) = &self.identity {
-            identity.update(cx, |identity, cx| identity.reset(window, cx));
-        }
         window.focus(&self.focus_handle, cx);
-    }
-
-    pub(crate) fn clear_identity_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(identity) = &self.identity {
-            identity.update(cx, |identity, cx| identity.clear_inputs(window, cx));
-        }
     }
 
     /// Reveal the existing identity and machines section.
     pub(crate) fn show_machines(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.jump_to(Area::Identity, None, window, cx);
+        self.jump_to(Area::Identity, window, cx);
     }
 
-    fn toggle_section(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_section(&mut self, area: Area, cx: &mut Context<Self>) {
         let index = area.index();
         self.expanded[index] = !self.expanded[index];
-        if area == Area::Identity
-            && let Some(identity) = &self.identity
-        {
-            identity.update(cx, |identity, cx| identity.reset(window, cx));
-        }
         cx.notify();
     }
 
-    fn jump_to(
-        &mut self,
-        area: Area,
-        target: Option<super::accounts::GroupTarget>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn jump_to(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
         self.expanded[area.index()] = true;
-        if area == Area::Identity
-            && let Some(identity) = &self.identity
-        {
-            identity.update(cx, |identity, cx| identity.reset(window, cx));
-        }
-        if let (Some(target), Some(accounts)) = (target, self.accounts.as_ref()) {
-            accounts.update(cx, |accounts, cx| accounts.expand_target(target, window, cx));
-        } else {
-            self.anchors[area.index()].scroll_to(window, cx);
-        }
+        self.anchors[area.index()].scroll_to(window, cx);
         cx.notify();
     }
 
@@ -146,7 +116,7 @@ impl ApplicationSettings {
             .rounded(px(2.0))
             .w_full()
             .min_h(px(48.0))
-            .on_click(cx.listener(move |this, _, window, cx| this.toggle_section(area, window, cx)));
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_section(area, cx)));
 
         let mut section = div()
             .id(area.id())
@@ -181,6 +151,7 @@ impl ApplicationSettings {
 }
 
 pub(crate) struct SettingsInputs {
+    pub(crate) domains: crate::application::shell::services::DomainServices,
     pub(crate) runtime: Handle,
     pub(crate) application: Arc<YachBackend>,
     pub(crate) notifications: watch::Receiver<bool>,
@@ -198,7 +169,7 @@ pub(crate) struct SettingsInputs {
 
 impl Render for ApplicationSettings {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let sections = ORDER.map(|area| self.section(area, cx));
+        let sections: Vec<_> = visible_areas().map(|area| self.section(area, cx)).collect();
         let bird: &'static [u8] = if cx.theme().is_dark() {
             include_bytes!("../../../../content/logos/yach_mark_dark.svg")
         } else {
@@ -211,52 +182,15 @@ impl Render for ApplicationSettings {
             .rounded(px(2.0))
             .min_h(px(32.0))
             .on_click(move |_, window, cx| close(window, cx));
-        let navigation: Vec<_> = ORDER
-            .iter()
-            .copied()
+        let navigation: Vec<_> = visible_areas()
             .map(|area| {
                 let link = Button::new(area.jump_id())
                     .text()
                     .label(area.title())
                     .rounded(px(2.0))
                     .min_h(px(32.0))
-                    .on_click(cx.listener(move |this, _, window, cx| this.jump_to(area, None, window, cx)));
-                let mut entry = div().flex().flex_col().items_start().child(link);
-                if area == super::accounts::AREA {
-                    let mut group = div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .ml_3()
-                        .pl_1()
-                        .border_l_1()
-                        .border_color(cx.theme().border);
-                    for (id, label, target) in [
-                        (
-                            "settings-jump-email",
-                            account_labels::EMAIL,
-                            super::accounts::GroupTarget::Email,
-                        ),
-                        (
-                            "settings-jump-chat",
-                            account_labels::CHAT,
-                            super::accounts::GroupTarget::Chat,
-                        ),
-                    ] {
-                        group = group.child(
-                            Button::new(id)
-                                .text()
-                                .label(label)
-                                .rounded(px(2.0))
-                                .min_h(px(32.0))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.jump_to(area, Some(target), window, cx);
-                                })),
-                        );
-                    }
-                    entry = entry.child(group);
-                }
-                entry
+                    .on_click(cx.listener(move |this, _, window, cx| this.jump_to(area, window, cx)));
+                div().flex().flex_col().items_start().child(link)
             })
             .collect();
 
@@ -336,7 +270,7 @@ pub(crate) fn build_application_settings(cx: &mut App, inputs: SettingsInputs) -
             Ok(())
         }) as SaveFuture
     };
-    let (views, accounts, identity, close) = build(
+    let (views, close) = build(
         cx,
         inputs,
         initial_notifications,
@@ -348,8 +282,6 @@ pub(crate) fn build_application_settings(cx: &mut App, inputs: SettingsInputs) -
     settings.update(cx, |settings, _| {
         settings.scroll_handle = scroll_handle.clone();
         settings.anchors = std::array::from_fn(|_| ScrollAnchor::for_handle(scroll_handle.clone()));
-        settings.accounts = Some(accounts);
-        settings.identity = Some(identity);
     });
     settings
 }
@@ -361,12 +293,7 @@ fn build(
     notification_writer: impl Fn(bool) -> SaveFuture + Send + Sync + 'static,
     context: BusRpcContext,
     scroll_handle: ScrollHandle,
-) -> (
-    [AreaView; 9],
-    Entity<super::accounts::AccountsArea>,
-    Entity<super::identity::IdentityArea>,
-    BoxedCloseHandler,
-) {
+) -> ([AreaView; 9], BoxedCloseHandler) {
     let accounts = super::accounts::view(
         cx,
         &inputs.runtime,
@@ -384,19 +311,6 @@ fn build(
             ScrollAnchor::for_handle(scroll_handle.clone()),
         ],
     );
-    let identity = super::identity::view(
-        cx,
-        &inputs.runtime,
-        context.clone(),
-        super::identity::IdentityServices {
-            service: inputs.application.enclave_management_service(),
-            gate: inputs.application.gate_sudo_service(),
-            auth: inputs.application.auth_sudo_service(),
-            bus: inputs.application.bus_sudo_service(),
-            project: inputs.application.project_sudo_service(),
-        },
-        inputs.broadcasts.resubscribe(),
-    );
     let views = [
         super::desktop::view(
             cx,
@@ -409,10 +323,10 @@ fn build(
         super::appearance::view(cx, &inputs.runtime, context.clone(), inputs.appearance),
         super::knowledge::view(cx, &inputs.runtime, context.clone(), inputs.data_dir, inputs.broadcasts),
         super::discuss::view(cx, &inputs.runtime, context.clone()),
-        accounts.clone().into(),
-        identity.clone().into(),
+        accounts.into(),
+        super::machine_name::view(cx, inputs.domains),
         super::terminal::view(cx, &inputs.runtime, context.clone()),
         super::notifications::view(cx, &inputs.runtime, context.clone(), inputs.notification_routes),
     ];
-    (views, accounts, identity, inputs.close)
+    (views, inputs.close)
 }

@@ -1,10 +1,10 @@
 use std::path::PathBuf;
 
 use gpui::{
-    App, Context, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
-    Render, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Window, div, img, px,
+    Context, IntoElement, ObjectFit, ParentElement as _, Render, Styled as _, StyledImage as _, Subscription, Window,
+    div, img, px,
 };
-use gpui_kit::component::{ActiveTheme as _, IconName, button::ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, button::ButtonVariants as _};
 
 use hades::user::{Bill, BillNumber, UserState};
 use hermes::UserUnit;
@@ -77,20 +77,13 @@ enum RowGroup {
     Last,
 }
 
-pub(crate) enum AllBillsEvent {
-    DismissRequested,
-}
-
-/// Retained right-side album of earned and future Bills.
+/// The album of earned and future Bills, shown as a view inside Myself.
 pub(crate) struct AllBills {
     domains: DomainServices,
     state: LoadState,
     selected: Option<AlbumSlot>,
-    focus: FocusHandle,
     _watch: Option<Subscription>,
 }
-
-impl EventEmitter<AllBillsEvent> for AllBills {}
 
 impl AllBills {
     pub(crate) fn new(domains: DomainServices, _window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -99,15 +92,10 @@ impl AllBills {
             domains,
             state: LoadState::Loading,
             selected: None,
-            focus: cx.focus_handle(),
             _watch: watch,
         };
         view.sync(cx);
         view
-    }
-
-    pub(crate) fn focus(&self, window: &mut Window, cx: &mut App) {
-        window.focus(&self.focus, cx);
     }
 
     /// Takes the profile the store holds now; the store announces each change.
@@ -115,7 +103,9 @@ impl AllBills {
         match self.domains.store.user_state() {
             None => self.state = LoadState::Loading,
             Some(Ok(state)) => {
-                self.selected = Self::latest_slot(&state);
+                if self.selected.is_none_or(|slot| Self::bill_for(slot, &state).is_none()) {
+                    self.selected = Self::latest_slot(&state);
+                }
                 self.state = LoadState::Ready(Box::new(state.as_ref().clone()));
             }
             Some(Err(())) => self.state = LoadState::Failed,
@@ -124,7 +114,7 @@ impl AllBills {
     }
 
     /// Asks the store to read the profile again, after a failed read.
-    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+    fn retry(&mut self, cx: &mut Context<Self>) {
         self.state = LoadState::Loading;
         self.domains.store.refresh_user(UserUnit::State);
         cx.notify();
@@ -284,22 +274,16 @@ impl AllBills {
         };
         div()
             .flex()
-            .items_center()
-            .gap_6()
-            .pb_6()
-            .border_b_1()
-            .border_color(cx.theme().border)
+            .flex_col()
+            .items_start()
+            .gap_4()
             .child(self.stamp(slot, Some(bill), true, true, size, cx))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .flex_1()
-                    .min_w_0()
-                    .border_l_1()
-                    .border_color(cx.theme().border)
-                    .pl_6()
+                    .w(px(size))
                     .child(theme::section_heading(labels::bill_reason(&bill.reason).to_owned()))
                     .child(
                         div()
@@ -340,11 +324,10 @@ impl AllBills {
 
 impl Render for AllBills {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let width = (window.bounds().size.width.as_f32() * 0.5)
-            .clamp(640.0, 850.0)
-            .min(window.bounds().size.width.as_f32() * 0.92);
-        let stamp_size = ((width - 160.0) / 5.0).clamp(48.0, 120.0);
-        let lead_size = ((width - 112.0) * 0.54).clamp(100.0, 320.0);
+        // Inside Myself the album fills the overlay's content width: the lead Bill left, the rows right.
+        let width = (window.bounds().size.width.as_f32() - 96.0).max(320.0);
+        let lead_size = (width * 0.38).clamp(200.0, 480.0);
+        let stamp_size = ((width - lead_size - 140.0) / 4.0).clamp(56.0, 140.0);
         let (count, body) = match &self.state {
             LoadState::Loading => (
                 labels::album_count(0),
@@ -362,7 +345,7 @@ impl Render for AllBills {
                         Button::new("all-bills-retry")
                             .label(labels::RETRY)
                             .ghost()
-                            .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
+                            .on_click(cx.listener(|view, _, _, cx| view.retry(cx))),
                     )
                     .into_any_element(),
             ),
@@ -406,66 +389,40 @@ impl Render for AllBills {
                     count,
                     div()
                         .flex()
-                        .flex_col()
-                        .gap_2()
+                        .flex_wrap()
+                        .items_start()
+                        .gap(px(32.0))
                         .child(lead)
-                        .children(rows)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w(px(320.0))
+                                .border_l_1()
+                                .border_color(cx.theme().border)
+                                .pl(px(24.0))
+                                .children(rows),
+                        )
                         .into_any_element(),
                 )
             }
         };
         div()
-            .absolute()
-            .size_full()
-            .top_0()
-            .left_0()
-            .id("all-bills-backdrop")
-            .bg(cx.theme().background.opacity(0.38))
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(AllBillsEvent::DismissRequested)))
+            .w_full()
+            .flex()
+            .flex_col()
             .child(
                 div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .right_0()
-                    .w(px(width))
                     .flex()
-                    .flex_col()
-                    .bg(cx.theme().background)
-                    .border_l_1()
+                    .items_center()
+                    .gap_3()
+                    .border_b_1()
                     .border_color(cx.theme().border)
-                    .p_8()
-                    .track_focus(&self.focus)
-                    .id("all-bills-panel")
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .border_b_1()
-                            .border_color(cx.theme().border)
-                            .pb_3()
-                            .child(theme::page_heading(labels::ALL_BILLS_TITLE))
-                            .child(div().text_color(cx.theme().muted_foreground).child(count))
-                            .child(div().flex_1())
-                            .child(
-                                Button::new("all-bills-close")
-                                    .icon(IconName::Close)
-                                    .accessibility_label(labels::ALL_BILLS_CLOSE)
-                                    .ghost()
-                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(AllBillsEvent::DismissRequested))),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("all-bills-body")
-                            .mt_4()
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .child(body),
-                    ),
+                    .pb_3()
+                    .child(theme::page_heading(labels::ALL_BILLS_TITLE))
+                    .child(div().text_color(cx.theme().muted_foreground).child(count)),
             )
+            .child(div().mt(px(24.0)).child(body))
     }
 }

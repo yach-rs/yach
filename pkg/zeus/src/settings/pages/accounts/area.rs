@@ -131,25 +131,6 @@ impl AccountsArea {
         cx.notify();
     }
 
-    /// Expands the requested connection group before its anchor is scrolled into view.
-    pub(in crate::settings::pages) fn expand_target(
-        &mut self,
-        target: GroupTarget,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match target {
-            GroupTarget::Email => self.email_open = true,
-            GroupTarget::Chat => self.chat_open = true,
-            GroupTarget::PublishingCredentials => self.open_publishing(window, cx),
-        }
-        let anchor = self.group_anchors[target.index()].clone();
-        window.on_next_frame(move |window, _cx| {
-            window.on_next_frame(move |window, cx| anchor.scroll_to(window, cx));
-        });
-        cx.notify();
-    }
-
     fn open_publishing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.publishing_form.is_none() {
             self.publishing_form = Some(publishing_view(
@@ -517,9 +498,9 @@ impl Render for AccountsArea {
     }
 }
 
-/// Stable group target used by page-local jump links.
+/// Stable identity of a connection group's anchor.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::settings::pages) enum GroupTarget {
+enum GroupTarget {
     Email,
     Chat,
     PublishingCredentials,
@@ -527,7 +508,7 @@ pub(in crate::settings::pages) enum GroupTarget {
 
 impl GroupTarget {
     /// Stable non-translatable target identity for the sheet's child anchor.
-    pub(super) const fn element_id(self) -> &'static str {
+    const fn element_id(self) -> &'static str {
         match self {
             Self::Email => "accounts-email",
             Self::Chat => "accounts-chat",

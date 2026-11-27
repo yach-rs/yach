@@ -361,7 +361,7 @@ pub(crate) const REFINED_PROJECT_CREDENTIALS: &str =
 pub(crate) const REFINED_CREDENTIAL_PRESENT: &str = "Credential present";
 pub(crate) const REFINED_CREDENTIAL_MISSING: &str = "Credential missing";
 pub(crate) const REFINED_CREDENTIAL_NOT_REQUIRED: &str = "Credential not required";
-pub(crate) const REFINED_OPEN_MACHINES: &str = "Open identity and machines settings";
+pub(crate) const REFINED_OPEN_MACHINES: &str = "Open Machines settings";
 pub(crate) const OPEN_REFINED_TERRAIN: &str = "Open refined Machines in the Workshop";
 pub(crate) fn refined_stage(ticket: &str, stage: u32) -> String {
     format!("{ticket} · phase {stage}")
@@ -676,14 +676,36 @@ pub fn researcher_name(researcher: hades::user::Researcher) -> &'static str {
 pub(crate) const WORKBOOK_PREVIEW: &str = "Entry preview";
 pub(crate) const WORKBOOK_RAIL_BUTTON: &str = "Workbooks";
 pub(crate) const WORKBOOK_RAIL_TITLE: &str = "Workbooks";
-pub(crate) const WORKBOOK_RAIL_NONE: &str = "This phase uses no workbook. Phases choose one in Workshop → Phases.";
+pub(crate) const WORKBOOK_RAIL_SUBTITLE: &str = "What this phase's agent reads";
+pub(crate) const WORKBOOK_RAIL_LOADED: &str = "Loaded by this phase";
+pub(crate) const WORKBOOK_RAIL_ALSO: &str = "Also in this project · not loaded";
+pub(crate) const WORKBOOK_RAIL_NONE: &str = "No workbook for this phase.";
+pub(crate) const WORKBOOK_RAIL_CHOOSE: &str = "Choose one in Workshop → Phases";
 pub(crate) const WORKBOOK_RAIL_UNAVAILABLE: &str = "The workbook can't be read.";
 pub(crate) const WORKBOOK_RAIL_LOADING: &str = "Reading the workbook…";
 pub(crate) const WORKBOOK_NOT_WRITTEN: &str = "Not written yet";
-pub(crate) const WORKBOOK_RAIL_GLOBALS: &str = "This phase's global workbooks";
-pub(crate) const WORKBOOK_RAIL_GLOBALS_NONE: &str = "This phase attaches no global workbooks.";
-pub(crate) const WORKBOOK_RAIL_PROJECT: &str = "Project workbooks";
-pub(crate) const WORKBOOK_RAIL_PROJECT_NONE: &str = "This project defines no workbooks for its tasks.";
+pub(crate) const WORKBOOK_RAIL_GLOBALS_NONE: &str = "No global workbooks attached.";
+pub(crate) const WORKBOOK_RAIL_TASKS_NONE: &str = "This phase's tasks name no project workbooks.";
+pub(crate) const WORKBOOK_RAIL_DOCS: &str = "Docs";
+pub(crate) const WORKBOOK_RAIL_EXEMPLARS: &str = "Exemplars";
+pub(crate) const WORKBOOK_RAIL_MISSING: &str = "missing";
+pub(crate) const WORKBOOK_RAIL_FILE_LOADING: &str = "Reading the file…";
+pub(crate) const WORKBOOK_RAIL_FILE_UNAVAILABLE: &str = "This file can't be read.";
+pub(crate) const WORKBOOK_RAIL_EXPANDED: &str = "▾";
+pub(crate) const WORKBOOK_RAIL_COLLAPSED: &str = "▸";
+/// A workbook's size as the agent sees it, e.g. "~11k tokens".
+pub(crate) fn workbook_tokens(tokens: usize) -> String {
+    match tokens {
+        n if n >= 1_000_000 => format!("~{}.{}M tokens", n / 1_000_000, n % 1_000_000 / 100_000),
+        n if n >= 10_000 => format!("~{}k tokens", n / 1000),
+        n if n >= 1_000 => format!("~{}.{}k tokens", n / 1000, n % 1000 / 100),
+        n => format!("~{n} tokens"),
+    }
+}
+/// A file group heading with its count, e.g. "Docs 3".
+pub(crate) fn workbook_file_group(label: &str, count: usize) -> String {
+    format!("{label} {count}")
+}
 pub(crate) const WORKBOOK_PHASE: &str = "Ticket workbook";
 pub(crate) const WORKBOOK_PHASE_GLOBALS: &str = "Global workbooks";
 pub(crate) const WORKBOOK_PHASE_GLOBALS_NONE: &str = "None";

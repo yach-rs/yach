@@ -5,9 +5,9 @@ use gpui::{App, Context, Entity, IntoElement, Render, Subscription, Window, div,
 use gpui_kit::component::{
     ActiveTheme as _,
     button::ButtonVariants as _,
-    checkbox::Checkbox,
     input::{Input, InputEvent, InputState},
     select::{SearchableVec, Select, SelectEvent, SelectState},
+    switch::Switch,
 };
 use tokio::{
     runtime::Handle,
@@ -322,10 +322,10 @@ impl Render for TerminalArea {
             .child(preference_row(
                 labels::TERMINAL_SHOW_STATUS_BAR,
                 Some(labels::TERMINAL_SHOW_STATUS_BAR_HINT),
-                Checkbox::new("settings-terminal-status-bar")
+                Switch::new("settings-terminal-status-bar")
                     .checked(shown.show_status_bar)
                     .accessibility_label(labels::TERMINAL_SHOW_STATUS_BAR)
-                    .on_change(cx.listener(|this, value, _, cx| {
+                    .on_change(cx.listener(|this, value: &bool, _, cx| {
                         this.edit(|settings| settings.show_status_bar = *value);
                         cx.notify();
                     })),
@@ -334,10 +334,10 @@ impl Render for TerminalArea {
             .child(preference_row(
                 labels::TERMINAL_ALLOW_MENU,
                 Some(labels::TERMINAL_ALLOW_MENU_HINT),
-                Checkbox::new("settings-terminal-menu")
+                Switch::new("settings-terminal-menu")
                     .checked(shown.allow_menu_flyover)
                     .accessibility_label(labels::TERMINAL_ALLOW_MENU)
-                    .on_change(cx.listener(|this, value, _, cx| {
+                    .on_change(cx.listener(|this, value: &bool, _, cx| {
                         this.edit(|settings| settings.allow_menu_flyover = *value);
                         cx.notify();
                     })),
@@ -346,10 +346,10 @@ impl Render for TerminalArea {
             .child(preference_row(
                 labels::TERMINAL_ALLOW_MY_DAY,
                 Some(labels::TERMINAL_ALLOW_MY_DAY_HINT),
-                Checkbox::new("settings-terminal-my-day")
+                Switch::new("settings-terminal-my-day")
                     .checked(shown.allow_my_day_flyover)
                     .accessibility_label(labels::TERMINAL_ALLOW_MY_DAY)
-                    .on_change(cx.listener(|this, value, _, cx| {
+                    .on_change(cx.listener(|this, value: &bool, _, cx| {
                         this.edit(|settings| settings.allow_my_day_flyover = *value);
                         cx.notify();
                     })),

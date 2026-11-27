@@ -508,26 +508,9 @@ impl Render for ReviewsRail {
         }
         let theme = cx.theme();
         div()
-            .size_full()
-            .min_h_0()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .id("review-list-scroll")
-                    .min_h_0()
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .child(upper),
-            )
-            .child(
-                div()
-                    .id("review-inspector-scroll")
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .child(inspector),
-            )
+            .child(upper)
+            .child(div().border_t_1().border_color(theme.border).child(inspector))
     }
 }

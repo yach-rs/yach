@@ -22,7 +22,11 @@ corv = { workspace = true }
 kea = { workspace = true }
 tyto = { workspace = true }
 agent-client-protocol = { workspace = true }
+ansi-to-tui = { workspace = true }
+ratatui-core = { workspace = true }
 chrono = { workspace = true }
+chrono-humanize = { workspace = true }
+futures-util = { workspace = true }
 data-url = { workspace = true }
 dirs = { workspace = true }
 gif = { workspace = true }

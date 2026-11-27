@@ -8,4 +8,4 @@ mod publishing;
 mod retention;
 
 pub(in crate::settings::pages) use area::{AREA, view};
-pub(in crate::settings::pages) use area::{AccountsArea, AccountsServices, GroupTarget};
+pub(in crate::settings::pages) use area::AccountsServices;

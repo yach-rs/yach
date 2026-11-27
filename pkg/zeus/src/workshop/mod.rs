@@ -1,6 +1,8 @@
 mod builds_room;
 mod context;
 mod data;
+mod machine_identity;
+mod machine_management;
 mod manage;
 mod project_entry;
 mod refined_terrain;
@@ -82,7 +84,8 @@ pub(crate) enum WorkshopPageEvent {
         room: WorkshopRoom,
         text: String,
     },
-    OpenMachinesSettings,
+    OpenIdentityKeys,
+    OpenReceivedStories(hades::ticket::ProjectId),
     Chat(crate::chat::ChatPageEvent),
 }
 
@@ -183,6 +186,8 @@ pub(crate) struct WorkshopPage {
     room_link: Option<rooms::LinkChoice>,
     terrain_projects: Vec<(String, String)>,
     terrain: Option<Entity<RefinedTerrain>>,
+    machine_identity: Option<(Entity<machine_identity::MachineIdentity>, Subscription)>,
+    machine_management: Option<(Entity<machine_management::MachinesView>, Subscription)>,
     active: bool,
     refined_project: Option<String>,
     context: Entity<context::WorkshopContext>,
@@ -238,6 +243,8 @@ impl WorkshopPage {
             terrain: domains
                 .clone()
                 .map(|domains| cx.new(|cx| RefinedTerrain::new(String::new(), domains, cx))),
+            machine_identity: None,
+            machine_management: None,
             active: false,
             data: data::WorkshopState::new(domains.clone(), cx),
             room_selected_item: None,
@@ -367,7 +374,7 @@ impl WorkshopPage {
     /// The Workshop's tabs in order, each as the destination it opens; `None` when its room is locked.
     fn tab_destinations(&self) -> [Option<WorkshopDestination>; 14] {
         TABS.map(|(_, _, _, target)| match target {
-            WorkshopDestination::Researcher(WorkshopRoom::Build) => Some(target),
+            WorkshopDestination::Researcher(WorkshopRoom::Build | WorkshopRoom::Terrain) => Some(target),
             WorkshopDestination::Researcher(room) => self.unlocked_rooms[room_index(room)].then_some(target),
             _ => Some(target),
         })
@@ -437,6 +444,7 @@ fn permitted_selection(
     unlocked_rooms: [bool; 5],
 ) -> WorkshopDestination {
     match selection {
+        WorkshopDestination::Researcher(WorkshopRoom::Terrain) => selection,
         WorkshopDestination::Researcher(room)
             if room != WorkshopRoom::Tasks
                 && visible
@@ -462,7 +470,9 @@ impl Render for WorkshopPage {
         let destinations = self.tab_destinations();
         let current = Self::tab_of(self.selection);
         for (position, (id, label, role, _)) in TABS.into_iter().enumerate() {
-            let target = destinations[position].filter(|_| self.visible);
+            let target = destinations[position].filter(|target| {
+                self.visible || *target == WorkshopDestination::Researcher(WorkshopRoom::Terrain)
+            });
             let selected = position == current;
             let first = position == 0;
             nav = nav.child(match target {
@@ -560,6 +570,11 @@ impl WorkshopPage {
                 view.set_visible(visible, cx);
             });
         }
+        if self.selection == WorkshopDestination::Researcher(WorkshopRoom::Terrain)
+            && (!self.visible || !self.unlocked_rooms[room_index(WorkshopRoom::Terrain)])
+        {
+            return self.machine_management(cx).child(labels::ROOM_LOCKED);
+        }
         if !self.visible {
             return div()
                 .flex()
@@ -615,11 +630,42 @@ impl WorkshopPage {
                         .h_full()
                         .min_h_0()
                         .child(self.context.clone())
+                } else if room == WorkshopRoom::Terrain {
+                    if self.machine_identity.is_none() && let Some(domains) = self.data.domains.clone() {
+                        let view = cx.new(|cx| machine_identity::MachineIdentity::new(domains, cx));
+                        let events = cx.subscribe(&view, |_, _, event: &machine_identity::OpenReceivedStories, cx| {
+                            cx.emit(WorkshopPageEvent::OpenReceivedStories(event.0.clone()));
+                        });
+                        self.machine_identity = Some((view, events));
+                    }
+                    div().flex().flex_col().gap_6()
+                        .child(self.machine_management(cx))
+                        .child(rooms::render(room, self, window, cx))
+                        .children(self.machine_identity.as_ref().map(|(view, _)| view.clone()))
                 } else {
                     rooms::render(room, self, window, cx)
                 }
             }
         }
+    }
+
+    fn machine_management(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        if self.machine_management.is_none()
+            && let Some(domains) = &self.data.domains
+            && let (Some(enclave), Some((auth, bus))) = (domains.enclave.clone(), domains.machine_pairing.clone())
+        {
+            let view = cx.new(|cx| machine_management::MachinesView::new(
+                domains.clone(),
+                machine_management::MachineServices { enclave, auth, bus, project: domains.project.clone() },
+                domains.subscribe(),
+                cx,
+            ));
+            let events = cx.subscribe(&view, |_, _, _: &machine_management::OpenIdentityKeys, cx| {
+                cx.emit(WorkshopPageEvent::OpenIdentityKeys);
+            });
+            self.machine_management = Some((view, events));
+        }
+        div().children(self.machine_management.as_ref().map(|(view, _)| view.clone()))
     }
 
     fn prepare_library_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {

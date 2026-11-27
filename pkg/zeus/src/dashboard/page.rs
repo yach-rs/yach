@@ -73,6 +73,7 @@ pub(crate) struct Dashboard {
     pub(crate) projects: Option<ProjectLoadResult>,
     /// The project collection shown.
     machine_kind: ProjectMachineKind,
+    pub(super) landing_axis_width: f32,
     failed: bool,
     pub(crate) order: Vec<TicketId>,
     pub(crate) order_read_failed: bool,
@@ -123,6 +124,7 @@ impl Dashboard {
             tickets: None,
             projects,
             machine_kind: ProjectMachineKind::UserRepository,
+            landing_axis_width: 0.0,
             failed: false,
             order: Vec::new(),
             order_read_failed: false,
@@ -167,6 +169,10 @@ impl Dashboard {
         self.machine_kind == kind
     }
 
+    pub(super) fn is_agent_dashboard(&self) -> bool {
+        self.shows(ProjectMachineKind::YachAgent)
+    }
+
     pub(crate) fn selected_project(&self) -> Option<ProjectId> {
         self.selected_project.clone()
     }
@@ -177,11 +183,12 @@ impl Dashboard {
         div()
             .w_full()
             .flex()
-            .items_center()
+            .items_start()
             .gap(px(24.0))
             .child(div().flex_1().min_w_0().child(self.masthead.clone()))
             .child(
                 Button::new("selector-open-project")
+                    .mt(px(8.0))
                     .label(if self.machine_kind == ProjectMachineKind::YachAgent {
                         labels::OPEN_AGENT
                     } else {
@@ -618,6 +625,7 @@ impl Dashboard {
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_build_box(window, cx);
+        let compact_empty = !self.failed && self.compact_empty_agent_groups();
         let content = div()
             .id("delivery-dashboard-content")
             .flex_1()
@@ -632,8 +640,8 @@ impl Render for Dashboard {
                 content.child(crate::labels::tickets_ui::LOAD_FAILED)
             })
             .child(self.masthead_slot(cx))
-            .child(self.ticket_groups_slot(cx))
-            .child(self.recently_landed_slot(cx));
+            .child(self.ticket_groups_slot(compact_empty, cx))
+            .child(self.recently_landed_slot(compact_empty, cx));
         let selector = self.selector_row(cx);
         div()
             .size_full()

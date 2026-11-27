@@ -619,12 +619,7 @@ fn render_terrain_map(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Di
             .on_click(cx.listener(move |page, _, _, cx| page.select_refined_project(project_id.clone(), cx)));
         selector = selector.child(if selected { button.primary() } else { button });
     }
-    map = map.child(selector).child(
-        Button::new("refined-pair-machine")
-            .label(labels::REFINED_OPEN_MACHINES)
-            .ghost()
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(super::WorkshopPageEvent::OpenMachinesSettings))),
-    );
+    map = map.child(selector);
     let selected = page
         .terrain_projects
         .iter()

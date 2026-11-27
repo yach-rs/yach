@@ -51,10 +51,12 @@ impl ReportRange {
 }
 
 /// Usage dimensions presented by Reports.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum UsageGroupBy {
     Provider,
+    Model,
+    Session,
     UtcDay,
 }
 
@@ -142,6 +144,8 @@ pub(super) struct UsageRow {
 #[serde(rename_all = "camelCase")]
 pub(super) struct UsageKey {
     pub(super) provider: Option<String>,
+    pub(super) model_id: Option<String>,
+    pub(super) session_id: Option<String>,
     pub(super) bucket_start_ms: Option<i64>,
 }
 
@@ -208,11 +212,21 @@ pub(super) async fn read_token_usage(
     range: ReportRange,
     group_by: UsageGroupBy,
 ) -> Result<TokenUsageReply, YachError> {
+    read_filtered_token_usage(requests, range, group_by, None, None).await
+}
+
+pub(super) async fn read_filtered_token_usage(
+    requests: BusRpcContext,
+    range: ReportRange,
+    group_by: UsageGroupBy,
+    provider_name: Option<String>,
+    model_id: Option<String>,
+) -> Result<TokenUsageReply, YachError> {
     let input = serde_json::to_value(TokenUsageInput {
         from_ms: range.from_ms,
         to_ms: range.to_ms,
-        provider_name: None,
-        model_id: None,
+        provider_name,
+        model_id,
         group_by,
     })
     .map_err(DiscussError::from)?;

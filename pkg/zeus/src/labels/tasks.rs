@@ -60,6 +60,7 @@ pub(crate) fn completed_summary(done: usize, total: usize) -> String {
 
 pub(crate) const RAIL_BUTTON: &str = "Tasks";
 pub(crate) const RAIL_TITLE: &str = "Tasks";
+pub(crate) const RAIL_EMPTY: &str = "No tasks yet.";
 pub(crate) const ORDER_DEPENDENCIES: &str = "By dependency";
 pub(crate) const ORDER_TITLE: &str = "By title";
 pub(crate) const DEPENDS_ON: &str = "Depends on";

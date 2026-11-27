@@ -127,7 +127,6 @@ impl Render for YachUserInterface {
                 Overlay::TopbarMenu
                 | Overlay::TicketFlyover
                 | Overlay::ProjectFlyover
-                | Overlay::AllBills
                 | Overlay::MyDay,
             ) => true,
         };
@@ -206,6 +205,15 @@ impl YachUserInterface {
                 HostEvent::SettingsPresented => {}
                 HostEvent::OpenTicket(ticket) => self.open_ticket(&ticket, window, cx),
                 HostEvent::OpenProjectFlyover(id) => self.open_project_flyover(id, window, cx),
+                HostEvent::OpenProjectRecords(id) => self.open_project_records(id, window, cx),
+                HostEvent::OpenIdentityKeys => {
+                    if self.overlays.read(cx).current() != Some(Overlay::Myself) {
+                        self.select_myself(window, cx);
+                    }
+                    if let Some(page) = &self.myself {
+                        page.update(cx, |page, cx| page.open_identity_keys(window, cx));
+                    }
+                }
                 HostEvent::OpenProjectManage(id) => {
                     self.open_project(id, window, cx);
                     if let Some(project) = &self.project_view {
@@ -365,19 +373,17 @@ impl YachUserInterface {
                 ChatPageEvent::OpenDiscussSettings => self.open_overlay(Overlay::ApplicationSettings, window, cx),
                 ChatPageEvent::TakeBack(id) => self.take_back_session(id, cx),
                 ChatPageEvent::OpenTicket(ticket) => self.open_ticket(&ticket, window, cx),
+                ChatPageEvent::OpenWorkshop(destination) => self.open_workshop(destination, cx),
             }
         }
         let myself_events = std::mem::take(&mut self.pending_myself_events);
         for event in myself_events {
             match event {
                 MyselfEvent::Close => self.overlays.update(cx, |host, _| host.dismiss()),
-                MyselfEvent::AllBills => {
-                    self.overlays
-                        .update(cx, |host, cx| host.open_all_bills(window, cx));
-                    cx.notify();
+                MyselfEvent::OpenMachines => {
+                    self.overlays.update(cx, |host, _| host.dismiss());
+                    self.open_workshop(WorkshopDestination::Researcher(WorkshopRoom::Terrain), cx);
                 }
-                MyselfEvent::Settings => self.toggle_overlay(Overlay::ApplicationSettings, window, cx),
-                MyselfEvent::OpenReceivedStories(id) => self.open_project_records(id, window, cx),
             }
         }
     }

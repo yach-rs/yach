@@ -85,6 +85,7 @@ pub(crate) struct TicketPage {
     width: f64,
     capture_unavailable: bool,
     surface: CanvasSurface,
+    docked: bool,
     stage_scroll: ScrollHandle,
     stage_scroll_initial: bool,
     /// Delivers canvas "Ask Sonya" requests into the project's Sonya session; never rendered.
@@ -261,6 +262,7 @@ impl TicketPage {
             width,
             capture_unavailable: false,
             surface: CanvasSurface::Page,
+            docked: false,
             stage_scroll: ScrollHandle::new(),
             stage_scroll_initial: false,
             sonya_bar,
@@ -293,6 +295,11 @@ impl TicketPage {
         self.context_wall
             .update(cx, |wall, cx| wall.set_flyover(cx));
         self.sync_canvas(cx);
+    }
+
+    pub(super) fn dock(&mut self, cx: &mut Context<Self>) {
+        self.docked = true;
+        cx.notify();
     }
 
     /// The ticket's title; clicking it edits the name in place (Enter saves, Escape cancels), as chat does.
@@ -993,7 +1000,7 @@ impl TicketPage {
 
 impl Render for TicketPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut root = div().size_full().flex().flex_col().gap_4();
+        let mut root = div().w_full().when(!self.docked, |root| root.h_full()).flex().flex_col().gap_4();
         let page = self.surface == CanvasSurface::Page;
         let identity = self.detail.as_ref().and_then(|detail| {
             ProjectStore::global(cx)?
@@ -1525,7 +1532,7 @@ impl Render for TicketPage {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .overflow_y_scroll()
+                    .when(!self.docked, |body| body.overflow_y_scroll())
                     .child(self.context_wall.clone()),
             );
         }
@@ -1536,7 +1543,7 @@ impl Render for TicketPage {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .overflow_y_scroll()
+                    .when(!self.docked, |body| body.overflow_y_scroll())
                     .children(self.reviews.clone()),
             );
         }
@@ -1546,7 +1553,7 @@ impl Render for TicketPage {
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .overflow_y_scroll()
+                .when(!self.docked, |body| body.overflow_y_scroll())
                 .flex()
                 .flex_col()
                 .gap_4()

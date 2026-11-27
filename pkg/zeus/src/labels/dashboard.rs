@@ -147,6 +147,10 @@ pub(crate) fn landing_axis_day(epoch_ms: i64) -> String {
         .unwrap_or_else(|| LANDING_TIME_UNAVAILABLE.to_owned())
 }
 
+pub(crate) fn landing_count(count: usize) -> String {
+    format!("×{count}")
+}
+
 // Build box and phase set picker.
 pub(crate) const CHOOSE_FLOW: &str = "Choose a phase set";
 pub(crate) const JUST_DO_IT: &str = "Just do it";

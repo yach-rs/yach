@@ -59,7 +59,7 @@ fn landed_items<'a>(views: impl Iterator<Item = &'a TicketReadView>, now: DateTi
     items
 }
 
-fn landing_axis(items: &[LandedItem<'_>], now: DateTime<Local>, cx: &App) -> Div {
+fn landing_axis(items: &[LandedItem<'_>], now: DateTime<Local>, width: f32, cx: &App) -> Div {
     let mut axis = div()
         .relative()
         .w_full()
@@ -100,23 +100,53 @@ fn landing_axis(items: &[LandedItem<'_>], now: DateTime<Local>, cx: &App) -> Div
                     .child(label),
             );
     }
-    for item in items {
-        if let Some(position) = item.axis_position {
-            axis = axis.child(
+    let mut positions: Vec<_> = items.iter().filter_map(|item| item.axis_position).collect();
+    positions.sort_by(f32::total_cmp);
+    let mut marks = positions.into_iter().peekable();
+    while let Some(position) = marks.next() {
+        let mut count = 1;
+        let mut last = position;
+        while let Some(&near) = marks.peek().filter(|&&near| {
+            near == last || (width > 0.0 && (near - last) * width <= 24.0)
+        }) {
+            last = near;
+            marks.next();
+            count += 1;
+        }
+        let mut mark = div()
+            .absolute()
+            .left(relative(position))
+            .bottom(px(-5.0))
+            .ml(px(-5.0))
+            .child(MarkState::Landed.mark(cx).size(px(10.0)).rounded_full());
+        if count > 1 {
+            mark = mark.child(
                 div()
                     .absolute()
-                    .left(relative(position))
-                    .bottom(px(-5.0))
-                    .ml(px(-5.0))
-                    .child(MarkState::Landed.mark(cx).size(px(10.0)).rounded_full()),
+                    .bottom(px(10.0))
+                    .left_0()
+                    .whitespace_nowrap()
+                    .text_size(px(10.0))
+                    .child(labels::landing_count(count)),
             );
         }
+        axis = axis.child(mark);
     }
-    axis
+    axis.mb(px(16.0))
 }
 
 impl Dashboard {
-    pub(crate) fn recently_landed_slot(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn compact_empty_agent_groups(&self) -> bool {
+        self.is_agent_dashboard()
+            && !self.order_read_failed
+            && self.tickets.as_ref().zip(self.selected_project.as_ref()).is_some_and(|(tickets, project)| {
+                let views = || tickets.iter().map(|row| &row.view).filter(|view| &view.ticket.project_id == project);
+                !views().any(|view| matches!(view.ticket.state, TicketState::Active | TicketState::Cancelling { .. }))
+                    && landed_items(views(), Local::now()).is_empty()
+            })
+    }
+
+    pub(super) fn recently_landed_slot(&self, compact_empty: bool, cx: &mut Context<Self>) -> Div {
         if !matches!(self.projects, Some(Ok(_))) {
             return div();
         }
@@ -126,6 +156,10 @@ impl Dashboard {
         let Some(tickets) = self.tickets.as_ref() else {
             return div();
         };
+        if compact_empty {
+            return div().pt(px(4.0)).text_size(px(12.0)).text_color(cx.theme().muted_foreground)
+                .child(labels::RECENTLY_LANDED_EMPTY);
+        }
         let mut section = div()
             .flex()
             .flex_col()
@@ -153,7 +187,19 @@ impl Dashboard {
                 .filter(|view| &view.ticket.project_id == project),
             now,
         );
-        section = section.child(landing_axis(&items, now, cx));
+        let weak = cx.weak_entity();
+        let measure = gpui::canvas(move |bounds, _, cx| {
+            let width = f32::from(bounds.size.width);
+            cx.defer(move |cx| {
+                let _ = weak.update(cx, |dashboard, cx| {
+                    if dashboard.landing_axis_width != width {
+                        dashboard.landing_axis_width = width;
+                        cx.notify();
+                    }
+                });
+            });
+        }, |_, _, _, _| {}).w_full().h_0();
+        section = section.child(measure).child(landing_axis(&items, now, self.landing_axis_width, cx));
         if items.is_empty() {
             section = section.child(
                 div()
@@ -213,16 +259,14 @@ impl Dashboard {
             )
             .child(
                 div()
-                    .w(px(230.0))
+                    .flex_1()
                     .min_w_0()
                     .truncate()
                     .child(item.view.ticket.title.clone()),
             )
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
+                    .flex_shrink_0()
                     .text_size(px(12.0))
                     .text_color(cx.theme().muted_foreground)
                     .child(time),

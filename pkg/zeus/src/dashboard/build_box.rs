@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{collections::HashMap, rc::Rc};
 
 use aves::bus::BusRpcContext;
 use corv::{ListProvidersInput, dispatch_list_providers};
@@ -63,6 +63,7 @@ pub(crate) struct BuildBox {
     project: Option<(ProjectId, String)>,
     input: Entity<TextareaState>,
     draft: String,
+    parked_drafts: HashMap<ProjectId, (String, Option<String>)>,
     creation_key: Option<String>,
     error: Option<String>,
     busy: bool,
@@ -95,6 +96,7 @@ impl BuildBox {
             project: None,
             input,
             draft: String::new(),
+            parked_drafts: HashMap::new(),
             creation_key: None,
             error: None,
             busy: false,
@@ -117,14 +119,22 @@ impl BuildBox {
     ) {
         if self.project.as_ref().map(|(id, _)| id) != project.as_ref().map(|(id, _)| id) {
             self.generation = self.generation.wrapping_add(1);
-            self.draft.clear();
-            self.creation_key = None;
+            let outgoing = (std::mem::take(&mut self.draft), self.creation_key.take());
+            if let Some((id, _)) = &self.project
+                && !outgoing.0.is_empty()
+            {
+                self.parked_drafts.insert(id.clone(), outgoing);
+            }
+            (self.draft, self.creation_key) = project
+                .as_ref()
+                .and_then(|(id, _)| self.parked_drafts.remove(id))
+                .unwrap_or_default();
             self.error = None;
             self.clear_input = false;
             self.flow_open = false;
             self.flow_generation = self.flow_generation.wrapping_add(1);
-            self.input
-                .update(cx, |input, cx| input.set_value("", window, cx));
+            let draft = self.draft.clone();
+            self.input.update(cx, |input, cx| input.set_value(draft, window, cx));
         }
         self.project = project;
         let placeholder = labels::build_placeholder(self.project.as_ref().map_or("", |(_, name)| name));
@@ -173,8 +183,12 @@ impl BuildBox {
             let _ = weak.update_in(cx, |this, window, cx| match result {
                 Ok(LaunchResult::ChooseProvider) if this.generation == generation => {
                     let target = cx.entity().downgrade();
+                    let submitted_project = project.clone();
+                    let submitted_key = key.clone();
                     let completion: SeededCompletion = Rc::new(move |outcome, cx| {
-                        let _ = target.update(cx, |this, cx| this.seeded_complete(generation, outcome, cx));
+                        let _ = target.update(cx, |this, cx| {
+                            this.seeded_complete(generation, &submitted_project, &submitted_key, outcome, cx);
+                        });
                     });
                     cx.emit(BuildBoxEvent::ChooseProvider {
                         project,
@@ -185,6 +199,14 @@ impl BuildBox {
                     });
                 }
                 Ok(LaunchResult::Created(ticket, error, saved, needs_approval)) => {
+                    let generation = if this.is_current_submission(&project, &key) {
+                        this.generation
+                    } else {
+                        generation
+                    };
+                    if error.is_none() {
+                        this.clear_parked_submission(&project, &key);
+                    }
                     cx.emit(BuildBoxEvent::OpenTicket {
                         ticket: ticket.clone(),
                         launch_failed: error.is_some(),
@@ -211,6 +233,17 @@ impl BuildBox {
             });
         }));
         cx.notify();
+    }
+
+    fn clear_parked_submission(&mut self, project: &ProjectId, key: &str) {
+        if self.parked_drafts.get(project).is_some_and(|(_, parked)| parked.as_deref() == Some(key)) {
+            self.parked_drafts.remove(project);
+        }
+    }
+
+    fn is_current_submission(&self, project: &ProjectId, key: &str) -> bool {
+        self.project.as_ref().is_some_and(|(id, _)| id == project)
+            && self.creation_key.as_deref() == Some(key)
     }
 
     fn open_flows(&mut self, open: bool, cx: &mut Context<Self>) {
@@ -257,9 +290,19 @@ impl BuildBox {
         cx.notify();
     }
 
-    fn seeded_complete(&mut self, generation: u64, outcome: SeededOutcome, cx: &mut Context<Self>) {
+    fn seeded_complete(
+        &mut self,
+        generation: u64,
+        project: &ProjectId,
+        key: &str,
+        outcome: SeededOutcome,
+        cx: &mut Context<Self>,
+    ) {
         self.busy = false;
-        if self.generation == generation {
+        if matches!(&outcome, SeededOutcome::Created { launch_error: None }) {
+            self.clear_parked_submission(project, key);
+        }
+        if self.generation == generation || self.is_current_submission(project, key) {
             match outcome {
                 SeededOutcome::Cancelled => self.creation_key = None,
                 SeededOutcome::Failed(error) => self.error = Some(error),

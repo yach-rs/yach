@@ -7,7 +7,7 @@ use corv::{
     InspectorBinding,
 };
 use gpui::{
-    Context, Div, Entity, EventEmitter, IntoElement, ParentElement as _, Pixels, Render, Stateful, Subscription, Task,
+    Context, Entity, EventEmitter, IntoElement, ParentElement as _, Pixels, Render, Subscription, Task,
     Window, div, prelude::*, px,
 };
 use tokio::{runtime::Handle, sync::oneshot};
@@ -16,7 +16,7 @@ use super::{Composer, ComposerEvent};
 use crate::utils::bus_watch::watch_bridge;
 use hermes::{BridgeError, DiscussBridge};
 use {
-    crate::chat::tool_rail::render_tool_rail, crate::chat::transcript::TranscriptAction,
+    crate::chat::tool_rail::render_nested_tool, crate::chat::transcript::TranscriptAction,
     crate::chat::transcript::TranscriptControls, crate::chat::transcript::TranscriptExpansion,
     crate::chat::transcript::TranscriptUiAction, crate::chat::transcript::TranscriptUiHandler,
     crate::chat::transcript::TranscriptView, crate::chat::transcript::render_transcript,
@@ -457,15 +457,12 @@ impl InspectorView {
 }
 
 impl Render for InspectorView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let turn_active = self.sync_bridge_snapshot();
         // The panel above already names the delegation; only problems precede the child transcript.
         let mut view = div().flex().flex_col().gap_2();
         if self.snapshot_unavailable {
-            return scrollable(
-                self.binding.viewer_session_id,
-                view.child(labels::SESSION_ACTION_FAILED),
-            );
+            return view.child(labels::SESSION_ACTION_FAILED);
         }
         if self.pending_decisions > 0 {
             view = view.child(labels::pending_decisions(self.pending_decisions));
@@ -483,14 +480,7 @@ impl Render for InspectorView {
                 this.controls.close_tool();
                 cx.notify();
             });
-            return div()
-                .id("chat-inspector-tool")
-                .flex()
-                .flex_col()
-                .size_full()
-                .min_h_0()
-                .child(view)
-                .child(render_tool_rail(tool, identity, Box::new(close), window, cx));
+            return view.child(render_nested_tool(tool, identity, Box::new(close), cx));
         }
         let handler = self.on_transcript_action(cx);
         let items = self.projection.items();
@@ -524,23 +514,8 @@ impl Render for InspectorView {
         )
         .w_full()
         .h_0();
-        view = view
-            .child(measure)
-            .child(render_transcript(items, &transcript, cx));
-        scrollable(self.binding.viewer_session_id, view)
+        view.child(measure).child(render_transcript(items, &transcript, cx))
     }
-}
-
-/// The child transcript scrolls on its own inside the panel that holds it.
-fn scrollable(viewer_session_id: DiscussSessionId, content: Div) -> Stateful<Div> {
-    let mut id = String::from("chat-inspector-scroll:");
-    id.push_str(&viewer_session_id.to_string());
-    div()
-        .id(gpui::ElementId::Name(id.into()))
-        .size_full()
-        .min_h_0()
-        .overflow_y_scroll()
-        .child(content)
 }
 
 /// "model · effort" from a session's options, as the chat's model button shows it; `None` when neither is offered.

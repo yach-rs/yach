@@ -28,6 +28,7 @@ use tokio::{
 };
 
 use hades::ticket::{ApproveStageInput, ProjectId, SequenceDefinition, TicketId, TicketState};
+use hades::user::WorkshopRoom;
 use hermes::{BridgeError, DiscussBridge, SessionIssue, SessionRevision, SessionSnapshot};
 
 use {
@@ -38,6 +39,7 @@ use {
     crate::chat::requests::RequestsView, crate::chat::reviews_rail::ReviewsRail, crate::chat::tasks_rail::TasksRail,
     crate::chat::tool_rail::PanelClick, crate::chat::tool_rail::SubagentSide, crate::chat::tool_rail::SubagentSwitch,
     crate::chat::tool_rail::render_panel, crate::chat::tool_rail::render_tool_details,
+    crate::chat::tool_rail::scroll_panel,
     crate::chat::transcript::HistoryLoad, crate::chat::transcript::TranscriptAction,
     crate::chat::transcript::TranscriptControls, crate::chat::transcript::TranscriptExpansion,
     crate::chat::transcript::TranscriptInputs, crate::chat::transcript::TranscriptPane,
@@ -45,7 +47,8 @@ use {
     crate::chat::view_model::AcknowledgedUserTurn, crate::chat::view_model::AdvertisedCommand,
     crate::chat::view_model::DispatchProjection, crate::chat::view_model::TranscriptItem,
     crate::chat::view_model::TranscriptProjection, crate::chat::view_model::TurnIdentity,
-    crate::chat::workbook_rail::WorkbookRail, crate::commands::CommandContext, crate::components::Button,
+    crate::chat::workbook_rail::WorkbookRail, crate::chat::workbook_rail::WorkbookRailEvent,
+    crate::commands::CommandContext, crate::workshop::WorkshopDestination, crate::components::Button,
     crate::components::Destination, crate::components::layout::info_bar, crate::components::layout::page_header,
     crate::components::marks::compact_track_window, crate::components::nav_button,
     crate::components::project_store::ProjectStore, crate::labels::chat as labels,
@@ -235,6 +238,10 @@ impl SessionSurface {
             TranscriptExpansion::Table { data, .. } => FullscreenContent::Table(data),
             TranscriptExpansion::Image { source, .. } => FullscreenContent::Image(SharedUri::from(source)),
         };
+        self.open_fullscreen(content, cx);
+    }
+
+    fn open_fullscreen(&mut self, content: FullscreenContent, cx: &mut Context<ChatPage>) {
         let view = cx.new(|cx| FullscreenView::new(content, cx));
         self._fullscreen_events = Some(cx.subscribe(&view, |page, _, event, cx| match event {
             FullscreenEvent::Close => page.surface.close_fullscreen(cx),
@@ -498,6 +505,8 @@ pub(crate) enum ChatPageEvent {
     TakeBack(DiscussSessionId),
     /// Open the ticket a saved session belongs to.
     OpenTicket(Box<hades::ticket::Ticket>),
+    /// Open a Workshop room, such as Phases where a phase chooses its workbook.
+    OpenWorkshop(WorkshopDestination),
 }
 
 impl EventEmitter<ChatPageEvent> for ChatPage {}
@@ -983,7 +992,7 @@ impl ChatPage {
                 .filter(|(failed, _)| *failed == ticket)
                 .map(|(_, reason)| *reason);
             let mut approve = Button::new("chat-stage-approve")
-                .outline()
+                .primary()
                 .small()
                 .label(command_labels::APPROVE)
                 .disabled(busy)
@@ -1019,7 +1028,7 @@ impl ChatPage {
                 .child(rule())
                 .child(
                     Button::new("chat-tasks-rail")
-                        .outline()
+                        .ghost()
                         .small()
                         .label(crate::labels::tasks::RAIL_BUTTON)
                         .selected(self.surface.tasks.contains_key(&session))
@@ -1045,7 +1054,7 @@ impl ChatPage {
                 )
                 .child(
                     Button::new("chat-workbook-rail")
-                        .outline()
+                        .ghost()
                         .small()
                         .label(workshop_labels::WORKBOOK_RAIL_BUTTON)
                         .selected(self.surface.workbooks.contains_key(&session))
@@ -1058,12 +1067,19 @@ impl ChatPage {
                                             workbook_ticket.clone(),
                                             workbook_project.clone(),
                                             workbook_name.clone(),
+                                            number,
                                             workbook.clone(),
                                             workbook_globals.clone(),
                                             domains,
                                             cx,
                                         )
                                     });
+                                    cx.subscribe(&rail, |_, _, event, cx| match event {
+                                        WorkbookRailEvent::OpenPhases => cx.emit(ChatPageEvent::OpenWorkshop(
+                                            WorkshopDestination::Researcher(WorkshopRoom::Stages),
+                                        )),
+                                    })
+                                    .detach();
                                     this.surface.workbooks.insert(session, rail);
                                 }
                             }
@@ -1072,7 +1088,7 @@ impl ChatPage {
                 )
                 .child(
                     Button::new("chat-reviews-rail")
-                        .outline()
+                        .ghost()
                         .small()
                         .label(reviews_labels::RAIL_BUTTON)
                         .selected(self.surface.reviews.contains_key(&session))
@@ -1098,7 +1114,7 @@ impl ChatPage {
                         && matches!(entry.definition, SequenceDefinition::Stage { .. })
                 });
             let mut button = Button::new("chat-builds-rail")
-                .outline()
+                .ghost()
                 .small()
                 .label(labels::BUILDS)
                 .selected(self.surface.builds.contains_key(&session))
@@ -1867,6 +1883,11 @@ impl ChatPage {
         let mut sidebar: Vec<AnyElement> = Vec::new();
         if let Some(rail) = self.surface.builds.get(&id) {
             let weak = cx.weak_entity();
+            let expand = cx.listener(move |page, _, _, cx| {
+                if let Some(rail) = page.surface.builds.get(&id).cloned() {
+                    page.surface.open_fullscreen(FullscreenContent::Build(rail), cx);
+                }
+            });
             let close: PanelClick = Box::new(move |_, _, cx| {
                 let _ = weak.update(cx, |page, cx| {
                     page.surface.builds.remove(&id);
@@ -1878,7 +1899,21 @@ impl ChatPage {
                 None,
                 None,
                 close,
-                rail.clone().into_any_element(),
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div().flex().justify_end().child(
+                            Button::new("chat-build-expand")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(IconName::Maximize))
+                                .tooltip(labels::VIEW_FULL_SCREEN)
+                                .on_click(expand),
+                        ),
+                    )
+                    .child(rail.clone())
+                    .into_any_element(),
                 window,
                 cx,
             ));
@@ -2014,14 +2049,14 @@ impl ChatPage {
             ));
         }
         if let Some((_, form)) = &self.response_form {
-            sidebar.push(form.clone().into_any_element());
+            sidebar.push(scroll_panel("chat-response-scroll", form.clone().into_any_element(), window, cx));
         }
         if self.embedded_session.is_none() {
             if let Some(panel) = &self.project_panel {
-                sidebar.push(panel.clone().into_any_element());
+                sidebar.push(scroll_panel("chat-project-scroll", panel.clone().into_any_element(), window, cx));
             }
             if let Some(panel) = &self.ticket_panel {
-                sidebar.push(panel.clone().into_any_element());
+                sidebar.push(scroll_panel("chat-ticket-scroll", panel.clone().into_any_element(), window, cx));
             }
         }
         sidebar

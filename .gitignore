@@ -72,7 +72,11 @@ jspm_packages/
 
 # extraneous docs
 docs/*
-!docs/design
+!docs/design/
+docs/design/*
+!docs/design/shipped/
+docs/design/shipped/*
+!docs/design/shipped/brand/
 !docs/engineering
 !docs/product
 !docs/site

@@ -1,6 +1,6 @@
 //! Shared page structure: page headers, section headers and the inline loading line.
 
-use gpui::{App, IntoElement, ParentElement as _, SharedString, Styled as _, div, px};
+use gpui::{App, Div, IntoElement, ParentElement as _, SharedString, Styled as _, div, px, rems};
 use gpui_kit::component::ActiveTheme as _;
 
 use crate::application::theme::ticket_heading;
@@ -10,6 +10,19 @@ pub(crate) const PAGE_GUTTER: f32 = 48.0;
 
 /// Every workspace's inset from the left and right window edges; tops and bottoms run flush to the bars.
 pub(crate) const PAGE_PADDING: f32 = 16.0;
+
+/// Supporting text beneath a label or after a change: smaller and muted.
+pub(crate) fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_size(rems(0.875))
+        .text_color(cx.theme().muted_foreground)
+        .child(text.into())
+}
+
+/// Keeps an action at its own width, left-aligned inside a stacked column.
+pub(crate) fn action(button: impl IntoElement) -> Div {
+    div().flex().flex_row().items_center().gap(px(8.0)).child(button)
+}
 
 /// A titled section on delivery pages: the dashboard's group heading resting on a 1px rule.
 pub(crate) fn section_header(text: impl Into<SharedString>, cx: &App) -> gpui::Div {

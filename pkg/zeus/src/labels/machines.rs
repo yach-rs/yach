@@ -8,11 +8,8 @@ pub(crate) const RENAME: &str = "Rename";
 pub(crate) const RENAMING: &str = "Saving…";
 pub(crate) const RENAME_EMPTY: &str = "Enter a machine name.";
 pub(crate) const RENAMED: &str = "Machine renamed.";
-pub(crate) const MACHINE_KEY: &str = "Machine key";
 pub(crate) const ADMITTED_PEERS: &str = "Admitted machines";
 pub(crate) const NO_PEERS: &str = "No other machines are admitted.";
-pub(crate) const LIVENESS_UNAVAILABLE: &str = "Online state unavailable. Not checked, so not shown as online.";
-pub(crate) const ROOT_STATE_UNREPORTED: &str = "Root state is not reported by this read.";
 pub(crate) const PLAINTEXT_ROOT_GUIDANCE: &str =
     "A plaintext root is not protected by an app password. Add one to protect this identity.";
 pub(crate) const PAIR: &str = "Pair another machine";

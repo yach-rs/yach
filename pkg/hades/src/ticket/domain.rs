@@ -82,6 +82,7 @@ aves::domain! {
     outbound TicketBroadcast => TicketBroadcast {
         TicketCreated { ticket_id, project_id } => TicketCreated { ticket_id, project_id },
         TicketChanged { ticket_id } => TicketChanged { ticket_id },
+        BuildRunChanged { ticket_id, run_id } => BuildRunChanged { ticket_id, run_id },
         SessionChanged { session_id } => SessionChanged { session_id },
         FlowCapabilitiesChanged { flow_id } => FlowCapabilitiesChanged { flow_id },
         GlobalCapabilitiesChanged => GlobalCapabilitiesChanged,

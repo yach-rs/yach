@@ -557,7 +557,7 @@ fn legend_item(kind: SegmentKind, label: &'static str, cx: &mut Context<ReportsP
 
 fn segment_shape(bar: gpui::Div, kind: &SegmentKind, cx: &mut Context<ReportsPage>) -> gpui::Div {
     match kind {
-        SegmentKind::Flow => bar.bg(cx.theme().cyan),
+        SegmentKind::Flow => bar.bg(cx.theme().muted_foreground),
         SegmentKind::GateWait => bar
             .bg(cx.theme().muted)
             .border_1()

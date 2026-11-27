@@ -6,7 +6,7 @@ use gpui::{
     Window, div, prelude::*, px,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, button::ButtonVariants as _, checkbox::Checkbox,
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, button::ButtonVariants as _, switch::Switch,
 };
 
 use crate::components::project_store::{stored_linked_sets, stored_publication_pin};
@@ -508,7 +508,7 @@ impl NewTicket {
                     .items_center()
                     .gap_3()
                     .child(
-                        Checkbox::new("new-ticket-publish")
+                        Switch::new("new-ticket-publish")
                             .label(labels::NEW_TICKET_PUBLISH)
                             .checked(self.publish)
                             .disabled(self.busy)

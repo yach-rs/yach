@@ -126,7 +126,9 @@ impl Render for TasksRail {
         if self.failed {
             body = body.child(labels::STORAGE);
         }
-        if let Some(stage) = &self.tasks {
+        if self.tasks.as_ref().is_some_and(|stage| stage.tasks.is_empty()) {
+            body = body.child(div().text_color(theme.muted_foreground).child(labels::RAIL_EMPTY));
+        } else if let Some(stage) = &self.tasks {
             let done = stage
                 .tasks
                 .iter()
@@ -253,12 +255,7 @@ impl Render for TasksRail {
                 body = body.child(row);
             }
         }
-        div()
-            .id("chat-tasks-scroll")
-            .size_full()
-            .min_h_0()
-            .overflow_y_scroll()
-            .child(body)
+        body
     }
 }
 

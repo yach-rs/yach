@@ -16,7 +16,7 @@ use super::editor::load_overrides;
 use super::overlay::KeyboardShortcuts;
 use super::types::{BindingKey, LoadState};
 
-/// The Action column grows from its width; the other columns keep theirs.
+/// Fixed scan widths keep each binding beside its action at any window width.
 const COLUMN_WIDTHS: [f32; 4] = [300.0, 260.0, 200.0, 120.0];
 const COLUMN_GAP: f32 = 16.0;
 const ROW_INSET: f32 = 8.0;
@@ -191,12 +191,7 @@ fn render_row(view: &KeyboardShortcuts, binding: EffectiveBinding, cx: &mut Cont
 }
 
 fn column(value: impl IntoElement, index: usize) -> Div {
-    let cell = div().min_w_0().truncate().child(value);
-    if index == 0 {
-        cell.flex_1().min_w(px(COLUMN_WIDTHS[index]))
-    } else {
-        cell.w(px(COLUMN_WIDTHS[index])).flex_shrink_0()
-    }
+    div().w(px(COLUMN_WIDTHS[index])).flex_shrink_0().min_w_0().truncate().child(value)
 }
 
 fn matches_query(binding: &EffectiveBinding, query: &str) -> bool {

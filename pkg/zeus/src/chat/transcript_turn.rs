@@ -1,6 +1,6 @@
 //! One transcript turn: its speaker line, reply metrics, action buttons and message parts.
 
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 use gpui::{
     AnyElement, App, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -8,6 +8,7 @@ use gpui::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _};
+use markdown::{ParseOptions, mdast::Node, to_mdast};
 
 use {
     crate::application::theme::code_text, crate::chat::fullscreen::open_web_link,
@@ -25,7 +26,7 @@ use {
     crate::chat::view_model::Turn, crate::chat::view_model::TurnLifecycle,
     crate::chat::view_model::code_block_markdown, crate::chat::view_model::pretty_json,
     crate::chat::view_model::strip_section_markers, crate::chat::view_model::table_markdown, crate::components::Button,
-    crate::components::Icon, crate::labels::chat as labels, crate::settings::store::AssistantReadingSettings,
+    crate::components::Icon, crate::labels::chat as labels, crate::settings::store::AssistantLineBreaks,
 };
 
 impl TranscriptView<'_> {
@@ -47,8 +48,10 @@ impl TranscriptView<'_> {
                 })
                 .to_owned()
         };
-        let mut head = div().flex().items_center().gap_2().min_w_0().child(
+        // The header gives way before the actions: its metrics truncate rather than run under the buttons.
+        let mut head = div().flex().flex_1().items_center().gap_2().min_w_0().overflow_hidden().child(
             div()
+                .flex_none()
                 .text_size(px(13.0))
                 .font_weight(FontWeight::MEDIUM)
                 .child(name),
@@ -58,7 +61,7 @@ impl TranscriptView<'_> {
             .map(labels::turn_time)
             .filter(|time| !time.is_empty())
         {
-            head = head.child(div().text_size(px(12.0)).text_color(muted).child(time));
+            head = head.child(div().flex_none().text_size(px(12.0)).text_color(muted).child(time));
         }
         if assistant {
             head = head.children(match &turn.lifecycle {
@@ -113,7 +116,14 @@ impl TranscriptView<'_> {
                 } else {
                     labels::reply_terminal_metrics(elapsed, projection.and_then(|p| p.turn_ttft(&turn.identity)), rate)
                 };
-                head = head.child(div().text_size(px(12.0)).text_color(muted).child(metrics));
+                head = head.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.0))
+                        .text_color(muted)
+                        .child(metrics),
+                );
             }
         }
         let mut line = div()
@@ -125,7 +135,7 @@ impl TranscriptView<'_> {
             .min_w_0()
             .child(head);
         if assistant {
-            line = line.child(self.action_cluster(turn, active));
+            line = line.child(div().flex_none().child(self.action_cluster(turn, active)));
         } else if turn.speaker == Speaker::User && !self.controls.read_only {
             let text: String = turn
                 .parts
@@ -216,16 +226,16 @@ impl TranscriptView<'_> {
         let assistant_settings = (turn.speaker == Speaker::Assistant).then_some(self.settings);
         match part {
             MessagePart::Markdown(text) | MessagePart::Thought(text) => {
-                self.markdown(turn, index, text, assistant_settings)
+                self.markdown(turn, index, text, self.settings.line_breaks)
             }
             MessagePart::Code { language, source } => self.markdown(
                 turn,
                 index,
                 &code_block_markdown(language.as_deref(), source),
-                assistant_settings,
+                AssistantLineBreaks::Standard,
             ),
             MessagePart::Table { headers, rows } => {
-                self.markdown(turn, index, &table_markdown(headers, rows), assistant_settings)
+                self.markdown(turn, index, &table_markdown(headers, rows), AssistantLineBreaks::Standard)
             }
             MessagePart::Image { mime_type, data, uri } => render_image(
                 &turn.identity,
@@ -261,7 +271,9 @@ impl TranscriptView<'_> {
                         .child(labels::STRUCTURED_TURN_CONTENT)
                         .into_any_element()
                 }),
-            MessagePart::Plan(entries) => self.markdown(turn, index, &plan_markdown(entries), assistant_settings),
+            MessagePart::Plan(entries) => {
+                self.markdown(turn, index, &plan_markdown(entries), AssistantLineBreaks::Standard)
+            }
             MessagePart::ToolCall(tool) => {
                 let identity = ToolIdentity {
                     turn: turn.identity.clone(),
@@ -431,13 +443,15 @@ impl TranscriptView<'_> {
         turn: &Turn,
         part_index: usize,
         markdown: &str,
-        settings: Option<&AssistantReadingSettings>,
+        line_breaks: AssistantLineBreaks,
     ) -> AnyElement {
         let markdown = if turn.speaker == Speaker::Assistant {
             strip_section_markers(markdown)
         } else {
             markdown.into()
         };
+        let markdown = render_line_breaks(&markdown, line_breaks);
+        let settings = (turn.speaker == Speaker::Assistant).then_some(self.settings);
         div()
             .w_full()
             .min_w_0()
@@ -451,6 +465,81 @@ impl TranscriptView<'_> {
                 self.part_width(turn),
             ))
             .into_any_element()
+    }
+}
+
+/// Make soft breaks visible in the display copy, using Markdown text spans to leave syntax intact.
+fn render_line_breaks(source: &str, mode: AssistantLineBreaks) -> Cow<'_, str> {
+    if mode == AssistantLineBreaks::Standard || !source.contains(['\r', '\n']) {
+        return Cow::Borrowed(source);
+    }
+    let Ok(root) = to_mdast(source, &ParseOptions::gfm()) else {
+        return Cow::Borrowed(source);
+    };
+    let mut breaks = Vec::new();
+    collect_soft_breaks(&root, source, &mut breaks);
+    if breaks.is_empty() {
+        return Cow::Borrowed(source);
+    }
+    let mut output = String::with_capacity(source.len() + 2 * breaks.len());
+    let mut start = 0;
+    for offset in breaks {
+        output.push_str(&source[start..offset]);
+        output.push_str("  ");
+        start = offset;
+    }
+    output.push_str(&source[start..]);
+    Cow::Owned(output)
+}
+
+fn collect_soft_breaks(node: &Node, source: &str, breaks: &mut Vec<usize>) {
+    match node {
+        Node::Text(text) => {
+            if let Some(pos) = &text.position
+                && let Some(span) = source.get(pos.start.offset..pos.end.offset)
+            {
+                for (index, newline) in span.match_indices(['\r', '\n']) {
+                    let offset = pos.start.offset + index;
+                    if newline != "\n" || offset == 0 || source.as_bytes()[offset - 1] != b'\r' {
+                        breaks.push(offset);
+                    }
+                }
+            }
+        }
+        Node::Table(_) => {}
+        _ => {
+            if let Some(children) = node.children() {
+                for child in children {
+                    collect_soft_breaks(child, source, breaks);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AssistantLineBreaks, render_line_breaks};
+
+    #[test]
+    fn standard_keeps_markdown_source_unchanged() {
+        let source = "first\nsecond\n\nnext paragraph";
+        assert_eq!(render_line_breaks(source, AssistantLineBreaks::Standard), source);
+    }
+
+    #[test]
+    fn preserve_visibly_breaks_prose_inside_nested_markdown() {
+        let source = "> **café\r\n> second**\r\n\r\nnext paragraph\r\nlast line";
+        assert_eq!(
+            render_line_breaks(source, AssistantLineBreaks::Preserve),
+            "> **café  \r\n> second**\r\n\r\nnext paragraph  \r\nlast line",
+        );
+    }
+
+    #[test]
+    fn preserve_leaves_code_tables_and_existing_hard_breaks_alone() {
+        let unchanged = "first  \nsecond\\\nthird\n\n`inline\ncode`\n\n```text\nfenced\ncode\n```\n\n| one | two |\n| --- | --- |\n| a | b |";
+        assert_eq!(render_line_breaks(unchanged, AssistantLineBreaks::Preserve), unchanged);
     }
 }
 

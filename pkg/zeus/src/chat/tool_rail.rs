@@ -14,7 +14,8 @@ use gpui_kit::component::{
 
 use gpui_kit::assets::IconName;
 use {
-    crate::application::theme::mono_text, crate::application::theme::ticket_heading,
+    crate::application::theme::mono_text, crate::application::theme::section_heading,
+    crate::application::theme::ticket_heading,
     crate::chat::transcript::LUCIDE_BOT_SVG, crate::chat::transcript::element_key,
     crate::chat::transcript_rows::status_chip, crate::chat::transcript_rows::tool_kind_icon,
     crate::chat::transcript_rows::tool_kind_text, crate::chat::transcript_rows::tool_status,
@@ -94,14 +95,6 @@ pub(crate) fn render_panel(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let scroll = window.use_keyed_state(ElementId::Name(title.into()), cx, |_, cx| PanelScroll {
-        handle: ScrollHandle::new(),
-        focus: cx.focus_handle().tab_stop(true),
-    });
-    let (handle, focus) = {
-        let scroll = scroll.read(cx);
-        (scroll.handle.clone(), scroll.focus.clone())
-    };
     let muted = cx.theme().muted_foreground;
     let close = Button::new("chat-panel-close")
         .ghost()
@@ -156,7 +149,7 @@ pub(crate) fn render_panel(
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_size(px(16.0)).child(title))
+                    .child(section_heading(title))
                     .child(close),
             );
             if let Some(tool) = tool {
@@ -197,23 +190,34 @@ pub(crate) fn render_panel(
         }));
     }
     div()
-        .id(ElementId::View(scroll.entity_id()))
+        .id(title)
         .flex()
         .flex_col()
         .gap_2()
         .size_full()
         .min_h_0()
         .child(header)
-        .child(panel_body(body, handle, focus, cx))
+        .child(scroll_panel(title, body, window, cx))
         .into_any_element()
 }
 
-/// The panel's body: scrolls with a bar, and takes Page Up/Down and Ctrl+Home/End once clicked into.
-fn panel_body(body: AnyElement, handle: ScrollHandle, focus: FocusHandle, cx: &App) -> impl IntoElement {
+/// Owns scrolling for supplemental content, including panels that supply their own header.
+pub(super) fn scroll_panel(
+    id: &'static str,
+    body: AnyElement,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let scroll = window.use_keyed_state(ElementId::Name(id.into()), cx, |_, cx| PanelScroll {
+        handle: ScrollHandle::new(),
+        focus: cx.focus_handle().tab_stop(true),
+    });
+    let scroll = scroll.read(cx);
+    let (handle, focus) = (scroll.handle.clone(), scroll.focus.clone());
     let click_focus = focus.clone();
     let keys = handle.clone();
     div()
-        .id("chat-panel-body")
+        .id(id)
         .track_focus(&focus)
         .flex()
         .flex_col()
@@ -252,6 +256,7 @@ fn panel_body(body: AnyElement, handle: ScrollHandle, focus: FocusHandle, cx: &A
                 ),
         )
         .child(panel_scroll_footer(handle, focus, cx))
+        .into_any_element()
 }
 
 fn scroll_edges(handle: &ScrollHandle) -> (bool, bool) {
@@ -304,16 +309,30 @@ fn panel_scroll_footer(handle: ScrollHandle, focus: FocusHandle, cx: &App) -> im
     footer
 }
 
-/// The selected tool's details in their own panel, with no subagent switch.
-pub(crate) fn render_tool_rail(
+/// A nested tool's details share the parent panel viewport.
+pub(super) fn render_nested_tool(
     tool: &ToolCall,
     identity: &ToolIdentity,
     on_close: PanelClick,
-    window: &mut Window,
-    cx: &mut App,
+    cx: &App,
 ) -> AnyElement {
-    let details = render_tool_details(tool, identity, cx);
-    render_panel(labels::TOOL_DETAILS, Some(tool), None, on_close, details, window, cx)
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div().flex().justify_between().child(labels::TOOL_DETAILS).child(
+                Button::new("chat-nested-tool-close")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::Close))
+                    .tooltip(labels::CLOSE_PANEL)
+                    .on_click(on_close),
+            ),
+        )
+        .child(tool_meta_line(tool, cx))
+        .child(render_tool_details(tool, identity, cx))
+        .into_any_element()
 }
 
 /// The launching call on one muted line: name, kind, status and ID.

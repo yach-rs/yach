@@ -43,6 +43,15 @@ fn reply_config(request: ConfigRequest) {
         .send(Ok(ConfigResponse::ConfigSection { value }));
 }
 
+/// Answers the profile; the store's other user reads (avatar, sticky notes, saved responses) stay unavailable.
+fn reply_user(request: UserRequest) {
+    if matches!(request.payload, UserRequestPayload::GetUserState) {
+        let _ = request.reply_to.send(Ok(UserResponse::UserStateRead {
+            state: completed_user(),
+        }));
+    }
+}
+
 fn test_domains() -> (tokio::runtime::Runtime, super::super::services::DomainServices) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -62,10 +71,7 @@ fn test_domains() -> (tokio::runtime::Runtime, super::super::services::DomainSer
                 let request = envelope
                     .test_downcast::<UserRequest>()
                     .unwrap_or_else(|_| panic!("expected user request"));
-                assert!(matches!(request.payload, UserRequestPayload::GetUserState));
-                let _ = request.reply_to.send(Ok(UserResponse::UserStateRead {
-                    state: completed_user(),
-                }));
+                reply_user(request);
             } else if envelope.test_target() == std::any::TypeId::of::<ProjectDomain>() {
                 let request = envelope
                     .test_downcast::<ProjectRequest>()
@@ -387,10 +393,7 @@ async fn dashboard_ticket_event_uses_retained_overlay_and_returns_to_delivery(ap
                 let request = envelope
                     .test_downcast::<UserRequest>()
                     .unwrap_or_else(|_| panic!("expected user request"));
-                assert!(matches!(request.payload, UserRequestPayload::GetUserState));
-                let _ = request.reply_to.send(Ok(UserResponse::UserStateRead {
-                    state: completed_user(),
-                }));
+                reply_user(request);
                 continue;
             }
             if envelope.test_target() == std::any::TypeId::of::<ProjectDomain>() {

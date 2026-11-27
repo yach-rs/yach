@@ -5,7 +5,7 @@ use gpui::{
     Subscription, WeakEntity, Window, div, prelude::*, px, rems,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IconName, Selectable as _,
+    ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _,
     input::{Input, InputEvent, InputState},
     popover::Popover,
 };
@@ -17,7 +17,7 @@ use crate::components::frame::cycled;
 use hades::app::discuss_context_operation;
 use hades::utils::{acp_registry, agents};
 use {
-    crate::components::{Button, ProviderIcon, ProviderMark},
+    crate::components::{Button, Icon, ProviderIcon, ProviderMark},
     crate::labels::chat as labels,
 };
 
@@ -249,6 +249,15 @@ impl AgentMenu {
             .collect()
     }
 
+    /// The current choice's place in the matching list, so the picker opens on it; the first row otherwise.
+    fn current_index(&self) -> usize {
+        let current = self.option.as_ref().map(|(_, _, current)| current.as_str());
+        self.matching()
+            .iter()
+            .position(|choice| Some(choice.value.as_str()) == current)
+            .unwrap_or(0)
+    }
+
     fn choose(&mut self, value: String, cx: &mut Context<Self>) {
         if let (Some((id, option, current)), Some(page)) = (&self.option, &self.page)
             && &value != current
@@ -294,6 +303,8 @@ impl AgentMenu {
 
     fn picker(&self, cx: &mut Context<Self>) -> AnyElement {
         let selected = cx.theme().selection;
+        let accent = cx.theme().primary;
+        let current = self.option.as_ref().map(|(_, _, current)| current.clone());
         let mut list = div()
             .id("chat-agent-list")
             .flex()
@@ -306,9 +317,14 @@ impl AgentMenu {
         }
         for (index, choice) in choices.into_iter().enumerate() {
             let value = choice.value.clone();
+            let is_current = current.as_deref() == Some(choice.value.as_str());
             list = list.child(
                 div()
                     .id(("chat-agent-choice", index))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
                     .px(px(12.0))
                     .py(px(8.0))
                     .cursor_pointer()
@@ -323,6 +339,9 @@ impl AgentMenu {
                         } else {
                             row.child(choice.label.clone())
                         }
+                    })
+                    .when(is_current, |row| {
+                        row.child(Icon::new(IconName::Check).small().text_color(accent))
                     })
                     .on_click(cx.listener(move |this, _, _, cx| this.choose(value.clone(), cx))),
             );
@@ -363,7 +382,7 @@ impl Render for AgentMenu {
             self.subscription = Some(cx.subscribe_in(&search, window, |this, state, event, _, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.query = state.read(cx).value().to_string();
-                    this.selected = 0;
+                    this.selected = this.current_index();
                     cx.notify();
                 }
             }));
@@ -424,6 +443,9 @@ impl Render for AgentMenu {
                     })
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open = !this.open;
+                        if this.open {
+                            this.selected = this.current_index();
+                        }
                         if this.open
                             && let Some(search) = &this.search
                         {

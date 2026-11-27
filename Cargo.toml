@@ -30,6 +30,7 @@ aves-utils = { git = "https://github.com/aves-rs/aves", tag = "v0.30.0" }
 
 # external
 agent-client-protocol = { version = "=5.5.1", features = ["process", "schemars", "unstable_mcp_over_acp"] }
+ansi-to-tui = { version = "=9.0.0" }
 anyhow = { version = "=1.0.105" }
 argon2 = { version = "=0.6.0" }
 arrow = { version = "=60.2.0" }
@@ -39,6 +40,7 @@ blake3 = { version = "=1.8.7" }
 cap-fs-ext = { version = "=4.0.3" }
 cap-std = { version = "=4.0.3" }
 chrono = { version = "=0.4.45", default-features = false, features = ["clock"] }
+chrono-humanize = "=0.2.3"
 croner = { version = "=5.0.0" }
 chacha20poly1305 = { version = "=0.11.0" }
 clap = { version = "=4.6.10", features = ["derive", "env", "string", "unicode", "wrap_help"] }
@@ -72,6 +74,7 @@ merman-render = { version = "=0.7.0" }
 notify = { version = "=9.0.0" }
 notify-rust = { version = "=4.19.0", features = ["images_no_default_features"] }
 parquet = { version = "=60.2.0", features = ["zstd"] }
+ratatui-core = { version = "=0.1.2" }
 regex = { version = "=1.13.2" }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls"] }
 resvg = { version = "=0.46.0", default-features = false, features = ["text"] }

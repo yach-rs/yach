@@ -448,6 +448,8 @@ impl YachUserInterface {
             | HostEvent::OpenProjectFlyover(_)
             | HostEvent::OpenProjectManage(_)
             | HostEvent::OpenProjectTerrain(_)
+            | HostEvent::OpenProjectRecords(_)
+            | HostEvent::OpenIdentityKeys
             | HostEvent::ArchiveTicket(_)
             | HostEvent::OpenRecentChat(_, _, _)
             | HostEvent::OpenSession(_) => {
@@ -458,6 +460,8 @@ impl YachUserInterface {
                     HostEvent::OpenProjectFlyover(id) => HostEvent::OpenProjectFlyover(id.clone()),
                     HostEvent::OpenProjectManage(id) => HostEvent::OpenProjectManage(id.clone()),
                     HostEvent::OpenProjectTerrain(id) => HostEvent::OpenProjectTerrain(id.clone()),
+                    HostEvent::OpenProjectRecords(id) => HostEvent::OpenProjectRecords(id.clone()),
+                    HostEvent::OpenIdentityKeys => HostEvent::OpenIdentityKeys,
                     HostEvent::ArchiveTicket(id) => HostEvent::ArchiveTicket(id.clone()),
                     HostEvent::OpenSession(id) => HostEvent::OpenSession(*id),
                     HostEvent::OpenRecentChat(id, generation, chat_generation) => {
@@ -501,6 +505,7 @@ impl YachUserInterface {
                     ChatPageEvent::OpenDiscussSettings => ChatPageEvent::OpenDiscussSettings,
                     ChatPageEvent::TakeBack(id) => ChatPageEvent::TakeBack(*id),
                     ChatPageEvent::OpenTicket(ticket) => ChatPageEvent::OpenTicket(ticket.clone()),
+                    ChatPageEvent::OpenWorkshop(destination) => ChatPageEvent::OpenWorkshop(*destination),
                 });
                 cx.notify();
             })

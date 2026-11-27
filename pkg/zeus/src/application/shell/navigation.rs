@@ -486,11 +486,12 @@ impl YachUserInterface {
                     shell.pending_chat_events.push(event.clone());
                     cx.notify();
                 }
-                WorkshopPageEvent::OpenMachinesSettings => {
-                    shell.pending_host_events.push(HostEvent::ExecuteCommand(
-                        "yach.open-machines-settings",
-                        CommandContext::None,
-                    ));
+                WorkshopPageEvent::OpenIdentityKeys => {
+                    shell.pending_host_events.push(HostEvent::OpenIdentityKeys);
+                    cx.notify();
+                }
+                WorkshopPageEvent::OpenReceivedStories(id) => {
+                    shell.pending_host_events.push(HostEvent::OpenProjectRecords(id.clone()));
                     cx.notify();
                 }
             });
@@ -637,9 +638,7 @@ impl YachUserInterface {
             let events = cx.subscribe(&page, |shell, _, event, cx| {
                 shell.pending_myself_events.push(match event {
                     MyselfEvent::Close => MyselfEvent::Close,
-                    MyselfEvent::AllBills => MyselfEvent::AllBills,
-                    MyselfEvent::Settings => MyselfEvent::Settings,
-                    MyselfEvent::OpenReceivedStories(id) => MyselfEvent::OpenReceivedStories(id.clone()),
+                    MyselfEvent::OpenMachines => MyselfEvent::OpenMachines,
                 });
                 cx.notify();
             });
@@ -650,10 +649,7 @@ impl YachUserInterface {
             return;
         };
         if self.overlays.read(cx).current() != Some(Overlay::Myself) {
-            page.update(cx, |page, cx| {
-                page.refresh(cx);
-                page.refresh_sharing_notices(cx);
-            });
+            page.update(cx, |page, cx| page.refresh(cx));
         }
         self.overlays.update(cx, |host, _| host.set_myself(page));
         self.toggle_overlay(Overlay::Myself, window, cx);

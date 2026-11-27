@@ -1,4 +1,4 @@
-use gpui::{App, Div, IntoElement, SharedString, div, prelude::*, px, rems};
+use gpui::{App, Div, IntoElement, div, prelude::*, px};
 use gpui_kit::component::ActiveTheme as _;
 
 use crate::labels::identity as identity_labels;
@@ -84,23 +84,7 @@ impl Area {
     }
 }
 
-/// Supporting text beneath a label or after a change: smaller and muted.
-pub(super) fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
-    div()
-        .text_size(rems(0.875))
-        .text_color(cx.theme().muted_foreground)
-        .child(text.into())
-}
-
-/// Keeps an action at its own width, left-aligned, inside a stacked column.
-pub(super) fn action(button: impl IntoElement) -> Div {
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(8.0))
-        .child(button)
-}
+pub(super) use crate::components::layout::{action, hint};
 
 /// One aligned preference row: label and optional hint on the left, control on the right.
 pub(super) fn preference_row(

@@ -5,7 +5,7 @@ pub(crate) const OPEN_MY_PROFILE: &str = "Open my profile";
 pub(crate) const YOU: &str = "You";
 pub(crate) const IDENTITY_UNAVAILABLE: &str = "Identity unavailable";
 pub(crate) const IDENTITY_READ_FAILED: &str = "Your profile could not be loaded.";
-pub(crate) const ROOT_READ_FAILED: &str = "Root state unavailable.";
+pub(crate) const ROOT_READ_FAILED: &str = "Yach couldn’t read the root key status. Retry before making changes to your identity.";
 pub(crate) const MACHINES_READ_FAILED: &str = "Machine inventory unavailable.";
 pub(crate) const BILLS_READ_FAILED: &str = "Bills could not be loaded.";
 pub(crate) const BILLS_LOADING: &str = "Loading Bills…";
@@ -22,15 +22,16 @@ pub(crate) const SECURITY_KEY_WRAPPING: &str = "Security key";
 pub(crate) const LOADING: &str = "Loading…";
 pub(crate) const PROVIDER_UNAVAILABLE: &str = "Provider unavailable";
 pub(crate) const ROOT_KEY_PREFIX: &str = "Root key · ";
-pub(crate) const ROOTLESS: &str = "No root key is present on this machine.";
+pub(crate) const ROOTLESS: &str = "This machine has no root key. You can pair it with a machine that already holds your identity.";
 pub(crate) const CERTIFIED: &str = "certified";
-pub(crate) const TRUST_BRANCH_UNAVAILABLE: &str = "Trust status unavailable.";
+pub(crate) const NOT_CERTIFIED: &str = "This machine isn’t certified.";
+pub(crate) const TRUST_BRANCH_UNAVAILABLE: &str = "Yach couldn’t check which machines are certified.";
 pub(crate) const PAIR_MACHINE: &str = "Pair another machine";
 pub(crate) const THIS_MACHINE: &str = "this machine";
 pub(crate) const UNLOCKED_HERE: &str = "unlocked here";
 pub(crate) const LOCKED_HERE: &str = "locked here";
-// Shared with machine-management surfaces; retain those established remote-state labels.
-pub(crate) use super::machines::{LIVENESS_UNAVAILABLE, ROOT_STATE_UNREPORTED};
+pub(crate) const LIVENESS_UNAVAILABLE: &str = "Machine status unavailable";
+pub(crate) const ROOT_STATE_UNREPORTED: &str = "Root key state not reported";
 pub(crate) const KEYS: &str = "Keys";
 pub(crate) const AUTHORITY: &str = "Authority";
 pub(crate) const WRAPPING: &str = "Wrapping";
@@ -73,6 +74,7 @@ pub(crate) const ROTATE_ROOT_KEY: &str = "Rotate root key";
 
 pub(crate) mod personal_validators {
     pub const TITLE: &str = "Personal chain validators";
+    pub const PURPOSE: &str = "Choose which of your machines validate your personal chain.";
     pub const BOOTSTRAP_REQUIRED: &str = "Choose which of your certified machines creates your personal chain.";
     pub const CONFLICT: &str = "The personal-chain creator descriptor conflicts with the pinned descriptor.";
     pub const INITIALIZING: &str = "Your personal chain is initializing.";
@@ -80,7 +82,7 @@ pub(crate) mod personal_validators {
     pub const ROOT_LOCKED: &str = "Unlock your root key to manage personal-chain validators.";
     pub const CREATOR_SELECTION_PENDING: &str = "Creator selection is required before the personal chain can start.";
     pub const CHAIN_UNAVAILABLE: &str = "Personal-chain state is unavailable.";
-    pub const ROSTER_UNAVAILABLE: &str = "Validator roster is unavailable.";
+    pub const ROSTER_UNAVAILABLE: &str = "Yach couldn’t load your validator list. Retry before changing validator weights.";
     pub const NO_CERTIFIED_MACHINES: &str = "No certified machines are available.";
     pub const NO_VALIDATORS: &str = "No machines are assigned as validators.";
     pub(crate) const TOTAL: &str = "Total voting power";
@@ -154,10 +156,11 @@ pub(crate) mod sharing_notices {
         format!("Project: {project}")
     }
     pub const TITLE: &str = "Sharing invitations";
-    pub const LOADING: &str = "Loading sharing notices…";
+    pub const PURPOSE: &str = "Review invitations to shared projects and open stories shared with you.";
+    pub const LOADING: &str = "Loading sharing invitations…";
     pub const RECEIPTS_LOADING: &str = "Checking local receipt state…";
     pub const RECEIPTS_UNAVAILABLE: &str = "Local receipt state is unavailable.";
-    pub const UNAVAILABLE: &str = "Sharing notices are unavailable.";
+    pub const UNAVAILABLE: &str = "Yach couldn’t load sharing invitations. You can still open your projects.";
     pub const EMPTY: &str = "No sharing invitations or decisions have been received.";
     pub const RETRY: &str = "Retry";
     pub const INVITATION_PENDING: &str = "Invitation received";
@@ -198,7 +201,7 @@ pub(crate) mod sharing_notices {
 }
 
 pub(crate) const ALL_BILLS_TITLE: &str = "All Bills";
-pub(crate) const ALL_BILLS_CLOSE: &str = "Close All Bills";
+pub(crate) const BACK_TO_MYSELF: &str = "← Myself";
 pub(crate) const ALL_BILLS_READ_FAILED: &str = "Bills could not be loaded.";
 pub(crate) const ALL_BILLS_LOADING: &str = "Loading Bills…";
 pub(crate) const RETRY: &str = "Retry";
@@ -270,3 +273,13 @@ pub(crate) fn earned_date(earned_at_secs: i64) -> String {
         .map(|at| at.format("%b %-d, %Y").to_string())
         .unwrap_or_default()
 }
+pub(crate) fn full_hex(key: &[u8; 32]) -> String {
+    use std::fmt::Write as _;
+
+    let mut result = String::with_capacity(64);
+    for byte in key {
+        let _ = write!(result, "{byte:02x}");
+    }
+    result
+}
+

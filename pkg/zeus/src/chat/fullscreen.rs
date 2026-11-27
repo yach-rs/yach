@@ -27,6 +27,7 @@ use thiserror::Error;
 use url::Url;
 
 use {
+    crate::chat::builds_rail::BuildsRail, crate::chat::tool_rail::scroll_panel,
     crate::chat::transcript::TranscriptExpansion, crate::chat::transcript::TranscriptExpansionHandler,
     crate::chat::transcript::element_key, crate::chat::view_model::TurnIdentity,
     crate::chat::view_model::image_data_url, crate::chat::view_model::is_safe_image_source, crate::components::Button,
@@ -38,6 +39,7 @@ use {
 pub(super) enum FullscreenContent {
     Table(TableData),
     Image(SharedUri),
+    Build(gpui::Entity<BuildsRail>),
 }
 
 #[derive(Clone)]
@@ -815,10 +817,13 @@ impl FullscreenView {
         cx.emit(FullscreenEvent::Close);
     }
 
-    fn render_content(&self) -> AnyElement {
+    fn render_content(&self, window: &mut Window, cx: &mut App) -> AnyElement {
         match &self.content {
             FullscreenContent::Table(table) => render_table(table),
             FullscreenContent::Image(uri) => safe_image_asset(uri.clone()).into_any_element(),
+            FullscreenContent::Build(rail) => {
+                scroll_panel("chat-build-fullscreen", rail.clone().into_any_element(), window, cx)
+            }
         }
     }
 }
@@ -851,7 +856,7 @@ impl Render for FullscreenView {
                         .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
                 ),
             )
-            .child(div().flex_1().min_h_0().child(self.render_content()))
+            .child(div().flex().flex_col().flex_1().min_h_0().child(self.render_content(window, cx)))
     }
 }
 

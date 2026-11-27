@@ -6,7 +6,7 @@ use aves::coordination::{MachineBound, SignedBody};
 use aves::machine::MachineStatus;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, Div, EventEmitter, FocusHandle, Image, ImageFormat, IntoElement, ObjectFit, PathPromptOptions,
+    AnyElement, Context, Div, Entity, EventEmitter, FocusHandle, Image, ImageFormat, IntoElement, ObjectFit, PathPromptOptions,
     Render, Stateful, Subscription, Window, div, img, px,
 };
 use gpui_kit::component::button::ButtonVariants as _;
@@ -17,6 +17,8 @@ use crate::application::theme::{mono_text, page_heading, section_heading, ticket
 use crate::components::layout::PAGE_GUTTER;
 use crate::labels::celebration as celebration_labels;
 use crate::labels::profile as labels;
+use crate::labels::profile::full_hex;
+use crate::profile::all_bills::AllBills;
 use crate::profile::rotation::{RotationCompleted, open_rotation_dialog, rotation_availability};
 use hades::enclave::{RootMechanism, RootMechanismKind, RootStatus};
 use hades::user::{Bill, SetLocalAvatarInput, UserState};
@@ -28,10 +30,6 @@ use {
     crate::components::project_store::ProjectStore,
 };
 
-mod personal_validators;
-use personal_validators::PersonalValidatorsState;
-mod sharing_notices;
-use sharing_notices::SharingNoticesState;
 
 // Phosphor regular SVG icons are distributed under the MIT license:
 // Copyright (c) 2023 Phosphor Icons
@@ -77,13 +75,13 @@ struct CertifiedSnapshot {
 pub(crate) enum MyselfEvent {
     /// The sheet's Close button.
     Close,
-    AllBills,
-    Settings,
-    OpenReceivedStories(hades::ticket::ProjectId),
+    OpenMachines,
 }
 
 /// Retained personal profile with independently authoritative data sources.
 pub(crate) struct MyselfPage {
+    identity_keys: Option<Entity<super::identity::IdentityArea>>,
+    keys_open: bool,
     domains: DomainServices,
     user: Load<UserState>,
     avatar: Load<Option<Arc<Image>>>,
@@ -93,40 +91,67 @@ pub(crate) struct MyselfPage {
     certified: Load<CertifiedSnapshot>,
     sonya: Load<[u8; 32]>,
     machine: Load<MachineStatus>,
-    personal_validators: PersonalValidatorsState,
-    sharing_notices: SharingNoticesState,
     generation: u64,
     focus_handle: FocusHandle,
-    _store_watches: [Option<Subscription>; 4],
+    _store_watches: [Option<Subscription>; 2],
     _user_watches: [Option<Subscription>; 2],
     _rotation_watch: Option<Subscription>,
+    /// The album, created the first time All Bills is opened and shown in place of the profile.
+    all_bills: Option<Entity<AllBills>>,
+    bills_open: bool,
 }
 
 impl EventEmitter<MyselfEvent> for MyselfPage {}
 
 impl MyselfPage {
-    /// Takes keyboard focus when the sheet opens, so Escape reaches the overlay owner.
-    pub(crate) fn focus(&self, window: &mut Window, cx: &mut gpui::App) {
+    /// Takes keyboard focus when the sheet opens, so Escape reaches the overlay owner; the sheet opens on the profile.
+    pub(crate) fn focus(&mut self, window: &mut Window, cx: &mut gpui::App) {
+        self.bills_open = false;
         window.focus(&self.focus_handle, cx);
     }
 
+    pub(crate) fn open_identity_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(keys) = &self.identity_keys {
+            keys.update(cx, |keys, cx| keys.reset(window, cx));
+        } else if let Some(service) = self.domains.enclave.clone() {
+            self.identity_keys = Some(super::identity::view(
+                cx,
+                &self.domains.runtime,
+                self.domains.requests.clone(),
+                super::identity::IdentityServices { service, project: self.domains.project.clone() },
+            ));
+        }
+        self.bills_open = false;
+        self.keys_open = self.identity_keys.is_some();
+        cx.notify();
+    }
+
+    pub(crate) fn clear_identity_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keys_open = false;
+        if let Some(keys) = &self.identity_keys {
+            keys.update(cx, |keys, cx| keys.clear_inputs(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Shows All Bills inside the sheet.
+    fn open_bills(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.all_bills.is_none() {
+            let domains = self.domains.clone();
+            self.all_bills = Some(cx.new(|cx| AllBills::new(domains, window, cx)));
+        }
+        self.bills_open = true;
+        cx.notify();
+    }
+
     pub(crate) fn new(domains: DomainServices, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // The machine, the enclave, the personal chain and the sharing notices come from the store's units.
         let watches = [
             ProjectStore::watch_global(GlobalUnit::Machine, cx, |page: &mut Self, cx| page.refresh(cx)),
-            ProjectStore::watch_global(GlobalUnit::Enclave, cx, |page: &mut Self, cx| {
-                page.refresh(cx);
-                page.refresh_sharing_notices(cx);
-            }),
-            ProjectStore::watch_global(GlobalUnit::PersonalChain, cx, |page: &mut Self, cx| {
-                page.refresh_personal_validators(cx);
-                page.refresh_sharing_notices(cx);
-            }),
-            ProjectStore::watch_global(GlobalUnit::Sharing, cx, |page: &mut Self, cx| {
-                page.refresh_sharing_notices(cx)
-            }),
+            ProjectStore::watch_global(GlobalUnit::Enclave, cx, |page: &mut Self, cx| page.refresh(cx)),
         ];
         let mut page = Self {
+            identity_keys: None,
+            keys_open: false,
             domains,
             user: Load::Loading,
             avatar: Load::Loading,
@@ -136,8 +161,6 @@ impl MyselfPage {
             certified: Load::Loading,
             sonya: Load::Loading,
             machine: Load::Loading,
-            personal_validators: PersonalValidatorsState::new(),
-            sharing_notices: SharingNoticesState::new(),
             generation: 0,
             focus_handle: cx.focus_handle(),
             _store_watches: watches,
@@ -147,9 +170,10 @@ impl MyselfPage {
                 ProjectStore::watch_user(UserUnit::Avatar, cx, |page: &mut Self, cx| page.sync_avatar(cx)),
             ],
             _rotation_watch: None,
+            all_bills: None,
+            bills_open: false,
         };
         page.refresh(cx);
-        page.refresh_sharing_notices(cx);
         page
     }
 
@@ -171,7 +195,6 @@ impl MyselfPage {
         self.certified = Load::Loading;
         self.sonya = Load::Loading;
         self.machine = Load::Loading;
-        self.refresh_personal_validators(cx);
         let domains = self.domains.clone();
         // Each part is held by the store until a machine, enclave or profile change.
         let task = domains.runtime.clone().spawn(async move {
@@ -357,7 +380,7 @@ impl MyselfPage {
                                     .clone()
                                     .unwrap_or_else(|| labels::IDENTITY_UNAVAILABLE.to_owned()),
                             ))
-                            .child(self.root_fingerprint())
+                            .child(self.root_fingerprint(cx))
                             .child(labels::harness(provider)),
                     );
                 if self.avatar_error {
@@ -370,16 +393,17 @@ impl MyselfPage {
             Load::Failed => {
                 block = block.child(labels::IDENTITY_READ_FAILED).child(
                     Button::new("myself-retry-user")
-                        .text()
+                        .outline()
+                        .small()
                         .label(labels::RETRY)
-                        .on_click(cx.listener(|page, _, _, cx| page.refresh(cx))),
+                        .on_click(cx.listener(|page, _, _, _| page.domains.store.refresh_user(UserUnit::State))),
                 );
             }
         }
         block
     }
 
-    fn root_fingerprint(&self) -> AnyElement {
+    fn root_fingerprint(&self, cx: &mut Context<Self>) -> AnyElement {
         match &self.root {
             Load::Ready(root) => match root.status {
                 RootStatus::Rootless => div().child(labels::ROOTLESS).into_any_element(),
@@ -390,7 +414,10 @@ impl MyselfPage {
                     .into_any_element(),
             },
             Load::Loading => div().child(labels::LOADING).into_any_element(),
-            Load::Failed => div().child(labels::ROOT_READ_FAILED).into_any_element(),
+            Load::Failed => div().flex().items_center().gap_2().child(labels::ROOT_READ_FAILED)
+                .child(Button::new("myself-retry-root").outline().small().label(labels::RETRY)
+                    .on_click(cx.listener(|page, _, _, _| page.domains.store.invalidate_global(GlobalUnit::Enclave))))
+                .into_any_element(),
         }
     }
 
@@ -434,7 +461,7 @@ impl MyselfPage {
                         Button::new("myself-all-bills")
                             .text()
                             .label(labels::ALL_BILLS_LINK)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(MyselfEvent::AllBills))),
+                            .on_click(cx.listener(|page, _, window, cx| page.open_bills(window, cx))),
                     ),
             )
     }
@@ -446,13 +473,15 @@ impl MyselfPage {
             Load::Failed => {
                 return div()
                     .flex()
-                    .flex_col()
+                    .items_center()
+                    .gap_2()
                     .child(labels::MACHINES_READ_FAILED)
                     .child(
                         Button::new("myself-retry-machines")
-                            .text()
+                            .outline()
+                            .small()
                             .label(labels::RETRY)
-                            .on_click(cx.listener(|page, _, _, cx| page.refresh(cx))),
+                            .on_click(cx.listener(|page, _, _, _| page.domains.store.invalidate_global(GlobalUnit::Machine))),
                     );
             }
         };
@@ -518,6 +547,17 @@ impl MyselfPage {
             .w_full()
             .flex()
             .flex_col()
+            .when(matches!(self.certified, Load::Failed), |section| {
+                section.child(div().flex().items_center().gap_2().child(labels::TRUST_BRANCH_UNAVAILABLE).child(
+                    Button::new("myself-retry-trust")
+                        .outline()
+                        .small()
+                        .label(labels::RETRY)
+                        .on_click(cx.listener(|page, _, _, _| {
+                            page.domains.store.invalidate_global(GlobalUnit::Enclave);
+                        })),
+                ))
+            })
             .child(
                 div()
                     .w(px(1.0))
@@ -529,17 +569,16 @@ impl MyselfPage {
     }
 }
 
-fn trust_label(binding: Option<&SignedBody<MachineBound>>, state: &Load<CertifiedSnapshot>) -> &'static str {
-    if binding.is_some() {
-        labels::CERTIFIED
-    } else if matches!(state, Load::Loading) {
-        labels::LOADING
-    } else {
-        labels::TRUST_BRANCH_UNAVAILABLE
+fn trust_label(binding: Option<&SignedBody<MachineBound>>, state: &Load<CertifiedSnapshot>) -> Option<&'static str> {
+    match (binding, state) {
+        (Some(_), _) => Some(labels::CERTIFIED),
+        (_, Load::Loading) => Some(labels::LOADING),
+        (_, Load::Failed) => None,
+        (_, Load::Ready(_)) => Some(labels::NOT_CERTIFIED),
     }
 }
 
-fn machine_branch(card: impl IntoElement, label: &'static str, width: f32, cx: &Context<MyselfPage>) -> Div {
+fn machine_branch(card: impl IntoElement, label: Option<&'static str>, width: f32, cx: &Context<MyselfPage>) -> Div {
     div()
         .w(px(width))
         .min_w_0()
@@ -553,12 +592,12 @@ fn machine_branch(card: impl IntoElement, label: &'static str, width: f32, cx: &
                 .border_l_1()
                 .border_color(cx.theme().border),
         )
-        .child(
+        .children(label.map(|label| {
             div()
                 .text_color(cx.theme().muted_foreground)
                 .text_size(px(11.0))
-                .child(label),
-        )
+                .child(label)
+        }))
         .child(card)
 }
 
@@ -671,7 +710,7 @@ fn pair_branch(cx: &mut Context<MyselfPage>) -> Div {
                             Button::new("myself-pair-machine")
                                 .text()
                                 .label(labels::PAIR_MACHINE)
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(MyselfEvent::Settings))),
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(MyselfEvent::OpenMachines))),
                         ),
                 ),
         )
@@ -679,30 +718,36 @@ fn pair_branch(cx: &mut Context<MyselfPage>) -> Div {
 
 impl Render for MyselfPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let profile_tree = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .child(
+        let bills = self.all_bills.clone().filter(|_| self.bills_open);
+        // Wide windows keep the Bills beside the identity; below the width where they would wrap under it, they
+        // move to the bottom of the sheet.
+        let inline = window.bounds().size.width.as_f32() >= BILLS_INLINE_MIN_WIDTH;
+        let keys = self.identity_keys.clone().filter(|_| self.keys_open);
+        let body = match (keys, bills) {
+            (Some(keys), _) => div().w_full().child(keys),
+            (_, Some(bills)) => div().w_full().child(bills),
+            (None, None) => {
+                let identity = if inline {
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(24.0))
+                        .child(div().flex_1().min_w_0().child(self.user_block(cx)))
+                        .child(div().flex_shrink_0().child(self.bills_share(cx)))
+                } else {
+                    self.user_block(cx)
+                };
                 div()
+                    .w_full()
                     .flex()
-                    .items_center()
-                    .flex_wrap()
-                    .justify_between()
-                    .gap(px(24.0))
-                    .child(self.user_block(cx))
-                    .child(self.bills_share(cx)),
-            )
-            .child(self.machines(window, cx));
-        let body = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(28.0))
-            .child(profile_tree)
-            .child(rotation_footer(self, cx))
-            .child(self.render_personal_validators(cx))
-            .child(self.render_sharing_notices(cx));
+                    .flex_col()
+                    .gap(px(28.0))
+                    .child(div().w_full().flex().flex_col().child(identity).child(self.machines(window, cx)))
+                    .child(rotation_footer(self, cx))
+                    .children((!inline).then(|| self.bills_share(cx)))
+            }
+        };
         // A full-screen sheet, framed like Settings and Keyboard Shortcuts.
         let close = Button::new("myself-close")
             .text()
@@ -710,11 +755,21 @@ impl Render for MyselfPage {
             .rounded(px(2.0))
             .min_h(px(32.0))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(MyselfEvent::Close)));
+        let back = (self.bills_open || self.keys_open).then(|| {
+            Button::new("myself-back")
+                .text()
+                .label(labels::BACK_TO_MYSELF)
+                .on_click(cx.listener(|page, _, window, cx| {
+                    page.bills_open = false;
+                    page.clear_identity_inputs(window, cx);
+                }))
+        });
         let header = div()
             .flex()
             .items_center()
-            .justify_end()
+            .justify_between()
             .mb(px(24.0))
+            .child(div().children(back))
             .child(close);
         div()
             .id("myself-overlay")
@@ -763,14 +818,6 @@ fn machine_card(
             labels::UNLOCKED_HERE
         } else if locked {
             labels::LOCKED_HERE
-        } else if matches!(
-            root,
-            Load::Ready(RootSnapshot {
-                status: RootStatus::Rootless,
-                ..
-            })
-        ) {
-            labels::ROOTLESS
         } else {
             labels::ROOT_STATE_UNREPORTED
         }
@@ -819,7 +866,9 @@ fn machine_card(
                                 } else {
                                     labels::LIVENESS_UNAVAILABLE
                                 })
-                                .child(state_line),
+                                 .when(!local || matches!(root, Load::Ready(RootSnapshot {
+                                     status: RootStatus::Plaintext { .. } | RootStatus::Unlocked { .. } | RootStatus::Locked { .. }, ..
+                                 })), |details| details.child(state_line)),
                         ),
                 ),
         );
@@ -927,7 +976,7 @@ fn keys_box(
                     Button::new("myself-add-wrapping")
                         .text()
                         .label(labels::ADD_KEY_WRAPPING)
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(MyselfEvent::Settings))),
+                        .on_click(cx.listener(|page, _, window, cx| page.open_identity_keys(window, cx))),
                 )
                 .child(
                     div()
@@ -1066,6 +1115,7 @@ fn agent_row(wrapping: &'static str, cx: &Context<MyselfPage>) -> Div {
 
 fn rotation_footer(page: &mut MyselfPage, cx: &mut Context<MyselfPage>) -> Div {
     let content = match &page.root {
+        Load::Ready(root) if matches!(root.status, RootStatus::Rootless) => return div(),
         Load::Ready(root) => match rotation_availability(root.status, &root.mechanisms, false) {
             Ok(()) => div().child(
                 Button::new("myself-rotate-root")
@@ -1085,33 +1135,12 @@ fn rotation_footer(page: &mut MyselfPage, cx: &mut Context<MyselfPage>) -> Div {
                 )
                 .child(reason),
         },
-        Load::Loading => div()
-            .flex()
-            .flex_col()
-            .items_start()
-            .child(
-                Button::new("myself-rotate-root-disabled")
-                    .text()
-                    .label(labels::ROTATE_ROOT_KEY_LINK)
-                    .disabled(true),
-            )
-            .child(labels::LOADING),
-        Load::Failed => div()
-            .flex()
-            .flex_col()
-            .items_start()
-            .child(
-                Button::new("myself-rotate-root-disabled")
-                    .text()
-                    .label(labels::ROTATE_ROOT_KEY_LINK)
-                    .disabled(true),
-            )
-            .child(labels::ROOT_READ_FAILED),
+        Load::Loading | Load::Failed => return div(),
     };
     div()
         .w_full()
         .flex()
-        .justify_end()
+        .justify_start()
         .border_t_1()
         .border_color(cx.theme().border)
         .pt(px(16.0))
@@ -1139,13 +1168,9 @@ fn find_binding<'a>(
         .find(|binding| full_hex(&binding.body.machine_key.0) == machine_key)
 }
 
-fn full_hex(key: &[u8; 32]) -> String {
-    let mut result = String::with_capacity(64);
-    for byte in key {
-        let _ = write!(result, "{byte:02x}");
-    }
-    result
-}
+
+/// Window width below which the Bills would wrap under the identity, so they move to the bottom instead.
+const BILLS_INLINE_MIN_WIDTH: f32 = 1280.0;
 
 fn bill_stamp(index: usize, bill: &Bill, cx: &Context<MyselfPage>) -> Stateful<Div> {
     let path: PathBuf = bill_art_path(bill.scene());

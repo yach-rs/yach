@@ -6,10 +6,13 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+use ansi_to_tui::IntoText as _;
 use gpui::{
     App, FontWeight, Global, HighlightStyle, IntoElement, ParentElement as _, RenderOnce, SharedString,
-    StyleRefinement, Styled, TextAlign, Window, div, px, relative, rems,
+    StyleRefinement, Styled, StyledText, TextAlign, Window, div, px, relative, rems,
 };
+use ratatui_core::style::{Color, Modifier};
+use rio_vt::config::colors::ColorRgb;
 use gpui_kit::base::text::{CodeBlock, TextView as BaseTextView, TextViewStyle as BaseTextViewStyle};
 use gpui_kit::component::{
     ActiveTheme as _, Theme,
@@ -21,6 +24,7 @@ use {crate::settings::store::AssistantColorization, crate::settings::store::Assi
 use crate::labels::settings;
 
 use super::apply::TypographyApplyError;
+use super::terminal::{TerminalStyle, terminal_paint, terminal_style};
 
 /// Variable fonts render only their default instance on GPUI's Linux text system, so each
 /// variable family also ships static Medium and Bold faces for weighted text, and families
@@ -174,6 +178,65 @@ pub(crate) fn code_text(text: impl Into<SharedString>) -> impl IntoElement {
 /// Renders identifiers inline in Kit's monospace role, without the code block's box.
 pub(crate) fn mono_text(text: impl Into<SharedString>) -> impl IntoElement {
     MonoText { text: text.into() }
+}
+
+/// Renders ANSI-styled output as inert monospace text, using the terminal palette.
+#[expect(clippy::disallowed_methods, reason = "The appearance owner applies Kit's monospace role")]
+pub(crate) fn ansi_log_text(bytes: &[u8], cx: &App) -> impl IntoElement {
+    let source = String::from_utf8_lossy(bytes);
+    let mut text = String::with_capacity(source.len());
+    let mut highlights = Vec::new();
+    if let Ok(parsed) = source.as_bytes().into_text() {
+        let palette = terminal_style(cx);
+        for (index, line) in parsed.lines.into_iter().enumerate() {
+            if index != 0 {
+                text.push('\n');
+            }
+            for span in line.spans {
+                let start = text.len();
+                text.push_str(&span.content);
+                let style = HighlightStyle {
+                    color: span.style.fg.and_then(|color| ansi_rgb(color, &palette)).map(terminal_paint),
+                    background_color: span.style.bg.and_then(|color| ansi_rgb(color, &palette)).map(terminal_paint),
+                    font_weight: span.style.add_modifier.contains(Modifier::BOLD).then_some(FontWeight::BOLD),
+                    ..Default::default()
+                };
+                if start != text.len() && style != HighlightStyle::default() {
+                    highlights.push((start..text.len(), style));
+                }
+            }
+        }
+    } else {
+        text.extend(source.chars().filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t')));
+    }
+    div()
+        .font_family(cx.theme().mono_font_family.clone())
+        .child(StyledText::new(text).with_highlights(highlights))
+}
+
+fn ansi_rgb(color: Color, palette: &TerminalStyle) -> Option<ColorRgb> {
+    let index = match color {
+        Color::Reset => return None,
+        Color::Rgb(r, g, b) => return Some(ColorRgb { r, g, b }),
+        Color::Black => 0,
+        Color::Red => 1,
+        Color::Green => 2,
+        Color::Yellow => 3,
+        Color::Blue => 4,
+        Color::Magenta => 5,
+        Color::Cyan => 6,
+        Color::Gray => 7,
+        Color::DarkGray => 8,
+        Color::LightRed => 9,
+        Color::LightGreen => 10,
+        Color::LightYellow => 11,
+        Color::LightBlue => 12,
+        Color::LightMagenta => 13,
+        Color::LightCyan => 14,
+        Color::White => 15,
+        Color::Indexed(index) => usize::from(index),
+    };
+    Some(palette.color(index))
 }
 
 #[derive(IntoElement)]

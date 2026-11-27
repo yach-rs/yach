@@ -1,18 +1,15 @@
-pub(crate) const LOADING: &str = "Loading Discuss settings…";
-pub(crate) const LOAD_FAILED: &str = "Discuss settings could not be loaded.";
-pub(crate) const WORKSPACE: &str = "Agents workspace";
+pub(crate) const LOADING: &str = "Loading Chat settings…";
+pub(crate) const LOAD_FAILED: &str = "Chat settings could not be loaded.";
 pub(crate) const PROVIDERS: &str = "Installed providers";
 pub(crate) const NO_PROVIDERS: &str = "No providers are installed.";
 pub(crate) const REMOVE: &str = "Remove";
 pub(crate) const CANCEL: &str = "Cancel";
 pub(crate) const CONFIRM_REMOVE: &str = "Remove this provider?";
-pub(crate) const RETRY: &str = "Retry";
 pub(crate) const PENDING: &str = "Saving…";
 pub(crate) const STATUS: &str = "Runtime status";
 pub(crate) const FAILURE: &str = "Latest runtime failure";
 pub(crate) const PROVIDER_LIST_FAILED: &str = "Provider list could not be loaded.";
 pub(crate) const REMOVAL_WARNINGS: &str = "Provider removed, but cleanup needs attention:";
-pub(crate) const PREFERENCES_NOT_LIVE: &str = "Saved preference; restart may be required to apply it.";
 pub(crate) const RUNNING: &str = "Running";
 pub(crate) const STARTING: &str = "Starting";
 pub(crate) const RESTARTING: &str = "Restarting";
@@ -26,10 +23,7 @@ pub(crate) const REMOVE_PROVIDER: &str = "Remove provider";
 pub(crate) const LOAD_RETRY: &str = "Retry loading settings";
 pub(crate) const LIST_RETRY: &str = "Retry loading providers";
 pub(crate) const REMOVE_RETRY: &str = "Retry removal";
-pub(crate) const DISCUSS_SAVED: &str = "Saved; runtime application is not confirmed.";
-pub(crate) const PREFERENCES_GROUP: &str = "Preferences";
 pub(crate) const PROVIDER_REMOVE_FAILED: &str = "Provider could not be removed.";
-pub(crate) const INVALID_SETTING: &str = "Enter a valid value.";
 pub(crate) const PROVIDER_EDIT: &str = "Provider definition";
 pub(crate) const SERVER_NAME: &str = "Server name";
 pub(crate) const COMMAND: &str = "Launch command";
@@ -72,6 +66,3 @@ pub(crate) fn provider_control_id(provider: &str, action: &str) -> String {
     format!("discuss-provider-{provider}-{action}")
 }
 
-pub(crate) fn field_retry_id(field: &str) -> String {
-    format!("discuss-setting-{field}-retry")
-}

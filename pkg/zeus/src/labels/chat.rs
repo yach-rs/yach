@@ -1,6 +1,7 @@
 use std::time::Duration;
 
-use chrono::{DateTime, Local, TimeZone as _};
+use chrono::{DateTime, Local, TimeZone as _, Utc};
+use chrono_humanize::HumanTime;
 use corv::{
     DiscussSessionInfo, Effect, LaunchLimitation, LaunchLimitationReason, LaunchLimitationSubject,
     LaunchPermissionOutcome, Operation,
@@ -13,17 +14,48 @@ pub(crate) const BUILD_RUN: &str = "Run";
 pub(crate) const BUILD_NO_CONTEXT: &str = "There is no current running phase for a build.";
 pub(crate) const BUILD_LOADING: &str = "Loading builds…";
 pub(crate) const BUILD_NONE: &str = "No builds are available for this project.";
-pub(crate) const BUILD_RUNS: &str = "Build runs";
+pub(crate) const BUILD_RUNS: &str = "Runs";
+pub(crate) const BUILD_RUNS_NONE: &str = "No runs yet.";
 pub(crate) const BUILD_LOAD_FAILED: &str = "Builds or runs could not be loaded.";
+pub(crate) const BUILD_START_FAILED: &str = "The build couldn't start.";
+pub(crate) const BUILD_RUN_FAILED_READ: &str = "This run couldn't be read.";
+pub(crate) const BUILD_RETRY: &str = "Retry";
+pub(crate) const BUILD_BACK: &str = "← Builds";
+pub(crate) const BUILD_RUN_AGAIN: &str = "Run again";
 pub(crate) const BUILD_RUNNING: &str = "Running";
 pub(crate) const BUILD_SUCCEEDED: &str = "Succeeded";
 pub(crate) const BUILD_FAILED: &str = "Failed";
-pub(crate) const BUILD_STDOUT: &str = "Standard output";
-pub(crate) const BUILD_STDERR: &str = "Standard error";
+pub(crate) const BUILD_STDOUT: &str = "stdout";
+pub(crate) const BUILD_STDERR: &str = "stderr";
+pub(crate) const BUILD_LOG_EMPTY: &str = "Nothing written.";
 pub(crate) const BUILD_LOGS_UNAVAILABLE: &str = "Logs are no longer available.";
 pub(crate) const BUILD_LOG_WATCH_FAILED: &str = "Live log monitoring is unavailable.";
+pub(crate) const BUILD_SEPARATOR: &str = " · ";
 pub(crate) fn build_exit(code: i32) -> String {
-    format!("Exit code: {code}")
+    format!("exit {code}")
+}
+/// How many steps a build runs, e.g. "1 step".
+pub(crate) fn build_steps(count: usize) -> String {
+    if count == 1 { "1 step".to_owned() } else { format!("{count} steps") }
+}
+/// When a run started, relative to now, e.g. "2 minutes ago".
+pub(crate) fn build_started(started_at_secs: i64) -> String {
+    DateTime::from_timestamp(started_at_secs, 0)
+        .map(|at| HumanTime::from(at - Utc::now()).to_string())
+        .unwrap_or_default()
+}
+/// How long a finished run took, e.g. "3m 12s".
+pub(crate) fn build_duration(seconds: i64) -> String {
+    match seconds.max(0) {
+        s if s >= 3600 => format!("{}h {}m", s / 3600, s % 3600 / 60),
+        s if s >= 60 => format!("{}m {}s", s / 60, s % 60),
+        s => format!("{s}s"),
+    }
+}
+/// The machine a run used, shortened to its first eight characters.
+pub(crate) fn build_machine(machine_id: &str) -> String {
+    let short: String = machine_id.chars().take(8).collect();
+    format!("on {short}")
 }
 pub(crate) fn build_failure(failure: hades::ticket::BuildFailure) -> &'static str {
     use hades::ticket::BuildFailure;
@@ -323,7 +355,7 @@ pub(crate) const READING_THINKING: &str = "Thinking";
 pub(crate) const READING_DISPLAY_DEFAULT: &str = "Default";
 pub(crate) const READING_DISPLAY_ALWAYS_SHOW: &str = "Always show";
 pub(crate) const READING_DISPLAY_ALWAYS_HIDE: &str = "Always hide";
-pub(crate) const READING_ASSISTANT_ONLY: &str = "Assistant rendering only";
+pub(crate) const READING_SCOPE: &str = "Line breaks apply to your messages and assistant replies. Other settings apply to assistant rendering only.";
 pub(crate) const READING_TYPOGRAPHY: &str = "Typography";
 pub(crate) const READING_TYPOGRAPHY_HINT: &str = "Five approved sets.";
 pub(crate) const READING_FOOTNOTE: &str = "Applies to assistant rendering only.";

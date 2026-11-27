@@ -3,8 +3,8 @@ pub(crate) const CLOSE_WITH_ESCAPE: &str = "Close · Esc";
 pub(crate) const DESKTOP: &str = "Desktop";
 pub(crate) const FLOW: &str = "Tickets";
 pub(crate) const APPEARANCE: &str = "App";
-pub(crate) const KNOWLEDGE: &str = "Vault";
-pub(crate) const DISCUSS: &str = "Discuss";
+pub(crate) const KNOWLEDGE: &str = "Context";
+pub(crate) const DISCUSS: &str = "Chat";
 pub(crate) const TERMINAL_TITLE: &str = "Terminal";
 pub(crate) const TERMINAL_SHOW_STATUS_BAR: &str = "Show status bar";
 pub(crate) const TERMINAL_SHOW_STATUS_BAR_HINT: &str = "Show the status bar while Terminal is open.";
@@ -28,7 +28,7 @@ pub(crate) const TERMINAL_CONFIG_LOAD_FAILED: &str = "Terminal settings could no
 pub(crate) const ACCOUNTS: &str = "Accounts";
 pub(crate) const NOTIFICATIONS_SAVE_FAILED: &str =
     "Desktop notifications could not be saved. The saved setting was restored.";
-pub(crate) const COMPLETED_RUN_RETENTION: &str = "Completed-run retention";
+pub(crate) const COMPLETED_RUN_RETENTION: &str = "Routines retention";
 pub(crate) const COMPLETED_RUN_RETENTION_UNIT: &str = "completed runs";
 pub(crate) const FLOW_CONFIG_LOADING: &str = "Loading Tickets settings…";
 pub(crate) const FLOW_CONFIG_LOAD_FAILED: &str = "Tickets settings could not be loaded.";
@@ -86,7 +86,7 @@ pub(crate) fn flow_owner_update_failed(error: &str) -> String {
 }
 
 pub(crate) fn flow_retention_save_failed(error: &str) -> String {
-    format!("Completed-run retention could not be saved: {error}")
+    format!("Routines retention could not be saved: {error}")
 }
 
 pub(crate) fn record_retention_save_failed(error: &str) -> String {

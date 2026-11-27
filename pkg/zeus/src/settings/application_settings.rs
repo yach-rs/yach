@@ -116,9 +116,4 @@ impl ApplicationSettingsOverlay {
         }
     }
 
-    pub(crate) fn clear_identity_inputs(&self, window: &mut Window, cx: &mut App) {
-        if let Some(surface) = &self.surface {
-            surface.update(cx, |sheet, cx| sheet.clear_identity_inputs(window, cx));
-        }
-    }
 }

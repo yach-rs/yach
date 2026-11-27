@@ -469,7 +469,7 @@ impl Render for AssistantReadingView {
                     div()
                         .text_size(px(12.0))
                         .text_color(muted)
-                        .child(labels::READING_ASSISTANT_ONLY),
+                        .child(labels::READING_SCOPE),
                 )
                 .into_any_element(),
         ];

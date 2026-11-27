@@ -16,7 +16,7 @@ use super::palette::{CommandPaletteOverlay, PaletteEvent, Transition};
 use crate::commands::CommandContext;
 use crate::commands::keyboard::EffectiveBindingProvider;
 use crate::components::bill_art_path;
-use crate::profile::{AllBills, AllBillsEvent, MyDay, MyDayEvent, MyselfPage};
+use crate::profile::{MyDay, MyDayEvent, MyselfPage};
 use crate::settings::application_settings::ApplicationSettingsOverlay;
 use crate::settings::keyboard_shortcuts::KeyboardShortcutsOverlay;
 use crate::settings::store::AssistantReadingSettings;
@@ -45,6 +45,8 @@ pub(crate) enum HostEvent {
     OpenProjectFlyover(ProjectId),
     OpenProjectManage(ProjectId),
     OpenProjectTerrain(ProjectId),
+    OpenProjectRecords(ProjectId),
+    OpenIdentityKeys,
     /// Archive a ticket from a list, staying on the current page.
     ArchiveTicket(hades::ticket::TicketId),
     OpenSession(corv::DiscussSessionId),
@@ -70,8 +72,6 @@ pub(crate) struct OverlayManager {
     ticket_flyover: Option<Entity<TicketFlyover>>,
     project_flyover: Option<Entity<ProjectFlyover>>,
     project_flyover_events: Option<Subscription>,
-    all_bills: Option<Entity<AllBills>>,
-    all_bills_events: Option<Subscription>,
     my_day: Option<Entity<MyDay>>,
     my_day_events: Option<Subscription>,
     /// The shell's retained Myself page, shown as a full-screen sheet.
@@ -93,7 +93,7 @@ pub(crate) struct OverlayManager {
     transition_generation: Option<u64>,
     transition_task: Option<Task<()>>,
     focus_generation: Option<(Overlay, u64)>,
-    settings_clear_generation: Option<u64>,
+    identity_clear_generation: Option<u64>,
     pending_command: Option<(&'static str, CommandContext)>,
     settings_presented: bool,
     dismissal_pending: bool,
@@ -134,8 +134,6 @@ impl OverlayManager {
             ticket_flyover: None,
             project_flyover: None,
             project_flyover_events: None,
-            all_bills: None,
-            all_bills_events: None,
             my_day: None,
             my_day_events: None,
             myself: None,
@@ -156,7 +154,7 @@ impl OverlayManager {
             transition_generation: None,
             transition_task: None,
             focus_generation: None,
-            settings_clear_generation: None,
+            identity_clear_generation: None,
             pending_command: None,
             settings_presented: false,
             dismissal_pending: false,
@@ -210,10 +208,6 @@ impl OverlayManager {
         self.myself = Some(page);
     }
 
-    pub(crate) fn open_all_bills(&mut self, window: &Window, cx: &App) {
-        self.open(Overlay::AllBills, window, cx);
-    }
-
     pub(crate) fn open_unfocused(&mut self, overlay: Overlay) {
         if !self.inputs_available(overlay) {
             return;
@@ -234,7 +228,6 @@ impl OverlayManager {
 
     fn inputs_available(&self, overlay: Overlay) -> bool {
         match overlay {
-            Overlay::AllBills => self.ticket_inputs.is_some(),
             Overlay::TopbarMenu => self.menu_allowed,
             Overlay::MyDay => self.my_day_allowed && self.ticket_inputs.is_some() && self.ticket_roots.is_some(),
             Overlay::Myself => self.myself.is_some(),
@@ -400,11 +393,6 @@ impl OverlayManager {
             }
             Some(Overlay::ProjectFlyover) => {
                 if let Some(surface) = &self.project_flyover {
-                    surface.update(cx, |surface, cx| surface.focus(window, cx));
-                }
-            }
-            Some(Overlay::AllBills) => {
-                if let Some(surface) = &self.all_bills {
                     surface.update(cx, |surface, cx| surface.focus(window, cx));
                 }
             }
@@ -630,29 +618,6 @@ impl OverlayManager {
                 }
                 surface.into_any_element()
             }
-            Overlay::AllBills => {
-                let (domains, _, _) = self.ticket_inputs.clone()?;
-                let created = self.all_bills.is_none();
-                let surface = self
-                    .all_bills
-                    .get_or_insert_with(|| cx.new(|cx| AllBills::new(domains, window, cx)))
-                    .clone();
-                if self.all_bills_events.is_none() {
-                    self.all_bills_events = Some(cx.subscribe(&surface, |host, _, event, cx| {
-                        if matches!(event, AllBillsEvent::DismissRequested) {
-                            host.request_dismiss();
-                        }
-                        cx.notify();
-                    }));
-                }
-                if created {
-                    self.refreshed_surface = Some((overlay, self.coordinator.generation()));
-                } else if self.refreshed_surface != Some((overlay, self.coordinator.generation())) {
-                    surface.update(cx, |surface, cx| surface.refresh(cx));
-                    self.refreshed_surface = Some((overlay, self.coordinator.generation()));
-                }
-                surface.into_any_element()
-            }
             Overlay::MyDay => {
                 let (domains, bridge, _) = self.ticket_inputs.clone()?;
                 let roots = self.ticket_roots.clone()?;
@@ -695,14 +660,16 @@ impl OverlayManager {
 
 impl Render for OverlayManager {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.coordinator.current() == Some(Overlay::ApplicationSettings)
+        if self.coordinator.current() == Some(Overlay::Myself)
             && self.coordinator.phase() == Some(TransitionPhase::Exiting)
-            && self.settings_clear_generation != Some(self.coordinator.generation())
+            && self.identity_clear_generation != Some(self.coordinator.generation())
         {
             let generation = self.coordinator.generation();
-            self.settings_clear_generation = Some(generation);
+            self.identity_clear_generation = Some(generation);
             cx.on_next_frame(window, move |host, window, cx| {
-                host.settings.clear_identity_inputs(window, cx);
+                if let Some(page) = &host.myself {
+                    page.update(cx, |page, cx| page.clear_identity_inputs(window, cx));
+                }
             });
         }
         if let Some(project) = self.pending_project.take() {

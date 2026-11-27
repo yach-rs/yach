@@ -20,6 +20,7 @@ use gpui_kit::component::{
     checkbox::Checkbox,
     input::{InputEvent, Textarea, TextareaState},
     radio::Radio,
+    switch::Switch,
 };
 use serde_json::{Map, Number, Value};
 use tokio::runtime::Handle;
@@ -1168,7 +1169,7 @@ impl RequestsView {
             FieldControl::Boolean { value, .. } => {
                 let card_key = key.clone();
                 let index = step.field;
-                Checkbox::new(key.control_id("boolean", Some(index), None))
+                Switch::new(key.control_id("boolean", Some(index), None))
                     .label(
                         definition
                             .title
@@ -1177,7 +1178,7 @@ impl RequestsView {
                     )
                     .checked(*value)
                     .disabled(busy)
-                    .on_change(cx.listener(move |this, checked, _, cx| {
+                    .on_change(cx.listener(move |this, checked: &bool, _, cx| {
                         this.update_boolean(&card_key, index, *checked, cx);
                     }))
                     .into_any_element()

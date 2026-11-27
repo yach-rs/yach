@@ -38,6 +38,7 @@ pub(crate) type SettingsSurfaceClose = Box<dyn Fn(&mut Window, &mut App)>;
 /// In-process domain authorities and executor for retained UI surfaces.
 #[derive(Clone)]
 pub(crate) struct DomainServices {
+    pub(crate) machine_pairing: Option<(Arc<dyn aves::auth::AuthSudoService>, Arc<dyn aves::bus::BusSudoService>)>,
     pub(crate) requests: BusRpcContext,
     pub(crate) project: Arc<dyn ProjectSudoService>,
     pub(crate) ticket: Arc<dyn TicketSudoService>,
@@ -69,6 +70,7 @@ impl DomainServices {
     pub(crate) fn for_test(requests: BusRpcContext, runtime: Handle) -> Self {
         let (broadcasts, _) = broadcast::channel(16);
         Self {
+            machine_pairing: None,
             project: hades::project::unavailable_test_service(),
             ticket: hades::ticket::unavailable_test_service(),
             gate: hades::gate::unavailable_test_service(),
@@ -134,6 +136,7 @@ impl UserInterfaceInputs {
         let shell_state_writer = UserInterfaceStateWriter::new(Arc::clone(&application), &runtime);
         let requests = application.harness_connection().bus_requests;
         let domains = DomainServices {
+            machine_pairing: Some((application.auth_sudo_service(), application.bus_sudo_service())),
             store: SharedProjects::start(requests.clone(), runtime.clone(), application.subscribe_broadcasts()),
             requests,
             project: application.project_sudo_service(),
@@ -255,6 +258,7 @@ impl UserInterfaceSurfaces for LiveSettingsSurfaceFactory {
         crate::settings::build_application_settings(
             cx,
             crate::settings::SettingsInputs {
+                domains: self.domains.clone(),
                 runtime: self.runtime.clone(),
                 application: Arc::clone(&self.application),
                 notifications: self.notifications.clone(),

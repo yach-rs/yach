@@ -133,15 +133,13 @@ impl Render for ReportsPage {
         self.velocity.ensure_controls(window, cx);
 
         let stamp = match self.selected {
-            ReportsTab::Usage => self.usage.last_fetched(),
-            ReportsTab::Allowance => self.allowance.last_fetched(),
-            ReportsTab::Velocity => self.velocity.last_fetched(),
+            ReportsTab::Usage => self.usage.last_fetched().map(|at| labels::last_fetched(&at)),
+            ReportsTab::Allowance => self.allowance.last_fetched().map(|at| labels::allowance_last_fetched(&at)),
+            ReportsTab::Velocity => self.velocity.last_fetched().map(|at| labels::last_fetched(&at)),
         }
-        .map(|at| labels::last_fetched(&at))
         .unwrap_or_else(|| labels::NEVER_FETCHED.to_owned());
         let slot = match self.selected {
-            ReportsTab::Usage => self.usage.far_right_slot(cx),
-            ReportsTab::Allowance => self.allowance.far_right_slot(cx),
+            ReportsTab::Usage | ReportsTab::Allowance => None,
             ReportsTab::Velocity => self.velocity.far_right_slot(cx),
         };
         let body = match self.selected {
@@ -194,7 +192,15 @@ impl Render for ReportsPage {
                     .gap(px(16.0))
                     // Readouts and report controls live in the page, not the bar.
                     .children(slot.map(|slot| div().flex().justify_end().child(slot)))
-                    .child(body),
+                    .child(match self.selected {
+                        ReportsTab::Usage | ReportsTab::Allowance => div()
+                            .flex()
+                            .justify_center()
+                            .w_full()
+                            .child(div().w_full().min_w_0().max_w(px(1600.0)).child(body))
+                            .into_any_element(),
+                        ReportsTab::Velocity => body,
+                    }),
             )
     }
 }

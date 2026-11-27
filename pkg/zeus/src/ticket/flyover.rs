@@ -68,6 +68,7 @@ impl TicketFlyover {
     /// Renders the ticket inside a page's sidebar: no backdrop and no fixed width.
     pub(crate) fn dock(&mut self, cx: &mut Context<Self>) {
         self.docked = true;
+        self.page.update(cx, |page, cx| page.dock(cx));
         cx.notify();
     }
 
@@ -127,11 +128,10 @@ impl Render for TicketFlyover {
             return div()
                 .id("ticket-flyover-docked")
                 .relative()
-                .size_full()
-                .min_h_0()
+                .w_full()
                 .flex()
                 .flex_col()
-                .child(div().flex_1().min_h_0().child(self.page.clone()))
+                .child(self.page.clone())
                 .child(actions);
         }
         let width = (window.bounds().size.width.as_f32() * 0.4)

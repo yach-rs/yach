@@ -2,7 +2,7 @@
 title: User Domain
 description: Per-profile bus domain owning identity, unlocks with Sonya's recorded reasons, first-touch progress, and the durable Bill 01 reader that auto-grants Flows on the first qualifying gate decision.
 type: architecture
-updated: 2026-11-21
+updated: 2026-11-27
 references:
   - pkg/hades/src/user/domain.rs
   - pkg/hades/src/user/handle.rs
@@ -20,6 +20,11 @@ references:
   - pkg/hades/src/ticket/compose.rs
   - pkg/migrations/0090_responses.sql
   - pkg/hades/src/user/queries/list_responses.sql
+  - pkg/hades/src/user/queries/list_sticky_notes.sql
+  - pkg/hades/src/user/queries/insert_sticky_note.sql
+  - pkg/hades/src/user/queries/update_sticky_note.sql
+  - pkg/hades/src/user/queries/delete_sticky_note.sql
+  - pkg/migrations/0109_sticky_notes.sql
 ---
 
 User is the per-profile bus domain. One record, cross-project. Holds the user's identity basics, the set of unlocked project views, the durable earned Bills with Sonya's recorded reason and timestamp, the per-Bill celebration-shown flag, and the first-touch progress needed by the shell.
@@ -89,12 +94,26 @@ A machine-local personal library of reusable messages, stored in `saved_response
 - The source session is a typed `DiscussSessionId` plus a title snapshot, set at creation. Updates write only `name`, `message` and `updated_at`, so the source stays fixed.
 - Listing parses stored ids and source fields; an unparseable id, or a source with only one of id and title, returns `ResponseDataInvalid`.
 
+## Sticky notes
+
+Machine-local personal Markdown notes, kept outside `user_state`. Storage is the `sticky_notes` table (`id INTEGER PRIMARY KEY AUTOINCREMENT`, `markdown TEXT NOT NULL`) created by `pkg/migrations/0109_sticky_notes.sql`. That file is registered as queue version 110 in `utils/migrations.rs`; version 109 is a different migration with the same file number.
+
+- **Operations:** `listStickyNotes`, `createStickyNote`, `updateStickyNote`, `deleteStickyNote`. All are public User operations under normal bus authorization. Machine-local storage is not an access control.
+- **Validation:** create and update reject a body that is blank after trimming (`StickyNoteBlank`); otherwise the body is stored verbatim. Update and delete of a missing id return `StickyNoteNotFound`.
+- **Identity:** `AUTOINCREMENT` means a deleted id is never reused.
+- **Order:** list returns newest first (`ORDER BY id DESC`).
+- **Create return:** the id comes from `last_insert_rowid()` on the connection that inserted the row, and the note is built from the request body. There is no `RETURNING` and no read-back.
+- **Update:** writes only `markdown`.
+- **Redaction:** `StickyNote`, `CreateStickyNote` and `UpdateStickyNote` print `<redacted>` in `Debug`, so note text stays out of logs.
+- **Broadcast:** `UserBroadcast::StickyNotesChanged` follows each successful create, update or delete. A failed write sends nothing.
+
 ## Broadcasts
 
-Two events:
+Three events:
 
 - `StateChanged` — the profile or first-touch progress changed.
 - `UnlockChanged { views, bills }` — an unlock was committed; carries the exact views and Bills that changed, so the shell can enable specific tabs and trigger specific celebrations without re-reading the whole state.
+- `StickyNotesChanged` — a sticky note was created, updated or deleted. Sent only after a successful write.
 
 Broadcast sends are best-effort (return ignored); persistence is authoritative.
 

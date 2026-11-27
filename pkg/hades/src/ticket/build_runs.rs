@@ -26,9 +26,13 @@ use super::messages::{TicketBroadcast, TicketRequest, TicketRequestPayload, Tick
 use super::placement;
 use super::shape;
 use super::types::{
-    BuildFailure, BuildRun, BuildRunState, ChildSource, EntryStatus, ProjectId, SequenceDefinition, Ticket,
+    BuildFailure, BuildResult, BuildRun, BuildRunState, ChildSource, EntryStatus, ProjectId, SequenceDefinition, Ticket,
     TicketError, TicketId, TicketState, build_log_paths,
 };
+
+/// How long `awaitBuildResult` waits before answering that a run is still going; under the shortest provider
+/// tool-call limit (Antigravity, 180 s) so the agent never sees a timeout while the build continues.
+const BUILD_RESULT_WAIT: Duration = Duration::from_secs(150);
 
 /// Admission policy for a direct build.
 pub(super) enum BuildAdmission {
@@ -88,6 +92,64 @@ impl Actor {
         operations.spawn(async move {
             let result = Actor::prepare_build_run(config, context, project, input, broadcasts).await;
             OperationCompletion::Build(request.reply_to, Box::new(result))
+        });
+    }
+
+    /// Wait off the mailbox for a run in the caller's own phase to finish, bounded by `BUILD_RESULT_WAIT`.
+    pub(super) fn await_build_result(&self, request: TicketRequest, operations: &mut JoinSet<OperationCompletion>) {
+        let TicketRequestPayload::AttributedAwaitBuildResult {
+            run_id,
+            ticket_id,
+            stage_number,
+        } = request.payload
+        else {
+            unreachable!()
+        };
+        let config = self.config_dir.clone();
+        let context = self.bus_context.clone();
+        operations.spawn(async move {
+            let result = async {
+                let deadline = tokio::time::Instant::now() + BUILD_RESULT_WAIT;
+                let run = loop {
+                    let finished = build_store::RUN_FINISHED.notified();
+                    tokio::pin!(finished);
+                    finished.as_mut().enable();
+                    let run = build_store::get(&config, run_id)
+                        .await?
+                        .filter(|run| run.ticket_id.as_ref() == Some(&ticket_id) && run.stage_number == Some(stage_number))
+                        .ok_or(TicketError::NotFound)?;
+                    if run.state != BuildRunState::Running
+                        || tokio::time::timeout_at(deadline, finished).await.is_err()
+                    {
+                        break run;
+                    }
+                };
+                let ticket = shape::read_ticket(&config, &ticket_id, &HashSet::new()).await?;
+                let log_dir = dispatch_get_project(
+                    &context,
+                    GetProjectInput {
+                        project_id: ticket.project_id.0,
+                    },
+                )
+                .await
+                .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
+                .project
+                .build_log_dir;
+                let (stdout_path, stderr_path) =
+                    build_log_paths(Path::new(&run.workspace_identity), log_dir.as_deref(), run.run_id);
+                Ok(TicketResponse::BuildResultAwaited {
+                    result: BuildResult {
+                        state: run.state,
+                        exit_code: run.exit_code,
+                        failure_category: run.failure_category,
+                        stdout_path,
+                        stderr_path,
+                    },
+                })
+            }
+            .await;
+            let _ = request.reply_to.send(result);
+            OperationCompletion::Complete
         });
     }
 

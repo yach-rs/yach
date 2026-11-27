@@ -231,6 +231,17 @@ pub struct BuildRun {
     pub finished_at: Option<i64>,
 }
 
+/// How a build run ended, or that it is still running, and where its logs are; never log content.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildResult {
+    pub state: BuildRunState,
+    pub exit_code: Option<i32>,
+    pub failure_category: Option<BuildFailure>,
+    pub stdout_path: PathBuf,
+    pub stderr_path: PathBuf,
+}
+
 /// User approval of one named build in one linked phase.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]

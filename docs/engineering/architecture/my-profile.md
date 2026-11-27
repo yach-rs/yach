@@ -2,13 +2,17 @@
 title: My Profile and My Day
 description: Built architecture of the Myself page, root rotation dialog, All Bills album, and My Day overlay, with their user-domain, system-task, and shell support.
 type: architecture
-updated: 2026-11-20
+updated: 2026-11-27
 references:
   - pkg/zeus/src/profile/mod.rs
   - pkg/zeus/src/profile/myself.rs
   - pkg/zeus/src/profile/rotation.rs
   - pkg/zeus/src/profile/all_bills.rs
   - pkg/zeus/src/profile/my_day.rs
+  - pkg/zeus/src/profile/my_day/sticky_notes.rs
+  - pkg/zeus/src/profile/my_day/sticky_notes/view.rs
+  - pkg/zeus/src/profile/my_day/sticky_notes/folding.rs
+  - pkg/zeus/src/profile/my_day/sticky_notes/adapters.rs
   - pkg/zeus/src/application/components/rotation.rs
   - pkg/zeus/src/application/components/bill_art.rs
   - pkg/hades/src/labels/profile.rs
@@ -116,6 +120,27 @@ The page does not call `GetUserPublicIdentity`, whose internal Enclave read woul
 6. The session is live only when its snapshot `is_ready`.
 
 Attach failures are typed `ReplyIssue` values and offer Retry. Sends go through `bridge.send_user_turn`.
+
+## My Day tabs
+
+My Day has **Briefing** (default, with the reply bar) and **Sticky notes** tabs. The notes tab reads its own list through `ListStickyNotes`, so a missing or failed briefing never blocks notes, and a notes failure never blanks the briefing. Source: `sticky_notes.rs` (state, IO, editor), `sticky_notes/view.rs`, `folding.rs`, `adapters.rs`.
+
+- **Reads.** One list read is in flight. A request during a read sets one dirty flag, and one re-read runs after completion. Deselecting the tab clears the dirty flag; reselecting reads again.
+- **Epoch.** A successful write or a not-found result advances the read epoch before refresh. A read publishes only while its epoch is current, so a stale list never overwrites a newer one.
+- **Triggers.** `StickyNotesChanged` refreshes notes only. `Lagged` refreshes both. `MyDay::reopen`, called by the overlay manager when My Day is shown again, refreshes the briefing and, when the notes tab is selected, the notes. Reopen and the bus watch are separate paths.
+- **Editing.** One editor (add or edit) and one delete confirmation at a time, with one write in flight. Save is disabled for blank text. Save, delete and not-found failures show inline and keep the draft. A failed list read shows a retry action.
+- **Folding.** Computed once per note when notes are read, never in `render`:
+
+```rust
+let fold_end = match fold_note(&note.markdown) {
+    NoteFold::Folded(excerpt) => Some(excerpt.len()),
+    NoteFold::Full => None,
+};
+// render, when not expanded: note.markdown.get(..fold_end)
+```
+
+  Parsing uses GFM plus math constructs. A note folds at the start of its third top-level block. It shows in full for two or fewer blocks, when any reference definition exists, on parse failure, or when a block has no position.
+- **Safe rendering.** Markdown images never resolve (`safe_image_source`). Links open only `http` and `https`, and only on explicit activation: left or middle click, keyboard, or a touch that is not a long press.
 
 ## Sonya briefing task
 

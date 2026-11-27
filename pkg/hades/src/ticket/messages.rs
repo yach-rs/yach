@@ -22,7 +22,7 @@ use super::read_model::{TicketDetail, TicketReadView};
 use super::record_levels::TicketRecordView;
 use super::session::{SessionDriver, SessionStageResolution};
 use super::types::{
-    BuildGrant, BuildRun, InteractiveConfig, MyWork, PublicationContext, PublicationPin, SequenceDefinition, StageIdentity,
+    BuildGrant, BuildResult, BuildRun, InteractiveConfig, MyWork, PublicationContext, PublicationPin, SequenceDefinition, StageIdentity,
     StageLaunch, Ticket, TicketError, TicketId, TicketState,
 };
 
@@ -212,6 +212,17 @@ pub enum TicketRequestPayload {
         workspace: PathBuf,
         log_dir: Option<String>,
     },
+    /// Wait for one of your phase's build runs to finish, up to 150 seconds. Returns its state, exit code, failure
+    /// category and the paths of its stdout and stderr logs, never their content; call again while it is running.
+    #[operation(name = "awaitBuildResult", kind = "query", response = BuildResultAwaitedOutput, response_variant = "BuildResultAwaited")]
+    AwaitBuildResult { run_id: Uuid },
+    /// An internal request bound to a verified caller's phase.
+    #[serde(skip)]
+    AttributedAwaitBuildResult {
+        run_id: Uuid,
+        ticket_id: TicketId,
+        stage_number: u32,
+    },
     #[privileged(reason = "Only the user may read private build output")]
     #[serde(skip)]
     ListBuildRuns { ticket_id: TicketId },
@@ -354,7 +365,7 @@ pub enum TicketRequestPayload {
 )]
 mod responses {
     use super::{
-        BTreeMap, BuildGrant, BuildRun, BuildStep, DiscussSessionId, FlowPermissionGrant, JoinOutcome, MyWork, PathBuf,
+        BTreeMap, BuildGrant, BuildResult, BuildRun, BuildStep, DiscussSessionId, FlowPermissionGrant, JoinOutcome, MyWork, PathBuf,
         PermissionSet, PublicationContext, SessionDriver, SessionStageResolution, StageLaunch, Ticket, TicketDetail,
         TicketId, TicketLandingCapture, TicketReadView, TicketRecordView, TicketState, Value,
     };
@@ -435,6 +446,9 @@ mod responses {
         },
         MyWorkFound {
             work: MyWork,
+        },
+        BuildResultAwaited {
+            result: BuildResult,
         },
         RemoteBuildAuthorized {
             build_name: String,
@@ -524,7 +538,7 @@ mod responses {
 
 pub use responses::{
     ArchivedTicketSessionsListedOutput, BuildGrantClearedOutput, BuildGrantSetOutput, BuildGrantsListedOutput,
-    BuildRunReadOutput, BuildRunsListedOutput, BuildStartedOutput, CapabilityAssignmentResolvedOutput,
+    BuildResultAwaitedOutput, BuildRunReadOutput, BuildRunsListedOutput, BuildStartedOutput, CapabilityAssignmentResolvedOutput,
     CapabilityAssignmentSetOutput, CapabilityReferencesSetOutput, CurrentGateTargetReadOutput,
     FlowPermissionGrantSetOutput, FlowPermissionGrantedOutput, FlowPermissionGrantsListedOutput,
     FlowPermissionWithheldOutput, GlobalCapabilityReferencesSetOutput, InteractiveFailureRecordedOutput,

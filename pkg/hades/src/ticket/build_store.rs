@@ -19,6 +19,9 @@ const GRANT_SET: &str = include_str!("queries/build_grant_set.sql");
 const GRANT_CLEAR: &str = include_str!("queries/build_grant_clear.sql");
 const GRANT_LIST: &str = include_str!("queries/build_grant_list.sql");
 
+/// Wakes everyone waiting on a run each time a run becomes terminal; waiters re-read their own run.
+pub(super) static RUN_FINISHED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
 impl BuildRunState {
     fn database_key(self) -> &'static str {
         match self {
@@ -168,7 +171,7 @@ pub(super) async fn finish(
 ) -> Result<bool, TicketStorageError> {
     let database = open_local_db(config_dir).await?;
     let connection = connect_database(&database).await?;
-    Ok(connection
+    let finished = connection
         .execute(
             RUN_FINISH,
             turso::params![
@@ -180,16 +183,24 @@ pub(super) async fn finish(
             ],
         )
         .await?
-        == 1)
+        == 1;
+    if finished {
+        RUN_FINISHED.notify_waiters();
+    }
+    Ok(finished)
 }
 
 /// Fail all running orphan runs after restart.
 pub(super) async fn reconcile_orphans(config_dir: &Path, finished_at: i64) -> Result<u64, TicketStorageError> {
     let database = open_local_db(config_dir).await?;
     let connection = connect_database(&database).await?;
-    Ok(connection
+    let failed = connection
         .execute(RECONCILE_ORPHANS, (finished_at,))
-        .await?)
+        .await?;
+    if failed > 0 {
+        RUN_FINISHED.notify_waiters();
+    }
+    Ok(failed)
 }
 
 /// Set a phase grant idempotently.

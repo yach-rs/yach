@@ -49,6 +49,10 @@ A build has no scope: it is linked to any number of projects like other Workshop
 
 The agent path takes no ticket or workspace. The ticket is resolved from the caller's verified identity.
 
+### Waiting for a result
+
+`awaitBuildResult { run_id }` is the agents' only read of a run; `ListBuildRuns` and `ReadBuildRun` stay user-only. Ticket's forwarder resolves the caller to its local phase, as `runBuild` does, and a run belonging to another ticket or phase answers `NotFound`. The wait runs off the mailbox: it answers as soon as the run is terminal, or after 150 seconds with state `running` so the call stays under the shortest provider tool-call limit, and the agent calls again. `build_store::finish` and orphan reconciliation wake waiters through `RUN_FINISHED`; nothing polls. The answer carries state, exit code, failure category and the two log paths from `build_log_paths`, never log content. Runs on a delegated stage's executor record no ticket, so their agents cannot await them yet.
+
 ### Grant rules (`build_grants.rs`)
 
 `grant_for` allows a run only when all hold:

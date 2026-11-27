@@ -185,7 +185,42 @@ async fn remote_correlation(
     found.ok_or(TicketError::BuildAttributionDenied)
 }
 
-/// Resolve build and `myWork` calls before the generated Ticket handler.
+/// The local ticket phase a verified session or running AgentNode works in.
+async fn local_phase(
+    projection: AuthProjection,
+    identity: &ServiceReader<dyn DiscussIdentityService>,
+    config: &Path,
+    context: &BusRpcContext,
+) -> Result<(TicketId, u32), TicketError> {
+    let service = identity.get().ok_or(TicketError::BuildAttributionDenied)?;
+    let resolved = service
+        .resolve_session_identity(ResolveSessionIdentityInput {
+            issuer: projection.issuer,
+            subject: projection.sub,
+        })
+        .await
+        .map_err(|_| TicketError::BuildAttributionDenied)?;
+    if let Some(node_id) = resolved.node_execution_id {
+        let correlation = correlate_agent_node(config, context, node_id)
+            .await?
+            .ok_or(TicketError::BuildAttributionDenied)?;
+        return Ok((correlation.ticket_id, correlation.stage_number));
+    }
+    match (SessionStore {
+        config_dir: config.to_path_buf(),
+    })
+    .resolve_stage(resolved.discuss_session_id)
+    .await?
+    {
+        SessionStageResolution::Resolved {
+            ticket_id,
+            stage_number,
+        } => Ok((ticket_id, stage_number)),
+        SessionStageResolution::Absent { .. } => Err(TicketError::BuildAttributionDenied),
+    }
+}
+
+/// Resolve build, `awaitBuildResult` and `myWork` calls before the generated Ticket handler.
 pub(super) async fn forward(
     mut requests: mpsc::Receiver<(TicketRequest, AuthProjection)>,
     forwarded: mpsc::Sender<(TicketRequest, AuthProjection)>,
@@ -270,6 +305,32 @@ pub(super) async fn forward(
                         Ok(payload) => {
                             let request = TicketRequest { payload, reply_to };
                             if let Err(error) = actor.send(request).await {
+                                let _ = error
+                                    .0
+                                    .reply_to
+                                    .send(Err(TicketError::BuildAttributionDenied));
+                            }
+                        }
+                        Err(error) => {
+                            let _ = reply_to.send(Err(error));
+                        }
+                    }
+                });
+            }
+            TicketRequestPayload::AwaitBuildResult { run_id } => {
+                let identity = identity.clone();
+                let actor = actor.clone();
+                let config = config.clone();
+                let context = context.clone();
+                tokio::spawn(async move {
+                    match local_phase(projection, &identity, &config, &context).await {
+                        Ok((ticket_id, stage_number)) => {
+                            let payload = TicketRequestPayload::AttributedAwaitBuildResult {
+                                run_id,
+                                ticket_id,
+                                stage_number,
+                            };
+                            if let Err(error) = actor.send(TicketRequest { payload, reply_to }).await {
                                 let _ = error
                                     .0
                                     .reply_to

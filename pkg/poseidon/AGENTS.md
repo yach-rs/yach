@@ -17,6 +17,7 @@ Owns the `yach` binary entry, desktop lifecycle, configuration-directory setup, 
 ## Configuration and logs
 
 - Use the OS configuration directory's `yach/` child by default, with `--config`/`YACH_CONFIG` overrides. Configuration, databases, and runtime state share that root; do not move existing files automatically.
+- Backend boot passes one configuration root as `config_dir`, `data_dir` and `cache_dir` in `BootDirectories` (see [`app.rs`](../hades/src/app.rs)). Keep the three equal so the Kea, Tyto, Coordination and Yach stores keep their existing paths; splitting them moves stores.
 - Register typed Config sections before backend startup. Backend sections live in `hades/src/utils/config.rs` and desktop settings in `zeus/src/settings.rs`. Persist preferences through Config, never parallel files or a frontend RPC context.
 - Install stdout tracing once before backend startup for all modes. Preserve INFO/verbose DEBUG and relevant dependency filters; do not add a second logger.
 - Use the shared `utils/error.rs::YachError` and typed conversions, not a new infrastructure-wide error enum.

@@ -9,7 +9,7 @@ references: []
 
 ## Status
 
-Designed, not built. The user selected **4B · Folded stack** on the Impeccable board and approved landing it on 2026-11-27.
+Implemented in source; not native-QA verified. Native GPUI behavior has not been live-checked. The user selected **4B · Folded stack** on the Impeccable board and approved landing it on 2026-11-27.
 
 ## Requirements
 

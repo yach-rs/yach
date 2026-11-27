@@ -15,6 +15,9 @@ Peer feature module for the user's own profile surfaces. It holds the Myself pag
 - **Briefing is read-only here.** My Day displays the saved `DayBriefing`. It does not generate one on open or launch. Replies continue the Sonya project's existing session through the shared bridge, and a harness-driven session is read-only.
 - **Local Sonya project.** Resolve it with `ensure_sonya_project`. Never use the adopted `UserState.sonya_project_id`.
 - **Bill art.** Scenes come from the stored `Bill` scene through `bill_art_path`. Do not choose scenes in the UI.
+- **Notes fold at read time.** Parse Markdown once when notes load and store the excerpt offset. Never parse or fold in `render`. See [my-profile](../../../../docs/engineering/architecture/my-profile.md#my-day-tabs).
+- **Notes read independently.** The notes tab keeps its own list state. Do not couple it to briefing loads, and do not let either tab's failure blank the other.
+- **Safe Markdown only.** Notes never load images and open only `http`/`https` links on explicit activation. Do not add other schemes or image loading without review.
 - **Approve re-checks.** Approve in My Day re-reads the ticket and proceeds only when the saved execution still matches the current stage.
 
 Follow [root rules](../../../../AGENTS.md) and [application UI rules](../application/AGENTS.md).

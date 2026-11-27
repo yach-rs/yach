@@ -59,4 +59,4 @@ What we build technically, and who owns it. Each build PRD carries its release r
 - Extend typed broadcasts and runtime-owned bridges for live ticket and execution snapshots, lifecycle observations and pending decisions, with bounded retention and explicit lag handling; exact types are open.
 - Connect the project and ticket screens to live state and their Discuss sessions; add configuration for approved machines, capabilities, workspaces and gate choices as the contracts become clear.
 - Extend Aves Flow and Auth, and Corv Discuss, only after verifying their current APIs and keeping their ownership boundaries.
-- Yach's application database is `<config_dir>/yach.db` (1001 Application readiness); every numbered migration lives in `pkg/migrations/` and runs from the single queue in `utils/migrations.rs`.
+- Yach's application database is `<data_dir>/yach.db` (1001 Application readiness); every numbered migration lives in `pkg/migrations/` and runs from the single queue in `utils/migrations.rs`.

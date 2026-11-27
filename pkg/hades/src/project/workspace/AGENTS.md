@@ -38,6 +38,17 @@ Production SQL lives in `queries/*.sql` and is bound to module-level constants w
 - Landing and release logic belongs in `hook_landing.rs` and `hook_release.rs`, not `hook.rs`. Hook tests stay under `hook/tests.rs`.
 - Every production file in this scope stays within the root 1,500-line hard cap. Move code into a peer file before crossing it, and do not widen visibility to do so.
 
+## Managed execution parent
+
+The managed execution parent is the `parent` field of the Config section `execution_workspace`. The section value is the JSON object `{ "parent": "/absolute/path/to/executions" }`, saved through Config's section API. The on-disk file format of Config sections was not verified here; `grep` of the Aves config crate found no TOML key for this section.
+
+- Unset means `<data_dir>/flows/executions`.
+- The parent is read once at boot, before the runtime starts. It must be absolute, is created if missing, and is canonicalized. A relative value fails startup with `JobRecordPathInvalid`.
+- A created root's `managed_parent` is recorded in its root record at takeoff. Later decisions use that recorded parent, not a changed setting.
+- The only managed root is the exact direct child `<parent>/<execution_id>`. The parent must not overlap the project root in either direction, and symlinks are refused.
+- A root without a recorded parent (legacy) is refused for destructive work.
+- Cleanup runs through `cleanup_execution_workspace` for discard, release and retry. Explicit, borrowed and Flow-owned roots keep their existing paths.
+
 ## Gotchas
 
 - **jj-lib 0.47.1 API names.** The pinned version uses `tree.tree_ids_and_labels()` for tree comparison and requires `tx.repo_mut().rebase_descendants().await` before `tx.commit(...)` — skipping the rebase leaves descendant rewrites unsettled in the op log.

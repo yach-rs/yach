@@ -26,7 +26,7 @@ Project owns the configuration directory and jj settings used by its commit-back
 
 - `CommitBackEmpty` — no execution ids supplied.
 - `CommitBackDuplicate` — a repeated execution id in the list.
-- `CommitBackReleased` — the archive directory under `<config_dir>/work/<execution_id>/` is missing or the durable row is gone.
+- `CommitBackReleased` — the archive directory under `<data_dir>/work/<execution_id>/` is missing or the durable row is gone.
 - `JobRecordIncompleteMarker` — the `job_records` row exists but `landing_marker != 1` (a row at marker `0` can only come from outside `land`).
 - `CommitBackRecordInvalid` — the record's `record_location` does not match the expected canonical path, or the Parquet schema is wrong.
 - `CommitBackNoWork` — `work_state_id` is null, meaning the job landed without a work identity (aborted run).
@@ -84,7 +84,7 @@ The ref name defaults to `yach/commit-back/<id>`, where `<id>` is the ASCII-hex 
 
 ## Retention bound
 
-Commit-back is possible only while the archive directory under `<config_dir>/work/<execution_id>/` and the durable `job_records` row both exist. `FlowAppWorkspaceHook::release_artifacts` deletes both at Flow's retention cleanup. After release, `load_validated_jobs` returns `CommitBackReleased`. There is no separate marker and no crash guard: release is idempotent and already-gone counts as success. Deregistering a linked worktree does not affect this: archived `.jj` backends point at the project's main Git directory.
+Commit-back is possible only while the archive directory under `<data_dir>/work/<execution_id>/` and the durable `job_records` row both exist. `FlowAppWorkspaceHook::release_artifacts` deletes both at Flow's retention cleanup. After release, `load_validated_jobs` returns `CommitBackReleased`. There is no separate marker and no crash guard: release is idempotent and already-gone counts as success. Deregistering a linked worktree does not affect this: archived `.jj` backends point at the project's main Git directory.
 
 ## Reachability
 

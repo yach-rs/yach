@@ -214,6 +214,14 @@ Yach keeps its settings in its own `yach/` folder. To run a separate copy, point
 
 Or set `YACH_CONFIG=<dir>`.
 
+Durable data (database, logs, job records, workspaces) lives in `<OS data dir>/me.yach` by default. To choose another location, use `--data-dir`:
+
+```sh
+./target/release/yach --data-dir <separate-directory>
+```
+
+Cache is kept in the OS cache folder. Configuration and data are independent. Each data folder runs one Yach at a time, and a second launch on it activates or exits. Add `--log-file` to write a daily-rotated `yach.log` under the data folder.
+
 ## Quick start
 
 1. Install a supported coding agent, such as [OpenCode](https://opencode.ai), so you can run it from your terminal.

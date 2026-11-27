@@ -2,7 +2,7 @@
 title: Application Database
 description: Shared SQLite storage in yach.db, with owner-local migrations, a path-keyed connection cache, and startup and shutdown maintenance.
 type: architecture
-updated: 2026-11-23
+updated: 2026-11-27
 references:
   - pkg/hades/src/utils/database.rs
   - pkg/hades/src/utils/migrations.rs
@@ -21,7 +21,7 @@ references:
   - pkg/hades/src/app.rs
 ---
 
-Yach keeps one SQLite database per configuration directory, `<config_dir>/yach.db`, shared by every Yach-owned domain through a path-keyed cache. The Aves database helpers (`connect_database`, `MigrationRunner`, `maintain_database`) are reused unchanged.
+Yach keeps one SQLite database per data directory, `<data_dir>/yach.db`, shared by every Yach-owned domain through a path-keyed cache. The data root defaults to `<OS data dir>/me.yach` and is overridden by `--data-dir`. Configuration (Config sections) stays under the configuration root, and disposable cache content lives under `<cache_dir>/<data-key>/`, where `<data-key>` is a blake3 hash of the canonical data root. The Aves database helpers (`connect_database`, `MigrationRunner`, `maintain_database`) are reused unchanged.
 
 ## Migration queue
 
@@ -57,4 +57,4 @@ Production SQL lives in owner-local `queries/*.sql` assets bound to named module
 
 ## Concurrency
 
-`open_local_db` opens the database with `DatabaseConcurrency::MultiProcessWal` in production and `DatabaseConcurrency::SingleProcess` under `cfg(test)`. The path-keyed `LOCAL_DATABASES` cache reuses one `Database` handle per configuration directory; tests additionally prune entries whose parent directory no longer exists.
+`open_local_db` opens the database with `DatabaseConcurrency::MultiProcessWal` in production and `DatabaseConcurrency::SingleProcess` under `cfg(test)`. The path-keyed `LOCAL_DATABASES` cache reuses one `Database` handle per data directory; tests additionally prune entries whose parent directory no longer exists.

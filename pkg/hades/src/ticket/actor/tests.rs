@@ -315,7 +315,11 @@ async fn my_work_resolves_the_verified_session_never_caller_ids() {
     let session = DiscussSessionId::new();
     connection.execute("INSERT INTO ticket_interactive_sessions (ticket_id, stage_number, session_id, execution_id, execution_root) VALUES ('ticket-1', 1, ?1, 'execution', '')", (session.to_string(),)).await.unwrap();
 
-    let identity = |session| ServiceReader::from_published_test_service(Arc::new(MyWorkIdentity { session }) as Arc<dyn corv::DiscussIdentityService>);
+    let identity = |session| {
+        ServiceReader::from_published_test_service(
+            Arc::new(MyWorkIdentity { session }) as Arc<dyn corv::DiscussIdentityService>
+        )
+    };
     let caller = attribute(my_work_projection(), &identity(Some(session)), dir.path().to_path_buf())
         .await
         .unwrap();

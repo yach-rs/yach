@@ -52,7 +52,7 @@ The record is written by the landing ceremony from the execution's own workspace
 - `scope` — JSON array of paths.
 - Capture status and absence reason; canvas scripts, slot schemas, ticket values, project and ticket IDs, stage number, project schema revision, and ticket shape where available.
 
-Compression is Zstd. File layout: `<config_dir>/job_records/<id>.parquet`, where `<id>` is the ASCII-hex encoding of `execution_id.to_string()`.
+Compression is Zstd. File layout: `<data_dir>/job_records/<id>.parquet`, where `<id>` is the ASCII-hex encoding of `execution_id.to_string()`.
 
 ## Agent identity
 

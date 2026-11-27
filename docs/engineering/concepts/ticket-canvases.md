@@ -27,7 +27,7 @@ references:
   - pkg/migrations/0111_ticket_tags.sql
 ---
 
-Project **Now** and the four project flyover bodies are agent-authored Rhai scripts that produce a tree of themed Yach blocks. Ticket **Flows** and **Context**, the project's Changes, Machines, Network and Manage surfaces, and the flyover frame are native. Scripts cannot select colours, fonts or pixel sizes. The engine (`project/canvas/engine.rs`) is a raw `rhai::Engine` with no host I/O: only registered builders plus Rhai built-ins.
+Project **Now** and the four project flyover bodies are agent-authored Rhai scripts that produce a tree of themed Yach blocks. Ticket **Flows** and **Context**, the project's Changes, Machines, Network and Manage surfaces, and the flyover frame are native. Scripts cannot select colours, fonts or pixel sizes. The engine (`project/canvas/engine.rs`) is built with `Engine::new`, then limited: modules are disabled and script print and debug output is discarded. Callable functions are the registered builders, the functions the engine reports in its metadata at construction, and functions the script defines. Any other call, and any module-qualified call, is refused as `UnknownFunction` at upload. Operators are not checked by this allowlist.
 
 ## Script layers and versions
 
@@ -47,7 +47,7 @@ Project **Now** and the four project flyover bodies are agent-authored Rhai scri
 
 `check_script_set` compiles each script, evaluates it against representative builtins, validates every returned block and every slot value against its schema, and refuses with the exact representative context. It is a bounded structural check; it does not prove later real inputs work.
 
-Rhai bounds: source ≤ 65,536 bytes (checked before compilation); 10,000 operations; 32 call levels; expression depth 64/32; 1,024 array and map entries; 64 KiB strings; 256 variables; 128 functions; zero modules; no `in` or `contains` (the AST checker rejects both).
+Rhai bounds: source ≤ 65,536 bytes (checked before compilation); 10,000 operations; 32 call levels; expression depth 64/32; 1,024 array and map entries; 64 KiB strings; 256 variables; 128 functions; zero modules.
 
 ## Block types and validation
 
@@ -76,7 +76,7 @@ After placement, `diagram.rs::coverage` checks one placement per authored node (
 - Fonts: rasterization uses an in-memory font database from the bundled font bytes. Measurement uses the renderer's vendored metrics. No system fonts are loaded.
 - Cache (`render.rs`): per view, at most 32 entries (`MERMAID_MAX_ENTRIES`, counting queued, ready and failed entries) and 32 MiB of raster bytes (`MERMAID_MAX_BYTES`). One job runs at a time. A lookup while the slot is busy returns pending; a later lookup starts the next job, so completion order is not guaranteed. Eviction is least-recently-used over entries the current evaluation did not use, and never removes queued entries. If no entry is evictable, the block reports a budget failure rather than evicting visible content.
 - Raster: at most 4096 pixels per side and 2,097,152 pixels total; an overflow is a named oversize or budget failure. The cache clears when the script changes.
-- Environment and disk: the raster path reads no font files from disk, and Yach does not set or clear environment variables. The `merman` and `merman-render` 0.7.0 dependencies are a user-accepted exception: they are not audited for environment or debug-trace access, so do not claim that they read no environment variables or write no traces.
+- Environment and disk: the raster path reads no font files from disk, and Yach sets or clears no environment variables. The `merman` and `merman-render` 0.7.0 dependencies are a user-accepted exception: they read `MERMAN_PARSE_TIMING`, layout and render timing settings, and `MERMAN_DISABLE_ROOT_VIEWPORT_OVERRIDES`; `MERMAN_TRACE_FLOWCHART_EDGE` and `MERMAN_TRACE_FLOWCHART_EDGE_OUT` can write a trace when configured. Do not claim the Mermaid path reads no environment variables or writes no traces.
 
 ## Ticket tags and refresh
 

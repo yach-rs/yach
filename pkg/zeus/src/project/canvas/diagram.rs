@@ -59,7 +59,11 @@ pub(super) fn render_graph(
     let (halo_x, halo_y) = if vertical { (12.0, 36.0) } else { (36.0, 12.0) };
     let text_style = window.text_style();
     let font_size = text_style.font_size.to_pixels(window.rem_size());
-    let line_height = window.pixel_snap(text_style.line_height.to_pixels(font_size.into(), window.rem_size()));
+    let line_height = window.pixel_snap(
+        text_style
+            .line_height
+            .to_pixels(font_size.into(), window.rem_size()),
+    );
     let padding = rems(0.75).to_pixels(window.rem_size());
     let inset = padding + px(1.0);
     let mut sizes = Vec::with_capacity(nodes.len());
@@ -79,7 +83,10 @@ pub(super) fn render_graph(
                     .into_any_element();
             }
         };
-        let text_height: f32 = lines.iter().map(|line| f32::from(line.size(line_height).height)).sum();
+        let text_height: f32 = lines
+            .iter()
+            .map(|line| f32::from(line.size(line_height).height))
+            .sum();
         sizes.push(NodeSize {
             width: NODE_WIDTH,
             height: NODE_HEIGHT.max(text_height + f32::from(inset * 2.0)),
@@ -164,7 +171,13 @@ pub(super) fn render_graph(
             .border_color(border)
             .rounded(px(4.0))
             .bg(background)
-            .child(div().w_full().min_w_0().whitespace_normal().child(node.label));
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .child(node.label),
+            );
         if let Some(reason) = reason {
             card = card
                 .text_color(muted)

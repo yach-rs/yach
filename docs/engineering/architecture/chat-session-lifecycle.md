@@ -114,10 +114,10 @@ Yach renders these facts only. `ChatPage::render_launch_limitations` returns not
 - Standalone chat places the icon beside the session title. Embedded chat places it in the row above the transcript; a read-only embedded session shows the icon without mutable controls.
 - The disclosure is not an OS sandbox, permission gateway or enforcement surface. The catalog text says it describes launch settings only.
 
-To inspect stored facts, point `YACH_CONFIG` at the profile's configuration directory:
+To inspect stored facts, open the Discuss store in the profile's data directory (default `<OS data dir>/me.yach`, or the `--data-dir` the profile was launched with). `--data-dir` has no environment variable, so substitute the path directly:
 
 ```bash
-sqlite3 "${YACH_CONFIG:?Set YACH_CONFIG to the configuration directory of the Yach profile}/discuss.db" \
+sqlite3 "<data-dir>/discuss.db" \
   "select discuss_session_id, launch_limitations_json from discuss_sessions
    where launch_limitations_json is not null;"
 ```

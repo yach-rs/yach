@@ -27,7 +27,7 @@ references:
 | `checkpoint` | At start and at every transition. Returns `FlowAppCheckpoint`. | If there is no intent, returns `Flow`. Otherwise runs `checkpoint_jj`, writes the change and commit ids to `workspace_checkpoints`, returns `App` so Flow captures none of its own. |
 | `restore` | At restart, after Flow re-materializes its fresh inputs. | Reloads the root and last checkpoint, re-runs `takeoff_jj` against the saved commit so the working copy matches the app-owned snapshot. |
 | `landing` | After the durable terminal snapshot, before terminal history, for every outcome. | On abort, discards the workspace and writes the job record with `work: None`; otherwise archives the landing and writes the record with the full `WorkIdentity`. |
-| `release_artifacts` | At retention cleanup. | Deletes the job record, the checkpoint row, releases root records, and removes `<config_dir>/work/<execution_id>`. Deregisters the linked worktree when a root record exists. Idempotent. |
+| `release_artifacts` | At retention cleanup. | Deletes the job record, the checkpoint row, releases root records, and removes `<data_dir>/work/<execution_id>`. Deregisters the linked worktree when a root record exists. Idempotent. |
 
 ## Context types
 

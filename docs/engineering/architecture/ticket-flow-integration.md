@@ -43,7 +43,7 @@ Ticket persists the child's `FlowId(Uuid::new_v4())` in `prepare_child` (`pkg/ha
 
 `landing_inner` in `pkg/hades/src/project/workspace/hook.rs` only records the first terminal evidence, begins the durable landing row, and — for a delegated execution — adopts the terminal result and hands it to the delegated-result channel. It never archives, discards, or writes a job record.
 
-The archive-or-discard decision belongs to the ceremony, in `decide_landing`: for a **Discarded** decision the execution workspace and checkpoint are removed; for an **Accepted** decision the jj work identity is frozen, the workspace and its caches are archived under `<config_dir>/work/<execution_id>/`, and the Parquet record is written with that identity. A gate-review intent is excluded from both: a reviewer is not landing the stage's work.
+The archive-or-discard decision belongs to the ceremony, in `decide_landing`: for a **Discarded** decision the execution workspace and checkpoint are removed; for an **Accepted** decision the jj work identity is frozen, the workspace and its caches are archived under `<data_dir>/work/<execution_id>/`, and the Parquet record is written with that identity. A gate-review intent is excluded from both: a reviewer is not landing the stage's work.
 
 ## Dispatch spawns outside Ticket mailbox
 

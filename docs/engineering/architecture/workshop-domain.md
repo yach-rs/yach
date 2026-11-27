@@ -2,7 +2,7 @@
 title: Workshop Domain
 description: Yach bus domain for the user's personal Work lab; five rooms, one researcher each, trials, immutable revisions, and linked application into projects.
 type: architecture
-updated: 2026-11-26
+updated: 2026-11-27
 references:
   - pkg/hades/src/workshop/domain.rs
   - pkg/hades/src/workshop/handle.rs
@@ -51,7 +51,7 @@ Payloads are versioned (`RoomPayload`, `ROOM_PAYLOAD_VERSION = 1`); a missing or
 Inspect in the order `domain.rs` → `handle.rs` → `messages.rs` → `types.rs` → `actor.rs` → other files → `mod.rs`.
 
 - Registration (`backend.rs` `domains()`): listed after the Project, Ticket, Gate, User, Enclave and Publishing domains and before the Flow domain, which must be last. Published to agents as `yach workshop`. Excluded from remote operations: `remote_operations()` returns no operations for the `workshop` route.
-- `domain.rs`: `aves::domain!` identity (`target = "workshop"`), the public request set, the `WorkshopSudoService` privileged set, and the outbound broadcasts (`TrialsChanged`, `WorkChanged`, `LinksChanged`, `SuggestionsChanged`, `DraftsChanged`). Construction requires the `ConfigDirectory` input and reads the User, Project and Discuss identity services.
+- `domain.rs`: `aves::domain!` identity (`target = "workshop"`), the public request set, the `WorkshopSudoService` privileged set, and the outbound broadcasts (`TrialsChanged`, `WorkChanged`, `LinksChanged`, `SuggestionsChanged`, `DraftsChanged`). Construction reads the boot directories (`ProfileRoots`: data and cache roots) and the User, Project and Discuss identity services.
 - `handle.rs`: starts the observer, actor and forwarder tasks in that order.
 - `forwarder.rs`: the identity gate for agent submissions (below).
 - `actor.rs`, with `trials*.rs`, `apply*.rs`, `links.rs`, `project_patch.rs`, `bill_*.rs`, `observer.rs`: behaviour, implemented as `impl Actor` methods.

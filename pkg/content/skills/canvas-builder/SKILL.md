@@ -29,7 +29,7 @@ Project scripts receive `project`, not `ticket`. Fields include `project_id`, `p
 
 Machine facts include `machine_status`, `root_status`, `peers`, `stage_placements`, `delivery`, and `known_user_key`. Optional values serialize as `()` when unavailable. `peers` lists admitted machine keys and `liveness` is `unavailable`, not an online claim. A stage placement's `machine_key` is `()` for its local default; an unavailable placement list is `()`, not empty. `delivery.network` and `delivery.pusher` repeat readiness evidence, not configured ports. `known_user_key` is only the user's root public key when known. Inspect `root_status.state` to distinguish `rootless` from `locked`; an unavailable `root_status` is neither. Task placement, Sonya keys and peer working directories are not supplied.
 
-The restricted engine starts with `Engine::new_raw`: use registered functions below, Rhai language constructs and functions you define yourself. Do not assume standard-library helpers, modules, filesystem access, or network access. Calls to unregistered functions are refused. Scripts are bounded by source, operation, nesting and collection limits.
+The engine is built with `Engine::new` and then limited: modules are disabled, and script print and debug output is discarded. Callable functions are the registered builders below, the functions the engine reports in its metadata, and functions your script defines. Any other call, and any module-qualified call, is refused at upload. Do not assume a particular standard-library helper exists; the upload result states what is refused. Scripts are bounded by source, operation, nesting and collection limits.
 
 ## Registered constructors
 
@@ -136,7 +136,7 @@ canvas([
 Why it is written this way:
 
 - `ticket.closedAt` is always present in the map and is `()` while the ticket is open, so the `state.closed` lookup runs only for closed tickets.
-- The inner loop over `ticket.tags` is the membership test; the raw engine has no `in` or `contains` support.
+- The inner loop over `ticket.tags` checks each tag explicitly; it is the membership test written out as a loop.
 - The `tagged` flag makes the count at most one per ticket.
 - The label is built once and used in both the Mermaid block and the graph node, so the two counts match.
 

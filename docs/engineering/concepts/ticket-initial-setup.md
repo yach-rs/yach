@@ -31,7 +31,8 @@ Yach's first-launch state is a real 1002 scaffold: empty dashboard (real ticket 
 
 ## Fresh-profile boot
 
-- **Config root** resolved by `application_runtime::setup_config`: `--config <dir>` > `YACH_CONFIG` > `<OS config dir>/yach/`. Independent — no migration from other apps.
+- **Config root** resolved by `setup_config` in `pkg/poseidon/src/desktop/application.rs`: `--config <dir>` > `YACH_CONFIG` > `<OS config dir>/yach/`. Independent — no migration from other apps.
+- **Data root** resolved in the same launch: `--data-dir <dir>` > `<OS data dir>/me.yach`. It holds `yach.db`, logs (with `--log-file`), job records, archives and vault indexes. The cache root is `<OS cache dir>/me.yach`. Each data root admits one running Yach.
 - **Database** (`yach.db`) created by `apply_all_migrations` (the ordered migration queue in `pkg/hades/src/utils/migrations.rs`, tracked in `__yach_migrations`). Key Ticket tables: `ticket_interactive_sessions`, `ticket_stage_launches`, `ticket_stage_sequence_state`. See [Ticket domain](../architecture/ticket-domain.md) for the persistence summary.
 - **Appearance default**: `kit_dark` theme, `readable` typography pairing (Lora / Nunito / Source Code Pro). The legacy `"default"` pairing id maps to Literata/Geist for saved configs.
 - **Config sections** registered on startup: `desktop`, `ticket_capabilities`, `continue_in`, `terminal`, `record_retention`, `chat_provider`, `appearance`, `assistant_reading`, `keybinding_overrides`, `shell_state`. The `discuss` section is read and written on demand by Settings → Discuss, not registered at boot.

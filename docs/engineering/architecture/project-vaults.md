@@ -46,7 +46,7 @@ Project browsing searches the selected Project or Personal vault. Workshop searc
 - **Bind, startup and root change**: Yach records registration metadata only (the configured root in `projects.vault_root`). No index is built.
 - **First access**: a registered named vault's runtime opens lazily on its first named operation. The full-text engine opens separately, only on the first full-text query (`full_text.rs`). Full-text change reports that arrive before that engine opens are dropped; the reconcile at open covers them.
 - **Browsing never creates directories**: a missing docs root is reported as missing, not created. `resolve_root` (`project/vaults.rs`) does not call `create_dir`.
-- **Unregister**: `unregister_project_vault` unregisters the vault and removes its cached search index under `<config>/vault-search/`. It does not edit or delete note files in the project's docs root.
+- **Unregister**: `unregister_project_vault` unregisters the vault and removes its cached search index under `<data_dir>/vault-search/<hash16>` (the Kea index stays under the data root; it is not a cache). It does not edit or delete note files in the project's docs root.
 
 ## Registration
 

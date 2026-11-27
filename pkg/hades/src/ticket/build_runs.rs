@@ -26,8 +26,8 @@ use super::messages::{TicketBroadcast, TicketRequest, TicketRequestPayload, Tick
 use super::placement;
 use super::shape;
 use super::types::{
-    BuildFailure, BuildResult, BuildRun, BuildRunState, ChildSource, EntryStatus, ProjectId, SequenceDefinition, Ticket,
-    TicketError, TicketId, TicketState, build_log_paths,
+    BuildFailure, BuildResult, BuildRun, BuildRunState, ChildSource, EntryStatus, ProjectId, SequenceDefinition,
+    Ticket, TicketError, TicketId, TicketState, build_log_paths,
 };
 
 /// How long `awaitBuildResult` waits before answering that a run is still going; under the shortest provider
@@ -116,10 +116,11 @@ impl Actor {
                     finished.as_mut().enable();
                     let run = build_store::get(&config, run_id)
                         .await?
-                        .filter(|run| run.ticket_id.as_ref() == Some(&ticket_id) && run.stage_number == Some(stage_number))
+                        .filter(|run| {
+                            run.ticket_id.as_ref() == Some(&ticket_id) && run.stage_number == Some(stage_number)
+                        })
                         .ok_or(TicketError::NotFound)?;
-                    if run.state != BuildRunState::Running
-                        || tokio::time::timeout_at(deadline, finished).await.is_err()
+                    if run.state != BuildRunState::Running || tokio::time::timeout_at(deadline, finished).await.is_err()
                     {
                         break run;
                     }

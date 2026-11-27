@@ -221,12 +221,8 @@ pub(super) fn rasterize_mermaid(
     let measurer = Arc::new(VendoredFontMetricsTextMeasurer::default());
     let options = LayoutOptions::default().with_text_measurer(measurer.clone());
     let layout = layout_parsed(&parsed, &options).map_err(|_| MermaidFailure::Rasterization)?;
-    let svg = render_layouted_svg(
-        &layout,
-        measurer.as_ref(),
-        &SvgRenderOptions::default(),
-    )
-    .map_err(|_| MermaidFailure::Svg)?;
+    let svg = render_layouted_svg(&layout, measurer.as_ref(), &SvgRenderOptions::default())
+        .map_err(|_| MermaidFailure::Svg)?;
     screen_svg(&svg)?;
 
     let options = Options {
@@ -242,11 +238,7 @@ pub(super) fn rasterize_mermaid(
     let size = tree.size();
     let (width, height, scale) = raster_size(size.width(), size.height(), target_width)?;
     let mut pixmap = Pixmap::new(width, height).ok_or(MermaidFailure::Rasterization)?;
-    render_svg(
-        &tree,
-        Transform::from_scale(scale, scale),
-        &mut pixmap.as_mut(),
-    );
+    render_svg(&tree, Transform::from_scale(scale, scale), &mut pixmap.as_mut());
     let mut data = pixmap.take();
     swap_rgba_pa_to_bgra(&mut data);
     let image = RgbaImage::from_raw(width, height, data).ok_or(MermaidFailure::Rasterization)?;
@@ -403,9 +395,7 @@ mod tests {
             ("graph LR\nA-->B\nstyle A fill:red", MermaidFailure::Construct),
             ("graph LR\nA-->B\nclick A callback", MermaidFailure::Construct),
         ] {
-            assert!(
-                matches!(rasterize_mermaid(source, &theme(), 400, &fonts), Err(actual) if actual == expected)
-            );
+            assert!(matches!(rasterize_mermaid(source, &theme(), 400, &fonts), Err(actual) if actual == expected));
         }
     }
 

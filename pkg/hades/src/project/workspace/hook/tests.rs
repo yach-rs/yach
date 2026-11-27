@@ -453,6 +453,7 @@ async fn landing_refuses_a_recorded_project_root_before_discard() {
             kind: RootKind::FreshCheckout,
             project_root: project_root.clone(),
             mount_point: project_root.clone(),
+            managed_parent: None,
             commit_id: "commit".into(),
             scope: Vec::new(),
         })
@@ -502,9 +503,12 @@ async fn discarded_landing_fixture() -> (TempDir, FlowId, FlowExecutionId, PathB
     let flow = FlowId(Uuid::new_v4());
     let execution = FlowExecutionId(Uuid::new_v4());
     let project_root = temp.path().join("project");
-    let execution_root = temp.path().join("run");
+    let execution_root = temp
+        .path()
+        .join("flows/executions")
+        .join(execution.to_string());
     fs::create_dir(&project_root).unwrap();
-    fs::create_dir(&execution_root).unwrap();
+    fs::create_dir_all(&execution_root).unwrap();
     WorkspaceIntent::save(
         temp.path(),
         WorkspaceIntent {
@@ -532,6 +536,7 @@ async fn discarded_landing_fixture() -> (TempDir, FlowId, FlowExecutionId, PathB
             kind: RootKind::FreshCheckout,
             project_root,
             mount_point: execution_root.clone(),
+            managed_parent: Some(execution_root.parent().unwrap().canonicalize().unwrap()),
             commit_id: "commit".into(),
             scope: Vec::new(),
         })
@@ -864,14 +869,18 @@ async fn accepted_worker_creates_stage_ref_after_publication_retry_and_successor
         )
         .await
         .unwrap();
+    let next_execution = FlowExecutionId(Uuid::new_v4());
     let next = FlowAppHookContext {
-        execution_id: FlowExecutionId(Uuid::new_v4()),
+        execution_id: next_execution,
         flow_id: FlowId(Uuid::new_v4()),
         definition_revision: 1,
-        execution_root: temp.path().join("next-run"),
+        execution_root: temp
+            .path()
+            .join("flows/executions")
+            .join(next_execution.to_string()),
         invocation_kind: FlowInvocationKind::Manual,
     };
-    fs::create_dir(&next.execution_root).unwrap();
+    fs::create_dir_all(&next.execution_root).unwrap();
     WorkspaceIntent::save(
         temp.path(),
         WorkspaceIntent {
@@ -1053,12 +1062,16 @@ async fn workspace_fixture() -> (TempDir, PathBuf, FlowAppHookContext, YachWorks
     let temp = TempDir::new().unwrap();
     apply_all_migrations(temp.path()).await.unwrap();
     let project_root = temp.path().join("project");
-    let execution_root = temp.path().join("run");
+    let execution_id = FlowExecutionId(Uuid::new_v4());
+    let execution_root = temp
+        .path()
+        .join("flows/executions")
+        .join(execution_id.to_string());
     fs::create_dir_all(&project_root).unwrap();
     fs::create_dir_all(&execution_root).unwrap();
     let project_commit = project(&project_root);
     let context = FlowAppHookContext {
-        execution_id: FlowExecutionId(Uuid::new_v4()),
+        execution_id,
         flow_id: FlowId(Uuid::new_v4()),
         definition_revision: 1,
         execution_root: execution_root.clone(),
@@ -1406,12 +1419,16 @@ async fn takeoff_notifies_project_after_root_is_durable() {
     let temp = TempDir::new().unwrap();
     apply_all_migrations(temp.path()).await.unwrap();
     let project_root = temp.path().join("project");
-    let execution_root = temp.path().join("run");
+    let execution_id = FlowExecutionId(Uuid::new_v4());
+    let execution_root = temp
+        .path()
+        .join("flows/executions")
+        .join(execution_id.to_string());
     fs::create_dir_all(&project_root).unwrap();
     fs::create_dir_all(&execution_root).unwrap();
     project(&project_root);
     let context = FlowAppHookContext {
-        execution_id: FlowExecutionId(Uuid::new_v4()),
+        execution_id,
         flow_id: FlowId(Uuid::new_v4()),
         definition_revision: 1,
         execution_root: execution_root.clone(),
@@ -1494,7 +1511,11 @@ async fn release_after_landing_is_repeatable_and_removes_archive_record_and_root
     let temp = TempDir::new().unwrap();
     apply_all_migrations(temp.path()).await.unwrap();
     let project_root = temp.path().join("project");
-    let execution_root = temp.path().join("run");
+    let execution_id = FlowExecutionId(Uuid::new_v4());
+    let execution_root = temp
+        .path()
+        .join("flows/executions")
+        .join(execution_id.to_string());
     fs::create_dir_all(&project_root).unwrap();
     fs::create_dir_all(&execution_root).unwrap();
     let project_commit = project(&project_root);
@@ -1514,7 +1535,6 @@ async fn release_after_landing_is_repeatable_and_removes_archive_record_and_root
     let initial_index = fs::read(project_root.join(".git/index")).unwrap();
     let initial_config = fs::read(project_root.join(".git/config")).unwrap();
     let flow_id = FlowId(Uuid::new_v4());
-    let execution_id = FlowExecutionId(Uuid::new_v4());
     let context = FlowAppHookContext {
         execution_id,
         flow_id,
@@ -1809,18 +1829,10 @@ async fn release_rejects_project_or_unconfined_session_roots() {
         .await
         .unwrap();
     root.mount_point = project.canonicalize().unwrap();
-    assert!(
-        validate_release_root(temp.path(), &project, &root)
-            .await
-            .is_err()
-    );
+    assert!(validate_release_root(&project, &root).await.is_err());
     let outside = TempDir::new().unwrap();
     root.mount_point = outside.path().canonicalize().unwrap();
-    assert!(
-        validate_release_root(temp.path(), outside.path(), &root)
-            .await
-            .is_err()
-    );
+    assert!(validate_release_root(outside.path(), &root).await.is_err());
     assert!(project.join("src/main.rs").exists());
 }
 

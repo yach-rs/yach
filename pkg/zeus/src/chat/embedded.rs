@@ -1,7 +1,5 @@
 //! The inputs a page needs to embed a chat bound to an existing session (the Manage tabs).
 
-use std::path::PathBuf;
-
 use corv::DiscussSessionId;
 use gpui::{App, AppContext as _, Entity, Window};
 use tokio::sync::watch;
@@ -16,7 +14,6 @@ use hermes::DiscussBridge;
 pub(crate) struct EmbeddedChatInputs {
     pub(crate) bridge: DiscussBridge,
     pub(crate) reading: watch::Receiver<AssistantReadingSettings>,
-    pub(crate) config_dir: PathBuf,
 }
 
 impl EmbeddedChatInputs {

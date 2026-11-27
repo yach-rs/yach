@@ -38,13 +38,16 @@ use hades::utils::error::YachError;
 pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Commands>,
-    /// Use a specific Yach configuration and data directory.
+    /// Use a specific Yach configuration directory.
     #[arg(long, short, global = true, env = "YACH_CONFIG", help = labels::CONFIG_HELP)]
     pub config: Option<PathBuf>,
+    /// Use a specific Yach data directory.
+    #[arg(long, global = true, help = labels::DATA_DIR_HELP)]
+    pub data_dir: Option<PathBuf>,
     /// Enable verbose diagnostic logging.
     #[arg(long, short, global = true, env = "YACH_VERBOSE", help = labels::VERBOSE_HELP)]
     pub verbose: bool,
-    /// Write logs to the daily-rotated file in Yach's platform data directory.
+    /// Write logs to the daily-rotated file under the data directory.
     #[arg(long, global = true, help = labels::LOG_FILE_HELP)]
     pub log_file: bool,
 }

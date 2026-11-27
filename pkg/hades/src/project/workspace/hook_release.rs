@@ -103,7 +103,7 @@ impl YachWorkspaceHook {
             .load_execution(context.flow_id, context.execution_id)
             .await?;
         if let Some(root) = &root {
-            validate_release_root(self.config_dir(), &context.execution_root, root).await?;
+            validate_release_root(&context.execution_root, root).await?;
         } else {
             match tokio::fs::symlink_metadata(&context.execution_root).await {
                 Err(error) if error.kind() == ErrorKind::NotFound => {}
@@ -173,6 +173,7 @@ impl YachWorkspaceHook {
 
 /// Deregisters the worktree and attempts both cleanup fallbacks even after an error.
 pub(super) async fn cleanup_execution_workspace(root: &RootAssemblyRecord) -> Result<(), WorkspaceError> {
+    validate_release_root(&root.mount_point, root).await?;
     let source = root.project_root.clone();
     let mount = root.mount_point.clone();
     let deregister = tokio::task::spawn_blocking(move || remove_worktree(&source, &mount))
@@ -254,47 +255,15 @@ async fn ensure_result_acknowledged(
     Ok(Some((id, result, cleaned)))
 }
 
-/// Refuses deletion unless the recorded session is a confined, non-project execution root.
-pub(super) async fn validate_release_root(
-    config_dir: &Path,
-    path: &Path,
-    root: &RootAssemblyRecord,
-) -> Result<(), WorkspaceError> {
-    let config = tokio::fs::canonicalize(config_dir)
-        .await
-        .map_err(|source| WorkspaceError::WorkspaceIo {
-            path: config_dir.to_path_buf(),
-            source,
-        })?;
-    if root.mount_point == config
-        || !root.mount_point.starts_with(&config)
-        || root.mount_point.starts_with(&root.project_root)
-        || root.project_root.starts_with(&root.mount_point)
-    {
+/// Refuses deletion unless the root is the recorded parent's non-project execution child.
+pub(super) async fn validate_release_root(path: &Path, root: &RootAssemblyRecord) -> Result<(), WorkspaceError> {
+    let parent = root
+        .managed_parent
+        .as_deref()
+        .ok_or(WorkspaceError::JobRecordPathInvalid)?;
+    if path != root.mount_point {
         return Err(WorkspaceError::JobRecordPathInvalid);
     }
-    let metadata = match tokio::fs::symlink_metadata(path).await {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == ErrorKind::NotFound && path == root.mount_point.as_path() => return Ok(()),
-        Err(error) if error.kind() == ErrorKind::NotFound => return Err(WorkspaceError::JobRecordPathInvalid),
-        Err(source) => {
-            return Err(WorkspaceError::WorkspaceIo {
-                path: path.to_path_buf(),
-                source,
-            });
-        }
-    };
-    if !metadata.file_type().is_dir() {
-        return Err(WorkspaceError::JobRecordPathInvalid);
-    }
-    let canonical = tokio::fs::canonicalize(path)
-        .await
-        .map_err(|source| WorkspaceError::WorkspaceIo {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    if canonical != root.mount_point {
-        return Err(WorkspaceError::JobRecordPathInvalid);
-    }
+    YachWorkspaceHook::managed_root(parent, root.execution_id, path, Some(&root.project_root), false)?;
     Ok(())
 }

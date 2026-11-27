@@ -44,9 +44,10 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for DocumentsDomain {
             facade: &'facade mut ConstructionFacade<'bus, EventBus<YachBroadcast>>,
         ) -> DomainFuture<'facade> {
             let config_dir = facade
-                .input::<BootDirectories>()
-                .expect("Documents requires a configuration directory")
-                .config_dir
+                .reader::<BootDirectories>()
+                .get()
+                .expect("Config boot directories must be published")
+                .data_dir
                 .clone();
             let identity = facade.reader::<dyn DiscussIdentityService>();
             let context = facade.root_context().clone();

@@ -230,7 +230,7 @@ impl YachUserInterface {
             assistant_reading,
             credential_owner,
             credential_supply,
-            config_dir,
+            roots,
             ..
         } = inputs;
         let mut boot_state = shell_state.borrow().clone();
@@ -251,7 +251,6 @@ impl YachUserInterface {
         let project_chat_inputs = EmbeddedChatInputs {
             bridge: discuss.clone(),
             reading: assistant_reading.clone(),
-            config_dir: config_dir.clone(),
         };
         let surfaces = LiveSettingsSurfaceFactory {
             application: Arc::clone(&application),
@@ -263,7 +262,7 @@ impl YachUserInterface {
             appearance,
             credential_owner,
             credential_supply,
-            config_dir,
+            roots: roots.clone(),
         };
         let surfaces: Box<dyn UserInterfaceSurfaces> = Box::new(surfaces);
         let shell = cx.new(|cx| {
@@ -277,9 +276,9 @@ impl YachUserInterface {
             });
             shell.status_bar = Some(status_bar);
             shell.ticket_session_inputs = Some(ticket_session_inputs);
-            shell.overlays.update(cx, |host, _| {
-                host.set_ticket_config_dir(project_chat_inputs.config_dir.clone())
-            });
+            shell
+                .overlays
+                .update(cx, |host, _| host.set_ticket_roots(roots.clone()));
             shell.project_chat_inputs = Some(project_chat_inputs);
             shell.refresh_first_touch(cx);
             if let (Some(domains), Some((bridge, reading))) = (

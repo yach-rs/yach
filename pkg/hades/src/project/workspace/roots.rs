@@ -72,6 +72,8 @@ pub(crate) struct RootAssemblyRecord {
     pub(crate) kind: RootKind,
     pub(crate) project_root: PathBuf,
     pub(crate) mount_point: PathBuf,
+    #[serde(default)]
+    pub(crate) managed_parent: Option<PathBuf>,
     pub(crate) commit_id: String,
     pub(crate) scope: Vec<PathBuf>,
 }
@@ -117,6 +119,7 @@ impl RootStore {
             },
             project_root,
             mount_point,
+            managed_parent: None,
             commit_id,
             scope,
         })

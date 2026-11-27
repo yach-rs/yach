@@ -64,11 +64,10 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for UserDomain {
         fn construct<'facade, 'bus>(
             facade: &'facade mut ConstructionFacade<'bus, EventBus<YachBroadcast>>,
         ) -> DomainFuture<'facade> {
-            let config_dir = facade
-                .input::<BootDirectories>()
-                .expect("User requires a configuration directory")
-                .config_dir
-                .clone();
+            let boot = facade
+                .reader::<BootDirectories>()
+                .get()
+                .expect("Config boot directories must be published");
             let service: ServicePublisher<dyn UserSudoService> = facade.publisher();
             let gate = facade.reader::<dyn GateSudoService>();
             let ticket = facade.reader::<dyn TicketSudoService>();
@@ -79,7 +78,8 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for UserDomain {
             let sonya = facade.input::<LocalSonyaProjectId>().map(|id| id.0.clone());
             let future = handle::new(
                 facade.bus_mut(),
-                config_dir,
+                boot.config_dir.clone(),
+                boot.data_dir.clone(),
                 service,
                 handle::ServiceReaders {
                     gate,

@@ -7,6 +7,7 @@ use tempfile::tempdir;
 use tokio::sync::mpsc;
 
 use super::Actor;
+use crate::app::ProfileRoots;
 use crate::tasks::StageTaskSetup;
 use crate::user::WorkshopRoom;
 use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
@@ -669,7 +670,7 @@ fn actor(config_dir: &Path) -> Actor {
     let (broadcasts, _) = mpsc::channel(1);
     let (_, observer_events) = mpsc::channel(1);
     Actor::new(
-        config_dir.to_path_buf(),
+        ProfileRoots::new(config_dir.to_path_buf(), config_dir.join("cache")),
         BusRpcContext::unavailable(),
         requests,
         broadcasts,
@@ -2647,6 +2648,7 @@ mod run_trial_tests {
     use uuid::Uuid;
 
     use super::super::{Actor, ActorServices};
+    use crate::app::ProfileRoots;
     use crate::gate::GatePolicySelection;
     use crate::project::workspace::HandedOverProjectRoot;
     use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
@@ -2766,7 +2768,7 @@ mod run_trial_tests {
         let (broadcasts, _) = mpsc::channel(4);
         let (_, observer) = mpsc::channel(1);
         let actor = Actor::new_for_test(
-            directory.path().to_path_buf(),
+            ProfileRoots::new(directory.path().to_path_buf(), directory.path().join("cache")),
             BusRpcContext::unavailable(),
             requests,
             broadcasts,

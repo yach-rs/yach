@@ -12,8 +12,8 @@ use zeroize::Zeroizing;
 use super::cryptography::EncryptedKeyBlob;
 use super::types::{EnclaveError, RootInconsistency, RootMechanism};
 
-/// Keyring namespace shared by every root custody record.
-const ROOT_SERVICE: &str = "yach.enclave";
+/// Base for the profile-local root custody namespace.
+pub(super) const ROOT_SERVICE: &str = "yach.enclave";
 /// Entry holding the 32-byte plaintext Ed25519 seed.
 pub(super) const ROOT_SEED_USER: &str = "root-plaintext";
 /// Entry holding public root metadata; contains no secret material.
@@ -67,19 +67,20 @@ struct MechanismIndex {
 
 /// Keyring access for root records, with an injectable SDK store for isolated tests.
 pub(super) struct RootKeyring {
+    service: String,
     store: Option<Arc<CredentialStore>>,
 }
 
 impl RootKeyring {
     /// Uses the native keyring when `store` is `None`, or an injected SDK store otherwise.
-    pub(super) fn with_store(store: Option<Arc<CredentialStore>>) -> Self {
-        Self { store }
+    pub(super) fn with_store(service: String, store: Option<Arc<CredentialStore>>) -> Self {
+        Self { service, store }
     }
 
     fn entry(&self, user: &str) -> Result<Entry, KeyringError> {
         match &self.store {
-            Some(store) => store.build(ROOT_SERVICE, user, None),
-            None => KeyringEntry::new(ROOT_SERVICE, user).map(|entry| entry.inner),
+            Some(store) => store.build(&self.service, user, None),
+            None => KeyringEntry::new(&self.service, user).map(|entry| entry.inner),
         }
     }
 
@@ -308,7 +309,7 @@ mod tests {
 
     fn keyring() -> RootKeyring {
         let store = mock::Store::new().expect("isolated mock keyring store");
-        RootKeyring::with_store(Some(store))
+        RootKeyring::with_store("test.enclave".to_owned(), Some(store))
     }
 
     #[test]

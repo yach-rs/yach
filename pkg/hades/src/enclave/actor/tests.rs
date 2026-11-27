@@ -257,7 +257,7 @@ fn actor(store: &Arc<CredentialStore>) -> (Actor, tokio::sync::broadcast::Receiv
     let (_sender, requests) = mpsc::channel(1);
     let (broadcasts, retained) = tokio::sync::broadcast::channel(1);
     let actor = Actor::new(
-        RootKeyring::with_store(Some(Arc::clone(store))),
+        RootKeyring::with_store(NAMESPACE.to_owned(), Some(Arc::clone(store))),
         closed_context(),
         requests,
         BroadcastAdapter::new(broadcasts),

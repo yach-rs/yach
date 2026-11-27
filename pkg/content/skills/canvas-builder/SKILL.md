@@ -51,7 +51,7 @@ Text, code and headings must be nonblank; label/value labels and command labels 
 
 ## Diagrams
 
-Pick the simplest block that shows the structure. Yach owns layout, colours, fonts and sizes for all three block types; scripts supply only content and structure. Type belongs to each block, so one script can mix Markdown, graph and drawing blocks freely inside `row`, `column`, `accordion_section` or `canvas`.
+Pick the simplest block that shows the structure. Yach owns the rendering of all three block types: colours, fonts, and sizes are Yach's. Scripts supply content and structure: for `graph`, the nodes, edges and direction; for `drawing`, coordinates in the author's own space, which Yach scales to the available width. Type belongs to each block, so one script can mix Markdown, graph and drawing blocks freely inside `row`, `column`, `accordion_section` or `canvas`.
 
 **`graph(direction, nodes, edges)`** draws components and their relationships.
 
@@ -59,8 +59,9 @@ Pick the simplest block that shows the structure. Yach owns layout, colours, fon
 - `nodes` is a nonempty array of maps `#{ id, label, command }`. `id` is nonblank and unique; `label` is a string. Long labels wrap and the card grows; nothing is trimmed.
 - `command` is optional (omit it or use `()`). When present it is `#{ command, scope, scope_id }` (`identity` is accepted in place of `command`), following the rules of `command_button`. Selecting the node invokes that registered command; there is no other node interaction.
 - `edges` is an array of maps `#{ from, to }` naming declared node ids. Edges are directed. An unknown endpoint, a duplicate node id, or a repeated `from`/`to` pair is refused at upload. Unconnected nodes are allowed and still placed.
+- If a node or edge cannot be placed, the block shows a named diagnostic in its place instead of omitting it.
 
-**`drawing(width, height, elements)`** places primitives freely. `width` and `height` are positive finite numbers that define the coordinate space; positions scale against them, and anything outside is clipped. Elements are maps with a `type`:
+**`drawing(width, height, elements)`** places primitives in author coordinates. `width` and `height` are positive finite numbers that define the coordinate space; positions scale against them, and anything outside is clipped. Elements are maps with a `type`:
 
 - `#{ type: "text", x, y, text }` with nonblank text
 - `#{ type: "line", x1, y1, x2, y2 }`
@@ -71,16 +72,16 @@ All coordinates must be finite numbers; integers are accepted. Primitives carry 
 
 **`markdown(text)`** renders Markdown with the theme. Prose outside fences renders normally and is display-only.
 
-- Links draw as plain text. Images are never loaded, including data URLs. Use `graph` nodes with registered commands for anything that must open related work.
+- Links draw as plain text. Images are never loaded, including data URLs.
 - A fenced code block tagged `mermaid` renders as a diagram under these limits:
-  - only `flowchart` and `graph` diagrams are supported; other Mermaid types show a typed diagnostic in place
+  - only `flowchart` and `graph` diagrams are supported; other Mermaid types show a named diagnostic in place
   - at most 256 nodes and 512 edges
   - no `%%{…}%%` directives and no YAML frontmatter configuration; the host supplies all configuration
   - no `classDef`, `style`, `linkStyle`, `click`, links, tooltips, callbacks or images
-- Mermaid is display-only: its nodes cannot invoke commands and there is no Mermaid-specific interaction. Use `graph` when a component must open related work.
+- Mermaid is display-only: its nodes cannot invoke commands and there is no Mermaid-specific interaction.
 - A Mermaid block that breaks a limit or fails to parse shows its named reason in place; the rest of the canvas still renders.
 
-Relating components to work stays project-owned. Keep the architecture and its links in project slot values or derive them from `project.tickets` (for example by `ticket.tags`), and point node commands at registered ticket or project commands. Do not drop tickets that do not fit: show them elsewhere or say how many are not shown.
+Use `graph` when a component must open related work. Relating components to work stays project-owned: keep the architecture and its links in project slot values or derive them from `project.tickets` (for example by `ticket.tags`). Do not drop tickets that do not fit: show them elsewhere or say how many are not shown.
 
 ## Ticket tags and live counts
 
@@ -92,7 +93,7 @@ Agents add a tag to an existing ticket with the Ticket domain's generated `addTi
 - archived or unknown tickets return not found
 - tags never change ticket lifecycle, gates or landing; there is no tag UI and no automatic categorisation
 
-A successful new tag reaches the project canvas through the normal refresh. You do not edit the script to see it. Counts are author logic: the script reads `project.tickets` from the snapshot, which is the store's current data, and recomputes on each canvas evaluation.
+A successful new tag reaches the project canvas through the normal refresh; you do not edit the script to see it. Counts are author logic: the script reads `project.tickets` from the snapshot and recomputes on each canvas evaluation.
 
 ### Accomplished-ticket example
 
@@ -134,7 +135,7 @@ canvas([
 
 Why it is written this way:
 
-- `ticket.closedAt` is present only for closed tickets, so the `state.closed` lookup runs only when `state` is a closed map.
+- `ticket.closedAt` is always present in the map and is `()` while the ticket is open, so the `state.closed` lookup runs only for closed tickets.
 - The inner loop over `ticket.tags` is the membership test; the raw engine has no `in` or `contains` support.
 - The `tagged` flag makes the count at most one per ticket.
 - The label is built once and used in both the Mermaid block and the graph node, so the two counts match.
@@ -160,15 +161,15 @@ Use public Project `uploadGlobalCanvasScripts` with `scripts` and an explicit re
 Validation evaluates every supplied script against its representative input and validates slot schemas and block trees before storage. Structural failures refuse the upload with the exact representative context.
 
 - Script source is limited to 65,536 bytes; the engine allows 10,000 operations, 32 call levels, 1,024 array or map entries, 64 KiB strings and 256 variables. Exceeding a limit is a defined failure, not a trim.
-- The diagram block limits above apply to Mermaid. Drawing and graph payloads are refused, not truncated, when they break a construction limit or a structural rule.
+- Graph and drawing payloads are refused, not truncated, when they break a construction limit or a structural rule. A graph node or edge that cannot be placed shows a named diagnostic in place.
 - Mermaid pipeline failures (configuration rejected, parse error, unsupported type, bound exceeded, raster budget) surface at render time, in place, with the block named. Upload checks cannot see them.
-- Each Mermaid raster is capped at 4096 pixels per side and 2,097,152 pixels total; each view keeps at most 32 rasters and 32 MiB. Overflow shows a named oversize or budget failure and never evicts visible content.
-- Mermaid rendering runs in the background. Each view runs one job at a time, so a canvas with several fences shows pending placeholders until each raster lands; the order is not guaranteed.
+- Each Mermaid raster is capped at 4096 pixels per side and 2,097,152 pixels total. Each view keeps at most 32 cache entries and 32 MiB of raster bytes. An overflow shows a named oversize or budget failure. Entries used by the current evaluation are not evicted first, but a block that cannot be stored shows a budget failure rather than a guarantee that every visible entry is retained.
+- Mermaid rendering runs in the background with one job at a time per view. A canvas with several fences shows pending placeholders until each raster lands; the order is not guaranteed.
 - Rendering uses bundled fonts only. Glyphs outside the bundled set may not draw as expected.
 
 ## Command context
 
-The project Now canvas carries project context. Global and current-project scoped commands can resolve there; ticket-scoped commands do not. Unknown or unavailable commands render disabled with their reason. Read-only canvases disable actions as today.
+The project Now canvas carries project context. Global commands and project commands for that project can resolve there; ticket-scoped commands are disabled with their reason, whether on a button or a graph node. Read-only canvases disable actions as today.
 
 ## Related
 

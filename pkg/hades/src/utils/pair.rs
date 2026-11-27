@@ -132,7 +132,7 @@ fn sync_directory(config_dir: &Path) -> io::Result<()> {
 
 /// Resumes the confirmed adoption before constructing any backend domain.
 pub async fn recover_pending_adoption(config_dir: &Path) -> Result<(), YachError> {
-    recover_with_keyring(config_dir, &AdoptionKeyring::native(), || Ok(())).await
+    recover_with_keyring(config_dir, &AdoptionKeyring::native(config_dir), || Ok(())).await
 }
 
 async fn recover_with_keyring(

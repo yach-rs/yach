@@ -25,6 +25,7 @@ use super::types::{
     LinkMode, LinkRow, ResearcherRow, ResearcherSession, RoomPayload, StageGateKind, StageNodeKinds, SuggestionKind,
     SuggestionRow, SuggestionState, TrialRow, TrialStatus, WorkItemRow, WorkItemState, WorkRevision, WorkshopError,
 };
+use crate::app::ProfileRoots;
 use crate::project::{LandExecutionInput, LandingOutcome, ProjectSudoService};
 use crate::user::{UserSudoService, WorkshopRoom};
 use crate::utils::database::open_local_db;
@@ -40,6 +41,7 @@ const RECORD_TERMINAL_SQL: &str = include_str!("queries/record_terminal.sql");
 
 pub(super) struct Actor {
     pub(super) config_dir: PathBuf,
+    roots: ProfileRoots,
     pub(super) bus_context: BusRpcContext,
     requests: Receiver<WorkshopRequest>,
     observer_events: Receiver<ObserverEvent>,
@@ -152,7 +154,7 @@ impl Actor {
     }
 
     pub(super) fn new(
-        config_dir: PathBuf,
+        roots: ProfileRoots,
         bus_context: BusRpcContext,
         requests: Receiver<WorkshopRequest>,
         broadcasts: Sender<WorkshopResponse>,
@@ -162,7 +164,7 @@ impl Actor {
     ) -> Self {
         let trial_runtime = Arc::new(BusTrialRuntime::new(bus_context.clone(), project.clone()));
         Self::new_with_runtime(
-            config_dir,
+            roots,
             bus_context,
             requests,
             broadcasts,
@@ -174,7 +176,7 @@ impl Actor {
 
     #[cfg(test)]
     fn new_for_test(
-        config_dir: PathBuf,
+        roots: ProfileRoots,
         bus_context: BusRpcContext,
         requests: Receiver<WorkshopRequest>,
         broadcasts: Sender<WorkshopResponse>,
@@ -183,7 +185,7 @@ impl Actor {
         trial_runtime: Arc<dyn TrialRuntime>,
     ) -> Self {
         Self::new_with_runtime(
-            config_dir,
+            roots,
             bus_context,
             requests,
             broadcasts,
@@ -194,7 +196,7 @@ impl Actor {
     }
 
     fn new_with_runtime(
-        config_dir: PathBuf,
+        roots: ProfileRoots,
         bus_context: BusRpcContext,
         requests: Receiver<WorkshopRequest>,
         broadcasts: Sender<WorkshopResponse>,
@@ -203,13 +205,15 @@ impl Actor {
         trial_runtime: Arc<dyn TrialRuntime>,
     ) -> Self {
         let ActorServices { user, project } = services;
+        let config_dir = roots.data_dir().to_path_buf();
         let researcher_sessions = Arc::new(BusResearcherSessions::new(
-            config_dir.clone(),
+            roots.clone(),
             bus_context.clone(),
             project.clone(),
         ));
-        Self {
+        let actor = Self {
             config_dir,
+            roots,
             bus_context,
             requests,
             observer_events,
@@ -221,7 +225,9 @@ impl Actor {
             stage_node_kinds: StageNodeKinds::default(),
             #[cfg(test)]
             link_applier: None,
-        }
+        };
+        debug_assert_eq!(actor.config_dir, actor.roots.data_dir());
+        actor
     }
 
     pub(super) fn with_stage_node_kinds(mut self, kinds: StageNodeKinds) -> Self {

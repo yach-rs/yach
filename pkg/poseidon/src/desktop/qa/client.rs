@@ -27,13 +27,14 @@ pub(super) struct SessionPaths {
     name: String,
     root: PathBuf,
     pub(super) config: PathBuf,
+    pub(super) data: PathBuf,
     pub(super) socket: PathBuf,
     log: PathBuf,
 }
 
 impl SessionPaths {
     /// Resolves `.tmp/sessions/<name>` under the working directory and its `/tmp` socket.
-    pub(super) fn new(name: &str) -> Result<Self, YachError> {
+    pub(super) fn new(name: &str, data_dir: Option<PathBuf>) -> Result<Self, YachError> {
         let mut components = Path::new(name).components();
         if !matches!(
             (components.next(), components.next()),
@@ -48,6 +49,7 @@ impl SessionPaths {
             name: name.to_owned(),
             socket: PathBuf::from(format!("/tmp/yach-qa-{}.sock", &digest[..16])),
             log: root.join("yach-qa.log"),
+            data: data_dir.unwrap_or_else(|| root.join("data")),
             config,
             root,
         })
@@ -85,6 +87,7 @@ pub(super) fn start(
     if verbose {
         command.arg("--verbose");
     }
+    command.arg("--data-dir").arg(&paths.data);
     let mut child = command.spawn()?;
 
     let deadline = Instant::now() + START_TIMEOUT;

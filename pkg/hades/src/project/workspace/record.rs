@@ -1722,6 +1722,7 @@ mod tests {
                 kind: RootKind::FreshCheckout,
                 project_root: temp.path().join("project"),
                 mount_point: temp.path().join("execution"),
+                managed_parent: None,
                 commit_id: "independent-project-commit".to_owned(),
                 scope: vec![PathBuf::from("src")],
             },

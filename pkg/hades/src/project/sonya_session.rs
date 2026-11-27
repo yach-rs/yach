@@ -14,6 +14,7 @@ use tokio::sync::{Mutex, OnceCell};
 use turso::transaction::TransactionBehavior;
 use turso::{Connection, Row};
 
+use crate::app::ProfileRoots;
 use crate::gate::GatePolicySelection;
 use crate::tasks::StageTaskSetup;
 use crate::ticket::{
@@ -99,7 +100,7 @@ pub(crate) struct ScopeSession {
 }
 
 pub(crate) struct ScopeSessionSpec<'a> {
-    pub(crate) config_dir: &'a Path,
+    pub(crate) roots: &'a ProfileRoots,
     pub(crate) context: &'a BusRpcContext,
     pub(crate) discuss: Option<&'a dyn DiscussStreamingService>,
     pub(crate) scope: SonyaScope,
@@ -122,7 +123,7 @@ struct PendingScopeEnsure {
 /// An absent Corv anchor launches under the same ID, whether reserved or removed.
 pub(crate) async fn ensure_scope_session(mut spec: ScopeSessionSpec<'_>) -> Result<ScopeSession, YachError> {
     if let SonyaScope::Project { project_id } = &spec.scope {
-        let database = open_local_db(spec.config_dir).await?;
+        let database = open_local_db(spec.roots.data_dir()).await?;
         let connection = connect_database(&database).await?;
         let mut rows = connection
             .query(GET_BUILTIN_PROJECT, (project_id.0.as_str(),))
@@ -137,7 +138,7 @@ pub(crate) async fn ensure_scope_session(mut spec: ScopeSessionSpec<'_>) -> Resu
             .flatten();
         drop(rows);
         if let Some(root) = root.as_deref().map(Path::new) {
-            let agents = spec.config_dir.join("agents");
+            let agents = spec.roots.agents_dir();
             if root == agents.join(CHIEF_OF_STAFF_DIRECTORY) {
                 spec.scope = SonyaScope::Application;
             } else if let Some(researcher) = RESEARCHERS
@@ -156,7 +157,7 @@ pub(crate) async fn ensure_scope_session(mut spec: ScopeSessionSpec<'_>) -> Resu
         pending.retain(|entry| entry.strong_count() > 0);
         if let Some(ensure) = pending.iter().filter_map(Weak::upgrade).find(|entry| {
             entry.result.get().is_none()
-                && entry.config_dir.as_path() == spec.config_dir
+                && entry.config_dir.as_path() == spec.roots.data_dir()
                 && entry.scope == spec.scope
                 && entry.mode == spec.mode
                 && entry.provider == spec.provider
@@ -166,7 +167,7 @@ pub(crate) async fn ensure_scope_session(mut spec: ScopeSessionSpec<'_>) -> Resu
             ensure
         } else {
             let ensure = Arc::new(PendingScopeEnsure {
-                config_dir: spec.config_dir.to_owned(),
+                config_dir: spec.roots.data_dir().to_owned(),
                 scope: spec.scope.clone(),
                 mode: spec.mode,
                 provider: spec.provider.to_owned(),
@@ -191,7 +192,7 @@ async fn ensure_scope_session_once(spec: ScopeSessionSpec<'_>) -> Result<ScopeSe
         SonyaScope::Application => ("application", None, None),
         SonyaScope::Project { project_id } => ("project", Some(project_id.0.as_str()), None),
     };
-    let database = open_local_db(spec.config_dir).await?;
+    let database = open_local_db(spec.roots.data_dir()).await?;
     let mut connection = connect_database(&database).await?;
     let keys = (kind, project_key, ticket_key);
     let (stored, provider) = if let Some(existing) = read_scope_association(&connection, keys).await? {
@@ -228,7 +229,7 @@ async fn ensure_scope_session_once(spec: ScopeSessionSpec<'_>) -> Result<ScopeSe
     if spec.mode == EnsureMode::Reserve {
         return Ok(result);
     }
-    let sonya = ensure_sonya_project(spec.config_dir).await?;
+    let sonya = ensure_sonya_project(spec.roots).await?;
     let fallback_root = sonya.local_root()?.to_path_buf();
     let project_id = if let Some(ticket) = ticket_key {
         let mut rows = connection
@@ -280,7 +281,7 @@ async fn ensure_scope_session_once(spec: ScopeSessionSpec<'_>) -> Result<ScopeSe
         Err(error) => return Err(error.into()),
     }
     let launch = sonya_launch_config(
-        compose_agent_tooling(spec.config_dir, spec.context, &project_id, LEADER, spec.tooling).await?,
+        compose_agent_tooling(spec.roots.data_dir(), spec.context, &project_id, LEADER, spec.tooling).await?,
     );
     let configured = launch.is_some();
     let name = Some(if matches!(spec.scope, SonyaScope::Application) {
@@ -321,12 +322,12 @@ async fn read_scope_association(
 
 /// Ensure independent onboarding tickets, starting only Welcome.
 pub async fn bootstrap_nudges(
-    config_dir: &Path,
+    roots: &ProfileRoots,
     context: &BusRpcContext,
     provider: &str,
 ) -> Result<Vec<TicketId>, YachError> {
     let _guard = NUDGE_LOCK.lock().await;
-    let project = ensure_sonya_project(config_dir).await?;
+    let project = ensure_sonya_project(roots).await?;
     let nudges = [
         ("onboarding.welcome", NudgeName::Welcome),
         ("onboarding.shape", NudgeName::Shape),
@@ -417,7 +418,7 @@ async fn ensure_researcher_scope(
     project_id: &str,
 ) -> Result<ScopeSession, YachError> {
     ensure_session(SessionSpec {
-        config_dir: spec.config_dir,
+        config_dir: spec.roots.data_dir(),
         context: spec.context,
         project_id,
         provider: spec.provider,
@@ -771,18 +772,20 @@ mod tests {
         EnsureMode, ScopeSessionSpec, SonyaScope, ensure_scope_session, has_provider_session,
         list_builtin_agent_sessions, sonya_launch_config,
     };
+    use crate::app::ProfileRoots;
     use crate::ticket::ProjectId;
     use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
 
     #[tokio::test]
     async fn built_in_projects_reserve_existing_agent_conversations() {
         let dir = tempdir().unwrap();
+        let roots = ProfileRoots::new(dir.path().to_owned(), dir.path().to_owned());
         apply_all_migrations(dir.path()).await.unwrap();
         let database = open_local_db(dir.path()).await.unwrap();
         let db = connect_database(&database).await.unwrap();
         db.execute("INSERT INTO projects (id, name, created_at, machine_kind) VALUES ('sonya', 'Renamed', 0, 'yach_agent'), ('phase', 'Phases', 0, 'yach_agent')", ()).await.unwrap();
-        let root = dir.path().join("agents/chief-of-staff");
-        let phase_root = dir.path().join("agents/phase-researcher");
+        let root = roots.agents_dir().join("chief-of-staff");
+        let phase_root = roots.agents_dir().join("phase-researcher");
         db.execute(
             "INSERT INTO project_local_bindings (project_id, root_path) VALUES ('sonya', ?1), ('phase', ?2)",
             (root.to_str().unwrap(), phase_root.to_str().unwrap()),
@@ -796,7 +799,7 @@ mod tests {
         let tooling = SessionLaunchConfig::default();
         let reserve = |scope| {
             ensure_scope_session(ScopeSessionSpec {
-                config_dir: dir.path(),
+                roots: &roots,
                 context: &context,
                 discuss: None,
                 scope,

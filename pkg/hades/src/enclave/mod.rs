@@ -1,5 +1,9 @@
 //! Enclave root custody. OS-keyring storage behind the enclave bus domain.
 
+use std::path::Path;
+
+use crate::app::ProfileRoots;
+
 mod actor;
 pub mod certificates;
 mod cryptography;
@@ -157,13 +161,17 @@ pub(crate) struct AdoptionKeyring(keystore::RootKeyring);
 
 impl AdoptionKeyring {
     /// Creates native keyring access for pre-actor adoption; construction is infallible, but later operations can fail.
-    pub(crate) fn native() -> Self {
-        Self(keystore::RootKeyring::with_store(None))
+    pub(crate) fn native(data_dir: &Path) -> Self {
+        let service = ProfileRoots::keyring_service_for(data_dir, keystore::ROOT_SERVICE);
+        Self(keystore::RootKeyring::with_store(service, None))
     }
 
     #[cfg(test)]
     pub(super) fn isolated(store: std::sync::Arc<keyring_core::api::CredentialStore>) -> Self {
-        Self(keystore::RootKeyring::with_store(Some(store)))
+        Self(keystore::RootKeyring::with_store(
+            "yach.enclave".to_owned(),
+            Some(store),
+        ))
     }
 
     /// Clears the previous identity's root custody and certificate records.

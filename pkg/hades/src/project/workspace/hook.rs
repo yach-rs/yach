@@ -51,6 +51,7 @@ pub(crate) fn canonical_execution_blob_uri(hash: &[u8; 32]) -> String {
 
 pub(crate) struct YachWorkspaceHook {
     config_dir: PathBuf,
+    managed_execution_parent: OnceLock<PathBuf>,
     settings: UserSettings,
     tickets: OnceLock<ServiceReader<dyn TicketSudoService>>,
     project_broadcasts: OnceLock<mpsc::Sender<ProjectBroadcast>>,
@@ -62,6 +63,110 @@ pub(crate) struct YachWorkspaceHook {
 }
 
 impl YachWorkspaceHook {
+    /// Sets the boot-selected managed parent once before the runtime starts.
+    pub(crate) fn set_managed_execution_parent(&self, parent: PathBuf) -> Result<(), WorkspaceError> {
+        self.managed_execution_parent
+            .set(parent)
+            .map_err(|_| WorkspaceError::JobRecordPathInvalid)
+    }
+
+    fn boot_parent_path(&self) -> Result<PathBuf, WorkspaceError> {
+        if let Some(parent) = self.managed_execution_parent.get() {
+            return Ok(parent.clone());
+        }
+        let data = std::fs::canonicalize(&self.config_dir).map_err(|source| WorkspaceError::WorkspaceIo {
+            path: self.config_dir.clone(),
+            source,
+        })?;
+        Ok(data.join("flows/executions"))
+    }
+
+    /// Resolves the boot parent, creating the default through no-follow directory handles.
+    pub(in crate::project) fn managed_parent(&self) -> Result<PathBuf, WorkspaceError> {
+        if let Some(parent) = self.managed_execution_parent.get() {
+            return Ok(parent.clone());
+        }
+        let base = Dir::open_ambient_dir(&self.config_dir, ambient_authority()).map_err(|source| {
+            WorkspaceError::WorkspaceIo {
+                path: self.config_dir.clone(),
+                source,
+            }
+        })?;
+        confined_dir(&base, Path::new("flows/executions")).map_err(|source| WorkspaceError::WorkspaceIo {
+            path: self.config_dir.join("flows/executions"),
+            source,
+        })?;
+        std::fs::canonicalize(self.config_dir.join("flows/executions")).map_err(|source| WorkspaceError::WorkspaceIo {
+            path: self.config_dir.join("flows/executions"),
+            source,
+        })
+    }
+
+    /// Authorizes exactly one UUID child of a canonical parent, optionally creating it.
+    pub(in crate::project) fn managed_root(
+        parent: &Path,
+        execution_id: FlowExecutionId,
+        path: &Path,
+        project: Option<&Path>,
+        create: bool,
+    ) -> Result<PathBuf, WorkspaceError> {
+        let canonical_parent = std::fs::canonicalize(parent).map_err(|source| WorkspaceError::WorkspaceIo {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+        let expected = canonical_parent.join(execution_id.to_string());
+        if canonical_parent != parent
+            || path != expected
+            || project.is_some_and(|root| expected.starts_with(root) || root.starts_with(&expected))
+        {
+            return Err(WorkspaceError::JobRecordPathInvalid);
+        }
+        let dir = Dir::open_ambient_dir(parent, ambient_authority()).map_err(|source| WorkspaceError::WorkspaceIo {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+        let name = execution_id.to_string();
+        if create {
+            match dir.create_dir(&name) {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(source) => return Err(WorkspaceError::WorkspaceIo { path: expected, source }),
+            }
+        }
+        match dir.open_dir_nofollow(&name) {
+            Ok(_) => {
+                let canonical = std::fs::canonicalize(&expected).map_err(|source| WorkspaceError::WorkspaceIo {
+                    path: expected.clone(),
+                    source,
+                })?;
+                if canonical != expected {
+                    return Err(WorkspaceError::JobRecordPathInvalid);
+                }
+            }
+            Err(error) if !create && error.kind() == ErrorKind::NotFound => {}
+            Err(source) => return Err(WorkspaceError::WorkspaceIo { path: expected, source }),
+        }
+        Ok(expected)
+    }
+
+    async fn effective_parent(
+        &self,
+        context: &FlowAppHookContext,
+        destructive: bool,
+    ) -> Result<PathBuf, WorkspaceError> {
+        if let Some(record) = RootStore::new(&self.config_dir)
+            .load_execution(context.flow_id, context.execution_id)
+            .await?
+        {
+            if let Some(parent) = record.managed_parent {
+                return Ok(parent);
+            }
+            if destructive {
+                return Err(WorkspaceError::JobRecordPathInvalid);
+            }
+        }
+        self.managed_parent()
+    }
     pub(super) fn config_dir(&self) -> &PathBuf {
         &self.config_dir
     }
@@ -116,57 +221,18 @@ impl YachWorkspaceHook {
         {
             return Ok(root.mount_point);
         }
-        let config = tokio::fs::canonicalize(&self.config_dir)
-            .await
-            .map_err(|source| WorkspaceError::WorkspaceIo {
-                path: self.config_dir.clone(),
-                source,
-            })?;
-        Ok(config
-            .join("flows")
-            .join("executions")
+        Ok(self
+            .boot_parent_path()?
             .join(context.execution_id.to_string()))
     }
 
     async fn prepare_execution_directory(&self, context: &FlowAppHookContext) -> Result<(), WorkspaceError> {
-        let config = tokio::fs::canonicalize(&self.config_dir)
-            .await
-            .map_err(|source| WorkspaceError::WorkspaceIo {
-                path: self.config_dir.clone(),
-                source,
-            })?;
-        let expected = config
-            .join("flows")
-            .join("executions")
-            .join(context.execution_id.to_string());
+        let parent = self.effective_parent(context, false).await?;
+        let expected = parent.join(context.execution_id.to_string());
         if context.execution_root != expected {
-            return Ok(());
+            return Err(WorkspaceError::JobRecordPathInvalid);
         }
-        let base = Dir::open_ambient_dir(&self.config_dir, ambient_authority()).map_err(|source| {
-            WorkspaceError::WorkspaceIo {
-                path: self.config_dir.clone(),
-                source,
-            }
-        })?;
-        let parent =
-            confined_dir(&base, Path::new("flows/executions")).map_err(|source| WorkspaceError::WorkspaceIo {
-                path: expected.clone(),
-                source,
-            })?;
-        let name = context.execution_id.to_string();
-        match parent.create_dir(&name) {
-            Ok(()) => {}
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-            Err(source) => {
-                return Err(WorkspaceError::WorkspaceIo {
-                    path: expected.clone(),
-                    source,
-                });
-            }
-        }
-        parent
-            .open_dir_nofollow(&name)
-            .map_err(|source| WorkspaceError::WorkspaceIo { path: expected, source })?;
+        Self::managed_root(&parent, context.execution_id, &expected, None, true)?;
         Ok(())
     }
 
@@ -236,35 +302,20 @@ impl YachWorkspaceHook {
         context: &FlowAppHookContext,
         project_root: &Path,
     ) -> Result<PathBuf, WorkspaceError> {
-        let config = tokio::fs::canonicalize(&self.config_dir)
-            .await
-            .map_err(|source| WorkspaceError::WorkspaceIo {
-                path: self.config_dir.clone(),
-                source,
-            })?;
-        let expected = config
-            .join("flows")
-            .join("executions")
-            .join(context.execution_id.to_string());
-        let destination = tokio::fs::canonicalize(&context.execution_root)
-            .await
-            .map_err(|source| WorkspaceError::WorkspaceIo {
-                path: context.execution_root.clone(),
-                source,
-            })?;
-        if context.execution_root != expected
-            || destination != expected
-            || destination.starts_with(project_root)
-            || project_root.starts_with(&destination)
-        {
-            return Err(WorkspaceError::JobRecordPathInvalid);
-        }
-        Ok(destination)
+        let parent = self.effective_parent(context, true).await?;
+        Self::managed_root(
+            &parent,
+            context.execution_id,
+            &context.execution_root,
+            Some(project_root),
+            false,
+        )
     }
 
     pub(crate) fn new(config_dir: PathBuf, settings: UserSettings) -> Self {
         Self {
             config_dir,
+            managed_execution_parent: OnceLock::new(),
             settings,
             tickets: OnceLock::new(),
             project_broadcasts: OnceLock::new(),
@@ -349,6 +400,65 @@ impl YachWorkspaceHook {
         let _ = self.project_broadcasts.set(broadcasts);
     }
 
+    /// Confines and prepares the managed root before recording it.
+    async fn prepare_takeoff_root(
+        &self,
+        context: &FlowAppHookContext,
+        project_root: &Path,
+        previous: Option<&RootAssemblyRecord>,
+    ) -> Result<(), WorkspaceError> {
+        let canonical_project = std::fs::canonicalize(project_root).map_err(|source| WorkspaceError::WorkspaceIo {
+            path: project_root.to_path_buf(),
+            source,
+        })?;
+        let authorized_parent = match previous.and_then(|root| root.managed_parent.as_ref()) {
+            Some(parent) => parent.clone(),
+            None => self.boot_parent_path()?,
+        };
+        let expected = authorized_parent.join(context.execution_id.to_string());
+        if expected.starts_with(&canonical_project) || canonical_project.starts_with(&expected) {
+            return Err(WorkspaceError::JobRecordPathInvalid);
+        }
+        let parent = self.effective_parent(context, false).await?;
+        Self::managed_root(
+            &parent,
+            context.execution_id,
+            &context.execution_root,
+            Some(&canonical_project),
+            false,
+        )?;
+        self.prepare_execution_directory(context).await
+    }
+
+    /// Retains the original root identity and managed parent on retry.
+    fn takeoff_record(
+        &self,
+        context: &FlowAppHookContext,
+        project_root: &Path,
+        scope: &[PathBuf],
+        commit_hex: String,
+        kind: bool,
+        previous: Option<RootAssemblyRecord>,
+    ) -> Result<RootAssemblyRecord, WorkspaceError> {
+        let mut record = RootStore::record(
+            context.flow_id,
+            context.execution_id,
+            project_root,
+            &context.execution_root,
+            Some(scope),
+            commit_hex,
+            kind,
+        )?;
+        record.managed_parent = if let Some(existing) = previous {
+            record.root_id = existing.root_id;
+            existing.managed_parent
+        } else {
+            let parent = self.managed_parent()?;
+            (context.execution_root == parent.join(context.execution_id.to_string())).then_some(parent)
+        };
+        Ok(record)
+    }
+
     /// Without an intent the application workspace is not claimed: the Flow-supplied root is returned unchanged.
     pub(in crate::project) async fn takeoff_inner(
         &self,
@@ -367,12 +477,11 @@ impl YachWorkspaceHook {
         if context.execution_root.as_os_str().is_empty() {
             context.execution_root = self.select_execution_root(&context).await?;
         }
-        self.prepare_execution_directory(&context).await?;
         let roots = RootStore::new(&self.config_dir);
-        let fresh = roots
+        let previous = roots
             .load_execution(context.flow_id, context.execution_id)
-            .await?
-            .is_none();
+            .await?;
+        let fresh = previous.is_none() || !context.execution_root.join(".jj").exists();
         let (project_root, commit_hex, scope, kind) = match intent.source {
             WorkspaceIntentSource::Project { root } => {
                 let path = root.as_path().to_path_buf();
@@ -483,16 +592,10 @@ impl YachWorkspaceHook {
             ),
             WorkspaceIntentSource::UserFolder { root } => return Ok(root.as_path().to_path_buf()),
         };
+        self.prepare_takeoff_root(&context, &project_root, previous.as_ref())
+            .await?;
         let commit = CommitId::try_from_hex(&commit_hex).ok_or(WorkspaceError::RootGitCommitKeyInvalid)?;
-        let record = RootStore::record(
-            context.flow_id,
-            context.execution_id,
-            &project_root,
-            &context.execution_root,
-            Some(&scope),
-            commit_hex,
-            kind,
-        )?;
+        let record = self.takeoff_record(&context, &project_root, &scope, commit_hex, kind, previous)?;
         let settings = self.settings.clone();
         let destination = context.execution_root.clone();
         let scope_for_jj = scope.clone();
@@ -739,6 +842,19 @@ impl YachWorkspaceHook {
             return Ok(folder);
         }
         context.execution_root = self.select_execution_root(&context).await?;
+        if let Some(root) = RootStore::new(&self.config_dir)
+            .load_execution(context.flow_id, context.execution_id)
+            .await?
+        {
+            let parent = self.effective_parent(&context, false).await?;
+            Self::managed_root(
+                &parent,
+                context.execution_id,
+                &context.execution_root,
+                Some(&root.project_root),
+                false,
+            )?;
+        }
         self.prepare_execution_directory(&context).await?;
         let workspace = context.execution_root.join(".jj");
         if tokio::fs::try_exists(&workspace)

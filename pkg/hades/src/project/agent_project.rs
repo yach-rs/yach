@@ -1,7 +1,6 @@
-use std::path::Path;
-
 use aves::utils::database::connect_database;
 
+use crate::app::ProfileRoots;
 use crate::utils::database::open_local_db;
 
 use super::types::{Project, ProjectError, ProjectLocalBinding, ProjectMachineKind, created_at, project_id};
@@ -15,19 +14,19 @@ pub(super) const CHIEF_OF_STAFF_DIRECTORY: &str = "chief-of-staff";
 pub(super) const CHIEF_OF_STAFF_ROLE: &str = "Chief of staff";
 
 /// Ensures Sonya's local project and returns its durable identity for onboarding.
-pub async fn ensure_sonya_project(config_dir: &Path) -> Result<Project, ProjectError> {
-    ensure_agent_project(config_dir, CHIEF_OF_STAFF_DIRECTORY, CHIEF_OF_STAFF_ROLE).await
+pub async fn ensure_sonya_project(roots: &ProfileRoots) -> Result<Project, ProjectError> {
+    ensure_agent_project(roots, CHIEF_OF_STAFF_DIRECTORY, CHIEF_OF_STAFF_ROLE).await
 }
 
 pub(crate) async fn ensure_agent_project(
-    config_dir: &Path,
+    roots: &ProfileRoots,
     directory_name: &str,
     display_name: &str,
 ) -> Result<Project, ProjectError> {
-    let root = ensure_agent_repository(config_dir, directory_name).await?;
+    let root = ensure_agent_repository(&roots.agents_dir(), directory_name).await?;
     let path = root.to_str().ok_or(ProjectError::InvalidRootEncoding)?;
     let branch = checked_out_branch(root.clone()).await?;
-    let database = open_local_db(config_dir).await?;
+    let database = open_local_db(roots.data_dir()).await?;
     let mut connection = connect_database(&database).await?;
     let transaction = connection.transaction().await?;
     let mut rows = transaction.query(GET_AGENT_PROJECT_SQL, (path,)).await?;

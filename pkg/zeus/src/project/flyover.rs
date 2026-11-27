@@ -119,7 +119,7 @@ pub(crate) struct ProjectFlyover {
     actors: Entity<ProjectCanvas>,
     tasks: Entity<ProjectCanvas>,
     sonya_bar: Entity<SonyaBar>,
-    config_dir: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
     /// Rendered inside a page's sidebar instead of as a full-height overlay.
     docked: bool,
     focus: FocusHandle,
@@ -138,7 +138,7 @@ impl ProjectFlyover {
         project_id: ProjectId,
         domains: DomainServices,
         bridge: DiscussBridge,
-        config_dir: Option<PathBuf>,
+        data_dir: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -168,7 +168,7 @@ impl ProjectFlyover {
             actors,
             tasks,
             sonya_bar,
-            config_dir,
+            data_dir,
             docked: false,
             focus: cx.focus_handle(),
             _events: vec![readiness_events, changes_events, actors_events, tasks_events],
@@ -229,7 +229,7 @@ impl ProjectFlyover {
         let generation = self.generation;
         let requests = self.domains.requests.clone();
         let project_id = self.project_id.0.clone();
-        let config_dir = self.config_dir.clone();
+        let data_dir = self.data_dir.clone();
         let domains = self.domains.clone();
         let task = self.domains.runtime.spawn(async move {
             let project = domains.store.project(&project_id).await;
@@ -241,7 +241,7 @@ impl ProjectFlyover {
                 .await
                 .ok()
                 .map(|output| output.identity);
-            let session = if config_dir.is_some() {
+            let session = if data_dir.is_some() {
                 if let Some(provider) = dispatch_get_user_state(&requests, GetUserStateInput {})
                     .await
                     .ok()

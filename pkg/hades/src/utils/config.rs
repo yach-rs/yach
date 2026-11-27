@@ -1,4 +1,4 @@
-//! Backend-owned Config sections: chat provider state, Continue in, and record retention.
+//! Backend-owned Config sections for chat, Continue in, record retention, and execution workspaces.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -17,7 +17,45 @@ use crate::utils::error::YachError;
 pub const CONTINUE_IN_SECTION: &str = "continue_in";
 pub const CHAT_PROVIDER_SECTION: &str = "chat_provider";
 pub const RECORD_RETENTION_SECTION: &str = "record_retention";
+pub const EXECUTION_WORKSPACE_SECTION: &str = "execution_workspace";
 static CHAT_PROVIDER_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Managed execution workspace parent; unset uses the data directory's default.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ExecutionWorkspaceSettings {
+    pub parent: Option<PathBuf>,
+}
+
+/// Loads the managed execution workspace preference without masking Config errors.
+pub async fn load_execution_workspace_settings(
+    context: &BusRpcContext,
+) -> Result<ExecutionWorkspaceSettings, ConfigError> {
+    let result = dispatch_get_config_section(
+        context,
+        GetConfigSectionInput {
+            section: EXECUTION_WORKSPACE_SECTION.to_owned(),
+        },
+    )
+    .await?;
+    Ok(serde_json::from_value(result.value)?)
+}
+
+/// Saves the managed execution workspace preference for the next boot.
+pub async fn save_execution_workspace_settings(
+    context: &BusRpcContext,
+    settings: &ExecutionWorkspaceSettings,
+) -> Result<(), ConfigError> {
+    dispatch_save_config_section(
+        context,
+        SaveConfigSectionInput {
+            section: EXECUTION_WORKSPACE_SECTION.to_owned(),
+            value: serde_json::to_value(settings)?,
+        },
+    )
+    .await?;
+    Ok(())
+}
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]

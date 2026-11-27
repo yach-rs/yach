@@ -362,7 +362,7 @@ async fn personal_chain_without_published_services_is_pending() {
     let dir = tempdir().unwrap();
     let (_tx, rx) = mpsc::channel(4);
     let (broadcast, _events) = mpsc::channel(4);
-    let mut actor = Actor::new(dir.path().to_owned(), rx, broadcast);
+    let mut actor = Actor::new(dir.path().to_owned(), dir.path().to_owned(), rx, broadcast);
     assert!(actor.spawn_personal_chain().is_none());
     let response = actor
         .handle_message(UserRequestPayload::ReadPersonalChainState)
@@ -392,7 +392,7 @@ async fn personal_validator_update_refuses_a_locked_root() {
     );
     let (_tx, rx) = mpsc::channel(1);
     let (broadcast, _events) = mpsc::channel(1);
-    let mut actor = Actor::new(dir.path().to_owned(), rx, broadcast);
+    let mut actor = Actor::new(dir.path().to_owned(), dir.path().to_owned(), rx, broadcast);
     actor.enclave = Some(work.enclave);
     actor
         .chain_state_sender
@@ -513,7 +513,7 @@ async fn rejected_validator_update_returns_the_unchanged_committed_roster() {
     );
     let (_tx, rx) = mpsc::channel(1);
     let (broadcast, _events) = mpsc::channel(1);
-    let mut actor = Actor::new(dir.path().to_owned(), rx, broadcast);
+    let mut actor = Actor::new(dir.path().to_owned(), dir.path().to_owned(), rx, broadcast);
     actor.context = work.context.clone();
     actor.enclave = Some(work.enclave);
     actor.root_signing = Some(work.root_signing);
@@ -662,7 +662,7 @@ async fn verified_adoption_survives_restart_without_changing_local_preferences()
     apply_all_migrations(dir.path()).await.unwrap();
     let (_tx, rx) = mpsc::channel(4);
     let (broadcast, _events) = mpsc::channel(32);
-    let mut actor = Actor::new(dir.path().to_owned(), rx, broadcast);
+    let mut actor = Actor::new(dir.path().to_owned(), dir.path().to_owned(), rx, broadcast);
     actor
         .handle_message(UserRequestPayload::SelectFirstTouchProvider {
             provider: "local".into(),
@@ -690,7 +690,7 @@ async fn verified_adoption_survives_restart_without_changing_local_preferences()
     drop(actor);
     let (_tx, rx) = mpsc::channel(4);
     let (broadcast, _events) = mpsc::channel(32);
-    let mut reopened = Actor::new(dir.path().to_owned(), rx, broadcast);
+    let mut reopened = Actor::new(dir.path().to_owned(), dir.path().to_owned(), rx, broadcast);
     let UserResponse::UserStateRead { state } = reopened
         .handle_message(UserRequestPayload::GetUserState)
         .await
@@ -708,7 +708,7 @@ async fn public_identity_fails_when_enclave_is_unavailable() {
     let dir = tempdir().unwrap();
     let (_tx, rx) = mpsc::channel(4);
     let (broadcast, _events) = mpsc::channel(4);
-    let mut actor = Actor::new(dir.path().to_owned(), rx, broadcast);
+    let mut actor = Actor::new(dir.path().to_owned(), dir.path().to_owned(), rx, broadcast);
     assert!(matches!(
         actor
             .handle_message(UserRequestPayload::GetUserPublicIdentity)
@@ -732,7 +732,7 @@ async fn workshop_bill_award_is_privileged_idempotent_and_does_not_unlock_a_view
     apply_all_migrations(dir.path()).await.unwrap();
     let (_tx, rx) = mpsc::channel(4);
     let (broadcast, mut events) = mpsc::channel(32);
-    let mut actor = Actor::new(dir.path().to_owned(), rx, broadcast);
+    let mut actor = Actor::new(dir.path().to_owned(), dir.path().to_owned(), rx, broadcast);
     let award = UserRequestPayload::AwardRoomBill {
         room: WorkshopRoom::Stages,
         reason: "Verified use".into(),
@@ -774,7 +774,7 @@ async fn public_unlocks_grant_active_room_bills_but_not_the_retired_routines_bil
     apply_all_migrations(dir.path()).await.unwrap();
     let (_tx, rx) = mpsc::channel(4);
     let (broadcast, _events) = mpsc::channel(32);
-    let mut actor = Actor::new(dir.path().to_owned(), rx, broadcast);
+    let mut actor = Actor::new(dir.path().to_owned(), dir.path().to_owned(), rx, broadcast);
     let UserResponse::UserStateChanged { state } = actor
         .handle_message(UserRequestPayload::GrantUnlock {
             bill: BillNumber::Bill03Stages,
@@ -858,7 +858,7 @@ async fn room_bill_award_requires_a_nonempty_reason() {
     apply_all_migrations(dir.path()).await.unwrap();
     let (_tx, rx) = mpsc::channel(4);
     let (broadcast, _events) = mpsc::channel(32);
-    let mut actor = Actor::new(dir.path().to_owned(), rx, broadcast);
+    let mut actor = Actor::new(dir.path().to_owned(), dir.path().to_owned(), rx, broadcast);
     assert!(matches!(
         actor
             .handle_message(UserRequestPayload::AwardRoomBill {
@@ -876,7 +876,7 @@ async fn first_bill_two_is_durable_and_does_not_invent_identity() {
     apply_all_migrations(dir.path()).await.unwrap();
     let (_tx, rx) = mpsc::channel(4);
     let (broadcast, mut events) = mpsc::channel(32);
-    let mut actor = Actor::new(dir.path().to_owned(), rx, broadcast);
+    let mut actor = Actor::new(dir.path().to_owned(), dir.path().to_owned(), rx, broadcast);
     let grant = UserRequestPayload::GrantUnlock {
         bill: BillNumber::Bill02s,
         reason: "Ready to shape".into(),
@@ -912,7 +912,7 @@ async fn configured_connected_and_finished_are_independent() {
     apply_all_migrations(dir.path()).await.unwrap();
     let (_tx, rx) = mpsc::channel(4);
     let (broadcast, _events) = mpsc::channel(32);
-    let mut actor = Actor::new(dir.path().to_owned(), rx, broadcast);
+    let mut actor = Actor::new(dir.path().to_owned(), dir.path().to_owned(), rx, broadcast);
     let UserResponse::UserStateChanged { state } = actor
         .handle_message(UserRequestPayload::RecordExistingProfile)
         .await
@@ -932,7 +932,7 @@ async fn celebration_and_first_touch_survive_actor_recreation() {
     apply_all_migrations(dir.path()).await.unwrap();
     let (_tx, rx) = mpsc::channel(4);
     let (broadcast, _events) = mpsc::channel(32);
-    let mut actor = Actor::new(dir.path().to_owned(), rx, broadcast);
+    let mut actor = Actor::new(dir.path().to_owned(), dir.path().to_owned(), rx, broadcast);
     actor
         .handle_message(UserRequestPayload::SetIdentity {
             display_name: "Ada".into(),
@@ -992,7 +992,7 @@ async fn celebration_and_first_touch_survive_actor_recreation() {
     drop(actor);
     let (_tx, rx) = mpsc::channel(4);
     let (broadcast, _events) = mpsc::channel(32);
-    let mut reopened = Actor::new(dir.path().to_owned(), rx, broadcast);
+    let mut reopened = Actor::new(dir.path().to_owned(), dir.path().to_owned(), rx, broadcast);
     let UserResponse::UserStateRead { state } = reopened
         .handle_message(UserRequestPayload::GetUserState)
         .await
@@ -1014,7 +1014,7 @@ async fn welcome_and_connection_reject_stale_provider_and_session() {
     apply_all_migrations(dir.path()).await.unwrap();
     let (_tx, rx) = mpsc::channel(4);
     let (broadcast, _events) = mpsc::channel(32);
-    let mut actor = Actor::new(dir.path().to_owned(), rx, broadcast);
+    let mut actor = Actor::new(dir.path().to_owned(), dir.path().to_owned(), rx, broadcast);
     let first = DiscussSessionId::new();
     let second = DiscussSessionId::new();
     actor

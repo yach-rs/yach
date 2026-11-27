@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use aves::bus::BusRpcContext;
 use aves::bus::EventBus;
 use aves::utils::buffers::DEFAULT_BUFFER_SIZE;
@@ -9,11 +7,12 @@ use super::actor::{Actor, run_actor};
 use super::domain::{WorkshopDomain, WorkshopGeneratedHandler, WorkshopServices, WorkshopSudoServiceImpl};
 use super::messages::{WorkshopBroadcast, WorkshopRequest};
 use super::types::StageNodeKinds;
+use crate::app::ProfileRoots;
 use crate::utils::events::YachBroadcast;
 
 pub(super) async fn new(
     bus: &mut EventBus<YachBroadcast>,
-    config_dir: PathBuf,
+    roots: ProfileRoots,
     bus_context: BusRpcContext,
     services: WorkshopServices,
     stage_node_kinds: StageNodeKinds,
@@ -38,7 +37,7 @@ pub(super) async fn new(
     );
     tokio::spawn(super::observer::listen(flow_events, events_tx.clone()));
     let actor = Actor::new(
-        config_dir.clone(),
+        roots.clone(),
         bus_context,
         receiver,
         broadcasts,
@@ -49,7 +48,7 @@ pub(super) async fn new(
     .with_stage_node_kinds(stage_node_kinds);
     tokio::spawn(run_actor(actor));
     tokio::spawn(super::forwarder::forward(
-        config_dir,
+        roots.data_dir().to_path_buf(),
         channels.requests_rx,
         forwarded_requests,
         actor_requests.clone(),

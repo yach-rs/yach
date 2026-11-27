@@ -67,8 +67,8 @@ pub(crate) async fn save_workshop_order(bus: &BusRpcContext, tab: &str, ids: Vec
     Ok(())
 }
 use hades::utils::config::{
-    CHAT_PROVIDER_SECTION, CONTINUE_IN_SECTION, ChatProviderSettings, ContinueSettings, RECORD_RETENTION_SECTION,
-    RecordRetentionSettings,
+    CHAT_PROVIDER_SECTION, CONTINUE_IN_SECTION, ChatProviderSettings, ContinueSettings, EXECUTION_WORKSPACE_SECTION,
+    ExecutionWorkspaceSettings, RECORD_RETENTION_SECTION, RecordRetentionSettings,
 };
 
 /// Terminal launch and typography preferences; unset typography follows the application theme.
@@ -414,6 +414,10 @@ pub async fn register(
         .register_section(RegisterSectionInput { registration })
         .await?;
     let registration = SectionRegistration::new::<ContinueSettings>(CONTINUE_IN_SECTION)?;
+    service
+        .register_section(RegisterSectionInput { registration })
+        .await?;
+    let registration = SectionRegistration::new::<ExecutionWorkspaceSettings>(EXECUTION_WORKSPACE_SECTION)?;
     service
         .register_section(RegisterSectionInput { registration })
         .await?;

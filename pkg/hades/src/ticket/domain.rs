@@ -4,6 +4,7 @@ use aves::flow::NodeRegistrationSupply;
 use aves::runtime::{ConstructionFacade, DomainCallbacks, DomainDescriptorFactory, DomainFuture, ServicePublisher};
 use aves::utils::errors::SharedInfraError;
 
+use crate::app::ProfileRoots;
 use crate::utils::events::YachBroadcast;
 
 use super::handle;
@@ -133,11 +134,11 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for TicketDomain {
         fn construct<'facade, 'bus>(
             facade: &'facade mut ConstructionFacade<'bus, EventBus<YachBroadcast>>,
         ) -> DomainFuture<'facade> {
-            let config_dir = facade
-                .input::<BootDirectories>()
-                .expect("Ticket requires a configuration directory.")
-                .config_dir
-                .clone();
+            let boot = facade
+                .reader::<BootDirectories>()
+                .get()
+                .expect("Config boot directories must be published");
+            let roots = ProfileRoots::new(boot.data_dir.clone(), boot.cache_dir.clone());
             let bus_context = facade.root_context().clone();
             let registrations = facade
                 .input::<NodeRegistrationSupply>()
@@ -150,7 +151,7 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for TicketDomain {
             let project = facade.reader::<dyn crate::project::ProjectSudoService>();
             let future = handle::new(
                 facade.bus_mut(),
-                config_dir,
+                roots,
                 bus_context,
                 service,
                 registrations,

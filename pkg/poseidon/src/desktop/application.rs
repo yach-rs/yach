@@ -12,7 +12,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use aves::bus::BusRpcContext;
 use aves::utils::buffers::DEFAULT_BUFFER_SIZE;
 
-use hades::app::{YachBackend, YachHarnessPlug, YachStartOptions};
+use hades::app::{ProfileRoots, YachBackend, YachHarnessPlug, YachStartOptions};
 use hades::utils::credentials::{CredentialOwner, CredentialSupplyState};
 use hades::utils::pair::recover_pending_adoption;
 use zeus::UserInterfaceInputs;
@@ -23,6 +23,7 @@ use zeus::utils::desktop_action::{DesktopAction, TrayControls};
 
 use super::bridges::{Bridges, NotificationWatches};
 use super::cli::Commands;
+use super::logs::APP_IDENTIFIER;
 use super::{
     LaunchKind, LoggingConfig, Shutdown, Tray, YachInstance, run_cmd, setup_tracing, unlock_daemon, until_requested,
     with_shutdown,
@@ -38,7 +39,7 @@ struct Services {
     config_watches: ConfigWatches,
     credential_owner: Arc<CredentialOwner>,
     credential_supply: CredentialSupplyState,
-    config_dir: PathBuf,
+    roots: ProfileRoots,
 }
 
 impl Services {
@@ -46,12 +47,15 @@ impl Services {
     /// Returns `None` when `requested` turns true first; whatever had started is stopped again.
     async fn start(
         config_dir: PathBuf,
+        roots: ProfileRoots,
         requested: watch::Receiver<bool>,
         actions: Option<mpsc::Sender<DesktopAction>>,
     ) -> Result<Option<Self>, YachError> {
         let (discuss_stream_tx, discuss_stream_rx) = mpsc::channel(DEFAULT_BUFFER_SIZE);
         let options = YachStartOptions {
-            config_dir: config_dir.clone(),
+            config_dir,
+            data_dir: roots.data_dir().to_path_buf(),
+            cache_dir: roots.cache_dir().to_path_buf(),
             harness: YachHarnessPlug { discuss_stream_tx },
         };
         let (enabled, notifications) = watch::channel(true);
@@ -65,7 +69,7 @@ impl Services {
         if let Err(error) = until_requested(requested, async {
             let registered = register_config(&app, enabled.clone(), peer_connectivity.clone()).await?;
             app.start().await?;
-            let owner = Arc::new(CredentialOwner::new(&config_dir)?);
+            let owner = Arc::new(CredentialOwner::new(roots.data_dir())?);
             let supplied = owner
                 .supply_startup(
                     &app.harness_connection().bus_requests,
@@ -88,10 +92,10 @@ impl Services {
         };
         let credential_supply = credential_supply.unwrap_or(CredentialSupplyState::Unavailable);
 
-        let task_config_dir = config_dir.clone();
+        let task_roots = roots.clone();
         let task_context = app.harness_connection().bus_requests.clone();
         tokio::spawn(async move {
-            if let Err(error) = ensure_my_day_task(&task_config_dir, &task_context).await {
+            if let Err(error) = ensure_my_day_task(&task_roots, &task_context).await {
                 tracing::error!(?error, "My Day task provisioning failed");
             }
         });
@@ -115,7 +119,7 @@ impl Services {
             config_watches,
             credential_owner,
             credential_supply,
-            config_dir,
+            roots,
         }))
     }
 
@@ -129,7 +133,7 @@ impl Services {
                 self.config_watches.clone(),
                 Arc::clone(&self.credential_owner),
                 self.credential_supply.clone(),
-                self.config_dir.clone(),
+                self.roots.clone(),
             ),
         )
     }
@@ -152,12 +156,13 @@ pub struct YachApplication {
 
 impl YachApplication {
     fn new(
-        data_dir: PathBuf,
+        config_dir: PathBuf,
+        roots: ProfileRoots,
         executor: TokioRuntime,
         instance: YachInstance,
         shutdown: Shutdown,
     ) -> Result<Self, YachError> {
-        let started = executor.block_on(Services::start(data_dir.clone(), shutdown.subscribe(), None))?;
+        let started = executor.block_on(Services::start(config_dir, roots, shutdown.subscribe(), None))?;
         let Some(services) = started else {
             return Err(YachError::ConfigServiceUnavailable);
         };
@@ -210,16 +215,17 @@ impl YachApplication {
 
 pub fn run_yach(
     config: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
     command: Option<Commands>,
     verbose: bool,
     log_file: bool,
 ) -> Result<(), YachError> {
     let logging = LoggingConfig::from_startup(verbose, log_file);
     let restart = match command {
-        None => run_window(config, LaunchKind::Window, logging, false)?,
-        Some(Commands::Daemon { unlock }) => run_window(config, LaunchKind::Daemon, logging, unlock)?,
+        None => run_window(config, data_dir, LaunchKind::Window, logging, false)?,
+        Some(Commands::Daemon { unlock }) => run_window(config, data_dir, LaunchKind::Daemon, logging, unlock)?,
         Some(Commands::Machines { command }) => {
-            run_application(config, LaunchKind::Command, logging, |runtime, _, _| {
+            run_application(config, data_dir, LaunchKind::Command, logging, |runtime, _, _| {
                 runtime.run_until_shutdown(run_cmd(command, Arc::clone(&runtime.services.app)))
             })?;
             false
@@ -240,13 +246,13 @@ pub fn run_yach(
 struct Prepared {
     executor: TokioRuntime,
     shutdown: Shutdown,
-    data_dir: PathBuf,
+    config_dir: PathBuf,
+    roots: ProfileRoots,
     instance: YachInstance,
     actions: mpsc::Sender<DesktopAction>,
     requests: mpsc::Receiver<DesktopAction>,
 }
 
-/// Claims this configuration's instance; `None` when another Yach already runs it.
 /// Where this launch keeps its configuration: `--config`/`YACH_CONFIG`, else the OS config directory's `yach/`.
 fn setup_config(config_dir: Option<PathBuf>) -> Result<PathBuf, YachError> {
     let data_dir = match config_dir {
@@ -259,21 +265,40 @@ fn setup_config(config_dir: Option<PathBuf>) -> Result<PathBuf, YachError> {
     Ok(canonicalize(data_dir)?)
 }
 
-fn prepare(config: Option<PathBuf>, kind: LaunchKind, logging: LoggingConfig) -> Result<Option<Prepared>, YachError> {
+/// Resolves the launch roots and claims the data profile's instance.
+fn prepare(
+    config: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
+    kind: LaunchKind,
+    logging: LoggingConfig,
+) -> Result<Option<Prepared>, YachError> {
     let executor = Builder::new_multi_thread().enable_all().build()?;
     let shutdown = Shutdown::new(&executor)?;
 
-    setup_tracing(logging)?;
-    let data_dir = setup_config(config)?;
+    let config_dir = setup_config(config)?;
+    let data_dir = match data_dir {
+        Some(path) => path,
+        None => dirs::data_dir()
+            .ok_or(YachError::DataDirectoryUnavailable)?
+            .join(APP_IDENTIFIER),
+    };
+    create_dir_all(&data_dir)?;
+    let data_dir = canonicalize(data_dir)?;
+    let cache_dir = dirs::cache_dir()
+        .ok_or(YachError::DataDirectoryUnavailable)?
+        .join(APP_IDENTIFIER);
+    create_dir_all(&cache_dir)?;
+    let roots = ProfileRoots::new(data_dir, canonicalize(cache_dir)?);
+    setup_tracing(logging, roots.data_dir())?;
 
     let (actions, requests) = mpsc::channel(DEFAULT_BUFFER_SIZE);
-    let Some(instance) = executor.block_on(YachInstance::claim(&data_dir, kind, actions.clone()))? else {
-        tracing::info!("Yach is already running for this configuration");
+    let Some(instance) = executor.block_on(YachInstance::claim(roots.data_dir(), kind, actions.clone()))? else {
+        tracing::info!("Yach is already running for this data directory");
         executor.shutdown_background();
         return Ok(None);
     };
 
-    if let Err(error) = executor.block_on(recover_pending_adoption(&data_dir)) {
+    if let Err(error) = executor.block_on(recover_pending_adoption(roots.data_dir())) {
         let _ = executor.block_on(instance.close());
         executor.shutdown_background();
         return Err(error);
@@ -281,7 +306,8 @@ fn prepare(config: Option<PathBuf>, kind: LaunchKind, logging: LoggingConfig) ->
     Ok(Some(Prepared {
         executor,
         shutdown,
-        data_dir,
+        config_dir,
+        roots,
         instance,
         actions,
         requests,
@@ -291,6 +317,7 @@ fn prepare(config: Option<PathBuf>, kind: LaunchKind, logging: LoggingConfig) ->
 /// Starts the shared runtime for `kind`, runs `operation`, then performs the common cleanup.
 pub(crate) fn run_application(
     config: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
     kind: LaunchKind,
     logging: LoggingConfig,
     operation: impl FnOnce(
@@ -299,18 +326,19 @@ pub(crate) fn run_application(
         mpsc::Receiver<DesktopAction>,
     ) -> Result<(), YachError>,
 ) -> Result<(), YachError> {
-    let Some(prepared) = prepare(config, kind, logging)? else {
+    let Some(prepared) = prepare(config, data_dir, kind, logging)? else {
         return Ok(());
     };
     let Prepared {
         executor,
         shutdown,
-        data_dir,
+        config_dir,
+        roots,
         instance,
         actions,
         requests,
     } = prepared;
-    let runtime = YachApplication::new(data_dir, executor, instance, shutdown)?;
+    let runtime = YachApplication::new(config_dir, roots, executor, instance, shutdown)?;
     with_shutdown(runtime, |runtime| operation(runtime, actions, requests))
 }
 
@@ -318,17 +346,19 @@ pub(crate) fn run_application(
 /// Returns whether a desktop action requested a restart.
 fn run_window(
     config: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
     kind: LaunchKind,
     logging: LoggingConfig,
     unlock: bool,
 ) -> Result<bool, YachError> {
-    let Some(prepared) = prepare(config, kind, logging)? else {
+    let Some(prepared) = prepare(config, data_dir, kind, logging)? else {
         return Ok(false);
     };
     let Prepared {
         executor,
         shutdown,
-        data_dir,
+        config_dir,
+        roots,
         instance,
         actions,
         requests,
@@ -346,7 +376,7 @@ fn run_window(
     let handle = executor.handle().clone();
     let notification_actions = actions.clone();
     let startup = executor.spawn(async move {
-        let services = match Services::start(data_dir, cancelled.clone(), Some(notification_actions)).await {
+        let services = match Services::start(config_dir, roots, cancelled.clone(), Some(notification_actions)).await {
             Ok(Some(services)) => services,
             Ok(None) => return (None, Ok(())),
             Err(error) => {

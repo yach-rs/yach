@@ -359,7 +359,7 @@ pub(crate) struct ChatPage {
     tabs: tabs::TabState,
     /// Chats of archived tickets, left out of the conversations list.
     archived_sessions: HashSet<DiscussSessionId>,
-    config_dir: PathBuf,
+    data_dir: PathBuf,
     builtin_sessions: Option<HashSet<DiscussSessionId>>,
     /// The user's own team leaders, offered in work-owned conversations' agent menu.
     team_leaders: Vec<OptionChoice>,

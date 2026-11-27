@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use aves::bus::BusRpcContext;
@@ -10,7 +9,7 @@ use tokio::{
 };
 
 use crate::settings::{ApplicationSettings, KeyboardShortcuts};
-use hades::app::YachBackend;
+use hades::app::{ProfileRoots, YachBackend};
 use hades::enclave::{EnclaveCredentialService, EnclaveManagementService};
 use hades::gate::GateSudoService;
 use hades::project::ProjectSudoService;
@@ -52,7 +51,7 @@ pub(crate) struct DomainServices {
     pub(crate) enclave_credentials: Option<Arc<dyn EnclaveCredentialService>>,
     pub(crate) publishing: Option<Arc<dyn PublishingSudoService>>,
     pub(crate) runtime: Handle,
-    pub(crate) config_dir: PathBuf,
+    pub(crate) roots: ProfileRoots,
     pub(crate) terminal_settings: watch::Receiver<Option<TerminalSettings>>,
     /// The shared store of projects, tickets and chat sessions; every surface reads them through it.
     pub(crate) store: SharedProjects,
@@ -95,7 +94,7 @@ impl DomainServices {
             store: SharedProjects::start(requests.clone(), runtime.clone(), broadcasts.subscribe()),
             requests,
             runtime,
-            config_dir: PathBuf::new(),
+            roots: ProfileRoots::new(Default::default(), Default::default()),
             terminal_settings: watch::channel(None).1,
             subscribe: Arc::new(move || broadcasts.subscribe()),
             generation,
@@ -119,7 +118,7 @@ pub struct UserInterfaceInputs {
     pub(crate) keybinding_overrides: watch::Receiver<KeybindingOverridesSettings>,
     pub(crate) credential_owner: Arc<CredentialOwner>,
     pub(crate) credential_supply: CredentialSupplyState,
-    pub(crate) config_dir: PathBuf,
+    pub(crate) roots: ProfileRoots,
 }
 
 impl UserInterfaceInputs {
@@ -132,10 +131,10 @@ impl UserInterfaceInputs {
             ConfigWatches,
             Arc<CredentialOwner>,
             CredentialSupplyState,
-            PathBuf,
+            ProfileRoots,
         ),
     ) -> Self {
-        let (runtime, notifications, config_watches, credential_owner, credential_supply, config_dir) = runtime_inputs;
+        let (runtime, notifications, config_watches, credential_owner, credential_supply, roots) = runtime_inputs;
         let ConfigWatches {
             appearance,
             assistant_reading,
@@ -162,7 +161,7 @@ impl UserInterfaceInputs {
             enclave_credentials: Some(application.enclave_credential_service()),
             publishing: Some(application.publishing_sudo_service()),
             runtime: runtime.clone(),
-            config_dir: config_dir.clone(),
+            roots: roots.clone(),
             terminal_settings: terminal,
             subscribe: {
                 let application = Arc::clone(&application);
@@ -184,7 +183,7 @@ impl UserInterfaceInputs {
             keybinding_overrides,
             credential_owner,
             credential_supply,
-            config_dir,
+            roots,
         }
     }
 }
@@ -253,7 +252,7 @@ pub(crate) struct LiveSettingsSurfaceFactory {
     pub(crate) appearance: watch::Receiver<AppearanceSettings>,
     pub(crate) credential_owner: Arc<CredentialOwner>,
     pub(crate) credential_supply: CredentialSupplyState,
-    pub(crate) config_dir: PathBuf,
+    pub(crate) roots: ProfileRoots,
 }
 
 impl UserInterfaceSurfaces for LiveSettingsSurfaceFactory {
@@ -276,7 +275,7 @@ impl UserInterfaceSurfaces for LiveSettingsSurfaceFactory {
                 notifications: self.notifications.clone(),
                 notification_routes: self.notification_routes.clone(),
                 appearance: self.appearance.clone(),
-                config_dir: self.config_dir.clone(),
+                data_dir: self.roots.data_dir().to_path_buf(),
                 broadcasts: self.application.subscribe_broadcasts(),
                 credential_owner: Arc::clone(&self.credential_owner),
                 credential_service: self.application.messaging_runtime_service(),

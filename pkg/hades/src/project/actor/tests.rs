@@ -21,6 +21,7 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 use super::Actor;
+use crate::app::ProfileRoots;
 use crate::project::ProjectBroadcast;
 use crate::project::handle::notify_scheduled_projects;
 use crate::project::messages::PROJECT_REQUEST_PAYLOAD_OPERATIONS;
@@ -2054,7 +2055,7 @@ fn pairing_actor(temp: &TempDir) -> Actor {
         sharing_grants: None,
     });
     Actor::new(
-        temp.path().to_path_buf(),
+        ProfileRoots::new(temp.path().to_path_buf(), temp.path().join("cache")),
         fixture_settings(),
         requests,
         broadcasts,
@@ -2736,7 +2737,7 @@ async fn publication_records_read_returns_unattested_then_attested() {
     let (_, requests) = mpsc::channel(4);
     let (broadcasts, _) = mpsc::channel(4);
     let mut actor = Actor::new(
-        temp.path().to_path_buf(),
+        ProfileRoots::new(temp.path().to_path_buf(), temp.path().join("cache")),
         fixture_settings(),
         requests,
         broadcasts,
@@ -2882,7 +2883,7 @@ async fn publication_context_checks_owner_project_binding_and_mount() {
     let (_request_sender, requests) = mpsc::channel(4);
     let (broadcasts, _events) = mpsc::channel(4);
     let actor = Actor::new(
-        temp.path().to_path_buf(),
+        ProfileRoots::new(temp.path().to_path_buf(), temp.path().join("cache")),
         fixture_settings(),
         requests,
         broadcasts,
@@ -3384,7 +3385,7 @@ async fn binding_checks_recorded_commit_ancestry_and_preserves_the_candidate() {
     let (broadcasts, _events) = mpsc::channel(4);
     let vault_mock = std::sync::Arc::new(VaultMock::default());
     let mut actor = Actor::new(
-        temp.path().to_path_buf(),
+        ProfileRoots::new(temp.path().to_path_buf(), temp.path().join("cache")),
         fixture_settings(),
         requests,
         broadcasts,
@@ -3473,7 +3474,7 @@ async fn empty_folder_checkout_uses_latest_landed_stage() {
     let (_request_sender, requests) = mpsc::channel(4);
     let (broadcasts, _events) = mpsc::channel(4);
     let mut actor = Actor::new(
-        temp.path().to_path_buf(),
+        ProfileRoots::new(temp.path().to_path_buf(), temp.path().join("cache")),
         fixture_settings(),
         requests,
         broadcasts,
@@ -3521,7 +3522,7 @@ async fn empty_folder_without_landed_stage_is_not_modified() {
     let (_request_sender, requests) = mpsc::channel(4);
     let (broadcasts, _events) = mpsc::channel(4);
     let mut actor = Actor::new(
-        temp.path().to_path_buf(),
+        ProfileRoots::new(temp.path().to_path_buf(), temp.path().join("cache")),
         fixture_settings(),
         requests,
         broadcasts,
@@ -3590,7 +3591,7 @@ async fn pack_request_checks_grant_and_wants_before_project_binding() {
     let (_request_sender, requests) = mpsc::channel(4);
     let (broadcasts, _events) = mpsc::channel(4);
     let actor = Actor::new(
-        temp.path().to_path_buf(),
+        ProfileRoots::new(temp.path().to_path_buf(), temp.path().join("cache")),
         fixture_settings(),
         requests,
         broadcasts,
@@ -3684,7 +3685,7 @@ async fn execution_listing_keeps_discarded_incomplete_and_expired_rows_scoped_to
     let (_request_sender, requests) = mpsc::channel(4);
     let (broadcasts, _broadcast_events) = mpsc::channel(4);
     let actor = Actor::new(
-        temp.path().to_path_buf(),
+        ProfileRoots::new(temp.path().to_path_buf(), temp.path().join("cache")),
         fixture_settings(),
         requests,
         broadcasts,
@@ -3817,7 +3818,7 @@ async fn attach_returns_while_self_read_is_pending_and_loop_keeps_serving() {
     let (_request_sender, requests) = mpsc::channel(8);
     let (broadcasts, _broadcast_events) = mpsc::channel(8);
     let mut actor = Actor::new(
-        temp.path().to_path_buf(),
+        ProfileRoots::new(temp.path().to_path_buf(), temp.path().join("cache")),
         fixture_settings(),
         requests,
         broadcasts,

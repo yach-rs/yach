@@ -37,7 +37,7 @@ pub(super) fn main() -> Result<(), YachError> {
         }
 
         #[cfg(feature = "qa")]
-        Some(Commands::Qa(command)) => qa::run_qa(command, cli.verbose),
-        command => run_yach(cli.config, command, cli.verbose, cli.log_file),
+        Some(Commands::Qa(command)) => qa::run_qa(command, cli.data_dir, cli.verbose),
+        command => run_yach(cli.config, cli.data_dir, command, cli.verbose, cli.log_file),
     }
 }

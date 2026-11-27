@@ -22,6 +22,7 @@ pub(super) async fn new(
     publishing_publisher: ServicePublisher<dyn EnclavePublishingCredentialsService>,
     signing_publisher: ServicePublisher<dyn EnclaveRootSigningService>,
     context: BusRpcContext,
+    keyring_service: String,
 ) -> EnclaveGeneratedHandler<YachBroadcast, EnclaveBroadcast> {
     let channels = bus.register::<EnclaveDomain, EnclaveRequest, EnclaveBroadcast>();
     let (actor_tasks, actor_tasks_rx) = mpsc::channel::<EnclaveRequest>(DEFAULT_BUFFER_SIZE);
@@ -32,7 +33,7 @@ pub(super) async fn new(
     let (signing_service, signing_rx) = EnclaveRootSigningServiceImpl::channel(DEFAULT_BUFFER_SIZE);
 
     tokio::spawn(run_actor(Actor::new(
-        RootKeyring::with_store(None),
+        RootKeyring::with_store(keyring_service, None),
         context,
         actor_tasks_rx,
         broadcasts,

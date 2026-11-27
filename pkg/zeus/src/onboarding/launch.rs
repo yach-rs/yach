@@ -238,8 +238,7 @@ impl YachUserInterface {
         {
             return;
         }
-        let (Some(domains), Some(inputs)) = (self.runtime_services.domains.clone(), self.project_chat_inputs.clone())
-        else {
+        let (Some(domains), Some(_)) = (self.runtime_services.domains.clone(), self.project_chat_inputs.clone()) else {
             self.first_touch = FirstTouchScreen::Failed;
             return;
         };
@@ -255,7 +254,7 @@ impl YachUserInterface {
         self.first_touch = FirstTouchScreen::Checking;
         self.launch_step = LaunchStep::Sonya;
         let task = domains.runtime.spawn(async move {
-            hades::project::bootstrap_nudges(&inputs.config_dir, &domains.requests, &provider).await?;
+            hades::project::bootstrap_nudges(&domains.roots, &domains.requests, &provider).await?;
             let id = hades::project::dispatch_ensure_sonya_scope_session(
                 &domains.requests,
                 hades::project::EnsureSonyaScopeSessionInput {
@@ -436,15 +435,12 @@ impl YachUserInterface {
                         shell.first_touch_error = None;
                         shell.pending_first_touch_project = Some(project);
                         shell.first_touch = FirstTouchScreen::Finished;
-                        if let (Some(domains), Some(inputs)) = (
-                            shell.runtime_services.domains.clone(),
-                            shell.project_chat_inputs.clone(),
-                        ) {
-                            let config_dir = inputs.config_dir;
+                        if let Some(domains) = shell.runtime_services.domains.clone() {
+                            let roots = domains.roots.clone();
                             let requests = domains.requests.clone();
                             let task = domains
                                 .runtime
-                                .spawn(async move { ensure_my_day_task(&config_dir, &requests).await });
+                                .spawn(async move { ensure_my_day_task(&roots, &requests).await });
                             cx.spawn(async move |shell, cx| match task.await {
                                 Ok(Ok(true)) => {
                                     let _ = shell.update(cx, |shell, _| {

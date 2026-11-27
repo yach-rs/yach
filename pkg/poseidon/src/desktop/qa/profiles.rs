@@ -61,22 +61,22 @@ pub(super) enum Profile {
 
 impl Profile {
     /// Seeds the selected profile before the window opens.
-    pub(super) async fn seed(self, config_dir: &Path, requests: &BusRpcContext) -> Result<(), YachError> {
+    pub(super) async fn seed(self, data_dir: &Path, requests: &BusRpcContext) -> Result<(), YachError> {
         match self {
-            Self::Onboarded => onboarded(config_dir, requests).await,
-            Self::DashboardStates => dashboard_states(config_dir, requests).await,
-            Self::Everything => everything(config_dir, requests).await,
-            Self::Tasks => tasks(config_dir, requests).await,
+            Self::Onboarded => onboarded(data_dir, requests).await,
+            Self::DashboardStates => dashboard_states(data_dir, requests).await,
+            Self::Everything => everything(data_dir, requests).await,
+            Self::Tasks => tasks(data_dir, requests).await,
             Self::Workshop => {
-                everything(config_dir, requests).await?;
-                crate::workshop::write_qa_workshop(config_dir).await?;
+                everything(data_dir, requests).await?;
+                crate::workshop::write_qa_workshop(data_dir).await?;
                 Ok(())
             }
         }
     }
 }
 
-async fn tasks(config_dir: &Path, requests: &BusRpcContext) -> Result<(), YachError> {
+async fn tasks(data_dir: &Path, requests: &BusRpcContext) -> Result<(), YachError> {
     // Just do it tickets come from the built-in set, which needs a harness.
     crate::workshop::dispatch_set_just_do_it_provider(
         requests,
@@ -85,8 +85,8 @@ async fn tasks(config_dir: &Path, requests: &BusRpcContext) -> Result<(), YachEr
         },
     )
     .await?;
-    everything(config_dir, requests).await?;
-    crate::workshop::write_qa_workshop(config_dir).await?;
+    everything(data_dir, requests).await?;
+    crate::workshop::write_qa_workshop(data_dir).await?;
     let root = current_dir()?.canonicalize()?;
     let projects = dispatch_list_projects(requests, ListProjectsInput {})
         .await?
@@ -187,7 +187,7 @@ async fn tasks(config_dir: &Path, requests: &BusRpcContext) -> Result<(), YachEr
     .await?
     .ticket
     .id;
-    let database = open_local_db(config_dir).await?;
+    let database = open_local_db(data_dir).await?;
     let mut connection = connect_database(&database).await?;
     let tx = connection
         .transaction()
@@ -270,8 +270,8 @@ fn task_payload(acceptance: &str, files: &[&str], agent: Option<&str>) -> BTreeM
     payload
 }
 
-async fn everything(config_dir: &Path, requests: &BusRpcContext) -> Result<(), YachError> {
-    onboarded(config_dir, requests).await?;
+async fn everything(data_dir: &Path, requests: &BusRpcContext) -> Result<(), YachError> {
+    onboarded(data_dir, requests).await?;
     dispatch_grant_everything(
         requests,
         GrantEverythingInput {
@@ -282,7 +282,7 @@ async fn everything(config_dir: &Path, requests: &BusRpcContext) -> Result<(), Y
     Ok(())
 }
 
-async fn dashboard_states(config_dir: &Path, requests: &BusRpcContext) -> Result<(), YachError> {
+async fn dashboard_states(data_dir: &Path, requests: &BusRpcContext) -> Result<(), YachError> {
     // Just do it tickets come from the built-in set, which needs a harness.
     crate::workshop::dispatch_set_just_do_it_provider(
         requests,
@@ -291,7 +291,7 @@ async fn dashboard_states(config_dir: &Path, requests: &BusRpcContext) -> Result
         },
     )
     .await?;
-    onboarded(config_dir, requests).await?;
+    onboarded(data_dir, requests).await?;
     let root = current_dir()?.canonicalize()?;
     let projects = dispatch_list_projects(requests, ListProjectsInput {})
         .await?
@@ -326,7 +326,7 @@ async fn dashboard_states(config_dir: &Path, requests: &BusRpcContext) -> Result
     Ok(())
 }
 
-async fn onboarded(config_dir: &Path, requests: &BusRpcContext) -> Result<(), YachError> {
+async fn onboarded(data_dir: &Path, requests: &BusRpcContext) -> Result<(), YachError> {
     // Just do it tickets come from the built-in set, which needs a harness.
     crate::workshop::dispatch_set_just_do_it_provider(
         requests,
@@ -350,7 +350,7 @@ async fn onboarded(config_dir: &Path, requests: &BusRpcContext) -> Result<(), Ya
     user.first_touch.finished = true;
     user.first_touch.provider_connected = true;
     user.first_touch.selected_provider = Some(PROVIDER.to_owned());
-    write_qa_user(config_dir, &user).await?;
+    write_qa_user(data_dir, &user).await?;
 
     let root_path = current_dir()?.to_string_lossy().into_owned();
     let project = dispatch_create_project(requests, CreateProjectInput { root_path })

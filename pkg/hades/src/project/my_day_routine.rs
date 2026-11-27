@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use aves::bus::BusRpcContext;
 use aves::flow::{
     AgentNodeConfig, FlowDefinition, FlowGraphAst, FlowId, FlowNode, FlowNodeId, GraphNode, NodeConstraints,
@@ -13,14 +11,15 @@ use super::prompts;
 use super::routines::{EnsureSystemTaskInput, SystemTaskOutcome, ensure_system_task};
 use super::workspace::HandedOverProjectRoot;
 use super::{ProjectError, ensure_sonya_project, project_sonya_provider};
+use crate::app::ProfileRoots;
 use crate::ticket::ProjectId;
 use crate::user::{GetUserStateInput, dispatch_get_user_state};
 use crate::utils::error::YachError;
 
 /// Ensure the local Sonya project's scheduled My Day briefing task.
-pub async fn ensure_my_day_task(config_dir: &Path, context: &BusRpcContext) -> Result<bool, YachError> {
-    let project = ensure_sonya_project(config_dir).await?;
-    let provider = match project_sonya_provider(config_dir, &project.id).await? {
+pub async fn ensure_my_day_task(roots: &ProfileRoots, context: &BusRpcContext) -> Result<bool, YachError> {
+    let project = ensure_sonya_project(roots).await?;
+    let provider = match project_sonya_provider(roots.data_dir(), &project.id).await? {
         Some(provider) => Some(provider),
         None => {
             dispatch_get_user_state(context, GetUserStateInput {})
@@ -38,7 +37,7 @@ pub async fn ensure_my_day_task(config_dir: &Path, context: &BusRpcContext) -> R
     let project_id = ProjectId(project.id);
     let definition = briefing_definition(provider);
     let outcome = ensure_system_task(
-        config_dir,
+        roots.data_dir(),
         context,
         EnsureSystemTaskInput {
             project_id,

@@ -1,11 +1,14 @@
 use aves::bus::EventBus;
+use aves::config::BootDirectories;
 use aves::runtime::{ConstructionFacade, DomainCallbacks, DomainDescriptorFactory, DomainFuture, ServicePublisher};
 use aves::utils::errors::SharedInfraError;
 
+use crate::app::ProfileRoots;
 use crate::utils::events::YachBroadcast;
 
 use super::RootRecordSignedOutput;
 use super::handle;
+use super::keystore::ROOT_SERVICE;
 use super::messages::{
     AcceptRotationInput, AddFidoMechanismInput, AddPasswordMechanismInput, AdoptCertificateAnchorInput,
     CertificateAnchorAdoptedOutput, CertificateAnchorReadOutput, CertificateHistoryReadOutput,
@@ -119,7 +122,20 @@ where
             let publishing: ServicePublisher<dyn EnclavePublishingCredentialsService> = facade.publisher();
             let signing: ServicePublisher<dyn EnclaveRootSigningService> = facade.publisher();
             let context = facade.root_context().clone();
-            let future = handle::new(facade.bus_mut(), service, credentials, publishing, signing, context);
+            let directories = facade
+                .reader::<BootDirectories>()
+                .get()
+                .expect("Config boot directories must be published");
+            let keyring_service = ProfileRoots::keyring_service_for(&directories.data_dir, ROOT_SERVICE);
+            let future = handle::new(
+                facade.bus_mut(),
+                service,
+                credentials,
+                publishing,
+                signing,
+                context,
+                keyring_service,
+            );
             Box::pin(async move {
                 let handler = future.await;
                 tokio::spawn(async move { handler.run().await });

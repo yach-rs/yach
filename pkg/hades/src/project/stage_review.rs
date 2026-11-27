@@ -196,16 +196,47 @@ async fn prepare_remote(
             .as_deref()
             .ok_or(ProjectError::TaskDataInvalid)?;
         let commit_id = gix::ObjectId::from_hex(commit.as_bytes()).map_err(|_| ProjectError::TaskDataInvalid)?;
-        let config = tokio::fs::canonicalize(config_dir)
+        let existing = roots
+            .load_execution(input.flow_id, input.execution_id)
+            .await?;
+        let parent = match &existing {
+            Some(root) => root
+                .managed_parent
+                .clone()
+                .ok_or(WorkspaceError::JobRecordPathInvalid)?,
+            None => hook.managed_parent()?,
+        };
+        let database = open_local_db(config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let mut rows = connection
+            .query(GET_PROJECT_SQL, (input.project_id.as_str(),))
+            .await?;
+        let row = rows.next().await?.ok_or(ProjectError::NotFound)?;
+        let binding: Option<String> = row.get(2)?;
+        let project_root = if let Some(binding) = &binding {
+            HandedOverProjectRoot::new(Path::new(binding))?
+                .as_path()
+                .to_path_buf()
+        } else {
+            transfer::store_path(config_dir)
+        };
+        let project_root = tokio::fs::canonicalize(&project_root)
             .await
             .map_err(|source| WorkspaceError::WorkspaceIo {
-                path: config_dir.to_path_buf(),
+                path: project_root,
                 source,
             })?;
-        let execution_root = config
-            .join("flows")
-            .join("executions")
-            .join(input.execution_id.to_string());
+        let execution_root = parent.join(input.execution_id.to_string());
+        YachWorkspaceHook::managed_root(&parent, input.execution_id, &execution_root, Some(&project_root), false)?;
+        if let Some(root) = &existing {
+            YachWorkspaceHook::managed_root(
+                &parent,
+                input.execution_id,
+                &root.mount_point,
+                Some(&root.project_root),
+                false,
+            )?;
+        }
         if record.local_materialization_phase == "absent" {
             match tokio::fs::symlink_metadata(&execution_root).await {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -223,16 +254,8 @@ async fn prepare_remote(
             .await
             .map_err(|error| ProjectError::DelegationJournal(Box::new(error)))?;
         if record.local_materialization_phase == "prepared" {
-            remove_prepared_root(&config, &execution_root).await?;
-            roots.release_execution(input.execution_id).await?;
+            remove_prepared_root(&parent, input.execution_id, &execution_root, Some(&project_root)).await?;
         }
-        let database = open_local_db(config_dir).await?;
-        let connection = connect_database(&database).await?;
-        let mut rows = connection
-            .query(GET_PROJECT_SQL, (input.project_id.as_str(),))
-            .await?;
-        let row = rows.next().await?.ok_or(ProjectError::NotFound)?;
-        let binding: Option<String> = row.get(2)?;
         if let Some(binding) = binding {
             let path = PathBuf::from(binding);
             let root = HandedOverProjectRoot::new(&path)?;
@@ -256,7 +279,7 @@ async fn prepare_remote(
             flow_id: input.flow_id,
             execution_id: input.execution_id,
             definition_revision: stored.manifest.definition.revision,
-            execution_root,
+            execution_root: execution_root.clone(),
             invocation_kind: FlowInvocationKind::Manual,
         })
         .await?;
@@ -264,12 +287,7 @@ async fn prepare_remote(
             .load_execution(input.flow_id, input.execution_id)
             .await?
             .ok_or(WorkspaceError::RootRecordNotFound)?;
-        if root.mount_point
-            != config
-                .join("flows")
-                .join("executions")
-                .join(input.execution_id.to_string())
-        {
+        if root.mount_point != execution_root || root.managed_parent.as_deref() != Some(parent.as_path()) {
             return Err(WorkspaceError::JobRecordPathInvalid.into());
         }
         record_first_terminal_evidence(
@@ -316,9 +334,14 @@ async fn prepare_remote(
     })
 }
 
-/// Remove only an unexposed execution directory beneath the canonical configuration directory.
-async fn remove_prepared_root(config: &Path, path: &Path) -> Result<(), WorkspaceError> {
-    let parent = path.parent().ok_or(WorkspaceError::JobRecordPathInvalid)?;
+/// Remove only the authorized direct UUID child of the managed parent.
+async fn remove_prepared_root(
+    parent: &Path,
+    execution_id: FlowExecutionId,
+    path: &Path,
+    project: Option<&Path>,
+) -> Result<(), WorkspaceError> {
+    YachWorkspaceHook::managed_root(parent, execution_id, path, project, false)?;
     match tokio::fs::symlink_metadata(path).await {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(source) => {
@@ -329,15 +352,6 @@ async fn remove_prepared_root(config: &Path, path: &Path) -> Result<(), Workspac
         }
         Ok(metadata) if !metadata.is_dir() => return Err(WorkspaceError::JobRecordPathInvalid),
         Ok(_) => {}
-    }
-    let canonical_parent = tokio::fs::canonicalize(parent)
-        .await
-        .map_err(|source| WorkspaceError::WorkspaceIo {
-            path: parent.to_path_buf(),
-            source,
-        })?;
-    if canonical_parent != parent || !canonical_parent.starts_with(config) {
-        return Err(WorkspaceError::JobRecordPathInvalid);
     }
     tokio::fs::remove_dir_all(path)
         .await

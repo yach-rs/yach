@@ -3,29 +3,28 @@ use std::path::{Path, PathBuf};
 use super::WorkspaceError;
 
 pub(in crate::project) async fn ensure_agent_repository(
-    config_dir: &Path,
+    agents_dir: &Path,
     directory_name: &str,
 ) -> Result<PathBuf, WorkspaceError> {
-    let config_dir = config_dir.to_owned();
+    let agents_dir = agents_dir.to_owned();
     let directory_name = directory_name.to_owned();
-    tokio::task::spawn_blocking(move || ensure(&config_dir, &directory_name))
+    tokio::task::spawn_blocking(move || ensure(&agents_dir, &directory_name))
         .await
         .map_err(WorkspaceError::JobRecordWorker)?
 }
 
-fn ensure(config_dir: &Path, directory_name: &str) -> Result<PathBuf, WorkspaceError> {
+fn ensure(agents: &Path, directory_name: &str) -> Result<PathBuf, WorkspaceError> {
     if directory_name.is_empty()
         || directory_name
             .chars()
             .any(|ch| matches!(ch, '/' | '\\' | '.'))
     {
         return Err(WorkspaceError::ProjectInvalidDirectory {
-            path: config_dir.to_owned(),
+            path: agents.to_owned(),
         });
     }
-    let agents = config_dir.join("agents");
-    let path = &agents;
-    match std::fs::create_dir(path) {
+    let path = agents;
+    match std::fs::create_dir_all(path) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             let metadata = std::fs::symlink_metadata(path).map_err(|source| WorkspaceError::WorkspaceIo {
@@ -42,6 +41,13 @@ fn ensure(config_dir: &Path, directory_name: &str) -> Result<PathBuf, WorkspaceE
                 source,
             });
         }
+    }
+    let metadata = std::fs::symlink_metadata(path).map_err(|source| WorkspaceError::WorkspaceIo {
+        path: path.to_owned(),
+        source,
+    })?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err(WorkspaceError::ProjectInvalidDirectory { path: path.to_owned() });
     }
     let lock_path = agents.join([".", directory_name, ".lock"].concat());
     if let Ok(metadata) = std::fs::symlink_metadata(&lock_path)

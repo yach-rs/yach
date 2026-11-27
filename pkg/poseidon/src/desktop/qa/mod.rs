@@ -12,6 +12,8 @@ mod profiles;
 mod protocol;
 mod session;
 
+use std::path::PathBuf;
+
 use clap::{Args, Subcommand};
 use hades::utils::error::YachError;
 
@@ -79,8 +81,8 @@ enum QaAction {
 }
 
 /// Runs a `yach qa` command.
-pub fn run_qa(command: QaCommand, verbose: bool) -> Result<(), YachError> {
-    let paths = client::SessionPaths::new(&command.session)?;
+pub fn run_qa(command: QaCommand, data_dir: Option<PathBuf>, verbose: bool) -> Result<(), YachError> {
+    let paths = client::SessionPaths::new(&command.session, data_dir)?;
     match command.action {
         QaAction::Start { width, height, profile } => client::start(&paths, width, height, profile, verbose),
         QaAction::Session { width, height, profile } => session::run(&paths, width, height, profile, verbose),

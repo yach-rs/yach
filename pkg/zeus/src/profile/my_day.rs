@@ -1,6 +1,6 @@
 mod sticky_notes;
 
-use std::{collections::HashMap, path::PathBuf};
+use std::collections::HashMap;
 
 use aves::flow::FlowExecutionId;
 use corv::{DiscussSessionId, LoadSessionInput, SessionLaunchConfig, dispatch_load_session};
@@ -15,6 +15,7 @@ use tokio::sync::broadcast;
 use self::sticky_notes::StickyNotes;
 
 use crate::utils::bus_watch::watch_bridge_with;
+use hades::app::ProfileRoots;
 use hades::gate::StageRunBasis;
 use hades::project::{
     EnsureMode, EnsureSonyaScopeSessionInput, SonyaScope, dispatch_ensure_sonya_scope_session, ensure_sonya_project,
@@ -90,7 +91,7 @@ enum ApprovalFailure {
 pub(crate) struct MyDay {
     domains: DomainServices,
     bridge: DiscussBridge,
-    config_dir: PathBuf,
+    roots: ProfileRoots,
     state: State,
     tab: Tab,
     sticky_notes: StickyNotes,
@@ -114,7 +115,7 @@ impl MyDay {
     pub(crate) fn new(
         domains: DomainServices,
         bridge: DiscussBridge,
-        config_dir: PathBuf,
+        roots: ProfileRoots,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -167,7 +168,7 @@ impl MyDay {
             sticky_notes: StickyNotes::new(domains.clone(), cx),
             domains,
             bridge: bridge.clone(),
-            config_dir,
+            roots,
             state: State::Loading,
             tab: Tab::Briefing,
             generation: 0,
@@ -503,15 +504,15 @@ impl MyDay {
     fn attach_reply(&mut self, cx: &mut Context<Self>) {
         self.reply_generation = self.reply_generation.wrapping_add(1);
         let generation = self.reply_generation;
-        let config_dir = self.config_dir.clone();
+        let roots = self.roots.clone();
         let requests = self.domains.requests.clone();
         let bridge = self.bridge.clone();
         let user_bus = requests.clone();
         let task = self.domains.runtime.spawn(async move {
-            let project = ensure_sonya_project(&config_dir)
+            let project = ensure_sonya_project(&roots)
                 .await
                 .map_err(|error| ReplyAttachFailure::Failed(error.to_string()))?;
-            let provider = match project_sonya_provider(&config_dir, &project.id)
+            let provider = match project_sonya_provider(roots.data_dir(), &project.id)
                 .await
                 .map_err(|error| ReplyAttachFailure::Failed(error.to_string()))?
             {

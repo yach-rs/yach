@@ -17,6 +17,7 @@ use corv::{
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
+use crate::app::ProfileRoots;
 use crate::gate::{
     DecisionKind, DecisionSigner, GateEvaluation, GateSudoService, ListDecisionsInput, ReadGateProgressInput,
     dispatch_read_gate_progress,
@@ -568,6 +569,7 @@ pub(super) async fn ensure_reconciliation(
 
 pub(super) struct InteractiveServices {
     pub(super) config_dir: PathBuf,
+    pub(super) roots: ProfileRoots,
     pub(super) bus_context: BusRpcContext,
     pub(super) project: ServiceReader<dyn ProjectSudoService>,
     pub(super) gate: ServiceReader<dyn GateSudoService>,
@@ -613,6 +615,7 @@ impl Actor {
     pub(super) fn interactive_services(&self) -> InteractiveServices {
         InteractiveServices {
             config_dir: self.config_dir.clone(),
+            roots: self.roots.clone(),
             bus_context: self.bus_context.clone(),
             project: self.project.clone(),
             gate: self.gate.clone(),
@@ -690,7 +693,7 @@ impl InteractiveServices {
             if let Some(root) = root {
                 return Ok(Some(PathBuf::from(root)));
             }
-            let sonya = ensure_sonya_project(&self.config_dir)
+            let sonya = ensure_sonya_project(&self.roots)
                 .await
                 .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?;
             return Ok(Some(

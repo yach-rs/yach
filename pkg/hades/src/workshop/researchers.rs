@@ -6,6 +6,7 @@ use aves::runtime::ServiceReader;
 use aves::utils::database::connect_database;
 use corv::{DiscussSessionId, SessionLaunchConfig};
 
+use crate::app::ProfileRoots;
 use crate::project::{
     EnsureResearcherProjectInput, ProjectSudoService, ensure_researcher_session, ensure_sonya_project,
     project_sonya_provider,
@@ -45,18 +46,20 @@ pub(super) trait ResearcherSessions: Send + Sync {
 
 pub(super) struct BusResearcherSessions {
     config_dir: PathBuf,
+    roots: ProfileRoots,
     context: BusRpcContext,
     project: ServiceReader<dyn ProjectSudoService>,
 }
 
 impl BusResearcherSessions {
     pub(super) fn new(
-        config_dir: PathBuf,
+        roots: ProfileRoots,
         context: BusRpcContext,
         project: ServiceReader<dyn ProjectSudoService>,
     ) -> Self {
         Self {
-            config_dir,
+            config_dir: roots.data_dir().to_path_buf(),
+            roots,
             context,
             project,
         }
@@ -76,7 +79,7 @@ impl ResearcherSessions for BusResearcherSessions {
     }
 
     async fn sonya_provider(&self) -> Result<Option<String>, WorkshopError> {
-        let sonya = ensure_sonya_project(&self.config_dir)
+        let sonya = ensure_sonya_project(&self.roots)
             .await
             .map_err(|_| WorkshopError::ResearcherUnavailable)?;
         project_sonya_provider(&self.config_dir, &sonya.id)

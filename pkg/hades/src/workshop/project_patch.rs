@@ -367,7 +367,7 @@ mod tests {
         let (broadcasts, _) = mpsc::channel(1);
         let (_, observer) = mpsc::channel(1);
         Actor::new(
-            path.to_path_buf(),
+            crate::app::ProfileRoots::new(path.to_path_buf(), path.join("cache")),
             BusRpcContext::unavailable(),
             requests,
             broadcasts,

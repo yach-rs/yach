@@ -40,9 +40,10 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for ReviewDomain {
             facade: &'facade mut ConstructionFacade<'bus, EventBus<YachBroadcast>>,
         ) -> DomainFuture<'facade> {
             let config_dir = facade
-                .input::<BootDirectories>()
-                .expect("Reviews requires a configuration directory")
-                .config_dir
+                .reader::<BootDirectories>()
+                .get()
+                .expect("Config boot directories must be published")
+                .data_dir
                 .clone();
             let identity = facade.reader::<dyn DiscussIdentityService>();
             let service: ServicePublisher<dyn ReviewSudoService> = facade.publisher();

@@ -58,6 +58,7 @@ const FIRST_APPROVAL_REASON: &str = "Approved your first ticket";
 /// Serializes writes to the profile and emits committed unlocks.
 pub(super) struct Actor {
     config_dir: PathBuf,
+    data_dir: PathBuf,
     requests: mpsc::Receiver<UserRequest>,
     broadcasts: mpsc::Sender<UserBroadcast>,
     gate: Option<ServiceReader<dyn GateSudoService>>,
@@ -75,7 +76,7 @@ pub(super) struct Actor {
 impl Actor {
     fn spawn_personal_chain(&self) -> Option<tokio::task::JoinHandle<()>> {
         let work = PersonalChainWork {
-            config_dir: self.config_dir.clone(),
+            config_dir: self.data_dir.clone(),
             context: self.context.clone(),
             enclave: self.enclave.clone()?,
             root_signing: self.root_signing.clone()?,
@@ -94,6 +95,7 @@ impl Actor {
 
     pub(super) fn new(
         config_dir: PathBuf,
+        data_dir: PathBuf,
         requests: mpsc::Receiver<UserRequest>,
         broadcasts: mpsc::Sender<UserBroadcast>,
     ) -> Self {
@@ -102,6 +104,7 @@ impl Actor {
         });
         Self {
             config_dir,
+            data_dir,
             requests,
             broadcasts,
             gate: None,
@@ -154,7 +157,7 @@ impl Actor {
             .await
             .map_err(|error| UserError::Machine(Box::new(error)))?
             .status;
-        let database = open_local_db(&self.config_dir).await?;
+        let database = open_local_db(&self.data_dir).await?;
         let mut connection = connect_database(&database).await?;
         let transaction = connection.transaction().await?;
         let mut rows = transaction.query(READ_SQL, ()).await?;
@@ -313,7 +316,7 @@ impl Actor {
         } else {
             false
         };
-        let database = open_local_db(&self.config_dir).await?;
+        let database = open_local_db(&self.data_dir).await?;
         let mut connection = connect_database(&database).await?;
         let transaction = connection.transaction().await?;
         let mut rows = transaction.query(READ_SQL, ()).await?;
@@ -571,7 +574,7 @@ impl Actor {
     }
 
     async fn list_saved_responses(&self) -> Result<Vec<SavedResponse>, UserError> {
-        let database = open_local_db(&self.config_dir).await?;
+        let database = open_local_db(&self.data_dir).await?;
         let connection = connect_database(&database).await?;
         let mut rows = connection.query(LIST_RESPONSES_SQL, ()).await?;
         let mut responses = Vec::new();
@@ -636,7 +639,7 @@ impl Actor {
             created_at: now,
             updated_at: now,
         };
-        let database = open_local_db(&self.config_dir).await?;
+        let database = open_local_db(&self.data_dir).await?;
         let connection = connect_database(&database).await?;
         connection
             .execute(
@@ -665,7 +668,7 @@ impl Actor {
     async fn update_saved_response(&self, input: UpdateResponse) -> Result<(), UserError> {
         Self::validate_response(&input.name, &input.message)?;
         let now = Self::response_timestamp()?;
-        let database = open_local_db(&self.config_dir).await?;
+        let database = open_local_db(&self.data_dir).await?;
         let connection = connect_database(&database).await?;
         let changed = connection
             .execute(
@@ -686,7 +689,7 @@ impl Actor {
     }
 
     async fn delete_saved_response(&self, id: Uuid) -> Result<(), UserError> {
-        let database = open_local_db(&self.config_dir).await?;
+        let database = open_local_db(&self.data_dir).await?;
         let connection = connect_database(&database).await?;
         let changed = connection
             .execute(DELETE_RESPONSE_SQL, (id.to_string(),))
@@ -1727,6 +1730,7 @@ pub(super) async fn run_actor(mut actor: Actor, mut reconcile: mpsc::Receiver<()
                 let off_mailbox = matches!(&request.payload, UserRequestPayload::SetPersonalValidators { .. } | UserRequestPayload::ReadPersonalValidators);
                 if off_mailbox {
                     let config_dir = actor.config_dir.clone();
+                    let data_dir = actor.data_dir.clone();
                     let context = actor.context.clone();
                     let enclave = actor.enclave.clone();
                     let root_signing = actor.root_signing.clone();
@@ -1736,7 +1740,7 @@ pub(super) async fn run_actor(mut actor: Actor, mut reconcile: mpsc::Receiver<()
                     tokio::spawn(async move {
                         let (_requests, receiver) = mpsc::channel(1);
                         let (broadcasts, _events) = mpsc::channel(1);
-                        let mut worker = Actor::new(config_dir, receiver, broadcasts);
+                        let mut worker = Actor::new(config_dir, data_dir, receiver, broadcasts);
                         worker.context = context;
                         worker.enclave = enclave;
                         worker.root_signing = root_signing;

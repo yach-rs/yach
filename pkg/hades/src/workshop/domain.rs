@@ -21,6 +21,7 @@ use super::messages::{
     WorkshopSudoServicePrivilegeMapping,
 };
 use super::types::{StageNodeKinds, WorkshopError};
+use crate::app::ProfileRoots;
 use crate::project::ProjectSudoService;
 use crate::user::UserSudoService;
 use crate::utils::events::YachBroadcast;
@@ -85,11 +86,11 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for WorkshopDomain {
         fn construct<'facade, 'bus>(
             facade: &'facade mut ConstructionFacade<'bus, EventBus<YachBroadcast>>,
         ) -> DomainFuture<'facade> {
-            let config_dir = facade
-                .input::<BootDirectories>()
-                .expect("Workshop requires a configuration directory")
-                .config_dir
-                .clone();
+            let boot = facade
+                .reader::<BootDirectories>()
+                .get()
+                .expect("Config boot directories must be published");
+            let roots = ProfileRoots::new(boot.data_dir.clone(), boot.cache_dir.clone());
             let bus_context = facade.root_context().clone();
             let services = WorkshopServices {
                 user: facade.reader(),
@@ -101,7 +102,7 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for WorkshopDomain {
                 .input::<StageNodeKinds>()
                 .expect("Workshop requires the Flow node catalog at construction")
                 .clone();
-            let future = handle::new(facade.bus_mut(), config_dir, bus_context, services, stage_node_kinds);
+            let future = handle::new(facade.bus_mut(), roots, bus_context, services, stage_node_kinds);
             Box::pin(async move {
                 let handler = future.await;
                 tokio::spawn(async move { handler.run().await });

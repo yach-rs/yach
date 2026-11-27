@@ -82,9 +82,10 @@ where
             GateBroadcast: Into<YachBroadcast> + Clone + Send + 'static,
         {
             let config_dir = facade
-                .input::<BootDirectories>()
-                .expect("Gate requires the application configuration directory.")
-                .config_dir
+                .reader::<BootDirectories>()
+                .get()
+                .expect("Config boot directories must be published")
+                .data_dir
                 .clone();
             let service: ServicePublisher<dyn GateSudoService> = facade.publisher();
             let identity = facade.reader::<dyn corv::DiscussIdentityService>();

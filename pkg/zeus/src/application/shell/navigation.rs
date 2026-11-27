@@ -522,11 +522,12 @@ impl YachUserInterface {
             .and_then(|state| state.first_touch.selected_provider.clone());
         let requests = domains.requests.clone();
         let send_domains = domains.clone();
+        let roots = domains.roots.clone();
         let task = domains.runtime.spawn(async move {
-            let project = hades::project::ensure_sonya_project(&inputs.config_dir)
+            let project = hades::project::ensure_sonya_project(&roots)
                 .await
                 .map_err(|error| error.to_string())?;
-            let provider = hades::project::project_sonya_provider(&inputs.config_dir, &project.id)
+            let provider = hades::project::project_sonya_provider(roots.data_dir(), &project.id)
                 .await
                 .map_err(|error| error.to_string())?
                 .or(provider)

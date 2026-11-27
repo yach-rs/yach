@@ -71,9 +71,10 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for PublishingDomain {
             facade: &'facade mut ConstructionFacade<'bus, EventBus<YachBroadcast>>,
         ) -> DomainFuture<'facade> {
             let config_dir = facade
-                .input::<BootDirectories>()
-                .expect("Publishing requires a configuration directory")
-                .config_dir
+                .reader::<BootDirectories>()
+                .get()
+                .expect("Config boot directories must be published")
+                .data_dir
                 .clone();
             let registrations = facade
                 .input::<NodeRegistrationSupply>()

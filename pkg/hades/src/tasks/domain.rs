@@ -43,9 +43,10 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for TaskDomain {
             facade: &'facade mut ConstructionFacade<'bus, EventBus<YachBroadcast>>,
         ) -> DomainFuture<'facade> {
             let config_dir = facade
-                .input::<BootDirectories>()
-                .expect("Task requires a configuration directory.")
-                .config_dir
+                .reader::<BootDirectories>()
+                .get()
+                .expect("Config boot directories must be published")
+                .data_dir
                 .clone();
             let context = facade.root_context().clone();
             let future = handle::new(facade.bus_mut(), config_dir, context);

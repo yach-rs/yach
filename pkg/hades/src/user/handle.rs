@@ -25,6 +25,7 @@ pub(super) struct ServiceReaders {
 pub(super) async fn new(
     bus: &mut EventBus<YachBroadcast>,
     config_dir: PathBuf,
+    data_dir: PathBuf,
     publisher: ServicePublisher<dyn UserSudoService>,
     readers: ServiceReaders,
     context: BusRpcContext,
@@ -57,7 +58,7 @@ pub(super) async fn new(
         }
     });
     tokio::spawn(run_actor(
-        Actor::new(config_dir, receiver, broadcasts)
+        Actor::new(config_dir, data_dir, receiver, broadcasts)
             .with_readers(gate, ticket)
             .with_identity(enclave, context, sonya)
             .with_chain_signers(root_signing, machine_signing),

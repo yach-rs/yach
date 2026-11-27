@@ -1,5 +1,5 @@
 use std::io::{Error as IoError, ErrorKind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
@@ -37,9 +37,10 @@ use tyto::{
 use crate::documents::{DocumentsDomain, documents_operation_descriptors_with_root_error};
 use crate::enclave::{EnclaveCredentialService, EnclaveDomain, EnclaveManagementService, LoadRootInput};
 use crate::gate::{GateDomain, GateSudoService, gate_operation_descriptors_with_root_error};
-use crate::project::workspace::YachWorkspaceHook;
+use crate::project::workspace::{WorkspaceError, YachWorkspaceHook};
 use crate::project::{
-    ProjectDomain, ProjectSudoService, ensure_sonya_project, project_operation_descriptors_with_root_error,
+    ProjectDomain, ProjectError, ProjectSudoService, ensure_sonya_project,
+    project_operation_descriptors_with_root_error,
 };
 use crate::publishing::{PublishingDomain, PublishingSudoService, publishing_operation_descriptors_with_root_error};
 use crate::reviews::{ReviewDomain, ReviewSudoService, review_operation_descriptors_with_root_error};
@@ -47,6 +48,7 @@ use crate::tasks::{TaskDomain, task_operation_descriptors_with_root_error};
 use crate::ticket::{ProjectId, TicketDomain, TicketSudoService, ticket_operation_descriptors_with_root_error};
 use crate::user::{LocalSonyaProjectId, UserDomain, UserSudoService, user_operation_descriptors_with_root_error};
 use crate::utils::agents as content_registry;
+use crate::utils::config::load_execution_workspace_settings;
 use crate::utils::database::maintain_database;
 use crate::utils::error::{YachError, client_error_details};
 use crate::utils::events::YachBroadcast;
@@ -57,11 +59,65 @@ use crate::workshop::{
 
 const APPLICATION_NAME: &str = "yach";
 
+/// Canonical data and cache roots used to derive profile-local paths and identities.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProfileRoots {
+    data_dir: PathBuf,
+    cache_dir: PathBuf,
+}
+
+impl ProfileRoots {
+    /// Holds already-resolved roots without accessing the filesystem.
+    pub fn new(data_dir: PathBuf, cache_dir: PathBuf) -> Self {
+        Self { data_dir, cache_dir }
+    }
+
+    /// Returns the canonical data root.
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    /// Returns the canonical cache root.
+    pub fn cache_dir(&self) -> &Path {
+        &self.cache_dir
+    }
+
+    /// Returns the data root's stable identity.
+    fn data_key(&self) -> String {
+        Self::data_key_of(&self.data_dir)
+    }
+
+    /// Derives a stable identity from an already-canonical data root.
+    fn data_key_of(data_dir: &Path) -> String {
+        blake3::hash(data_dir.as_os_str().as_encoded_bytes())
+            .to_hex()
+            .to_string()
+    }
+
+    /// Returns the disposable built-in agent repositories' parent.
+    pub fn agents_dir(&self) -> PathBuf {
+        self.cache_dir.join(self.data_key()).join("agents")
+    }
+
+    /// Derives a keyring service name from an already-canonical data root.
+    pub fn keyring_service_for(data_dir: &Path, base: &str) -> String {
+        let key = Self::data_key_of(data_dir);
+        let mut service = base.to_owned();
+        service.push('.');
+        service.push_str(&key[..16]);
+        service
+    }
+}
+
 /// Inputs supplied by the native Yach application.
 #[derive(Clone)]
 pub struct YachStartOptions {
-    /// Directory resolved by the embedding application.
+    /// Canonical configuration root resolved by the embedding application.
     pub config_dir: PathBuf,
+    /// Canonical durable data root resolved by the embedding application.
+    pub data_dir: PathBuf,
+    /// Canonical cache root resolved by the embedding application.
+    pub cache_dir: PathBuf,
     /// Channel senders supplied by the embedding harness.
     pub harness: YachHarnessPlug,
 }
@@ -305,7 +361,8 @@ fn remote_operations() -> Vec<&'static [RequestOperationDescriptor<BusRpcContext
 
 /// Composes Yach's backend domains and runtime.
 pub struct YachBackend {
-    config_dir: PathBuf,
+    data_dir: PathBuf,
+    workspace_hook: Arc<YachWorkspaceHook>,
     runtime: Runtime<YachBroadcast>,
 }
 
@@ -314,21 +371,24 @@ impl YachBackend {
     pub async fn new(options: YachStartOptions) -> Result<Self, YachError> {
         let YachStartOptions {
             config_dir: config_path,
+            data_dir,
+            cache_dir,
             harness,
         } = options;
+        let roots = ProfileRoots::new(data_dir.clone(), cache_dir.clone());
         let started = Instant::now();
         tracing::debug!("startup: maintaining yach.db");
-        maintain_database(&config_path).await;
+        maintain_database(&data_dir).await;
         tracing::debug!(
             elapsed_ms = started.elapsed().as_millis(),
             "startup: applying migrations"
         );
-        apply_all_migrations(&config_path).await?;
+        apply_all_migrations(&data_dir).await?;
         tracing::debug!(
             elapsed_ms = started.elapsed().as_millis(),
             "startup: ensuring Sonya project"
         );
-        let sonya_project = ensure_sonya_project(&config_path).await?;
+        let sonya_project = ensure_sonya_project(&roots).await?;
         tracing::debug!(
             elapsed_ms = started.elapsed().as_millis(),
             "startup: constructing domains"
@@ -344,7 +404,7 @@ impl YachBackend {
         jj_config.add_layer(jj_user_config);
         let jj_settings =
             UserSettings::from_config_and_home_dir(jj_config, None).expect("app-owned default jj settings are valid");
-        let workspace_hook = Arc::new(YachWorkspaceHook::new(config_path.clone(), jj_settings.clone()));
+        let workspace_hook = Arc::new(YachWorkspaceHook::new(data_dir.clone(), jj_settings.clone()));
         let flow_workspace_hook = workspace_hook.clone();
         let stage_node_kinds = StageNodeKinds::default();
         let boot_stage_node_kinds = stage_node_kinds.clone();
@@ -364,7 +424,7 @@ impl YachBackend {
         let node_registration_supply = NodeRegistrationSupply::default();
         let flow_options = FlowBootOptions {
             node_registration_supply: node_registration_supply.clone(),
-            ..FlowBootOptions::open(config_path.clone(), workspace_hook_factory).await?
+            ..FlowBootOptions::open(data_dir.clone(), workspace_hook_factory).await?
         };
 
         let operations = agent_publications()
@@ -375,14 +435,16 @@ impl YachBackend {
         let construction_inputs = ConstructionInputs::new()
             .with(BootDirectories {
                 config_dir: config_path.clone(),
-                data_dir: config_path.clone(),
-                cache_dir: config_path.clone(),
+                data_dir: data_dir.clone(),
+                cache_dir: cache_dir.clone(),
             })
             .with(LocalSonyaProjectId(ProjectId(sonya_project.id)))
             .with(jj_settings.clone())
-            .with(workspace_hook)
+            .with(workspace_hook.clone())
             .with(YachStartOptions {
                 config_dir: config_path.clone(),
+                data_dir: data_dir.clone(),
+                cache_dir,
                 harness: harness.clone(),
             })
             .with(flow_options)
@@ -392,14 +454,14 @@ impl YachBackend {
             .with(generated_guest_rpc_factory(operations))
             .with(DiscussBootOptions {
                 library: content_registry::library(),
-                config_dir: config_path.clone(),
+                config_dir: data_dir.clone(),
                 mcp_domains: || discuss_mcp_domains(&agent_publications(), client_error_details, APPLICATION_NAME),
                 stream_tx: harness.discuss_stream_tx.clone(),
             });
 
         let runtime = Runtime::new(
             RuntimeOptions {
-                keyring_service_namespace: APPLICATION_NAME.to_owned(),
+                keyring_service_namespace: ProfileRoots::keyring_service_for(&data_dir, APPLICATION_NAME),
                 construction_inputs: Box::new(construction_inputs),
                 transport_bindings: TransportBindings::new(
                     |_, _, _| Box::pin(disabled_listener("RPC")),
@@ -421,7 +483,7 @@ impl YachBackend {
                         })
                         .collect(),
                 ),
-                data_root: config_path.clone(),
+                data_root: data_dir.clone(),
                 remote_operation_installer: Some(RemoteOperationInstaller::for_operations(remote_operations())),
             },
             domains(),
@@ -433,13 +495,33 @@ impl YachBackend {
         );
         Ok(Self {
             runtime,
-            config_dir: config_path.clone(),
+            data_dir,
+            workspace_hook,
         })
     }
 
     /// Seals configuration registration and starts the installed domains.
     pub async fn start(&mut self) -> Result<(), YachError> {
         let started = Instant::now();
+        if let Some(parent) = load_execution_workspace_settings(&self.runtime.rpc_context())
+            .await?
+            .parent
+        {
+            if !parent.is_absolute() {
+                return Err(ProjectError::from(WorkspaceError::JobRecordPathInvalid).into());
+            }
+            std::fs::create_dir_all(&parent).map_err(|source| {
+                ProjectError::from(WorkspaceError::WorkspaceIo {
+                    path: parent.clone(),
+                    source,
+                })
+            })?;
+            let canonical = std::fs::canonicalize(&parent)
+                .map_err(|source| ProjectError::from(WorkspaceError::WorkspaceIo { path: parent, source }))?;
+            self.workspace_hook
+                .set_managed_execution_parent(canonical)
+                .map_err(ProjectError::from)?;
+        }
         tracing::debug!("startup: starting domains");
         self.runtime.start().await?;
         tracing::debug!(
@@ -604,7 +686,7 @@ impl YachBackend {
             ),
         }
         stopped?;
-        maintain_database(&self.config_dir).await;
+        maintain_database(&self.data_dir).await;
         tracing::debug!(
             elapsed_ms = started.elapsed().as_millis(),
             "shutdown: yach.db maintained"

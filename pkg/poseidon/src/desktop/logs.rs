@@ -1,6 +1,6 @@
 use std::io::{stderr, stdout};
+use std::path::Path;
 
-use dirs::data_dir;
 use tracing::{Level, level_filters::LevelFilter};
 use tracing_appender::rolling::{InitError, RollingFileAppender, Rotation};
 use tracing_subscriber::{
@@ -14,7 +14,7 @@ use tracing_subscriber::{
     util::{SubscriberInitExt, TryInitError},
 };
 
-const APP_IDENTIFIER: &str = "me.yach";
+pub(super) const APP_IDENTIFIER: &str = "me.yach";
 const LOG_FILE_PREFIX: &str = "yach.log";
 const LOG_FILES_KEPT: usize = 7;
 
@@ -63,11 +63,11 @@ fn targets(level: LevelFilter) -> Targets {
 /// Installs tracing and the subscriber's built-in log compatibility bridge.
 ///
 /// With `--log-file`, everything at the configured level goes to the daily-rotated file under
-/// the platform data directory; the console keeps warnings on stdout and errors on stderr.
-pub(crate) fn setup_tracing(config: LoggingConfig) -> Result<(), TryInitError> {
+/// the selected data directory; the console keeps warnings on stdout and errors on stderr.
+pub(crate) fn setup_tracing(config: LoggingConfig, data_dir: &Path) -> Result<(), TryInitError> {
     let mut failure = None;
     let file = if config.log_file {
-        log_file_appender()
+        log_file_appender(data_dir)
             .map_err(|error| failure = Some(error))
             .ok()
     } else {
@@ -96,9 +96,6 @@ pub(crate) fn setup_tracing(config: LoggingConfig) -> Result<(), TryInitError> {
         )
         .try_init()?;
     match failure {
-        Some(LogFileError::NoDataDirectory) => {
-            tracing::warn!("log file was not opened, no platform data directory; logging to the console");
-        }
         Some(LogFileError::Open(error)) => {
             tracing::warn!(%error, "log file was not opened; logging to the console");
         }
@@ -107,12 +104,9 @@ pub(crate) fn setup_tracing(config: LoggingConfig) -> Result<(), TryInitError> {
     Ok(())
 }
 
-/// Opens the daily-rotated log file, keeping a week of files, under the platform data directory.
-fn log_file_appender() -> Result<RollingFileAppender, LogFileError> {
-    let directory = data_dir()
-        .ok_or(LogFileError::NoDataDirectory)?
-        .join(APP_IDENTIFIER)
-        .join("logs");
+/// Opens the daily-rotated log file, keeping a week of files, under the data directory.
+fn log_file_appender(data_dir: &Path) -> Result<RollingFileAppender, LogFileError> {
+    let directory = data_dir.join("logs");
     RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
         .filename_prefix(LOG_FILE_PREFIX)
@@ -123,8 +117,6 @@ fn log_file_appender() -> Result<RollingFileAppender, LogFileError> {
 
 /// Why the rotated log file could not be opened; logging then stays on the console.
 enum LogFileError {
-    /// The platform reports no per-user data directory.
-    NoDataDirectory,
     /// The log directory or file could not be created.
     #[allow(dead_code)]
     Open(InitError),

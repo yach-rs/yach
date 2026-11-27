@@ -50,13 +50,14 @@ pub(super) fn run(
 ) -> Result<(), YachError> {
     let result = run_application(
         Some(paths.config.clone()),
+        Some(paths.data.clone()),
         LaunchKind::Command,
         LoggingConfig::from_startup(verbose, false),
         |runtime, _, _| {
             if let Some(profile) = profile {
                 runtime
                     .executor
-                    .block_on(profile.seed(&paths.config, &runtime.bus_requests()))?;
+                    .block_on(profile.seed(&paths.data, &runtime.bus_requests()))?;
             }
             serve(runtime, paths, size(px(width as f32), px(height as f32)))
         },

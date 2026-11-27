@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use tokio::sync::{broadcast, mpsc, watch};
 
+use crate::app::ProfileRoots;
 use crate::enclave::{EnclaveBroadcast, EnclaveManagementService, EnclaveRootSigningService, ReadRotationBundleInput};
 use crate::gate::GateSudoService;
 use crate::publishing::PublishingSharedRecordsService;
@@ -99,11 +100,12 @@ pub(super) async fn new(
 where
     ProjectBroadcast: Into<YachBroadcast> + Clone + Send + 'static,
 {
-    let config_dir = facade
-        .input::<BootDirectories>()
-        .expect("Config directory must be supplied")
-        .config_dir
-        .clone();
+    let boot = facade
+        .reader::<BootDirectories>()
+        .get()
+        .expect("Config boot directories must be published");
+    let roots = ProfileRoots::new(boot.data_dir.clone(), boot.cache_dir.clone());
+    let config_dir = boot.data_dir.clone();
     let settings = facade
         .input::<UserSettings>()
         .expect("Project workspace settings must be supplied")
@@ -254,25 +256,18 @@ where
     let (service, service_rx) = ProjectSudoServiceImpl::channel(DEFAULT_BUFFER_SIZE);
 
     tokio::spawn(run_actor(
-        Actor::new(
-            config_dir,
-            settings,
-            actor_tasks_rx,
-            actor_broadcast_tx,
-            tickets,
-            context,
-        )
-        .with_gate(gate)
-        .with_discuss(discuss)
-        .with_enclave(enclave)
-        .with_root_signing(root_signing)
-        .with_machine_signing(machine_signing)
-        .with_auth(auth)
-        .with_delegation_peer(peer)
-        .with_machine_peer(machine_peer)
-        .with_workspace_hook(hook)
-        .with_publishing_shared_records(facade.reader::<dyn PublishingSharedRecordsService>())
-        .with_landing(landing_for_actor),
+        Actor::new(roots, settings, actor_tasks_rx, actor_broadcast_tx, tickets, context)
+            .with_gate(gate)
+            .with_discuss(discuss)
+            .with_enclave(enclave)
+            .with_root_signing(root_signing)
+            .with_machine_signing(machine_signing)
+            .with_auth(auth)
+            .with_delegation_peer(peer)
+            .with_machine_peer(machine_peer)
+            .with_workspace_hook(hook)
+            .with_publishing_shared_records(facade.reader::<dyn PublishingSharedRecordsService>())
+            .with_landing(landing_for_actor),
     ));
     assert!(
         service_publisher.publish(service).is_ok(),

@@ -1,6 +1,6 @@
 //! Retained owner for application-level overlay presentation and lifecycle.
 
-use std::{path::PathBuf, rc::Rc};
+use std::rc::Rc;
 
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -21,6 +21,7 @@ use crate::settings::application_settings::ApplicationSettingsOverlay;
 use crate::settings::keyboard_shortcuts::KeyboardShortcutsOverlay;
 use crate::settings::store::AssistantReadingSettings;
 use crate::settings::store::Workspace as BindingWorkspace;
+use hades::app::ProfileRoots;
 use hades::ticket::{ProjectId, Ticket, TicketId};
 use hades::user::{Bill, BillNumber};
 use hermes::DiscussBridge;
@@ -84,7 +85,7 @@ pub(crate) struct OverlayManager {
     celebration_presented: bool,
     selected_ticket: Option<TicketId>,
     ticket_inputs: Option<(DomainServices, DiscussBridge, watch::Receiver<AssistantReadingSettings>)>,
-    ticket_config_dir: Option<PathBuf>,
+    ticket_roots: Option<ProfileRoots>,
     pending_ticket_event: Option<HostEvent>,
     palette_events: Option<Subscription>,
     menu_events: Option<Subscription>,
@@ -147,7 +148,7 @@ impl OverlayManager {
             celebration_presented: false,
             selected_ticket: None,
             ticket_inputs: None,
-            ticket_config_dir: None,
+            ticket_roots: None,
             pending_ticket_event: None,
             palette_events: None,
             menu_events: None,
@@ -235,7 +236,7 @@ impl OverlayManager {
         match overlay {
             Overlay::AllBills => self.ticket_inputs.is_some(),
             Overlay::TopbarMenu => self.menu_allowed,
-            Overlay::MyDay => self.my_day_allowed && self.ticket_inputs.is_some() && self.ticket_config_dir.is_some(),
+            Overlay::MyDay => self.my_day_allowed && self.ticket_inputs.is_some() && self.ticket_roots.is_some(),
             Overlay::Myself => self.myself.is_some(),
             _ => true,
         }
@@ -245,8 +246,8 @@ impl OverlayManager {
         self.request_dismiss();
     }
 
-    pub(crate) fn set_ticket_config_dir(&mut self, config_dir: PathBuf) {
-        self.ticket_config_dir = Some(config_dir);
+    pub(crate) fn set_ticket_roots(&mut self, roots: ProfileRoots) {
+        self.ticket_roots = Some(roots);
     }
 
     pub(crate) fn set_ticket_inputs(
@@ -593,7 +594,10 @@ impl OverlayManager {
             Overlay::ProjectFlyover => {
                 let project = self.selected_project.clone()?;
                 let (domains, bridge, _) = self.ticket_inputs.clone()?;
-                let config_dir = self.ticket_config_dir.clone();
+                let data_dir = self
+                    .ticket_roots
+                    .as_ref()
+                    .map(|roots| roots.data_dir().to_path_buf());
                 if self
                     .project_flyover
                     .as_ref()
@@ -605,7 +609,7 @@ impl OverlayManager {
                 let surface = self
                     .project_flyover
                     .get_or_insert_with(|| {
-                        cx.new(|cx| ProjectFlyover::new(project, domains, bridge, config_dir, window, cx))
+                        cx.new(|cx| ProjectFlyover::new(project, domains, bridge, data_dir, window, cx))
                     })
                     .clone();
                 if self.project_flyover_events.is_none() {
@@ -651,11 +655,11 @@ impl OverlayManager {
             }
             Overlay::MyDay => {
                 let (domains, bridge, _) = self.ticket_inputs.clone()?;
-                let config_dir = self.ticket_config_dir.clone()?;
+                let roots = self.ticket_roots.clone()?;
                 let created = self.my_day.is_none();
                 let surface = self
                     .my_day
-                    .get_or_insert_with(|| cx.new(|cx| MyDay::new(domains, bridge, config_dir, window, cx)))
+                    .get_or_insert_with(|| cx.new(|cx| MyDay::new(domains, bridge, roots, window, cx)))
                     .clone();
                 if self.my_day_events.is_none() {
                     self.my_day_events = Some(cx.subscribe(&surface, |host, _, event, cx| {

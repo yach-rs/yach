@@ -172,6 +172,7 @@ impl Fixture {
                 kind: RootKind::FreshCheckout,
                 project_root: dir.path().join("project"),
                 mount_point: dir.path().join("execution"),
+                managed_parent: None,
                 commit_id: "fixture-commit".into(),
                 scope: Vec::new(),
             },
@@ -616,7 +617,7 @@ async fn project_opens_frozen_archive_without_an_intent_binding_or_live_ticket()
     let (_requests_tx, requests) = mpsc::channel(4);
     let (broadcasts, _broadcasts_rx) = mpsc::channel(4);
     let actor = Actor::new(
-        fixture.dir.path().to_path_buf(),
+        crate::app::ProfileRoots::new(fixture.dir.path().to_path_buf(), fixture.dir.path().join("cache")),
         settings,
         requests,
         broadcasts,

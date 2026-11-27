@@ -61,6 +61,7 @@ use tokio::task::JoinSet;
 use turso::Connection;
 use uuid::Uuid;
 
+use crate::app::ProfileRoots;
 use crate::enclave::certificates::PairingBundle;
 use crate::enclave::{
     AcceptRotationInput, EnclaveError, EnclaveManagementService, EnclaveRootSigningService, RootRecord,
@@ -1799,6 +1800,7 @@ pub(super) async fn land_execution(
 /// Single owner of Project records in the shared application database.
 pub(super) struct Actor {
     pub(super) config_dir: PathBuf,
+    pub(super) roots: ProfileRoots,
     pub(super) settings: UserSettings,
     requests: mpsc::Receiver<ProjectRequest>,
     pub(super) broadcasts: mpsc::Sender<ProjectBroadcast>,
@@ -2371,7 +2373,7 @@ impl Actor {
     }
 
     pub(super) fn new(
-        config_dir: PathBuf,
+        roots: ProfileRoots,
         settings: UserSettings,
         requests: mpsc::Receiver<ProjectRequest>,
         broadcasts: mpsc::Sender<ProjectBroadcast>,
@@ -2379,7 +2381,8 @@ impl Actor {
         context: BusRpcContext,
     ) -> Self {
         Self {
-            config_dir,
+            config_dir: roots.data_dir().to_owned(),
+            roots,
             settings,
             requests,
             broadcasts,
@@ -4559,12 +4562,9 @@ impl Actor {
             ProjectRequestPayload::ConfirmConnection { peer, intent } => self.confirm_connection(peer, intent).await,
             ProjectRequestPayload::EnsureResearcherProject { room } => {
                 let researcher = room.researcher();
-                let project = agent_project::ensure_agent_project(
-                    &self.config_dir,
-                    researcher.agent_id(),
-                    researcher.stable_name(),
-                )
-                .await?;
+                let project =
+                    agent_project::ensure_agent_project(&self.roots, researcher.agent_id(), researcher.stable_name())
+                        .await?;
                 Ok(ProjectResponse::ResearcherProjectEnsured { project })
             }
             ProjectRequestPayload::ReplaceMissingResearcherSession { session_id } => {
@@ -5109,7 +5109,7 @@ impl Actor {
             tooling,
         } = &request.payload
         {
-            let config_dir = self.config_dir.clone();
+            let roots = self.roots.clone();
             let context = self.context.clone();
             let discuss_reader = self.discuss.clone();
             let scope = scope.clone();
@@ -5120,7 +5120,7 @@ impl Actor {
             reads.spawn(async move {
                 let discuss = discuss_reader.as_ref().and_then(ServiceReader::get);
                 let result = ensure_scope_session(ScopeSessionSpec {
-                    config_dir: &config_dir,
+                    roots: &roots,
                     context: &context,
                     discuss: discuss.as_deref(),
                     scope,

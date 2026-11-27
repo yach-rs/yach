@@ -260,7 +260,7 @@ impl YachWorkspaceHook {
             .load_execution(flow_id, execution_id)
             .await?
             .ok_or(WorkspaceError::RootRecordNotFound)?;
-        validate_release_root(self.config_dir(), &root.mount_point, &root).await?;
+        validate_release_root(&root.mount_point, &root).await?;
         let identity = if decision == LandingOutcome::Discarded {
             None
         } else {

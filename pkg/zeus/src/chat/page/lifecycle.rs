@@ -135,7 +135,7 @@ impl ChatPage {
             sessions: SessionListLoad::Loading,
             tabs: super::tabs::TabState::default(),
             archived_sessions: HashSet::new(),
-            config_dir: domains.config_dir.clone(),
+            data_dir: domains.roots.data_dir().to_path_buf(),
             builtin_sessions: None,
             team_leaders: Vec::new(),
             switching_provider: false,
@@ -426,7 +426,7 @@ impl ChatPage {
         }
         let bus = self.bus.clone();
         let runtime = self.runtime.clone();
-        let config_dir = self.config_dir.clone();
+        let data_dir = self.data_dir.clone();
         let projects = store.projects();
         let task = runtime.spawn(async move {
             let sessions = store
@@ -434,7 +434,7 @@ impl ChatPage {
                     dispatch_list_sessions(&bus, ListSessionsInput {}).await
                 })
                 .await;
-            let builtin = hades::project::list_builtin_agent_sessions(&config_dir)
+            let builtin = hades::project::list_builtin_agent_sessions(&data_dir)
                 .await
                 .ok();
             let leaders = load_team_leaders(&bus).await;
@@ -1399,7 +1399,7 @@ impl ChatPage {
         let bus = self.bus.clone();
         let bridge = self.bridge.clone();
         let runtime = self.runtime.clone();
-        let config_dir = self.config_dir.clone();
+        let data_dir = self.data_dir.clone();
         let task = runtime.spawn(async move {
             bridge.require_active_ticket_session(&bus, id).await?;
             let request = || SetConfigOptionInput {
@@ -1412,7 +1412,7 @@ impl ChatPage {
                 && let Some((provider, leader)) = &install
             {
                 bridge
-                    .install_team_for_session(&bus, &config_dir, id, provider, leader)
+                    .install_team_for_session(&bus, &data_dir, id, provider, leader)
                     .await?;
                 for _ in 0..TEAM_SELECT_RETRIES {
                     tokio::time::sleep(TEAM_SELECT_DELAY).await;
@@ -1708,13 +1708,13 @@ impl ChatPage {
         }
         self.switching_provider = true;
         self.action_error = None;
-        let (bus, bridge, config_dir) = (self.bus.clone(), self.bridge.clone(), self.config_dir.clone());
+        let (bus, bridge, data_dir) = (self.bus.clone(), self.bridge.clone(), self.data_dir.clone());
         let target = provider.clone();
         let task = self.runtime.spawn(async move {
             if let Err(error) = bridge.reset_session(id).await {
                 tracing::warn!(%error, %id, "Switching providers could not cancel the old worker");
             }
-            hades::project::switch_agent_provider(&config_dir, &bus, id, &target).await?;
+            hades::project::switch_agent_provider(&data_dir, &bus, id, &target).await?;
             Ok::<_, BridgeError>(
                 dispatch_load_session(
                     &bus,
@@ -1766,11 +1766,11 @@ impl ChatPage {
         }
         let bus = self.bus.clone();
         let bridge = self.bridge.clone();
-        let config_dir = self.config_dir.clone();
+        let data_dir = self.data_dir.clone();
         let runtime = self.runtime.clone();
         let weak = cx.weak_entity();
         let task = runtime.spawn(async move {
-            match hades::project::list_builtin_agent_sessions(&config_dir).await {
+            match hades::project::list_builtin_agent_sessions(&data_dir).await {
                 Ok(sessions) if !sessions.contains(&id) => {}
                 Ok(_) => return None,
                 Err(error) => {

@@ -78,7 +78,7 @@ enum LoadState {
 
 struct KnowledgeArea {
     load: LoadState,
-    config_dir: PathBuf,
+    data_dir: PathBuf,
     context: BusRpcContext,
     inputs: [Option<Entity<InputState>>; FIELD_COUNT],
     list_inputs: [Vec<Entity<InputState>>; FIELD_COUNT],
@@ -95,7 +95,7 @@ impl KnowledgeArea {
     fn new(
         runtime: &Handle,
         context: BusRpcContext,
-        config_dir: PathBuf,
+        data_dir: PathBuf,
         mut broadcasts: broadcast::Receiver<YachBroadcast>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -143,7 +143,7 @@ impl KnowledgeArea {
         });
         Self {
             load: LoadState::Loading,
-            config_dir,
+            data_dir,
             context,
             inputs: std::array::from_fn(|_| None),
             list_inputs: std::array::from_fn(|_| Vec::new()),
@@ -461,7 +461,7 @@ impl KnowledgeArea {
             .child(div().child(field.label()));
         if field == Field::Root {
             let hint = self
-                .config_dir
+                .data_dir
                 .join("knowledge")
                 .to_string_lossy()
                 .into_owned();
@@ -594,10 +594,10 @@ pub(super) fn view(
     cx: &mut App,
     runtime: &Handle,
     context: BusRpcContext,
-    config_dir: PathBuf,
+    data_dir: PathBuf,
     broadcasts: broadcast::Receiver<YachBroadcast>,
 ) -> AreaView {
-    cx.new(|cx| KnowledgeArea::new(runtime, context, config_dir, broadcasts, cx))
+    cx.new(|cx| KnowledgeArea::new(runtime, context, data_dir, broadcasts, cx))
         .into()
 }
 

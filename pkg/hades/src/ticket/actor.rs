@@ -13,6 +13,7 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::task::{JoinError, JoinSet};
 use uuid::Uuid;
 
+use crate::app::ProfileRoots;
 use crate::documents::pin_ticket_bundle;
 use crate::gate::{GateError, GateSudoService};
 use crate::project::{GetProjectInput, ProjectError, ProjectSudoService, dispatch_get_project};
@@ -133,6 +134,7 @@ const CURRENT_GATE_TARGET: &str = include_str!("queries/current_gate_target.sql"
 
 pub(super) struct Actor {
     pub(super) config_dir: PathBuf,
+    pub(super) roots: ProfileRoots,
     pub(super) bus_context: BusRpcContext,
     requests: mpsc::Receiver<TicketRequest>,
     pub(super) broadcasts: mpsc::Sender<TicketBroadcast>,
@@ -153,7 +155,7 @@ pub(super) struct Actor {
 
 impl Actor {
     pub(super) fn new(
-        config_dir: PathBuf,
+        roots: ProfileRoots,
         bus_context: BusRpcContext,
         requests: mpsc::Receiver<TicketRequest>,
         broadcasts: mpsc::Sender<TicketBroadcast>,
@@ -162,7 +164,8 @@ impl Actor {
         (sequence_sender, sequence_events): (mpsc::Sender<SequenceEvent>, mpsc::Receiver<SequenceEvent>),
     ) -> Self {
         Self {
-            config_dir,
+            config_dir: roots.data_dir().to_path_buf(),
+            roots,
             bus_context,
             requests,
             broadcasts,

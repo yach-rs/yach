@@ -1,5 +1,4 @@
-use std::path::PathBuf;
-
+use crate::app::ProfileRoots;
 use crate::gate::GateSudoService;
 use crate::project::ProjectSudoService;
 use aves::bus::{BusRpcContext, EventBus};
@@ -23,13 +22,14 @@ pub(super) struct ServiceReaders {
 
 pub(super) async fn new(
     bus: &mut EventBus<YachBroadcast>,
-    config_dir: PathBuf,
+    roots: ProfileRoots,
     bus_context: BusRpcContext,
     publisher: ServicePublisher<dyn TicketSudoService>,
     registrations: NodeRegistrationSupply,
     identity: ServiceReader<dyn DiscussIdentityService>,
     readers: ServiceReaders,
 ) -> TicketGeneratedHandler<YachBroadcast, TicketBroadcast> {
+    let config_dir = roots.data_dir().to_path_buf();
     let flow_events = bus.subscribe();
     let gate_events = bus.subscribe();
     let channels = bus.register::<TicketDomain, TicketRequest, TicketBroadcast>();
@@ -72,7 +72,7 @@ pub(super) async fn new(
         bus_context.clone(),
     ));
     tokio::spawn(run_actor(Actor::new(
-        config_dir,
+        roots,
         bus_context,
         requests_rx,
         broadcasts,

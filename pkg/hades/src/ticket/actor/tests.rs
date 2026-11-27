@@ -1,4 +1,5 @@
 use super::TicketRequestPayload;
+use crate::app::ProfileRoots;
 use crate::tasks::StageTaskSetup;
 use crate::ticket::TicketId;
 use crate::ticket::settle::record_cancel_request;
@@ -437,7 +438,7 @@ fn task_test_actor(directory: &Path) -> super::Actor {
         project: ServiceReader::from_published_test_service(crate::project::unavailable_test_service()),
     };
     super::Actor::new(
-        directory.to_path_buf(),
+        ProfileRoots::new(directory.to_path_buf(), directory.join("cache")),
         BusRpcContext::unavailable(),
         receiver,
         broadcasts,
@@ -1076,7 +1077,7 @@ async fn renaming_a_running_stage_preserves_its_execution_definition() {
         project: ServiceReader::from_published_test_service(crate::project::unavailable_test_service()),
     };
     let actor = super::Actor::new(
-        directory.path().to_path_buf(),
+        ProfileRoots::new(directory.path().to_path_buf(), directory.path().join("cache")),
         context,
         receiver,
         broadcasts,
@@ -1364,7 +1365,7 @@ async fn finalized_archive_is_idempotent_during_unrelated_work() {
     };
     let (sequence_sender, sequence_events) = mpsc::channel(2);
     let mut actor = super::Actor::new(
-        directory.path().to_path_buf(),
+        ProfileRoots::new(directory.path().to_path_buf(), directory.path().join("cache")),
         BusRpcContext::unavailable(),
         receiver,
         broadcasts,
@@ -1562,7 +1563,7 @@ async fn publication_context_reads_and_validates_the_durable_launch() {
     };
     let (sequence_sender, sequence_events) = mpsc::channel(1);
     let actor = super::Actor::new(
-        directory.path().to_path_buf(),
+        ProfileRoots::new(directory.path().to_path_buf(), directory.path().join("cache")),
         context,
         receiver,
         broadcasts,
@@ -1811,7 +1812,7 @@ async fn publication_pin_is_validated_and_returned_from_the_durable_context() {
     };
     let (sequence_sender, sequence_events) = mpsc::channel(1);
     let actor = super::Actor::new(
-        directory.path().to_path_buf(),
+        ProfileRoots::new(directory.path().to_path_buf(), directory.path().join("cache")),
         context,
         receiver,
         broadcasts,

@@ -36,6 +36,10 @@ pub use messages::{
     dispatch_create_saved_response, dispatch_delete_saved_response, dispatch_list_saved_responses,
     dispatch_update_saved_response,
 };
+pub use messages::{
+    CreateStickyNoteInput, DeleteStickyNoteInput, ListStickyNotesInput, UpdateStickyNoteInput,
+    dispatch_create_sticky_note, dispatch_delete_sticky_note, dispatch_list_sticky_notes, dispatch_update_sticky_note,
+};
 pub use messages::{GetUserStateInput, MarkCelebrationShownInput, MarkViewVisitedInput};
 pub use messages::{ReadLocalAvatarInput, SetLocalAvatarInput, dispatch_read_local_avatar};
 pub use messages::{RecordWelcomeSessionInput, dispatch_record_welcome_session};
@@ -48,6 +52,7 @@ pub use types::{
     PersonalValidatorUpdate, UserError, UserPublicIdentity, UserState, ViewKey, WorkshopRoom,
 };
 pub use types::{CreateResponse, Researcher, ResponseSourceSession, SavedResponse, UpdateResponse};
+pub use types::{CreateStickyNote, StickyNote, StickyNoteId, UpdateStickyNote};
 
 const READ_SQL: &str = include_str!("queries/read.sql");
 const WRITE_SQL: &str = include_str!("queries/write.sql");
@@ -56,6 +61,10 @@ const LIST_RESPONSES_SQL: &str = include_str!("queries/list_responses.sql");
 const INSERT_RESPONSE_SQL: &str = include_str!("queries/insert_response.sql");
 const UPDATE_RESPONSE_SQL: &str = include_str!("queries/update_response.sql");
 const DELETE_RESPONSE_SQL: &str = include_str!("queries/delete_response.sql");
+const LIST_STICKY_NOTES_SQL: &str = include_str!("queries/list_sticky_notes.sql");
+const INSERT_STICKY_NOTE_SQL: &str = include_str!("queries/insert_sticky_note.sql");
+const UPDATE_STICKY_NOTE_SQL: &str = include_str!("queries/update_sticky_note.sql");
+const DELETE_STICKY_NOTE_SQL: &str = include_str!("queries/delete_sticky_note.sql");
 
 /// Resets the approved history and replaces the user record in one transaction.
 pub(crate) async fn reset_for_adoption(config_dir: &Path, user_id: UserId) -> Result<(), UserError> {

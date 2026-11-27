@@ -66,6 +66,7 @@ keyring-core = { version = "=1.1.0" }
 layout-rs = { version = "=0.1.3" }
 linkme = { version = "=0.3.38" }
 log = { version = "=0.4.35" }
+markdown = { version = "=1.0.0" }
 notify = { version = "=9.0.0" }
 notify-rust = { version = "=4.19.0", features = ["images_no_default_features"] }
 parquet = { version = "=60.2.0", features = ["zstd"] }

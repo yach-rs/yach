@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use crate::enclave::EnclaveError;
 use crate::gate::GateError;
+use crate::labels::user as labels;
 use crate::ticket::{ProjectId, TicketError, TicketId};
 
 /// A snapshot of the chat session from which a response was saved.
@@ -74,6 +75,48 @@ impl Debug for CreateResponse {
 impl Debug for UpdateResponse {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> FmtResult {
         formatter.write_str("UpdateResponse(<redacted>)")
+    }
+}
+
+/// Machine-local sticky note identifier, assigned by storage.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct StickyNoteId(pub i64);
+
+/// A machine-local Markdown note.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct StickyNote {
+    pub id: StickyNoteId,
+    pub markdown: String,
+}
+
+/// Fields supplied when creating a note.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct CreateStickyNote {
+    pub markdown: String,
+}
+
+/// Editable content of a note.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct UpdateStickyNote {
+    pub id: StickyNoteId,
+    pub markdown: String,
+}
+
+impl Debug for StickyNote {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> FmtResult {
+        formatter.write_str("StickyNote(<redacted>)")
+    }
+}
+
+impl Debug for CreateStickyNote {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> FmtResult {
+        formatter.write_str("CreateStickyNote(<redacted>)")
+    }
+}
+
+impl Debug for UpdateStickyNote {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> FmtResult {
+        formatter.write_str("UpdateStickyNote(<redacted>)")
     }
 }
 
@@ -552,6 +595,12 @@ pub enum UserError {
     /// The requested saved response does not exist.
     #[error("The response no longer exists.")]
     ResponseNotFound,
+    /// A sticky note must contain non-whitespace characters.
+    #[error("{}", labels::STICKY_NOTE_BLANK)]
+    StickyNoteBlank,
+    /// The requested sticky note does not exist.
+    #[error("{}", labels::STICKY_NOTE_NOT_FOUND)]
+    StickyNoteNotFound,
     /// Stored response identity or provenance is malformed.
     #[error("The saved user state is invalid.")]
     ResponseDataInvalid,

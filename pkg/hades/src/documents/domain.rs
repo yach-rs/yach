@@ -1,5 +1,5 @@
 use aves::bus::EventBus;
-use aves::config::ConfigDirectory;
+use aves::config::BootDirectories;
 use aves::runtime::{ConstructionFacade, DomainCallbacks, DomainDescriptorFactory, DomainFuture};
 use aves::utils::errors::SharedInfraError;
 use corv::DiscussIdentityService;
@@ -44,9 +44,9 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for DocumentsDomain {
             facade: &'facade mut ConstructionFacade<'bus, EventBus<YachBroadcast>>,
         ) -> DomainFuture<'facade> {
             let config_dir = facade
-                .input::<ConfigDirectory>()
+                .input::<BootDirectories>()
                 .expect("Documents requires a configuration directory")
-                .0
+                .config_dir
                 .clone();
             let identity = facade.reader::<dyn DiscussIdentityService>();
             let context = facade.root_context().clone();

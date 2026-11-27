@@ -9,7 +9,7 @@ use aves::bus::{
     RemoteOperationInstaller, RequestOperationDescriptor, TransportBindings,
 };
 use aves::config::{
-    ConfigDirectory, ConfigDomain, ConfigRegistrationSudoService, config_operation_descriptors_with_root_error,
+    BootDirectories, ConfigDomain, ConfigRegistrationSudoService, config_operation_descriptors_with_root_error,
 };
 use aves::coordination::CoordinationDomain;
 use aves::flow::{
@@ -373,7 +373,11 @@ impl YachBackend {
             .collect();
 
         let construction_inputs = ConstructionInputs::new()
-            .with(ConfigDirectory(config_path.clone()))
+            .with(BootDirectories {
+                config_dir: config_path.clone(),
+                data_dir: config_path.clone(),
+                cache_dir: config_path.clone(),
+            })
             .with(LocalSonyaProjectId(ProjectId(sonya_project.id)))
             .with(jj_settings.clone())
             .with(workspace_hook)

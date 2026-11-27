@@ -12,7 +12,7 @@ use crate::utils::database::open_local_db;
 use crate::utils::events::YachBroadcast;
 use aves::auth::{AuthProjection, AuthSudoService, PairingOwner};
 use aves::bus::{BusRpcContext, EventBus};
-use aves::config::ConfigDirectory;
+use aves::config::BootDirectories;
 use aves::coordination::{CoordinationBroadcast, CoordinationSigningService, DomainId};
 use aves::flow::FlowBroadcast;
 use aves::machine::MachinePeerServices;
@@ -100,9 +100,9 @@ where
     ProjectBroadcast: Into<YachBroadcast> + Clone + Send + 'static,
 {
     let config_dir = facade
-        .input::<ConfigDirectory>()
+        .input::<BootDirectories>()
         .expect("Config directory must be supplied")
-        .0
+        .config_dir
         .clone();
     let settings = facade
         .input::<UserSettings>()

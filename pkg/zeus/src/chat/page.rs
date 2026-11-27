@@ -1880,7 +1880,15 @@ impl ChatPage {
                     cx.notify();
                 });
             });
-            sidebar.push(render_panel(labels::BUILDS, None, None, close, rail.clone().into_any_element(), window, cx));
+            sidebar.push(render_panel(
+                labels::BUILDS,
+                None,
+                None,
+                close,
+                rail.clone().into_any_element(),
+                window,
+                cx,
+            ));
         }
         if let Some(rail) = self.surface.tasks.get(&id) {
             let weak = cx.weak_entity();
@@ -1890,7 +1898,15 @@ impl ChatPage {
                     cx.notify();
                 });
             });
-            sidebar.push(render_panel(crate::labels::tasks::RAIL_TITLE, None, None, close, rail.clone().into_any_element(), window, cx));
+            sidebar.push(render_panel(
+                crate::labels::tasks::RAIL_TITLE,
+                None,
+                None,
+                close,
+                rail.clone().into_any_element(),
+                window,
+                cx,
+            ));
         }
         if let Some(rail) = self.surface.workbooks.get(&id) {
             let weak = cx.weak_entity();
@@ -1900,7 +1916,15 @@ impl ChatPage {
                     cx.notify();
                 });
             });
-            sidebar.push(render_panel(workshop_labels::WORKBOOK_RAIL_TITLE, None, None, close, rail.clone().into_any_element(), window, cx));
+            sidebar.push(render_panel(
+                workshop_labels::WORKBOOK_RAIL_TITLE,
+                None,
+                None,
+                close,
+                rail.clone().into_any_element(),
+                window,
+                cx,
+            ));
         }
         if let Some(rail) = self.surface.reviews.get(&id) {
             let weak = cx.weak_entity();
@@ -1910,7 +1934,15 @@ impl ChatPage {
                     cx.notify();
                 });
             });
-            sidebar.push(render_panel(reviews_labels::RAIL_TITLE, None, None, close, rail.clone().into_any_element(), window, cx));
+            sidebar.push(render_panel(
+                reviews_labels::RAIL_TITLE,
+                None,
+                None,
+                close,
+                rail.clone().into_any_element(),
+                window,
+                cx,
+            ));
         }
         let records = composer_view
             .map(|composer| composer.read(cx).subagent_records())
@@ -1952,7 +1984,15 @@ impl ChatPage {
                     }),
                 }
             });
-            sidebar.push(render_panel(labels::TOOL_DETAILS, launcher, switch, close, view.into_any_element(), window, cx));
+            sidebar.push(render_panel(
+                labels::TOOL_DETAILS,
+                launcher,
+                switch,
+                close,
+                view.into_any_element(),
+                window,
+                cx,
+            ));
         } else if let Some((tool, identity)) = selected_tool {
             let launched = records
                 .iter()
@@ -1970,7 +2010,15 @@ impl ChatPage {
                     }),
                 }
             });
-            sidebar.push(render_panel(labels::TOOL_DETAILS, Some(tool), switch, close, render_tool_details(tool, &identity, cx), window, cx));
+            sidebar.push(render_panel(
+                labels::TOOL_DETAILS,
+                Some(tool),
+                switch,
+                close,
+                render_tool_details(tool, &identity, cx),
+                window,
+                cx,
+            ));
         }
         if let Some((_, form)) = &self.response_form {
             sidebar.push(form.clone().into_any_element());

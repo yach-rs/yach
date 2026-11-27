@@ -23,10 +23,10 @@ use crate::gate::{
 };
 use crate::project::delegation::{DelegationManifest, DelegationRecord};
 use crate::project::{
-    EnsureMode, EnsureSonyaScopeSessionInput, GetProjectInput, ListSonyaScopeSessionsInput, Project, ProjectMachineKind,
-    PrepareStageReviewWorkspaceInput, ProjectSudoService, ReadDelegationForFlowInput, SonyaScope, StageReviewWorkspace,
-    dispatch_ensure_sonya_scope_session, dispatch_get_project, dispatch_list_sonya_scope_sessions,
-    ensure_sonya_project,
+    EnsureMode, EnsureSonyaScopeSessionInput, GetProjectInput, ListSonyaScopeSessionsInput,
+    PrepareStageReviewWorkspaceInput, Project, ProjectMachineKind, ProjectSudoService, ReadDelegationForFlowInput,
+    SonyaScope, StageReviewWorkspace, dispatch_ensure_sonya_scope_session, dispatch_get_project,
+    dispatch_list_sonya_scope_sessions, ensure_sonya_project,
 };
 
 use crate::user::{GetUserStateInput, dispatch_get_user_state};

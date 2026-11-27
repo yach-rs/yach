@@ -21,6 +21,24 @@ pub(crate) const PROJECT_UNAVAILABLE: &str = "This project is unavailable.";
 pub(crate) const BRIEFING_READ_FAILED: &str = "My Day briefing could not be loaded.";
 pub(crate) const RETRY: &str = "Retry";
 
+pub(crate) const BRIEFING_TAB: &str = "Briefing";
+pub(crate) const STICKY_NOTES_TAB: &str = "Sticky notes";
+pub(crate) const ADD_NOTE: &str = "Add note";
+pub(crate) const SAVE_NOTE: &str = "Save";
+pub(crate) const CANCEL_NOTE: &str = "Cancel";
+pub(crate) const EDIT_NOTE: &str = "Edit";
+pub(crate) const DELETE_NOTE: &str = "Delete";
+pub(crate) const DELETE_NOTE_CONFIRMATION: &str = "Delete this note?";
+pub(crate) const CONFIRM_DELETE_NOTE: &str = "Delete";
+pub(crate) const CANCEL_DELETE_NOTE: &str = "Cancel";
+pub(crate) const SHOW_MORE: &str = "Show more";
+pub(crate) const SHOW_LESS: &str = "Show less";
+pub(crate) const NOTES_EMPTY: &str = "No notes yet.";
+pub(crate) const NOTES_READ_FAILED: &str = "Sticky notes could not be loaded.";
+pub(crate) const NOTE_SAVE_FAILED: &str = "This note could not be saved. Your text is still here.";
+pub(crate) const NOTE_DELETE_FAILED: &str = "This note could not be deleted.";
+pub(crate) const NOTE_NOT_FOUND: &str = "This note no longer exists.";
+
 pub(crate) const REPLY_PLACEHOLDER: &str = "Reply to Sonya…";
 pub(crate) const REPLY_CAPTION: &str = "Your Yach session with Sonya";
 pub(crate) const SEND_ACCESSIBLE_NAME: &str = "Send reply to Sonya";

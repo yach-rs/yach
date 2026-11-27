@@ -1,0 +1,4 @@
+CREATE TABLE sticky_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    markdown TEXT NOT NULL
+);

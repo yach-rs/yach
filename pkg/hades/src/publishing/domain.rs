@@ -1,5 +1,5 @@
 use aves::bus::{BusRpcContext, EventBus};
-use aves::config::ConfigDirectory;
+use aves::config::BootDirectories;
 use aves::coordination::CoordinationSigningService;
 use aves::flow::NodeRegistrationSupply;
 use aves::runtime::{
@@ -71,9 +71,9 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for PublishingDomain {
             facade: &'facade mut ConstructionFacade<'bus, EventBus<YachBroadcast>>,
         ) -> DomainFuture<'facade> {
             let config_dir = facade
-                .input::<ConfigDirectory>()
+                .input::<BootDirectories>()
                 .expect("Publishing requires a configuration directory")
-                .0
+                .config_dir
                 .clone();
             let registrations = facade
                 .input::<NodeRegistrationSupply>()

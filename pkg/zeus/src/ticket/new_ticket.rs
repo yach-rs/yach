@@ -418,7 +418,7 @@ impl NewTicket {
             .border_color(cx.theme().border)
     }
 
-        /// The chosen linked phase set, while it is still listed.
+    /// The chosen linked phase set, while it is still listed.
     fn selected_set(&self) -> Option<&LinkedStageSet> {
         let Flows::Ready(sets) = &self.flows else {
             return None;
@@ -438,7 +438,9 @@ impl NewTicket {
                 .child(text)
         };
         let sets = match &self.flows {
-            Flows::Loading => return Some(layout::loading_line(labels::NEW_TICKET_FLOWS_LOADING, cx).into_any_element()),
+            Flows::Loading => {
+                return Some(layout::loading_line(labels::NEW_TICKET_FLOWS_LOADING, cx).into_any_element());
+            }
             Flows::Failed => {
                 return Some(
                     Self::inset(cx)

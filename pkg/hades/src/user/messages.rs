@@ -8,8 +8,8 @@ use uuid::Uuid;
 
 use super::domain::UserDomain;
 use super::types::{
-    BillNumber, CreateResponse, DayBriefingMoved, DayBriefingWaiting, PersonalChainState, UpdateResponse, UserError,
-    UserPublicIdentity, UserState, ViewKey, WorkshopRoom,
+    BillNumber, CreateResponse, CreateStickyNote, DayBriefingMoved, DayBriefingWaiting, PersonalChainState,
+    StickyNoteId, UpdateResponse, UpdateStickyNote, UserError, UserPublicIdentity, UserState, ViewKey, WorkshopRoom,
 };
 use crate::ticket::ProjectId;
 
@@ -103,6 +103,14 @@ pub enum UserRequestPayload {
     UpdateSavedResponse { response: UpdateResponse },
     #[operation(name = "deleteSavedResponse", kind = "mutation", response = SavedResponseDeletedOutput, response_variant = "SavedResponseDeleted")]
     DeleteSavedResponse { id: Uuid },
+    #[operation(name = "listStickyNotes", kind = "query", response = StickyNotesListedOutput, response_variant = "StickyNotesListed")]
+    ListStickyNotes,
+    #[operation(name = "createStickyNote", kind = "mutation", response = StickyNoteCreatedOutput, response_variant = "StickyNoteCreated")]
+    CreateStickyNote { note: CreateStickyNote },
+    #[operation(name = "updateStickyNote", kind = "mutation", response = StickyNoteUpdatedOutput, response_variant = "StickyNoteUpdated")]
+    UpdateStickyNote { note: UpdateStickyNote },
+    #[operation(name = "deleteStickyNote", kind = "mutation", response = StickyNoteDeletedOutput, response_variant = "StickyNoteDeleted")]
+    DeleteStickyNote { id: StickyNoteId },
 }
 
 #[expect(
@@ -111,8 +119,8 @@ pub enum UserRequestPayload {
 )]
 mod responses {
     use super::{PersonalChainState, UserPublicIdentity, UserState};
-    use crate::user::types::SavedResponse;
     use crate::user::types::{PersonalValidatorRoster, PersonalValidatorUpdate};
+    use crate::user::types::{SavedResponse, StickyNote};
     use serde::{Deserialize, Serialize};
 
     /// Responses from the User actor.
@@ -134,6 +142,10 @@ mod responses {
         SavedResponseCreated { response: SavedResponse },
         SavedResponseUpdated,
         SavedResponseDeleted,
+        StickyNotesListed { notes: Vec<StickyNote> },
+        StickyNoteCreated { note: StickyNote },
+        StickyNoteUpdated,
+        StickyNoteDeleted,
     }
 }
 
@@ -141,6 +153,7 @@ pub use responses::{
     CelebrationShownOutput, DayBriefingSavedOutput, IdentityAdoptedOutput, LocalAvatarReadOutput,
     PersonalChainStateReadOutput, PersonalValidatorsReadOutput, PersonalValidatorsSetOutput,
     SavedResponseCreatedOutput, SavedResponseDeletedOutput, SavedResponseUpdatedOutput, SavedResponsesListedOutput,
+    StickyNoteCreatedOutput, StickyNoteDeletedOutput, StickyNoteUpdatedOutput, StickyNotesListedOutput,
     UserPublicIdentityReadOutput, UserResponse, UserStateChangedOutput, UserStateReadOutput, ViewVisitedOutput,
 };
 
@@ -149,6 +162,8 @@ pub use responses::{
 pub enum UserBroadcast {
     /// The durable profile or first-touch progress changed.
     StateChanged,
+    /// The machine-local sticky notes changed.
+    StickyNotesChanged,
     UnlockChanged {
         views: Vec<ViewKey>,
         bills: Vec<BillNumber>,

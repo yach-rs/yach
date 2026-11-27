@@ -1,5 +1,5 @@
 use aves::bus::EventBus;
-use aves::config::ConfigDirectory;
+use aves::config::BootDirectories;
 use aves::coordination::CoordinationSigningService;
 use aves::runtime::{ConstructionFacade, DomainCallbacks, DomainDescriptorFactory, DomainFuture, ServicePublisher};
 use aves::utils::errors::SharedInfraError;
@@ -41,6 +41,7 @@ aves::domain! {
     }
     outbound UserBroadcast => UserBroadcast {
         StateChanged => StateChanged,
+        StickyNotesChanged => StickyNotesChanged,
         UnlockChanged { views, bills } => UnlockChanged { views, bills },
     }
 }
@@ -64,9 +65,9 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for UserDomain {
             facade: &'facade mut ConstructionFacade<'bus, EventBus<YachBroadcast>>,
         ) -> DomainFuture<'facade> {
             let config_dir = facade
-                .input::<ConfigDirectory>()
+                .input::<BootDirectories>()
                 .expect("User requires a configuration directory")
-                .0
+                .config_dir
                 .clone();
             let service: ServicePublisher<dyn UserSudoService> = facade.publisher();
             let gate = facade.reader::<dyn GateSudoService>();

@@ -1,5 +1,5 @@
 use aves::bus::EventBus;
-use aves::config::ConfigDirectory;
+use aves::config::BootDirectories;
 use aves::runtime::{ConstructionFacade, DomainCallbacks, DomainDescriptorFactory, DomainFuture, ServicePublisher};
 use aves::utils::errors::SharedInfraError;
 
@@ -82,9 +82,9 @@ where
             GateBroadcast: Into<YachBroadcast> + Clone + Send + 'static,
         {
             let config_dir = facade
-                .input::<ConfigDirectory>()
+                .input::<BootDirectories>()
                 .expect("Gate requires the application configuration directory.")
-                .0
+                .config_dir
                 .clone();
             let service: ServicePublisher<dyn GateSudoService> = facade.publisher();
             let identity = facade.reader::<dyn corv::DiscussIdentityService>();

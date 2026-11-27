@@ -676,7 +676,7 @@ impl OverlayManager {
                 if created {
                     self.refreshed_surface = Some((overlay, self.coordinator.generation()));
                 } else if self.refreshed_surface != Some((overlay, self.coordinator.generation())) {
-                    surface.update(cx, |surface, cx| surface.refresh(cx));
+                    surface.update(cx, |surface, cx| surface.reopen(cx));
                     self.refreshed_surface = Some((overlay, self.coordinator.generation()));
                 }
                 surface.into_any_element()

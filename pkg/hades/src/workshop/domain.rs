@@ -1,5 +1,5 @@
 use aves::bus::EventBus;
-use aves::config::ConfigDirectory;
+use aves::config::BootDirectories;
 use aves::runtime::{
     ConstructionFacade, DomainCallbacks, DomainDescriptorFactory, DomainFuture, ServicePublisher, ServiceReader,
 };
@@ -11,14 +11,14 @@ use super::messages::{
     AcceptWorkshopTrialInput, ApplyLinkedPlacementInput, ApproveProjectPatchInput, CopyWorkInput,
     DismissProjectPatchInput, DismissStageDraftInput, DismissSuggestionInput, LinkWorkInput,
     LinkedPlacementAppliedOutput, ProjectPatchAppliedOutput, ProjectPatchDismissedOutput, RunTrialInput,
-    SaveStageSetInput, StageDraftDismissedOutput, StageSetSavedOutput, SuggestionDismissedOutput,
-    SwitchWorkInput, TrialStartedOutput, UnlinkWorkInput, WorkAcceptedOutput, WorkLinkedOutput, WorkshopBroadcast,
+    SaveStageSetInput, StageDraftDismissedOutput, StageSetSavedOutput, SuggestionDismissedOutput, SwitchWorkInput,
+    TrialStartedOutput, UnlinkWorkInput, WorkAcceptedOutput, WorkLinkedOutput, WorkshopBroadcast,
     WorkshopPrivilegedAcceptWorkshopTrial, WorkshopPrivilegedApplyLinkedPlacement,
     WorkshopPrivilegedApproveProjectPatch, WorkshopPrivilegedCopyWork, WorkshopPrivilegedDismissProjectPatch,
     WorkshopPrivilegedDismissStageDraft, WorkshopPrivilegedDismissSuggestion, WorkshopPrivilegedLinkWork,
-    WorkshopPrivilegedRunTrial, WorkshopPrivilegedSaveStageSet,
-    WorkshopPrivilegedSwitchWork, WorkshopPrivilegedUnlinkWork, WorkshopRequest, WorkshopRequestPayload,
-    WorkshopResponse, WorkshopSudoServicePrivilegeMapping,
+    WorkshopPrivilegedRunTrial, WorkshopPrivilegedSaveStageSet, WorkshopPrivilegedSwitchWork,
+    WorkshopPrivilegedUnlinkWork, WorkshopRequest, WorkshopRequestPayload, WorkshopResponse,
+    WorkshopSudoServicePrivilegeMapping,
 };
 use super::types::{StageNodeKinds, WorkshopError};
 use crate::project::ProjectSudoService;
@@ -86,9 +86,9 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for WorkshopDomain {
             facade: &'facade mut ConstructionFacade<'bus, EventBus<YachBroadcast>>,
         ) -> DomainFuture<'facade> {
             let config_dir = facade
-                .input::<ConfigDirectory>()
+                .input::<BootDirectories>()
                 .expect("Workshop requires a configuration directory")
-                .0
+                .config_dir
                 .clone();
             let bus_context = facade.root_context().clone();
             let services = WorkshopServices {

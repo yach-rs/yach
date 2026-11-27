@@ -10,7 +10,8 @@ use crate::enclave::RootStatus;
 use crate::ticket::ProjectId;
 use crate::user::messages::{UserRequestPayload, UserResponse};
 use crate::user::types::{
-    Bill, BillNumber, FirstTouch, PersonalChainRole, UserError, UserPublicIdentity, UserState, ViewKey, WorkshopRoom,
+    Bill, BillNumber, CreateStickyNote, FirstTouch, PersonalChainRole, StickyNote, StickyNoteId, UpdateStickyNote,
+    UserError, UserPublicIdentity, UserState, ViewKey, WorkshopRoom,
 };
 use crate::utils::migrations::apply_all_migrations;
 
@@ -1180,4 +1181,225 @@ fn malformed_stored_welcome_identity_is_rejected_at_deserialization() {
     let mut malformed = value;
     malformed["welcome_session_id"] = Value::String("not-a-uuid".into());
     assert!(from_value::<FirstTouch>(malformed).is_err());
+}
+
+async fn sticky_note_setup() -> (tempfile::TempDir, Actor, mpsc::Receiver<crate::user::UserBroadcast>) {
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let (_tx, rx) = mpsc::channel(4);
+    let (broadcast, events) = mpsc::channel(32);
+    let actor = Actor::new(dir.path().to_owned(), rx, broadcast);
+    (dir, actor, events)
+}
+
+async fn create_note(actor: &mut Actor, markdown: &str) -> StickyNote {
+    let UserResponse::StickyNoteCreated { note } = actor
+        .handle_message(UserRequestPayload::CreateStickyNote {
+            note: CreateStickyNote {
+                markdown: markdown.into(),
+            },
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("unexpected response")
+    };
+    note
+}
+
+async fn list_notes(actor: &mut Actor) -> Vec<StickyNote> {
+    let UserResponse::StickyNotesListed { notes } = actor
+        .handle_message(UserRequestPayload::ListStickyNotes)
+        .await
+        .unwrap()
+    else {
+        panic!("unexpected response")
+    };
+    notes
+}
+
+#[tokio::test]
+async fn sticky_notes_persist_verbatim_and_survive_actor_recreation() {
+    let (dir, mut actor, _events) = sticky_note_setup().await;
+    let body = "  first  line\n\n  * second *\n";
+    let created = create_note(&mut actor, body).await;
+    assert!(created.id.0 > 0);
+    assert_eq!(created.markdown, body);
+    let notes = list_notes(&mut actor).await;
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].id, created.id);
+    assert_eq!(notes[0].markdown, body);
+    drop(actor);
+    let (_tx, rx) = mpsc::channel(4);
+    let (broadcast, _events) = mpsc::channel(32);
+    let mut reopened = Actor::new(dir.path().to_owned(), rx, broadcast);
+    let notes = list_notes(&mut reopened).await;
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].id, created.id);
+    assert_eq!(notes[0].markdown, body);
+}
+
+#[tokio::test]
+async fn sticky_notes_keep_creation_order_and_never_reuse_deleted_ids() {
+    let (_dir, mut actor, _events) = sticky_note_setup().await;
+    let first = create_note(&mut actor, "first").await;
+    let second = create_note(&mut actor, "second").await;
+    assert!(second.id.0 > first.id.0);
+    assert!(matches!(
+        actor
+            .handle_message(UserRequestPayload::UpdateStickyNote {
+                note: UpdateStickyNote {
+                    id: first.id,
+                    markdown: " edited\nbody ".into()
+                },
+            })
+            .await
+            .unwrap(),
+        UserResponse::StickyNoteUpdated
+    ));
+    let notes = list_notes(&mut actor).await;
+    assert_eq!(notes.len(), 2);
+    assert_eq!(notes[0].id, second.id);
+    assert_eq!(notes[0].markdown, "second");
+    assert_eq!(notes[1].id, first.id);
+    assert_eq!(notes[1].markdown, " edited\nbody ");
+    assert!(matches!(
+        actor
+            .handle_message(UserRequestPayload::DeleteStickyNote { id: second.id })
+            .await
+            .unwrap(),
+        UserResponse::StickyNoteDeleted
+    ));
+    let third = create_note(&mut actor, "third").await;
+    assert!(third.id.0 > second.id.0);
+    let notes = list_notes(&mut actor).await;
+    assert_eq!(notes.len(), 2);
+    assert_eq!(notes[0].id, third.id);
+    assert_eq!(notes[1].id, first.id);
+}
+
+#[tokio::test]
+async fn sticky_notes_reject_blank_bodies_and_missing_ids_without_changes() {
+    let (_dir, mut actor, _events) = sticky_note_setup().await;
+    let existing = create_note(&mut actor, "unchanged").await;
+    for blank in ["", " \t\n "] {
+        assert!(matches!(
+            actor
+                .handle_message(UserRequestPayload::CreateStickyNote {
+                    note: CreateStickyNote { markdown: blank.into() },
+                })
+                .await,
+            Err(UserError::StickyNoteBlank)
+        ));
+        assert!(matches!(
+            actor
+                .handle_message(UserRequestPayload::UpdateStickyNote {
+                    note: UpdateStickyNote {
+                        id: existing.id,
+                        markdown: blank.into()
+                    },
+                })
+                .await,
+            Err(UserError::StickyNoteBlank)
+        ));
+    }
+    let missing = StickyNoteId(existing.id.0 + 1);
+    assert!(matches!(
+        actor
+            .handle_message(UserRequestPayload::UpdateStickyNote {
+                note: UpdateStickyNote {
+                    id: missing,
+                    markdown: "valid".into()
+                },
+            })
+            .await,
+        Err(UserError::StickyNoteNotFound)
+    ));
+    assert!(matches!(
+        actor
+            .handle_message(UserRequestPayload::DeleteStickyNote { id: missing })
+            .await,
+        Err(UserError::StickyNoteNotFound)
+    ));
+    let notes = list_notes(&mut actor).await;
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].id, existing.id);
+    assert_eq!(notes[0].markdown, "unchanged");
+}
+
+#[tokio::test]
+async fn sticky_notes_broadcast_once_per_successful_write_only() {
+    use crate::user::UserBroadcast;
+
+    let (_dir, mut actor, mut events) = sticky_note_setup().await;
+    assert!(list_notes(&mut actor).await.is_empty());
+    assert!(events.try_recv().is_err());
+    let note = create_note(&mut actor, "original").await;
+    assert!(matches!(events.try_recv(), Ok(UserBroadcast::StickyNotesChanged)));
+    assert!(events.try_recv().is_err());
+    assert!(matches!(
+        actor
+            .handle_message(UserRequestPayload::UpdateStickyNote {
+                note: UpdateStickyNote {
+                    id: note.id,
+                    markdown: "updated".into()
+                },
+            })
+            .await
+            .unwrap(),
+        UserResponse::StickyNoteUpdated
+    ));
+    assert!(matches!(events.try_recv(), Ok(UserBroadcast::StickyNotesChanged)));
+    assert!(events.try_recv().is_err());
+    list_notes(&mut actor).await;
+    assert!(events.try_recv().is_err());
+    assert!(matches!(
+        actor
+            .handle_message(UserRequestPayload::CreateStickyNote {
+                note: CreateStickyNote { markdown: " \n".into() },
+            })
+            .await,
+        Err(UserError::StickyNoteBlank)
+    ));
+    assert!(matches!(
+        actor
+            .handle_message(UserRequestPayload::UpdateStickyNote {
+                note: UpdateStickyNote {
+                    id: note.id,
+                    markdown: " ".into()
+                },
+            })
+            .await,
+        Err(UserError::StickyNoteBlank)
+    ));
+    let missing = StickyNoteId(note.id.0 + 1);
+    assert!(matches!(
+        actor
+            .handle_message(UserRequestPayload::UpdateStickyNote {
+                note: UpdateStickyNote {
+                    id: missing,
+                    markdown: "valid".into()
+                },
+            })
+            .await,
+        Err(UserError::StickyNoteNotFound)
+    ));
+    assert!(matches!(
+        actor
+            .handle_message(UserRequestPayload::DeleteStickyNote { id: missing })
+            .await,
+        Err(UserError::StickyNoteNotFound)
+    ));
+    assert!(events.try_recv().is_err());
+    assert!(matches!(
+        actor
+            .handle_message(UserRequestPayload::DeleteStickyNote { id: note.id })
+            .await
+            .unwrap(),
+        UserResponse::StickyNoteDeleted
+    ));
+    assert!(matches!(events.try_recv(), Ok(UserBroadcast::StickyNotesChanged)));
+    assert!(events.try_recv().is_err());
+    assert!(list_notes(&mut actor).await.is_empty());
+    assert!(events.try_recv().is_err());
 }

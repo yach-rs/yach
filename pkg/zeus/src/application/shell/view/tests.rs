@@ -10,6 +10,7 @@ use {
     crate::settings::ApplicationSettings, crate::settings::KeyboardShortcuts,
     crate::settings::store::AppearanceSettings, crate::settings::store::KeybindingOverridesSettings,
     crate::settings::store::LastView, crate::settings::store::ShellStateSettings,
+    crate::settings::store::WorkshopOrderSettings,
 };
 
 use super::super::super::overlays::coordinator::OVERLAY_TRANSITION_DURATION;
@@ -27,14 +28,19 @@ fn completed_user() -> UserState {
     state
 }
 
-fn reply_terminal_config(request: ConfigRequest) {
-    assert!(matches!(
-        request.payload,
-        ConfigRequestPayload::GetConfigSection { section } if section == "terminal"
-    ));
-    let _ = request.reply_to.send(Ok(ConfigResponse::ConfigSection {
-        value: serde_json::to_value(TerminalSettings::default()).expect("terminal defaults should serialize"),
-    }));
+fn reply_config(request: ConfigRequest) {
+    let value = match request.payload {
+        ConfigRequestPayload::GetConfigSection { section } if section == "terminal" => {
+            serde_json::to_value(TerminalSettings::default()).expect("terminal defaults should serialize")
+        }
+        ConfigRequestPayload::GetConfigSection { section } if section == "workshop_order" => {
+            serde_json::to_value(WorkshopOrderSettings::default()).expect("workshop order defaults should serialize")
+        }
+        _ => panic!("unexpected config request"),
+    };
+    let _ = request
+        .reply_to
+        .send(Ok(ConfigResponse::ConfigSection { value }));
 }
 
 fn test_domains() -> (tokio::runtime::Runtime, super::super::services::DomainServices) {
@@ -51,7 +57,7 @@ fn test_domains() -> (tokio::runtime::Runtime, super::super::services::DomainSer
                 let request = envelope
                     .test_downcast::<ConfigRequest>()
                     .unwrap_or_else(|_| panic!("expected config request"));
-                reply_terminal_config(request);
+                reply_config(request);
             } else if envelope.test_target() == std::any::TypeId::of::<UserDomain>() {
                 let request = envelope
                     .test_downcast::<UserRequest>()
@@ -374,7 +380,7 @@ async fn dashboard_ticket_event_uses_retained_overlay_and_returns_to_delivery(ap
                 let request = envelope
                     .test_downcast::<ConfigRequest>()
                     .unwrap_or_else(|_| panic!("expected config request"));
-                reply_terminal_config(request);
+                reply_config(request);
                 continue;
             }
             if envelope.test_target() == std::any::TypeId::of::<UserDomain>() {

@@ -1,5 +1,5 @@
 use aves::bus::EventBus;
-use aves::config::ConfigDirectory;
+use aves::config::BootDirectories;
 use aves::flow::NodeRegistrationSupply;
 use aves::runtime::{ConstructionFacade, DomainCallbacks, DomainDescriptorFactory, DomainFuture, ServicePublisher};
 use aves::utils::errors::SharedInfraError;
@@ -134,9 +134,9 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for TicketDomain {
             facade: &'facade mut ConstructionFacade<'bus, EventBus<YachBroadcast>>,
         ) -> DomainFuture<'facade> {
             let config_dir = facade
-                .input::<ConfigDirectory>()
+                .input::<BootDirectories>()
                 .expect("Ticket requires a configuration directory.")
-                .0
+                .config_dir
                 .clone();
             let bus_context = facade.root_context().clone();
             let registrations = facade

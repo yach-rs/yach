@@ -33,12 +33,16 @@ use uuid::Uuid;
 
 use super::messages::{UserBroadcast, UserRequest, UserRequestPayload, UserResponse};
 use super::types::{
-    Bill, BillNumber, BillUnlock, CreateResponse, DayBriefing, DayBriefingMoved, DayBriefingWaiting,
+    Bill, BillNumber, BillUnlock, CreateResponse, CreateStickyNote, DayBriefing, DayBriefingMoved, DayBriefingWaiting,
     PersonalChainPendingReason, PersonalChainRole, PersonalChainState, PersonalValidatorRoster,
     PersonalValidatorSubmissionState, PersonalValidatorUpdate, PersonalValidatorWeight, ResponseSourceSession,
-    SavedResponse, UpdateResponse, UserError, UserPublicIdentity, UserState, ViewKey,
+    SavedResponse, StickyNote, StickyNoteId, UpdateResponse, UpdateStickyNote, UserError, UserPublicIdentity,
+    UserState, ViewKey,
 };
-use super::{DELETE_RESPONSE_SQL, INSERT_RESPONSE_SQL, LIST_RESPONSES_SQL, READ_SQL, UPDATE_RESPONSE_SQL, WRITE_SQL};
+use super::{
+    DELETE_RESPONSE_SQL, DELETE_STICKY_NOTE_SQL, INSERT_RESPONSE_SQL, INSERT_STICKY_NOTE_SQL, LIST_RESPONSES_SQL,
+    LIST_STICKY_NOTES_SQL, READ_SQL, UPDATE_RESPONSE_SQL, UPDATE_STICKY_NOTE_SQL, WRITE_SQL,
+};
 use crate::enclave::certificates::CreatorDescriptorState;
 use crate::enclave::{
     EnclaveManagementService, EnclaveRootSigningService, ImportMachineCertificatesInput, MintPersonalDescriptorInput,
@@ -263,6 +267,24 @@ impl Actor {
                 self.delete_saved_response(id).await?;
                 return Ok(UserResponse::SavedResponseDeleted);
             }
+            UserRequestPayload::ListStickyNotes => {
+                return Ok(UserResponse::StickyNotesListed {
+                    notes: self.list_sticky_notes().await?,
+                });
+            }
+            UserRequestPayload::CreateStickyNote { note } => {
+                return Ok(UserResponse::StickyNoteCreated {
+                    note: self.create_sticky_note(note).await?,
+                });
+            }
+            UserRequestPayload::UpdateStickyNote { note } => {
+                self.update_sticky_note(note).await?;
+                return Ok(UserResponse::StickyNoteUpdated);
+            }
+            UserRequestPayload::DeleteStickyNote { id } => {
+                self.delete_sticky_note(id).await?;
+                return Ok(UserResponse::StickyNoteDeleted);
+            }
             UserRequestPayload::ReadLocalAvatar => {
                 let config_dir = self.config_dir.clone();
                 let png = tokio::task::spawn_blocking(move || read_local_avatar(&config_dir))
@@ -350,6 +372,10 @@ impl Actor {
             | UserRequestPayload::CreateSavedResponse { .. }
             | UserRequestPayload::UpdateSavedResponse { .. }
             | UserRequestPayload::DeleteSavedResponse { .. } => unreachable!(),
+            UserRequestPayload::ListStickyNotes
+            | UserRequestPayload::CreateStickyNote { .. }
+            | UserRequestPayload::UpdateStickyNote { .. }
+            | UserRequestPayload::DeleteStickyNote { .. } => unreachable!(),
             UserRequestPayload::SetIdentity {
                 display_name,
                 avatar_letter,
@@ -668,6 +694,73 @@ impl Actor {
         if changed == 0 {
             return Err(UserError::ResponseNotFound);
         }
+        Ok(())
+    }
+
+    async fn list_sticky_notes(&self) -> Result<Vec<StickyNote>, UserError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let mut rows = connection.query(LIST_STICKY_NOTES_SQL, ()).await?;
+        let mut notes = Vec::new();
+        while let Some(row) = rows.next().await? {
+            notes.push(StickyNote {
+                id: StickyNoteId(row.get(0)?),
+                markdown: row.get(1)?,
+            });
+        }
+        Ok(notes)
+    }
+
+    async fn create_sticky_note(&self, input: CreateStickyNote) -> Result<StickyNote, UserError> {
+        if input.markdown.trim().is_empty() {
+            return Err(UserError::StickyNoteBlank);
+        }
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        connection
+            .execute(INSERT_STICKY_NOTE_SQL, (input.markdown.clone(),))
+            .await?;
+        let note = StickyNote {
+            id: StickyNoteId(connection.last_insert_rowid()),
+            markdown: input.markdown,
+        };
+        let _ = self
+            .broadcasts
+            .send(UserBroadcast::StickyNotesChanged)
+            .await;
+        Ok(note)
+    }
+
+    async fn update_sticky_note(&self, input: UpdateStickyNote) -> Result<(), UserError> {
+        if input.markdown.trim().is_empty() {
+            return Err(UserError::StickyNoteBlank);
+        }
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let changed = connection
+            .execute(UPDATE_STICKY_NOTE_SQL, (input.markdown, input.id.0))
+            .await?;
+        if changed == 0 {
+            return Err(UserError::StickyNoteNotFound);
+        }
+        let _ = self
+            .broadcasts
+            .send(UserBroadcast::StickyNotesChanged)
+            .await;
+        Ok(())
+    }
+
+    async fn delete_sticky_note(&self, id: StickyNoteId) -> Result<(), UserError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let changed = connection.execute(DELETE_STICKY_NOTE_SQL, (id.0,)).await?;
+        if changed == 0 {
+            return Err(UserError::StickyNoteNotFound);
+        }
+        let _ = self
+            .broadcasts
+            .send(UserBroadcast::StickyNotesChanged)
+            .await;
         Ok(())
     }
 

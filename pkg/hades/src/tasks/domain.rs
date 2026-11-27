@@ -1,5 +1,5 @@
 use aves::bus::EventBus;
-use aves::config::ConfigDirectory;
+use aves::config::BootDirectories;
 use aves::runtime::{ConstructionFacade, DomainCallbacks, DomainDescriptorFactory, DomainFuture};
 use aves::utils::errors::SharedInfraError;
 
@@ -43,9 +43,9 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for TaskDomain {
             facade: &'facade mut ConstructionFacade<'bus, EventBus<YachBroadcast>>,
         ) -> DomainFuture<'facade> {
             let config_dir = facade
-                .input::<ConfigDirectory>()
+                .input::<BootDirectories>()
                 .expect("Task requires a configuration directory.")
-                .0
+                .config_dir
                 .clone();
             let context = facade.root_context().clone();
             let future = handle::new(facade.bus_mut(), config_dir, context);

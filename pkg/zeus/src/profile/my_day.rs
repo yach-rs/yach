@@ -1,3 +1,5 @@
+mod sticky_notes;
+
 use std::{collections::HashMap, path::PathBuf};
 
 use aves::flow::FlowExecutionId;
@@ -5,10 +7,12 @@ use corv::{DiscussSessionId, LoadSessionInput, SessionLaunchConfig, dispatch_loa
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Task, VisualContext as _,
-    Window, div, px,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, button::ButtonVariants as _};
 use tokio::sync::broadcast;
+
+use self::sticky_notes::StickyNotes;
 
 use crate::utils::bus_watch::watch_bridge_with;
 use hades::gate::StageRunBasis;
@@ -58,6 +62,12 @@ enum State {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Briefing,
+    StickyNotes,
+}
+
 #[derive(Clone, Eq, Hash, PartialEq)]
 struct RowKey(usize, FlowExecutionId);
 
@@ -82,6 +92,8 @@ pub(crate) struct MyDay {
     bridge: DiscussBridge,
     config_dir: PathBuf,
     state: State,
+    tab: Tab,
+    sticky_notes: StickyNotes,
     generation: u64,
     rows: HashMap<RowKey, RowState>,
     focus: FocusHandle,
@@ -110,9 +122,27 @@ impl MyDay {
         let watch = cx.spawn(async move |weak, cx| {
             loop {
                 match receiver.recv().await {
-                    Ok(YachBroadcast::User(UserBroadcast::StateChanged | UserBroadcast::UnlockChanged { .. }))
-                    | Err(broadcast::error::RecvError::Lagged(_)) => {
+                    Ok(YachBroadcast::User(UserBroadcast::StateChanged | UserBroadcast::UnlockChanged { .. })) => {
                         if weak.update(cx, |view, cx| view.refresh(cx)).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(YachBroadcast::User(UserBroadcast::StickyNotesChanged)) => {
+                        if weak
+                            .update(cx, |view, cx| view.sticky_notes.request_refresh(cx))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        if weak
+                            .update(cx, |view, cx| {
+                                view.refresh(cx);
+                                view.sticky_notes.request_refresh(cx);
+                            })
+                            .is_err()
+                        {
                             break;
                         }
                     }
@@ -134,10 +164,12 @@ impl MyDay {
                 _ => {}
             });
         let mut view = Self {
+            sticky_notes: StickyNotes::new(domains.clone(), cx),
             domains,
             bridge: bridge.clone(),
             config_dir,
             state: State::Loading,
+            tab: Tab::Briefing,
             generation: 0,
             rows: HashMap::new(),
             focus: cx.focus_handle(),
@@ -201,6 +233,53 @@ impl MyDay {
         })
         .detach();
         cx.notify();
+    }
+
+    pub(crate) fn reopen(&mut self, cx: &mut Context<Self>) {
+        self.refresh(cx);
+        if self.tab == Tab::StickyNotes {
+            self.sticky_notes.request_refresh(cx);
+        }
+    }
+
+    fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        if self.tab == tab {
+            return;
+        }
+        self.tab = tab;
+        self.sticky_notes
+            .set_notes_selected(tab == Tab::StickyNotes, cx);
+        cx.notify();
+    }
+
+    fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let fill = cx.theme().secondary;
+        let hover = fill.opacity(0.5);
+        let border = cx.theme().border;
+        let segment = |id, label, tab| {
+            let selected = self.tab == tab;
+            div()
+                .id(id)
+                .px_3()
+                .py_2()
+                .flex()
+                .items_center()
+                .when(selected, |segment| segment.bg(fill))
+                .when(!selected, |segment| {
+                    segment.cursor_pointer().hover(move |style| style.bg(hover))
+                })
+                .child(label)
+                .on_click(cx.listener(move |view, _, _, cx| view.select_tab(tab, cx)))
+        };
+        div()
+            .flex()
+            .items_stretch()
+            .child(
+                segment("my-day-briefing-tab", labels::BRIEFING_TAB, Tab::Briefing)
+                    .border_r_1()
+                    .border_color(border),
+            )
+            .child(segment("my-day-notes-tab", labels::STICKY_NOTES_TAB, Tab::StickyNotes))
     }
 
     pub(crate) fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -553,23 +632,27 @@ impl MyDay {
 impl Render for MyDay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state.clone();
-        let body = match state {
-            State::Loading => div().child(labels::LOADING).into_any_element(),
-            State::Failed => div()
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap_3()
-                .child(labels::BRIEFING_READ_FAILED)
-                .child(
-                    Button::new("my-day-retry")
-                        .label(labels::RETRY)
-                        .ghost()
-                        .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
-                )
-                .into_any_element(),
-            State::NoBriefing => div().child(labels::NO_BRIEFING).into_any_element(),
-            State::Ready { briefing, projects } => self.ready_body(&briefing, &projects, cx).into_any_element(),
+        let body = if self.tab == Tab::StickyNotes {
+            self.sticky_notes.render(window, cx)
+        } else {
+            match state {
+                State::Loading => div().child(labels::LOADING).into_any_element(),
+                State::Failed => div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap_3()
+                    .child(labels::BRIEFING_READ_FAILED)
+                    .child(
+                        Button::new("my-day-retry")
+                            .label(labels::RETRY)
+                            .ghost()
+                            .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
+                    )
+                    .into_any_element(),
+                State::NoBriefing => div().child(labels::NO_BRIEFING).into_any_element(),
+                State::Ready { briefing, projects } => self.ready_body(&briefing, &projects, cx).into_any_element(),
+            }
         };
         div()
             .absolute()
@@ -632,6 +715,7 @@ impl Render for MyDay {
                                     .on_click(cx.listener(|_, _, _, cx| cx.emit(MyDayEvent::DismissRequested))),
                             ),
                     )
+                    .child(self.tabs(cx))
                     .child(
                         div()
                             .id("my-day-content")
@@ -641,7 +725,7 @@ impl Render for MyDay {
                             .py_4()
                             .child(body),
                     )
-                    .child(self.render_reply_bar(cx)),
+                    .children((self.tab == Tab::Briefing).then(|| self.render_reply_bar(cx))),
             )
     }
 }

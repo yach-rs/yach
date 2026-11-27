@@ -4,7 +4,7 @@ use aves::utils::database::{DatabaseError, Migration, MigrationRunner};
 
 use super::database::open_local_db;
 
-const MIGRATIONS: [Migration; 99] = [
+const MIGRATIONS: [Migration; 101] = [
     Migration {
         version: 1,
         name: "tasks",
@@ -504,6 +504,11 @@ const MIGRATIONS: [Migration; 99] = [
         version: 109,
         name: "builds_without_scope",
         sql: include_str!("../../../migrations/0109_builds_without_scope.sql"),
+    },
+    Migration {
+        version: 110,
+        name: "sticky_notes",
+        sql: include_str!("../../../migrations/0109_sticky_notes.sql"),
     },
 ];
 

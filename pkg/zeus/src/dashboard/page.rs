@@ -16,8 +16,8 @@ use super::ticket_rows::TicketRow;
 use crate::components::frame::cycled;
 use crate::components::marks::{MarkState, ticket_mark_state};
 use crate::components::masthead::Masthead;
-use crate::ticket::just_do_it::SeededCompletion;
 use crate::settings::store::{read_workshop_order, save_workshop_order};
+use crate::ticket::just_do_it::SeededCompletion;
 use hades::project::{CreateProjectInput, Project, ProjectMachineKind, dispatch_create_project};
 use hades::ticket::ProjectId;
 use hades::ticket::{TicketId, TicketState};
@@ -267,36 +267,37 @@ impl Dashboard {
                     }
                 }
                 // Chat-style project tab: full bar height, ruled, tonal fill when selected.
-                let tab = div()
-                    .id(ElementId::NamedChild(
-                        Arc::new(project.id.clone().into()),
-                        "selector-project".into(),
-                    ))
-                    .h_full()
-                    .px_4()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .border_r_1()
-                    .border_color(cx.theme().border)
-                    .when(selected, |tab| tab.bg(cx.theme().secondary))
-                    .when(!selected, |tab| {
-                        let hover = cx.theme().secondary.opacity(0.5);
-                        tab.cursor_pointer().hover(move |style| style.bg(hover))
-                    })
-                    .aria_label(project.name.clone())
-                    .child(project.name.clone())
-                    .child(dots)
-                    .on_drag(drag, |drag, _, _, cx| {
-                        cx.new(|_| ProjectDrag {
-                            id: drag.id.clone(),
-                            name: drag.name.clone(),
+                let tab =
+                    div()
+                        .id(ElementId::NamedChild(
+                            Arc::new(project.id.clone().into()),
+                            "selector-project".into(),
+                        ))
+                        .h_full()
+                        .px_4()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .border_r_1()
+                        .border_color(cx.theme().border)
+                        .when(selected, |tab| tab.bg(cx.theme().secondary))
+                        .when(!selected, |tab| {
+                            let hover = cx.theme().secondary.opacity(0.5);
+                            tab.cursor_pointer().hover(move |style| style.bg(hover))
                         })
-                    })
-                    .on_drop(cx.listener(move |this, drag: &ProjectDrag, _, cx| {
-                        this.move_project(&drag.id, &drop_target, cx)
-                    }))
-                    .on_click(cx.listener(move |this, _, _, cx| this.choose_project(id.clone(), cx)));
+                        .aria_label(project.name.clone())
+                        .child(project.name.clone())
+                        .child(dots)
+                        .on_drag(drag, |drag, _, _, cx| {
+                            cx.new(|_| ProjectDrag {
+                                id: drag.id.clone(),
+                                name: drag.name.clone(),
+                            })
+                        })
+                        .on_drop(cx.listener(move |this, drag: &ProjectDrag, _, cx| {
+                            this.move_project(&drag.id, &drop_target, cx)
+                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| this.choose_project(id.clone(), cx)));
                 projects_row = projects_row.child(tab);
             }
         }

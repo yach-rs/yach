@@ -22956,6 +22956,7 @@ dependencies = [
  "keyring",
  "layout-rs",
  "linkme",
+ "markdown",
  "regex",
  "rio-vt",
  "serde",

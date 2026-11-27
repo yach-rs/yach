@@ -51,15 +51,14 @@ Text, code and headings must be nonblank; label/value labels and command labels 
 
 ## Diagrams
 
-Pick the simplest block that shows the structure. Yach owns layout, colours, fonts and sizes for all three; scripts supply only content and structure.
+Pick the simplest block that shows the structure. Yach owns layout, colours, fonts and sizes for all three block types; scripts supply only content and structure. Type belongs to each block, so one script can mix Markdown, graph and drawing blocks freely inside `row`, `column`, `accordion_section` or `canvas`.
 
-**`graph(direction, nodes, edges)`** draws components and their relationships, for example an architecture map.
+**`graph(direction, nodes, edges)`** draws components and their relationships.
 
-- `direction` is `"left_to_right"` or `"top_to_bottom"`.
+- `direction` is `"left_to_right"` or `"top_to_bottom"`; anything else is refused.
 - `nodes` is a nonempty array of maps `#{ id, label, command }`. `id` is nonblank and unique; `label` is a string. Long labels wrap and the card grows; nothing is trimmed.
-- `command` is optional (omit it or use `()`). When present it is a map `#{ command, scope, scope_id }` (`identity` is accepted in place of `command`), following the same rules as `command_button`. Selecting the node invokes that registered command; there is no other node interaction.
-- `edges` is an array of maps `#{ from, to }` naming declared node ids. Edges are directed. An unknown endpoint or a repeated `from`/`to` pair is refused. Unconnected nodes are allowed and still placed.
-- If a node or edge cannot be drawn, the block shows a named diagnostic instead of silently omitting it.
+- `command` is optional (omit it or use `()`). When present it is `#{ command, scope, scope_id }` (`identity` is accepted in place of `command`), following the rules of `command_button`. Selecting the node invokes that registered command; there is no other node interaction.
+- `edges` is an array of maps `#{ from, to }` naming declared node ids. Edges are directed. An unknown endpoint, a duplicate node id, or a repeated `from`/`to` pair is refused at upload. Unconnected nodes are allowed and still placed.
 
 **`drawing(width, height, elements)`** places primitives freely. `width` and `height` are positive finite numbers that define the coordinate space; positions scale against them, and anything outside is clipped. Elements are maps with a `type`:
 
@@ -68,56 +67,79 @@ Pick the simplest block that shows the structure. Yach owns layout, colours, fon
 - `#{ type: "box", x, y, width, height }`
 - `#{ type: "circle", x, y, radius }`
 
-All coordinates must be finite numbers; integers are accepted. Primitives carry no styling and no commands.
+All coordinates must be finite numbers; integers are accepted. Primitives carry no styling and no commands. Do not pass markup or code in a drawing; it is data only.
 
-**`markdown(text)`** renders Markdown. A fenced code block tagged `mermaid` renders as a diagram, under these limits:
+**`markdown(text)`** renders Markdown with the theme. Prose outside fences renders normally and is display-only.
 
-- only `flowchart` and `graph` diagrams
-- at most 256 nodes and 512 edges
-- no `%%{…}%%` directives and no frontmatter configuration
-- no `classDef`, `style`, `linkStyle`, `click`, links, tooltips, callbacks or images
+- Links draw as plain text. Images are never loaded, including data URLs. Use `graph` nodes with registered commands for anything that must open related work.
+- A fenced code block tagged `mermaid` renders as a diagram under these limits:
+  - only `flowchart` and `graph` diagrams are supported; other Mermaid types show a typed diagnostic in place
+  - at most 256 nodes and 512 edges
+  - no `%%{…}%%` directives and no YAML frontmatter configuration; the host supplies all configuration
+  - no `classDef`, `style`, `linkStyle`, `click`, links, tooltips, callbacks or images
+- Mermaid is display-only: its nodes cannot invoke commands and there is no Mermaid-specific interaction. Use `graph` when a component must open related work.
+- A Mermaid block that breaks a limit or fails to parse shows its named reason in place; the rest of the canvas still renders.
 
-A Mermaid block that breaks a limit or fails to parse shows its reason in place; the rest of the canvas still renders. Mermaid nodes cannot invoke commands; use `graph` when a component must open related work.
+Relating components to work stays project-owned. Keep the architecture and its links in project slot values or derive them from `project.tickets` (for example by `ticket.tags`), and point node commands at registered ticket or project commands. Do not drop tickets that do not fit: show them elsewhere or say how many are not shown.
 
-Relating components to work stays project-owned: keep the architecture and its links in project slot values or derive them from `project.tickets` (for example by `ticket.tags`; Ticket `addTicketTag` with `ticket_id` and `tag` adds one, 1–64 characters, at most 32 per ticket, and an existing tag is left unchanged), and point node commands at registered ticket or project commands. Do not drop tickets that do not fit: show them elsewhere or say how many are not shown.
+## Ticket tags and live counts
 
-Architecture example for the project Now tab:
+Agents add a tag to an existing ticket with the Ticket domain's generated `addTicketTag` operation (`ticket_id` and `tag`). The rules are fixed:
+
+- the tag is trimmed; it must be 1–64 characters after trimming, with no control characters
+- matching is case-sensitive: `Pub` and `pub` are different tags
+- a ticket holds at most 32 unique tags; adding a tag it already has succeeds without change
+- archived or unknown tickets return not found
+- tags never change ticket lifecycle, gates or landing; there is no tag UI and no automatic categorisation
+
+A successful new tag reaches the project canvas through the normal refresh. You do not edit the script to see it. Counts are author logic: the script reads `project.tickets` from the snapshot, which is the store's current data, and recomputes on each canvas evaluation.
+
+### Accomplished-ticket example
+
+This example maps the Publishing component to the `publishing` tag and counts tickets that are closed as `completed` or `published`, once per ticket. It shows the same count in a Mermaid label and a graph node. Adapt the tag and the definition of accomplished for your project; do not copy the count as a product metric.
 
 ```rhai
+fn is_accomplished(ticket) {
+    if ticket.closedAt == () {
+        return false;
+    }
+    let reason = ticket.state.closed.reason;
+    reason == "completed" || reason == "published"
+}
+
+let count = 0;
+for entry in project.tickets {
+    let ticket = entry.ticket;
+    let tagged = false;
+    for tag in ticket.tags {
+        if tag == "publishing" {
+            tagged = true;
+        }
+    }
+    if tagged && is_accomplished(ticket) {
+        count += 1;
+    }
+}
+
+let label = "Publishing: " + count + " accomplished";
+let fence = "```";
 canvas([
-    section_heading("Architecture"),
+    section_heading("Publishing"),
+    markdown(fence + "mermaid\nflowchart LR\n  publishing[\"" + label + "\"]\n" + fence),
     graph("left_to_right", [
-        #{ id: "ui", label: "Native UI" },
-        #{ id: "backend", label: "Backend domains",
-           command: #{ command: "yach.show-everything", scope: "project", scope_id: project.project_id } },
-        #{ id: "store", label: "Database" }
-    ], [
-        #{ from: "ui", to: "backend" },
-        #{ from: "backend", to: "store" }
-    ])
+        #{ id: "publishing", label: label }
+    ], [])
 ])
 ```
 
-Ticket tab example, usable with the representative ticket input:
+Why it is written this way:
 
-```rhai
-canvas([
-    section_heading("Ticket"),
-    label_value("Project", ticket.project_name),
-    text("Review the work and its current stage.")
-])
-```
+- `ticket.closedAt` is present only for closed tickets, so the `state.closed` lookup runs only when `state` is a closed map.
+- The inner loop over `ticket.tags` is the membership test; the raw engine has no `in` or `contains` support.
+- The `tagged` flag makes the count at most one per ticket.
+- The label is built once and used in both the Mermaid block and the graph node, so the two counts match.
 
-Project flyover body example (for readiness, changes, actors or tasks). The body is the content only; the native frame supplies the section:
-
-```rhai
-canvas([
-    label_value("Name", project.project_name),
-    command_button("Show everything", "yach.show-everything", "project", project.project_id)
-])
-```
-
-`yach.show-everything` is a registered project-scoped command; it is subject to the active workspace and command availability. Use it only when appropriate to the user's request.
+Upload checks run this against representative data. They do not prove it works on every later project; confirm the upload result before saying the layout is ready.
 
 ## Upload
 
@@ -131,6 +153,24 @@ There is no ticket `flows`, `river` or `terrain` field, and no `projectRiver`, `
 
 Versions 2 and 3 are retired. Do not upload them, and do not map their fields onto version 4. Uploads replace the whole set, not individual tabs; retain other desired scripts when changing one.
 
-Use public Project `uploadGlobalCanvasScripts` with `scripts` and an explicit representative `project_context` whenever project scripts are included. Supply a real, appropriate `ProjectCanvasContext` with all its required fields; do not fabricate project facts. The global ticket check uses empty representative ticket facts, not an arbitrary real ticket. For a requested project override, use `uploadProjectCanvasScripts` with `project_id` and `scripts`; the service assembles the project check context and uses project slot defaults for the ticket check. The complete project set overrides the global set. `uploadTicketCanvasScripts` takes `project_id`, `ticket_id`, and `scripts` to check against that ticket's actual slot values; it also writes the project override, not a separate ticket layer.
+Use public Project `uploadGlobalCanvasScripts` with `scripts` and an explicit representative `project_context` whenever project scripts are included. Supply a real, appropriate `ProjectCanvasContext` with all its required fields; do not fabricate project facts. The global ticket check uses empty representative ticket facts. For a requested project override, use `uploadProjectCanvasScripts` with `project_id` and `scripts`; the complete project set overrides the global set. `uploadTicketCanvasScripts` takes `project_id`, `ticket_id`, and `scripts` to check against that ticket's actual slot values; it also writes the project override, not a separate ticket layer.
 
-Validation evaluates every supplied script against its representative input and validates slot schemas and block trees before storage. Passing representative checks does not prove every later input will succeed. Confirm the upload result before saying a layout is ready; preserve actionable refusal details.
+## Bounds and failures
+
+Validation evaluates every supplied script against its representative input and validates slot schemas and block trees before storage. Structural failures refuse the upload with the exact representative context.
+
+- Script source is limited to 65,536 bytes; the engine allows 10,000 operations, 32 call levels, 1,024 array or map entries, 64 KiB strings and 256 variables. Exceeding a limit is a defined failure, not a trim.
+- The diagram block limits above apply to Mermaid. Drawing and graph payloads are refused, not truncated, when they break a construction limit or a structural rule.
+- Mermaid pipeline failures (configuration rejected, parse error, unsupported type, bound exceeded, raster budget) surface at render time, in place, with the block named. Upload checks cannot see them.
+- Each Mermaid raster is capped at 4096 pixels per side and 2,097,152 pixels total; each view keeps at most 32 rasters and 32 MiB. Overflow shows a named oversize or budget failure and never evicts visible content.
+- Mermaid rendering runs in the background. Each view runs one job at a time, so a canvas with several fences shows pending placeholders until each raster lands; the order is not guaranteed.
+- Rendering uses bundled fonts only. Glyphs outside the bundled set may not draw as expected.
+
+## Command context
+
+The project Now canvas carries project context. Global and current-project scoped commands can resolve there; ticket-scoped commands do not. Unknown or unavailable commands render disabled with their reason. Read-only canvases disable actions as today.
+
+## Related
+
+- Concept: `docs/engineering/concepts/ticket-canvases.md`
+- Canvas UI owner: `pkg/zeus/src/project/canvas/`

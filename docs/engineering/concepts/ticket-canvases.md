@@ -2,12 +2,14 @@
 title: Ticket canvases
 description: Rhai canvases that render a ticket page and flyover from themed blocks, built-in ticket facts, and project-defined slot values.
 type: concept
-updated: 2026-11-24
+updated: 2026-11-27
 references:
-  - pkg/zeus/src/canvas/mod.rs
-  - pkg/zeus/src/canvas/render.rs
-  - pkg/zeus/src/canvas/blocks.rs
-  - pkg/zeus/src/canvas/session_block.rs
+  - pkg/zeus/src/project/canvas/mod.rs
+  - pkg/zeus/src/project/canvas/render.rs
+  - pkg/zeus/src/project/canvas/blocks.rs
+  - pkg/zeus/src/project/canvas/session_block.rs
+  - pkg/zeus/src/project/canvas/markdown.rs
+  - pkg/zeus/src/project/canvas/diagram.rs
   - pkg/hades/src/project/canvas/mod.rs
   - pkg/hades/src/project/canvas/blocks.rs
   - pkg/hades/src/project/canvas/builtins.rs
@@ -20,9 +22,11 @@ references:
   - pkg/zeus/src/ticket/canvas_host.rs
   - pkg/hades/src/ticket/record_levels.rs
   - pkg/hades/src/ticket/read_model.rs
+  - pkg/hades/src/ticket/tags.rs
+  - pkg/migrations/0111_ticket_tags.sql
 ---
 
-Project **Now** and the four project flyover bodies are agent-authored Rhai scripts that produce a tree of themed Yach building blocks. Ticket **Flows** and **Context** are native, as are the project's Changes, Machines, Network and Manage surfaces. Scripts cannot select colours, fonts or pixel sizes. The canvas engine (`project/canvas/engine.rs`) is a raw `rhai::Engine` with no host I/O: only registered block builders (`section_heading`, `text`, `label_value`, `status_line`, `code`, `avatar`, `command_button`, `row`, `column`, `accordion_section`, `accordion`, `canvas`, `live_session`, `ticked_list`, `table`, `proportional_bar`, `commit_list`) plus Rhai built-ins.
+Project **Now** and the four project flyover bodies are agent-authored Rhai scripts that produce a tree of themed Yach building blocks. Ticket **Flows** and **Context** are native, as are the project's Changes, Machines, Network and Manage surfaces. Scripts cannot select colours, fonts or pixel sizes. The canvas engine (`project/canvas/engine.rs`) is a raw `rhai::Engine` with no host I/O: only registered block builders (`section_heading`, `text`, `label_value`, `status_line`, `code`, `avatar`, `command_button`, `row`, `column`, `accordion_section`, `accordion`, `canvas`, `live_session`, `ticked_list`, `table`, `proportional_bar`, `commit_list`, `commit_graph`, `markdown`, `graph`, `drawing`) plus Rhai built-ins.
 
 ## Script layers
 
@@ -89,7 +93,30 @@ The canvas emits `CanvasEvent::ExecuteCommand(id, context)`; the ticket host for
 
 ## Block types
 
-`CanvasBlock` enum: `SectionHeading`, `Text`, `Code`, `LabelValue`, `TickedList`, `StatusLine` (Passed/Failed/Running/Waiting), `Table`, `ProportionalBar`, `CommandButton`, `Avatar`, `CommitList`, `LiveSession`, `Row`, `Column`, `Accordion`. Each block is decoded from a strict Rhai map and validated structurally.
+`CanvasBlock` enum: `SectionHeading`, `Text`, `Code`, `LabelValue`, `TickedList`, `StatusLine` (Passed/Failed/Running/Waiting), `Table`, `ProportionalBar`, `CommandButton`, `Avatar`, `CommitList`, `LiveSession`, `Row`, `Column`, `Accordion`, `Markdown`, `Graph`, `Drawing`, `CommitGraph`. Each block is decoded from a strict Rhai map and validated structurally.
+
+## Diagram blocks
+
+Three composable block types, each typed on its own, so one script can mix them: `markdown(text)` (theme-rendered Markdown, with fenced `mermaid` blocks), `graph(direction, nodes, edges)` (nodes and edges laid out by Yach; a node may carry a registered command), and `drawing(width, height, elements)` (author-placed text, line, box and circle primitives with no styling or commands). Decoding and validation (`project/canvas/blocks.rs`) refuse, rather than trim, empty or duplicate node ids, duplicate edge pairs, unknown endpoints, an empty node set, an unknown direction, non-positive dimensions, non-finite coordinates and empty text.
+
+Renderers are in `pkg/zeus/src/project/canvas/`: `markdown.rs` (Kit `TextView::markdown` with fence and image/link hooks), `diagram.rs` (graph and drawing).
+
+### Mermaid pipeline
+
+- Supported: `flowchart` and `graph` diagrams, at most 256 nodes and 512 edges. Other types, author `%%{…}%%` directives or frontmatter configuration, and forbidden constructs render a named diagnostic in place.
+- The parse, vet, layout, SVG, screening and raster stages run on a background executor. The Rhai script evaluation itself still runs synchronously during render.
+- Cache per view (`render.rs`): at most 32 entries and 32 MiB of raster bytes, with one job in flight. When the slot is busy, a lookup returns pending and a later lookup starts the next job. There is no explicit block-path queue, so completion order is not guaranteed. Eviction is least-recently-used among entries the current evaluation did not use. The cache clears when the script changes.
+- Raster limits: at most 4096 pixels per side and 2,097,152 pixels in total. Overflow shows a named oversize or budget failure.
+- Fonts: measurement uses the renderer's vendored metrics; rasterization uses an in-memory font database built from the bundled font bytes. No system fonts are loaded.
+- Links draw as plain text. Images are never loaded, and SVG resource references are refused.
+- Environment and disk: the raster path reads no font files from disk, and Yach itself does not set or clear environment variables. The `merman` and `merman-render` 0.7.0 dependencies are a user-accepted exception. Their environment and debug-trace behaviour is not audited here, so do not claim that they read no environment variables or write no traces.
+
+## Ticket tags
+
+- Backend-only. The Ticket domain's `addTicketTag { ticket_id, tag }` operation (`pkg/hades/src/ticket/tags.rs`) runs in one immediate transaction: archive guard, read, merge, then write through `queries/update_ticket_tags.sql`. Tags are stored in `tickets.tags_json` (migration `0111_ticket_tags.sql`).
+- Rules: trimmed, 1–64 characters, no control characters, case-sensitive, at most 32 per ticket. Adding an existing tag is a no-op. Archived or unknown tickets return not found. Tags never affect lifecycle, gates or landing.
+- Only an actual change emits `TicketChanged`. The project canvas snapshot carries tags as `project.tickets[i].ticket.tags`, so a script sees them on its next evaluation. Authoring guidance is in the bundled `canvas-builder` skill.
+- Command context: the project Now canvas carries project context, so ticket-scoped commands do not resolve there.
 
 ## Related
 

@@ -2,7 +2,7 @@
 title: Repository Transfer
 description: Authorized encrypted Git pack exchange, verification, and local project binding.
 type: architecture
-updated: 2026-11-17
+updated: 2026-11-27
 references:
   - Cargo.toml
   - pkg/hades/src/project/domain.rs
@@ -39,7 +39,7 @@ The plaintext scratch pack is ingested with `gix::odb::pack::Bundle::write_to_di
 
 Only after verification does the receiver create a `refs/heads/yach/...` ref. The target must be among the wanted commits; a pre-existing ref to the same commit is idempotent, while a different target is refused. The receiver attempts to unpin its per-transfer Machine tag after either success or failure and reports unpin failure. Scratch files are removed on normal completion and best-effort on failure; a stale scratch file is removed before retry.
 
-The store is a Yach-owned bare repository at `<config>/transfer/git`, created when absent, and transfer accepts SHA-1 object hashes only. Object database handles used for pack generation and checkout call `prevent_pack_unload()` before object enumeration.
+The store is a Yach-owned bare repository at `<data>/transfer/git`, created when absent. The transfer code still names its root parameter `config_dir`, but `project/handle.rs` passes `boot.data_dir` into that parameter, so the path is under the data directory, not the configuration directory. Transfer accepts SHA-1 object hashes only. Object database handles used for pack generation and checkout call `prevent_pack_unload()` before object enumeration.
 
 ## Importing a fetched result into a project
 

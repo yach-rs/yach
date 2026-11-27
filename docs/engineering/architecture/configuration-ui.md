@@ -59,7 +59,7 @@ pub(crate) struct SettingsInputs {
     pub(crate) application: Arc<YachBackend>,
     pub(crate) notifications: watch::Receiver<bool>,
     pub(crate) appearance: watch::Receiver<AppearanceSettings>,
-    pub(crate) config_dir: PathBuf,
+    pub(crate) data_dir: PathBuf,
     pub(crate) broadcasts: broadcast::Receiver<BroadcastMessage>,
     pub(crate) credential_owner: Arc<CredentialOwner>,
     pub(crate) credential_service: MessagingRuntimeService,

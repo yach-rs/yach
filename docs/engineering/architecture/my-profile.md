@@ -112,7 +112,7 @@ The page does not call `GetUserPublicIdentity`, whose internal Enclave read woul
 
 **Reply bar.** Replies continue Sonya's existing project conversation:
 
-1. `ensure_sonya_project(config_dir)` resolves the local Sonya project. It does not use `UserState.sonya_project_id`, which may hold an imported id.
+1. `ensure_sonya_project(roots: &ProfileRoots)` resolves the local Sonya project. It does not use `UserState.sonya_project_id`, which may hold an imported id.
 2. Provider: `project_sonya_provider` (a read of the legacy `project_sonya_sessions` table), else `first_touch.selected_provider`, else a `NoProvider` notice.
 3. `dispatch_ensure_sonya_scope_session` for the application scope, then `dispatch_load_session` (metadata only).
 4. `bridge.is_harness_driven(id)`. If true, the reply is **read-only** and no reconnect happens.

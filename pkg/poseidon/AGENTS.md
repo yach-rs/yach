@@ -6,7 +6,7 @@ Owns the `yach` binary entry, desktop lifecycle, configuration-directory setup, 
 
 - Use one multithreaded Tokio runtime for all backend execution. GPUI runs on the main thread and observes typed services/broadcasts; never add a frontend RPC layer or another Tokio runtime.
 - Preserve parser/help/version-before-startup behavior and the single lifecycle path for GUI, daemon, and machine commands.
-- Claim ownership of the canonical configuration directory before constructing the backend. GUI duplicates activate then exit; daemon duplicates exit; machine commands reject an existing owner. Different profiles remain independent.
+- Startup canonicalizes the data root and claims it through `YachInstance` before constructing the backend. A GUI launch on an owned data root activates the existing window and exits; a daemon launch exits; a machine command rejects the owned root. Different data roots run independently.
 - Keep the platform instance mechanisms: Linux D-Bus, macOS owner-locked socket, Windows mutex/native activation. Forward only activation, never credentials or arbitrary bus operations. Release ownership after backend shutdown.
 - Retain the Tokio entry guard for the selected operation and drop it before cleanup. Never use `let _ = executor.enter()`.
 - Preserve operation-error precedence and panic cleanup: stop the backend and bridges before returning/resuming; a later cleanup error must not replace the original failure/panic. Keep bridge receivers alive through backend shutdown, then stop the bridge tasks.
@@ -17,7 +17,6 @@ Owns the `yach` binary entry, desktop lifecycle, configuration-directory setup, 
 ## Configuration and logs
 
 - Configuration uses the OS configuration directory's `yach/` child by default, with `--config`/`YACH_CONFIG` overrides. Durable data (`yach.db`, Discuss, job records, archives, vault indexes, logs) uses the OS data directory's `me.yach/` child by default, with `--data-dir` as the only override. Disposable cache uses the OS cache directory's `me.yach/`. Do not move existing files automatically.
-- Startup canonicalizes the data root and claims it through `YachInstance`. A GUI launch on an owned data root activates the existing window; a daemon launch exits; a machine command rejects the owned root. Different data roots run independently.
 - `--log-file` writes daily-rotated files `<data_dir>/logs/yach.log.<date>`, keeping seven. `yach qa` defaults to its own per-session data root; an explicit `--data-dir` wins, and pointing it at a real profile gives no isolation.
 - Backend boot passes `config_dir`, `data_dir` and `cache_dir` in `BootDirectories` (see [`app.rs`](../hades/src/app.rs)). Each store opens the root its owning domain was given: Config sections under `config_dir`; `yach.db`, Discuss, job records, archives and vault indexes under `data_dir`; disposable built-in agent repositories under `cache_dir/<data-key>/agents`. Check the owning domain before moving a store, because moving one changes its path.
 - Register typed Config sections before backend startup. Backend sections live in `hades/src/utils/config.rs` and desktop settings in `zeus/src/settings.rs`. Persist preferences through Config, never parallel files or a frontend RPC context.

@@ -68,7 +68,7 @@ When an agreed set is built, QA captures of the running screens can replace its 
 
 `make build` (part of `make zedy`) builds `target/debug/yach` with the `qa` feature; the targets do not build. `make build_prod` leaves QA out of release builds.
 
-With `SESSION_DIR`, the session uses `.tmp/sessions/<SESSION_DIR>/config/` as its profile, separate from the default profile. Its control socket is `/tmp/yach-qa-<digest>.sock`, keyed on that profile, so different sessions can run at the same time. A session never takes over a profile already owned by a running Yach.
+With `SESSION_DIR`, the session uses `.tmp/sessions/<SESSION_DIR>/config/` as its configuration root and `.tmp/sessions/<SESSION_DIR>/data/` as its data root, both separate from the default profile. An explicit `--data-dir` replaces only the data root; pointing it at a real profile gives no isolation. `--config` alone does not isolate data. The Makefile does not define `SESSION_DIR` and its targets pass no data directory, so a custom `--data-dir` needs a direct call: `direnv exec . target/debug/yach --data-dir <dir> qa --session "$SESSION_DIR" start`. Its control socket is `/tmp/yach-qa-<digest>.sock`, keyed on that profile, so different sessions can run at the same time. A session never takes over a profile already owned by a running Yach.
 
 ### Profiles
 

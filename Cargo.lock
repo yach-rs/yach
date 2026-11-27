@@ -23614,6 +23614,7 @@ dependencies = [
  "roxmltree 0.21.2",
  "serde",
  "serde_json",
+ "smallvec",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

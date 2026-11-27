@@ -40,14 +40,14 @@ Production SQL lives in `queries/*.sql` and is bound to module-level constants w
 
 ## Managed execution parent
 
-The managed execution parent is the `parent` field of the Config section `execution_workspace`. The section value is the JSON object `{ "parent": "/absolute/path/to/executions" }`, saved through Config's section API. The on-disk file format of Config sections was not verified here; `grep` of the Aves config crate found no TOML key for this section.
+The Config section `execution_workspace` holds `{ "parent": "/absolute/path" }`. `utils/config.rs` loads and saves it through the Config section API (`load_execution_workspace_settings`, `save_execution_workspace_settings`).
 
 - Unset means `<data_dir>/flows/executions`.
-- The parent is read once at boot, before the runtime starts. It must be absolute, is created if missing, and is canonicalized. A relative value fails startup with `JobRecordPathInvalid`.
-- A created root's `managed_parent` is recorded in its root record at takeoff. Later decisions use that recorded parent, not a changed setting.
-- The only managed root is the exact direct child `<parent>/<execution_id>`. The parent must not overlap the project root in either direction, and symlinks are refused.
-- A root without a recorded parent (legacy) is refused for destructive work.
-- Cleanup runs through `cleanup_execution_workspace` for discard, release and retry. Explicit, borrowed and Flow-owned roots keep their existing paths.
+- `app.rs` `start` reads the parent before the runtime starts. A relative value fails startup with `JobRecordPathInvalid`. The parent is created if missing and canonicalized once. A changed setting applies at the next startup.
+- A created root's `managed_parent` is stored in its root record at takeoff. Later decisions use that recorded value, not the current setting.
+- The only managed root is the exact direct child `<parent>/<execution_id>` (`managed_root`). Its canonical child path must not overlap the project root in either direction, and symlinks are refused.
+- Destructive work on a managed root validates the recorded parent. A missing parent refuses destruction. A root without a recorded parent (legacy) is refused for destructive work with `JobRecordPathInvalid`.
+- Recorded roots are cleaned by `cleanup_execution_workspace` on discard, release and landing. Takeoff recovery of an incomplete directory uses `clear_incomplete_takeoff` under the same canonical-child rule. Explicit, borrowed and Flow-owned roots keep their existing paths.
 
 ## Gotchas
 

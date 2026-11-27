@@ -36,9 +36,11 @@ The manager's `render` creates the menu entity if absent (`get_or_insert_with`) 
 
 ## TicketFlyover — retained entity
 
-`TicketFlyover` is a retained entity (`Option<Entity<TicketFlyover>>`) with its own event subscription (`ticket_flyover_events`), managed alongside the palette and menu. The manager creates it lazily via `get_or_insert_with(|| cx.new(|cx| TicketFlyover::new(ticket, domains, bridge, reading, config_dir, window, cx)))` and subscribes to `TicketFlyoverEvent::DismissRequested`.
+`TicketFlyover` is a retained entity (`Option<Entity<TicketFlyover>>`) with its own event subscription (`ticket_flyover_events`), managed alongside the palette and menu. The manager creates it lazily via `get_or_insert_with(|| cx.new(|cx| TicketFlyover::new(ticket, domains, bridge, reading, window, cx)))` and subscribes to `TicketFlyoverEvent::DismissRequested`. The ticket flyover takes no directory: the manager supplies only the domain services, bridge and reading settings it was given.
 
-The flyover is a thin viewport-flush panel around a real `TicketPage`: `TicketFlyover::new` builds that page for the selected ticket id over the live domain services, bridge, reading settings, and configuration directory. The page loads the ticket's real read model through `GetTicketDetail`, so the flyover shows live ticket state rather than a fixed-data snapshot. When the selected ticket changes, the manager drops the retained flyover and its subscription so the next open builds a page for the new ticket.
+The flyover is a thin viewport-flush panel around a real `TicketPage`: `TicketFlyover::new` builds that page for the selected ticket id over the live domain services, bridge and reading settings.
+
+`ProjectFlyover::new` takes `data_dir: Option<PathBuf>`. The shell's manager passes `roots.data_dir()` from the `ProfileRoots` it receives through `set_ticket_roots` (`application/shell/view.rs`, `overlays/manager.rs`). The standalone chat page passes `None` (`chat/page.rs`), so `None` is valid and does not describe every caller. The page loads the ticket's real read model through `GetTicketDetail`, so the flyover shows live ticket state rather than a fixed-data snapshot. When the selected ticket changes, the manager drops the retained flyover and its subscription so the next open builds a page for the new ticket.
 
 ## Retained wrappers
 

@@ -4,8 +4,8 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, Context, Hsla, ImageSource, IntoElement as _, ParentElement as _, RenderImage, Rgba, Styled as _,
-    Window, div, img, swap_rgba_pa_to_bgra,
+    AnyElement, Context, ImageSource, IntoElement as _, ParentElement as _, RenderImage, Styled as _, Window, div, img,
+    swap_rgba_pa_to_bgra,
 };
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::text::{MarkdownNode, TextView, markdown_ast};
@@ -125,8 +125,12 @@ pub(super) fn render_markdown(
         .into_any_element()
 }
 
-fn color_hex(color: Hsla) -> String {
-    let color = Rgba::from(color);
+#[expect(
+    clippy::disallowed_types,
+    reason = "Mermaid takes a caller-resolved theme role as hex text"
+)]
+fn color_hex(color: gpui::Hsla) -> String {
+    let color = gpui::Rgba::from(color);
     let mut hex = String::from("#");
     for channel in [color.r, color.g, color.b] {
         let byte = (channel.clamp(0.0, 1.0) * 255.0).round() as u8;

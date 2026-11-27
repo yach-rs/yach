@@ -85,6 +85,7 @@ serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.154" }
 sha2 = { version = "=0.11.1" }
 slint = { version = "=1.19.1" }
+smallvec = { version = "=1.16.2" }
 slint-build = { version = "=1.19.1" }
 specta = { version = "=2.0.0-rc.22", features = ["derive", "serde_json", "uuid"] }
 thiserror = { version = "=2.0.21" }

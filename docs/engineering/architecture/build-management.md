@@ -1,7 +1,7 @@
 ---
 title: Build Management
 type: architecture
-updated: 2026-11-26
+updated: 2026-11-27
 references:
   - pkg/hades/src/workshop/types.rs
   - pkg/hades/src/workshop/builds.rs
@@ -91,6 +91,8 @@ The log folder is resolved from the project's `build_log_dir` at each read by `b
 | absolute path | used as given (`Path::join` replaces the base) | Removed only if inside an ephemeral workspace being removed; otherwise no build-log cleanup. May lie inside the workspace. |
 
 Changing the setting changes where later reads look, so older logs can detach from their runs.
+
+**Not the execution parent.** The default `.tmp/build` folder sits under the run's workspace. For an execution stage that workspace is `<parent>/<execution_id>`, so its logs are removed with that directory during cleanup. The managed parent (`execution_workspace.parent`, default `<data>/flows/executions`) only chooses where new execution directories are created. It takes effect at the next startup and does not move existing logs. Rules: [takeoff, landing and worktrees](../concepts/takeoff-landing-jj-git-worktrees.md#managed-execution-parent).
 
 Hermes (`pkg/hermes/src/projects/builds.rs`) owns the feed. `build_run` returns `Finished { run, logs }`, with logs read once and held, or `Running { run, logs }`, a `watch::Receiver` that ends when the run changes. Each stream keeps the last 256 KiB (`LOG_LIMIT`).
 

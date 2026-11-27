@@ -1188,7 +1188,7 @@ async fn sticky_note_setup() -> (tempfile::TempDir, Actor, mpsc::Receiver<crate:
     apply_all_migrations(dir.path()).await.unwrap();
     let (_tx, rx) = mpsc::channel(4);
     let (broadcast, events) = mpsc::channel(32);
-    let actor = Actor::new(dir.path().to_owned(), rx, broadcast);
+    let actor = Actor::new(dir.path().to_owned(), dir.path().to_owned(), rx, broadcast);
     (dir, actor, events)
 }
 
@@ -1232,7 +1232,7 @@ async fn sticky_notes_persist_verbatim_and_survive_actor_recreation() {
     drop(actor);
     let (_tx, rx) = mpsc::channel(4);
     let (broadcast, _events) = mpsc::channel(32);
-    let mut reopened = Actor::new(dir.path().to_owned(), rx, broadcast);
+    let mut reopened = Actor::new(dir.path().to_owned(), dir.path().to_owned(), rx, broadcast);
     let notes = list_notes(&mut reopened).await;
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0].id, created.id);

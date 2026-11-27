@@ -2,9 +2,12 @@
 title: Enclave Domain
 description: Yach root custody, unlock mechanisms, certificate trust, and recovery boundaries.
 type: architecture
-updated: 2026-11-23
+updated: 2026-11-27
 references:
   - Cargo.toml
+  - pkg/hades/src/app.rs
+  - pkg/hades/src/utils/credentials.rs
+  - pkg/poseidon/src/desktop/application.rs
   - pkg/hades/src/enclave/domain.rs
   - pkg/hades/src/enclave/handle.rs
   - pkg/hades/src/enclave/messages.rs
@@ -39,7 +42,7 @@ A single actor serializes custody requests. Every request is `#[privileged]` and
 | `Locked` | A wrapped root exists, but its signing key is not held unlocked. |
 | `Unlocked` | The actor holds the key for a wrapped root. |
 
-Custody and certificate records use the OS keyring namespace `yach.enclave`, not a database. `LoadRoot` never mints: it reconciles recoverable transitions and loads a wrapped root locked. Only explicit creation mints a root. Missing entries are distinguished from keyring errors; mixed, missing, corrupt, mismatched, or unsupported records fail closed with typed errors rather than being treated as rootless. Persisted `WrappedUnlocked` is unsupported. `ReadRootState` also checks the durable record rather than trusting stale actor state.
+Custody and certificate records use the OS keyring, not a database. The keyring service is `yach.enclave` plus a 16-character suffix derived from the canonical data root (`ProfileRoots::keyring_service_for`), so each profile's data root has its own custody. Adoption's native keyring (`AdoptionKeyring::native`) uses the same derivation. The FIDO2 relying-party ID stays `yach.enclave`. The same data-root isolation applies to other keyring namespaces: the Aves Auth namespace is `ProfileRoots::keyring_service_for(data_dir, "yach")` (`app.rs`), and messaging credentials use `yach.messaging.<16-hex>` derived from the canonical data root by `KeyringStore::new` in `utils/credentials.rs`, which `CredentialOwner` receives from `application.rs`. The messaging derivation uses its own helper, not `keyring_service_for`. Custody is not migrated from the unsuffixed service; existing installations are not migrated automatically. `LoadRoot` never mints: it reconciles recoverable transitions and loads a wrapped root locked. Only explicit creation mints a root. Missing entries are distinguished from keyring errors; mixed, missing, corrupt, mismatched, or unsupported records fail closed with typed errors rather than being treated as rootless. Persisted `WrappedUnlocked` is unsupported. `ReadRootState` also checks the durable record rather than trusting stale actor state.
 
 ## Mechanisms and recovery
 

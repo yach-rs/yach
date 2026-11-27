@@ -3,7 +3,7 @@ title: Chat Session Lifecycle
 description: |
   Ownership and lifecycle of real chat sessions: tabs, agent memory and restoration, sends and queue, provider inventory, reconnect guards, and bridge state.
 type: architecture
-updated: 2026-11-23
+updated: 2026-11-27
 references:
   - pkg/zeus/src/chat/page.rs
   - pkg/zeus/src/chat/page/lifecycle.rs
@@ -121,6 +121,11 @@ sqlite3 "<data-dir>/discuss.db" \
   "select discuss_session_id, launch_limitations_json from discuss_sessions
    where launch_limitations_json is not null;"
 ```
+
+## Discuss storage
+
+- `<data>/discuss.db` is Discuss's own database. It stores session metadata and launch-limitation facts (see above), not the built-in agent repositories. The `<data>/discuss` directory holds workspace launch settings and projections.
+- `<data>/discuss_cache` holds imported definitions beside `discuss.db`. These are durable inputs for Discuss, not regenerable cache, so cache purge must not target them.
 
 ## Pending decisions
 

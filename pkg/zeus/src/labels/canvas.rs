@@ -43,7 +43,6 @@ pub(crate) const GRAPH_PARENTS: &str = "Parents";
 pub(crate) const GRAPH_ROOT: &str = "Root commit";
 pub(crate) const GRAPH_BOUNDARY: &str = "Some parent commits are outside this history window.";
 
-pub(crate) const MARKDOWN_PENDING: &str = "Rendering Markdown…";
 pub(crate) const MERMAID_PENDING: &str = "Rendering diagram…";
 
 pub(crate) fn mermaid_configuration_rejected(path: &str) -> String {

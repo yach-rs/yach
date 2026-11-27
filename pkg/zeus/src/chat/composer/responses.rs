@@ -1,58 +1,56 @@
 //! Personal saved Responses listed in the Command picker after the provider commands.
 
-use aves::bus::BusRpcContext;
-use gpui::{Context, Focusable as _, Window};
+use gpui::{Context, Focusable as _, Subscription, Window};
+use hermes::{SharedProjects, UserUnit};
 
 use super::Composer;
 use crate::application::shell::services::DomainServices;
-use hades::user::{ListSavedResponsesInput, SavedResponse, dispatch_list_saved_responses};
+use crate::components::project_store::ProjectStore;
+use hades::user::SavedResponse;
 
 #[derive(Default)]
 pub(super) struct ResponsesList {
-    /// Bus context for the public saved-response operations.
-    pub(super) user: Option<BusRpcContext>,
+    /// The store the saved responses are read from.
+    pub(super) user: Option<SharedProjects>,
     pub(super) entries: Vec<SavedResponse>,
-    generation: u64,
     pub(super) loading: bool,
     pub(super) failed: bool,
+    _watch: Option<Subscription>,
 }
 
 impl Composer {
-    /// Supplies the bus context the saved-response reads use.
-    pub(in crate::chat) fn set_domains(&mut self, domains: Option<DomainServices>) {
-        self.responses.user = domains.map(|domains| domains.requests);
+    /// Supplies the store the saved responses are read from.
+    pub(in crate::chat) fn set_domains(&mut self, domains: Option<DomainServices>, cx: &mut Context<Self>) {
+        self.responses.user = domains.map(|domains| domains.store);
+        self.responses._watch = ProjectStore::watch_user(UserUnit::SavedResponses, cx, |this: &mut Self, cx| {
+            this.refresh_responses(cx)
+        });
     }
 
-    /// Re-reads Responses; a stale read is dropped when a newer one starts.
+    /// Takes the saved responses the store holds now; a failed read is asked for again.
     pub(crate) fn refresh_responses(&mut self, cx: &mut Context<Self>) {
-        self.responses.generation = self.responses.generation.wrapping_add(1);
-        let generation = self.responses.generation;
-        let Some(user) = self.responses.user.clone() else {
+        let Some(store) = &self.responses.user else {
             self.responses.loading = false;
             self.responses.failed = false;
             cx.notify();
             return;
         };
-        self.responses.loading = true;
-        self.responses.failed = false;
-        let task = self
-            .runtime
-            .spawn(async move { dispatch_list_saved_responses(&user, ListSavedResponsesInput {}).await });
-        cx.spawn(async move |weak, app| {
-            let result = task.await;
-            let _ = weak.update(app, |this, cx| {
-                if this.responses.generation != generation {
-                    return;
-                }
-                this.responses.loading = false;
-                match result {
-                    Ok(Ok(output)) => this.responses.entries = output.responses,
-                    _ => this.responses.failed = true,
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        match store.saved_responses() {
+            None => {
+                self.responses.loading = true;
+                self.responses.failed = false;
+            }
+            Some(Ok(responses)) => {
+                self.responses.loading = false;
+                self.responses.failed = false;
+                self.responses.entries = responses.as_ref().clone();
+            }
+            Some(Err(())) => {
+                self.responses.loading = false;
+                self.responses.failed = true;
+                store.refresh_user(UserUnit::SavedResponses);
+            }
+        }
         cx.notify();
     }
 

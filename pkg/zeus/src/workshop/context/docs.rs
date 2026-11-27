@@ -4,8 +4,7 @@ use gpui::{
 };
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::ButtonVariants as _};
 use hades::project::{
-    ListWorkbooksInput, ProjectVaultSelection, PromoteVaultNoteInput, SetDocumentWorkbooksInput,
-    dispatch_list_workbooks, dispatch_set_document_workbooks,
+    ProjectVaultSelection, PromoteVaultNoteInput, SetDocumentWorkbooksInput, dispatch_set_document_workbooks,
 };
 use kea::{GetVaultStatsInput, SearchMode, dispatch_get_vault_stats};
 use uuid::Uuid;
@@ -13,6 +12,7 @@ use uuid::Uuid;
 use super::{WorkshopContext, WorkshopContextEvent, chips, group, note, panel, row};
 use crate::components::layout::loading_line;
 use crate::components::project_store::ProjectStore;
+use crate::components::task_workbooks::{stored_global_workbooks, stored_project_workbooks};
 use crate::components::{Button, DocsBrowser, DocsBrowserEvent, DocsLoad, WorkbookPicker};
 use crate::labels::workshop as labels;
 use crate::utils::{load_vault_tree, read_vault_document, search_vault_docs};
@@ -187,36 +187,18 @@ impl WorkshopContext {
             .then(|| self.browser_project.clone())
             .flatten();
         let projects = self.projects.clone();
-        let requests = domains.requests.clone();
+        let store = domains.store.clone();
+        // The global workbooks and each project's own, each held by the store under its owner.
         let task = domains.runtime.spawn(async move {
-            dispatch_list_workbooks(
-                &requests,
-                ListWorkbooksInput {
-                    level: None,
-                    project_id: None,
-                },
-            )
-            .await
+            let globals = stored_global_workbooks(&store).await?;
+            let mut groups = vec![(Some(labels::CONTEXT_GLOBAL_WORKBOOKS.to_owned()), globals)];
+            for (id, name) in projects {
+                groups.push((Some(name), stored_project_workbooks(&store, &id).await?));
+            }
+            Ok::<_, ()>(groups)
         });
         cx.spawn(async move |_, cx| {
-            let Ok(Ok(output)) = task.await else { return };
-            let globals = output
-                .workbooks
-                .iter()
-                .filter(|workbook| workbook.project_id.is_none())
-                .cloned()
-                .collect::<Vec<_>>();
-            let groups = std::iter::once((Some(labels::CONTEXT_GLOBAL_WORKBOOKS.to_owned()), globals))
-                .chain(projects.into_iter().map(|(id, name)| {
-                    let workbooks = output
-                        .workbooks
-                        .iter()
-                        .filter(|workbook| workbook.project_id.as_deref() == Some(id.as_str()))
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    (Some(name), workbooks)
-                }))
-                .collect();
+            let Ok(Ok(groups)) = task.await else { return };
             browser.update(cx, |browser, cx| {
                 browser.set_workbooks(Some(WorkbookPicker { doc_vault, groups }), cx)
             });

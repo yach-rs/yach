@@ -346,4 +346,6 @@ pub use responses::{
 pub enum EnclaveBroadcast {
     /// Root custody status changed after a successful load, creation, unlock, or lock.
     RootStateChanged { status: super::types::RootStatus },
+    /// Certificates, the trust anchor, the Sonya key or the personal descriptor changed.
+    TrustChanged,
 }

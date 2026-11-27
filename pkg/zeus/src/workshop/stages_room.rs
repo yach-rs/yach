@@ -1664,7 +1664,7 @@ impl WorkshopPage {
                     Ok(Err(error)) => page.stages.error = Some(error.to_string()),
                     Err(_) => page.stages.error = Some(labels::STAGES_SAVE_FAILED.to_owned()),
                 }
-                page.refresh_floor(cx);
+                page.refresh_floor_after_write(cx);
                 cx.notify();
             });
         })
@@ -1729,7 +1729,7 @@ impl WorkshopPage {
                     Ok(Err(error)) => page.stages.error = Some(error.to_string()),
                     Err(_) => page.stages.error = Some(labels::STAGES_SAVE_FAILED.to_owned()),
                 }
-                page.refresh_floor(cx);
+                page.refresh_floor_after_write(cx);
                 cx.notify();
             });
         })

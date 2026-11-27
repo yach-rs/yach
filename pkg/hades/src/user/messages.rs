@@ -164,6 +164,8 @@ pub enum UserBroadcast {
     StateChanged,
     /// The machine-local sticky notes changed.
     StickyNotesChanged,
+    /// The machine-local saved responses changed.
+    SavedResponsesChanged,
     UnlockChanged {
         views: Vec<ViewKey>,
         bills: Vec<BillNumber>,

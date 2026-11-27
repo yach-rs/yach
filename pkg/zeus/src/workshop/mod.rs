@@ -28,6 +28,7 @@ use crate::components::library;
 use crate::components::project_store::ProjectStore;
 use hades::project::ProjectMachineKind;
 use hades::user::WorkshopRoom;
+use hermes::UserUnit;
 use {
     crate::components::Button, crate::components::Destination, crate::components::nav_button,
     crate::labels::workshop as labels,
@@ -187,6 +188,7 @@ pub(crate) struct WorkshopPage {
     context: Entity<context::WorkshopContext>,
     _context_events: Subscription,
     _project_watch: Option<Subscription>,
+    _responses_watch: Option<Subscription>,
     researcher_error: Option<String>,
     manage: manage::Manage,
     stages: stages_room::StagesRoom,
@@ -245,6 +247,9 @@ impl WorkshopPage {
             context,
             _context_events: context_events,
             _project_watch: project_watch,
+            _responses_watch: ProjectStore::watch_user(UserUnit::SavedResponses, cx, |page: &mut Self, cx| {
+                page.refresh_team_responses(cx)
+            }),
             manage: manage::Manage::new(domains.clone(), chat_inputs, cx),
             researcher_error: None,
             stages: stages_room::StagesRoom::default(),

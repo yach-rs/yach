@@ -7,8 +7,8 @@ use std::{
 
 use corv::{DiscussError, DiscussSessionId, DiscussSubagentRecord};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FollowMode, ImageSource, InteractiveElement as _, IntoElement,
-    ListAlignment, ListOffset, ListState, ParentElement as _, Pixels, Render, SharedUri,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FollowMode, ImageSource, InteractiveElement as _,
+    IntoElement, ListAlignment, ListOffset, ListState, ParentElement as _, Pixels, Render, SharedUri,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Window, div, list, px,
 };
 use gpui_kit::base::text::TextView;
@@ -19,6 +19,7 @@ use {
     crate::application::TypographyPairing, crate::application::theme::code_text, crate::chat::fullscreen::MessageImage,
     crate::chat::fullscreen::SafeImagePlugin, crate::chat::fullscreen::open_web_link,
     crate::chat::fullscreen::safe_image_source, crate::chat::page::ChatPage,
+    crate::chat::tool_rail::scroll_link,
     crate::chat::transcript_rows::ActivityLayer, crate::chat::transcript_rows::ActivitySlots,
     crate::chat::transcript_turn::error_block, crate::chat::view_model::BoundaryReason,
     crate::chat::view_model::DispatchProjection, crate::chat::view_model::MessagePart,
@@ -765,6 +766,7 @@ struct TranscriptBody {
     slots: ActivitySlots,
     model: Option<Rc<TranscriptModel>>,
     list: ListState,
+    focus: FocusHandle,
     on_action: TranscriptUiHandler,
     _page_changes: Subscription,
 }
@@ -801,6 +803,7 @@ impl TranscriptBody {
             slots,
             model: None,
             list,
+            focus: cx.focus_handle(),
             on_action,
             _page_changes: page_changes,
         }
@@ -860,6 +863,11 @@ impl TranscriptBody {
     }
 }
 
+fn can_scroll_to_latest(list: &ListState) -> bool {
+    !list.is_following_tail()
+        && list.max_offset_for_scrollbar().y + list.scroll_px_offset_for_scrollbar().y > px(1.0)
+}
+
 impl Render for TranscriptBody {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.slots.clear();
@@ -889,14 +897,17 @@ impl Render for TranscriptBody {
             }
         })
         .size_full();
+        let can_jump = can_scroll_to_latest(&self.list);
+        let list = self.list.clone();
         let weak = cx.weak_entity();
         let measure = gpui::canvas(
             move |bounds, _, cx| {
                 let width = bounds.size.width;
+                let scroll_changed = can_jump != can_scroll_to_latest(&list);
                 cx.defer(move |cx| {
                     let _ = weak.update(cx, |body, cx| {
                         let width = (width > px(0.0)).then_some(width);
-                        if body.column_width != width {
+                        if body.column_width != width || scroll_changed {
                             body.column_width = width;
                             cx.notify();
                         }
@@ -908,18 +919,32 @@ impl Render for TranscriptBody {
         .absolute()
         .w_full()
         .h_0();
+        let jump = can_jump.then(|| {
+            let focus = self.focus.clone();
+            div().flex().flex_shrink_0().justify_end().child(
+                scroll_link("transcript-scroll-bottom", labels::SCROLL_TO_BOTTOM, cx).on_activate(cx.listener(
+                    move |body, _, window, cx| {
+                        body.list.set_follow_mode(FollowMode::Tail);
+                        window.focus(&focus, cx);
+                        cx.notify();
+                    },
+                )),
+            )
+        });
         div()
             .id("chat-saved-history")
             .aria_label(labels::SAVED_HISTORY)
+            .track_focus(&self.focus)
             .relative()
             .size_full()
             .flex()
             .flex_col()
             .gap_2()
             .min_w_0()
-            .child(measure)
             .children(header)
             .child(div().flex_1().min_h_0().min_w_0().child(items))
+            .children(jump)
+            .child(measure)
     }
 }
 

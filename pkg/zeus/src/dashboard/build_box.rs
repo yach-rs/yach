@@ -20,12 +20,10 @@ use hades::ticket::{
     TicketId, dispatch_create_just_do_it, dispatch_create_ticket, dispatch_launch_current_stage,
 };
 use hades::utils::config::{load_last_chat_provider, save_last_chat_provider};
-use hades::workshop::{
-    JUST_DO_IT_SET, LinkedStageSet, ListLinkedStageDefinitionsInput, dispatch_list_linked_stage_definitions,
-};
+use hades::workshop::{JUST_DO_IT_SET, LinkedStageSet};
 use {
     crate::application::shell::services::DomainServices, crate::components::Button, crate::components::InputEvent,
-    crate::labels::dashboard as labels,
+    crate::components::project_store::stored_linked_sets, crate::labels::dashboard as labels,
 };
 
 /// Requests delegated to the dashboard and shell.
@@ -227,11 +225,10 @@ impl BuildBox {
         };
         self.flows = FlowList::Loading;
         let generation = self.flow_generation;
-        let requests = domains.requests.clone();
-        let task = domains.runtime.spawn(async move {
-            dispatch_list_linked_stage_definitions(&requests, ListLinkedStageDefinitionsInput { project_id: project.0 })
-                .await
-        });
+        let store = domains.store.clone();
+        let task = domains
+            .runtime
+            .spawn(async move { stored_linked_sets(&store, &project.0).await });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |this, cx| {
@@ -239,10 +236,9 @@ impl BuildBox {
                     return;
                 }
                 this.flows = match result {
-                    Ok(Ok(output)) => {
+                    Ok(Ok(sets)) => {
                         let just_do_it = JUST_DO_IT_SET.to_string();
-                        let sets: Vec<_> = output
-                            .sets
+                        let sets: Vec<_> = sets
                             .into_iter()
                             .filter(|set| set.work_item_id != just_do_it)
                             .collect();

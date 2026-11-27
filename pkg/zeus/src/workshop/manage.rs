@@ -3,7 +3,7 @@
 use corv::DiscussSessionId;
 use gpui::{
     Context, Div, Entity, InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, Window, div, px,
+    Subscription, Window, div, px,
 };
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, button::ButtonVariants as _};
 
@@ -11,8 +11,9 @@ use crate::application::shell::services::DomainServices;
 use crate::chat::EmbeddedChatInputs;
 use crate::chat::{ChatPage, ChatPageEvent};
 use crate::components::layout;
+use crate::components::project_store::ProjectStore;
 use hades::user::{Researcher, WorkshopRoom};
-use hades::utils::events::YachBroadcast;
+use hermes::GlobalUnit;
 use hades::workshop::{
     ListWorkshopSuggestionsInput, OpenResearcherSessionInput, SuggestionKind, SuggestionRow, SuggestionState,
     dispatch_list_workshop_suggestions, dispatch_open_researcher_session,
@@ -59,33 +60,22 @@ pub(super) struct Manage {
     dirty: bool,
     /// The Unlock all request is on its way to Sonya.
     pub(super) unlocking: bool,
-    _watch: Option<Task<()>>,
+    _watch: Option<Subscription>,
 }
 
 impl Manage {
+    /// The chat inputs the researchers' conversations use, including the Discuss bridge.
+    pub(super) fn chat_inputs(&self) -> Option<&EmbeddedChatInputs> {
+        self.chat_inputs.as_ref()
+    }
+
     pub(super) fn new(
         domains: Option<DomainServices>,
         chat_inputs: Option<EmbeddedChatInputs>,
         cx: &mut Context<WorkshopPage>,
     ) -> Self {
-        let watch = domains.as_ref().map(|domains| {
-            let mut events = domains.subscribe();
-            cx.spawn(async move |weak, cx| {
-                loop {
-                    match events.recv().await {
-                        Ok(YachBroadcast::Workshop(_)) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                            if weak
-                                .update(cx, |page, cx| page.refresh_suggestions(cx))
-                                .is_err()
-                            {
-                                break;
-                            }
-                        }
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                        _ => {}
-                    }
-                }
-            })
+        let watch = ProjectStore::watch_global(GlobalUnit::Workshop, cx, |page: &mut WorkshopPage, cx| {
+            page.refresh_suggestions(cx)
         });
         Self {
             domains,
@@ -204,11 +194,14 @@ impl WorkshopPage {
         self.manage.loading = true;
         self.manage.dirty = false;
         let generation = self.manage.generation;
-        let requests = domains.requests.clone();
+        let store = domains.store.clone();
         let task = domains.runtime.spawn(async move {
-            dispatch_list_workshop_suggestions(&requests, ListWorkshopSuggestionsInput {})
+            store
+                .query_global(GlobalUnit::Workshop, "suggestions", |requests| async move {
+                    dispatch_list_workshop_suggestions(&requests, ListWorkshopSuggestionsInput {}).await
+                })
                 .await
-                .map(|output| output.suggestions)
+                .map(|output| output.suggestions.clone())
                 .map_err(|_| ())
         });
         cx.spawn(async move |weak, cx| {

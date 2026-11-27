@@ -1,9 +1,10 @@
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::prelude::*;
-use gpui::{App, Context, Entity, IntoElement, Render, Subscription, Window, div, px, rems};
+use gpui::{App, Context, Entity, IntoElement, PathPromptOptions, Render, Subscription, Window, div, px, rems};
 use gpui_kit::component::{
-    ActiveTheme as _,
+    ActiveTheme as _, Disableable as _,
     button::ButtonVariants as _,
     input::{Input, InputEvent, InputState},
 };
@@ -19,7 +20,10 @@ use aves::flow::FlowSettings;
 use crate::settings::edit::{
     ApplyBehavior, CommitTrigger, EditFeedback, EditSnapshot, LiveEditController, SaveFuture, read_section,
 };
-use hades::utils::config::{RECORD_RETENTION_SECTION, RecordRetentionSettings, load_record_retention};
+use hades::utils::config::{
+    ExecutionWorkspaceSettings, RECORD_RETENTION_SECTION, RecordRetentionSettings, load_execution_workspace_settings,
+    load_record_retention, save_execution_workspace_settings,
+};
 use hades::utils::error::YachError;
 use {crate::components::Button, crate::labels::settings as labels};
 
@@ -377,18 +381,246 @@ impl Render for RetentionField {
     }
 }
 
-/// Flow area: the completed-run count, then the independent discarded-record retention.
+/// The outcome of the last folder save, shown beneath the field.
+enum FolderStatus {
+    Saving,
+    Saved,
+    Relative,
+    Failed(String),
+}
+
+/// The managed execution workspace parent: typed or picked, saved for the next startup.
+struct ExecutionFolderField {
+    runtime: Handle,
+    context: Arc<BusRpcContext>,
+    default: PathBuf,
+    load: LoadState,
+    saved: Option<PathBuf>,
+    input: Option<Entity<InputState>>,
+    _input_subscription: Option<Subscription>,
+    status: Option<FolderStatus>,
+}
+
+impl ExecutionFolderField {
+    fn new(runtime: &Handle, context: Arc<BusRpcContext>, data_dir: &Path, cx: &mut Context<Self>) -> Self {
+        let (loaded_tx, loaded_rx) = oneshot::channel();
+        let load_context = Arc::clone(&context);
+        runtime.spawn(async move {
+            let _ = loaded_tx.send(load_execution_workspace_settings(&load_context).await);
+        });
+        cx.spawn(async move |weak, app| {
+            if let Ok(result) = loaded_rx.await {
+                let _ = weak.update(app, |this, cx| {
+                    match result {
+                        Ok(settings) => {
+                            this.saved = settings.parent;
+                            this.load = LoadState::Ready;
+                        }
+                        Err(error) => this.load = LoadState::Failed(Arc::new(error.into())),
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        Self {
+            runtime: runtime.clone(),
+            context,
+            default: data_dir.join("flows").join("executions"),
+            load: LoadState::Loading,
+            saved: None,
+            input: None,
+            _input_subscription: None,
+            status: None,
+        }
+    }
+
+    fn ensure_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        if let Some(input) = &self.input {
+            return input.clone();
+        }
+        let initial = self
+            .saved
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let placeholder = self.default.to_string_lossy().into_owned();
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder(placeholder);
+            state.set_value(initial, window, cx);
+            state
+        });
+        let subscription = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Blur) {
+                let value = input.read(cx).value().trim().to_owned();
+                this.save(value, cx);
+            }
+        });
+        self.input = Some(input.clone());
+        self._input_subscription = Some(subscription);
+        input
+    }
+
+    /// Saves the folder; an empty value returns to the default, a relative one is refused.
+    fn save(&mut self, value: String, cx: &mut Context<Self>) {
+        let parent = (!value.is_empty()).then(|| PathBuf::from(value));
+        if parent.as_ref().is_some_and(|path| !path.is_absolute()) {
+            self.status = Some(FolderStatus::Relative);
+            cx.notify();
+            return;
+        }
+        if parent == self.saved {
+            return;
+        }
+        self.status = Some(FolderStatus::Saving);
+        let (saved_tx, saved_rx) = oneshot::channel();
+        let context = Arc::clone(&self.context);
+        let settings = ExecutionWorkspaceSettings { parent: parent.clone() };
+        self.runtime.spawn(async move {
+            let _ = saved_tx.send(save_execution_workspace_settings(&context, &settings).await);
+        });
+        cx.spawn(async move |weak, app| {
+            let result = saved_rx.await;
+            let _ = weak.update(app, |this, cx| {
+                this.status = Some(match result {
+                    Ok(Ok(())) => {
+                        this.saved = parent;
+                        FolderStatus::Saved
+                    }
+                    Ok(Err(error)) => FolderStatus::Failed(error.to_string()),
+                    Err(error) => FolderStatus::Failed(error.to_string()),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Puts a chosen or cleared folder in the field and saves it.
+    fn apply(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.ensure_input(window, cx);
+        input.update(cx, |state, cx| state.set_value(value.clone(), window, cx));
+        self.save(value, cx);
+    }
+
+    fn pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(labels::EXECUTION_FOLDER_CHOOSE.into()),
+        });
+        cx.spawn_in(window, async move |weak, app| {
+            let picked = match receiver.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next().map(Ok),
+                Ok(Err(error)) => Some(Err(error.to_string())),
+                _ => None,
+            };
+            let _ = weak.update_in(app, |this, window, cx| match picked {
+                Some(Ok(path)) => this.apply(path.to_string_lossy().into_owned(), window, cx),
+                Some(Err(error)) => {
+                    this.status = Some(FolderStatus::Failed(error));
+                    cx.notify();
+                }
+                None => {}
+            });
+        })
+        .detach();
+    }
+}
+
+impl Render for ExecutionFolderField {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match &self.load {
+            LoadState::Loading => {
+                return div()
+                    .w_full()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(labels::EXECUTION_FOLDER_LOADING);
+            }
+            LoadState::Failed(error) => {
+                return div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(labels::EXECUTION_FOLDER_LOAD_FAILED)
+                    .child(error.to_string());
+            }
+            LoadState::Ready => {}
+        }
+        let input = self.ensure_input(window, cx);
+        let feedback = match &self.status {
+            Some(FolderStatus::Saving) => Some(hint(labels::PENDING, cx)),
+            Some(FolderStatus::Saved) => Some(hint(labels::EXECUTION_FOLDER_SAVED, cx)),
+            Some(FolderStatus::Relative) => Some(
+                div()
+                    .text_size(rems(0.875))
+                    .text_color(cx.theme().danger)
+                    .child(labels::EXECUTION_FOLDER_RELATIVE),
+            ),
+            Some(FolderStatus::Failed(error)) => Some(
+                div()
+                    .text_size(rems(0.875))
+                    .text_color(cx.theme().danger)
+                    .child(labels::execution_folder_save_failed(error)),
+            ),
+            None => None,
+        };
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(labels::EXECUTION_FOLDER)
+            .child(hint(labels::EXECUTION_FOLDER_HINT, cx))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .child(
+                        Input::new(&input)
+                            .aria_label(labels::EXECUTION_FOLDER)
+                            .w_full(),
+                    )
+                    .child(
+                        Button::new("settings-execution-folder-pick")
+                            .label(labels::EXECUTION_FOLDER_CHOOSE)
+                            .on_click(cx.listener(|this, _, window, cx| this.pick(window, cx))),
+                    )
+                    .child(
+                        Button::new("settings-execution-folder-default")
+                            .label(labels::EXECUTION_FOLDER_DEFAULT)
+                            .outline()
+                            .disabled(self.saved.is_none())
+                            .on_click(cx.listener(|this, _, window, cx| this.apply(String::new(), window, cx))),
+                    ),
+            )
+            .children(feedback)
+    }
+}
+
+/// Tickets area: the completed-run count, the discarded-record retention, then the phase workspaces folder.
 struct FlowArea {
     completed: Entity<RetentionField>,
     discarded: Entity<RetentionField>,
+    folder: Entity<ExecutionFolderField>,
 }
 
 impl FlowArea {
-    fn new(runtime: &Handle, context: BusRpcContext, cx: &mut Context<Self>) -> Self {
+    fn new(runtime: &Handle, context: BusRpcContext, data_dir: &Path, cx: &mut Context<Self>) -> Self {
         let context = Arc::new(context);
         let completed = cx.new(|cx| RetentionField::new(Retention::Completed, runtime, Arc::clone(&context), cx));
-        let discarded = cx.new(|cx| RetentionField::new(Retention::Discarded, runtime, context, cx));
-        Self { completed, discarded }
+        let discarded = cx.new(|cx| RetentionField::new(Retention::Discarded, runtime, Arc::clone(&context), cx));
+        let folder = cx.new(|cx| ExecutionFolderField::new(runtime, context, data_dir, cx));
+        Self {
+            completed,
+            discarded,
+            folder,
+        }
     }
 }
 
@@ -401,10 +633,11 @@ impl Render for FlowArea {
             .gap(px(24.0))
             .child(self.completed.clone())
             .child(self.discarded.clone())
+            .child(self.folder.clone())
     }
 }
 
-/// Creates a Flow area that reads and saves the owner's typed Config sections.
-pub(super) fn view(cx: &mut App, runtime: &Handle, context: BusRpcContext) -> AreaView {
-    cx.new(|cx| FlowArea::new(runtime, context, cx)).into()
+/// Creates a Tickets area that reads and saves the owners' typed Config sections.
+pub(super) fn view(cx: &mut App, runtime: &Handle, context: BusRpcContext, data_dir: &Path) -> AreaView {
+    cx.new(|cx| FlowArea::new(runtime, context, data_dir, cx)).into()
 }

@@ -224,4 +224,6 @@ pub enum GateBroadcast {
         execution_id: FlowExecutionId,
         evaluation: GateEvaluation,
     },
+    /// A reviewer role, a role assignment or a quorum policy changed, in any scope.
+    PoliciesChanged,
 }

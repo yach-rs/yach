@@ -1,11 +1,11 @@
 use aves::auth::MachineIssuerId;
 use aves::flow::FlowId;
-use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 use gpui::{Context, Div, Entity, IntoElement, ParentElement as _, Render, Styled as _, Window, div, prelude::*};
 use gpui_kit::component::Disableable as _;
 use linkme::distributed_slice;
 
 use crate::application::shell::{YachUserInterface, services::DomainServices};
+use crate::components::machine_row::stored_machine_status;
 use crate::commands::{COMMANDS, Command, CommandContext, CommandScope, MenuPlacement, install_handler};
 use crate::labels::machines as machine_labels;
 use crate::labels::project_view as labels;
@@ -162,8 +162,8 @@ impl Command for HandOffTask {
                 .child(body.clone())
         });
         let weak = chooser.downgrade();
-        let requests = domains.requests.clone();
         let store = domains.store.clone();
+        let machine_domains = domains.clone();
         let task = domains.runtime.spawn(async move {
             let tasks = store
                 .query(Scope::Project, &project_id, "", |requests| {
@@ -174,10 +174,7 @@ impl Command for HandOffTask {
                 .map_err(|_| ())?
                 .tasks
                 .clone();
-            let status = dispatch_read_machine_status(&requests, ReadMachineStatusInput {})
-                .await
-                .map_err(|_| ())?
-                .status;
+            let status = stored_machine_status(&machine_domains).await?;
             let machines = status
                 .peers
                 .admitted_remote_machines

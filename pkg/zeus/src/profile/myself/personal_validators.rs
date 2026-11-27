@@ -11,11 +11,12 @@ use crate::labels::profile::personal_validators as labels;
 use hades::enclave::certificates::CreatorDescriptorState;
 use hades::enclave::{ReadCreatorDescriptorStateInput, RootStatus, SelectPersonalCreatorInput};
 use hades::user::{
-    GetUserStateInput, PersonalChainPendingReason, PersonalChainState, PersonalValidatorRoster,
-    PersonalValidatorSubmissionState, PersonalValidatorUpdate, ReadPersonalChainStateInput,
-    ReadPersonalValidatorsInput, SetPersonalValidatorsInput, dispatch_get_user_state,
+    PersonalChainPendingReason, PersonalChainState, PersonalValidatorRoster, PersonalValidatorSubmissionState,
+    PersonalValidatorUpdate, ReadPersonalChainStateInput, ReadPersonalValidatorsInput, SetPersonalValidatorsInput,
     dispatch_read_personal_chain_state, dispatch_read_personal_validators, dispatch_set_personal_validators,
 };
+
+use hermes::GlobalUnit;
 
 use super::{Load, MyselfPage, RootSnapshot, full_hex};
 
@@ -63,11 +64,17 @@ impl MyselfPage {
         self.personal_validators.creator_busy = false;
         self.personal_validators.generation = self.personal_validators.generation.wrapping_add(1);
         let generation = self.personal_validators.generation;
-        let requests = self.domains.requests.clone();
-        let chain = self
-            .domains
-            .runtime
-            .spawn(async move { dispatch_read_personal_chain_state(&requests, ReadPersonalChainStateInput {}).await });
+        // The chain, its roster and the creator are held by the store until the chain, the profile or the enclave
+        // changes.
+        let store = self.domains.store.clone();
+        let chain = self.domains.runtime.spawn(async move {
+            store
+                .query_global(GlobalUnit::PersonalChain, "state", |requests| async move {
+                    dispatch_read_personal_chain_state(&requests, ReadPersonalChainStateInput {}).await
+                })
+                .await
+                .map(|output| output.state.clone())
+        });
         cx.spawn(async move |weak, app| {
             let result = chain.await;
             let _ = weak.update(app, |page, cx| {
@@ -75,7 +82,7 @@ impl MyselfPage {
                     return;
                 }
                 page.personal_validators.chain = match result {
-                    Ok(Ok(output)) => Load::Ready(output.state),
+                    Ok(Ok(state)) => Load::Ready(state),
                     _ => Load::Failed,
                 };
                 cx.notify();
@@ -83,11 +90,15 @@ impl MyselfPage {
         })
         .detach();
 
-        let requests = self.domains.requests.clone();
-        let roster = self
-            .domains
-            .runtime
-            .spawn(async move { dispatch_read_personal_validators(&requests, ReadPersonalValidatorsInput {}).await });
+        let store = self.domains.store.clone();
+        let roster = self.domains.runtime.spawn(async move {
+            store
+                .query_global(GlobalUnit::PersonalChain, "validators", |requests| async move {
+                    dispatch_read_personal_validators(&requests, ReadPersonalValidatorsInput {}).await
+                })
+                .await
+                .map(|output| output.roster.clone())
+        });
         cx.spawn(async move |weak, app| {
             let result = roster.await;
             let _ = weak.update(app, |page, cx| {
@@ -95,11 +106,10 @@ impl MyselfPage {
                     return;
                 }
                 match result {
-                    Ok(Ok(output)) => {
+                    Ok(Ok(roster)) => {
                         if !page.personal_validators.dirty {
-                            page.personal_validators.total = output.roster.total;
-                            page.personal_validators.draft = output
-                                .roster
+                            page.personal_validators.total = roster.total;
+                            page.personal_validators.draft = roster
                                 .validators
                                 .iter()
                                 .filter_map(|weight| {
@@ -109,7 +119,7 @@ impl MyselfPage {
                                 })
                                 .collect();
                         }
-                        page.personal_validators.roster = Load::Ready(output.roster);
+                        page.personal_validators.roster = Load::Ready(roster);
                     }
                     _ => page.personal_validators.roster = Load::Failed,
                 }
@@ -119,10 +129,16 @@ impl MyselfPage {
         .detach();
 
         if let Some(enclave) = self.domains.enclave.clone() {
+            let store = self.domains.store.clone();
             let creator = self.domains.runtime.spawn(async move {
-                enclave
-                    .read_creator_descriptor_state(ReadCreatorDescriptorStateInput {})
+                store
+                    .query_global(GlobalUnit::Enclave, "creator", |_| async move {
+                        enclave
+                            .read_creator_descriptor_state(ReadCreatorDescriptorStateInput {})
+                            .await
+                    })
                     .await
+                    .map(|output| output.state.clone())
             });
             cx.spawn(async move |weak, app| {
                 let result = creator.await;
@@ -131,7 +147,7 @@ impl MyselfPage {
                         return;
                     }
                     page.personal_validators.creator = match result {
-                        Ok(Ok(output)) => Load::Ready(output.state),
+                        Ok(Ok(state)) => Load::Ready(state),
                         _ => Load::Failed,
                     };
                     cx.notify();
@@ -235,6 +251,7 @@ impl MyselfPage {
                 page.personal_validators.busy = false;
                 match result {
                     Ok(Ok(output)) => {
+                        page.domains.store.invalidate_global(GlobalUnit::PersonalChain);
                         page.personal_validators.roster = Load::Ready(output.update.roster.clone());
                         page.personal_validators.dirty = output.update.power_status
                             != PersonalValidatorSubmissionState::Committed
@@ -262,12 +279,14 @@ impl MyselfPage {
         self.personal_validators.creator_busy = true;
         self.personal_validators.creator_failed = false;
         let generation = self.personal_validators.generation;
-        let requests = self.domains.requests.clone();
+        let owner_user = self
+            .domains
+            .store
+            .user_state()
+            .and_then(Result::ok)
+            .and_then(|state| state.public_id);
         let task = self.domains.runtime.spawn(async move {
-            let user = dispatch_get_user_state(&requests, GetUserStateInput {})
-                .await
-                .map_err(|_| ())?;
-            let owner_user = user.state.public_id.ok_or(())?;
+            let owner_user = owner_user.ok_or(())?;
             enclave
                 .select_personal_creator(SelectPersonalCreatorInput {
                     creator_machine,
@@ -284,6 +303,8 @@ impl MyselfPage {
                 }
                 page.personal_validators.creator_busy = false;
                 if matches!(result, Ok(Ok(_))) {
+                    // The enclave's broadcast may arrive after this; the new creator must show now.
+                    page.domains.store.invalidate_global(GlobalUnit::Enclave);
                     page.refresh_personal_validators(cx);
                 } else {
                     page.personal_validators.creator_failed = true;

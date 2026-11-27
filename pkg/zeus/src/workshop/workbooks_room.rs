@@ -14,6 +14,7 @@ use hades::documents::{
     dispatch_list_workbook_schema_templates, dispatch_save_workbook_schema,
 };
 use hades::project::Workbook;
+use hermes::GlobalUnit;
 use uuid::Uuid;
 
 use super::WorkbookSegment;
@@ -23,6 +24,7 @@ use super::stages_room::{choice_group, setting_body};
 use crate::application::shell::services::DomainServices;
 use crate::application::theme::mono_text;
 use crate::components::layout::loading_line;
+use crate::components::project_store::ProjectStore;
 use crate::components::workbook_editor::WorkbookEditor;
 use crate::components::{Button, Input, InputEvent, InputState, library};
 use crate::labels::workshop as labels;
@@ -54,6 +56,7 @@ pub(super) struct WorkbooksRoom {
     _globals: Option<Subscription>,
     order: Entity<library::OrderState>,
     _order_watch: Subscription,
+    _catalog_watch: Option<Subscription>,
     search: Option<(Entity<InputState>, Subscription)>,
     new_menu_open: bool,
 }
@@ -83,6 +86,9 @@ impl WorkbooksRoom {
             _globals: observed,
             order,
             _order_watch: order_watch,
+            _catalog_watch: ProjectStore::watch_global(GlobalUnit::WorkbookCatalog, cx, |room: &mut Self, cx| {
+                room.refresh(cx)
+            }),
             search: None,
             new_menu_open: false,
         }
@@ -124,14 +130,14 @@ impl WorkbooksRoom {
             self.error = Some(labels::WORKBOOK_EDITOR_UNAVAILABLE.to_owned());
             return;
         };
-        let requests = domains.requests.clone();
+        let store = domains.store.clone();
         let task = domains.runtime.spawn(async move {
-            let (schemas, templates) = tokio::join!(
-                super::data::phase_workbook_schemas(&requests),
-                dispatch_list_workbook_schema_templates(&requests, ListWorkbookSchemaTemplatesInput {}),
-            );
+            let templates = store.query_global(GlobalUnit::WorkbookCatalog, "templates", |requests| async move {
+                dispatch_list_workbook_schema_templates(&requests, ListWorkbookSchemaTemplatesInput {}).await
+            });
+            let (schemas, templates) = tokio::join!(super::data::phase_workbook_schemas(&store), templates);
             match (schemas, templates) {
-                (Ok(s), Ok(t)) => Some((s, t.templates)),
+                (Ok(s), Ok(t)) => Some((s, t.templates.clone())),
                 _ => None,
             }
         });
@@ -203,9 +209,17 @@ impl WorkbooksRoom {
 
     fn load(&mut self, id: WorkbookSchemaId, cx: &mut Context<Self>) {
         let Some(domains) = self.domains.clone() else { return };
-        let requests = domains.requests.clone();
+        let store = domains.store.clone();
         let task = domains.runtime.spawn(async move {
-            dispatch_get_workbook_schema(&requests, GetWorkbookSchemaInput { schema_id: id }).await
+            store
+                .query_global(
+                    GlobalUnit::WorkbookCatalog,
+                    &["schema:", &id.0.to_string()].concat(),
+                    |requests| async move {
+                        dispatch_get_workbook_schema(&requests, GetWorkbookSchemaInput { schema_id: id }).await
+                    },
+                )
+                .await
         });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
@@ -214,9 +228,9 @@ impl WorkbooksRoom {
                     Ok(Ok(output)) => {
                         view.loaded = output
                             .revisions
-                            .into_iter()
+                            .iter()
                             .find(|revision| revision.revision == output.schema.current_revision)
-                            .map(|revision| (output.schema, revision.entries));
+                            .map(|revision| (output.schema.clone(), revision.entries.clone()));
                     }
                     _ => view.error = Some(labels::FLOOR_FAILED.to_owned()),
                 }
@@ -255,6 +269,10 @@ impl WorkbooksRoom {
                     Ok(Ok(output)) => {
                         view.form = None;
                         view.error = None;
+                        // The catalog's broadcast may arrive after this; the saved schema must show now.
+                        if let Some(domains) = &view.domains {
+                            domains.store.invalidate_global(GlobalUnit::WorkbookCatalog);
+                        }
                         view.load(output.schema.id, cx);
                         view.refresh(cx);
                     }

@@ -17,11 +17,8 @@ use hades::project::{
     dispatch_list_sharing_acceptances, dispatch_read_project_sharing,
 };
 use hades::ticket::ProjectId;
-use hades::user::{
-    GetUserPublicIdentityInput, GetUserStateInput, UserPublicIdentity, dispatch_get_user_public_identity,
-    dispatch_get_user_state,
-};
-use hermes::{DiscussBridge, Scope};
+use hades::user::UserPublicIdentity;
+use hermes::{DiscussBridge, Scope, UserUnit};
 use {
     crate::application::shell::services::DomainServices, crate::application::theme, crate::commands::CommandContext,
     crate::components::Button, crate::components::project_store::ProjectStore, crate::labels::project_view,
@@ -125,6 +122,7 @@ pub(crate) struct ProjectFlyover {
     focus: FocusHandle,
     _events: Vec<Subscription>,
     _watch: Option<Subscription>,
+    _identity_watch: Option<Subscription>,
 }
 
 impl EventEmitter<ProjectFlyoverEvent> for ProjectFlyover {}
@@ -173,6 +171,15 @@ impl ProjectFlyover {
             focus: cx.focus_handle(),
             _events: vec![readiness_events, changes_events, actors_events, tasks_events],
             _watch: watch,
+            _identity_watch: ProjectStore::watch_user(UserUnit::PublicIdentity, cx, |view: &mut Self, cx| {
+                view.public_identity = view
+                    .domains
+                    .store
+                    .public_identity()
+                    .and_then(Result::ok)
+                    .map(|identity| identity.as_ref().clone());
+                cx.notify();
+            }),
         };
         view.refresh(cx);
         view
@@ -231,22 +238,26 @@ impl ProjectFlyover {
         let project_id = self.project_id.0.clone();
         let data_dir = self.data_dir.clone();
         let domains = self.domains.clone();
+        let first_touch_provider = self
+            .domains
+            .store
+            .user_state()
+            .and_then(Result::ok)
+            .and_then(|state| state.first_touch.selected_provider.clone());
+        let public_identity = self
+            .domains
+            .store
+            .public_identity()
+            .and_then(Result::ok)
+            .map(|identity| identity.as_ref().clone());
         let task = self.domains.runtime.spawn(async move {
             let project = domains.store.project(&project_id).await;
             let (sharing, acceptances) = read_sharing_network(domains.clone(), project_id.clone()).await;
             // A failed read clears the previous facts; absence is shown as unavailable, never as offline.
             let (machine, root) = machine_row::read_machine_facts(&domains).await;
             let certification = machine_row::read_certification(&domains).await;
-            let public_identity = dispatch_get_user_public_identity(&requests, GetUserPublicIdentityInput {})
-                .await
-                .ok()
-                .map(|output| output.identity);
             let session = if data_dir.is_some() {
-                if let Some(provider) = dispatch_get_user_state(&requests, GetUserStateInput {})
-                    .await
-                    .ok()
-                    .and_then(|user| user.state.first_touch.selected_provider)
-                {
+                if let Some(provider) = first_touch_provider {
                     dispatch_ensure_sonya_scope_session(
                         &requests,
                         EnsureSonyaScopeSessionInput {

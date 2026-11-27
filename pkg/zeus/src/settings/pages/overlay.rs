@@ -399,7 +399,7 @@ fn build(
             inputs.notifications,
             notification_writer,
         ),
-        super::flow::view(cx, &inputs.runtime, context.clone()),
+        super::flow::view(cx, &inputs.runtime, context.clone(), &inputs.data_dir),
         super::appearance::view(cx, &inputs.runtime, context.clone(), inputs.appearance),
         super::knowledge::view(cx, &inputs.runtime, context.clone(), inputs.data_dir, inputs.broadcasts),
         super::discuss::view(cx, &inputs.runtime, context.clone()),

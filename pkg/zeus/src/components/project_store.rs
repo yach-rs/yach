@@ -11,8 +11,13 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::application::shell::services::DomainServices;
 use crate::components::masthead::Masthead;
 use hades::project::Project;
-use hades::ticket::TicketId;
-use hermes::{ProjectList, SharedProjects, StoreChange};
+use hades::ticket::{PublicationPin, TicketId};
+use hades::user::WorkshopRoom;
+use hades::workshop::{
+    GetLinkedPublicationPinInput, LinkRow, LinkedStageSet, ListLinkedStageDefinitionsInput, ListWorkshopLinksInput,
+    dispatch_get_linked_publication_pin, dispatch_list_linked_stage_definitions, dispatch_list_workshop_links,
+};
+use hermes::{GlobalUnit, ProjectList, Scope, SharedProjects, StoreChange, UserUnit};
 
 /// Holds the project list and the identity blocks, and turns each store change into a notification of exactly
 /// the units it concerns. Observing the store itself follows the project list only.
@@ -25,6 +30,8 @@ pub(crate) struct ProjectStore {
     ticket_units: HashMap<TicketId, Entity<StoreUnit>>,
     tickets_unit: Entity<StoreUnit>,
     sessions_unit: Entity<StoreUnit>,
+    user_units: HashMap<UserUnit, Entity<StoreUnit>>,
+    global_units: HashMap<GlobalUnit, Entity<StoreUnit>>,
     _watch: Option<Task<()>>,
 }
 
@@ -83,6 +90,8 @@ impl ProjectStore {
             ticket_units: HashMap::new(),
             tickets_unit: cx.new(|_| StoreUnit),
             sessions_unit: cx.new(|_| StoreUnit),
+            user_units: HashMap::new(),
+            global_units: HashMap::new(),
             _watch: watch,
         }
     }
@@ -127,6 +136,40 @@ impl ProjectStore {
         Some(cx.observe(&unit, move |view, _, cx| changed(view, cx)))
     }
 
+    /// Runs `changed` whenever one of the user's units changes.
+    pub(crate) fn watch_user<V: 'static>(
+        unit: UserUnit,
+        cx: &mut Context<V>,
+        mut changed: impl FnMut(&mut V, &mut Context<V>) + 'static,
+    ) -> Option<Subscription> {
+        let store = Self::global(cx)?;
+        let unit = store.update(cx, |store, cx| {
+            store
+                .user_units
+                .entry(unit)
+                .or_insert_with(|| cx.new(|_| StoreUnit))
+                .clone()
+        });
+        Some(cx.observe(&unit, move |view, _, cx| changed(view, cx)))
+    }
+
+    /// Runs `changed` whenever one of the units every project shares changes.
+    pub(crate) fn watch_global<V: 'static>(
+        unit: GlobalUnit,
+        cx: &mut Context<V>,
+        mut changed: impl FnMut(&mut V, &mut Context<V>) + 'static,
+    ) -> Option<Subscription> {
+        let store = Self::global(cx)?;
+        let unit = store.update(cx, |store, cx| {
+            store
+                .global_units
+                .entry(unit)
+                .or_insert_with(|| cx.new(|_| StoreUnit))
+                .clone()
+        });
+        Some(cx.observe(&unit, move |view, _, cx| changed(view, cx)))
+    }
+
     /// Asks Hermes to re-read the list; the current list stays readable until the new one arrives.
     pub(crate) fn refresh(&mut self, _: &mut Context<Self>) {
         if let Some(shared) = &self.shared {
@@ -150,10 +193,23 @@ impl ProjectStore {
             }
             Some(StoreChange::Tickets | StoreChange::All) => self.notify_tickets(cx),
             Some(StoreChange::Sessions) => self.sessions_unit.update(cx, |_, cx| cx.notify()),
+            Some(StoreChange::User(unit)) => {
+                if let Some(unit) = self.user_units.get(&unit) {
+                    unit.update(cx, |_, cx| cx.notify());
+                }
+            }
+            Some(StoreChange::Global(unit)) => {
+                if let Some(unit) = self.global_units.get(&unit) {
+                    unit.update(cx, |_, cx| cx.notify());
+                }
+            }
             None => {
                 self.pull(cx);
                 self.notify_tickets(cx);
                 self.sessions_unit.update(cx, |_, cx| cx.notify());
+                for unit in self.user_units.values().chain(self.global_units.values()) {
+                    unit.update(cx, |_, cx| cx.notify());
+                }
             }
         }
     }
@@ -247,4 +303,71 @@ impl ProjectStore {
     pub(crate) fn identity(&self, id: &str) -> Option<Entity<Masthead>> {
         self.identities.get(id).cloned()
     }
+}
+
+/// The project's linked phase sets, as the store holds them until a Workshop or project change.
+pub(crate) async fn stored_linked_sets(store: &SharedProjects, project_id: &str) -> Result<Vec<LinkedStageSet>, ()> {
+    store
+        .query(Scope::Project, project_id, "linked-stages", |requests| {
+            let project_id = project_id.to_owned();
+            async move {
+                dispatch_list_linked_stage_definitions(&requests, ListLinkedStageDefinitionsInput { project_id }).await
+            }
+        })
+        .await
+        .map(|output| output.sets.clone())
+        .map_err(|_| ())
+}
+
+/// The project's linked publication, as the store holds it until a Workshop or project change.
+pub(crate) async fn stored_publication_pin(
+    store: &SharedProjects,
+    project_id: &str,
+) -> Result<Option<PublicationPin>, ()> {
+    store
+        .query(Scope::Project, project_id, "publication-pin", |requests| {
+            let project_id = project_id.to_owned();
+            async move { dispatch_get_linked_publication_pin(&requests, GetLinkedPublicationPinInput { project_id }).await }
+        })
+        .await
+        .map(|output| output.pin.clone())
+        .map_err(|_| ())
+}
+
+/// A Workshop room's stable name in store keys.
+pub(crate) fn room_key(room: WorkshopRoom) -> &'static str {
+    match room {
+        WorkshopRoom::Stages => "stages",
+        WorkshopRoom::Tasks => "tasks",
+        WorkshopRoom::Build => "build",
+        WorkshopRoom::Publication => "publication",
+        WorkshopRoom::Context => "context",
+        WorkshopRoom::Terrain => "terrain",
+    }
+}
+
+/// The project's Workshop links for one room, as the store holds them until a Workshop or project change.
+pub(crate) async fn stored_room_links(
+    store: &SharedProjects,
+    project_id: &str,
+    room: WorkshopRoom,
+) -> Result<Vec<LinkRow>, ()> {
+    let key = ["links:", room_key(room)].concat();
+    store
+        .query(Scope::Project, project_id, &key, |requests| {
+            let project_id = project_id.to_owned();
+            async move {
+                dispatch_list_workshop_links(
+                    &requests,
+                    ListWorkshopLinksInput {
+                        project_id: Some(project_id),
+                        room: Some(room),
+                    },
+                )
+                .await
+            }
+        })
+        .await
+        .map(|output| output.links.clone())
+        .map_err(|_| ())
 }

@@ -12,10 +12,11 @@ use uuid::Uuid;
 
 use crate::workshop::WorkshopPage;
 use hades::user::{
-    CreateResponse, CreateSavedResponseInput, DeleteSavedResponseInput, ListSavedResponsesInput, SavedResponse,
-    UpdateResponse, UpdateSavedResponseInput, UserError, dispatch_create_saved_response,
-    dispatch_delete_saved_response, dispatch_list_saved_responses, dispatch_update_saved_response,
+    CreateResponse, CreateSavedResponseInput, DeleteSavedResponseInput, SavedResponse, UpdateResponse,
+    UpdateSavedResponseInput, UserError, dispatch_create_saved_response, dispatch_delete_saved_response,
+    dispatch_update_saved_response,
 };
+use hermes::UserUnit;
 use {
     crate::application::theme, crate::components::Button, crate::components::library, crate::labels::workshop as labels,
 };
@@ -25,7 +26,6 @@ pub(super) struct ResponseState {
     pub(super) entries: Vec<SavedResponse>,
     selected: Option<Uuid>,
     form: Option<Form>,
-    generation: u64,
     editing_generation: u64,
     loading: bool,
     saving: bool,
@@ -85,39 +85,32 @@ fn error_label(error: &UserError) -> &'static str {
 }
 
 impl WorkshopPage {
-    pub(super) fn refresh_team_responses(&mut self, cx: &mut Context<Self>) {
-        self.team.responses.generation = self.team.responses.generation.wrapping_add(1);
-        let generation = self.team.responses.generation;
-        let Some(domains) = self.data.domains.clone() else {
-            self.team.responses.error = Some(labels::TEAM_RESPONSE_FAILED);
-            self.team.responses.loading = false;
-            cx.notify();
-            return;
-        };
-        self.team.responses.loading = true;
-        let task = domains
-            .runtime
-            .spawn(async move { dispatch_list_saved_responses(&domains.requests, ListSavedResponsesInput {}).await });
-        cx.spawn(async move |weak, cx| {
-            let result = task.await;
-            let _ = weak.update(cx, |page, cx| {
-                let state = &mut page.team.responses;
-                if state.generation != generation {
-                    return;
-                }
+    pub(in crate::workshop) fn refresh_team_responses(&mut self, cx: &mut Context<Self>) {
+        let state = &mut self.team.responses;
+        let held = self
+            .data
+            .domains
+            .as_ref()
+            .map(|domains| domains.store.saved_responses());
+        match held {
+            None => {
+                state.error = Some(labels::TEAM_RESPONSE_FAILED);
                 state.loading = false;
-                match result {
-                    Ok(Ok(output)) => {
-                        state.entries = output.responses;
-                        state.error = None;
-                    }
-                    Ok(Err(error)) => state.error = Some(error_label(&error)),
-                    Err(_) => state.error = Some(labels::TEAM_RESPONSE_FAILED),
+            }
+            Some(None) => state.loading = true,
+            Some(Some(Ok(responses))) => {
+                state.loading = false;
+                state.entries = responses.as_ref().clone();
+                state.error = None;
+            }
+            Some(Some(Err(()))) => {
+                state.loading = false;
+                state.error = Some(labels::TEAM_RESPONSE_FAILED);
+                if let Some(domains) = &self.data.domains {
+                    domains.store.refresh_user(UserUnit::SavedResponses);
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+            }
+        }
         cx.notify();
     }
 
@@ -223,7 +216,6 @@ impl WorkshopPage {
         };
         state.saving = true;
         state.error = None;
-        state.generation = state.generation.wrapping_add(1);
         state.loading = false;
         let editing_generation = state.editing_generation;
         let task = domains.runtime.spawn(async move {

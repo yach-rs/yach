@@ -2,17 +2,15 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use aves::coordination::{CoordinationBroadcast, MachineBound, SignedBody};
+use aves::coordination::{MachineBound, SignedBody};
 use aves::machine::MachineStatus;
-use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Context, Div, EventEmitter, FocusHandle, Image, ImageFormat, IntoElement, ObjectFit, PathPromptOptions,
-    Render, Stateful, Subscription, Task, Window, div, img, px,
+    Render, Stateful, Subscription, Window, div, img, px,
 };
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _};
-use tokio::sync::broadcast;
 
 use crate::application::shell::services::DomainServices;
 use crate::application::theme::{mono_text, page_heading, section_heading, ticket_heading};
@@ -20,16 +18,15 @@ use crate::components::layout::PAGE_GUTTER;
 use crate::labels::celebration as celebration_labels;
 use crate::labels::profile as labels;
 use crate::profile::rotation::{RotationCompleted, open_rotation_dialog, rotation_availability};
-use hades::enclave::{
-    EnclaveBroadcast, ReadCertifiedMachinesInput, ReadRootStateInput, ReadSonyaPublicKeyInput, RootMechanism,
-    RootMechanismKind, RootStatus,
+use hades::enclave::{RootMechanism, RootMechanismKind, RootStatus};
+use hades::user::{Bill, SetLocalAvatarInput, UserState};
+use hermes::{GlobalUnit, UserUnit};
+use {
+    crate::components::Button, crate::components::bill_art_path,
+    crate::components::machine_row::stored_certified_machines, crate::components::machine_row::stored_machine_status,
+    crate::components::machine_row::stored_root_state, crate::components::machine_row::stored_sonya_key,
+    crate::components::project_store::ProjectStore,
 };
-use hades::user::{
-    Bill, GetUserStateInput, ReadLocalAvatarInput, SetLocalAvatarInput, UserBroadcast, UserState,
-    dispatch_get_user_state, dispatch_read_local_avatar,
-};
-use hades::utils::events::YachBroadcast;
-use {crate::components::Button, crate::components::bill_art_path};
 
 mod personal_validators;
 use personal_validators::PersonalValidatorsState;
@@ -100,7 +97,8 @@ pub(crate) struct MyselfPage {
     sharing_notices: SharingNoticesState,
     generation: u64,
     focus_handle: FocusHandle,
-    _broadcast_watch: Task<()>,
+    _store_watches: [Option<Subscription>; 4],
+    _user_watches: [Option<Subscription>; 2],
     _rotation_watch: Option<Subscription>,
 }
 
@@ -113,36 +111,21 @@ impl MyselfPage {
     }
 
     pub(crate) fn new(domains: DomainServices, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut broadcasts = domains.subscribe();
-        let watch = cx.spawn(async move |weak, app| {
-            loop {
-                let (refresh, refresh_notices) = match broadcasts.recv().await {
-                    Ok(YachBroadcast::User(UserBroadcast::StateChanged | UserBroadcast::UnlockChanged { .. }))
-                    | Ok(YachBroadcast::Enclave(EnclaveBroadcast::RootStateChanged { .. }))
-                    | Ok(YachBroadcast::Machine(_))
-                    | Err(broadcast::error::RecvError::Lagged(_)) => (true, true),
-                    Ok(YachBroadcast::Coordination(CoordinationBroadcast::ChainAdvanced { .. })) => (false, true),
-                    Ok(YachBroadcast::Project(hades::project::ProjectBroadcast::ProjectChanged { .. })) => {
-                        (false, true)
-                    }
-                    Ok(_) => (false, false),
-                    Err(broadcast::error::RecvError::Closed) => break,
-                };
-                if (refresh || refresh_notices)
-                    && weak
-                        .update(app, |page, cx| {
-                            if refresh {
-                                page.refresh(cx);
-                            } else {
-                                page.refresh_sharing_notices(cx);
-                            }
-                        })
-                        .is_err()
-                {
-                    break;
-                }
-            }
-        });
+        // The machine, the enclave, the personal chain and the sharing notices come from the store's units.
+        let watches = [
+            ProjectStore::watch_global(GlobalUnit::Machine, cx, |page: &mut Self, cx| page.refresh(cx)),
+            ProjectStore::watch_global(GlobalUnit::Enclave, cx, |page: &mut Self, cx| {
+                page.refresh(cx);
+                page.refresh_sharing_notices(cx);
+            }),
+            ProjectStore::watch_global(GlobalUnit::PersonalChain, cx, |page: &mut Self, cx| {
+                page.refresh_personal_validators(cx);
+                page.refresh_sharing_notices(cx);
+            }),
+            ProjectStore::watch_global(GlobalUnit::Sharing, cx, |page: &mut Self, cx| {
+                page.refresh_sharing_notices(cx)
+            }),
+        ];
         let mut page = Self {
             domains,
             user: Load::Loading,
@@ -157,7 +140,12 @@ impl MyselfPage {
             sharing_notices: SharingNoticesState::new(),
             generation: 0,
             focus_handle: cx.focus_handle(),
-            _broadcast_watch: watch,
+            _store_watches: watches,
+            // The profile and avatar come from the store; a profile change can change the certified machines.
+            _user_watches: [
+                ProjectStore::watch_user(UserUnit::State, cx, |page: &mut Self, cx| page.refresh(cx)),
+                ProjectStore::watch_user(UserUnit::Avatar, cx, |page: &mut Self, cx| page.sync_avatar(cx)),
+            ],
             _rotation_watch: None,
         };
         page.refresh(cx);
@@ -169,83 +157,36 @@ impl MyselfPage {
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
-        let requests = self.domains.requests.clone();
-        let avatar_task = self
-            .domains
-            .runtime
-            .spawn(async move { dispatch_read_local_avatar(&requests, ReadLocalAvatarInput {}).await });
-        cx.spawn(async move |weak, app| {
-            let result = avatar_task.await;
-            let _ = weak.update(app, |page, cx| {
-                if page.generation != generation {
-                    return;
-                }
-                page.avatar = match result {
-                    Ok(Ok(output)) => Load::Ready(
-                        output
-                            .png
-                            .map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes))),
-                    ),
-                    _ => Load::Failed,
-                };
-                cx.notify();
-            });
-        })
-        .detach();
-        self.user = Load::Loading;
+        self.sync_avatar(cx);
+        let held_user = self.domains.store.user_state();
+        self.user = match &held_user {
+            None => Load::Loading,
+            Some(Ok(state)) => Load::Ready(state.as_ref().clone()),
+            Some(Err(())) => Load::Failed,
+        };
+        let expected_user = held_user
+            .and_then(Result::ok)
+            .and_then(|state| state.public_id);
         self.root = Load::Loading;
         self.certified = Load::Loading;
         self.sonya = Load::Loading;
         self.machine = Load::Loading;
         self.refresh_personal_validators(cx);
         let domains = self.domains.clone();
-        let task = domains.runtime.spawn(async move {
-            let requests = domains.requests.clone();
-            let enclave = domains.enclave.as_ref();
-            let user_read = dispatch_get_user_state(&requests, GetUserStateInput {});
-            let machine_read = dispatch_read_machine_status(&requests, ReadMachineStatusInput {});
-            let root_read = async {
-                match enclave {
-                    Some(service) => service
-                        .read_root_state(ReadRootStateInput {})
-                        .await
-                        .map(|value| RootSnapshot {
-                            status: value.status,
-                            mechanisms: value.mechanisms,
-                        })
-                        .map_err(|_| ()),
-                    None => Err(()),
-                }
-            };
-            let sonya_read = async {
-                match enclave {
-                    Some(service) => service
-                        .read_sonya_public_key(ReadSonyaPublicKeyInput {})
-                        .await
-                        .map(|value| value.public_key.0)
-                        .map_err(|_| ()),
-                    None => Err(()),
-                }
-            };
-            let (user, machine, root, sonya) = tokio::join!(user_read, machine_read, root_read, sonya_read);
-            let expected_user = user.as_ref().ok().and_then(|output| output.state.public_id);
-            let certified = match (enclave, expected_user) {
-                (Some(service), Some(expected_user)) => service
-                    .read_certified_machines(ReadCertifiedMachinesInput { expected_user })
+        // Each part is held by the store until a machine, enclave or profile change.
+        let task = domains.runtime.clone().spawn(async move {
+            let root = stored_root_state(&domains)
+                .await
+                .map(|(status, mechanisms)| RootSnapshot { status, mechanisms });
+            let sonya = stored_sonya_key(&domains).await;
+            let machine = stored_machine_status(&domains).await;
+            let certified = match expected_user {
+                Some(expected_user) => stored_certified_machines(&domains, expected_user)
                     .await
-                    .map(|value| CertifiedSnapshot {
-                        bindings: value.bindings,
-                    })
-                    .map_err(|_| ()),
-                _ => Err(()),
+                    .map(|bindings| CertifiedSnapshot { bindings }),
+                None => Err(()),
             };
-            (
-                user.map(|value| value.state),
-                root,
-                certified,
-                sonya,
-                machine.map(|value| value.status).map_err(|_| ()),
-            )
+            (root, certified, sonya, machine)
         });
         cx.spawn(async move |weak, app| {
             let result = task.await;
@@ -254,15 +195,13 @@ impl MyselfPage {
                     return;
                 }
                 match result {
-                    Ok((user, root, certified, sonya, machine)) => {
-                        page.user = user.map_or(Load::Failed, Load::Ready);
+                    Ok((root, certified, sonya, machine)) => {
                         page.root = root.map_or(Load::Failed, Load::Ready);
                         page.certified = certified.map_or(Load::Failed, Load::Ready);
                         page.sonya = sonya.map_or(Load::Failed, Load::Ready);
                         page.machine = machine.map_or(Load::Failed, Load::Ready);
                     }
                     Err(_) => {
-                        page.user = Load::Failed;
                         page.root = Load::Failed;
                         page.certified = Load::Failed;
                         page.sonya = Load::Failed;
@@ -273,6 +212,21 @@ impl MyselfPage {
             });
         })
         .detach();
+        cx.notify();
+    }
+
+    /// Takes the avatar the store holds now.
+    fn sync_avatar(&mut self, cx: &mut Context<Self>) {
+        self.avatar = match self.domains.store.avatar() {
+            None => Load::Loading,
+            Some(Ok(avatar)) => Load::Ready(
+                avatar
+                    .as_ref()
+                    .clone()
+                    .map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes))),
+            ),
+            Some(Err(())) => Load::Failed,
+        };
         cx.notify();
     }
 
@@ -289,7 +243,10 @@ impl MyselfPage {
             window,
             cx,
         ) {
-            self._rotation_watch = Some(cx.subscribe(&dialog, |page, _, _: &RotationCompleted, cx| page.refresh(cx)));
+            self._rotation_watch = Some(cx.subscribe(&dialog, |page, _, _: &RotationCompleted, cx| {
+                page.domains.store.invalidate_global(GlobalUnit::Enclave);
+                page.refresh(cx)
+            }));
         }
     }
 

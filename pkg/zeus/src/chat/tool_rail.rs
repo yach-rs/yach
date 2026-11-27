@@ -1,12 +1,14 @@
 use agent_client_protocol::v1::schema::{ContentBlock, ToolCallContent};
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement as _, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    MouseButton, ParentElement as _, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Window, canvas, div,
+    px,
 };
+use gpui_kit::base::Link;
 use gpui_kit::component::{
     ActiveTheme as _, Selectable as _, Sizable as _,
     button::{ButtonGroup, ButtonVariants as _},
-    scroll::ScrollableElement as _,
+    scroll::{Scrollbar, ScrollbarMode},
     text::TextView,
 };
 
@@ -23,6 +25,17 @@ use {
 
 /// A click action on the supplemental panel.
 pub(crate) type PanelClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+pub(super) fn scroll_link(id: &'static str, label: &'static str, cx: &App) -> Link {
+    Link::new(id)
+        .accessibility_label(label)
+        .text_size(px(12.0))
+        .text_color(cx.theme().link)
+        .cursor_pointer()
+        .hover(|style| style.underline())
+        .focus_visible(|style| style.underline())
+        .child(label)
+}
 
 /// A switch between the two sides of a subagent panel.
 pub(crate) type SubagentSwitchHandler = Box<dyn Fn(SubagentSide, &mut Window, &mut App) + 'static>;
@@ -83,7 +96,7 @@ pub(crate) fn render_panel(
 ) -> AnyElement {
     let scroll = window.use_keyed_state(ElementId::Name(title.into()), cx, |_, cx| PanelScroll {
         handle: ScrollHandle::new(),
-        focus: cx.focus_handle(),
+        focus: cx.focus_handle().tab_stop(true),
     });
     let (handle, focus) = {
         let scroll = scroll.read(cx);
@@ -184,43 +197,106 @@ pub(crate) fn render_panel(
         }));
     }
     div()
+        .id(ElementId::View(scroll.entity_id()))
         .flex()
         .flex_col()
         .gap_2()
         .size_full()
         .min_h_0()
         .child(header)
-        .child(panel_body(title, body, handle, focus))
+        .child(panel_body(body, handle, focus, cx))
         .into_any_element()
 }
 
 /// The panel's body: scrolls with a bar, and takes Page Up/Down and Ctrl+Home/End once clicked into.
-fn panel_body(title: &'static str, body: AnyElement, handle: ScrollHandle, focus: FocusHandle) -> impl IntoElement {
+fn panel_body(body: AnyElement, handle: ScrollHandle, focus: FocusHandle, cx: &App) -> impl IntoElement {
     let click_focus = focus.clone();
     let keys = handle.clone();
-    div().flex_1().min_h_0().relative().child(
-        div()
-            .id(ElementId::Name([title, "-body"].concat().into()))
-            .size_full()
-            .flex()
-            .flex_col()
-            .overflow_y_scroll()
-            .track_scroll(&handle)
-            .track_focus(&focus)
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                if !click_focus.contains_focused(window, cx) {
-                    window.focus(&click_focus, cx);
-                }
-            })
-            .on_key_down(move |event, window, cx| {
-                if scroll_by_key(&keys, event, cx) {
-                    window.refresh();
-                    cx.stop_propagation();
-                }
-            })
-            .vertical_scrollbar(&handle)
-            .child(body),
+    div()
+        .id("chat-panel-body")
+        .track_focus(&focus)
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .on_key_down(move |event, window, cx| {
+            if scroll_by_key(&keys, event, cx) {
+                window.refresh();
+                cx.stop_propagation();
+            }
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .relative()
+                .child(
+                    div()
+                        .id("chat-panel-viewport")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&handle)
+                        .pr(Scrollbar::width())
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            if !click_focus.contains_focused(window, cx) {
+                                window.focus(&click_focus, cx);
+                            }
+                        })
+                        .child(body),
+                )
+                .child(div().absolute().inset_0().child(Scrollbar::vertical(&handle).mode(ScrollbarMode::Always))),
+        )
+        .child(panel_scroll_footer(handle, focus, cx))
+}
+
+fn scroll_edges(handle: &ScrollHandle) -> (bool, bool) {
+    let max = handle.max_offset().y;
+    let position = (-handle.offset().y).clamp(px(0.0), max);
+    (position > px(0.0), position < max)
+}
+
+fn panel_scroll_footer(handle: ScrollHandle, focus: FocusHandle, cx: &App) -> impl IntoElement {
+    let edges = scroll_edges(&handle);
+    let measured = handle.clone();
+    let measure = canvas(
+        move |_, window, cx| {
+            if scroll_edges(&measured) != edges {
+                let view = window.current_view();
+                cx.defer(move |cx| cx.notify(view));
+            }
+        },
+        |_, _, _, _| {},
     )
+    .absolute()
+    .w_0()
+    .h_0();
+
+    let mut footer = div()
+        .relative()
+        .flex()
+        .flex_shrink_0()
+        .h(px(22.0))
+        .items_end()
+        .justify_end()
+        .gap_3()
+        .child(measure);
+    for (visible, bottom, id, label) in [
+        (edges.0, false, "rail-scroll-top", labels::SCROLL_TO_TOP),
+        (edges.1, true, "rail-scroll-bottom", labels::SCROLL_TO_BOTTOM),
+    ] {
+        if visible {
+            let handle = handle.clone();
+            let focus = focus.clone();
+            footer = footer.child(scroll_link(id, label, cx).on_activate(move |_, window, cx| {
+                let mut offset = handle.offset();
+                offset.y = if bottom { -handle.max_offset().y } else { px(0.0) };
+                handle.set_offset(offset);
+                window.focus(&focus, cx);
+                window.refresh();
+            }));
+        }
+    }
+    footer
 }
 
 /// The selected tool's details in their own panel, with no subagent switch.
@@ -313,7 +389,7 @@ fn tool_identity_lines(mut header: Div, tool: &ToolCall, cx: &App) -> Div {
     header
 }
 
-/// A tool's reported data — input, output, locations and content — scrolling on their own.
+/// A tool's reported data — input, output, locations and content — in the panel viewport.
 pub(crate) fn render_tool_details(tool: &ToolCall, identity: &ToolIdentity, cx: &App) -> AnyElement {
     let muted = cx.theme().muted_foreground;
     let section = |label: &'static str| {
@@ -406,15 +482,7 @@ pub(crate) fn render_tool_details(tool: &ToolCall, identity: &ToolIdentity, cx: 
             }
         };
     }
-    // Scrolls independently and never past its column; the caller sets the width.
-    div()
-        .id("chat-tool-rail")
-        .w_full()
-        .h_full()
-        .min_h_0()
-        .overflow_y_scroll()
-        .child(rail)
-        .into_any_element()
+    rail.w_full().min_w_0().into_any_element()
 }
 
 fn content_id(prefix: &str, identity: &ToolIdentity, index: usize) -> String {

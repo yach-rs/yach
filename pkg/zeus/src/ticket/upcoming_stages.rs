@@ -11,7 +11,8 @@ use hades::ticket::{
     EntryStatus, SequenceDefinition, SetUpcomingStagesInput, StageDefinition, Ticket, TicketState, UpcomingStageEntry,
     dispatch_set_upcoming_stages,
 };
-use hades::workshop::{LinkedStageSet, ListLinkedStageDefinitionsInput, dispatch_list_linked_stage_definitions};
+use crate::components::project_store::stored_linked_sets;
+use hades::workshop::LinkedStageSet;
 use {
     crate::application::shell::services::DomainServices, crate::application::theme, crate::components::Button,
     crate::labels::project_view as project_labels, crate::labels::tickets_ui as labels,
@@ -132,14 +133,12 @@ impl UpcomingStages {
         }
         let Some(ticket) = &self.ticket else { return };
         self.flows = None;
-        let requests = self.domains.requests.clone();
+        let store = self.domains.store.clone();
         let project_id = ticket.project_id.0.clone();
-        let task = self.domains.runtime.spawn(async move {
-            dispatch_list_linked_stage_definitions(&requests, ListLinkedStageDefinitionsInput { project_id })
-                .await
-                .map(|output| output.sets)
-                .map_err(|_| ())
-        });
+        let task = self
+            .domains
+            .runtime
+            .spawn(async move { stored_linked_sets(&store, &project_id).await });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |editor, cx| {

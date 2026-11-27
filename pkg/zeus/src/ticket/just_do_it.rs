@@ -143,11 +143,14 @@ fn begin_inner(
     });
     let requests = domains.requests.clone();
     let projects = ProjectStore::global(cx).and_then(|store| store.read(cx).projects().cloned());
+    // The Discuss bridge holds the installed providers.
+    let providers = shell
+        .ticket_session_inputs
+        .as_ref()
+        .and_then(|(bridge, _)| bridge.installed_providers());
     let task = domains.runtime.spawn(async move {
         let projects = projects.ok_or(())??;
-        let providers = dispatch_list_providers(&requests, ListProvidersInput {})
-            .await
-            .map_err(|_| ())?;
+        let providers = providers.ok_or(())?;
         let preferred = load_last_chat_provider(&requests).await.map_err(|_| ())?;
         Ok::<_, ()>((
             // Agent projects (Sonya's own) are not places the user does work.
@@ -157,7 +160,6 @@ fn begin_inner(
                 .map(|project| (project.id, project.name))
                 .collect(),
             providers
-                .providers
                 .into_iter()
                 .map(|provider| provider.provider_name)
                 .collect(),

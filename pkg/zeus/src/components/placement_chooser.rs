@@ -1,12 +1,12 @@
 //! Chooses which paired machine an unstarted stage runs on. The stage is captured when the chooser opens.
 
 use aves::auth::MachineIssuerId;
-use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 use gpui::{Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Window, div, prelude::*};
 use gpui_kit::component::Disableable as _;
 
 use crate::application::shell::YachUserInterface;
 use crate::application::shell::services::DomainServices;
+use crate::components::machine_row::stored_machine_status;
 use crate::labels::machines as labels;
 use crate::labels::ticket as ticket_labels;
 use hades::ticket::{
@@ -172,12 +172,9 @@ pub(crate) fn begin(
             .child(body.clone())
     });
     let weak = chooser.downgrade();
-    let requests = domains.requests.clone();
+    let machine_domains = domains.clone();
     let task = domains.runtime.spawn(async move {
-        let status = dispatch_read_machine_status(&requests, ReadMachineStatusInput {})
-            .await
-            .map_err(|_| ())?
-            .status;
+        let status = stored_machine_status(&machine_domains).await?;
         let mut choices: Vec<Choice> = vec![None];
         choices.extend(
             status

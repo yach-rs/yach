@@ -1049,7 +1049,7 @@ impl WorkshopPage {
                 if let Err(error) = result {
                     page.data.patch_errors.insert(patch_id, error);
                 }
-                page.refresh_floor(cx);
+                page.refresh_floor_after_write(cx);
                 cx.notify();
             });
         })
@@ -1208,7 +1208,7 @@ impl WorkshopPage {
                 page.data.failed = !ok;
                 if ok {
                     page.room_link = None;
-                    page.refresh_floor(cx);
+                    page.refresh_floor_after_write(cx);
                 }
                 cx.notify();
             });

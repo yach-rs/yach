@@ -27,7 +27,6 @@ use hades::project::{
     dispatch_set_member_power, dispatch_set_my_validator_split, dispatch_set_share_grant,
 };
 use hades::ticket::{ProjectId, TicketId};
-use hades::user::{GetUserStateInput, dispatch_get_user_state};
 use hermes::Scope;
 use {
     crate::components::Button, crate::components::Input, crate::components::InputState, crate::labels::project_view,
@@ -214,10 +213,11 @@ async fn read_state(
         },
     )
     .await?;
-    let user = dispatch_get_user_state(&requests, GetUserStateInput {})
-        .await
-        .ok()
-        .and_then(|result| result.state.public_id);
+    let user = domains
+        .store
+        .user_state()
+        .and_then(Result::ok)
+        .and_then(|state| state.public_id);
     let acceptances = dispatch_list_sharing_acceptances(
         &requests,
         ListSharingAcceptancesInput {

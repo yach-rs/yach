@@ -3,9 +3,9 @@ use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
 use corv::{
-    AcpAgentMessagePayload, DiscussBroadcast, DiscussMcpStatus, DiscussSessionId, DiscussStreamEvent,
-    DiscussSubagentRecord, DiscussSubagentSurfaceState, DiscussUtilityPayload, ElicitationRequestId,
-    PermissionRequestId, ProviderRuntimeState,
+    AcpAgentMessagePayload, AcpDispatchPayload, ConfigOptionsOutput, DiscussBroadcast, DiscussMcpStatus,
+    DiscussSessionId, DiscussStreamEvent, DiscussSubagentRecord, DiscussSubagentSurfaceState, DiscussUtilityPayload,
+    DiscussSessionModes, ElicitationRequestId, PermissionRequestId, ProviderRuntimeState,
 };
 
 use super::super::BridgeError;
@@ -230,11 +230,70 @@ pub(super) struct State {
     sessions: HashMap<DiscussSessionId, SessionSnapshot>,
     agent_admissions: HashMap<DiscussSessionId, Option<u64>>,
     providers: HashMap<String, ProviderRuntimeState>,
+    /// Whether the installed providers were listed; until then the map holds only those announced since.
+    providers_listed: bool,
+    /// Each session's last-read config options and modes, for the connection they were read on. A session's
+    /// own `config_option_update` or `current_mode_update` drops them, as does a new connection.
+    held_options: HashMap<DiscussSessionId, (u64, Arc<ConfigOptionsOutput>)>,
+    held_modes: HashMap<DiscussSessionId, (u64, Option<DiscussSessionModes>)>,
     sequence: u64,
     issue: Option<SessionIssue>,
 }
 
 impl State {
+    /// Takes the installed providers as listed; broadcasts keep them current from then on.
+    pub(super) fn providers_listed(&mut self, providers: Vec<ProviderRuntimeState>) {
+        self.providers = providers
+            .into_iter()
+            .take(SESSION_LIMIT)
+            .map(|state| (state.provider_name.clone(), state))
+            .collect();
+        self.providers_listed = true;
+    }
+
+    /// The session's held config options, when read on its current connection.
+    pub(super) fn held_options(&self, id: DiscussSessionId) -> Option<Arc<ConfigOptionsOutput>> {
+        let generation = self.sessions.get(&id)?.connection_generation;
+        self.held_options
+            .get(&id)
+            .filter(|(held, _)| *held == generation)
+            .map(|(_, options)| Arc::clone(options))
+    }
+
+    pub(super) fn hold_options(&mut self, id: DiscussSessionId, generation: u64, options: Arc<ConfigOptionsOutput>) {
+        self.held_options.insert(id, (generation, options));
+    }
+
+    pub(super) fn drop_options(&mut self, id: DiscussSessionId) {
+        self.held_options.remove(&id);
+    }
+
+    /// The session's held modes (none when it advertises none or the read failed), when read on its current
+    /// connection.
+    pub(super) fn held_modes(&self, id: DiscussSessionId) -> Option<Option<DiscussSessionModes>> {
+        let generation = self.sessions.get(&id)?.connection_generation;
+        self.held_modes
+            .get(&id)
+            .filter(|(held, _)| *held == generation)
+            .map(|(_, modes)| modes.clone())
+    }
+
+    pub(super) fn hold_modes(&mut self, id: DiscussSessionId, generation: u64, modes: Option<DiscussSessionModes>) {
+        self.held_modes.insert(id, (generation, modes));
+    }
+
+    /// The session's current connection generation, when the bridge tracks it.
+    pub(super) fn connection_generation(&self, id: DiscussSessionId) -> Option<u64> {
+        self.sessions.get(&id).map(|session| session.connection_generation)
+    }
+
+    /// The installed providers by name; `None` until they were first listed.
+    pub(super) fn installed_providers(&self) -> Option<Vec<ProviderRuntimeState>> {
+        let mut providers: Vec<_> = self.providers_listed.then(|| self.providers.values().cloned().collect())?;
+        providers.sort_by(|a: &ProviderRuntimeState, b| a.provider_name.cmp(&b.provider_name));
+        Some(providers)
+    }
+
     pub(super) fn set_agent_admission(&mut self, id: DiscussSessionId, generation: Option<u64>) {
         self.agent_admissions.insert(id, generation);
     }
@@ -269,7 +328,8 @@ impl State {
             .get(&id)
             .is_none_or(|admission| admission.is_some_and(|generation| self.admits_turn(id, generation)))
     }
-    /// Order-independent digest of session presence, phase, turn activity, utilities and providers.
+    /// Order-independent digest of session presence, phase, turn activity, pending requests, working
+    /// subagents, utilities and providers.
     /// It changes when a session starts, stops or changes activity, not on each streamed chunk.
     pub(super) fn activity(&self) -> u64 {
         let mut digest = 0u64;
@@ -281,6 +341,8 @@ impl State {
                 session.turn_active,
                 session.is_inspector,
                 session.utilities.len(),
+                session.pending.len(),
+                session.live_subagents(),
             )
                 .hash(&mut hasher);
             digest = digest.wrapping_add(hasher.finish());
@@ -371,6 +433,15 @@ impl State {
 
     pub(super) fn stream(&mut self, event: DiscussStreamEvent) -> Option<DiscussSessionId> {
         let id = session_id(&event);
+        match session_update_kind(&event) {
+            Some("config_option_update") => {
+                self.held_options.remove(&id);
+            }
+            Some("current_mode_update") => {
+                self.held_modes.remove(&id);
+            }
+            _ => {}
+        }
         let critical = matches!(
             event,
             DiscussStreamEvent::PermissionRequested { .. } | DiscussStreamEvent::ElicitationRequested { .. }
@@ -460,6 +531,9 @@ impl State {
                     self.issue = Some(SessionIssue::ProviderCapacity);
                 }
             }
+            DiscussBroadcast::ProviderRemoved { provider_name } => {
+                self.providers.remove(&provider_name);
+            }
             DiscussBroadcast::ServerStopped => {
                 for session in self.sessions.values_mut() {
                     if !session.phase.terminal() {
@@ -469,7 +543,7 @@ impl State {
                     session.background_unavailable();
                 }
             }
-            DiscussBroadcast::ServerStarted => {}
+            DiscussBroadcast::ServerStarted | DiscussBroadcast::CatalogChanged => {}
         }
     }
 
@@ -599,6 +673,25 @@ fn session_id(event: &DiscussStreamEvent) -> DiscussSessionId {
         | DiscussStreamEvent::PermissionRequested { discuss_session_id, .. }
         | DiscussStreamEvent::ElicitationRequested { discuss_session_id, .. } => *discuss_session_id,
     }
+}
+
+/// The ACP `sessionUpdate` kind a provider notification carries, such as `config_option_update`.
+fn session_update_kind(event: &DiscussStreamEvent) -> Option<&str> {
+    let DiscussStreamEvent::AgentMessage {
+        payload:
+            AcpAgentMessagePayload::Dispatch {
+                dispatch: AcpDispatchPayload::Notification { method, params },
+                ..
+            },
+        ..
+    } = event
+    else {
+        return None;
+    };
+    if method != "session/update" {
+        return None;
+    }
+    params.get("update")?.get("sessionUpdate")?.as_str()
 }
 
 #[cfg(test)]

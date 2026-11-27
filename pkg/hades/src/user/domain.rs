@@ -42,6 +42,7 @@ aves::domain! {
     outbound UserBroadcast => UserBroadcast {
         StateChanged => StateChanged,
         StickyNotesChanged => StickyNotesChanged,
+        SavedResponsesChanged => SavedResponsesChanged,
         UnlockChanged { views, bills } => UnlockChanged { views, bills },
     }
 }

@@ -2,16 +2,16 @@ use std::path::PathBuf;
 
 use gpui::{
     App, Context, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
-    Render, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Task, Window, div, img, px,
+    Render, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Window, div, img, px,
 };
 use gpui_kit::component::{ActiveTheme as _, IconName, button::ButtonVariants as _};
-use tokio::sync::broadcast;
 
-use hades::user::{Bill, BillNumber, GetUserStateInput, UserBroadcast, UserState, dispatch_get_user_state};
-use hades::utils::events::YachBroadcast;
+use hades::user::{Bill, BillNumber, UserState};
+use hermes::UserUnit;
 use {
     crate::application::shell::services::DomainServices, crate::application::theme, crate::components::Button,
-    crate::components::bill_art_path, crate::labels::profile as labels,
+    crate::components::bill_art_path, crate::components::project_store::ProjectStore,
+    crate::labels::profile as labels,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,40 +86,24 @@ pub(crate) enum AllBillsEvent {
 pub(crate) struct AllBills {
     domains: DomainServices,
     state: LoadState,
-    generation: u64,
     selected: Option<AlbumSlot>,
     focus: FocusHandle,
-    _watch: Task<()>,
+    _watch: Option<Subscription>,
 }
 
 impl EventEmitter<AllBillsEvent> for AllBills {}
 
 impl AllBills {
     pub(crate) fn new(domains: DomainServices, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut receiver = domains.subscribe();
-        let watch = cx.spawn(async move |weak, cx| {
-            loop {
-                match receiver.recv().await {
-                    Ok(YachBroadcast::User(UserBroadcast::StateChanged | UserBroadcast::UnlockChanged { .. }))
-                    | Err(broadcast::error::RecvError::Lagged(_)) => {
-                        if weak.update(cx, |view, cx| view.refresh(cx)).is_err() {
-                            break;
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(broadcast::error::RecvError::Closed) => break,
-                }
-            }
-        });
+        let watch = ProjectStore::watch_user(UserUnit::State, cx, |view: &mut Self, cx| view.sync(cx));
         let mut view = Self {
             domains,
             state: LoadState::Loading,
-            generation: 0,
             selected: None,
             focus: cx.focus_handle(),
             _watch: watch,
         };
-        view.refresh(cx);
+        view.sync(cx);
         view
     }
 
@@ -127,32 +111,23 @@ impl AllBills {
         window.focus(&self.focus, cx);
     }
 
+    /// Takes the profile the store holds now; the store announces each change.
+    fn sync(&mut self, cx: &mut Context<Self>) {
+        match self.domains.store.user_state() {
+            None => self.state = LoadState::Loading,
+            Some(Ok(state)) => {
+                self.selected = Self::latest_slot(&state);
+                self.state = LoadState::Ready(Box::new(state.as_ref().clone()));
+            }
+            Some(Err(())) => self.state = LoadState::Failed,
+        }
+        cx.notify();
+    }
+
+    /// Asks the store to read the profile again, after a failed read.
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.generation = self.generation.wrapping_add(1);
-        let generation = self.generation;
         self.state = LoadState::Loading;
-        let requests = self.domains.requests.clone();
-        let task = self
-            .domains
-            .runtime
-            .spawn(async move { dispatch_get_user_state(&requests, GetUserStateInput {}).await });
-        cx.spawn(async move |weak, cx| {
-            let result = task.await;
-            let _ = weak.update(cx, |view, cx| {
-                if view.generation != generation {
-                    return;
-                }
-                match result {
-                    Ok(Ok(output)) => {
-                        view.selected = Self::latest_slot(&output.state);
-                        view.state = LoadState::Ready(Box::new(output.state));
-                    }
-                    _ => view.state = LoadState::Failed,
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.domains.store.refresh_user(UserUnit::State);
         cx.notify();
     }
 

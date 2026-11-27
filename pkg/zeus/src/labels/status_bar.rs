@@ -6,8 +6,9 @@ pub(crate) const APPROVAL: &str = "Approval";
 pub(crate) const COMPLETED: &str = "Completed";
 
 // Agents, machines, and identity.
-pub(crate) const SONYA_WORKING: &str = "Sonya working";
-pub(crate) const SONYA_IDLE: &str = "Sonya idle";
+pub(crate) const AGENTS_IDLE: &str = "Agents idle";
+pub(crate) const NEEDS_YOU: &str = "needs you";
+pub(crate) const WORKING: &str = "working";
 pub(crate) const IDENTITY_UNLOCKED: &str = "Identity unlocked";
 pub(crate) const IDENTITY_LOCKED: &str = "Identity locked";
 pub(crate) const IDENTITY_PLAINTEXT: &str = "Identity plaintext";
@@ -16,7 +17,6 @@ pub(crate) const STAGES_UNAVAILABLE: &str = "Phases unavailable";
 pub(crate) const AGENTS_UNAVAILABLE: &str = "Agents unavailable";
 pub(crate) const MACHINES_UNAVAILABLE: &str = "Machines unavailable";
 pub(crate) const IDENTITY_UNAVAILABLE: &str = "Identity unavailable";
-pub(crate) const HARNESS_UNAVAILABLE: &str = "Harness unavailable";
 pub(crate) const NO_STAGES: &str = "No phases in flight";
 
 /// Names the current project's working directory and checked-out branch.
@@ -24,10 +24,35 @@ pub(crate) fn project_location(path: &str, branch: &str) -> String {
     format!("{path} on branch {branch}")
 }
 
-/// Formats the count of sessions with an active turn.
-pub(crate) fn sessions(count: usize) -> String {
-    let noun = if count == 1 { "session" } else { "sessions" };
-    format!("{count} {noun}")
+/// Counts the sessions waiting on the user.
+pub(crate) fn needs_you(count: usize) -> String {
+    format!("{count} {NEEDS_YOU}")
+}
+
+/// Counts the sessions with a turn in progress.
+pub(crate) fn working(count: usize) -> String {
+    format!("{count} {WORKING}")
+}
+
+/// Counts subagents still working for sessions whose own agent is done.
+pub(crate) fn subagents(count: usize) -> String {
+    let noun = if count == 1 { "subagent" } else { "subagents" };
+    format!("{count} {noun} working")
+}
+
+/// Names a session the bar has no title for yet.
+pub(crate) fn unnamed_session(id: &str) -> String {
+    format!("Session {}", id.get(..8).unwrap_or(id))
+}
+
+/// One session's line in the agents tooltip.
+pub(crate) fn agent_line(name: &str, activity: &str) -> String {
+    format!("{name} · {activity}")
+}
+
+/// The agents tooltip: one line per session.
+pub(crate) fn agent_summary(lines: &[String]) -> String {
+    lines.join("\n")
 }
 
 /// Joins provider-supplied harness names.

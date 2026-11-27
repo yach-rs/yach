@@ -281,7 +281,7 @@ impl WorkshopPage {
                         })
                     }
                 }
-                page.refresh_floor(cx);
+                page.refresh_floor_after_write(cx);
                 cx.notify();
             });
         })
@@ -341,7 +341,7 @@ impl WorkshopPage {
                 if !matches!(result, Ok(Ok(()))) {
                     page.build_error(labels::ACTION_FAILED, cx);
                 }
-                page.refresh_floor(cx);
+                page.refresh_floor_after_write(cx);
                 cx.notify();
             });
         })

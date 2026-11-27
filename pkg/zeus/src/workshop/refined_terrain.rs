@@ -7,9 +7,10 @@ use crate::components::project_store::ProjectStore;
 use crate::labels::workshop as labels;
 use hades::enclave::RootStatus;
 use hades::project::canvas::{ProjectCanvasContext, ProjectCanvasCredentialState};
-use hades::project::{GetProjectCanvasContextInput, ReadDelegationForFlowInput, dispatch_get_project_canvas_context};
-use hades::ticket::{GetTicketDetailInput, TicketDetail, dispatch_get_ticket_detail};
-use hades::utils::events::YachBroadcast;
+use hades::project::ReadDelegationForFlowInput;
+use hades::ticket::TicketDetail;
+use hermes::{GlobalUnit, StoreChange};
+use tokio::sync::broadcast::error::RecvError;
 
 type TerrainData = (
     Vec<ProjectCanvasContext>,
@@ -32,20 +33,24 @@ pub(crate) struct RefinedTerrain {
 
 impl RefinedTerrain {
     pub(crate) fn new(project_id: String, domains: DomainServices, cx: &mut Context<Self>) -> Self {
-        let mut events = domains.subscribe();
+        // Projects, tickets, running executions and their placement all come from the store.
+        let mut changes = domains.store.subscribe();
         let watch = cx.spawn(async move |weak, cx| {
             loop {
-                match events.recv().await {
+                let refresh = match changes.recv().await {
                     Ok(
-                        YachBroadcast::Workshop(_)
-                        | YachBroadcast::Project(_)
-                        | YachBroadcast::Ticket(_)
-                        | YachBroadcast::Flow(_)
-                        | YachBroadcast::Machine(_)
-                        | YachBroadcast::Enclave(_)
-                        | YachBroadcast::Publishing(_),
+                        StoreChange::Project(_)
+                        | StoreChange::Ticket { .. }
+                        | StoreChange::Tickets
+                        | StoreChange::All
+                        | StoreChange::Global(GlobalUnit::Executions | GlobalUnit::Machine | GlobalUnit::Enclave),
                     )
-                    | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    | Err(RecvError::Lagged(_)) => true,
+                    Err(RecvError::Closed) => break,
+                    Ok(_) => false,
+                };
+                match refresh {
+                    true => {
                         if weak
                             .update(cx, |view: &mut Self, cx| view.refresh(cx))
                             .is_err()
@@ -53,8 +58,7 @@ impl RefinedTerrain {
                             break;
                         }
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                    _ => {}
+                    false => {}
                 }
             }
         });
@@ -81,57 +85,73 @@ impl RefinedTerrain {
             self.dirty = true;
             return;
         }
+        // Each project's context and every ticket's detail as the store holds them. Until the store holds them
+        // all, nothing is shown: asking starts the reads, and their arrival is announced.
+        let store = &self.domains.store;
+        let held = match ProjectStore::global(cx).and_then(|store| store.read(cx).projects().cloned()) {
+            None => None,
+            Some(Err(())) => Some(Err(())),
+            Some(Ok(projects)) => {
+                let contexts = projects
+                    .iter()
+                    .map(|project| store.canvas_context(&project.id))
+                    .collect::<Option<Vec<_>>>();
+                let details = store.tickets().map(|tickets| {
+                    tickets.map(|tickets| {
+                        tickets
+                            .into_iter()
+                            .filter_map(|ticket| ticket.detail.map(|detail| detail.as_ref().clone()))
+                            .collect::<Vec<_>>()
+                    })
+                });
+                contexts.zip(details).map(|(contexts, details)| {
+                    let contexts = contexts
+                        .into_iter()
+                        .map(|context| context.map(|context| context.as_ref().clone()))
+                        .collect::<Result<Vec<_>, ()>>()?;
+                    Ok((contexts, details?))
+                })
+            }
+        };
+        let Some(held) = held else {
+            return;
+        };
         self.loading = true;
         self.dirty = false;
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
-        let requests = self.domains.requests.clone();
+        let store = self.domains.store.clone();
         let project_service = self.domains.project.clone();
-        let projects = ProjectStore::global(cx).and_then(|store| store.read(cx).projects().cloned());
         let task = self.domains.runtime.spawn(async move {
-            let projects = projects.unwrap_or(Err(()))?;
-            let active = dispatch_list_active_executions(&requests, ListActiveExecutionsInput {})
+            let (contexts, details) = held?;
+            let active = store
+                .query_global(GlobalUnit::Executions, "active", |requests| async move {
+                    dispatch_list_active_executions(&requests, ListActiveExecutionsInput {}).await
+                })
                 .await
                 .map_err(|_| ())?
-                .executions;
+                .executions
+                .clone();
             let mut executors = std::collections::BTreeMap::new();
             for execution in &active {
-                let output = project_service
-                    .read_delegation_for_flow(ReadDelegationForFlowInput {
-                        flow_id: execution.flow_id,
+                let flow_id = execution.flow_id;
+                let service = project_service.clone();
+                let key = ["delegation:", &flow_id.to_string()].concat();
+                let output = store
+                    .query_global(GlobalUnit::Executions, &key, |_| async move {
+                        service
+                            .read_delegation_for_flow(ReadDelegationForFlowInput { flow_id })
+                            .await
+                            .map_err(|_| ())
                     })
-                    .await
-                    .map_err(|_| ())?;
+                    .await?;
                 executors.insert(
                     execution.execution_id.to_string(),
                     output
                         .record
+                        .as_ref()
                         .map(|record| record.manifest.executor.to_string()),
                 );
-            }
-            let mut contexts = Vec::new();
-            let mut details = Vec::new();
-            for project in projects {
-                let context = dispatch_get_project_canvas_context(
-                    &requests,
-                    GetProjectCanvasContextInput { project_id: project.id },
-                )
-                .await
-                .map_err(|_| ())?
-                .context;
-                for ticket in &context.tickets {
-                    let detail = dispatch_get_ticket_detail(
-                        &requests,
-                        GetTicketDetailInput {
-                            ticket_id: ticket.ticket.id.clone(),
-                        },
-                    )
-                    .await
-                    .map_err(|_| ())?
-                    .detail;
-                    details.push(detail);
-                }
-                contexts.push(context);
             }
             Ok((contexts, details, active, executors))
         });

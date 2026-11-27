@@ -15,6 +15,7 @@ use crate::components::{Input, InputEvent, InputState, WindowExt as _};
 use hades::project::{AttachProjectTaskInput, dispatch_attach_project_routine};
 use hades::ticket::TicketId;
 use hades::user::{UserState, WorkshopRoom};
+use hermes::{FLOWS_KEY, Scope};
 use {crate::components::Button, crate::labels::project_view as labels, crate::labels::workshop as workshop_labels};
 use {
     crate::components::machine_row, crate::project::page::ProjectTab, crate::project::page::ProjectView,
@@ -44,19 +45,25 @@ impl NewRoutine {
             }
         })
         .detach();
-        let requests = domains.requests.clone();
-        let task = domains
-            .runtime
-            .spawn(async move { dispatch_list_flows(&requests, ListFlowsInput {}).await });
+        // The flow list is held by the store until a flow definition changes.
+        let store = domains.store.clone();
+        let flows_project = project_id.clone();
+        let task = domains.runtime.spawn(async move {
+            store
+                .query(Scope::Project, &flows_project, FLOWS_KEY, |requests| async move {
+                    dispatch_list_flows(&requests, ListFlowsInput {}).await
+                })
+                .await
+                .map(|output| output.flows.clone())
+        });
         cx.spawn(async move |weak, cx| {
             let flows = match task.await {
-                Ok(Ok(output)) => {
-                    let mut flows = output.flows;
+                Ok(Ok(mut flows)) => {
                     flows.sort_by_cached_key(|flow| flow.name.to_lowercase());
                     Ok(flows)
                 }
-                Ok(Err(error)) => {
-                    tracing::warn!(%error, "Could not load routine flows");
+                Ok(Err(_)) => {
+                    tracing::warn!("Could not load routine flows");
                     Err(())
                 }
                 Err(error) => {

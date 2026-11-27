@@ -239,10 +239,12 @@ impl Actor {
             }
             GateRequestPayload::UpsertRole { scope, role_id, name } => {
                 let role = self.upsert_role(scope, role_id, name).await?;
+                self.policies_changed().await;
                 Ok(GateResponse::GateRoleUpserted { role })
             }
             GateRequestPayload::DeleteRole { role_id } => {
                 self.delete_role(&role_id).await?;
+                self.policies_changed().await;
                 Ok(GateResponse::GateRoleDeleted { role_id })
             }
             GateRequestPayload::AssignRole {
@@ -252,6 +254,7 @@ impl Actor {
             } => {
                 self.change_assignment(&role_id, &agent_provider, &agent_name, true)
                     .await?;
+                self.policies_changed().await;
                 Ok(GateResponse::GateRoleAssigned {
                     role_id,
                     agent_provider,
@@ -265,6 +268,7 @@ impl Actor {
             } => {
                 self.change_assignment(&role_id, &agent_provider, &agent_name, false)
                     .await?;
+                self.policies_changed().await;
                 Ok(GateResponse::GateRoleUnassigned {
                     role_id,
                     agent_provider,
@@ -278,10 +282,12 @@ impl Actor {
                 rules,
             } => {
                 let policy = self.upsert_policy(policy_id, scope, mode, rules).await?;
+                self.policies_changed().await;
                 Ok(GateResponse::GatePolicyUpserted { policy })
             }
             GateRequestPayload::DeletePolicy { policy_id } => {
                 self.delete_policy(&policy_id).await?;
+                self.policies_changed().await;
                 Ok(GateResponse::GatePolicyDeleted { policy_id })
             }
             GateRequestPayload::ListRoles { scope } => Ok(GateResponse::GateRolesListed {
@@ -301,6 +307,11 @@ impl Actor {
                 progress: self.read_progress(&ticket_id, stage_number).await?,
             }),
         }
+    }
+
+    /// Announces that a role, an assignment or a policy changed; a send failure is ignored like every Gate event.
+    async fn policies_changed(&self) {
+        let _ = self.broadcasts.send(GateBroadcast::PoliciesChanged).await;
     }
 
     async fn upsert_role(&self, scope: RoleScope, role_id: String, name: String) -> Result<GateRole, GateError> {

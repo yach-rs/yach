@@ -1,7 +1,6 @@
 //! The chat's Workbook rail: the ticket's workbook (what the current phase writes and reads, and what has been
 //! filed), then every workbook the project defines for its tasks.
 
-use aves::bus::BusRpcContext;
 use gpui::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _,
     Styled as _, Subscription, Window, div,
@@ -12,7 +11,7 @@ use hades::documents::{
 };
 use hades::project::{Workbook, WorkbookFileRole, WorkbookLevel};
 use hades::ticket::TicketId;
-use hermes::SharedProjects;
+use hermes::{Scope, SharedProjects};
 use uuid::Uuid;
 
 use crate::application::shell::services::DomainServices;
@@ -79,7 +78,6 @@ impl WorkbookRail {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
-        let requests = self.domains.requests.clone();
         let store = self.domains.store.clone();
         let ticket_id = self.ticket.clone();
         let project_id = self.project.clone();
@@ -87,7 +85,7 @@ impl WorkbookRail {
         let spawned = self.domains.runtime.spawn(async move {
             let ticket = match setup {
                 None => None,
-                Some(setup) => Some(Self::load_ticket(&requests, &store, setup, ticket_id).await),
+                Some(setup) => Some(Self::load_ticket(&store, setup, ticket_id).await),
             };
             let project = stored_workbooks(&store, &project_id).await;
             (ticket, project)
@@ -105,29 +103,29 @@ impl WorkbookRail {
         .detach();
     }
 
-    async fn load_ticket(
-        requests: &BusRpcContext,
-        store: &SharedProjects,
-        setup: StageWorkbook,
-        ticket_id: TicketId,
-    ) -> Result<Loaded, ()> {
-        let workbook = dispatch_get_workbook_schema(
-            requests,
-            GetWorkbookSchemaInput {
-                schema_id: setup.schema_id,
-            },
-        )
-        .await
-        .map_err(|_| ())?;
+    /// The ticket workbook's schema is held by the store under the ticket; a catalog change makes it stale.
+    async fn load_ticket(store: &SharedProjects, setup: StageWorkbook, ticket_id: TicketId) -> Result<Loaded, ()> {
+        let schema_id = setup.schema_id;
+        let workbook = store
+            .query(
+                Scope::Ticket,
+                &ticket_id.0,
+                &["workbook-schema:", &schema_id.0.to_string()].concat(),
+                |requests| async move {
+                    dispatch_get_workbook_schema(&requests, GetWorkbookSchemaInput { schema_id }).await
+                },
+            )
+            .await
+            .map_err(|_| ())?;
         let entries = workbook
             .revisions
-            .into_iter()
+            .iter()
             .find(|revision| revision.revision == workbook.schema.current_revision)
-            .map(|revision| revision.entries)
+            .map(|revision| revision.entries.clone())
             .unwrap_or_default();
         let bundle = stored_bundle(store, &ticket_id).await;
         Ok(Loaded {
-            name: workbook.schema.name,
+            name: workbook.schema.name.clone(),
             entries,
             bundle,
         })

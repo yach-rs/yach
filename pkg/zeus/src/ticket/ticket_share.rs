@@ -17,7 +17,6 @@ use hades::ticket::{
     ChildSource, EntryStatus, FinishedStage, LaunchCurrentStageInput, SequenceDefinition, Ticket, TicketDetail,
     TicketError, TicketId, TicketState, dispatch_launch_current_stage,
 };
-use hades::user::{GetUserStateInput, dispatch_get_user_state};
 use hermes::Scope;
 use {
     crate::application::shell::services::DomainServices, crate::components::Button,
@@ -61,7 +60,6 @@ pub(crate) struct View {
 
 async fn read_sharing(project_id: String, ticket_id: TicketId, domains: DomainServices) -> Result<Sharing, ()> {
     let store = domains.store;
-    let requests = domains.requests;
     let sharing = store
         .query(Scope::Project, &project_id, "", |requests| {
             let project_id = project_id.clone();
@@ -74,10 +72,10 @@ async fn read_sharing(project_id: String, ticket_id: TicketId, domains: DomainSe
         ProjectSharingState::Enabling => Ok(Sharing::Enabling),
         ProjectSharingState::Enabled { domain, owner, members } => {
             let (domain, owner) = (*domain, *owner);
-            let local_user = dispatch_get_user_state(&requests, GetUserStateInput {})
-                .await
-                .ok()
-                .and_then(|output| output.state.public_id);
+            let local_user = store
+                .user_state()
+                .and_then(Result::ok)
+                .and_then(|state| state.public_id);
             let ticket_scope = uuid::Uuid::parse_str(&ticket_id.0)
                 .ok()
                 .map(|id| ShareScope::Ticket(*id.as_bytes()));

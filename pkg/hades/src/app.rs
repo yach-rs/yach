@@ -82,11 +82,6 @@ impl ProfileRoots {
         &self.cache_dir
     }
 
-    /// Returns the data root's stable identity.
-    fn data_key(&self) -> String {
-        Self::data_key_of(&self.data_dir)
-    }
-
     /// Derives a stable identity from an already-canonical data root.
     fn data_key_of(data_dir: &Path) -> String {
         blake3::hash(data_dir.as_os_str().as_encoded_bytes())
@@ -94,9 +89,9 @@ impl ProfileRoots {
             .to_string()
     }
 
-    /// Returns the disposable built-in agent repositories' parent.
+    /// Returns the built-in agent repositories' parent under durable profile data.
     pub fn agents_dir(&self) -> PathBuf {
-        self.cache_dir.join(self.data_key()).join("agents")
+        self.data_dir.join("agents")
     }
 
     /// Derives a keyring service name from an already-canonical data root.

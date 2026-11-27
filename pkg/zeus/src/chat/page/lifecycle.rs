@@ -7,9 +7,8 @@ use std::{
 use aves::bus::BusRpcContext;
 use corv::{
     DiscussConfigOption, DiscussSessionId, DiscussSessionInfo, DiscussSessionSetup, DiscussTranscriptPage,
-    GetConfigOptionsInput, GetSessionModesInput, ListProvidersInput, ListSessionsInput, LoadSessionInput,
-    NewSessionInput, RemoveSessionInput, RenameSessionInput, SetConfigOptionInput, dispatch_get_config_options,
-    dispatch_get_session_modes, dispatch_list_providers, dispatch_list_sessions, dispatch_load_session,
+    ListProvidersInput, ListSessionsInput, LoadSessionInput, NewSessionInput, RemoveSessionInput, RenameSessionInput,
+    SetConfigOptionInput, dispatch_list_providers, dispatch_list_sessions, dispatch_load_session,
     dispatch_remove_session, dispatch_rename_session, dispatch_set_config_option,
 };
 use gpui::{AppContext as _, Context, VisualContext as _, Window};
@@ -292,37 +291,22 @@ impl ChatPage {
 
     pub(super) fn load_providers(&mut self, cx: &mut Context<Self>) {
         self.providers_generation = self.providers_generation.wrapping_add(1);
-        let generation = self.providers_generation;
-        self.providers = ProviderLoad::Loading;
-        let bus = self.bus.clone();
-        let runtime = self.runtime.clone();
-        let task = runtime.spawn(async move { dispatch_list_providers(&bus, ListProvidersInput {}).await });
+        // The bridge holds the installed providers; until it has listed them, they are loading.
+        let Some(providers) = self.bridge.installed_providers() else {
+            self.providers = ProviderLoad::Loading;
+            cx.notify();
+            return;
+        };
+        self.providers = ProviderLoad::Ready(providers);
         // Choices render with bundled marks at once; registry marks appear when the cached registry is read.
-        let registry = runtime.spawn(acp_registry::load());
+        let registry = self.runtime.spawn(acp_registry::load());
         cx.spawn(async move |weak, app| {
             if registry.await.is_ok_and(|loaded| loaded.is_ok()) {
                 let _ = weak.update(app, |_, cx| cx.notify());
             }
         })
         .detach();
-        cx.spawn(async move |weak, app| {
-            let result = task.await;
-            let _ = weak.update(app, |this, cx| {
-                if this.providers_generation != generation {
-                    return;
-                }
-                this.providers = match result {
-                    Ok(Ok(output)) => ProviderLoad::Ready(output.providers),
-                    Ok(Err(error)) => ProviderLoad::Failed(Arc::new(error)),
-                    Err(error) => {
-                        tracing::error!(%error, "Provider list request task failed");
-                        return;
-                    }
-                };
-                cx.notify();
-            });
-        })
-        .detach();
+        cx.notify();
     }
 
     fn refresh_providers_for_start(&mut self, selected: Option<String>, cx: &mut Context<Self>) {
@@ -1047,11 +1031,11 @@ impl ChatPage {
             options: None,
             error: None,
         };
-        let bus = self.bus.clone();
-        let runtime = self.runtime.clone();
-        let task = runtime.spawn(async move {
-            dispatch_get_config_options(&bus, GetConfigOptionsInput { discuss_session_id: id }).await
-        });
+        // The bridge holds each session's options until the provider reports a change.
+        let bridge = self.bridge.clone();
+        let task = self
+            .runtime
+            .spawn(async move { bridge.config_options(id, false).await });
         cx.spawn(async move |weak, app| {
             if let Ok(result) = task.await {
                 let _ = weak.update(app, |this, cx| {
@@ -1072,10 +1056,10 @@ impl ChatPage {
                                 if this.agent_config_option_id != output.agent_config_option_id {
                                     this.option_selects.clear();
                                 }
-                                this.agent_config_option_id = output.agent_config_option_id;
+                                this.agent_config_option_id = output.agent_config_option_id.clone();
                                 ConfigOptionsLoad {
                                     loading: false,
-                                    options: Some(output.options),
+                                    options: Some(output.options.clone()),
                                     error: None,
                                 }
                             }
@@ -1252,6 +1236,16 @@ impl ChatPage {
         {
             self.load_modes(id, session.connection_generation, cx);
         }
+        // The provider reported an option change: the bridge dropped the held options, so they are read again.
+        if self.session_id == Some(id)
+            && self.options_session_id == Some(id)
+            && !self.options.loading
+            && self.options.options.is_some()
+            && self.options_connection_generation.is_some()
+            && !self.bridge.holds_options(id)
+        {
+            self.options.options = None;
+        }
         if self.session_id != Some(id)
             || self.options_session_id != Some(id)
             || self.options.loading
@@ -1278,6 +1272,10 @@ impl ChatPage {
     }
 
     fn load_modes(&mut self, id: DiscussSessionId, generation: u64, cx: &mut Context<Self>) {
+        // The provider reported a mode change: the bridge dropped the held modes, so they are read again.
+        if self.bridge.held_modes(id).is_none() && !self.mode_loading.contains_key(&id) {
+            self.mode_cache.remove(&id);
+        }
         if self
             .mode_cache
             .get(&id)
@@ -1287,10 +1285,10 @@ impl ChatPage {
             return;
         }
         self.mode_loading.insert(id, generation);
-        let bus = self.bus.clone();
-        let task = self.runtime.spawn(async move {
-            dispatch_get_session_modes(&bus, GetSessionModesInput { discuss_session_id: id }).await
-        });
+        let bridge = self.bridge.clone();
+        let task = self
+            .runtime
+            .spawn(async move { bridge.session_modes(id).await });
         cx.spawn(async move |weak, app| {
             let result = task.await;
             let _ = weak.update(app, |this, cx| {
@@ -1308,12 +1306,8 @@ impl ChatPage {
                     return;
                 }
                 match result {
-                    Ok(Ok(output)) => {
-                        this.mode_cache.insert(id, (generation, output.modes));
-                    }
-                    Ok(Err(error)) => {
-                        tracing::warn!(%error, %id, "Could not load session modes");
-                        this.mode_cache.insert(id, (generation, None));
+                    Ok(modes) => {
+                        this.mode_cache.insert(id, (generation, modes));
                     }
                     Err(error) => {
                         tracing::warn!(%error, %id, "Could not load session modes");
@@ -1453,7 +1447,8 @@ impl ChatPage {
             } else {
                 false
             };
-            let refreshed = dispatch_get_config_options(&bus, GetConfigOptionsInput { discuss_session_id: id }).await;
+            // A fresh read: the option was just set, and the provider's own report may not have arrived.
+            let refreshed = bridge.config_options(id, true).await;
             Ok::<_, BridgeError>((saved, refreshed, preference_failed))
         });
         cx.spawn(async move |weak, app| {
@@ -1485,8 +1480,8 @@ impl ChatPage {
                                 if this.agent_config_option_id != output.agent_config_option_id {
                                     this.option_selects.clear();
                                 }
-                                this.agent_config_option_id = output.agent_config_option_id;
-                                (Some(output.options), None)
+                                this.agent_config_option_id = output.agent_config_option_id.clone();
+                                (Some(output.options.clone()), None)
                             }
                             Err(error) => (None, Some(Arc::new(error))),
                         };

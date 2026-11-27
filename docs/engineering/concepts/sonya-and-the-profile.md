@@ -20,9 +20,7 @@ The profile is the user's own page. It shows who they are, which machines and ke
 
 ## Sonya has her own project
 
-Sonya, the chief of staff, has one conversation per scope, recorded in `sonya_scope_sessions` (migration `0085`): one application conversation, and one per project and per ticket. The application conversation defaults to **Chief of staff** and runs in the project of the same name at `<cache>/<data-key>/agents/chief-of-staff`. Only these built-in agent repositories are disposable. The durable association stays in the database by path. Bound project directories are user-chosen and are not under the cache. Project and ticket conversations run in the bound project directory. Onboarding and the ongoing application Sonya are the same conversation. The profile never uses the adopted `UserState.sonya_project_id`, which can hold an id imported from another machine.
-
-Sonya must persist anything she needs to keep (decisions, briefings, notes) through Yach MCP tools, not in the repository or in provider memory. Provider session resumption after a cache purge is not evidenced, so a reopened conversation should not be assumed to remember earlier context.
+Sonya, the chief of staff, has one conversation per scope, recorded in `sonya_scope_sessions` (migration `0085`): one application conversation, and one per project and per ticket. The application conversation defaults to **Chief of staff** and runs in the project of the same name at `<data_dir>/agents/chief-of-staff`. Built-in agent repositories are profile data, not disposable cache. Yach resolves their durable project association by path. Project and ticket conversations run in the bound project directory. Onboarding and the ongoing application Sonya are the same conversation. The profile never uses the adopted `UserState.sonya_project_id`, which can hold an id imported from another machine.
 
 Working directories, moves, and provider order are in [Ticket–Discuss integration](../architecture/ticket-discuss-integration.md#sonya-scope-conversations).
 

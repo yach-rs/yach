@@ -4,7 +4,7 @@ This folder holds the Task bus domain: project-defined task schemas, predefined 
 
 ## Rules
 
-- Bus identity is `ticket_tasks` (`TaskDomain`, `TaskRequestPayload` → `TaskResponse`, errors `TaskError`). Its only broadcast is `TaskBroadcast::TasksChanged`, relayed as `YachBroadcast::Task`.
+- Bus identity is `ticket_tasks` (`TaskDomain`, `TaskRequestPayload` → `TaskResponse`, errors `TaskError`). Its broadcasts are `TaskBroadcast::TasksChanged` (a ticket's tasks) and `TaskBroadcast::SchemasChanged` (a task schema, task list or schema attachment), relayed as `YachBroadcast::Task`.
 - Every operation is public. The domain has no sudo service and no `#[privileged]` operations. Its routes are local MCP only: `remote_operations()` in `app.rs` returns no operations for `task`.
 - `TaskFieldKind::Workbooks` holds a list of workbook ids. `getStageTask` reads the task and its phase's `globalWorkbooks` (from the stage's pinned definition in `ticket_stages`, read-only) on the actor's mailbox, then resolves off it in a spawned task: dynamic tasks resolve global and project workbooks through Project's `resolveWorkbooks` and the ticket workbook through Documents' `resolveTicketWorkbook`; list tasks resolve global workbooks only. A resolution failure returns the task without that text; it is never an error.
 - Tasks never gate anything. No gate, publication, or landing decision may read task progress, and `setTaskProgress` only communicates state.

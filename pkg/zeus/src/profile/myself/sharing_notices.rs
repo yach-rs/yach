@@ -9,17 +9,15 @@ use crate::components::Button;
 use crate::components::layout::section_header;
 use crate::labels::profile::sharing_notices as labels;
 use crate::labels::project_view;
-use hades::enclave::ReadCertificateAnchorInput;
+use crate::components::machine_row::stored_anchor;
+use hermes::GlobalUnit;
 use hades::project::{
     DismissReceivedStoryNoticeInput, ListReceivedStoryNoticesInput, ListSharingReceiptsInput, ProjectError,
     ReceivedStoryNotice, RespondToSharingInvitationInput, SharingInvitationResponse, SharingReceipt,
     SharingReceiptPhase, SharingReceiptResponseState, dispatch_dismiss_received_story_notice,
     dispatch_list_received_story_notices, dispatch_list_sharing_receipts, dispatch_respond_to_sharing_invitation,
 };
-use hades::user::{
-    GetUserStateInput, PersonalChainState, ReadPersonalChainStateInput, dispatch_get_user_state,
-    dispatch_read_personal_chain_state,
-};
+use hades::user::{PersonalChainState, ReadPersonalChainStateInput, dispatch_read_personal_chain_state};
 
 use super::{Load, MyselfEvent, MyselfPage};
 
@@ -61,13 +59,17 @@ impl MyselfPage {
         self.sharing_notices.receipts = Load::Loading;
         self.sharing_notices.stories = Load::Loading;
         self.sharing_notices.busy = None;
+        // Each list is held by the store until the chain, a project or the enclave changes.
         let domains = self.domains.clone();
         let runtime = domains.runtime.clone();
-        let requests = domains.requests.clone();
+        let store = domains.store.clone();
         let story_task = runtime.spawn(async move {
-            dispatch_list_received_story_notices(&requests, ListReceivedStoryNoticesInput {})
+            store
+                .query_global(GlobalUnit::Sharing, "stories", |requests| async move {
+                    dispatch_list_received_story_notices(&requests, ListReceivedStoryNoticesInput {}).await
+                })
                 .await
-                .map(|output| output.notices)
+                .map(|output| output.notices.clone())
         });
         cx.spawn(async move |weak, app| {
             let stories = story_task.await;
@@ -82,11 +84,14 @@ impl MyselfPage {
             });
         })
         .detach();
-        let requests = domains.requests.clone();
+        let store = domains.store.clone();
         let receipt_task = runtime.spawn(async move {
-            dispatch_list_sharing_receipts(&requests, ListSharingReceiptsInput {})
+            store
+                .query_global(GlobalUnit::Sharing, "receipts", |requests| async move {
+                    dispatch_list_sharing_receipts(&requests, ListSharingReceiptsInput {}).await
+                })
                 .await
-                .map(|result| result.receipts)
+                .map(|result| result.receipts.clone())
         });
         cx.spawn(async move |weak, app| {
             let receipts = receipt_task.await;
@@ -102,38 +107,46 @@ impl MyselfPage {
             });
         })
         .detach();
-        let requests = domains.requests.clone();
-        let enclave = domains.enclave.clone();
+        let target_user = domains
+            .store
+            .user_state()
+            .and_then(Result::ok)
+            .and_then(|state| state.public_id);
         let task = runtime.spawn(async move {
-            let chain = dispatch_read_personal_chain_state(&requests, ReadPersonalChainStateInput {}).await;
-            let user = dispatch_get_user_state(&requests, GetUserStateInput {}).await;
-            let target_user = match user {
-                Ok(state) => state.state.public_id,
-                _ => None,
-            };
-            let hosted_domain = match chain {
-                Ok(state) => match state.state {
-                    PersonalChainState::Hosted { domain, .. } => Some(domain),
+            let store = domains.store.clone();
+            let chain = store
+                .query_global(GlobalUnit::PersonalChain, "state", |requests| async move {
+                    dispatch_read_personal_chain_state(&requests, ReadPersonalChainStateInput {}).await
+                })
+                .await;
+            let hosted_domain = match chain.as_deref() {
+                Ok(output) => match &output.state {
+                    PersonalChainState::Hosted { domain, .. } => Some(domain.clone()),
                     _ => None,
                 },
                 _ => None,
             };
-            let anchor_domain = match (&enclave, hosted_domain) {
-                (_, Some(domain)) => Some(domain),
-                (Some(enclave), None) => enclave
-                    .read_certificate_anchor(ReadCertificateAnchorInput {})
-                    .await
-                    .ok()
-                    .map(|anchor| anchor.domain),
-                (None, None) => None,
+            let anchor_domain = match hosted_domain {
+                Some(domain) => Some(domain),
+                None => stored_anchor(&domains).await.ok().map(|(_, domain)| domain),
             };
             let (Some(domain), Some(target_user)) = (anchor_domain, target_user) else {
                 return None;
             };
-            dispatch_list_sharing_notices(&requests, ListSharingNoticesInput { domain, target_user })
+            let key = [
+                "notices:",
+                &project_view::key_hex(&domain.0),
+                ":",
+                &project_view::key_hex(&target_user.0),
+            ]
+            .concat();
+            store
+                .query_global(GlobalUnit::Sharing, &key, |requests| async move {
+                    dispatch_list_sharing_notices(&requests, ListSharingNoticesInput { domain, target_user }).await
+                })
                 .await
                 .ok()
-                .map(|result| result.records)
+                .map(|result| result.records.clone())
         });
         cx.spawn(async move |weak, app| {
             let notices = task.await;
@@ -188,6 +201,7 @@ impl MyselfPage {
                 page.sharing_notices.busy = None;
                 match result {
                     Ok(Ok(_)) => {
+                        page.domains.store.invalidate_global(GlobalUnit::Sharing);
                         page.refresh_sharing_notices(cx);
                     }
                     Ok(Err(ProjectError::StaleSharingResponse)) => {
@@ -291,6 +305,7 @@ impl MyselfPage {
                                             let result = task.await;
                                             let _ = weak.update(app, |page, cx| {
                                                 if matches!(result, Ok(Ok(_))) {
+                                                    page.domains.store.invalidate_global(GlobalUnit::Sharing);
                                                     page.refresh_sharing_notices(cx);
                                                 } else {
                                                     page.sharing_notices.failure = Some(SharingActionFailure::Other);

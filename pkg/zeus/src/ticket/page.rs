@@ -27,8 +27,9 @@ use hades::ticket::{
     SequenceDefinition, Ticket, TicketDetail, TicketEntry, TicketError, TicketId, TicketState,
     dispatch_launch_current_stage, dispatch_rename_stage, dispatch_rename_ticket,
 };
-use hades::user::{GetUserStateInput, dispatch_get_user_state};
-use hades::workshop::{LinkMode, ListWorkshopLinksInput, dispatch_list_workshop_links};
+use hades::user::WorkshopRoom;
+use crate::components::project_store::stored_room_links;
+use hades::workshop::LinkMode;
 use hermes::{DiscussBridge, Scope};
 use {
     super::ContinueIn, super::WorkLocation, super::canvas_host, super::review, super::strip, super::ticket_share,
@@ -575,27 +576,19 @@ impl TicketPage {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         self.sync_store(cx);
-        let requests = self.domains.requests.clone();
         let ticket_id = self.ticket_id.clone();
         let domains = self.domains.clone();
         let spawned = self.domains.runtime.spawn(async move {
             let detail = domains.store.ticket_detail(&ticket_id).await;
             let linked_context = if let Ok(detail) = &detail {
-                dispatch_list_workshop_links(
-                    &requests,
-                    ListWorkshopLinksInput {
-                        project_id: Some(detail.view.ticket.project_id.0.clone()),
-                        room: Some(hades::user::WorkshopRoom::Context),
-                    },
-                )
-                .await
-                .ok()
-                .map(|output| {
-                    output
-                        .links
-                        .iter()
-                        .any(|link| !link.detached && link.mode == LinkMode::Linked)
-                })
+                stored_room_links(&domains.store, &detail.view.ticket.project_id.0, WorkshopRoom::Context)
+                    .await
+                    .ok()
+                    .map(|links| {
+                        links
+                            .iter()
+                            .any(|link| !link.detached && link.mode == LinkMode::Linked)
+                    })
             } else {
                 None
             };
@@ -884,11 +877,14 @@ impl TicketPage {
         self.sonya_generation = self.sonya_generation.wrapping_add(1);
         let generation = self.sonya_generation;
         let requests = self.domains.requests.clone();
+        let provider = self
+            .domains
+            .store
+            .user_state()
+            .and_then(Result::ok)
+            .and_then(|state| state.first_touch.selected_provider.clone());
         let spawned = self.domains.runtime.spawn(async move {
-            let user = dispatch_get_user_state(&requests, GetUserStateInput {})
-                .await
-                .ok()?;
-            let provider = user.state.first_touch.selected_provider?;
+            let provider = provider?;
             dispatch_ensure_sonya_scope_session(
                 &requests,
                 EnsureSonyaScopeSessionInput {

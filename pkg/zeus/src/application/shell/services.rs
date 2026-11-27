@@ -53,24 +53,13 @@ pub(crate) struct DomainServices {
     pub(crate) runtime: Handle,
     pub(crate) roots: ProfileRoots,
     pub(crate) terminal_settings: watch::Receiver<Option<TerminalSettings>>,
-    /// The shared store of projects, tickets and chat sessions; every surface reads them through it.
+    /// The shared store of projects, tickets, chat sessions and the user's own state; every surface reads them
+    /// through it.
     pub(crate) store: SharedProjects,
     subscribe: Arc<dyn Fn() -> broadcast::Receiver<YachBroadcast> + Send + Sync>,
-    generation: watch::Sender<u64>,
 }
 
 impl DomainServices {
-    /// Ticks when the user's own state changes (profile, unlocks) or broadcasts were missed. Projects, tickets
-    /// and chat sessions are followed through the store, never through this.
-    pub(crate) fn generation(&self) -> watch::Receiver<u64> {
-        self.generation.subscribe()
-    }
-
-    pub(crate) fn invalidate(&self) {
-        self.generation
-            .send_modify(|value| *value = value.wrapping_add(1));
-    }
-
     /// Subscribe before an authoritative read; handle lag by rereading affected state.
     pub(crate) fn subscribe(&self) -> broadcast::Receiver<YachBroadcast> {
         (self.subscribe)()
@@ -79,7 +68,6 @@ impl DomainServices {
     #[cfg(test)]
     pub(crate) fn for_test(requests: BusRpcContext, runtime: Handle) -> Self {
         let (broadcasts, _) = broadcast::channel(16);
-        let (generation, _) = watch::channel(0);
         Self {
             project: hades::project::unavailable_test_service(),
             ticket: hades::ticket::unavailable_test_service(),
@@ -97,7 +85,6 @@ impl DomainServices {
             roots: ProfileRoots::new(Default::default(), Default::default()),
             terminal_settings: watch::channel(None).1,
             subscribe: Arc::new(move || broadcasts.subscribe()),
-            generation,
         }
     }
 }
@@ -145,7 +132,6 @@ impl UserInterfaceInputs {
             ..
         } = config_watches;
         let shell_state_writer = UserInterfaceStateWriter::new(Arc::clone(&application), &runtime);
-        let (generation, _) = watch::channel(0);
         let requests = application.harness_connection().bus_requests;
         let domains = DomainServices {
             store: SharedProjects::start(requests.clone(), runtime.clone(), application.subscribe_broadcasts()),
@@ -167,7 +153,6 @@ impl UserInterfaceInputs {
                 let application = Arc::clone(&application);
                 Arc::new(move || application.subscribe_broadcasts())
             },
-            generation,
         };
         Self {
             application,

@@ -14,15 +14,16 @@ use gpui_kit::component::{ActiveTheme as _, tooltip::Tooltip};
 use crate::application::shell::services::DomainServices;
 use crate::application::theme;
 use crate::labels::project_view as labels;
-use hades::enclave::RootStatus;
+use aves::coordination::{DomainId, MachineBound, PublicKey, SignedBody, UserId};
 use hades::enclave::{
     ReadCertificateAnchorInput, ReadCertifiedMachinesInput, ReadRootStateInput, ReadSonyaPublicKeyInput,
+    RootMechanism, RootStatus,
 };
+use hermes::GlobalUnit;
 use hades::project::canvas::ProjectCanvasAvailability;
 use hades::project::delegation::DelegationPhase;
 use hades::project::{ProjectDirtyCount, ProjectRefComparison};
 use hades::ticket::TicketDetail;
-use hades::user::{GetUserStateInput, dispatch_get_user_state};
 
 /// Independently read public certification and local Sonya key facts.
 #[derive(Default)]
@@ -32,43 +33,109 @@ pub(crate) struct CertificationFacts {
     user_key: Option<[u8; 32]>,
 }
 
+/// Certification facts as the store holds them; each part is read only after an enclave or profile change.
 pub(crate) async fn read_certification(domains: &DomainServices) -> CertificationFacts {
-    let Some(enclave) = &domains.enclave else {
-        return CertificationFacts::default();
-    };
-    let user = dispatch_get_user_state(&domains.requests, GetUserStateInput {})
-        .await
-        .ok()
-        .and_then(|result| result.state.public_id);
+    let user = domains
+        .store
+        .user_state()
+        .and_then(Result::ok)
+        .and_then(|state| state.public_id);
     let bindings = match user {
-        Some(expected_user) => enclave
-            .read_certified_machines(ReadCertifiedMachinesInput { expected_user })
+        Some(expected_user) => stored_certified_machines(domains, expected_user)
             .await
             .ok()
-            .map(|result| {
-                result
-                    .bindings
-                    .into_iter()
+            .map(|bindings| {
+                bindings
+                    .iter()
                     .map(|signed| (labels::key_hex(&signed.body.machine_key.0), signed.body.sonya_key.0))
                     .collect()
             }),
         None => None,
     };
-    let sonya = enclave
-        .read_sonya_public_key(ReadSonyaPublicKeyInput {})
-        .await
-        .ok()
-        .map(|result| result.public_key.0);
-    let user_key = enclave
-        .read_certificate_anchor(ReadCertificateAnchorInput {})
-        .await
-        .ok()
-        .map(|result| result.public_key.0);
     CertificationFacts {
         bindings,
-        sonya,
-        user_key,
+        sonya: stored_sonya_key(domains).await.ok(),
+        user_key: stored_anchor(domains)
+            .await
+            .ok()
+            .map(|(public_key, _)| public_key.0),
     }
+}
+
+/// This machine's status, held by the store until a Machine broadcast.
+pub(crate) async fn stored_machine_status(domains: &DomainServices) -> Result<MachineStatus, ()> {
+    domains
+        .store
+        .query_global(GlobalUnit::Machine, "status", |requests| async move {
+            dispatch_read_machine_status(&requests, ReadMachineStatusInput {}).await
+        })
+        .await
+        .map(|output| output.status.clone())
+        .map_err(|_| ())
+}
+
+/// Root custody and its unlock mechanisms, held by the store until an enclave broadcast.
+pub(crate) async fn stored_root_state(domains: &DomainServices) -> Result<(RootStatus, Vec<RootMechanism>), ()> {
+    let enclave = domains.enclave.clone();
+    domains
+        .store
+        .query_global(GlobalUnit::Enclave, "root", |_| async move {
+            enclave.ok_or(())?.read_root_state(ReadRootStateInput {}).await.map_err(|_| ())
+        })
+        .await
+        .map(|output| (output.status.clone(), output.mechanisms.clone()))
+}
+
+/// The user's certified machines, held by the store until an enclave or profile change.
+pub(crate) async fn stored_certified_machines(
+    domains: &DomainServices,
+    expected_user: UserId,
+) -> Result<Vec<SignedBody<MachineBound>>, ()> {
+    let enclave = domains.enclave.clone();
+    let key = ["certified:", &labels::key_hex(&expected_user.0)].concat();
+    domains
+        .store
+        .query_global(GlobalUnit::Enclave, &key, |_| async move {
+            enclave
+                .ok_or(())?
+                .read_certified_machines(ReadCertifiedMachinesInput { expected_user })
+                .await
+                .map_err(|_| ())
+        })
+        .await
+        .map(|output| output.bindings.clone())
+}
+
+/// This machine's Sonya public key, held by the store until an enclave broadcast.
+pub(crate) async fn stored_sonya_key(domains: &DomainServices) -> Result<[u8; 32], ()> {
+    let enclave = domains.enclave.clone();
+    domains
+        .store
+        .query_global(GlobalUnit::Enclave, "sonya-key", |_| async move {
+            enclave
+                .ok_or(())?
+                .read_sonya_public_key(ReadSonyaPublicKeyInput {})
+                .await
+                .map_err(|_| ())
+        })
+        .await
+        .map(|output| output.public_key.0)
+}
+
+/// The certificate trust anchor, held by the store until an enclave broadcast.
+pub(crate) async fn stored_anchor(domains: &DomainServices) -> Result<(PublicKey, DomainId), ()> {
+    let enclave = domains.enclave.clone();
+    domains
+        .store
+        .query_global(GlobalUnit::Enclave, "anchor", |_| async move {
+            enclave
+                .ok_or(())?
+                .read_certificate_anchor(ReadCertificateAnchorInput {})
+                .await
+                .map_err(|_| ())
+        })
+        .await
+        .map(|output| (output.public_key.clone(), output.domain.clone()))
 }
 
 fn certification_line(facts: &CertificationFacts, key: &str) -> &'static str {
@@ -98,18 +165,8 @@ fn sonya_line(facts: &CertificationFacts, key: &str, local: bool) -> String {
 
 /// Independent reads continue to work when a project has no local checkout.
 pub(crate) async fn read_machine_facts(domains: &DomainServices) -> (Option<MachineStatus>, Option<RootStatus>) {
-    let machine = dispatch_read_machine_status(&domains.requests, ReadMachineStatusInput {})
-        .await
-        .ok()
-        .map(|output| output.status);
-    let root = match &domains.enclave {
-        Some(enclave) => enclave
-            .read_root_state(ReadRootStateInput {})
-            .await
-            .ok()
-            .map(|output| output.status),
-        None => None,
-    };
+    let machine = stored_machine_status(domains).await.ok();
+    let root = stored_root_state(domains).await.ok().map(|(status, _)| status);
     (machine, root)
 }
 

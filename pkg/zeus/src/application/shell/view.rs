@@ -28,7 +28,7 @@ use crate::workshop::WorkshopPage;
 use hades::ticket::{ProjectId, TicketId};
 use hades::user::{Bill, BillNumber, MarkCelebrationShownInput, UserState};
 use hades::utils::error::YachError;
-use hermes::{DiscussBridge, StoreChange};
+use hermes::{DiscussBridge, StoreChange, UserUnit};
 use tokio::sync::{broadcast::error::RecvError, watch};
 use {crate::onboarding::passphrase_screen::PassphraseMode, crate::onboarding::passphrase_screen::PassphraseScreen};
 use {crate::project::page::ProjectView, crate::ticket::TicketPage};
@@ -144,7 +144,6 @@ pub(crate) struct YachUserInterface {
     pub(crate) avatar: Option<Arc<gpui::Image>>,
     pub(crate) first_skill_bill: Option<BillNumber>,
     pub(crate) celebration_project: Option<ProjectId>,
-    bill_read_generation: u64,
     pub(crate) bill_acknowledging: Option<BillNumber>,
 }
 
@@ -267,12 +266,17 @@ impl YachUserInterface {
         let surfaces: Box<dyn UserInterfaceSurfaces> = Box::new(surfaces);
         let shell = cx.new(|cx| {
             let mut shell = Self::with_services(boot_state, Arc::new(shell_state_writer), Some(chat), surfaces, cx);
+            let shell_handle = cx.weak_entity();
             let status_bar = cx.new(|cx| {
-                StatusBar::new(
+                let mut bar = StatusBar::new(
                     shell.runtime_services.domains.clone(),
                     ticket_session_inputs.0.clone(),
                     cx,
-                )
+                );
+                bar.on_open_session(move |id, window, cx| {
+                    let _ = shell_handle.update(cx, |shell, cx| shell.open_session_in_chat(id, window, cx));
+                });
+                bar
             });
             shell.status_bar = Some(status_bar);
             shell.ticket_session_inputs = Some(ticket_session_inputs);
@@ -369,34 +373,26 @@ impl YachUserInterface {
                 }
             }
         });
-        let mut gate_updates = domains
-            .as_ref()
-            .map(|domains| (domains.generation(), domains.store.subscribe()));
+        let mut gate_updates = domains.as_ref().map(|domains| domains.store.subscribe());
         let gate_update_task = cx.spawn(async move |shell, cx| {
-            let Some((updates, changes)) = gate_updates.as_mut() else {
+            let Some(changes) = gate_updates.as_mut() else {
                 return;
             };
             loop {
                 // The user's own state drives the Bills; a ticket change drives the gate commands.
-                let ticket = tokio::select! {
-                    changed = updates.changed() => {
-                        if changed.is_err() {
-                            break;
-                        }
-                        false
-                    }
-                    change = changes.recv() => match change {
-                        Ok(StoreChange::Ticket { .. } | StoreChange::Tickets | StoreChange::All)
-                        | Err(RecvError::Lagged(_)) => true,
-                        Ok(_) => continue,
-                        Err(RecvError::Closed) => break,
-                    },
+                let (ticket, user) = match changes.recv().await {
+                    Ok(StoreChange::Ticket { .. } | StoreChange::Tickets | StoreChange::All) => (true, false),
+                    Ok(StoreChange::User(UserUnit::State | UserUnit::Avatar)) => (false, true),
+                    Err(RecvError::Lagged(_)) => (true, true),
+                    Ok(_) => continue,
+                    Err(RecvError::Closed) => break,
                 };
                 if shell
                     .update(cx, |shell, cx| {
                         if ticket {
                             shell.refresh_gate_controls(cx);
-                        } else {
+                        }
+                        if user {
                             shell.refresh_bills(cx);
                         }
                         // A failure stays on screen with its message until the user retries or changes provider.
@@ -597,7 +593,6 @@ impl YachUserInterface {
             avatar: None,
             first_skill_bill: None,
             celebration_project: None,
-            bill_read_generation: 0,
             bill_acknowledging: None,
             _host_events: host_events,
             workspace_focus_handle,
@@ -606,10 +601,8 @@ impl YachUserInterface {
 
     pub(crate) fn record_domain_event(&mut self, event: BusUpdate, cx: &mut Context<Self>) {
         match event {
+            // The store follows the broadcasts itself and reloads after a lag; this only reports the stream.
             BusUpdate::Lagged(count) => {
-                if let Some(domains) = &self.runtime_services.domains {
-                    domains.invalidate();
-                }
                 let missed = match self.domain_stream_status {
                     DomainStreamStatus::Incomplete { missed } => missed,
                     _ => 0,
@@ -620,20 +613,8 @@ impl YachUserInterface {
                 cx.notify();
             }
             BusUpdate::Closed => {
-                if let Some(domains) = &self.runtime_services.domains {
-                    domains.invalidate();
-                }
                 self.domain_stream_status = DomainStreamStatus::Closed;
                 cx.notify();
-            }
-            BusUpdate::Event(event) => {
-                // Projects, tickets and chat sessions reach their surfaces through the store, each change
-                // scoped to what it names; only the user's own state is announced to everyone.
-                if matches!(*event, hades::utils::events::YachBroadcast::User(_))
-                    && let Some(domains) = &self.runtime_services.domains
-                {
-                    domains.invalidate();
-                }
             }
         }
     }
@@ -857,68 +838,52 @@ impl YachUserInterface {
         let Some(domains) = self.runtime_services.domains.clone() else {
             return;
         };
-        self.bill_read_generation = self.bill_read_generation.wrapping_add(1);
-        let generation = self.bill_read_generation;
-        let avatar_requests = domains.requests.clone();
-        let avatar_task = domains.runtime.spawn(async move {
-            hades::user::dispatch_read_local_avatar(&avatar_requests, hades::user::ReadLocalAvatarInput {}).await
-        });
-        let task = domains.runtime.spawn(async move {
-            hades::user::dispatch_get_user_state(&domains.requests, hades::user::GetUserStateInput {}).await
-        });
-        cx.spawn(async move |shell, cx| {
-            if let Ok(Ok(output)) = avatar_task.await {
-                let _ = shell.update(cx, |shell, cx| {
-                    if shell.bill_read_generation == generation {
-                        shell.avatar = output
-                            .png
-                            .map(|bytes| Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes)));
-                        cx.notify();
-                    }
-                });
-            }
-            if let Ok(Ok(output)) = task.await {
-                let _ = shell.update(cx, |shell, cx| {
-                    if shell.bill_read_generation == generation {
-                        // The persisted array is append-only; its index breaks timestamp ties.
-                        shell.first_skill_bill = output
-                            .state
-                            .bills
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, bill)| {
-                                matches!(
-                                    bill.number,
-                                    BillNumber::Bill02s | BillNumber::Bill02r | BillNumber::Bill02c
-                                )
-                            })
-                            .min_by_key(|(index, bill)| (bill.earned_at, *index))
-                            .map(|(_, bill)| bill.number);
-                        shell.pending_bills = output
-                            .state
-                            .bills
-                            .iter()
-                            .filter(|bill| !bill.celebration_shown && bill.number != BillNumber::Bill03Routines)
-                            .cloned()
-                            .collect();
-                        shell.user_state = Some(output.state);
-                        let visible = shell
-                            .user_state
-                            .as_ref()
-                            .is_some_and(UserState::workshop_visible);
-                        let unlocked = workshop_rooms(shell.user_state.as_ref());
-                        shell
-                            .overlays
-                            .update(cx, |host, cx| host.set_workshop_visible(visible, cx));
-                        if let Some(page) = shell.workshop.clone() {
-                            page.update(cx, |page, cx| page.update_access(visible, unlocked, cx));
-                        }
-                        cx.notify();
-                    }
-                });
-            }
-        })
-        .detach();
+        if let Some(Ok(avatar)) = domains.store.avatar() {
+            self.avatar = avatar
+                .as_ref()
+                .clone()
+                .map(|bytes| Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes)));
+        }
+        // A Bill being acknowledged stays hidden until the store holds its acknowledgement.
+        let Some(Ok(state)) = domains.store.user_state() else {
+            cx.notify();
+            return;
+        };
+        // The persisted array is append-only; its index breaks timestamp ties.
+        self.first_skill_bill = state
+            .bills
+            .iter()
+            .enumerate()
+            .filter(|(_, bill)| {
+                matches!(
+                    bill.number,
+                    BillNumber::Bill02s | BillNumber::Bill02r | BillNumber::Bill02c
+                )
+            })
+            .min_by_key(|(index, bill)| (bill.earned_at, *index))
+            .map(|(_, bill)| bill.number);
+        self.pending_bills = state
+            .bills
+            .iter()
+            .filter(|bill| {
+                !bill.celebration_shown
+                    && bill.number != BillNumber::Bill03Routines
+                    && self.bill_acknowledging != Some(bill.number)
+            })
+            .cloned()
+            .collect();
+        self.user_state = Some(state.as_ref().clone());
+        let visible = self
+            .user_state
+            .as_ref()
+            .is_some_and(UserState::workshop_visible);
+        let unlocked = workshop_rooms(self.user_state.as_ref());
+        self.overlays
+            .update(cx, |host, cx| host.set_workshop_visible(visible, cx));
+        if let Some(page) = self.workshop.clone() {
+            page.update(cx, |page, cx| page.update_access(visible, unlocked, cx));
+        }
+        cx.notify();
     }
 
     fn acknowledge_bill(&mut self, number: BillNumber, cx: &mut Context<Self>) {
@@ -926,7 +891,6 @@ impl YachUserInterface {
             return;
         };
         self.bill_acknowledging = Some(number);
-        self.bill_read_generation = self.bill_read_generation.wrapping_add(1);
         let service = domains.user.clone();
         let task = domains.runtime.spawn(async move {
             service

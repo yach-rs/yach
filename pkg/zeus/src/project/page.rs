@@ -4,7 +4,7 @@ use aves::machine::MachineStatus;
 use corv::SessionLaunchConfig;
 use gpui::{
     AnyElement, AsyncWindowContext, Context, ElementId, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Render, Styled as _, Subscription, Task, Window, div, prelude::*,
+    IntoElement, KeyDownEvent, ParentElement as _, Render, Styled as _, Subscription, Window, div, prelude::*,
     px,
 };
 use gpui_kit::component::{
@@ -31,8 +31,8 @@ use hades::project::{
     dispatch_open_execution_record, dispatch_set_project_ticket_order,
 };
 use hades::ticket::{CloseReason, ProjectId, Ticket, TicketDetail, TicketId, TicketReadView, TicketState};
-use hades::user::{GetUserStateInput, MarkViewVisitedInput, UserState, ViewKey, WorkshopRoom, dispatch_get_user_state};
-use hermes::Scope;
+use hades::user::{MarkViewVisitedInput, UserState, ViewKey, WorkshopRoom};
+use hermes::{Scope, UserUnit};
 use {
     crate::application::shell::services::DomainServices, crate::application::theme, crate::chat::EmbeddedChatInputs,
     crate::commands::CommandContext, crate::components::Button, crate::components::Destination,
@@ -191,7 +191,6 @@ pub(crate) struct ProjectView {
     pub(crate) store_context: Option<Arc<ProjectCanvasContext>>,
     user: Option<UserState>,
     user_failed: bool,
-    user_generation: u64,
     tab: ProjectTab,
     pending_tab: Option<ProjectTab>,
     chat_inputs: Option<EmbeddedChatInputs>,
@@ -216,7 +215,7 @@ pub(crate) struct ProjectView {
     sonya_session: Option<corv::DiscussSessionId>,
     open_sonya_when_ready: bool,
     _workshop_entry_events: Subscription,
-    _watch: Task<()>,
+    _watch: Option<Subscription>,
 }
 
 impl EventEmitter<ProjectViewEvent> for ProjectView {}
@@ -256,17 +255,7 @@ impl ProjectView {
     ) -> Self {
         // The user's own state decides which tabs are unlocked; everything about the project comes through
         // the store's unit for it.
-        let mut updates = domains.generation();
-        let watch = cx.spawn(async move |weak, cx| {
-            while updates.changed().await.is_ok() {
-                if weak
-                    .update(cx, |view: &mut Self, cx| view.refresh_user(cx))
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
+        let watch = ProjectStore::watch_user(UserUnit::State, cx, |view: &mut Self, cx| view.refresh_user(cx));
         // Now is an agent-written canvas; Changes ends with Yach's own change map.
         let canvases = [
             ProjectCanvasSource::Script {
@@ -362,7 +351,6 @@ impl ProjectView {
             store_context: None,
             user: None,
             user_failed: false,
-            user_generation: 0,
             tab: ProjectTab::Changes,
             pending_tab: None,
             chat_inputs,
@@ -642,49 +630,34 @@ impl ProjectView {
     }
 
     pub(crate) fn refresh_user(&mut self, cx: &mut Context<Self>) {
-        self.user_generation = self.user_generation.wrapping_add(1);
-        let generation = self.user_generation;
-        let requests = self.domains.requests.clone();
-        let task = self
-            .domains
-            .runtime
-            .spawn(async move { dispatch_get_user_state(&requests, GetUserStateInput {}).await });
-        cx.spawn(async move |weak, cx| {
-            let result = task.await;
-            let _ = weak.update(cx, |view, cx| {
-                if view.user_generation != generation {
-                    return;
-                }
-                match result {
-                    Ok(Ok(output)) => {
-                        let provider = output.state.first_touch.selected_provider.clone();
-                        view.user = Some(output.state);
-                        view.user_failed = false;
-                        if provider != view.manage_provider {
-                            if let Some(provider) = provider {
-                                view.bind_manage_provider(provider, cx);
-                            } else {
-                                view.manage_generation = view.manage_generation.wrapping_add(1);
-                                view.manage_provider = None;
-                                if let Some(bar) = &view.sonya_bar {
-                                    bar.update(cx, |bar, cx| bar.bind(None, cx));
-                                }
-                                view.manage_chat = None;
-                                view.manage_chat_events = None;
-                                view.manage_loading = false;
-                                view.manage_failed = false;
-                            }
+        match self.domains.store.user_state() {
+            None => return,
+            Some(Err(())) => self.user_failed = true,
+            Some(Ok(state)) => {
+                let provider = state.first_touch.selected_provider.clone();
+                self.user = Some(state.as_ref().clone());
+                self.user_failed = false;
+                if provider != self.manage_provider {
+                    if let Some(provider) = provider {
+                        self.bind_manage_provider(provider, cx);
+                    } else {
+                        self.manage_generation = self.manage_generation.wrapping_add(1);
+                        self.manage_provider = None;
+                        if let Some(bar) = &self.sonya_bar {
+                            bar.update(cx, |bar, cx| bar.bind(None, cx));
                         }
-                        if let Some(tab) = view.pending_tab.take() {
-                            view.select_tab(tab, cx);
-                        }
+                        self.manage_chat = None;
+                        self.manage_chat_events = None;
+                        self.manage_loading = false;
+                        self.manage_failed = false;
                     }
-                    _ => view.user_failed = true,
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+                if let Some(tab) = self.pending_tab.take() {
+                    self.select_tab(tab, cx);
+                }
+            }
+        }
+        cx.notify();
     }
 
     /// Moves `step` tabs along, skipping locked ones (Ctrl+Tab, Ctrl+Shift+Tab).
@@ -711,18 +684,13 @@ impl ProjectView {
                 return;
             }
             if !user.visited_views.contains(&key) {
+                // The store announces the visit once it is recorded.
                 let service = self.domains.user.clone();
-                let task = self.domains.runtime.spawn(async move {
-                    service
+                self.domains.runtime.spawn(async move {
+                    let _ = service
                         .mark_view_visited(MarkViewVisitedInput { view: key })
-                        .await
+                        .await;
                 });
-                cx.spawn(async move |weak, cx| {
-                    if matches!(task.await, Ok(Ok(_))) {
-                        let _ = weak.update(cx, |view, cx| view.refresh_user(cx));
-                    }
-                })
-                .detach();
             }
         }
         self.records = None;

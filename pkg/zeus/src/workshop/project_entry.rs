@@ -4,13 +4,15 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, button::ButtonVari
 use hades::user::{UserState, WorkshopRoom};
 use hades::utils::events::YachBroadcast;
 use hades::workshop::{
-    CopyWorkInput, GetLinkedPublicationPinInput, LinkMode, LinkRow, LinkWorkInput, ListLinkedStageDefinitionsInput,
-    ListWorkshopLinksInput, ListWorkshopWorkInput, WorkItemRow, dispatch_get_linked_publication_pin,
-    dispatch_list_linked_stage_definitions, dispatch_list_workshop_links, dispatch_list_workshop_work,
+    CopyWorkInput, LinkMode, LinkRow, LinkWorkInput, ListWorkshopWorkInput, WorkItemRow, dispatch_list_workshop_work,
 };
 use {
-    crate::application::shell::services::DomainServices, crate::components::Button, crate::labels::workshop as labels,
+    crate::application::shell::services::DomainServices, crate::components::Button,
+    crate::components::project_store::stored_linked_sets, crate::components::project_store::stored_publication_pin,
+    crate::components::project_store::room_key, crate::components::project_store::stored_room_links,
+    crate::labels::workshop as labels,
 };
+use hermes::GlobalUnit;
 
 const ROOMS: [(WorkshopRoom, &str, &str); 4] = [
     (WorkshopRoom::Stages, "stages", labels::STAGES),
@@ -159,43 +161,19 @@ impl ProjectEntry {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
-        let requests = self.domains.requests.clone();
+        let store = self.domains.store.clone();
         let project_id = self.project_id.clone();
         let task = self.domains.runtime.spawn(async move {
-            let stages = dispatch_list_linked_stage_definitions(
-                &requests,
-                ListLinkedStageDefinitionsInput {
-                    project_id: project_id.clone(),
-                },
-            )
-            .await
-            .map(|output| output.definitions.len())
-            .map_err(|_| ());
-            let publication = dispatch_get_linked_publication_pin(
-                &requests,
-                GetLinkedPublicationPinInput {
-                    project_id: project_id.clone(),
-                },
-            )
-            .await
-            .map(|output| {
-                output
-                    .pin
-                    .map(|pin| (pin.work_item_id.to_string(), pin.revision))
-            })
-            .map_err(|_| ());
+            let stages = stored_linked_sets(&store, &project_id)
+                .await
+                .map(|sets| sets.iter().map(|set| set.stages.len()).sum::<usize>());
+            let publication = stored_publication_pin(&store, &project_id)
+                .await
+                .map(|pin| pin.map(|pin| (pin.work_item_id.to_string(), pin.revision)));
             let mut result = Vec::new();
             for (room, _, _) in ROOMS {
-                let links = match dispatch_list_workshop_links(
-                    &requests,
-                    ListWorkshopLinksInput {
-                        project_id: Some(project_id.clone()),
-                        room: Some(room),
-                    },
-                )
-                .await
-                {
-                    Ok(output) => output.links,
+                let links = match stored_room_links(&store, &project_id, room).await {
+                    Ok(links) => links,
                     Err(_) => return (Err(()), (stages, publication)),
                 };
                 result.push((room, links));
@@ -236,11 +214,14 @@ impl ProjectEntry {
             cx.notify();
             return;
         }
-        let requests = self.domains.requests.clone();
+        let store = self.domains.store.clone();
         let task = self.domains.runtime.spawn(async move {
-            dispatch_list_workshop_work(&requests, ListWorkshopWorkInput { room: Some(room) })
+            store
+                .query_global(GlobalUnit::Workshop, &["work:", room_key(room)].concat(), |requests| async move {
+                    dispatch_list_workshop_work(&requests, ListWorkshopWorkInput { room: Some(room) }).await
+                })
                 .await
-                .map(|output| output.items)
+                .map(|output| output.items.clone())
                 .map_err(|_| ())
         });
         cx.spawn(async move |weak, cx| {

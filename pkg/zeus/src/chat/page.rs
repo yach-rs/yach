@@ -1225,7 +1225,7 @@ impl ChatPage {
             } else if let Some(generation) = restored_generation {
                 composer.admit_agent_generation(generation, cx);
             }
-            composer.set_domains(workshop_domains);
+            composer.set_domains(workshop_domains, cx);
             composer.set_leading(vec![agent_menu, model_menu]);
             composer
         });
@@ -1334,15 +1334,8 @@ impl ChatPage {
         let provider_names_changed = self.observed_provider_names != runtime_provider_names;
         changed |= provider_names_changed;
         self.observed_provider_names = runtime_provider_names.clone();
-        let has_unlisted_provider = match &self.providers {
-            ProviderLoad::Ready(providers) => runtime_provider_names.iter().any(|name| {
-                !providers
-                    .iter()
-                    .any(|provider| provider.provider_name == *name)
-            }),
-            ProviderLoad::Loading | ProviderLoad::Failed(_) => !runtime_provider_names.is_empty(),
-        };
-        if provider_names_changed && has_unlisted_provider && !self.selecting_provider {
+        // The bridge holds the installed providers; a change to them, or their first listing, is taken here.
+        if (provider_names_changed || !matches!(self.providers, ProviderLoad::Ready(_))) && !self.selecting_provider {
             self.load_providers(cx);
         }
         if let Some(id) = self.session_id {

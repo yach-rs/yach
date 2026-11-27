@@ -21,7 +21,7 @@ references:
   - pkg/hades/src/app.rs
 ---
 
-Yach keeps one SQLite database per data directory, `<data_dir>/yach.db`, shared by every Yach-owned domain through a path-keyed cache. The data root defaults to `<OS data dir>/me.yach` and is overridden by `--data-dir`. Configuration (Config sections) stays under the configuration root, and disposable cache content lives under `<cache_dir>/<data-key>/`, where `<data-key>` is a blake3 hash of the canonical data root. The Aves database helpers (`connect_database`, `MigrationRunner`, `maintain_database`) are reused unchanged.
+Yach keeps one SQLite database per data directory, `<data_dir>/yach.db`, shared by every Yach-owned domain through a path-keyed cache. The data root defaults to `<OS data dir>/me.yach` and is overridden by `--data-dir`. Configuration (Config sections) stays under the configuration root. Built-in agent repositories live under `<data_dir>/agents`, outside the cache root. The Aves database helpers (`connect_database`, `MigrationRunner`, `maintain_database`) are reused unchanged.
 
 ## Migration queue
 

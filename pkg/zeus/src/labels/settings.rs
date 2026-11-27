@@ -39,6 +39,15 @@ pub(crate) const DISCARDED_RECORD_RETENTION_UNIT: &str = "days";
 pub(crate) const RECORD_RETENTION_LOADING: &str = "Loading discarded-record retention…";
 pub(crate) const RECORD_RETENTION_LOAD_FAILED: &str = "Discarded-record retention could not be loaded.";
 pub(crate) const RECORD_RETENTION_INVALID: &str = "Enter a whole number from 0 to 4,294,967,295.";
+pub(crate) const EXECUTION_FOLDER: &str = "Phase workspaces folder";
+pub(crate) const EXECUTION_FOLDER_HINT: &str =
+    "Where phases that run in their own workspace are created. Applies after Yach restarts; phases already running keep their folder.";
+pub(crate) const EXECUTION_FOLDER_CHOOSE: &str = "Choose folder";
+pub(crate) const EXECUTION_FOLDER_DEFAULT: &str = "Use default";
+pub(crate) const EXECUTION_FOLDER_LOADING: &str = "Loading the phase workspaces folder…";
+pub(crate) const EXECUTION_FOLDER_LOAD_FAILED: &str = "The phase workspaces folder could not be loaded.";
+pub(crate) const EXECUTION_FOLDER_RELATIVE: &str = "Enter an absolute folder path.";
+pub(crate) const EXECUTION_FOLDER_SAVED: &str = "Saved. Restart Yach to use this folder.";
 pub(crate) const COLOR_THEME: &str = "Color theme";
 pub(crate) const TYPOGRAPHY: &str = "Typography";
 pub(crate) const THEME_KIT_DARK: &str = "Kit Dark";
@@ -83,6 +92,10 @@ pub(crate) fn flow_retention_save_failed(error: &str) -> String {
 
 pub(crate) fn record_retention_save_failed(error: &str) -> String {
     format!("Discarded-record retention could not be saved: {error}")
+}
+
+pub(crate) fn execution_folder_save_failed(error: &str) -> String {
+    format!("The phase workspaces folder could not be saved: {error}")
 }
 
 pub(crate) fn unavailable_fonts(families: &[&str]) -> String {

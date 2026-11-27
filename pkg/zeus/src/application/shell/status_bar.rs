@@ -1,6 +1,8 @@
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use aves::machine::MachineStatus;
-use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
-use corv::{ListSessionsInput, dispatch_list_sessions};
+use corv::{DiscussSessionId, ListSessionsInput, dispatch_list_sessions};
 use gpui::{
     App, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
@@ -13,10 +15,11 @@ use crate::chat::{ChatPage, SessionConnection, ShownSession};
 use crate::components::layout::PAGE_PADDING;
 use crate::labels::{status_bar as labels, tickets_ui as ticket_labels};
 use crate::utils::bus_watch::watch_bridge_with;
-use hades::enclave::{ReadRootStateInput, RootStatus};
-use hades::project::{ListSonyaScopeSessionsInput, ProjectMachineKind, dispatch_list_sonya_scope_sessions};
+use crate::components::machine_row::{stored_machine_status, stored_root_state};
+use hades::enclave::RootStatus;
+use hades::project::ProjectMachineKind;
 use hades::ticket::{EntryStatus, SequenceDefinition, TicketState};
-use hermes::DiscussBridge;
+use hermes::{DiscussBridge, SessionSnapshot};
 use {
     crate::components::marks::MARK_LEGEND_ORDER, crate::components::marks::MarkState,
     crate::components::marks::entry_mark_state, crate::components::marks::legend_entry,
@@ -25,7 +28,7 @@ use {
 
 use super::services::DomainServices;
 use crate::components::project_store::ProjectStore;
-use hermes::{Scope, StoredTicket};
+use hermes::{GlobalUnit, Scope, StoredTicket};
 
 /// Eleven 12px cells with 2px gaps occupy 152px, matching the reference strip.
 const MAX_STAGE_CELLS: usize = 11;
@@ -64,10 +67,19 @@ impl StageCell {
     }
 }
 
-struct AgentFacts {
-    sonya_working: bool,
-    sessions: usize,
+/// What one agent session is doing now, as the Discuss bridge holds it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AgentActivity {
+    /// A permission or a question waits for the user.
+    NeedsYou,
+    /// A turn is in progress.
+    Working,
+    /// The session's own agent is done; this many of its subagents still work.
+    Subagents(usize),
 }
+
+/// Opens a session in Chat; supplied by the shell, which owns the Chat page.
+type OpenSession = Rc<dyn Fn(DiscussSessionId, &mut Window, &mut App)>;
 
 struct MachineFacts {
     name: String,
@@ -85,8 +97,8 @@ enum IdentityFact {
 
 struct StatusFacts {
     stages: Fact<Vec<StageCell>>,
-    agents: Fact<AgentFacts>,
-    harness: Fact<Vec<String>>,
+    /// Session names for the agents group's tooltip.
+    names: Fact<HashMap<DiscussSessionId, String>>,
     machines: Fact<MachineFacts>,
     identity: Fact<IdentityFact>,
 }
@@ -95,8 +107,7 @@ impl Default for StatusFacts {
     fn default() -> Self {
         Self {
             stages: Fact::Unavailable,
-            agents: Fact::Unavailable,
-            harness: Fact::Unavailable,
+            names: Fact::Unavailable,
             machines: Fact::Unavailable,
             identity: Fact::Unavailable,
         }
@@ -113,6 +124,9 @@ pub(crate) struct StatusBar {
     generation: u64,
     /// Last seen bridge activity digest; streamed content alone does not change it.
     activity: Option<u64>,
+    /// Every session that needs the user, is working or has subagents working, in creation order.
+    agents: Result<Vec<(DiscussSessionId, AgentActivity)>, ()>,
+    open_session: Option<OpenSession>,
     /// The project the current page is about; its path and branch lead the right-hand groups.
     project: Option<String>,
     /// The open Chat page, whose shown session's harness and ID join the right-hand groups.
@@ -124,12 +138,13 @@ pub(crate) struct StatusBar {
     _sessions_watch: Option<Subscription>,
     _project_watch: Option<Subscription>,
     _tickets_watch: Option<Subscription>,
+    _machine_watches: [Option<Subscription>; 2],
     _bridge_watch: Task<()>,
 }
 
 impl StatusBar {
     pub(crate) fn new(domains: Option<DomainServices>, bridge: DiscussBridge, cx: &mut Context<Self>) -> Self {
-        // The working-agents count comes from the store's chat sessions.
+        // The agents group's session names come from the store's chat sessions.
         let sessions_watch = ProjectStore::watch_sessions(cx, |view: &mut Self, cx| view.refresh(cx));
         let bridge_watch = watch_bridge_with(&bridge, cx, |view: &mut Self, cx| view.bridge_changed(cx));
         let project_watch =
@@ -144,6 +159,8 @@ impl StatusBar {
             dirty: false,
             generation: 0,
             activity: None,
+            agents: Ok(Vec::new()),
+            open_session: None,
             project: None,
             chat: None,
             shown_session: None,
@@ -152,10 +169,29 @@ impl StatusBar {
             _sessions_watch: sessions_watch,
             _project_watch: project_watch,
             _tickets_watch: tickets_watch,
+            // The machine and identity groups come from the store's machine and enclave units.
+            _machine_watches: [
+                ProjectStore::watch_global(GlobalUnit::Machine, cx, |view: &mut Self, cx| view.refresh(cx)),
+                ProjectStore::watch_global(GlobalUnit::Enclave, cx, |view: &mut Self, cx| view.refresh(cx)),
+            ],
             _bridge_watch: bridge_watch,
         };
+        view.take_agents();
         view.refresh(cx);
         view
+    }
+
+    /// Lets a click on the agents group open a session in Chat.
+    pub(crate) fn on_open_session(&mut self, open: impl Fn(DiscussSessionId, &mut Window, &mut App) + 'static) {
+        self.open_session = Some(Rc::new(open));
+    }
+
+    /// Takes what each session is doing from the bridge.
+    fn take_agents(&mut self) {
+        self.agents = self
+            .bridge
+            .read_snapshot(|snapshot| agent_activity(&snapshot.sessions))
+            .map_err(|_| ());
     }
 
     /// Shows the current page's project, or none; watches its identity so a branch change redraws.
@@ -210,13 +246,92 @@ impl StatusBar {
         )
     }
 
-    /// Re-reads only when a session starts, stops or changes activity, never per streamed chunk.
+    /// Updates the agents group when a session starts, stops or changes activity, never per streamed chunk.
     fn bridge_changed(&mut self, cx: &mut Context<Self>) {
         let activity = self.bridge.activity().ok();
         if activity != self.activity {
             self.activity = activity;
-            self.refresh(cx);
+            self.take_agents();
+            cx.notify();
         }
+    }
+
+    /// The agents group: a count per activity, each opening the oldest such session; idle when none.
+    fn agents_group(&self, cx: &App) -> Stateful<Div> {
+        let entries = match &self.agents {
+            Ok(entries) if !entries.is_empty() => entries,
+            Ok(_) => return labelled_group("status-agents", labels::AGENTS_IDLE, idle_dot(cx), cx),
+            Err(()) => {
+                return labelled_group(
+                    "status-agents",
+                    labels::AGENTS_UNAVAILABLE,
+                    dot(MarkState::Unavailable, cx),
+                    cx,
+                );
+            }
+        };
+        let names = match &self.facts.names {
+            Fact::Available(names) => Some(names),
+            Fact::Unavailable => None,
+        };
+        let lines = entries
+            .iter()
+            .map(|(id, activity)| {
+                let name = names
+                    .and_then(|names| names.get(id))
+                    .cloned()
+                    .unwrap_or_else(|| labels::unnamed_session(&id.to_string()));
+                labels::agent_line(&name, &activity_text(*activity))
+            })
+            .collect::<Vec<_>>();
+        let theme = cx.theme();
+        let kinds = [
+            ("status-agents-needs-you", theme.yellow, AgentActivity::NeedsYou),
+            ("status-agents-working", theme.cyan, AgentActivity::Working),
+            ("status-agents-subagents", theme.magenta, AgentActivity::Subagents(0)),
+        ];
+        let mut group = group("status-agents", labels::agent_summary(&lines)).flex_shrink_1();
+        for (id, color, kind) in kinds {
+            let matching = entries
+                .iter()
+                .filter(|(_, activity)| same_kind(*activity, kind))
+                .collect::<Vec<_>>();
+            let Some((first, _)) = matching.first() else {
+                continue;
+            };
+            let text = match kind {
+                AgentActivity::NeedsYou => labels::needs_you(matching.len()),
+                AgentActivity::Working => labels::working(matching.len()),
+                AgentActivity::Subagents(_) => labels::subagents(
+                    matching
+                        .iter()
+                        .map(|(_, activity)| match activity {
+                            AgentActivity::Subagents(count) => *count,
+                            _ => 0,
+                        })
+                        .sum(),
+                ),
+            };
+            let open = self.open_session.clone();
+            let session = *first;
+            group = group.child(
+                div()
+                    .id(id)
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .flex_none()
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| {
+                        if let Some(open) = &open {
+                            open(session, window, cx);
+                        }
+                    })
+                    .child(div().size(px(8.0)).rounded_full().flex_none().bg(color))
+                    .child(div().text_color(cx.theme().foreground).child(text)),
+            );
+        }
+        group
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -230,9 +345,8 @@ impl StatusBar {
         self.generation = self.generation.wrapping_add(1);
         self.reading = true;
         let generation = self.generation;
-        let bridge = self.bridge.clone();
         let runtime = domains.runtime.clone();
-        let task = runtime.spawn(async move { read_facts(&domains, &bridge).await });
+        let task = runtime.spawn(async move { read_facts(&domains).await });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |view, cx| {
@@ -268,6 +382,62 @@ fn group(id: &'static str, summary: String) -> Stateful<Div> {
         .flex_none()
         .min_w_0()
         .overflow_hidden()
+}
+
+/// A hollow muted point: nothing is going on.
+fn idle_dot(cx: &App) -> Div {
+    div()
+        .size(px(8.0))
+        .rounded_full()
+        .flex_none()
+        .border_1()
+        .border_color(cx.theme().muted_foreground)
+}
+
+fn labelled_group(id: &'static str, label: &'static str, mark: Div, cx: &App) -> Stateful<Div> {
+    group(id, label.to_owned())
+        .flex_none()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(mark)
+                .child(div().text_color(cx.theme().foreground).child(label)),
+        )
+}
+
+fn same_kind(left: AgentActivity, right: AgentActivity) -> bool {
+    std::mem::discriminant(&left) == std::mem::discriminant(&right)
+}
+
+fn activity_text(activity: AgentActivity) -> String {
+    match activity {
+        AgentActivity::NeedsYou => labels::NEEDS_YOU.to_owned(),
+        AgentActivity::Working => labels::WORKING.to_owned(),
+        AgentActivity::Subagents(count) => labels::subagents(count),
+    }
+}
+
+/// What each live session is doing; sessions that are idle, failed or inspectors are left out.
+fn agent_activity(sessions: &[&SessionSnapshot]) -> Vec<(DiscussSessionId, AgentActivity)> {
+    sessions
+        .iter()
+        .filter(|session| !session.is_inspector && !session.connection_failed())
+        .filter_map(|session| {
+            let activity = if !session.pending.is_empty() {
+                AgentActivity::NeedsYou
+            } else if session.turn_active {
+                AgentActivity::Working
+            } else {
+                match session.live_subagents() {
+                    0 => return None,
+                    count => AgentActivity::Subagents(count),
+                }
+            };
+            Some((session.id, activity))
+        })
+        .collect()
 }
 
 fn divider(cx: &App) -> Div {
@@ -345,50 +515,7 @@ impl Render for StatusBar {
             bar = bar.child(legend_entry(dot(state, cx), label));
         }
 
-        let (sonya, agent_state, sessions) = match &self.facts.agents {
-            Fact::Available(facts) => (
-                if facts.sonya_working {
-                    labels::SONYA_WORKING
-                } else {
-                    labels::SONYA_IDLE
-                },
-                if facts.sonya_working {
-                    MarkState::Running
-                } else {
-                    MarkState::Waiting
-                },
-                Some(labels::sessions(facts.sessions)),
-            ),
-            Fact::Unavailable => (labels::AGENTS_UNAVAILABLE, MarkState::Unavailable, None),
-        };
-        let harness = match &self.facts.harness {
-            Fact::Available(names) => labels::harnesses(&names.iter().map(String::as_str).collect::<Vec<_>>()),
-            Fact::Unavailable => labels::HARNESS_UNAVAILABLE.to_owned(),
-        };
-        let mut agent_parts = vec![sonya];
-        if let Some(value) = sessions.as_deref() {
-            agent_parts.push(value);
-        }
-        if !harness.is_empty() {
-            agent_parts.push(harness.as_str());
-        }
-        let mut agents = group("status-agents", labels::harnesses(&agent_parts))
-            .flex_shrink_1()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .flex_none()
-                    .child(dot(agent_state, cx))
-                    .child(div().text_color(cx.theme().foreground).child(sonya)),
-            );
-        if let Some(count) = sessions {
-            agents = agents.child(div().min_w_0().truncate().child(count));
-        }
-        if !harness.is_empty() {
-            agents = agents.child(div().min_w_0().truncate().child(mono_text(harness)));
-        }
+        let agents = self.agents_group(cx);
 
         let (machine_name, machine_state, peer_text) = match &self.facts.machines {
             Fact::Available(facts) => (
@@ -506,8 +633,8 @@ impl Render for StatusBar {
     }
 }
 
-/// Projects, tickets and chat sessions come from the store; machine and identity facts are read here.
-async fn read_facts(domains: &DomainServices, bridge: &DiscussBridge) -> StatusFacts {
+/// Projects, tickets, session names, the machine and the identity all come from the store.
+async fn read_facts(domains: &DomainServices) -> StatusFacts {
     let tickets = domains
         .store
         .tickets()
@@ -530,36 +657,19 @@ async fn read_facts(domains: &DomainServices, bridge: &DiscussBridge) -> StatusF
         .as_ref()
         .map_or(Fact::Unavailable, |tickets| Fact::Available(stage_cells(tickets)));
     let machines = read_machines(domains, tickets.as_deref()).await;
-    let agents = read_agents(domains).await;
-    let identity = match &domains.enclave {
-        Some(enclave) => match enclave.read_root_state(ReadRootStateInput {}).await {
-            Ok(output) => Fact::Available(match output.status {
-                RootStatus::Unlocked { .. } => IdentityFact::Unlocked,
-                RootStatus::Locked { .. } => IdentityFact::Locked,
-                RootStatus::Plaintext { .. } => IdentityFact::Plaintext,
-                RootStatus::Rootless => IdentityFact::Rootless,
-            }),
-            Err(_) => Fact::Unavailable,
-        },
-        None => Fact::Unavailable,
-    };
-    let harness = match bridge.snapshot() {
-        Ok(snapshot) => {
-            let mut names: Vec<_> = snapshot
-                .providers
-                .into_iter()
-                .map(|provider| provider.provider_name)
-                .collect();
-            names.sort();
-            names.dedup();
-            Fact::Available(names)
-        }
-        Err(_) => Fact::Unavailable,
+    let names = read_session_names(domains).await;
+    let identity = match stored_root_state(domains).await {
+        Ok((status, _)) => Fact::Available(match status {
+            RootStatus::Unlocked { .. } => IdentityFact::Unlocked,
+            RootStatus::Locked { .. } => IdentityFact::Locked,
+            RootStatus::Plaintext { .. } => IdentityFact::Plaintext,
+            RootStatus::Rootless => IdentityFact::Rootless,
+        }),
+        Err(()) => Fact::Unavailable,
     };
     StatusFacts {
         stages,
-        agents,
-        harness,
+        names,
         machines,
         identity,
     }
@@ -590,7 +700,8 @@ fn stage_cells(tickets: &[StoredTicket]) -> Vec<StageCell> {
     cells
 }
 
-async fn read_agents(domains: &DomainServices) -> Fact<AgentFacts> {
+/// Each session's shown name: its title, else its session name.
+async fn read_session_names(domains: &DomainServices) -> Fact<HashMap<DiscussSessionId, String>> {
     let Ok(sessions) = domains
         .store
         .query(Scope::Sessions, "", "", |requests| async move {
@@ -600,46 +711,36 @@ async fn read_agents(domains: &DomainServices) -> Fact<AgentFacts> {
     else {
         return Fact::Unavailable;
     };
-    let Ok(linked) = domains
-        .store
-        .query(Scope::Sessions, "", "", |requests| async move {
-            dispatch_list_sonya_scope_sessions(&requests, ListSonyaScopeSessionsInput {}).await
-        })
-        .await
-    else {
-        return Fact::Unavailable;
-    };
-    let active: Vec<_> = sessions
-        .sessions
-        .iter()
-        .filter(|session| session.active_turn)
-        .collect();
-    let sonya_working = active.iter().any(|session| {
-        linked
+    Fact::Available(
+        sessions
             .sessions
             .iter()
-            .any(|association| association.session_id == session.discuss_session_id)
-    });
-    Fact::Available(AgentFacts {
-        sonya_working,
-        sessions: active.len(),
-    })
+            .map(|session| {
+                let name = session
+                    .display_title
+                    .clone()
+                    .filter(|title| !title.is_empty())
+                    .unwrap_or_else(|| session.session_name.clone());
+                (session.discuss_session_id, name)
+            })
+            .collect(),
+    )
 }
 
 async fn read_machines(domains: &DomainServices, tickets: Option<&[StoredTicket]>) -> Fact<MachineFacts> {
-    let Ok(output) = dispatch_read_machine_status(&domains.requests, ReadMachineStatusInput {}).await else {
+    let Ok(status) = stored_machine_status(domains).await else {
         return Fact::Unavailable;
     };
     let Some(tickets) = tickets else {
         return Fact::Unavailable;
     };
-    let Some(running) = local_running(domains, &output.status, tickets).await else {
+    let Some(running) = local_running(domains, &status, tickets).await else {
         return Fact::Unavailable;
     };
     Fact::Available(MachineFacts {
-        name: output.status.inventory.local.name,
+        name: status.inventory.local.name,
         running,
-        peers: output.status.peers.admitted_remote_machines.len(),
+        peers: status.peers.admitted_remote_machines.len(),
     })
 }
 

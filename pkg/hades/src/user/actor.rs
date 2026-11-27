@@ -662,6 +662,10 @@ impl Actor {
                 ),
             )
             .await?;
+        let _ = self
+            .broadcasts
+            .send(UserBroadcast::SavedResponsesChanged)
+            .await;
         Ok(response)
     }
 
@@ -685,6 +689,10 @@ impl Actor {
         if changed == 0 {
             return Err(UserError::ResponseNotFound);
         }
+        let _ = self
+            .broadcasts
+            .send(UserBroadcast::SavedResponsesChanged)
+            .await;
         Ok(())
     }
 
@@ -697,11 +705,15 @@ impl Actor {
         if changed == 0 {
             return Err(UserError::ResponseNotFound);
         }
+        let _ = self
+            .broadcasts
+            .send(UserBroadcast::SavedResponsesChanged)
+            .await;
         Ok(())
     }
 
     async fn list_sticky_notes(&self) -> Result<Vec<StickyNote>, UserError> {
-        let database = open_local_db(&self.config_dir).await?;
+        let database = open_local_db(&self.data_dir).await?;
         let connection = connect_database(&database).await?;
         let mut rows = connection.query(LIST_STICKY_NOTES_SQL, ()).await?;
         let mut notes = Vec::new();
@@ -718,7 +730,7 @@ impl Actor {
         if input.markdown.trim().is_empty() {
             return Err(UserError::StickyNoteBlank);
         }
-        let database = open_local_db(&self.config_dir).await?;
+        let database = open_local_db(&self.data_dir).await?;
         let connection = connect_database(&database).await?;
         connection
             .execute(INSERT_STICKY_NOTE_SQL, (input.markdown.clone(),))
@@ -738,7 +750,7 @@ impl Actor {
         if input.markdown.trim().is_empty() {
             return Err(UserError::StickyNoteBlank);
         }
-        let database = open_local_db(&self.config_dir).await?;
+        let database = open_local_db(&self.data_dir).await?;
         let connection = connect_database(&database).await?;
         let changed = connection
             .execute(UPDATE_STICKY_NOTE_SQL, (input.markdown, input.id.0))
@@ -754,7 +766,7 @@ impl Actor {
     }
 
     async fn delete_sticky_note(&self, id: StickyNoteId) -> Result<(), UserError> {
-        let database = open_local_db(&self.config_dir).await?;
+        let database = open_local_db(&self.data_dir).await?;
         let connection = connect_database(&database).await?;
         let changed = connection.execute(DELETE_STICKY_NOTE_SQL, (id.0,)).await?;
         if changed == 0 {

@@ -6,7 +6,7 @@ use hades::documents::{GetTicketBundleInput, TicketBundle, dispatch_get_ticket_b
 use hades::project::{ListWorkbooksInput, Workbook, WorkbookLevel, dispatch_list_workbooks};
 use hades::tasks::{StageTask, StageTasks, TaskFieldKind};
 use hades::ticket::TicketId;
-use hermes::{Scope, SharedProjects};
+use hermes::{GlobalUnit, Scope, SharedProjects};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -66,6 +66,45 @@ pub(crate) async fn stored_workbooks(store: &SharedProjects, project_id: &str) -
                 &requests,
                 ListWorkbooksInput {
                     level: None,
+                    project_id: None,
+                },
+            )
+            .await
+        })
+        .await
+        .map(|output| output.workbooks.clone())
+        .map_err(|_| ())
+}
+
+/// One project's own workbooks, held by the store until that project changes.
+pub(crate) async fn stored_project_workbooks(store: &SharedProjects, project_id: &str) -> Result<Vec<Workbook>, ()> {
+    store
+        .query(Scope::Project, project_id, "own", |requests| {
+            let project_id = Some(project_id.to_owned());
+            async move {
+                dispatch_list_workbooks(
+                    &requests,
+                    ListWorkbooksInput {
+                        level: Some(WorkbookLevel::Project),
+                        project_id,
+                    },
+                )
+                .await
+            }
+        })
+        .await
+        .map(|output| output.workbooks.clone())
+        .map_err(|_| ())
+}
+
+/// The global workbooks, held once by the store until a change to what every project shares.
+pub(crate) async fn stored_global_workbooks(store: &SharedProjects) -> Result<Vec<Workbook>, ()> {
+    store
+        .query_global(GlobalUnit::Workbooks, "", |requests| async move {
+            dispatch_list_workbooks(
+                &requests,
+                ListWorkbooksInput {
+                    level: Some(WorkbookLevel::Global),
                     project_id: None,
                 },
             )

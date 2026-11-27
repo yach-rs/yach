@@ -1,5 +1,6 @@
-//! The one store every interface reads projects and tickets from. It holds the project list; per project its
-//! canvas context, masthead facts, landings and ticket order; and one entry per ticket. It is loaded once at
+//! The one store every interface reads projects, tickets and the user's own state from. It holds the project
+//! list; per project its canvas context, masthead facts, landings and ticket order; one entry per ticket; and the
+//! user's profile, avatar, sticky notes and saved responses. It is loaded once at
 //! start and from then on fed by the bus broadcasts, each of which touches only the unit it names. Every change
 //! is announced with the unit it concerns, so an interface redraws only what it shows.
 
@@ -9,6 +10,8 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use aves::bus::BusRpcContext;
+use aves::flow::FlowBroadcast;
+use corv::DiscussBroadcast;
 use serde::Serialize;
 use tokio::runtime::Handle;
 use tokio::sync::Mutex as AsyncMutex;
@@ -31,15 +34,22 @@ use hades::ticket::{
     GetTicketDetailInput, ListTicketViewsInput, TicketBroadcast, TicketDetail, TicketError, TicketId, TicketReadView,
     dispatch_get_ticket_detail, dispatch_list_ticket_views,
 };
+use hades::user::UserBroadcast;
 use hades::utils::events::YachBroadcast;
 use hades::workshop::WorkshopBroadcast;
 
 mod builds;
+mod user;
 
 use builds::LiveLogs;
 pub use builds::{BuildLogs, BuildRunFeed};
+use user::UserUnits;
+pub use user::{Avatar, UserUnit};
 
 const CHANGE_CAPACITY: usize = 256;
+
+/// The query key a project's flow list is held under; a flow definition change makes it stale.
+pub const FLOWS_KEY: &str = "flows";
 
 /// The latest project read: the projects, or `Err` when the read failed.
 pub type ProjectList = Result<Vec<Project>, ()>;
@@ -87,8 +97,77 @@ pub enum StoreChange {
     Tickets,
     /// The chat sessions: their list, their Sonya associations or the archived ones.
     Sessions,
+    /// One of the user's own units.
+    User(UserUnit),
+    /// One unit of what every project shares.
+    Global(GlobalUnit),
     /// Held answers of every project and ticket may be stale.
     All,
+}
+
+/// What every project shares, held once rather than once per project. Each unit is marked stale only by the
+/// broadcast that names it.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum GlobalUnit {
+    /// The Workshop's work items, builds, trials, links, patches, suggestions and drafts.
+    Workshop,
+    /// The global workbooks.
+    Workbooks,
+    /// The workbook schema catalog and its templates.
+    WorkbookCatalog,
+    /// The reviewer quorum policies.
+    Policies,
+    /// The task schemas and task lists.
+    TaskSchemas,
+    /// This machine's status and its peers.
+    Machine,
+    /// Root custody, certified machines, the trust anchor, the Sonya key and the personal descriptor.
+    Enclave,
+    /// The personal chain's state and validators.
+    PersonalChain,
+    /// Sharing receipts, sharing notices and received-story notices.
+    Sharing,
+    /// Flow executions, active and finished, and where delegated ones run.
+    Executions,
+    /// Custom agents, skills, teams and what each provider has installed.
+    DiscussCatalog,
+}
+
+impl GlobalUnit {
+    const ALL: [Self; 11] = [
+        Self::Workshop,
+        Self::Workbooks,
+        Self::WorkbookCatalog,
+        Self::Policies,
+        Self::TaskSchemas,
+        Self::Machine,
+        Self::Enclave,
+        Self::PersonalChain,
+        Self::Sharing,
+        Self::Executions,
+        Self::DiscussCatalog,
+    ];
+
+    /// The owner id the unit's answers are held under.
+    fn key(self) -> &'static str {
+        match self {
+            Self::Workshop => "workshop",
+            Self::Workbooks => "workbooks",
+            Self::WorkbookCatalog => "workbook-catalog",
+            Self::Policies => "policies",
+            Self::TaskSchemas => "task-schemas",
+            Self::Machine => "machine",
+            Self::Enclave => "enclave",
+            Self::PersonalChain => "personal-chain",
+            Self::Sharing => "sharing",
+            Self::Executions => "executions",
+            Self::DiscussCatalog => "discuss-catalog",
+        }
+    }
+
+    fn of_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|unit| unit.key() == key)
+    }
 }
 
 /// What a held query answer belongs to; a change to that owner makes the answer stale.
@@ -97,6 +176,7 @@ pub enum Scope {
     Project,
     Ticket,
     Sessions,
+    Global,
 }
 
 /// Cloneable handle to the shared store.
@@ -128,6 +208,7 @@ struct State {
     /// `None` until the first ticket listing finishes; `Err` when it failed and none succeeded before.
     tickets_loaded: Option<Result<(), ()>>,
     tickets_generation: u64,
+    user: UserUnits,
 }
 
 type Slots<T> = HashMap<String, Slot<T>>;
@@ -286,6 +367,7 @@ impl SharedProjects {
         };
         store.refresh();
         store.load_tickets();
+        store.load_user();
         let feed = store.clone();
         runtime.spawn(async move {
             loop {
@@ -475,7 +557,31 @@ impl SharedProjects {
                 project_id: None,
             },
             Scope::Sessions => StoreChange::Sessions,
+            Scope::Global => match GlobalUnit::of_key(id) {
+                Some(unit) => StoreChange::Global(unit),
+                None => StoreChange::All,
+            },
         });
+    }
+
+    /// One answer held under a global unit, read like [`Self::query`].
+    pub async fn query_global<T, E, Fut>(
+        &self,
+        unit: GlobalUnit,
+        detail: &str,
+        read: impl FnOnce(BusRpcContext) -> Fut,
+    ) -> Result<Arc<T>, E>
+    where
+        T: Send + Sync + 'static,
+        Fut: Future<Output = Result<T, E>>,
+    {
+        self.query(Scope::Global, unit.key(), detail, read).await
+    }
+
+    /// Marks a global unit stale and announces it, for a caller that has just changed it.
+    pub fn invalidate_global(&self, unit: GlobalUnit) {
+        Self::mark_queries(&mut self.state(), Scope::Global, Some(unit.key()));
+        self.announce(StoreChange::Global(unit));
     }
 
     /// One project's record: from the held list, or read when the list does not hold it.
@@ -608,6 +714,8 @@ impl SharedProjects {
             Self::mark_queries(&mut self.state(), Scope::Sessions, None);
             self.announce(StoreChange::Sessions);
         }
+        self.apply_user(&event);
+        self.apply_machine(&event);
         let changed_run = match &event {
             YachBroadcast::Ticket(TicketBroadcast::BuildRunChanged { run_id, .. }) => Some(*run_id),
             _ => None,
@@ -616,6 +724,37 @@ impl SharedProjects {
         // The row is marked stale first, so followers who ask again read the run's current state.
         if let Some(run_id) = changed_run {
             self.inner.live.end(run_id);
+        }
+    }
+
+    /// Marks the machine-wide units a broadcast concerns. Nothing is read until a view asks again.
+    fn apply_machine(&self, event: &YachBroadcast) {
+        match event {
+            YachBroadcast::Machine(_) => self.invalidate_global(GlobalUnit::Machine),
+            YachBroadcast::Enclave(_) => self.invalidate_global(GlobalUnit::Enclave),
+            // The certified machines are read for the user's public id, which the profile carries.
+            YachBroadcast::User(UserBroadcast::StateChanged) => {
+                self.invalidate_global(GlobalUnit::Enclave);
+                self.invalidate_global(GlobalUnit::PersonalChain);
+            }
+            YachBroadcast::Coordination(_) => {
+                self.invalidate_global(GlobalUnit::PersonalChain);
+                self.invalidate_global(GlobalUnit::Sharing);
+            }
+            YachBroadcast::Project(ProjectBroadcast::ProjectChanged { .. }) => {
+                self.invalidate_global(GlobalUnit::Sharing);
+            }
+            YachBroadcast::Flow(
+                FlowBroadcast::ExecutionStatusChanged { .. }
+                | FlowBroadcast::Started { .. }
+                | FlowBroadcast::Aborted { .. },
+            ) => self.invalidate_global(GlobalUnit::Executions),
+            YachBroadcast::Discuss(
+                DiscussBroadcast::CatalogChanged
+                | DiscussBroadcast::ProviderRuntimeChanged { .. }
+                | DiscussBroadcast::ProviderRemoved { .. },
+            ) => self.invalidate_global(GlobalUnit::DiscussCatalog),
+            _ => {}
         }
     }
 
@@ -636,7 +775,13 @@ impl SharedProjects {
                 };
                 self.announce(StoreChange::Ticket { ticket_id, project_id });
             }
+            YachBroadcast::Workshop(WorkshopBroadcast::Trials | WorkshopBroadcast::Suggestions | WorkshopBroadcast::Drafts) => {
+                self.invalidate_global(GlobalUnit::Workshop);
+            }
+            YachBroadcast::Gate(GateBroadcast::PoliciesChanged) => self.invalidate_global(GlobalUnit::Policies),
+            YachBroadcast::Task(TaskBroadcast::SchemasChanged) => self.invalidate_global(GlobalUnit::TaskSchemas),
             YachBroadcast::Workshop(WorkshopBroadcast::Work | WorkshopBroadcast::Links) => {
+                self.invalidate_global(GlobalUnit::Workshop);
                 let projects = {
                     let mut state = self.state();
                     let projects = state
@@ -655,6 +800,8 @@ impl SharedProjects {
             YachBroadcast::Documents(DocumentsBroadcast::WorkbookCatalogChanged) | YachBroadcast::Coordination(_) => {
                 self.mark_all_queries();
             }
+            // Only the flow lists depend on the definitions, so nothing else is touched.
+            YachBroadcast::Flow(FlowBroadcast::DefinitionChanged { .. }) => self.mark_key(FLOWS_KEY),
             YachBroadcast::Project(ProjectBroadcast::ProjectCreated { .. }) => self.refresh(),
             YachBroadcast::Project(
                 ProjectBroadcast::ProjectChanged { project_id } | ProjectBroadcast::ProjectRenamed { project_id, .. },
@@ -697,8 +844,11 @@ impl SharedProjects {
                 });
             }
             // These name no ticket, so every held ticket is read again.
-            YachBroadcast::Ticket(TicketBroadcast::GlobalCapabilitiesChanged) | YachBroadcast::Publishing(_) => {
+            YachBroadcast::Ticket(TicketBroadcast::GlobalCapabilitiesChanged) => self.refresh_tickets_where(|_| true),
+            // A publication outcome may change any ticket and the publication facts the Workshop shows.
+            YachBroadcast::Publishing(_) => {
                 self.refresh_tickets_where(|_| true);
+                self.invalidate_global(GlobalUnit::Workshop);
             }
             YachBroadcast::Gate(
                 GateBroadcast::DecisionRecorded { ticket_id, .. }
@@ -713,6 +863,7 @@ impl SharedProjects {
     fn reload(&self) {
         self.refresh();
         self.load_tickets();
+        self.load_user();
         self.mark_projects_stale();
         self.mark_all_queries();
         let ids = self.state().orders.keys().cloned().collect::<Vec<_>>();
@@ -846,13 +997,36 @@ impl SharedProjects {
         }
     }
 
+    /// Marks every held answer under one key stale, whatever its owner, and announces each owner once.
+    fn mark_key(&self, key: &str) {
+        let owners = {
+            let mut state = self.state();
+            let mut owners = HashSet::new();
+            for ((_, scope, id, held_key), query) in &mut state.queries {
+                if held_key.as_str() == key && *scope == Scope::Project {
+                    query.stale = true;
+                    query.version = query.version.wrapping_add(1);
+                    owners.insert(id.clone());
+                }
+            }
+            owners
+        };
+        for project in owners {
+            self.announce(StoreChange::Project(project));
+        }
+    }
+
     fn mark_all_queries(&self) {
         {
             let mut state = self.state();
             Self::mark_queries(&mut state, Scope::Project, None);
             Self::mark_queries(&mut state, Scope::Ticket, None);
+            Self::mark_queries(&mut state, Scope::Global, None);
         }
         self.announce(StoreChange::All);
+        for unit in GlobalUnit::ALL {
+            self.announce(StoreChange::Global(unit));
+        }
     }
 
     /// Marks one project's context, facts and landings stale and announces it, so the interfaces showing the

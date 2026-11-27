@@ -33,8 +33,10 @@ The shell carries Project and Ticket workspaces; `dashboard/` reads real tickets
 
 ## The store
 
-- Projects, tickets and chat sessions are read through the Hermes store on `DomainServices` (`domains.store`), never by a surface's own `dispatch_*` read. The store is loaded once and then fed by the bus broadcasts, each of which touches only the unit it names.
-- A surface follows the unit it shows with `ProjectStore::watch_project`, `watch_ticket`, `watch_tickets` or `watch_sessions`, and reads the store again when notified. It does not listen to the bus for project, ticket or session changes, and `DomainServices::generation` ticks only for the user's own state.
+- Projects, tickets, chat sessions and the user's own state (profile, avatar, sticky notes, saved responses) are read through the Hermes store on `DomainServices` (`domains.store`), never by a surface's own `dispatch_*` read. The store is loaded once and then fed by the bus broadcasts, each of which touches only the unit it names.
+- What every project shares — the Workshop's lists, global workbooks, the workbook catalog, quorum policies, task schemas and lists, this machine's status, the enclave (root custody, certified machines, anchor, Sonya key, personal descriptor), the personal chain, sharing notices and receipts, flow executions and the Discuss catalog — is held once under a `GlobalUnit` (`store.query_global`, `store.invalidate_global`). The typed machine and enclave reads live in `components/machine_row.rs`.
+- A surface follows the unit it shows with `ProjectStore::watch_project`, `watch_ticket`, `watch_tickets`, `watch_sessions`, `watch_user` or `watch_global`, and reads the store again when notified. It does not listen to the bus for changes the store follows.
+- The Discuss bridge holds the installed providers and each session's config options and modes; read them there, not with `listProviders`, `getConfigOptions` or `getSessionModes`.
 - Data the store has no unit for is asked through `store.query`, which holds the answer until its owner changes. A surface that changes that data itself calls `store.invalidate` before reading again.
 - A fresh read is right in two cases only: a check before a decision or a write (`store.fresh_ticket_detail`, which also feeds the store), and content that lives on disk and changes without a broadcast (rule files, vault documents, workspace setup commands, the uncommitted-changes count).
 

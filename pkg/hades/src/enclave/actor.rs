@@ -90,9 +90,26 @@ impl Actor {
     /// Answers one request, then publishes root state only after a successful custody change.
     pub(super) async fn handle_request(&mut self, request: EnclaveRequest) {
         let EnclaveRequest { payload, reply_to } = request;
+        let trust_write = matches!(
+            payload,
+            EnclaveRequestPayload::SignMachineBinding { .. }
+                | EnclaveRequestPayload::SignMachineUnbinding { .. }
+                | EnclaveRequestPayload::AdoptCertificateAnchor { .. }
+                | EnclaveRequestPayload::ImportMachineCertificates { .. }
+                | EnclaveRequestPayload::AcceptRotation { .. }
+                | EnclaveRequestPayload::RotateRoot { .. }
+                | EnclaveRequestPayload::CreateRoot { .. }
+                | EnclaveRequestPayload::MintPersonalDescriptor { .. }
+                | EnclaveRequestPayload::SelectPersonalCreator { .. }
+                | EnclaveRequestPayload::RecordObservedDescriptor { .. }
+        );
         let result = self.handle_message(payload).await;
         let changed = result.as_ref().ok().and_then(root_state_broadcast);
+        let trust_changed = trust_write && result.is_ok();
         let _ = reply_to.send(result);
+        if trust_changed && self.broadcasts.send(EnclaveBroadcast::TrustChanged).is_err() {
+            tracing::warn!("Trust broadcast dropped; no listener is attached");
+        }
         let Some(status) = changed else {
             return;
         };

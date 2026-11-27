@@ -10,7 +10,6 @@ use gpui::{
     Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, button::ButtonVariants as _};
-use tokio::sync::broadcast;
 
 use self::sticky_notes::StickyNotes;
 
@@ -22,12 +21,8 @@ use hades::project::{
     project_sonya_provider,
 };
 use hades::ticket::{ApproveStageInput, ProjectId, Ticket};
-use hades::user::{
-    DayBriefing, DayBriefingAction, DayBriefingMoved, DayBriefingWaiting, GetUserStateInput, UserBroadcast,
-    dispatch_get_user_state,
-};
-use hades::utils::events::YachBroadcast;
-use hermes::{DiscussBridge, SessionPhase, SessionSnapshot};
+use hades::user::{DayBriefing, DayBriefingAction, DayBriefingMoved, DayBriefingWaiting};
+use hermes::{DiscussBridge, SessionPhase, SessionSnapshot, UserUnit};
 use {
     crate::application::shell::services::DomainServices, crate::application::theme, crate::components::Button,
     crate::components::Input, crate::components::InputEvent, crate::components::InputState,
@@ -98,7 +93,7 @@ pub(crate) struct MyDay {
     generation: u64,
     rows: HashMap<RowKey, RowState>,
     focus: FocusHandle,
-    _watch: Task<()>,
+    _user_watches: [Option<Subscription>; 2],
     _project_subscription: Option<Subscription>,
     reply_input: Entity<InputState>,
     _reply_subscription: Subscription,
@@ -119,39 +114,12 @@ impl MyDay {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut receiver = domains.subscribe();
-        let watch = cx.spawn(async move |weak, cx| {
-            loop {
-                match receiver.recv().await {
-                    Ok(YachBroadcast::User(UserBroadcast::StateChanged | UserBroadcast::UnlockChanged { .. })) => {
-                        if weak.update(cx, |view, cx| view.refresh(cx)).is_err() {
-                            break;
-                        }
-                    }
-                    Ok(YachBroadcast::User(UserBroadcast::StickyNotesChanged)) => {
-                        if weak
-                            .update(cx, |view, cx| view.sticky_notes.request_refresh(cx))
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        if weak
-                            .update(cx, |view, cx| {
-                                view.refresh(cx);
-                                view.sticky_notes.request_refresh(cx);
-                            })
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(broadcast::error::RecvError::Closed) => break,
-                }
-            }
-        });
+        let user_watches = [
+            ProjectStore::watch_user(UserUnit::State, cx, |view: &mut Self, cx| view.refresh(cx)),
+            ProjectStore::watch_user(UserUnit::StickyNotes, cx, |view: &mut Self, cx| {
+                view.sticky_notes.sync(cx)
+            }),
+        ];
         let reply_input = cx.new(|cx| InputState::new(_window, cx).placeholder(labels::REPLY_PLACEHOLDER));
         let reply_subscription =
             cx.subscribe_in(&reply_input, _window, |view, _state, event, window, cx| match event {
@@ -174,7 +142,7 @@ impl MyDay {
             generation: 0,
             rows: HashMap::new(),
             focus: cx.focus_handle(),
-            _watch: watch,
+            _user_watches: user_watches,
             _project_subscription: ProjectStore::global(cx)
                 .map(|store| cx.observe(&store, |view: &mut Self, _, cx| view.refresh(cx))),
             reply_input,
@@ -200,47 +168,27 @@ impl MyDay {
             self.attach_reply(cx);
         }
         self.generation = self.generation.wrapping_add(1);
-        let generation = self.generation;
-        self.state = State::Loading;
-        let requests = self.domains.requests.clone();
         let projects = ProjectStore::global(cx).and_then(|store| store.read(cx).projects().cloned());
-        let task = self.domains.runtime.spawn(async move {
-            let state = dispatch_get_user_state(&requests, GetUserStateInput {}).await;
-            (state, projects)
-        });
-        cx.spawn(async move |weak, cx| {
-            let result = task.await;
-            let _ = weak.update(cx, |view, cx| {
-                if view.generation != generation {
-                    return;
-                }
-                match result {
-                    Ok((Ok(user), Some(Ok(projects)))) => {
-                        view.state = match user.state.day_briefing {
-                            None => State::NoBriefing,
-                            Some(briefing) => State::Ready {
-                                briefing,
-                                projects: projects
-                                    .into_iter()
-                                    .map(|p| (ProjectId(p.id), p.name))
-                                    .collect(),
-                            },
-                        };
-                    }
-                    _ => view.state = State::Failed,
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.state = match (self.domains.store.user_state(), projects) {
+            (None, _) | (_, None) => State::Loading,
+            (Some(Ok(user)), Some(Ok(projects))) => match user.day_briefing.clone() {
+                None => State::NoBriefing,
+                Some(briefing) => State::Ready {
+                    briefing,
+                    projects: projects
+                        .into_iter()
+                        .map(|p| (ProjectId(p.id), p.name))
+                        .collect(),
+                },
+            },
+            _ => State::Failed,
+        };
         cx.notify();
     }
 
     pub(crate) fn reopen(&mut self, cx: &mut Context<Self>) {
         self.refresh(cx);
-        if self.tab == Tab::StickyNotes {
-            self.sticky_notes.request_refresh(cx);
-        }
+        self.sticky_notes.sync(cx);
     }
 
     fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
@@ -248,8 +196,6 @@ impl MyDay {
             return;
         }
         self.tab = tab;
-        self.sticky_notes
-            .set_notes_selected(tab == Tab::StickyNotes, cx);
         cx.notify();
     }
 
@@ -507,7 +453,12 @@ impl MyDay {
         let roots = self.roots.clone();
         let requests = self.domains.requests.clone();
         let bridge = self.bridge.clone();
-        let user_bus = requests.clone();
+        let first_touch_provider = self
+            .domains
+            .store
+            .user_state()
+            .and_then(Result::ok)
+            .and_then(|state| state.first_touch.selected_provider.clone());
         let task = self.domains.runtime.spawn(async move {
             let project = ensure_sonya_project(&roots)
                 .await
@@ -517,13 +468,7 @@ impl MyDay {
                 .map_err(|error| ReplyAttachFailure::Failed(error.to_string()))?
             {
                 Some(provider) => provider,
-                None => dispatch_get_user_state(&user_bus, GetUserStateInput {})
-                    .await
-                    .map_err(|error| ReplyAttachFailure::Failed(error.to_string()))?
-                    .state
-                    .first_touch
-                    .selected_provider
-                    .ok_or(ReplyAttachFailure::NoProvider)?,
+                None => first_touch_provider.ok_or(ReplyAttachFailure::NoProvider)?,
             };
             let id = dispatch_ensure_sonya_scope_session(
                 &requests,

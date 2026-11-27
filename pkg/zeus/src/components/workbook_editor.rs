@@ -7,17 +7,17 @@ use gpui::{
 };
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::ButtonVariants as _};
 use hades::project::{
-    DeleteWorkbookInput, ListWorkbooksInput, LocateWorkbookFileInput, SaveWorkbookInput, Workbook, WorkbookFileRef,
-    WorkbookFileRole, WorkbookLevel, WorkbookLocation, dispatch_delete_workbook, dispatch_list_workbooks,
-    dispatch_locate_workbook_file, dispatch_save_workbook,
+    DeleteWorkbookInput, LocateWorkbookFileInput, SaveWorkbookInput, Workbook, WorkbookFileRef, WorkbookFileRole,
+    WorkbookLocation, dispatch_delete_workbook, dispatch_locate_workbook_file, dispatch_save_workbook,
 };
 use hades::tasks::{CountWorkbookReferencesInput, dispatch_count_workbook_references};
-use hermes::Scope;
+use hermes::{GlobalUnit, Scope};
 use uuid::Uuid;
 
 use crate::application::shell::services::DomainServices;
 use crate::application::theme::mono_text;
 use crate::components::project_store::ProjectStore;
+use crate::components::task_workbooks::{stored_global_workbooks, stored_project_workbooks};
 use crate::components::{Button, Input, InputEvent, InputState, library};
 use crate::labels::context as labels;
 use crate::labels::workshop as workshop_labels;
@@ -45,6 +45,7 @@ pub(crate) struct WorkbookEditor {
     generation: u64,
     workshop: Option<(Entity<library::OrderState>, Subscription)>,
     search: Option<(Entity<InputState>, Subscription)>,
+    _global_watch: Option<Subscription>,
 }
 
 impl WorkbookEditor {
@@ -60,6 +61,7 @@ impl WorkbookEditor {
             generation: 0,
             workshop: None,
             search: None,
+            _global_watch: None,
         }
     }
 
@@ -67,51 +69,31 @@ impl WorkbookEditor {
     pub(crate) fn for_workshop(mut self, order: Entity<library::OrderState>, cx: &mut Context<Self>) -> Self {
         let watch = cx.observe(&order, |_, _, cx| cx.notify());
         self.workshop = Some((order, watch));
+        // The Workshop edits the global workbooks, which the store announces when they change.
+        self._global_watch =
+            ProjectStore::watch_global(GlobalUnit::Workbooks, cx, |editor: &mut Self, cx| editor.refresh(cx));
         self
     }
 
     /// Reads the workbooks again after this editor changed them: the store's held list is asked for anew.
     fn reload(&mut self, cx: &mut Context<Self>) {
-        if let Some(project_id) = &self.project_id {
-            self.domains.store.invalidate(Scope::Project, project_id);
+        match &self.project_id {
+            Some(project_id) => self.domains.store.invalidate(Scope::Project, project_id),
+            None => self.domains.store.invalidate_global(GlobalUnit::Workbooks),
         }
         self.refresh(cx);
     }
 
-    /// A project's workbooks come from the store; the global ones, which belong to the Workshop, are read here.
+    /// A project's workbooks and the global ones both come from the store.
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
-        let requests = self.domains.requests.clone();
         let store = self.domains.store.clone();
         let project_id = self.project_id.clone();
         let task = self.domains.runtime.spawn(async move {
             match project_id {
-                Some(id) => store
-                    .query(Scope::Project, &id, "own", |requests| {
-                        let project_id = Some(id.clone());
-                        async move {
-                            dispatch_list_workbooks(
-                                &requests,
-                                ListWorkbooksInput {
-                                    level: Some(WorkbookLevel::Project),
-                                    project_id,
-                                },
-                            )
-                            .await
-                        }
-                    })
-                    .await
-                    .map(|output| output.workbooks.clone()),
-                None => dispatch_list_workbooks(
-                    &requests,
-                    ListWorkbooksInput {
-                        level: Some(WorkbookLevel::Global),
-                        project_id: None,
-                    },
-                )
-                .await
-                .map(|output| output.workbooks),
+                Some(id) => stored_project_workbooks(&store, &id).await,
+                None => stored_global_workbooks(&store).await,
             }
         });
         cx.spawn(async move |weak, cx| {

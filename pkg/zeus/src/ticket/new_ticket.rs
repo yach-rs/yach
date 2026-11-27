@@ -16,10 +16,8 @@ use hades::ticket::{
     StageDefinition, TicketId, dispatch_create_ticket, dispatch_launch_current_stage, publication_child,
 };
 use hades::user::WorkshopRoom;
-use hades::workshop::{
-    GetLinkedPublicationPinInput, JUST_DO_IT_SET, LinkedStageSet, ListLinkedStageDefinitionsInput,
-    dispatch_get_linked_publication_pin, dispatch_list_linked_stage_definitions,
-};
+use hades::workshop::{JUST_DO_IT_SET, LinkedStageSet};
+use crate::components::project_store::{stored_linked_sets, stored_publication_pin};
 use {
     crate::application::shell::services::DomainServices, crate::application::theme, crate::components::Button,
     crate::components::Input, crate::components::InputEvent, crate::components::InputState,
@@ -265,32 +263,16 @@ impl NewTicket {
     fn load(&mut self, cx: &mut Context<Self>) {
         self.flows = Flows::Loading;
         let requests = self.domains.requests.clone();
+        let store = self.domains.store.clone();
         let project_id = self.project_id.0.clone();
         let task = self.domains.runtime.spawn(async move {
-            let flows = dispatch_list_linked_stage_definitions(
-                &requests,
-                ListLinkedStageDefinitionsInput {
-                    project_id: project_id.clone(),
-                },
-            )
-            .await
-            .map(|output| {
-                output
-                    .sets
-                    .into_iter()
+            let flows = stored_linked_sets(&store, &project_id).await.map(|sets| {
+                sets.into_iter()
                     .filter(|set| set.work_item_id != JUST_DO_IT_SET.to_string())
                     .collect::<Vec<_>>()
-            })
-            .map_err(|_| ());
-            let publication = dispatch_get_linked_publication_pin(
-                &requests,
-                GetLinkedPublicationPinInput {
-                    project_id: project_id.clone(),
-                },
-            )
-            .await
-            .map(|output| output.pin)
-            .map_err(|_| ());
+            });
+            let publication = stored_publication_pin(&store, &project_id).await;
+            // A fresh read: uncommitted changes live on disk and are never announced.
             let dirty = dispatch_read_project_dirty_count(&requests, ReadProjectDirtyCountInput { project_id })
                 .await
                 .ok()

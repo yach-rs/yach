@@ -441,15 +441,9 @@ impl YachUserInterface {
                             let task = domains
                                 .runtime
                                 .spawn(async move { ensure_my_day_task(&roots, &requests).await });
-                            cx.spawn(async move |shell, cx| match task.await {
-                                Ok(Ok(true)) => {
-                                    let _ = shell.update(cx, |shell, _| {
-                                        if let Some(domains) = &shell.runtime_services.domains {
-                                            domains.invalidate();
-                                        }
-                                    });
-                                }
-                                Ok(Ok(false)) => {}
+                            // A provisioned routine reaches the views through the store's project broadcast.
+                            cx.spawn(async move |_, _| match task.await {
+                                Ok(Ok(_)) => {}
                                 Ok(Err(error)) => tracing::error!(?error, "My Day task provisioning failed"),
                                 Err(error) => tracing::error!(?error, "My Day task provisioning task failed"),
                             })

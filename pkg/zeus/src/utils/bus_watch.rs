@@ -4,11 +4,10 @@ use gpui::{Context, Task};
 use tokio::sync::broadcast::error::RecvError;
 
 use hades::app::YachBackend;
-use hades::utils::events::YachBroadcast;
 use hermes::DiscussBridge;
 
+/// What the shell reports about the broadcast stream itself; the store follows the broadcasts.
 pub(crate) enum BusUpdate {
-    Event(Box<YachBroadcast>),
     Lagged(u64),
     Closed,
 }
@@ -22,7 +21,7 @@ pub(crate) fn watch_bus<View: 'static>(
     cx.spawn(async move |view, cx| {
         loop {
             let event = match broadcasts.recv().await {
-                Ok(event) => BusUpdate::Event(Box::new(event)),
+                Ok(_) => continue,
                 Err(RecvError::Lagged(count)) => BusUpdate::Lagged(count),
                 Err(RecvError::Closed) => {
                     let _ = view.update(cx, |view, cx| {

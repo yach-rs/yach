@@ -14,8 +14,10 @@ use corv::{
     DiscussBroadcast, DiscussConfigOption, DiscussElicitationAnswer, DiscussError, DiscussImageAttachment,
     DiscussResourceLink, DiscussSessionId, DiscussSessionInfo, DiscussSettings, DiscussStreamEvent,
     DiscussStreamingService, DisposeInspectorInput, GetConfigOptionsInput, InspectorBinding, InstallTeamInput,
-    NewSessionInput, ReserveInspectorInput, SendUserTurnInput, SessionLaunchConfig, StartInspectorInput,
-    dispatch_get_config_options, dispatch_install_team, send_new_session,
+    ConfigOptionsOutput, DiscussSessionModes, GetSessionModesInput, ListProvidersInput, NewSessionInput,
+    ProviderRuntimeState, ReserveInspectorInput, SendUserTurnInput, SessionLaunchConfig, StartInspectorInput,
+    dispatch_get_config_options, dispatch_get_session_modes, dispatch_install_team, dispatch_list_providers,
+    send_new_session,
 };
 
 use hades::project::{
@@ -323,6 +325,7 @@ impl DiscussBridge {
     ) {
         let mut stream_open = true;
         let mut broadcasts_open = true;
+        self.list_providers().await;
         while stream_open || broadcasts_open {
             tokio::select! {
                 changed = shutdown.changed() => {
@@ -359,6 +362,7 @@ impl DiscussBridge {
                     Ok(_) => {},
                     Err(RecvError::Lagged(skipped)) => {
                         if self.update(|state| state.interrupted(SessionIssue::MissedBroadcasts(skipped))).is_err() { break; }
+                        self.list_providers().await;
                     }
                     Err(RecvError::Closed) => {
                         broadcasts_open = false;
@@ -392,6 +396,22 @@ impl DiscussBridge {
             }
         }
         let _ = self.update(|state| state.broadcast(DiscussBroadcast::ServerStopped));
+    }
+
+    /// Lists the installed providers once, at start and after missed broadcasts; broadcasts keep them current.
+    async fn list_providers(&self) {
+        let Some(bus) = &self.bus_requests else { return };
+        match dispatch_list_providers(bus, ListProvidersInput {}).await {
+            Ok(output) => {
+                let _ = self.update(|state| state.providers_listed(output.providers));
+            }
+            Err(error) => tracing::warn!(%error, "Installed providers could not be listed"),
+        }
+    }
+
+    /// The installed providers by name; `None` until they were first listed.
+    pub fn installed_providers(&self) -> Option<Vec<ProviderRuntimeState>> {
+        self.state.lock().ok()?.installed_providers()
     }
 
     async fn relay_session_failure(&self, input: RecordInteractiveFailureInput) {
@@ -753,6 +773,70 @@ impl DiscussBridge {
             |viewer| self.dispose_inspector(viewer),
         )
         .await
+    }
+
+    /// A session's config options: held for its current connection until the provider reports a change, read
+    /// once otherwise. `fresh` drops the held answer first, for a caller that has just set an option.
+    pub async fn config_options(
+        &self,
+        id: DiscussSessionId,
+        fresh: bool,
+    ) -> Result<Arc<ConfigOptionsOutput>, DiscussError> {
+        let generation = match self.state.lock() {
+            Ok(mut state) => {
+                if fresh {
+                    state.drop_options(id);
+                } else if let Some(held) = state.held_options(id) {
+                    return Ok(held);
+                }
+                state.connection_generation(id)
+            }
+            Err(_) => None,
+        };
+        let bus = self.bus_requests.as_ref().ok_or(DiscussError::ChannelSend)?;
+        let output = Arc::new(dispatch_get_config_options(bus, GetConfigOptionsInput { discuss_session_id: id }).await?);
+        if let (Some(generation), Ok(mut state)) = (generation, self.state.lock()) {
+            state.hold_options(id, generation, Arc::clone(&output));
+        }
+        Ok(output)
+    }
+
+    /// A session's modes, held like its config options until the provider reports a mode change. A failed read
+    /// is held as no modes, as the chat shows it.
+    pub async fn session_modes(&self, id: DiscussSessionId) -> Option<DiscussSessionModes> {
+        let generation = match self.state.lock() {
+            Ok(state) => {
+                if let Some(held) = state.held_modes(id) {
+                    return held;
+                }
+                state.connection_generation(id)
+            }
+            Err(_) => None,
+        };
+        let bus = self.bus_requests.as_ref()?;
+        let modes = match dispatch_get_session_modes(bus, GetSessionModesInput { discuss_session_id: id }).await {
+            Ok(output) => output.modes,
+            Err(error) => {
+                tracing::warn!(%error, %id, "Could not load session modes");
+                None
+            }
+        };
+        if let (Some(generation), Ok(mut state)) = (generation, self.state.lock()) {
+            state.hold_modes(id, generation, modes.clone());
+        }
+        modes
+    }
+
+    /// Whether the bridge holds the session's config options for its current connection.
+    pub fn holds_options(&self, id: DiscussSessionId) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|state| state.held_options(id).is_some())
+    }
+
+    /// The session's held modes for its current connection; `None` until they were read.
+    pub fn held_modes(&self, id: DiscussSessionId) -> Option<Option<DiscussSessionModes>> {
+        self.state.lock().ok()?.held_modes(id)
     }
 
     /// Reads an inspector viewer's config options: the subagent session's own model and effort.

@@ -98,12 +98,18 @@ impl TaskActor {
         });
     }
 
+    /// Announces that a task schema, a task list or a schema's project attachments changed.
+    async fn schemas_changed(&self) {
+        let _ = self.broadcasts.send(TaskBroadcast::SchemasChanged).await;
+    }
+
     async fn handle_message(&self, payload: TaskRequestPayload) -> Result<TaskResponse, TaskError> {
         match payload {
             TaskRequestPayload::SaveTaskSchema { id, name, fields } => {
                 let schema = self
                     .save_task_schema(SaveTaskSchemaInput { id, name, fields })
                     .await?;
+                self.schemas_changed().await;
                 Ok(TaskResponse::TaskSchemaSaved { schema })
             }
             TaskRequestPayload::SaveTaskList {
@@ -122,12 +128,14 @@ impl TaskActor {
                         dependencies,
                     })
                     .await?;
+                self.schemas_changed().await;
                 Ok(TaskResponse::TaskListSaved { list })
             }
             TaskRequestPayload::SetTaskSchemaAttachments { schema_id, project_ids } => {
                 let schema = self
                     .set_task_schema_attachments(SetTaskSchemaAttachmentsInput { schema_id, project_ids })
                     .await?;
+                self.schemas_changed().await;
                 Ok(TaskResponse::TaskSchemaAttachmentsSet { schema })
             }
             TaskRequestPayload::ListTaskSchemas {} => {

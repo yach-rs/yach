@@ -457,7 +457,7 @@ impl InspectorView {
 }
 
 impl Render for InspectorView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let turn_active = self.sync_bridge_snapshot();
         // The panel above already names the delegation; only problems precede the child transcript.
         let mut view = div().flex().flex_col().gap_2();
@@ -490,7 +490,7 @@ impl Render for InspectorView {
                 .size_full()
                 .min_h_0()
                 .child(view)
-                .child(render_tool_rail(tool, identity, Box::new(close), cx));
+                .child(render_tool_rail(tool, identity, Box::new(close), window, cx));
         }
         let handler = self.on_transcript_action(cx);
         let items = self.projection.items();

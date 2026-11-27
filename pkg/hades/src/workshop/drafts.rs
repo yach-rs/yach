@@ -37,7 +37,7 @@ const LINKS_PENDING: &str = include_str!("queries/item_links_pending.sql");
 const DETACH_LINKS: &str = include_str!("queries/detach_item_links.sql");
 
 /// The stable identity of the built-in Just do it phase set.
-pub(crate) const JUST_DO_IT_SET: Uuid = Uuid::from_u128(0x7961_6368_6a75_7374_646f_6974_0000_0001);
+pub const JUST_DO_IT_SET: Uuid = Uuid::from_u128(0x7961_6368_6a75_7374_646f_6974_0000_0001);
 
 impl Actor {
     /// The built-in Just do it set, pinned for a ticket: created on first read with the chosen harness, and moved

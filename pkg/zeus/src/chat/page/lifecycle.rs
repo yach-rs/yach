@@ -572,6 +572,7 @@ impl ChatPage {
                 .dispatch_new_session_request(
                     &bus,
                     NewSessionInput {
+                        requires_mcp_isolation: false,
                         launch_config: None,
                         discuss_session_id: session_id,
                         agent_key: provider_name.clone(),

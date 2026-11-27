@@ -17,6 +17,7 @@ mod links;
 // --- context delivery (subtask 11) ---
 mod apply_terrain;
 mod drafts;
+pub use drafts::JUST_DO_IT_SET;
 // --- submissions (subtask 04) ---
 mod domain;
 mod forwarder;
@@ -52,7 +53,7 @@ pub use messages::{
     GetLinkedPublicationPinInput, ListLinkedStageDefinitionsInput, dispatch_get_linked_publication_pin,
     dispatch_list_linked_stage_definitions,
 };
-pub use messages::{ListProjectBuildsInput, SaveBuildInput, dispatch_list_project_builds};
+pub use messages::{ListProjectBuildsInput, SaveBuildInput, dispatch_list_project_builds, dispatch_save_build};
 pub use messages::{
     ListWorkshopFinishedWorkInput, ListWorkshopResearchersInput, ListWorkshopSuggestionsInput, ListWorkshopTrialsInput,
     ListWorkshopWorkInput, dispatch_list_workshop_finished_work, dispatch_list_workshop_researchers,

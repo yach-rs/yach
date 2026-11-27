@@ -17,6 +17,7 @@ use crate::components::frame::cycled;
 use crate::components::marks::{MarkState, ticket_mark_state};
 use crate::components::masthead::Masthead;
 use crate::ticket::just_do_it::SeededCompletion;
+use crate::settings::store::{read_workshop_order, save_workshop_order};
 use hades::project::{CreateProjectInput, Project, ProjectMachineKind, dispatch_create_project};
 use hades::ticket::ProjectId;
 use hades::ticket::{TicketId, TicketState};
@@ -27,6 +28,21 @@ use {
 };
 
 pub(crate) type ProjectLoadResult = Result<Vec<Project>, ()>;
+
+/// The machine-local ordered list that holds the dashboard's project tab order; a stable identity, not text.
+const PROJECT_ORDER_KEY: &str = "dashboard-projects";
+
+/// A project tab being dragged to a new place.
+struct ProjectDrag {
+    id: String,
+    name: String,
+}
+
+impl Render for ProjectDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().child(self.name.clone())
+    }
+}
 
 #[derive(Clone)]
 pub(crate) enum DashboardEvent {
@@ -62,6 +78,8 @@ pub(crate) struct Dashboard {
     pub(crate) order_read_failed: bool,
     pub(crate) row_errors: HashMap<TicketId, &'static str>,
     pub(crate) selected_project: Option<ProjectId>,
+    /// Project IDs in the order the user dragged the tabs into.
+    project_order: Vec<String>,
     /// The ticket row the keyboard selection is on.
     pub(super) selected_ticket: Option<TicketId>,
     masthead: Entity<Masthead>,
@@ -110,6 +128,7 @@ impl Dashboard {
             order_read_failed: false,
             row_errors: HashMap::new(),
             selected_project: None,
+            project_order: Vec::new(),
             selected_ticket: None,
             masthead,
             build_box: None,
@@ -124,6 +143,7 @@ impl Dashboard {
             unit_project: None,
         };
         dashboard.refresh(cx);
+        dashboard.load_project_order(cx);
         dashboard
     }
 
@@ -188,12 +208,14 @@ impl Dashboard {
             .items_stretch()
             .border_l_1()
             .border_color(cx.theme().border);
-        if let Some(Ok(projects)) = &self.projects {
-            for project in projects
-                .iter()
-                .filter(|project| self.shows(project.machine_kind))
-            {
+        {
+            for project in self.shown_projects() {
                 let id = ProjectId(project.id.clone());
+                let drop_target = project.id.clone();
+                let drag = ProjectDrag {
+                    id: project.id.clone(),
+                    name: project.name.clone(),
+                };
                 let selected = self.selected_project.as_ref() == Some(&id);
                 let mut dots = div().flex().items_center().gap(px(5.0));
                 if let Some(tickets) = &self.tickets {
@@ -265,6 +287,15 @@ impl Dashboard {
                     .aria_label(project.name.clone())
                     .child(project.name.clone())
                     .child(dots)
+                    .on_drag(drag, |drag, _, _, cx| {
+                        cx.new(|_| ProjectDrag {
+                            id: drag.id.clone(),
+                            name: drag.name.clone(),
+                        })
+                    })
+                    .on_drop(cx.listener(move |this, drag: &ProjectDrag, _, cx| {
+                        this.move_project(&drag.id, &drop_target, cx)
+                    }))
                     .on_click(cx.listener(move |this, _, _, cx| this.choose_project(id.clone(), cx)));
                 projects_row = projects_row.child(tab);
             }
@@ -295,28 +326,96 @@ impl Dashboard {
         row
     }
 
+    /// The shown collection's projects in the user's dragged order; projects never placed keep the list order after them.
+    fn shown_projects(&self) -> Vec<&Project> {
+        let Some(Ok(projects)) = &self.projects else {
+            return Vec::new();
+        };
+        let mut shown: Vec<_> = projects
+            .iter()
+            .filter(|project| self.shows(project.machine_kind))
+            .collect();
+        shown.sort_by_key(|project| {
+            self.project_order
+                .iter()
+                .position(|id| *id == project.id)
+                .unwrap_or(usize::MAX)
+        });
+        shown
+    }
+
+    /// Drops the dragged project tab before `target` and saves the order on this machine.
+    fn move_project(&mut self, source: &str, target: &str, cx: &mut Context<Self>) {
+        if source == target {
+            return;
+        }
+        let mut ids: Vec<String> = self
+            .shown_projects()
+            .iter()
+            .map(|project| project.id.clone())
+            .collect();
+        let Some(from) = ids.iter().position(|id| id == source) else {
+            return;
+        };
+        let moved = ids.remove(from);
+        let Some(to) = ids.iter().position(|id| id == target) else {
+            return;
+        };
+        ids.insert(to, moved);
+        let others: Vec<String> = self
+            .project_order
+            .iter()
+            .filter(|id| !ids.contains(id))
+            .cloned()
+            .collect();
+        ids.extend(others);
+        self.project_order = ids.clone();
+        if let Some(domains) = &self.domains {
+            let requests = domains.requests.clone();
+            domains.runtime.spawn(async move {
+                if let Err(error) = save_workshop_order(&requests, PROJECT_ORDER_KEY, ids).await {
+                    tracing::warn!(%error, "dashboard project order not saved");
+                }
+            });
+        }
+        cx.notify();
+    }
+
+    /// Reads the saved project tab order once.
+    fn load_project_order(&mut self, cx: &mut Context<Self>) {
+        let Some(domains) = &self.domains else {
+            return;
+        };
+        let requests = domains.requests.clone();
+        let task = domains
+            .runtime
+            .spawn(async move { read_workshop_order(&requests).await });
+        cx.spawn(async move |weak, cx| {
+            if let Ok(Ok(mut settings)) = task.await {
+                let order = settings.tabs.remove(PROJECT_ORDER_KEY).unwrap_or_default();
+                let _ = weak.update(cx, |this, cx| {
+                    this.project_order = order;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     fn sync_selection(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.projects, Some(Ok(_))) {
             return;
         }
-        let next = self
-            .projects
-            .as_ref()
-            .and_then(|result| result.as_ref().ok())
-            .and_then(|projects| {
-                let selected = projects
-                    .iter()
-                    .filter(|project| self.shows(project.machine_kind));
-                selected
-                    .clone()
-                    .find(|project| {
-                        self.selected_project
-                            .as_ref()
-                            .is_some_and(|id| id.0 == project.id)
-                    })
-                    .or_else(|| selected.into_iter().next())
-                    .map(|project| ProjectId(project.id.clone()))
-            });
+        let shown = self.shown_projects();
+        let next = shown
+            .iter()
+            .find(|project| {
+                self.selected_project
+                    .as_ref()
+                    .is_some_and(|id| id.0 == project.id)
+            })
+            .or_else(|| shown.first())
+            .map(|project| ProjectId(project.id.clone()));
         if self.selected_project != next {
             self.selected_project = next.clone();
             self.reset_build_box = true;
@@ -339,12 +438,9 @@ impl Dashboard {
 
     /// Moves the selection `step` project tabs along, wrapping at either end (Ctrl+Tab, Ctrl+Shift+Tab).
     pub(crate) fn cycle_project(&mut self, step: isize, cx: &mut Context<Self>) {
-        let Some(Ok(projects)) = self.projects.as_ref() else {
-            return;
-        };
-        let ids = projects
+        let ids = self
+            .shown_projects()
             .iter()
-            .filter(|project| self.shows(project.machine_kind))
             .map(|project| ProjectId(project.id.clone()))
             .collect::<Vec<_>>();
         let Some(next) = cycled(&ids, self.selected_project.as_ref(), step) else {

@@ -219,30 +219,28 @@ type MenuState = (
 );
 
 impl ChatPage {
-    /// Switches a work conversation to the next agent in its menu; an agent-owned conversation keeps its agent.
+    /// Switched here, not through the menu's own choice: the menu reaching back into this page while the page
+    /// is being updated would update it twice at once, which panics.
     pub(crate) fn cycle_agent(&mut self, step: isize, cx: &mut Context<Self>) {
-        self.agent_menu.update(cx, |menu, cx| menu.cycle(step, cx));
-    }
-}
-
-impl AgentMenu {
-    fn cycle(&mut self, step: isize, cx: &mut Context<Self>) {
-        if self.agent_owned || self.disabled {
+        let menu = self.agent_menu.read(cx);
+        if menu.agent_owned || menu.disabled {
             return;
         }
-        let Some((_, _, current)) = &self.option else {
+        let Some((id, option, current)) = menu.option.clone() else {
             return;
         };
-        let values: Vec<_> = self
+        let values: Vec<_> = menu
             .choices
             .iter()
             .map(|choice| choice.value.clone())
             .collect();
-        if let Some(next) = cycled(&values, Some(current), step) {
-            self.choose(next, cx);
+        if let Some(next) = cycled(&values, Some(&current), step).filter(|next| *next != current) {
+            self.set_config_option(id, option, next, cx);
         }
     }
+}
 
+impl AgentMenu {
     fn matching(&self) -> Vec<&OptionChoice> {
         let query = self.query.trim().to_lowercase();
         self.choices

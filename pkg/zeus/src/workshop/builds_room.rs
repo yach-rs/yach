@@ -17,7 +17,7 @@ use crate::labels::builds as labels;
 use hades::ticket::ProjectId;
 use hades::workshop::{
     BuildPayload, BuildScope, BuildStep, BuildValidationError, LinkWorkInput, ROOM_PAYLOAD_VERSION, RoomPayload,
-    SaveBuildInput, UnlinkWorkInput, WorkItemRow, WorkshopError,
+    SaveBuildInput, UnlinkWorkInput, WorkItemRow, WorkshopError, dispatch_save_build,
 };
 
 #[derive(Default)]
@@ -253,15 +253,12 @@ impl WorkshopPage {
             self.build_error(labels::SAVE_FAILED, cx);
             return;
         };
-        let Some(service) = domains.workshop.clone() else {
-            self.build_error(labels::SAVE_FAILED, cx);
-            return;
-        };
         self.builds.busy = true;
         self.builds.error = None;
+        let requests = domains.requests.clone();
         let task = domains
             .runtime
-            .spawn(async move { service.save_build(input).await });
+            .spawn(async move { dispatch_save_build(&requests, input).await });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |page, cx| {

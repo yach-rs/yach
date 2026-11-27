@@ -16,12 +16,13 @@ use uuid::Uuid;
 
 use crate::ticket::just_do_it::{SeededCompletion, SeededOutcome};
 use hades::ticket::{
-    ChildSource, CreateJustDoItInput, CreateTicketInput, InstructionEligibility, LaunchCurrentStageInput, ProjectId,
-    SequenceDefinition, StageDefinition, TicketError, TicketId, dispatch_create_just_do_it, dispatch_create_ticket,
-    dispatch_launch_current_stage, instruction_eligibility,
+    CreateJustDoItInput, CreateTicketInput, LaunchCurrentStageInput, ProjectId, SequenceDefinition, TicketError,
+    TicketId, dispatch_create_just_do_it, dispatch_create_ticket, dispatch_launch_current_stage,
 };
 use hades::utils::config::{load_last_chat_provider, save_last_chat_provider};
-use hades::workshop::{ListLinkedStageDefinitionsInput, dispatch_list_linked_stage_definitions};
+use hades::workshop::{
+    JUST_DO_IT_SET, LinkedStageSet, ListLinkedStageDefinitionsInput, dispatch_list_linked_stage_definitions,
+};
 use {
     crate::application::shell::services::DomainServices, crate::components::Button, crate::components::InputEvent,
     crate::labels::dashboard as labels,
@@ -54,8 +55,8 @@ enum FlowList {
     Loading,
     Failed,
     Empty,
-    NoneEligible,
-    Ready(Vec<StageDefinition>),
+    /// The project's linked phase sets, without Just do it, which has its own button.
+    Ready(Vec<LinkedStageSet>),
 }
 
 /// Retained, project-scoped dashboard composer.
@@ -134,7 +135,8 @@ impl BuildBox {
         cx.notify();
     }
 
-    fn start(&mut self, stage: Option<StageDefinition>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Creates a ticket titled by the entry: from `set` when one is chosen, otherwise a Just do it ticket.
+    fn start(&mut self, set: Option<LinkedStageSet>, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(domains), Some((project, _))) = (self.domains.clone(), self.project.clone()) else {
             return;
         };
@@ -142,7 +144,7 @@ impl BuildBox {
             return;
         }
         let instruction = self.draft.clone();
-        let title = labels::short_title(&instruction);
+        let title = instruction.trim().to_owned();
         let key = self
             .creation_key
             .get_or_insert_with(|| Uuid::new_v4().to_string())
@@ -164,7 +166,7 @@ impl BuildBox {
                 submission_title,
                 submission_instruction,
                 submission_key,
-                stage,
+                set,
             )
             .await
         });
@@ -237,20 +239,17 @@ impl BuildBox {
                     return;
                 }
                 this.flows = match result {
-                    Ok(Ok(output)) if output.definitions.is_empty() => FlowList::Empty,
                     Ok(Ok(output)) => {
-                        let eligible: Vec<_> = output
-                            .definitions
+                        let just_do_it = JUST_DO_IT_SET.to_string();
+                        let sets: Vec<_> = output
+                            .sets
                             .into_iter()
-                            .filter(|stage| {
-                                matches!(&stage.child, ChildSource::Pinned { definition, .. }
-                                if matches!(instruction_eligibility(definition), InstructionEligibility::Eligible))
-                            })
+                            .filter(|set| set.work_item_id != just_do_it)
                             .collect();
-                        if eligible.is_empty() {
-                            FlowList::NoneEligible
+                        if sets.is_empty() {
+                            FlowList::Empty
                         } else {
-                            FlowList::Ready(eligible)
+                            FlowList::Ready(sets)
                         }
                     }
                     _ => FlowList::Failed,
@@ -327,17 +326,21 @@ async fn launch(
     title: String,
     instruction: String,
     key: String,
-    stage: Option<StageDefinition>,
+    set: Option<LinkedStageSet>,
 ) -> LaunchResult {
-    let (ticket, provider) = if let Some(stage) = stage {
+    let (ticket, provider) = if let Some(set) = set {
         let created = dispatch_create_ticket(
             requests,
             CreateTicketInput {
                 project_id: project.0,
                 title,
-                entries: vec![SequenceDefinition::Stage { stage }],
+                entries: set
+                    .stages
+                    .into_iter()
+                    .map(|stage| SequenceDefinition::Stage { stage })
+                    .collect(),
                 publication_pin: None,
-                work_instruction: Some(instruction),
+                work_instruction: None,
                 creation_key: Some(key),
             },
         )
@@ -431,17 +434,14 @@ impl Render for BuildBox {
                     FlowList::Loading => menu = menu.child(labels::FLOWS_LOADING),
                     FlowList::Failed => menu = menu.child(labels::FLOWS_FAILED),
                     FlowList::Empty => menu = menu.child(labels::FLOWS_EMPTY),
-                    FlowList::NoneEligible => menu = menu.child(labels::FLOWS_NONE_ELIGIBLE),
-                    FlowList::Ready(stages) => {
-                        for (index, stage) in stages.iter().enumerate() {
-                            let stage = stage.clone();
-                            let label = SequenceDefinition::Stage { stage: stage.clone() }
-                                .with_step_name(1)
-                                .step_name(1);
+                    FlowList::Ready(sets) => {
+                        for (index, set) in sets.iter().enumerate() {
+                            let set = set.clone();
+                            let label = set.name.clone();
                             let target = weak.clone();
                             menu = menu.child(Button::new(("build-flow", index)).label(label).on_click(
                                 move |_, window, cx| {
-                                    let _ = target.update(cx, |this, cx| this.start(Some(stage.clone()), window, cx));
+                                    let _ = target.update(cx, |this, cx| this.start(Some(set.clone()), window, cx));
                                 },
                             ));
                         }

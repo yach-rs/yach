@@ -23,7 +23,7 @@ use crate::gate::{
 };
 use crate::project::delegation::{DelegationManifest, DelegationRecord};
 use crate::project::{
-    EnsureMode, EnsureSonyaScopeSessionInput, GetProjectInput, ListSonyaScopeSessionsInput,
+    EnsureMode, EnsureSonyaScopeSessionInput, GetProjectInput, ListSonyaScopeSessionsInput, Project, ProjectMachineKind,
     PrepareStageReviewWorkspaceInput, ProjectSudoService, ReadDelegationForFlowInput, SonyaScope, StageReviewWorkspace,
     dispatch_ensure_sonya_scope_session, dispatch_get_project, dispatch_list_sonya_scope_sessions,
     ensure_sonya_project,
@@ -804,8 +804,11 @@ impl InteractiveServices {
             .interactive_session_root(session_id)
             .await?
             .ok_or(TicketError::NotFound)?;
-        let project_name = project_name(&self.bus_context, &ticket.project_id.0).await?;
-        let session_name = ticket.stage_session_name(&project_name, stage.stage_number);
+        let project = session_project(&self.bus_context, &ticket.project_id.0).await?;
+        let requires_mcp_isolation = entry.definition.user_workspace()
+            && project.machine_kind == ProjectMachineKind::UserRepository
+            && project.local_root().is_ok();
+        let session_name = ticket.stage_session_name(&project.name, stage.stage_number);
         let jwt = self.bus_context.jwt()?;
         let sender = self.bus_context.bus_sender()?;
         let composed_ms = began.elapsed().as_millis() as u64;
@@ -813,6 +816,7 @@ impl InteractiveServices {
             jwt,
             &sender,
             NewSessionInput {
+                requires_mcp_isolation,
                 launch_config,
                 discuss_session_id: session_id,
                 agent_key: config.provider,
@@ -1145,6 +1149,10 @@ pub(super) async fn interactive_instruction_state(
 
 /// The project's display name, used to name the sessions Yach starts for it.
 pub(super) async fn project_name(context: &BusRpcContext, project_id: &str) -> Result<String, TicketError> {
+    Ok(session_project(context, project_id).await?.name)
+}
+
+async fn session_project(context: &BusRpcContext, project_id: &str) -> Result<Project, TicketError> {
     Ok(dispatch_get_project(
         context,
         GetProjectInput {
@@ -1153,8 +1161,7 @@ pub(super) async fn project_name(context: &BusRpcContext, project_id: &str) -> R
     )
     .await
     .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
-    .project
-    .name)
+    .project)
 }
 
 /// How an interactive session launches: a team's leader at the session root, an installed custom agent, or the
@@ -1181,6 +1188,7 @@ fn delegated_session_input(
     leader_override: Option<String>,
 ) -> NewSessionInput {
     NewSessionInput {
+        requires_mcp_isolation: false,
         launch_config: manifest.interactive_launch,
         discuss_session_id: session_id,
         agent_key: provider,

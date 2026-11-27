@@ -1,5 +1,5 @@
 use super::messages::WorkshopRequestPayload;
-use super::types::{Attribution, RoomPayload, WorkshopError};
+use super::types::{Attribution, WorkshopError};
 use crate::user::WorkshopRoom;
 use crate::utils::database::open_local_db;
 use crate::workshop::messages::WorkshopRequest;
@@ -39,40 +39,17 @@ pub(super) async fn expected_submitter(
     config_dir: &Path,
 ) -> Result<Option<ExpectedSubmitter>, WorkshopError> {
     Ok(match payload {
-        WorkshopRequestPayload::SubmitWorkshopSuggestion { room, payload, .. } => {
-            if *room == WorkshopRoom::Build || matches!(payload, Some(RoomPayload::Build(_))) {
-                return Err(WorkshopError::SubmitterMismatch);
-            }
-            Some(ExpectedSubmitter::VerifiedAgent)
-        }
-        WorkshopRequestPayload::ProposeProjectPatch { room, .. } => {
-            if *room == WorkshopRoom::Build {
-                return Err(WorkshopError::SubmitterMismatch);
-            }
-            Some(ExpectedSubmitter::VerifiedAgent)
-        }
-        WorkshopRequestPayload::ProposeWorkshopTrial { payload, .. } => {
-            if matches!(payload, RoomPayload::Build(_)) {
-                return Err(WorkshopError::SubmitterMismatch);
-            }
-            Some(ExpectedSubmitter::VerifiedAgent)
-        }
-        WorkshopRequestPayload::ProposeStageDraft { .. } => Some(ExpectedSubmitter::VerifiedAgent),
-        WorkshopRequestPayload::SubmitRoomBillEvidence { room, .. } => {
-            if *room == WorkshopRoom::Build {
-                return Err(WorkshopError::SubmitterMismatch);
-            }
-            Some(ExpectedSubmitter::Sonya)
-        }
+        WorkshopRequestPayload::SubmitWorkshopSuggestion { .. }
+        | WorkshopRequestPayload::ProposeProjectPatch { .. }
+        | WorkshopRequestPayload::ProposeWorkshopTrial { .. }
+        | WorkshopRequestPayload::ProposeStageDraft { .. } => Some(ExpectedSubmitter::VerifiedAgent),
+        WorkshopRequestPayload::SubmitRoomBillEvidence { .. } => Some(ExpectedSubmitter::Sonya),
         WorkshopRequestPayload::RecordWorkshopTrialComparison { trial_id, .. } => {
             let database = open_local_db(config_dir).await?;
             let connection = connect_database(&database).await?;
             let mut rows = connection.query(SUBMISSION_TRIAL_ROOM, (trial_id.to_string(),)).await?;
             let row = rows.next().await?.ok_or(WorkshopError::NotFound)?;
             let room = WorkshopRoom::from_db(&row.get::<String>(0)?)?;
-            if room == WorkshopRoom::Build {
-                return Err(WorkshopError::SubmitterMismatch);
-            }
             Some(ExpectedSubmitter::Researcher(room))
         }
         WorkshopRequestPayload::ListStageBuildingBlocks

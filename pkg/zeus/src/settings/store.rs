@@ -33,7 +33,8 @@ pub(crate) const NOTIFICATIONS_SECTION: &str = "notifications";
 static DESKTOP_SETTINGS_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static WORKSHOP_ORDER_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Machine-local positions for the Workshop libraries, keyed by their stable tab IDs.
+/// Machine-local positions for ordered lists: the Workshop libraries and the dashboard's project tabs, keyed by
+/// their stable IDs.
 #[derive(Default, Deserialize, Serialize)]
 pub(crate) struct WorkshopOrderSettings {
     #[serde(default)]

@@ -147,31 +147,19 @@ pub(crate) fn landing_axis_day(epoch_ms: i64) -> String {
         .unwrap_or_else(|| LANDING_TIME_UNAVAILABLE.to_owned())
 }
 
-// Build box and flow picker.
-pub(crate) const CHOOSE_FLOW: &str = "Choose a flow";
+// Build box and phase set picker.
+pub(crate) const CHOOSE_FLOW: &str = "Choose a phase set";
 pub(crate) const JUST_DO_IT: &str = "Just do it";
 pub(crate) const LAUNCHING: &str = "Launching…";
 pub(crate) const LAUNCH_FAILED: &str = "Work could not be launched. Your text is still here.";
 pub(crate) const FLOW_INELIGIBLE: &str = "This flow cannot take the work instruction.";
-pub(crate) const FLOWS_LOADING: &str = "Loading flows…";
-pub(crate) const FLOWS_FAILED: &str = "Flows could not be loaded.";
-pub(crate) const FLOWS_NONE_ELIGIBLE: &str = "No flows linked to this project can take the work instruction.";
-pub(crate) const FLOWS_EMPTY: &str = "No flows linked to this project yet.";
+pub(crate) const FLOWS_LOADING: &str = "Loading phase sets…";
+pub(crate) const FLOWS_FAILED: &str = "Phase sets could not be loaded.";
+pub(crate) const FLOWS_EMPTY: &str = "No phase sets linked to this project yet.";
 
 /// Describes the selected project's one-session start.
 pub(crate) fn build_placeholder(project: &str) -> String {
     format!("Describe the work for {project}. One session, then one gate you approve.")
-}
-
-/// Derives a display title from the first line, limited to 72 characters.
-pub(crate) fn short_title(instruction: &str) -> String {
-    let first = instruction.trim().lines().next().unwrap_or_default().trim();
-    if first.chars().count() <= 72 {
-        first.to_owned()
-    } else {
-        let prefix: String = first.chars().take(71).collect();
-        format!("{}…", prefix.trim_end())
-    }
 }
 
 // Accessible state names for dashboard marks.

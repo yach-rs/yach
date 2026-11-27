@@ -114,6 +114,7 @@ impl DiscussBridge {
             self,
             bus,
             NewSessionInput {
+                requires_mcp_isolation: false,
                 launch_config: None,
                 discuss_session_id: id,
                 agent_key: saved.agent_name.clone(),

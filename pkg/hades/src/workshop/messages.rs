@@ -139,8 +139,6 @@ pub enum WorkshopRequestPayload {
     ListWorkshopWork { room: Option<WorkshopRoom> },
     #[operation(name = "listProjectBuilds", kind = "query", response = ProjectBuildsListedOutput, response_variant = "ProjectBuildsListed")]
     ListProjectBuilds { project_id: String },
-    #[privileged(reason = "Only the user may save a build")]
-    #[serde(skip)]
     #[operation(name = "saveBuild", kind = "mutation", response = BuildSavedOutput, response_variant = "BuildSaved")]
     SaveBuild {
         work_item_id: Option<Uuid>,

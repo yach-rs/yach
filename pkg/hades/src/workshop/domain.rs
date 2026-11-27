@@ -8,15 +8,15 @@ use corv::DiscussIdentityService;
 
 use super::handle;
 use super::messages::{
-    AcceptWorkshopTrialInput, ApplyLinkedPlacementInput, ApproveProjectPatchInput, BuildSavedOutput, CopyWorkInput,
+    AcceptWorkshopTrialInput, ApplyLinkedPlacementInput, ApproveProjectPatchInput, CopyWorkInput,
     DismissProjectPatchInput, DismissStageDraftInput, DismissSuggestionInput, LinkWorkInput,
     LinkedPlacementAppliedOutput, ProjectPatchAppliedOutput, ProjectPatchDismissedOutput, RunTrialInput,
-    SaveBuildInput, SaveStageSetInput, StageDraftDismissedOutput, StageSetSavedOutput, SuggestionDismissedOutput,
+    SaveStageSetInput, StageDraftDismissedOutput, StageSetSavedOutput, SuggestionDismissedOutput,
     SwitchWorkInput, TrialStartedOutput, UnlinkWorkInput, WorkAcceptedOutput, WorkLinkedOutput, WorkshopBroadcast,
     WorkshopPrivilegedAcceptWorkshopTrial, WorkshopPrivilegedApplyLinkedPlacement,
     WorkshopPrivilegedApproveProjectPatch, WorkshopPrivilegedCopyWork, WorkshopPrivilegedDismissProjectPatch,
     WorkshopPrivilegedDismissStageDraft, WorkshopPrivilegedDismissSuggestion, WorkshopPrivilegedLinkWork,
-    WorkshopPrivilegedRunTrial, WorkshopPrivilegedSaveBuild, WorkshopPrivilegedSaveStageSet,
+    WorkshopPrivilegedRunTrial, WorkshopPrivilegedSaveStageSet,
     WorkshopPrivilegedSwitchWork, WorkshopPrivilegedUnlinkWork, WorkshopRequest, WorkshopRequestPayload,
     WorkshopResponse, WorkshopSudoServicePrivilegeMapping,
 };
@@ -56,7 +56,6 @@ aves::domain! {
         SwitchWork => WorkLinked,
         ApplyLinkedPlacement => LinkedPlacementApplied,
         SaveStageSet => StageSetSaved,
-        SaveBuild => BuildSaved,
         DismissStageDraft => StageDraftDismissed,
     }
     outbound WorkshopResponse => WorkshopBroadcast {

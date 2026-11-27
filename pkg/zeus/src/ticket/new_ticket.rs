@@ -1,4 +1,4 @@
-//! The project page's New ticket dialog: a title, an optional instruction and an ordered list of linked flows.
+//! The project page's New ticket dialog: a title and one of the project's linked phase sets.
 
 use crate::components::layout;
 use gpui::{
@@ -6,7 +6,7 @@ use gpui::{
     Window, div, prelude::*, px,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, button::ButtonVariants as _, checkbox::Checkbox,
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, button::ButtonVariants as _, checkbox::Checkbox,
 };
 
 use hades::gate::GatePolicySelection;
@@ -17,8 +17,8 @@ use hades::ticket::{
 };
 use hades::user::WorkshopRoom;
 use hades::workshop::{
-    GetLinkedPublicationPinInput, LinkedStageSet, ListLinkedStageDefinitionsInput, dispatch_get_linked_publication_pin,
-    dispatch_list_linked_stage_definitions,
+    GetLinkedPublicationPinInput, JUST_DO_IT_SET, LinkedStageSet, ListLinkedStageDefinitionsInput,
+    dispatch_get_linked_publication_pin, dispatch_list_linked_stage_definitions,
 };
 use {
     crate::application::shell::services::DomainServices, crate::application::theme, crate::components::Button,
@@ -40,22 +40,23 @@ enum Flows {
     Ready(Vec<LinkedStageSet>),
 }
 
-/// Retained dialog body that composes and creates a flow-based ticket.
+/// Retained dialog body that creates a ticket from one linked phase set.
 pub(crate) struct NewTicket {
     project_id: ProjectId,
     domains: DomainServices,
     title: Entity<InputState>,
-    instruction: Entity<InputState>,
+    /// The project's linked phase sets, without Just do it, which has its own button.
     flows: Flows,
     /// `Err` when the publication read failed; `Ok(None)` when none is linked.
     publication: Result<Option<PublicationPin>, ()>,
-    chosen: Vec<StageDefinition>,
+    /// The chosen set's work item; the only set is chosen without asking.
+    selected: Option<String>,
     publish: bool,
     /// Uncommitted changes in the project folder, which the ticket's phases will not see.
     dirty: Option<ProjectDirtyCount>,
     busy: bool,
     error: Option<String>,
-    _inputs: [Subscription; 2],
+    _title_input: Subscription,
 }
 
 impl EventEmitter<NewTicketEvent> for NewTicket {}
@@ -239,28 +240,23 @@ pub(crate) fn open(project_id: ProjectId, domains: DomainServices, window: &mut 
 impl NewTicket {
     fn new(project_id: ProjectId, domains: DomainServices, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let title = cx.new(|cx| InputState::new(window, cx).placeholder(labels::NEW_TICKET_TITLE_HINT));
-        let instruction = cx.new(|cx| InputState::new(window, cx).placeholder(labels::NEW_TICKET_INSTRUCTION_HINT));
-        let clear = |input: &Entity<InputState>, cx: &mut Context<Self>| {
-            cx.subscribe(input, |dialog: &mut Self, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) && dialog.error.take().is_some() {
-                    cx.notify();
-                }
-            })
-        };
-        let inputs = [clear(&title, cx), clear(&instruction, cx)];
+        let title_input = cx.subscribe(&title, |dialog: &mut Self, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) && dialog.error.take().is_some() {
+                cx.notify();
+            }
+        });
         let mut dialog = Self {
             project_id,
             domains,
             title,
-            instruction,
             flows: Flows::Loading,
             publication: Ok(None),
-            chosen: Vec::new(),
+            selected: None,
             publish: false,
             dirty: None,
             busy: false,
             error: None,
-            _inputs: inputs,
+            _title_input: title_input,
         };
         dialog.load(cx);
         dialog
@@ -278,7 +274,13 @@ impl NewTicket {
                 },
             )
             .await
-            .map(|output| output.sets)
+            .map(|output| {
+                output
+                    .sets
+                    .into_iter()
+                    .filter(|set| set.work_item_id != JUST_DO_IT_SET.to_string())
+                    .collect::<Vec<_>>()
+            })
             .map_err(|_| ());
             let publication = dispatch_get_linked_publication_pin(
                 &requests,
@@ -300,6 +302,10 @@ impl NewTicket {
             let _ = weak.update(cx, |dialog, cx| {
                 match result {
                     Ok((flows, publication, dirty)) => {
+                        // With one set there is nothing to choose.
+                        if let Ok([only]) = flows.as_deref() {
+                            dialog.selected = Some(only.work_item_id.clone());
+                        }
                         dialog.flows = flows.map_or(Flows::Failed, Flows::Ready);
                         dialog.publication = publication;
                         dialog.dirty = dirty;
@@ -322,14 +328,13 @@ impl NewTicket {
             cx.notify();
             return;
         }
-        if self.chosen.is_empty() {
+        let Some(set) = self.selected_set() else {
             self.error = Some(labels::NEW_TICKET_STAGE_REQUIRED.to_owned());
             cx.notify();
             return;
-        }
-        let instruction = self.instruction.read(cx).value().trim().to_owned();
-        let mut entries: Vec<SequenceDefinition> = self
-            .chosen
+        };
+        let mut entries: Vec<SequenceDefinition> = set
+            .stages
             .iter()
             .cloned()
             .map(|stage| SequenceDefinition::Stage { stage })
@@ -363,7 +368,7 @@ impl NewTicket {
                     entries,
                     publication_pin: pin,
                     creation_key: None,
-                    work_instruction: (!instruction.is_empty()).then_some(instruction),
+                    work_instruction: None,
                 },
             )
             .await?
@@ -413,8 +418,17 @@ impl NewTicket {
             .border_color(cx.theme().border)
     }
 
-    /// The chosen stages, then the linked flows that can be added after them.
-    fn stages(&self, cx: &mut Context<Self>) -> AnyElement {
+        /// The chosen linked phase set, while it is still listed.
+    fn selected_set(&self) -> Option<&LinkedStageSet> {
+        let Flows::Ready(sets) = &self.flows else {
+            return None;
+        };
+        sets.iter()
+            .find(|set| Some(&set.work_item_id) == self.selected.as_ref())
+    }
+
+    /// The linked phase sets to pick from; hidden when only one exists, since it is already chosen.
+    fn stages(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let muted = cx.theme().muted_foreground;
         let note = |text: &'static str| {
             div()
@@ -423,83 +437,73 @@ impl NewTicket {
                 .text_color(muted)
                 .child(text)
         };
-        let flows = match &self.flows {
-            Flows::Loading => return layout::loading_line(labels::NEW_TICKET_FLOWS_LOADING, cx).into_any_element(),
+        let sets = match &self.flows {
+            Flows::Loading => return Some(layout::loading_line(labels::NEW_TICKET_FLOWS_LOADING, cx).into_any_element()),
             Flows::Failed => {
-                return Self::inset(cx)
-                    .child(note(labels::NEW_TICKET_FLOWS_FAILED))
-                    .child(
-                        div().pt_2().flex().child(
-                            Button::new("new-ticket-retry")
-                                .label(labels::NEW_TICKET_RETRY)
-                                .outline()
-                                .small()
-                                .on_click(cx.listener(|dialog, _, _, cx| dialog.load(cx))),
-                        ),
-                    )
-                    .into_any_element();
+                return Some(
+                    Self::inset(cx)
+                        .child(note(labels::NEW_TICKET_FLOWS_FAILED))
+                        .child(
+                            div().pt_2().flex().child(
+                                Button::new("new-ticket-retry")
+                                    .label(labels::NEW_TICKET_RETRY)
+                                    .outline()
+                                    .small()
+                                    .on_click(cx.listener(|dialog, _, _, cx| dialog.load(cx))),
+                            ),
+                        )
+                        .into_any_element(),
+                );
             }
-            Flows::Ready(flows) if flows.is_empty() => {
-                return Self::inset(cx)
-                    .py_4()
-                    .gap_1()
-                    .child(labels::NEW_TICKET_FLOWS_EMPTY)
-                    .child(note(labels::NEW_TICKET_FLOWS_EMPTY_HINT))
-                    .child(
-                        div().pt_2().flex().child(
-                            Button::new("new-ticket-workshop")
-                                .label(labels::NEW_TICKET_OPEN_WORKSHOP)
-                                .outline()
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(NewTicketEvent::OpenWorkshop))),
-                        ),
-                    )
-                    .into_any_element();
+            Flows::Ready(sets) if sets.is_empty() => {
+                return Some(
+                    Self::inset(cx)
+                        .py_4()
+                        .gap_1()
+                        .child(labels::NEW_TICKET_FLOWS_EMPTY)
+                        .child(note(labels::NEW_TICKET_FLOWS_EMPTY_HINT))
+                        .child(
+                            div().pt_2().flex().child(
+                                Button::new("new-ticket-workshop")
+                                    .label(labels::NEW_TICKET_OPEN_WORKSHOP)
+                                    .outline()
+                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(NewTicketEvent::OpenWorkshop))),
+                            ),
+                        )
+                        .into_any_element(),
+                );
             }
-            Flows::Ready(flows) => flows,
+            Flows::Ready(sets) if sets.len() == 1 => return None,
+            Flows::Ready(sets) => sets,
         };
-        let count = self.chosen.len();
-        let mut panel = Self::inset(cx);
-        if self.chosen.is_empty() {
-            panel = panel.child(note(labels::NEW_TICKET_NO_STAGES));
+        let mut list = div().flex().flex_col().gap_1();
+        for (index, set) in sets.iter().enumerate() {
+            let id = set.work_item_id.clone();
+            let selected = self.selected.as_ref() == Some(&id);
+            list = list.child(
+                Button::new(("new-ticket-set", index))
+                    .label(set.name.clone())
+                    .ghost()
+                    .w_full()
+                    .justify_start()
+                    .selected(selected)
+                    .disabled(self.busy)
+                    .on_click(cx.listener(move |dialog, _, _, cx| {
+                        dialog.selected = Some(id.clone());
+                        dialog.error = None;
+                        cx.notify();
+                    })),
+            );
         }
-        for (index, stage) in self.chosen.iter().enumerate() {
-            panel = panel.child(stage_row(
-                index,
-                index + 1,
-                count,
-                stage,
-                self.busy,
-                |dialog: &mut Self, from, to, cx| {
-                    rearrange(&mut dialog.chosen, from, to);
-                    cx.notify();
-                },
-                cx,
-            ));
-        }
-        let mut add = div()
-            .flex()
-            .flex_col()
-            .pt_3()
-            .child(note(labels::NEW_TICKET_FLOWS));
-        for (index, set) in flows.iter().enumerate() {
-            add = add.child(set_option(
-                index,
-                set,
-                self.busy,
-                |dialog: &mut Self, stages, cx| {
-                    dialog.chosen.extend(stages);
-                    dialog.error = None;
-                    cx.notify();
-                },
-                cx,
-            ));
-        }
-        div()
-            .flex()
-            .flex_col()
-            .child(panel)
-            .child(add)
-            .into_any_element()
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(div().text_size(px(13.0)).child(labels::NEW_TICKET_FLOWS))
+                .child(list)
+                .into_any_element(),
+        )
     }
 
     /// The publication toggle, shown only when the project links a publication.
@@ -559,7 +563,6 @@ impl NewTicket {
 
 impl Render for NewTicket {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
         let label = |text: &'static str| div().text_size(px(13.0)).child(text);
         let field = |head: gpui::Div, input: Input| {
             div()
@@ -599,7 +602,7 @@ impl Render for NewTicket {
                 Button::new("new-ticket-create")
                     .label(labels::NEW_TICKET_CREATE)
                     .primary()
-                    .disabled(self.busy || self.chosen.is_empty())
+                    .disabled(self.busy || self.selected_set().is_none())
                     .on_click(cx.listener(|dialog, _, _, cx| dialog.create(cx))),
             );
         div()
@@ -613,28 +616,7 @@ impl Render for NewTicket {
                 label(labels::NEW_TICKET_TITLE),
                 Input::new(&self.title).disabled(self.busy),
             ))
-            .child(field(
-                div()
-                    .flex()
-                    .items_baseline()
-                    .gap_2()
-                    .child(label(labels::NEW_TICKET_INSTRUCTION))
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(muted)
-                            .child(labels::NEW_TICKET_OPTIONAL),
-                    ),
-                Input::new(&self.instruction).disabled(self.busy),
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(label(labels::NEW_TICKET_STAGES))
-                    .child(self.stages(cx)),
-            )
+            .children(self.stages(cx))
             .children(self.publication(cx))
             .children(self.dirty_notice(cx))
             .child(footer)

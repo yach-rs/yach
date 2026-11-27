@@ -1,11 +1,12 @@
 use agent_client_protocol::v1::schema::{ContentBlock, ToolCallContent};
 use gpui::{
-    AnyElement, App, ClickEvent, Div, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement as _, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Selectable as _, Sizable as _,
     button::{ButtonGroup, ButtonVariants as _},
+    scroll::ScrollableElement as _,
     text::TextView,
 };
 
@@ -43,6 +44,31 @@ pub(crate) struct SubagentSwitch {
     pub(crate) on_switch: SubagentSwitchHandler,
 }
 
+/// A panel body's own scroll position and keyboard focus, kept across renders.
+struct PanelScroll {
+    handle: ScrollHandle,
+    focus: FocusHandle,
+}
+
+/// Page Up/Down and Ctrl+Home/End over a panel body; reports whether the key scrolled it.
+fn scroll_by_key(handle: &ScrollHandle, event: &KeyDownEvent, cx: &App) -> bool {
+    let mut offset = handle.offset();
+    let max = handle.max_offset().y;
+    let page = handle.bounds().size.height * 0.9;
+    let secondary = event.keystroke.modifiers.secondary(cx);
+    offset.y = match event.keystroke.key.as_str() {
+        "pagedown" => offset.y - page,
+        "pageup" => offset.y + page,
+        "end" if secondary => -max,
+        "home" if secondary => px(0.0),
+        _ => return false,
+    }
+    .max(-max)
+    .min(px(0.0));
+    handle.set_offset(offset);
+    true
+}
+
 /// The one supplemental panel frame: "Tool details" and an X on top, the tool's name, status and ID, the
 /// Tool | Chat switch for a subagent, a rule, then a body that scrolls on its own. Both sides of a
 /// subagent share everything above the rule.
@@ -52,8 +78,17 @@ pub(crate) fn render_panel(
     switch: Option<SubagentSwitch>,
     on_close: PanelClick,
     body: AnyElement,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
+    let scroll = window.use_keyed_state(ElementId::Name(title.into()), cx, |_, cx| PanelScroll {
+        handle: ScrollHandle::new(),
+        focus: cx.focus_handle(),
+    });
+    let (handle, focus) = {
+        let scroll = scroll.read(cx);
+        (scroll.handle.clone(), scroll.focus.clone())
+    };
     let muted = cx.theme().muted_foreground;
     let close = Button::new("chat-panel-close")
         .ghost()
@@ -155,20 +190,49 @@ pub(crate) fn render_panel(
         .size_full()
         .min_h_0()
         .child(header)
-        .child(div().flex_1().min_h_0().child(body))
+        .child(panel_body(title, body, handle, focus))
         .into_any_element()
 }
 
-/// The selected tool's details in their own panel, with no subagent switch.
-pub(crate) fn render_tool_rail(tool: &ToolCall, identity: &ToolIdentity, on_close: PanelClick, cx: &App) -> AnyElement {
-    render_panel(
-        labels::TOOL_DETAILS,
-        Some(tool),
-        None,
-        on_close,
-        render_tool_details(tool, identity, cx),
-        cx,
+/// The panel's body: scrolls with a bar, and takes Page Up/Down and Ctrl+Home/End once clicked into.
+fn panel_body(title: &'static str, body: AnyElement, handle: ScrollHandle, focus: FocusHandle) -> impl IntoElement {
+    let click_focus = focus.clone();
+    let keys = handle.clone();
+    div().flex_1().min_h_0().relative().child(
+        div()
+            .id(ElementId::Name([title, "-body"].concat().into()))
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .track_scroll(&handle)
+            .track_focus(&focus)
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                if !click_focus.contains_focused(window, cx) {
+                    window.focus(&click_focus, cx);
+                }
+            })
+            .on_key_down(move |event, window, cx| {
+                if scroll_by_key(&keys, event, cx) {
+                    window.refresh();
+                    cx.stop_propagation();
+                }
+            })
+            .vertical_scrollbar(&handle)
+            .child(body),
     )
+}
+
+/// The selected tool's details in their own panel, with no subagent switch.
+pub(crate) fn render_tool_rail(
+    tool: &ToolCall,
+    identity: &ToolIdentity,
+    on_close: PanelClick,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let details = render_tool_details(tool, identity, cx);
+    render_panel(labels::TOOL_DETAILS, Some(tool), None, on_close, details, window, cx)
 }
 
 /// The launching call on one muted line: name, kind, status and ID.

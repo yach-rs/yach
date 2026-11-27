@@ -115,7 +115,7 @@ The grant and phase checks in the run path run after attribution.
 
 ## Workshop and skill
 
-- Saving a build is privileged. Agents cannot submit or propose build payloads.
+- `saveBuild` is a public operation: the Builds lens and agents (Sonya and the Machines researcher set builds up for the user) save through the same call. The Build room also takes agent suggestions, trials, patches and Bill evidence like every other room. Agents never set build grants.
 - The Builds lens (`pkg/zeus/src/workshop/builds_room.rs`) sits immediately before Machines in the tab list (`mod.rs`). It is not behind a room Bill.
 - `build-import` (`pkg/hades/src/utils/agents.rs`) translates a user-named GitHub workflow into an editable step list. It executes nothing and reports Actions-only semantics (`uses:`, runners, matrices, secrets, `if:`, `needs`) as dropped.
 - Copying steps into a `ShellNode` goes through `proposeStageDraft` (ready: false) and `saveStageSet`. The node holds no build reference.

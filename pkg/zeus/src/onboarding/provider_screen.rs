@@ -89,6 +89,7 @@ pub(crate) struct ProviderScreen {
     search_events: Option<Subscription>,
     editor: Option<Entity<crate::settings::ProviderEditor>>,
     editor_events: Option<Subscription>,
+    _acp_registry: gpui::Task<()>,
 }
 
 impl EventEmitter<ProviderSelected> for ProviderScreen {}
@@ -116,6 +117,9 @@ impl ProviderScreen {
             search_events: None,
             editor: None,
             editor_events: None,
+            _acp_registry: crate::utils::bus_watch::follow_acp_registry(cx, |screen: &mut Self, registry| {
+                screen.registry = RegistryLoad::Ready(registry);
+            }),
         };
         screen.discover(cx);
         screen

@@ -239,7 +239,7 @@ impl ProjectView {
             cx,
         );
         let machines = if self.rows.is_none() {
-            machines.child(labels::STAGES_UNAVAILABLE)
+            machines.child(crate::components::rail::rail_empty(labels::STAGES_UNAVAILABLE, cx))
         } else {
             machines
         };
@@ -290,9 +290,10 @@ impl ProjectView {
             .flex()
             .flex_col()
             .gap(px(28.0))
-            .child(peers)
-            .child(repository)
+            // What the user manages here leads: build access and logs, then delivery, then the machines.
             .child(self.builds.clone())
+            .child(repository)
+            .child(peers)
             .into_any_element()
     }
 }

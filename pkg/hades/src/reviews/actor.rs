@@ -52,11 +52,19 @@ impl ReviewsActor {
         };
         let missing = || ReviewError::SessionUnresolved(UnresolvedSessionClass::Unrecorded);
         match payload {
-            ReviewRequestPayload::ListReviewSchemas if binding.is_none() => {
-                Ok(ReviewResponse::ReviewSchemasListed { schemas: self.list_schemas().await? })
-            }
-            ReviewRequestPayload::SaveReviewSchema { id, name, fields, task_schema_id, allow_parent } if binding.is_none() => {
-                let schema = self.save_schema(id, name, fields, task_schema_id, allow_parent).await?;
+            ReviewRequestPayload::ListReviewSchemas if binding.is_none() => Ok(ReviewResponse::ReviewSchemasListed {
+                schemas: self.list_schemas().await?,
+            }),
+            ReviewRequestPayload::SaveReviewSchema {
+                id,
+                name,
+                fields,
+                task_schema_id,
+                allow_parent,
+            } if binding.is_none() => {
+                let schema = self
+                    .save_schema(id, name, fields, task_schema_id, allow_parent)
+                    .await?;
                 Ok(ReviewResponse::ReviewSchemaSaved { schema })
             }
             ReviewRequestPayload::CreateReview {
@@ -82,13 +90,29 @@ impl ReviewsActor {
                     .await?;
                 Ok(ReviewResponse::ReviewCreated { review })
             }
-            ReviewRequestPayload::CreateReviewAsUser { ticket_id, stage_number, request, schema_id }
-                if binding.is_none() =>
-            {
-                let binding = ReviewBinding { ticket_id: ticket_id.clone(), stage_number, actor: ReviewActor::User };
-                let review = self.create_review_with_schema(
-                    ticket_id, request, Vec::new(), Vec::new(), Vec::new(), binding, schema_id, None,
-                ).await?;
+            ReviewRequestPayload::CreateReviewAsUser {
+                ticket_id,
+                stage_number,
+                request,
+                schema_id,
+            } if binding.is_none() => {
+                let binding = ReviewBinding {
+                    ticket_id: ticket_id.clone(),
+                    stage_number,
+                    actor: ReviewActor::User,
+                };
+                let review = self
+                    .create_review_with_schema(
+                        ticket_id,
+                        request,
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                        binding,
+                        schema_id,
+                        None,
+                    )
+                    .await?;
                 Ok(ReviewResponse::ReviewCreated { review })
             }
             ReviewRequestPayload::UpdateReview {
@@ -166,15 +190,32 @@ impl ReviewsActor {
                 Ok(ReviewResponse::ReviewFinalized { review })
             }
             ReviewRequestPayload::VerifyFixFinding { review_id, finding_id } => {
-                let review = self.verify_fix_finding(review_id, finding_id, binding.ok_or_else(missing)?).await?;
+                let review = self
+                    .verify_fix_finding(review_id, finding_id, binding.ok_or_else(missing)?)
+                    .await?;
                 Ok(ReviewResponse::ReviewUpdated { review })
             }
             ReviewRequestPayload::AdoptFinding { review_id, finding_id } => {
-                let review = self.adopt_finding(review_id, finding_id, binding.ok_or_else(missing)?).await?;
+                let review = self
+                    .adopt_finding(review_id, finding_id, binding.ok_or_else(missing)?)
+                    .await?;
                 Ok(ReviewResponse::ReviewUpdated { review })
             }
-            ReviewRequestPayload::AdoptTask { review_id, source_finding_id, source_index, target_finding_id } => {
-                let review = self.adopt_task(review_id, source_finding_id, source_index, target_finding_id, binding.ok_or_else(missing)?).await?;
+            ReviewRequestPayload::AdoptTask {
+                review_id,
+                source_finding_id,
+                source_index,
+                target_finding_id,
+            } => {
+                let review = self
+                    .adopt_task(
+                        review_id,
+                        source_finding_id,
+                        source_index,
+                        target_finding_id,
+                        binding.ok_or_else(missing)?,
+                    )
+                    .await?;
                 Ok(ReviewResponse::ReviewUpdated { review })
             }
             ReviewRequestPayload::DecideFindingAsUser {

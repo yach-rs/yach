@@ -184,9 +184,17 @@ impl TaskActor {
                     .await?;
                 Ok(TaskResponse::StageTaskAdded { task })
             }
-            TaskRequestPayload::SetTaskProgress { task_id, progress, superseded_by } => {
+            TaskRequestPayload::SetTaskProgress {
+                task_id,
+                progress,
+                superseded_by,
+            } => {
                 let task = self
-                    .set_task_progress(SetTaskProgressInput { task_id, progress, superseded_by })
+                    .set_task_progress(SetTaskProgressInput {
+                        task_id,
+                        progress,
+                        superseded_by,
+                    })
                     .await?;
                 Ok(TaskResponse::TaskProgressSet { task })
             }

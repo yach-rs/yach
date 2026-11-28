@@ -871,7 +871,14 @@ impl Render for FullscreenView {
                         .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
                 ),
             )
-            .child(div().flex().flex_col().flex_1().min_h_0().child(self.render_content()))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.render_content()),
+            )
     }
 }
 

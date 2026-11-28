@@ -21,3 +21,9 @@ pub(crate) const TOO_MANY_TAGS: &str = "A ticket cannot have more than 32 tags."
 pub(crate) const PHASE_REMOTE: &str = "This phase runs on another machine; its agent can run builds there.";
 pub(crate) const REMOTE_TRANSPORT_FAILED: &str = "The other machine couldn't be reached for this build.";
 pub(crate) const INVALID_LOG_DIR: &str = "The build logs folder can't contain a NUL character.";
+pub(crate) const BRANCH_DIRTY: &str =
+    "The project folder has uncommitted changes. Commit or stash them first; Yach won't move or discard them.";
+pub(crate) const BRANCH_PROTECTED: &str = "The checked-out branch and the base branch can't be deleted.";
+pub(crate) const BRANCH_NOT_FOUND: &str = "That branch no longer exists in the project folder.";
+pub(crate) const BRANCH_EXISTS: &str = "A branch with that name already exists.";
+pub(crate) const BRANCH_NAME_INVALID: &str = "That isn't a valid branch name.";

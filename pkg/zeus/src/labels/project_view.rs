@@ -69,6 +69,99 @@ pub(crate) const LOADING: &str = "Loading project…";
 pub(crate) const LOADING_TICKETS: &str = "Loading tickets…";
 pub(crate) const LOADING_ROUTINES: &str = "Loading routines…";
 pub(crate) const LOADING_CHANGE_MAP: &str = "Loading the change map…";
+pub(crate) const CHANGE_MAP_UNAVAILABLE: &str = "The project's history can't be read.";
+pub(crate) const CHANGE_MAP_EMPTY: &str = "No commits yet.";
+pub(crate) const CHECKED_OUT: &str = "checked out";
+pub(crate) const COMMIT_AUTHOR: &str = "Author";
+pub(crate) const COMMIT_TIME: &str = "Time";
+pub(crate) const COMMIT_BRANCHES: &str = "Branches";
+
+pub(crate) const BRANCHES: &str = "Branches";
+pub(crate) const BRANCH_BASE: &str = "base";
+pub(crate) const BRANCH_CHECK_OUT: &str = "Check out";
+pub(crate) const BRANCH_COMPARE: &str = "Compare with base";
+pub(crate) const BRANCH_COPY: &str = "Copy name";
+pub(crate) const BRANCH_DELETE: &str = "Delete";
+pub(crate) const BRANCH_DELETE_ITEM: &str = "Delete branch…";
+pub(crate) const BRANCH_NEW_ITEM: &str = "New branch from here…";
+pub(crate) const BRANCH_NEW_HINT: &str = "Branch name";
+pub(crate) const BRANCH_CREATE: &str = "Create and check out";
+pub(crate) const BRANCH_MORE: &str = "More branch actions";
+pub(crate) const BRANCH_CANCEL: &str = "Cancel";
+pub(crate) const BRANCH_OK: &str = "OK";
+pub(crate) const BRANCH_DIRTY_BODY: &str =
+    "The project folder has uncommitted changes. Commit or stash them first; Yach won't move or discard them.";
+pub(crate) const BRANCH_DELETE_NOTE: &str =
+    "Yach only deletes the branch in this project folder. It never pushes the deletion to the forge.";
+pub(crate) const BRANCH_ACTION_FAILED: &str = "The branch action couldn't be completed.";
+
+/// The base the change map counts ahead and behind against, and how many branches the workspace holds,
+/// e.g. "Base: main · 2 branches".
+pub(crate) fn change_map_following(branch: &str, branches: usize) -> String {
+    match branches {
+        1 => format!("Base: {branch} · 1 branch"),
+        count => format!("Base: {branch} · {count} branches"),
+    }
+}
+
+/// How far a branch is from the base, e.g. "3 ahead · 1 behind main".
+pub(crate) fn branch_distance(ahead: usize, behind: usize, base: &str) -> String {
+    format!("{ahead} ahead · {behind} behind {base}")
+}
+
+/// A branch whose commits are all on the base, e.g. "merged into main".
+pub(crate) fn branch_merged(base: &str) -> String {
+    format!("merged into {base}")
+}
+
+/// The checked-out branch's uncommitted-changes note.
+pub(crate) fn branch_dirty_line(files: usize) -> String {
+    match files {
+        1 => "1 uncommitted change".to_owned(),
+        count => format!("{count} uncommitted changes"),
+    }
+}
+
+/// "Check out feat/x?"
+pub(crate) fn branch_check_out_title(branch: &str) -> String {
+    format!("Check out {branch}?")
+}
+
+/// "New branch from main"
+pub(crate) fn branch_new_title(from: &str) -> String {
+    format!("New branch from {from}")
+}
+
+/// "Delete feat/x?"
+pub(crate) fn branch_delete_title(branch: &str) -> String {
+    format!("Delete {branch}?")
+}
+
+/// The delete confirmation's body, naming how many commits are not on the base and listing them.
+pub(crate) fn branch_delete_body(ahead: usize, base: &str, commits: &[(String, String)]) -> String {
+    let mut body = match ahead {
+        0 => format!("Every commit on this branch is already on {base}. Deleting it removes only the branch name."),
+        1 => format!(
+            "This branch has 1 commit that isn't on {base}. Deleting it removes the branch name; the commit stays in the repository until git cleans it up."
+        ),
+        count => format!(
+            "This branch has {count} commits that aren't on {base}. Deleting it removes the branch name; the commits stay in the repository until git cleans them up."
+        ),
+    };
+    for (summary, id) in commits {
+        body.push_str(&format!("\n  {summary}  {id}"));
+    }
+    body.push_str("\n\n");
+    body.push_str(BRANCH_DELETE_NOTE);
+    body
+}
+
+/// When a commit was made, relative to now, e.g. "2 hours ago".
+pub(crate) fn commit_time(seconds: i64) -> String {
+    chrono::DateTime::from_timestamp(seconds, 0)
+        .map(|at| chrono_humanize::HumanTime::from(at - chrono::Utc::now()).to_string())
+        .unwrap_or_default()
+}
 /// Names the tab or section of a project page that is still loading.
 pub(crate) fn loading(what: &str) -> String {
     format!("Loading {what}…")
@@ -77,31 +170,23 @@ pub(crate) const THIS_MACHINE_AND_PEERS: &str = "This machine and peers";
 pub(crate) const REPOSITORY_AND_DELIVERY: &str = "Repository and delivery";
 pub(crate) const BUILDS: &str = "Builds";
 pub(crate) const BUILD_LOG_DIR: &str = "Build logs folder";
-pub(crate) const BUILD_LOG_DIR_HELP: &str = "Relative paths are inside the phase's workspace; absolute paths are used as given. Files are named <run id>.stdout and <run id>.stderr.";
-pub(crate) const BUILD_LOG_DIR_SAVE: &str = "Save folder";
+pub(crate) const BUILD_LOG_DIR_SAVE: &str = "Save";
 pub(crate) const BUILD_LOG_DIR_SAVE_FAILED: &str = "Could not save the build logs folder.";
-pub(crate) const BUILDS_NOTE: &str =
-    "Opt-in controls only agents using the build command; your own Chat runs are not limited.";
 pub(crate) const BUILDS_LOADING: &str = "Loading phase sets and builds…";
 pub(crate) const BUILDS_FAILED: &str = "Could not load phase sets, builds, and permissions.";
 pub(crate) const BUILDS_EMPTY: &str = "No builds are available to this project.";
 pub(crate) const BUILD_SETS_EMPTY: &str = "No phase sets are linked to this project.";
-pub(crate) const BUILD_AVAILABLE: &str = "Available builds";
-pub(crate) const BUILD_SETS: &str = "Linked phase sets";
 pub(crate) const BUILD_SAVE_FAILED: &str = "Could not save build permission.";
-pub(crate) const PROJECT_VALUES: &str = "Project values";
 pub(crate) const FAILED: &str = "Could not load this project and its tickets.";
 pub(crate) const EMPTY: &str = "No tickets yet.";
 pub(crate) const STEER: &str = "Ask Sonya…";
 pub(crate) const SONYA_SEND: &str = "Send";
-pub(crate) const SONYA_BAR_IDENTITY: &str = "Sonya · chief of staff";
-pub(crate) const SONYA_BAR_MARK: &str = "S";
 pub(crate) const SONYA_SEND_FAILED: &str = "Could not send to Sonya. Your draft is still here.";
 pub(crate) const REORDER: &str = "Reorder ticket";
 pub(crate) const FILTER_ALL: &str = "All";
 pub(crate) const FILTER_NEEDS_ME: &str = "Needs me";
 pub(crate) const FILTER_RUNNING: &str = "Running";
-pub(crate) const FILTER_LANDED: &str = "Landed";
+pub(crate) const FILTER_LANDED: &str = "Closed";
 pub(crate) const ROUTINES: &str = "Routines";
 pub(crate) const NEW_ROUTINE: &str = "New routine";
 pub(crate) const NEW_ROUTINE_FLOW: &str = "Choose a flow";
@@ -113,24 +198,13 @@ pub(crate) const NEW_ROUTINE_CREATE: &str = "Create routine";
 pub(crate) const NEW_ROUTINE_FAILED: &str = "Could not create the routine. Check the schedule and try again.";
 pub(crate) const FLYOVER_READINESS: &str = "Readiness";
 pub(crate) const FLYOVER_CHANGES: &str = "Changes";
-pub(crate) const FLYOVER_MACHINES: &str = "Machines";
 pub(crate) const FLYOVER_ACTORS: &str = "Actors";
-pub(crate) const FLYOVER_NETWORK: &str = "Network";
-pub(crate) const PROJECT_KIND: &str = "· project";
-pub(crate) const PROJECT_SHORTCUT: &str = "⌘P";
+/// The project panel's section for the project folder: its checked-out branch and this machine.
+pub(crate) const THIS_FOLDER: &str = "This folder";
 pub(crate) const CLOSE_PROJECT_FLYOVER: &str = "Close project overview";
 pub(crate) const MACHINE_STATUS_UNAVAILABLE: &str = "Machine status is not available yet.";
 pub(crate) const MACHINE_NAME: &str = "Name";
 pub(crate) const MACHINE_KEY: &str = "Machine key";
-pub(crate) const PUBLIC_IDENTITY_UNAVAILABLE: &str = "Public identity is unavailable.";
-pub(crate) const PUBLIC_NAME_UNAVAILABLE: &str = "Public name: not set.";
-pub(crate) const PUBLIC_ID_UNAVAILABLE: &str = "Public ID: not available.";
-pub(crate) fn public_name(name: &str) -> String {
-    format!("Public name: {name}")
-}
-pub(crate) fn public_id(id: &str) -> String {
-    format!("Public ID: {id}")
-}
 pub(crate) const NO_ADMITTED_PEERS: &str = "No admitted peers.";
 
 pub(crate) fn machine_fact(label: &str, value: &str) -> String {
@@ -141,7 +215,8 @@ pub(crate) fn admitted_peers(count: usize) -> String {
     format!("Admitted peers: {count}")
 }
 pub(crate) const NO_MATCHES: &str = "No matching tickets.";
-pub(crate) const NO_ROUTINES: &str = "No matching routines.";
+pub(crate) const NO_ROUTINES: &str = "No routines yet.";
+pub(crate) const NO_MATCHING_ROUTINES: &str = "No matching routines.";
 pub(crate) const ROUTINES_FAILED: &str = "Could not load routines.";
 pub(crate) const CANVAS_FAILED: &str = "Could not load this project layout or its data.";
 pub(crate) const TASK_SUCCEEDED: &str = "Succeeded";
@@ -177,8 +252,6 @@ pub(crate) const SONYA_KEY_UNAVAILABLE: &str = "Sonya key: not reported yet.";
 pub(crate) const CERTIFICATION_UNAVAILABLE: &str = "Machine certification: not reported.";
 pub(crate) const CERTIFIED: &str = "Machine key: certified.";
 pub(crate) const NOT_CERTIFIED: &str = "Machine key: not certified for this user.";
-pub(crate) const PEER_ADMITTED: &str = "Transport: admitted.";
-pub(crate) const PEER_NOT_ADMITTED: &str = "Transport: not admitted locally.";
 pub(crate) fn sonya_key(key: &str) -> String {
     format!("Sonya key: {key}")
 }
@@ -437,14 +510,4 @@ pub(crate) mod ticket_share {
     pub const NO_PUBLICATION: &str = "This ticket has no pinned publication.";
     pub const PRIOR_WORK_MISSING: &str = "The publication needs earlier ticket work.";
     pub const PRIOR_WORK_NOT_LANDED: &str = "Earlier ticket work must land before publication.";
-    pub const NETWORK_SHARING_UNAVAILABLE: &str = "Sharing membership could not be checked.";
-    pub const NETWORK_SHARING_DISABLED: &str = "Project sharing is not enabled.";
-    pub const NETWORK_SHARING_ENABLING: &str = "Project sharing is being enabled.";
-    pub const NETWORK_SHARING_ACTIVITY: &str = "Committed sharing invitations and decisions";
-    pub const NETWORK_SHARING_NOT_CHECKED: &str = "Committed invitation state could not be checked.";
-    pub const NETWORK_SHARING_EMPTY: &str = "No committed invitation or membership decision.";
-    pub const NETWORK_INVITATION_PENDING: &str = "Invitation awaiting acceptance";
-    pub const NETWORK_DECISION_PENDING: &str = "Acceptance awaiting the owner's decision";
-    pub const NETWORK_MEMBER_APPROVED: &str = "Membership approval committed";
-    pub const NETWORK_MEMBER_DECLINED: &str = "Membership denial committed";
 }

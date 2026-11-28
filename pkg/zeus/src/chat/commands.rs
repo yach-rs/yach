@@ -120,14 +120,7 @@ rail_command!(
     20,
     Workbooks
 );
-rail_command!(
-    ChatTasks,
-    CHAT_TASKS,
-    "yach.chat.tasks",
-    tasks::RAIL_BUTTON,
-    21,
-    Tasks
-);
+rail_command!(ChatTasks, CHAT_TASKS, "yach.chat.tasks", tasks::RAIL_BUTTON, 21, Tasks);
 rail_command!(
     ChatReviews,
     CHAT_REVIEWS,
@@ -136,11 +129,4 @@ rail_command!(
     22,
     Reviews
 );
-rail_command!(
-    ChatBuilds,
-    CHAT_BUILDS,
-    "yach.chat.builds",
-    labels::BUILDS,
-    23,
-    Builds
-);
+rail_command!(ChatBuilds, CHAT_BUILDS, "yach.chat.builds", labels::BUILDS, 23, Builds);

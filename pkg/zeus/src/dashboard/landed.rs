@@ -106,9 +106,10 @@ fn landing_axis(items: &[LandedItem<'_>], now: DateTime<Local>, width: f32, cx: 
     while let Some(position) = marks.next() {
         let mut count = 1;
         let mut last = position;
-        while let Some(&near) = marks.peek().filter(|&&near| {
-            near == last || (width > 0.0 && (near - last) * width <= 24.0)
-        }) {
+        while let Some(&near) = marks
+            .peek()
+            .filter(|&&near| near == last || (width > 0.0 && (near - last) * width <= 24.0))
+        {
             last = near;
             marks.next();
             count += 1;
@@ -139,11 +140,21 @@ impl Dashboard {
     pub(super) fn compact_empty_agent_groups(&self) -> bool {
         self.is_agent_dashboard()
             && !self.order_read_failed
-            && self.tickets.as_ref().zip(self.selected_project.as_ref()).is_some_and(|(tickets, project)| {
-                let views = || tickets.iter().map(|row| &row.view).filter(|view| &view.ticket.project_id == project);
-                !views().any(|view| matches!(view.ticket.state, TicketState::Active | TicketState::Cancelling { .. }))
-                    && landed_items(views(), Local::now()).is_empty()
-            })
+            && self
+                .tickets
+                .as_ref()
+                .zip(self.selected_project.as_ref())
+                .is_some_and(|(tickets, project)| {
+                    let views = || {
+                        tickets
+                            .iter()
+                            .map(|row| &row.view)
+                            .filter(|view| &view.ticket.project_id == project)
+                    };
+                    !views()
+                        .any(|view| matches!(view.ticket.state, TicketState::Active | TicketState::Cancelling { .. }))
+                        && landed_items(views(), Local::now()).is_empty()
+                })
     }
 
     pub(super) fn recently_landed_slot(&self, compact_empty: bool, cx: &mut Context<Self>) -> Div {
@@ -157,7 +168,10 @@ impl Dashboard {
             return div();
         };
         if compact_empty {
-            return div().pt(px(4.0)).text_size(px(12.0)).text_color(cx.theme().muted_foreground)
+            return div()
+                .pt(px(4.0))
+                .text_size(px(12.0))
+                .text_color(cx.theme().muted_foreground)
                 .child(labels::RECENTLY_LANDED_EMPTY);
         }
         let mut section = div()
@@ -188,18 +202,25 @@ impl Dashboard {
             now,
         );
         let weak = cx.weak_entity();
-        let measure = gpui::canvas(move |bounds, _, cx| {
-            let width = f32::from(bounds.size.width);
-            cx.defer(move |cx| {
-                let _ = weak.update(cx, |dashboard, cx| {
-                    if dashboard.landing_axis_width != width {
-                        dashboard.landing_axis_width = width;
-                        cx.notify();
-                    }
+        let measure = gpui::canvas(
+            move |bounds, _, cx| {
+                let width = f32::from(bounds.size.width);
+                cx.defer(move |cx| {
+                    let _ = weak.update(cx, |dashboard, cx| {
+                        if dashboard.landing_axis_width != width {
+                            dashboard.landing_axis_width = width;
+                            cx.notify();
+                        }
+                    });
                 });
-            });
-        }, |_, _, _, _| {}).w_full().h_0();
-        section = section.child(measure).child(landing_axis(&items, now, self.landing_axis_width, cx));
+            },
+            |_, _, _, _| {},
+        )
+        .w_full()
+        .h_0();
+        section = section
+            .child(measure)
+            .child(landing_axis(&items, now, self.landing_axis_width, cx));
         if items.is_empty() {
             section = section.child(
                 div()

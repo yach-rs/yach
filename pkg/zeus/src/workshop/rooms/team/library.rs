@@ -19,6 +19,7 @@ use serde_json::{from_value, json};
 
 use crate::workshop::WorkshopPage;
 use hades::utils::{acp_registry, agents};
+use hermes::GlobalUnit;
 use {
     crate::application::theme, crate::components::Button, crate::components::library, crate::labels::workshop as labels,
 };
@@ -574,8 +575,11 @@ impl WorkshopPage {
         let selected = self.team.teams.selected.clone();
         let task = domains.runtime.spawn(async move {
             let requests = domains.requests;
+            let store = domains.store;
             let warning = if let Some((name, input)) = operation {
                 let reply = dispatch(requests.clone(), name, input).await?;
+                // This change rewrote the catalog, so the store's held copy is read again.
+                store.invalidate_global(GlobalUnit::DiscussCatalog);
                 reply
                     .get("warnings")
                     .and_then(serde_json::Value::as_array)
@@ -583,7 +587,12 @@ impl WorkshopPage {
             } else {
                 false
             };
-            let catalog: TeamsCatalog = from_value(dispatch(requests.clone(), "listTeamCatalog", json!({})).await?)?;
+            let catalog = store
+                .query_global(GlobalUnit::DiscussCatalog, "listTeamCatalog", |requests| {
+                    dispatch(requests, "listTeamCatalog", json!({}))
+                })
+                .await?;
+            let catalog: TeamsCatalog = from_value(catalog.as_ref().clone())?;
             let models = if let Some(provider) = catalog
                 .entries
                 .iter()

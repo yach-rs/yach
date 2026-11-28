@@ -114,6 +114,7 @@ impl UserInterfaceInputs {
     pub fn new(
         application: Arc<YachBackend>,
         discuss: DiscussBridge,
+        store: SharedProjects,
         runtime_inputs: (
             Handle,
             watch::Receiver<bool>,
@@ -137,7 +138,7 @@ impl UserInterfaceInputs {
         let requests = application.harness_connection().bus_requests;
         let domains = DomainServices {
             machine_pairing: Some((application.auth_sudo_service(), application.bus_sudo_service())),
-            store: SharedProjects::start(requests.clone(), runtime.clone(), application.subscribe_broadcasts()),
+            store,
             requests,
             project: application.project_sudo_service(),
             ticket: application.ticket_sudo_service(),
@@ -179,9 +180,8 @@ impl UserInterfaceInputs {
 #[cfg(test)]
 mod test_reviews {
     use hades::reviews::{
-        DecideFindingAsUserInput, FinalizeReviewAsUserInput, FindingDecidedOutput, ReviewError, ReviewFinalizedOutput,
-        ReviewSudoService,
-        CreateReviewAsUserInput, ReviewCreatedOutput,
+        CreateReviewAsUserInput, DecideFindingAsUserInput, FinalizeReviewAsUserInput, FindingDecidedOutput,
+        ReviewCreatedOutput, ReviewError, ReviewFinalizedOutput, ReviewSudoService,
     };
     use std::{future::Future, pin::Pin};
 

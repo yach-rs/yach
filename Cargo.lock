@@ -1656,7 +1656,7 @@ dependencies = [
 
 [[package]]
 name = "aves"
-version = "0.30.0"
+version = "0.32.0"
 dependencies = [
  "arc-malachitebft-app-channel",
  "arc-malachitebft-codec",
@@ -1714,7 +1714,7 @@ dependencies = [
 
 [[package]]
 name = "aves-corv"
-version = "0.30.0"
+version = "0.32.0"
 dependencies = [
  "agent-client-protocol",
  "async-trait",
@@ -1744,7 +1744,7 @@ dependencies = [
 
 [[package]]
 name = "aves-kea"
-version = "0.30.0"
+version = "0.32.0"
 dependencies = [
  "aves",
  "chrono",
@@ -1766,7 +1766,7 @@ dependencies = [
 
 [[package]]
 name = "aves-tyto"
-version = "0.30.0"
+version = "0.32.0"
 dependencies = [
  "async-imap",
  "async-trait",
@@ -1796,7 +1796,7 @@ dependencies = [
 
 [[package]]
 name = "aves-utils"
-version = "0.30.0"
+version = "0.32.0"
 dependencies = [
  "aes 0.9.4",
  "async-trait",
@@ -1818,7 +1818,7 @@ dependencies = [
 
 [[package]]
 name = "aves_macros"
-version = "0.30.0"
+version = "0.32.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3362,9 +3362,9 @@ checksum = "57e7ea934b88f1cd195c79fdeb56bda1a4595252a444eba543689fda561ea7a4"
 
 [[package]]
 name = "cortexkit-provider-usage"
-version = "0.16.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6da78d395a731c1562504c5cdb737b3c22ef713876f60ff122bcc8f2622818dc"
+checksum = "5f878f8d1a2e626555c21763b61d884cb767a4f033d7f099987dc1b2419afca0"
 dependencies = [
  "serde",
 ]
@@ -8084,6 +8084,7 @@ dependencies = [
  "parquet",
  "reqwest 0.13.5",
  "rhai",
+ "roxmltree 0.21.2",
  "rspc",
  "schemars 1.2.3",
  "semver",
@@ -15525,8 +15526,8 @@ dependencies = [
 
 [[package]]
 name = "quota-core"
-version = "0.4.2"
-source = "git+https://github.com/cortexkit/insula?tag=v0.4.2#5ced3ab726e65938b8621dd0dfac1040c9504c62"
+version = "0.4.5"
+source = "git+https://github.com/cortexkit/insula?tag=v0.4.5#a751ec846d53ae3606483485f1d0c12e60a3a0b2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",

@@ -1,10 +1,39 @@
-//! Drives GPUI views from the backend's bus broadcasts and the Discuss bridge's change ticks.
+//! Drives GPUI views from backend and cache changes.
+
+use std::sync::Arc;
 
 use gpui::{Context, Task};
 use tokio::sync::broadcast::error::RecvError;
 
 use hades::app::YachBackend;
+use hades::utils::acp_registry::{Registry, watch_registry};
 use hermes::DiscussBridge;
+
+/// Redraws a retained harness surface when the ACP registry cache changes.
+pub(crate) fn follow_acp_registry<V: 'static>(
+    cx: &mut Context<V>,
+    mut apply: impl FnMut(&mut V, Arc<Registry>) + Send + 'static,
+) -> Task<()> {
+    let mut revisions = watch_registry();
+    cx.spawn(async move |weak, cx| {
+        loop {
+            let registry = revisions.borrow_and_update().clone();
+            if let Some(registry) = registry
+                && weak
+                    .update(cx, |view, cx| {
+                        apply(view, registry);
+                        cx.notify();
+                    })
+                    .is_err()
+            {
+                break;
+            }
+            if revisions.changed().await.is_err() {
+                break;
+            }
+        }
+    })
+}
 
 /// What the shell reports about the broadcast stream itself; the store follows the broadcasts.
 pub(crate) enum BusUpdate {

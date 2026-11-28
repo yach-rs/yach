@@ -1,9 +1,11 @@
 use crate::components::layout;
+use crate::components::project_store::ProjectStore;
 use gpui::{
     Context, Div, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
+use hermes::GlobalUnit;
 
 use super::{
     allowance::{AllowanceCompletion, AllowanceState},
@@ -45,6 +47,7 @@ pub struct ReportsPage {
     pub(super) usage: UsageState,
     pub(super) velocity: VelocityState,
     pub(super) selected: ReportsTab,
+    _models: Option<Subscription>,
 }
 
 impl ReportsPage {
@@ -55,6 +58,7 @@ impl ReportsPage {
             usage: UsageState::new(&domains),
             velocity: VelocityState::new(&domains),
             selected: ReportsTab::Usage,
+            _models: ProjectStore::watch_global(GlobalUnit::Models, cx, |_, cx| cx.notify()),
         };
         if !page.usage.has_fetched() {
             page.usage.fetch(cx);
@@ -133,9 +137,18 @@ impl Render for ReportsPage {
         self.velocity.ensure_controls(window, cx);
 
         let stamp = match self.selected {
-            ReportsTab::Usage => self.usage.last_fetched().map(|at| labels::last_fetched(&at)),
-            ReportsTab::Allowance => self.allowance.last_fetched().map(|at| labels::allowance_last_fetched(&at)),
-            ReportsTab::Velocity => self.velocity.last_fetched().map(|at| labels::last_fetched(&at)),
+            ReportsTab::Usage => self
+                .usage
+                .last_fetched()
+                .map(|at| labels::last_fetched(&at)),
+            ReportsTab::Allowance => self
+                .allowance
+                .last_fetched()
+                .map(|at| labels::allowance_last_fetched(&at)),
+            ReportsTab::Velocity => self
+                .velocity
+                .last_fetched()
+                .map(|at| labels::last_fetched(&at)),
         }
         .unwrap_or_else(|| labels::NEVER_FETCHED.to_owned());
         let slot = match self.selected {

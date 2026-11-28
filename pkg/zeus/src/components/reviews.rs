@@ -2,7 +2,10 @@ use std::rc::Rc;
 
 use gpui::{App, Div, Entity, ParentElement as _, Styled as _, Window, div};
 use gpui_kit::component::{Disableable as _, Sizable as _, button::ButtonVariants as _};
-use hades::reviews::{DecisionKind, EffectiveState, Finding, ReviewActor, ReviewFieldKind, ReviewFieldValue, ReviewResult, ReviewSchema, ReviewSummary};
+use hades::reviews::{
+    DecisionKind, EffectiveState, Finding, ReviewActor, ReviewFieldKind, ReviewFieldValue, ReviewResult, ReviewSchema,
+    ReviewSummary,
+};
 
 use crate::components::marks::MarkState;
 use crate::components::{Button, Input, InputState};
@@ -14,17 +17,25 @@ pub(crate) type DecisionCallback = Rc<dyn Fn(DecisionKind, &mut Window, &mut App
 /// Display stored finding values in schema order, with the original fields for older reviews.
 pub(crate) fn finding_fields<'a>(finding: &'a Finding, schema: Option<&'a ReviewSchema>) -> Vec<(&'a str, String)> {
     match schema {
-        Some(schema) => schema.fields.iter().filter_map(|field| {
-            let value = if field.kind == ReviewFieldKind::Reviewer {
-                actor(&finding.actor)
-            } else {
-                match finding.fields.get(&field.name)? {
-                    ReviewFieldValue::Text(value) => value.clone(),
-                    ReviewFieldValue::Locations(locations) => locations.iter().map(labels::finding_location).collect::<Vec<_>>().join("\n"),
-                }
-            };
-            Some((field.name.as_str(), value))
-        }).collect(),
+        Some(schema) => schema
+            .fields
+            .iter()
+            .filter_map(|field| {
+                let value = if field.kind == ReviewFieldKind::Reviewer {
+                    actor(&finding.actor)
+                } else {
+                    match finding.fields.get(&field.name)? {
+                        ReviewFieldValue::Text(value) => value.clone(),
+                        ReviewFieldValue::Locations(locations) => locations
+                            .iter()
+                            .map(labels::finding_location)
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    }
+                };
+                Some((field.name.as_str(), value))
+            })
+            .collect(),
         None => vec![
             (labels::EXPECTED, finding.expected.clone()),
             (labels::ACTUAL, finding.actual.clone()),

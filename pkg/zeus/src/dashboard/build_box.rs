@@ -134,7 +134,8 @@ impl BuildBox {
             self.flow_open = false;
             self.flow_generation = self.flow_generation.wrapping_add(1);
             let draft = self.draft.clone();
-            self.input.update(cx, |input, cx| input.set_value(draft, window, cx));
+            self.input
+                .update(cx, |input, cx| input.set_value(draft, window, cx));
         }
         self.project = project;
         let placeholder = labels::build_placeholder(self.project.as_ref().map_or("", |(_, name)| name));
@@ -236,14 +237,17 @@ impl BuildBox {
     }
 
     fn clear_parked_submission(&mut self, project: &ProjectId, key: &str) {
-        if self.parked_drafts.get(project).is_some_and(|(_, parked)| parked.as_deref() == Some(key)) {
+        if self
+            .parked_drafts
+            .get(project)
+            .is_some_and(|(_, parked)| parked.as_deref() == Some(key))
+        {
             self.parked_drafts.remove(project);
         }
     }
 
     fn is_current_submission(&self, project: &ProjectId, key: &str) -> bool {
-        self.project.as_ref().is_some_and(|(id, _)| id == project)
-            && self.creation_key.as_deref() == Some(key)
+        self.project.as_ref().is_some_and(|(id, _)| id == project) && self.creation_key.as_deref() == Some(key)
     }
 
     fn open_flows(&mut self, open: bool, cx: &mut Context<Self>) {

@@ -6,8 +6,8 @@ use aves::coordination::{MachineBound, SignedBody};
 use aves::machine::MachineStatus;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, Div, Entity, EventEmitter, FocusHandle, Image, ImageFormat, IntoElement, ObjectFit, PathPromptOptions,
-    Render, Stateful, Subscription, Window, div, img, px,
+    AnyElement, Context, Div, Entity, EventEmitter, FocusHandle, Image, ImageFormat, IntoElement, ObjectFit,
+    PathPromptOptions, Render, Stateful, Subscription, Window, div, img, px,
 };
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _};
@@ -29,7 +29,6 @@ use {
     crate::components::machine_row::stored_root_state, crate::components::machine_row::stored_sonya_key,
     crate::components::project_store::ProjectStore,
 };
-
 
 // Phosphor regular SVG icons are distributed under the MIT license:
 // Copyright (c) 2023 Phosphor Icons
@@ -118,7 +117,10 @@ impl MyselfPage {
                 cx,
                 &self.domains.runtime,
                 self.domains.requests.clone(),
-                super::identity::IdentityServices { service, project: self.domains.project.clone() },
+                super::identity::IdentityServices {
+                    service,
+                    project: self.domains.project.clone(),
+                },
             ));
         }
         self.bills_open = false;
@@ -414,9 +416,20 @@ impl MyselfPage {
                     .into_any_element(),
             },
             Load::Loading => div().child(labels::LOADING).into_any_element(),
-            Load::Failed => div().flex().items_center().gap_2().child(labels::ROOT_READ_FAILED)
-                .child(Button::new("myself-retry-root").outline().small().label(labels::RETRY)
-                    .on_click(cx.listener(|page, _, _, _| page.domains.store.invalidate_global(GlobalUnit::Enclave))))
+            Load::Failed => div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(labels::ROOT_READ_FAILED)
+                .child(
+                    Button::new("myself-retry-root")
+                        .outline()
+                        .small()
+                        .label(labels::RETRY)
+                        .on_click(
+                            cx.listener(|page, _, _, _| page.domains.store.invalidate_global(GlobalUnit::Enclave)),
+                        ),
+                )
                 .into_any_element(),
         }
     }
@@ -481,7 +494,9 @@ impl MyselfPage {
                             .outline()
                             .small()
                             .label(labels::RETRY)
-                            .on_click(cx.listener(|page, _, _, _| page.domains.store.invalidate_global(GlobalUnit::Machine))),
+                            .on_click(
+                                cx.listener(|page, _, _, _| page.domains.store.invalidate_global(GlobalUnit::Machine)),
+                            ),
                     );
             }
         };
@@ -548,15 +563,22 @@ impl MyselfPage {
             .flex()
             .flex_col()
             .when(matches!(self.certified, Load::Failed), |section| {
-                section.child(div().flex().items_center().gap_2().child(labels::TRUST_BRANCH_UNAVAILABLE).child(
-                    Button::new("myself-retry-trust")
-                        .outline()
-                        .small()
-                        .label(labels::RETRY)
-                        .on_click(cx.listener(|page, _, _, _| {
-                            page.domains.store.invalidate_global(GlobalUnit::Enclave);
-                        })),
-                ))
+                section.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(labels::TRUST_BRANCH_UNAVAILABLE)
+                        .child(
+                            Button::new("myself-retry-trust")
+                                .outline()
+                                .small()
+                                .label(labels::RETRY)
+                                .on_click(cx.listener(|page, _, _, _| {
+                                    page.domains.store.invalidate_global(GlobalUnit::Enclave);
+                                })),
+                        ),
+                )
             })
             .child(
                 div()
@@ -743,7 +765,14 @@ impl Render for MyselfPage {
                     .flex()
                     .flex_col()
                     .gap(px(28.0))
-                    .child(div().w_full().flex().flex_col().child(identity).child(self.machines(window, cx)))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .child(identity)
+                            .child(self.machines(window, cx)),
+                    )
                     .child(rotation_footer(self, cx))
                     .children((!inline).then(|| self.bills_share(cx)))
             }
@@ -866,9 +895,19 @@ fn machine_card(
                                 } else {
                                     labels::LIVENESS_UNAVAILABLE
                                 })
-                                 .when(!local || matches!(root, Load::Ready(RootSnapshot {
-                                     status: RootStatus::Plaintext { .. } | RootStatus::Unlocked { .. } | RootStatus::Locked { .. }, ..
-                                 })), |details| details.child(state_line)),
+                                .when(
+                                    !local
+                                        || matches!(
+                                            root,
+                                            Load::Ready(RootSnapshot {
+                                                status: RootStatus::Plaintext { .. }
+                                                    | RootStatus::Unlocked { .. }
+                                                    | RootStatus::Locked { .. },
+                                                ..
+                                            })
+                                        ),
+                                    |details| details.child(state_line),
+                                ),
                         ),
                 ),
         );
@@ -1167,7 +1206,6 @@ fn find_binding<'a>(
         .iter()
         .find(|binding| full_hex(&binding.body.machine_key.0) == machine_key)
 }
-
 
 /// Window width below which the Bills would wrap under the identity, so they move to the bottom instead.
 const BILLS_INLINE_MIN_WIDTH: f32 = 1280.0;

@@ -207,20 +207,29 @@ impl TicketReviews {
             body = body.child(div().flex().gap_2().child(label.to_owned()).child(value));
         }
         if !finding.tasks.is_empty() {
-            body = body.child(labels::PROPOSED_TASKS)
-                .children(finding.tasks.iter().map(|task| div().child(task.title.clone())));
+            body = body.child(labels::PROPOSED_TASKS).children(
+                finding
+                    .tasks
+                    .iter()
+                    .map(|task| div().child(task.title.clone())),
+            );
         }
         if !finding.verified_by.is_empty() {
             body = body.child(labels::VERIFIED_BY);
             for review in finding.verified_by.iter().copied() {
-                body = body.child(Button::new(review.0.to_string()).ghost().small().label(labels::OPEN_VERIFYING_REVIEW)
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.selected = Some(review);
-                        view.detail = None;
-                        view.finding = None;
-                        view.reason = None;
-                        view.refresh(cx);
-                    })));
+                body = body.child(
+                    Button::new(review.0.to_string())
+                        .ghost()
+                        .small()
+                        .label(labels::OPEN_VERIFYING_REVIEW)
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.selected = Some(review);
+                            view.detail = None;
+                            view.finding = None;
+                            view.reason = None;
+                            view.refresh(cx);
+                        })),
+                );
             }
         }
         if let Some(task) = &item.remediation {
@@ -343,17 +352,22 @@ impl TicketReviews {
         }
         if editable
             && !detail.awaiting_children
-            && (detail.child_of.is_some() || detail.findings.iter().all(|item| {
-                matches!(
-                    item.finding.effective,
-                    EffectiveState::Fix | EffectiveState::NoFix | EffectiveState::Reject
-                )
-            }))
+            && (detail.child_of.is_some()
+                || detail.findings.iter().all(|item| {
+                    matches!(
+                        item.finding.effective,
+                        EffectiveState::Fix | EffectiveState::NoFix | EffectiveState::Reject
+                    )
+                }))
         {
             let id = detail.id;
             body = body.child(
                 Button::new("ticket-reviews-finalize")
-                    .label(if detail.child_of.is_some() { labels::DEFER_TO_PARENT } else { labels::FINALIZE })
+                    .label(if detail.child_of.is_some() {
+                        labels::DEFER_TO_PARENT
+                    } else {
+                        labels::FINALIZE
+                    })
                     .small()
                     .disabled(self.busy)
                     .on_click(cx.listener(move |view, _, _, cx| view.finalize(id, cx))),
@@ -406,8 +420,15 @@ impl Render for TicketReviews {
         for review in ordered {
             if group != Some(review.stage_number) {
                 group = Some(review.stage_number);
-                let title = review.stage_number.map_or_else(|| labels::TICKET_HISTORY.to_owned(), labels::phase_group);
-                selector = selector.child(div().pt_2().text_color(cx.theme().muted_foreground).child(title));
+                let title = review
+                    .stage_number
+                    .map_or_else(|| labels::TICKET_HISTORY.to_owned(), labels::phase_group);
+                selector = selector.child(
+                    div()
+                        .pt_2()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(title),
+                );
             }
             let id = review.id;
             selector = selector
@@ -429,8 +450,8 @@ impl Render for TicketReviews {
                     div()
                         .flex()
                         .gap_2()
-                         .child(reviews::result_mark(review.result, cx))
-                         .children(review.resolved.then_some(labels::RESOLVED))
+                        .child(reviews::result_mark(review.result, cx))
+                        .children(review.resolved.then_some(labels::RESOLVED))
                         .child(reviews::progress(review)),
                 );
         }

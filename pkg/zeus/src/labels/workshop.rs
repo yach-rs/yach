@@ -80,7 +80,6 @@ pub(crate) fn workbook_document_count(count: usize) -> String {
     let noun = if count == 1 { "document" } else { "documents" };
     format!("{count} {noun}")
 }
-pub(crate) const TERRAIN: &str = "Machines";
 pub(crate) const PHASES: &str = "Phases";
 pub(crate) const MACHINES: &str = "Machines";
 pub(crate) const MANAGE: &str = "Manage";
@@ -209,11 +208,6 @@ pub(crate) const ROOM_LOCKED: &str = "This room opens when you earn its Bill 03,
 pub(crate) const UNLOCK_ALL: &str = "Unlock all";
 pub(crate) const UNLOCK_ALL_REQUEST: &str = "Unlock every Workshop room for me.";
 pub(crate) const WORKSHOP_LOCKED: &str = "Workshop opens after you earn Bill 02s, Bill 02r and Bill 02c.";
-pub(crate) const RESEARCHER_STAGES: &str = "Ask the Phases researcher";
-pub(crate) const RESEARCHER_ROUTINES: &str = "Ask the Routines researcher";
-pub(crate) const RESEARCHER_PUBLICATION: &str = "Ask the Publication researcher";
-pub(crate) const RESEARCHER_CONTEXT: &str = "Ask the Context researcher";
-pub(crate) const RESEARCHER_TERRAIN: &str = "Ask the Machines researcher";
 pub(crate) const WORKSHOP_RESEARCHER_OFFER: &str = "Ask a Workshop researcher";
 
 // --- shared Workshop loading ---
@@ -306,23 +300,7 @@ pub(crate) fn room_pending_revision(revision: i64) -> String {
 }
 
 // --- project entries (subtask 21) ---
-pub(crate) const PROJECT_ENTRIES: &str = "From your Workshop";
-pub(crate) const PROJECT_ADD: &str = "Add from Workshop";
-pub(crate) const PROJECT_NO_LINKS: &str = "No linked work.";
-pub(crate) const PROJECT_NO_WORK: &str = "No accepted work is available.";
 pub(crate) const PROJECT_LOAD_FAILED: &str = "Workshop links could not be loaded.";
-pub(crate) const PROJECT_WRITE_FAILED: &str = "The work could not be added. Refresh and try again.";
-pub(crate) const PROJECT_LINK: &str = "Link";
-pub(crate) const PROJECT_COPY: &str = "Copy";
-pub(crate) const PROJECT_CANCEL: &str = "Cancel";
-pub(crate) const PROJECT_SELECT_REVISION: &str = "Choose the latest revision";
-pub(crate) const PROJECT_APPLIED_UNAVAILABLE: &str = "Applied work could not be read.";
-pub(crate) fn project_stage_count(count: usize) -> String {
-    format!("Applied phase definitions: {count}")
-}
-pub(crate) fn project_publication_pin(item: &str, revision: i64) -> String {
-    format!("Applied publication: {item} · revision {revision}")
-}
 pub(crate) fn project_link_status(item: &str, applied: Option<i64>, latest: i64) -> String {
     match applied {
         Some(applied) => format!("{item} · applied revision {applied} · latest revision {latest}"),
@@ -335,13 +313,6 @@ pub(crate) fn team_entry_meta(origin: &str, role: Option<&str>) -> String {
         Some(role) => format!("{origin} · {role}"),
         None => origin.to_owned(),
     }
-}
-/// Joins one Workshop room's facts into its single summary line.
-pub(crate) fn summary(parts: &[String]) -> String {
-    parts.join(" · ")
-}
-pub(crate) fn project_confirmation(project: &str, item: &str, revision: i64) -> String {
-    format!("Add {item}, revision {revision}, to {project}?")
 }
 
 // --- refined surfaces (subtask 20) ---
@@ -362,7 +333,6 @@ pub(crate) const REFINED_CREDENTIAL_PRESENT: &str = "Credential present";
 pub(crate) const REFINED_CREDENTIAL_MISSING: &str = "Credential missing";
 pub(crate) const REFINED_CREDENTIAL_NOT_REQUIRED: &str = "Credential not required";
 pub(crate) const REFINED_OPEN_MACHINES: &str = "Open Machines settings";
-pub(crate) const OPEN_REFINED_TERRAIN: &str = "Open refined Machines in the Workshop";
 pub(crate) fn refined_stage(ticket: &str, stage: u32) -> String {
     format!("{ticket} · phase {stage}")
 }
@@ -729,7 +699,8 @@ pub(crate) fn review_field_kind(kind: hades::reviews::ReviewFieldKind) -> &'stat
     }
 }
 pub(crate) const STAGES_NO_REVIEW_SCHEMA: &str = "No default review schema";
-pub(crate) const STAGES_REVIEW_SCHEMA_NOTE: &str = "New reviews in this phase use this schema unless another is selected.";
+pub(crate) const STAGES_REVIEW_SCHEMA_NOTE: &str =
+    "New reviews in this phase use this schema unless another is selected.";
 pub(crate) const NEW_REVIEW_SCHEMA: &str = "New review schema";
 pub(crate) const REVIEW_SCHEMA_NAME: &str = "Review schema name";
 pub(crate) const REVIEW_SCHEMA_ALLOW_PARENT: &str = "Can defer to a parent review";

@@ -4,8 +4,9 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    Context, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
-    SharedString, Styled as _, Window, div, px,
+    AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render,
+    SharedString, Styled as _, Subscription, Window, div, px,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::ButtonVariants as _, text::TextView};
@@ -21,9 +22,9 @@ use crate::chat::tool_rail::scroll_panel;
 use crate::chat::transcript::text_view;
 use crate::chat::view_model::code_block_markdown;
 use crate::components::rail::{rail_code_box, rail_empty, rail_failure};
-use crate::settings::store::AssistantReadingSettings;
 use crate::components::{Button, Icon};
 use crate::labels::{chat as labels, workshop as workshop_labels};
+use crate::settings::store::AssistantReadingSettings;
 
 /// Ticket documents and `.md` files are Markdown.
 const MARKDOWN: &str = "markdown";
@@ -31,7 +32,7 @@ const MARKDOWN: &str = "markdown";
 /// What the viewer shows: one file of a workbook, the current version of a document filed in a ticket, or a file
 /// an agent linked to in a conversation, confined to the conversation's project folder.
 #[derive(Clone)]
-pub(super) enum FileSource {
+pub(crate) enum FileSource {
     Workbook {
         project: String,
         workbook: Uuid,
@@ -83,7 +84,11 @@ impl FileSource {
         let Some(path) = self.path() else {
             return MARKDOWN;
         };
-        match Path::new(path).extension().and_then(|ext| ext.to_str()).unwrap_or_default() {
+        match Path::new(path)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or_default()
+        {
             "rs" => "rust",
             "md" => MARKDOWN,
             "ts" => "typescript",
@@ -104,7 +109,9 @@ impl FileSource {
 /// already lie under it, and symlinks are followed before the check, so nothing outside the folder is read.
 async fn read_confined(root: &Path, path: &str) -> Result<String, ()> {
     let root = tokio::fs::canonicalize(root).await.map_err(|_| ())?;
-    let target = tokio::fs::canonicalize(root.join(path)).await.map_err(|_| ())?;
+    let target = tokio::fs::canonicalize(root.join(path))
+        .await
+        .map_err(|_| ())?;
     if !target.starts_with(&root) {
         return Err(());
     }
@@ -114,6 +121,131 @@ async fn read_confined(root: &Path, path: &str) -> Result<String, ()> {
 /// Asks the page to close the viewer.
 pub(super) enum FileViewerEvent {
     Close,
+}
+
+/// The file viewer is never narrower than this.
+const VIEWER_MIN_WIDTH: f32 = 320.0;
+/// However wide the file viewer is dragged, this much of the window stays visible beside it.
+const VIEWER_KEEP_VISIBLE: f32 = 160.0;
+
+/// The one file viewer overlay as a page hosts it: the open viewer, the width dragged to and the drag in
+/// progress. Chat and a project's Context tab both place the same viewer through it.
+#[derive(Default)]
+pub(crate) struct ViewerHost {
+    viewer: Option<Entity<FileViewer>>,
+    _events: Option<Subscription>,
+    drag: Option<(Pixels, f32)>,
+    width: Option<f32>,
+}
+
+/// A page that lays the file viewer over its right edge and remembers the width the user drags it to.
+pub(crate) trait HostsFileViewer: Sized + 'static {
+    fn viewer_host(&mut self) -> &mut ViewerHost;
+    fn viewer_host_ref(&self) -> &ViewerHost;
+    /// The width remembered from an earlier drag.
+    fn saved_viewer_width(&self) -> f32;
+    /// Persists the width the user let go at.
+    fn save_viewer_width(&mut self, width: f32, cx: &mut Context<Self>);
+}
+
+impl ViewerHost {
+    /// Closes the viewer; whether one was open.
+    pub(crate) fn close(&mut self) -> bool {
+        self._events = None;
+        self.viewer.take().is_some()
+    }
+
+    /// Opens `source` in the page's viewer, reusing the open one.
+    pub(crate) fn open<V: HostsFileViewer>(
+        page: &mut V,
+        source: FileSource,
+        reading: AssistantReadingSettings,
+        domains: DomainServices,
+        cx: &mut Context<V>,
+    ) {
+        if let Some(viewer) = page.viewer_host().viewer.clone() {
+            viewer.update(cx, |viewer, cx| viewer.show(source, reading, cx));
+            return;
+        }
+        let viewer = cx.new(|cx| FileViewer::new(source, reading, domains, cx));
+        let events = cx.subscribe(&viewer, |page: &mut V, _, event: &FileViewerEvent, cx| match event {
+            FileViewerEvent::Close => {
+                page.viewer_host().close();
+                cx.notify();
+            }
+        });
+        let host = page.viewer_host();
+        host.viewer = Some(viewer);
+        host._events = Some(events);
+        cx.notify();
+    }
+
+    /// Lays the open viewer over the right of `root`, resizable from its left edge; the width is remembered.
+    pub(crate) fn overlay<V: HostsFileViewer>(page: &V, root: Div, window: &Window, cx: &mut Context<V>) -> Div {
+        let host = page.viewer_host_ref();
+        let Some(viewer) = host.viewer.clone() else {
+            return root;
+        };
+        let theme = cx.theme();
+        let (background, border, hover) = (theme.background, theme.border, theme.primary);
+        let limit = (window.bounds().size.width.as_f32() - VIEWER_KEEP_VISIBLE).max(VIEWER_MIN_WIDTH);
+        let width = host
+            .width
+            .unwrap_or(page.saved_viewer_width())
+            .clamp(VIEWER_MIN_WIDTH, limit);
+        let handle = div()
+            .id("file-viewer-resize")
+            .flex_none()
+            .w(px(6.0))
+            .h_full()
+            .cursor_col_resize()
+            .hover(move |edge| edge.bg(hover))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |page: &mut V, event: &MouseDownEvent, _, cx| {
+                    page.viewer_host().drag = Some((event.position.x, width));
+                    cx.stop_propagation();
+                }),
+            );
+        let finish = |page: &mut V, cx: &mut Context<V>| {
+            let host = page.viewer_host();
+            if host.drag.take().is_some()
+                && let Some(width) = host.width
+            {
+                page.save_viewer_width(width, cx);
+            }
+        };
+        root.relative()
+            .on_mouse_move(cx.listener(move |page: &mut V, event: &MouseMoveEvent, _, cx| {
+                let host = page.viewer_host();
+                if let Some((start, from)) = host.drag {
+                    host.width = Some((from + (start - event.position.x).as_f32()).clamp(VIEWER_MIN_WIDTH, limit));
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |page: &mut V, _: &MouseUpEvent, _, cx| finish(page, cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(move |page: &mut V, _: &MouseUpEvent, _, cx| finish(page, cx)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .w(px(width))
+                    .flex()
+                    .bg(background)
+                    .border_l_1()
+                    .border_color(border)
+                    .child(handle)
+                    .child(div().flex_1().min_w_0().h_full().p_3().child(viewer)),
+            )
+    }
 }
 
 pub(super) struct FileViewer {
@@ -259,7 +391,12 @@ impl Render for FileViewer {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .child(div().min_w_0().truncate().child(section_heading(self.source.title())))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(section_heading(self.source.title())),
+                    )
                     .child(
                         Button::new("chat-file-viewer-close")
                             .ghost()

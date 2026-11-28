@@ -115,5 +115,4 @@ impl ApplicationSettingsOverlay {
             surface.update(cx, |sheet, cx| sheet.focus(window, cx));
         }
     }
-
 }

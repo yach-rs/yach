@@ -1,12 +1,14 @@
-//! The public ACP agent registry: fetched the first time it is needed and cached for the rest of the run.
+//! The public ACP agent registry and bounded, cached provider marks.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::io::{Read as _, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::Duration;
 
 use corv::{DiscoveredProvider, DiscoveryOutcome, DiscoverySource, ProviderEnvironment, ProviderLaunch};
 use serde::Deserialize;
-use tokio::sync::OnceCell;
+use tokio::sync::{Mutex, watch};
 use tokio::task::JoinSet;
 
 const REGISTRY_URL: &str = "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
@@ -15,7 +17,34 @@ const MAX_REGISTRY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ICON_BYTES: usize = 64 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
-static REGISTRY: OnceCell<Arc<Registry>> = OnceCell::const_new();
+static CACHE: OnceLock<PathBuf> = OnceLock::new();
+static REGISTRY: LazyLock<watch::Sender<Option<Arc<Registry>>>> = LazyLock::new(|| watch::channel(None).0);
+static LOAD: Mutex<()> = Mutex::const_new(());
+const DAY: Duration = Duration::from_secs(86_400);
+
+/// Starts background refresh under the Config-approved cache root once per process.
+pub fn start(cache_root: &Path) {
+    if CACHE.set(cache_root.join("acp-registry")).is_err() {
+        return;
+    }
+    tokio::spawn(async {
+        let mut ticks = tokio::time::interval(DAY);
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            ticks.tick().await;
+            let _guard = LOAD.lock().await;
+            load_disk().await;
+            if let Ok(registry) = fetch_registry().await {
+                REGISTRY.send_replace(Some(registry));
+            }
+        }
+    });
+}
+
+/// Watches successful catalog loads and refreshes.
+pub fn watch_registry() -> watch::Receiver<Option<Arc<Registry>>> {
+    REGISTRY.subscribe()
+}
 
 /// A provider shown first on every provider surface, with its registry icon bundled in the binary.
 pub struct WellKnownAgent {
@@ -161,20 +190,33 @@ impl Registry {
 
 /// Returns the registry, fetching it and its icons on first use.
 pub async fn load() -> Result<Arc<Registry>, RegistryUnavailable> {
-    REGISTRY.get_or_try_init(fetch_registry).await.cloned()
+    if let Some(registry) = cached() {
+        return Ok(registry);
+    }
+    let _guard = LOAD.lock().await;
+    load_disk().await;
+    if let Some(registry) = cached() {
+        return Ok(registry);
+    }
+    let registry = fetch_registry().await?;
+    REGISTRY.send_replace(Some(registry.clone()));
+    Ok(registry)
 }
 
 /// Returns the registry only if an earlier load already succeeded.
 pub(crate) fn cached() -> Option<Arc<Registry>> {
-    REGISTRY.get().cloned()
+    REGISTRY.borrow().clone()
 }
 
-/// The icon for a provider key: bundled for well-known providers, otherwise from the cached registry.
+/// The registry's icon, falling back to a bundled mark for a well-known provider.
 pub fn icon(id: &str) -> Option<Arc<[u8]>> {
+    if let Some(icon) = cached().and_then(|registry| registry.agent(id)?.icon.clone()) {
+        return Some(icon);
+    }
     if let Some(agent) = WELL_KNOWN.iter().find(|agent| agent.id == id) {
         return Some(Arc::from(agent.icon));
     }
-    cached()?.agent(id)?.icon.clone()
+    None
 }
 
 /// The display name for a provider key, if the registry or the well-known list names it.
@@ -222,20 +264,46 @@ struct Package {
 }
 
 async fn fetch_registry() -> Result<Arc<Registry>, RegistryUnavailable> {
-    let client = reqwest::Client::builder()
-        .timeout(REQUEST_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| RegistryUnavailable)?;
+    let client = client().ok_or(RegistryUnavailable)?;
     let bytes = fetch_bytes(&client, REGISTRY_URL, MAX_REGISTRY_BYTES)
         .await
         .ok_or(RegistryUnavailable)?;
     let catalog: Catalog = serde_json::from_slice(&bytes).map_err(|_| RegistryUnavailable)?;
+    let registry = assemble_registry(catalog, Some(&client)).await?;
+    if let Some(root) = CACHE.get() {
+        save_file(root.join("registry.json"), bytes).await;
+    }
+    Ok(registry)
+}
+
+async fn load_disk() {
+    if cached().is_some() {
+        return;
+    }
+    let Some(root) = CACHE.get() else { return };
+    let Some(bytes) = read_file(root.join("registry.json"), MAX_REGISTRY_BYTES).await else {
+        return;
+    };
+    let Ok(catalog) = serde_json::from_slice(&bytes) else {
+        return;
+    };
+    if let Ok(registry) = assemble_registry(catalog, None).await {
+        REGISTRY.send_replace(Some(registry));
+    }
+}
+
+async fn assemble_registry(
+    catalog: Catalog,
+    client: Option<&reqwest::Client>,
+) -> Result<Arc<Registry>, RegistryUnavailable> {
     let runners = tokio::task::spawn_blocking(|| (on_path("npx"), on_path("uvx")))
         .await
         .map_err(|_| RegistryUnavailable)?;
     let (mut agents, icon_urls) = resolve(catalog, runners);
-    let icons = fetch_icons(&client, icon_urls).await;
+    if agents.is_empty() {
+        return Err(RegistryUnavailable);
+    }
+    let icons = fetch_icons(client, icon_urls).await;
     for agent in &mut agents {
         agent.icon = icons.get(&agent.id).cloned();
     }
@@ -251,9 +319,7 @@ fn resolve(catalog: Catalog, (npx, uvx): (bool, bool)) -> (Vec<RegistryAgent>, V
         .filter_map(|value| serde_json::from_value::<Entry>(value).ok())
         .filter(|entry| !entry.id.is_empty() && !entry.name.is_empty())
         .map(|entry| {
-            if let Some(url) = entry.icon.filter(|url| url.starts_with(ICON_ORIGIN))
-                && !WELL_KNOWN.iter().any(|agent| agent.id == entry.id)
-            {
+            if let Some(url) = entry.icon.filter(|url| url.starts_with(ICON_ORIGIN)) {
                 icon_urls.push((entry.id.clone(), url));
             }
             let availability = availability(&entry.name, entry.distribution, npx, uvx);
@@ -307,21 +373,129 @@ fn availability(name: &str, distribution: Distribution, npx: bool, uvx: bool) ->
     }
 }
 
-async fn fetch_icons(client: &reqwest::Client, urls: Vec<(String, String)>) -> BTreeMap<String, Arc<[u8]>> {
+async fn fetch_icons(client: Option<&reqwest::Client>, urls: Vec<(String, String)>) -> BTreeMap<String, Arc<[u8]>> {
     let mut requests = JoinSet::new();
     for (id, url) in urls {
-        let client = client.clone();
-        requests.spawn(async move { (id, fetch_bytes(&client, &url, MAX_ICON_BYTES).await) });
+        if !valid_id(&id) {
+            continue;
+        }
+        let client = client.cloned();
+        let path = CACHE
+            .get()
+            .map(|root| root.join("icons").join([id.as_str(), ".svg"].concat()));
+        requests.spawn(async move { (id, load_icon(client.as_ref(), path, &url).await) });
     }
     let mut icons = BTreeMap::new();
     while let Some(result) = requests.join_next().await {
-        if let Ok((id, Some(bytes))) = result
-            && bytes.trim_ascii_start().starts_with(b"<svg")
-        {
-            icons.insert(id, Arc::from(bytes));
+        if let Ok((id, Some(bytes))) = result {
+            icons.insert(id, bytes);
         }
     }
     icons
+}
+
+fn client() -> Option<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(REQUEST_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+fn valid_svg(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let Ok(svg) = roxmltree::Document::parse(text) else {
+        return false;
+    };
+    svg.root_element()
+        .has_tag_name(("http://www.w3.org/2000/svg", "svg"))
+        && svg
+            .descendants()
+            .filter(|node| node.is_element())
+            .all(|node| {
+                !matches!(
+                    node.tag_name().name(),
+                    "script" | "style" | "foreignObject" | "image" | "feImage"
+                ) && node.attributes().all(|attribute| {
+                    attribute.name() != "style"
+                        && !attribute.name().starts_with("on")
+                        && (attribute.name() != "href" || attribute.value().starts_with('#'))
+                        && !attribute.value().contains("url(")
+                })
+            })
+}
+
+async fn load_icon(client: Option<&reqwest::Client>, path: Option<PathBuf>, url: &str) -> Option<Arc<[u8]>> {
+    if let Some(client) = client
+        && let Some(bytes) = fetch_bytes(client, url, MAX_ICON_BYTES)
+            .await
+            .filter(|bytes| valid_svg(bytes))
+    {
+        if let Some(path) = path {
+            save_file(path, bytes.clone()).await;
+        }
+        return Some(Arc::from(bytes));
+    }
+    read_file(path?, MAX_ICON_BYTES)
+        .await
+        .filter(|bytes| valid_svg(bytes))
+        .map(Arc::from)
+}
+
+/// Reads a cached models.dev provider mark without downloading it.
+pub async fn cached_models_icon(root: &Path, id: &str) -> Option<Arc<[u8]>> {
+    load_icon(None, Some(models_icon_path(root, id)?), "").await
+}
+
+/// Refreshes a models.dev provider mark, retaining the last good copy on failure.
+pub async fn refresh_models_icon(root: &Path, id: &str) -> Option<Arc<[u8]>> {
+    let path = models_icon_path(root, id)?;
+    let url = ["https://models.dev/logos/", id, ".svg"].concat();
+    load_icon(client().as_ref(), Some(path), &url).await
+}
+
+fn models_icon_path(root: &Path, id: &str) -> Option<PathBuf> {
+    valid_id(id).then(|| root.join("models.dev/logos").join([id, ".svg"].concat()))
+}
+
+async fn read_file(path: PathBuf, limit: usize) -> Option<Vec<u8>> {
+    tokio::task::spawn_blocking(move || {
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .ok()?
+            .take(limit as u64 + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        (bytes.len() <= limit).then_some(bytes)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+async fn save_file(path: PathBuf, bytes: Vec<u8>) {
+    let result = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        let parent = path.parent().expect("cache file has a parent");
+        std::fs::create_dir_all(parent)?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        file.write_all(&bytes)?;
+        file.persist(path)?;
+        Ok(())
+    })
+    .await;
+    if !matches!(result, Ok(Ok(()))) {
+        tracing::warn!(?result, "Could not publish provider cache file");
+    }
 }
 
 /// A bounded GET; any failure, non-success status or oversized body yields nothing.
@@ -406,8 +580,21 @@ mod tests {
         assert_eq!(*launcher, Launcher::Npx);
         assert_eq!(launch.command, "npx");
         assert_eq!(launch.args, ["-y", "@zeta/acp", "--acp"]);
-        // Only registry-hosted icons are fetched, and well-known icons are bundled instead.
-        assert_eq!(icons.len(), 1);
-        assert_eq!(icons[0].0, "zeta");
+        assert_eq!(
+            icons.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+            ["zeta", "opencode"]
+        );
+    }
+
+    #[test]
+    fn logo_validation_rejects_path_escape_and_svg_external_resources() {
+        assert!(!super::valid_id("../ollama-cloud"));
+        assert!(super::valid_id("ollama-cloud"));
+        assert!(super::valid_svg(
+            br#"<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0H1"/></svg>"#
+        ));
+        assert!(!super::valid_svg(
+            br#"<svg xmlns="http://www.w3.org/2000/svg"><use href="https://example.com/icon.svg"/></svg>"#
+        ));
     }
 }

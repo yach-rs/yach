@@ -35,7 +35,11 @@ pub(crate) fn build_exit(code: i32) -> String {
 }
 /// How many steps a build runs, e.g. "1 step".
 pub(crate) fn build_steps(count: usize) -> String {
-    if count == 1 { "1 step".to_owned() } else { format!("{count} steps") }
+    if count == 1 {
+        "1 step".to_owned()
+    } else {
+        format!("{count} steps")
+    }
 }
 /// When a run started, relative to now, e.g. "2 minutes ago".
 pub(crate) fn build_started(started_at_secs: i64) -> String {
@@ -354,7 +358,8 @@ pub(crate) const READING_THINKING: &str = "Thinking";
 pub(crate) const READING_DISPLAY_DEFAULT: &str = "Default";
 pub(crate) const READING_DISPLAY_ALWAYS_SHOW: &str = "Always show";
 pub(crate) const READING_DISPLAY_ALWAYS_HIDE: &str = "Always hide";
-pub(crate) const READING_SCOPE: &str = "Line breaks apply to your messages and assistant replies. Other settings apply to assistant rendering only.";
+pub(crate) const READING_SCOPE: &str =
+    "Line breaks apply to your messages and assistant replies. Other settings apply to assistant rendering only.";
 pub(crate) const READING_TYPOGRAPHY: &str = "Typography";
 pub(crate) const READING_TYPOGRAPHY_HINT: &str = "Five approved sets.";
 pub(crate) const READING_FOOTNOTE: &str = "Applies to assistant rendering only.";

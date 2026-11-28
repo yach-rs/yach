@@ -226,7 +226,7 @@ pub(super) fn render_block(
 }
 
 /// Assign lanes using real parent identities, never adjacency in the list.
-fn commit_lanes(commits: &[GraphCommit]) -> Vec<usize> {
+pub(crate) fn commit_lanes(commits: &[GraphCommit]) -> Vec<usize> {
     let mut pending: Vec<Option<String>> = Vec::new();
     let mut lanes = Vec::with_capacity(commits.len());
     for commit in commits {
@@ -262,7 +262,7 @@ fn commit_lanes(commits: &[GraphCommit]) -> Vec<usize> {
 }
 
 /// Graph geometry scales with the themed row height; edges only join known parents.
-fn graph_edges(commits: &[GraphCommit], lanes: &[usize]) -> AnyElement {
+pub(crate) fn graph_edges(commits: &[GraphCommit], lanes: &[usize]) -> AnyElement {
     let positions: HashMap<_, _> = commits
         .iter()
         .enumerate()

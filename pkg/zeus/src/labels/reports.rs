@@ -105,7 +105,11 @@ pub fn error(detail: &str) -> String {
 
 /// Formats an allowance's used percentage.
 pub fn percent_used(percent: f64) -> String {
-    if percent.is_finite() { format!("{percent:.0}%") } else { UNAVAILABLE.to_owned() }
+    if percent.is_finite() {
+        format!("{percent:.0}%")
+    } else {
+        UNAVAILABLE.to_owned()
+    }
 }
 
 /// Labels the provider's reported prepaid credit balance.
@@ -127,7 +131,6 @@ pub fn missing_reset_expiries(count: u32) -> String {
 pub fn reset_moment(at: &DateTime<FixedOffset>) -> String {
     format!("Resets {}", HumanTime::from(at.to_utc() - Utc::now()))
 }
-
 
 /// Formats a provider's window kind for display.
 pub fn window_name(kind: &str) -> String {

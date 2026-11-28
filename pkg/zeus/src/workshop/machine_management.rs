@@ -20,9 +20,9 @@ use aves::messages::{CreateInvitationInput, FirstContactInput, ListPairingCandid
 use hermes::GlobalUnit;
 
 use crate::application::shell::services::DomainServices;
+use crate::application::theme::{mono_text, ticket_heading};
 use crate::components::layout::{action, hint};
 use crate::components::{machine_row::stored_machine_status, project_store::ProjectStore};
-use crate::application::theme::{mono_text, ticket_heading};
 use crate::labels::identity as identity_labels;
 use hades::enclave::{EnclaveManagementService, ReadRootStateInput, RootStatus};
 use hades::project::{
@@ -538,12 +538,14 @@ impl MachinesView {
             .child(hint(labels::SAME_USER_PAIRING_INTENT, cx))
             .child(hint(labels::PLAINTEXT_ROOT_GUIDANCE, cx))
             .when(!self.invite_allowed, |panel| {
-                panel.child(hint(labels::INVITE_ROOT_REQUIRED, cx)).child(action(
-                    Button::new("workshop-pairing-keys")
-                        .text()
-                        .label(identity_labels::OPEN_KEYS)
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenIdentityKeys))),
-                ))
+                panel
+                    .child(hint(labels::INVITE_ROOT_REQUIRED, cx))
+                    .child(action(
+                        Button::new("workshop-pairing-keys")
+                            .text()
+                            .label(identity_labels::OPEN_KEYS)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenIdentityKeys))),
+                    ))
             })
             .child(action(
                 Button::new("settings-machines-pair")

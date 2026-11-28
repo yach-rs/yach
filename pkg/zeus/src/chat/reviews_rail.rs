@@ -131,18 +131,26 @@ impl ReviewsRail {
 
     fn open_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let request = cx.new(|cx| InputState::new(window, cx).placeholder(labels::REVIEW_REQUEST));
-        self.new_review = Some(NewReview { request: request.clone(), schema_id: None, schemas: None });
+        self.new_review = Some(NewReview {
+            request: request.clone(),
+            schema_id: None,
+            schemas: None,
+        });
         self.error = None;
         let store = self.domains.store.clone();
         let task = self.domains.runtime.spawn(async move {
-            store.query_global(GlobalUnit::ReviewSchemas, "schemas", |requests| async move {
-                dispatch_list_review_schemas(&requests, ListReviewSchemasInput {}).await
-            }).await
+            store
+                .query_global(GlobalUnit::ReviewSchemas, "schemas", |requests| async move {
+                    dispatch_list_review_schemas(&requests, ListReviewSchemasInput {}).await
+                })
+                .await
         });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |rail, cx| {
-                if let Some(form) = &mut rail.new_review && form.request == request {
+                if let Some(form) = &mut rail.new_review
+                    && form.request == request
+                {
                     match result {
                         Ok(Ok(output)) => form.schemas = Some(output.schemas.clone()),
                         _ => rail.error = Some((None, labels::REVIEW_SCHEMAS_FAILED.to_owned())),
@@ -150,21 +158,31 @@ impl ReviewsRail {
                     cx.notify();
                 }
             });
-        }).detach();
+        })
+        .detach();
         cx.notify();
     }
 
     fn create(&mut self, cx: &mut Context<Self>) {
-        let Some(form) = &self.new_review else { return; };
-        if self.busy || self.archived || form.schemas.is_none() { return; }
+        let Some(form) = &self.new_review else {
+            return;
+        };
+        if self.busy || self.archived || form.schemas.is_none() {
+            return;
+        }
         let input = CreateReviewAsUserInput {
-            ticket_id: self.ticket.clone(), stage_number: self.stage,
-            request: form.request.read(cx).value().to_string(), schema_id: form.schema_id,
+            ticket_id: self.ticket.clone(),
+            stage_number: self.stage,
+            request: form.request.read(cx).value().to_string(),
+            schema_id: form.schema_id,
         };
         self.busy = true;
         self.error = None;
         let service = self.domains.reviews.clone();
-        let task = self.domains.runtime.spawn(async move { service.create_review_as_user(input).await });
+        let task = self
+            .domains
+            .runtime
+            .spawn(async move { service.create_review_as_user(input).await });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |rail, cx| {
@@ -179,40 +197,70 @@ impl ReviewsRail {
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
         cx.notify();
     }
 
     fn create_form(&self, form: &NewReview, cx: &mut Context<Self>) -> Div {
-        let mut body = div().flex().flex_col().gap_2()
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_2()
             .child(rail_section(labels::REVIEW_REQUEST, cx))
             .child(Input::new(&form.request).disabled(self.busy).w_full());
         if let Some(schemas) = &form.schemas {
             body = body.child(rail_section(labels::REVIEW_SCHEMA, cx));
-            let options = std::iter::once((None, labels::PHASE_DEFAULT_SCHEMA))
-                .chain(schemas.iter().map(|schema| (Some(schema.id), schema.name.as_str())));
+            let options = std::iter::once((None, labels::PHASE_DEFAULT_SCHEMA)).chain(
+                schemas
+                    .iter()
+                    .map(|schema| (Some(schema.id), schema.name.as_str())),
+            );
             for (index, (id, name)) in options.enumerate() {
-                body = body.child(Button::new(("new-review-schema", index)).outline().small()
-                    .label(name.to_owned()).selected(form.schema_id == id).disabled(self.busy)
-                    .on_click(cx.listener(move |rail, _, _, cx| {
-                        if let Some(form) = &mut rail.new_review { form.schema_id = id; }
-                        cx.notify();
-                    })));
+                body = body.child(
+                    Button::new(("new-review-schema", index))
+                        .outline()
+                        .small()
+                        .label(name.to_owned())
+                        .selected(form.schema_id == id)
+                        .disabled(self.busy)
+                        .on_click(cx.listener(move |rail, _, _, cx| {
+                            if let Some(form) = &mut rail.new_review {
+                                form.schema_id = id;
+                            }
+                            cx.notify();
+                        })),
+                );
             }
         }
         if let Some((None, error)) = &self.error {
             body = body.child(error.clone());
         }
-        body.child(div().flex().gap_2()
-            .child(Button::new("create-review-submit").primary().small().label(labels::NEW_REVIEW)
-                .disabled(self.busy || self.archived || form.schemas.is_none())
-                .on_click(cx.listener(|rail, _, _, cx| rail.create(cx))))
-            .child(Button::new("create-review-cancel").ghost().small().label(labels::CANCEL)
-                .disabled(self.busy).on_click(cx.listener(|rail, _, _, cx| {
-                    rail.new_review = None;
-                    rail.error = None;
-                    cx.notify();
-                }))))
+        body.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    Button::new("create-review-submit")
+                        .primary()
+                        .small()
+                        .label(labels::NEW_REVIEW)
+                        .disabled(self.busy || self.archived || form.schemas.is_none())
+                        .on_click(cx.listener(|rail, _, _, cx| rail.create(cx))),
+                )
+                .child(
+                    Button::new("create-review-cancel")
+                        .ghost()
+                        .small()
+                        .label(labels::CANCEL)
+                        .disabled(self.busy)
+                        .on_click(cx.listener(|rail, _, _, cx| {
+                            rail.new_review = None;
+                            rail.error = None;
+                            cx.notify();
+                        })),
+                ),
+        )
     }
 
     fn decide(&mut self, id: FindingId, decision: DecisionKind, reason: Option<String>, cx: &mut Context<Self>) {
@@ -329,22 +377,34 @@ impl ReviewsRail {
         for review in reviews {
             children.entry(review.child_of).or_default().push(review);
         }
-        let mut pending: Vec<_> = children.remove(&None).unwrap_or_default().into_iter().rev()
-            .map(|review| (review, 0_u8)).collect();
+        let mut pending: Vec<_> = children
+            .remove(&None)
+            .unwrap_or_default()
+            .into_iter()
+            .rev()
+            .map(|review| (review, 0_u8))
+            .collect();
         while let Some((review, depth)) = pending.pop() {
             let id = review.id;
             let (state, word) = reviews::result_state(review.result);
             let word = if review.resolved { labels::RESOLVED } else { word };
             list = list.child(
-                div().pl(px(f32::from(depth.min(6)) * 12.0)).child(RailRow::new(id.0.to_string(), review.request.clone())
-                    .mark(state)
-                    .meta([word.to_owned(), reviews::progress(review)].join(labels::META_SEPARATOR))
-                    .opens()
-                    .render(cx)
-                    .on_click(cx.listener(move |rail, _, _, cx| rail.select_review(id, cx)))),
+                div().pl(px(f32::from(depth.min(6)) * 12.0)).child(
+                    RailRow::new(id.0.to_string(), review.request.clone())
+                        .mark(state)
+                        .meta([word.to_owned(), reviews::progress(review)].join(labels::META_SEPARATOR))
+                        .opens()
+                        .render(cx)
+                        .on_click(cx.listener(move |rail, _, _, cx| rail.select_review(id, cx))),
+                ),
             );
             if let Some(branch) = children.remove(&Some(id)) {
-                pending.extend(branch.into_iter().rev().map(|child| (child, depth.saturating_add(1))));
+                pending.extend(
+                    branch
+                        .into_iter()
+                        .rev()
+                        .map(|child| (child, depth.saturating_add(1))),
+                );
             }
         }
         list
@@ -367,10 +427,10 @@ impl ReviewsRail {
             meta.push(reviews::progress(summary));
         }
         meta.push(reviews::outstanding(outstanding));
-              let status = if detail.resolved {
-                  meta.push(word.to_owned());
-                  labels::RESOLVED.to_owned()
-              } else if matches!(detail.result, ReviewResult::Pending | ReviewResult::DeferredToParent) {
+        let status = if detail.resolved {
+            meta.push(word.to_owned());
+            labels::RESOLVED.to_owned()
+        } else if matches!(detail.result, ReviewResult::Pending | ReviewResult::DeferredToParent) {
             word.to_owned()
         } else if detail.findings.is_empty() {
             labels::finalized_no_findings(word)
@@ -390,8 +450,12 @@ impl ReviewsRail {
         for item in &detail.findings {
             let finding = &item.finding;
             let id = finding.id;
-                  let (state, word) = reviews::effective_state(finding.effective);
-                  let word = if finding.verified_by.is_empty() { word } else { labels::VERIFIED };
+            let (state, word) = reviews::effective_state(finding.effective);
+            let word = if finding.verified_by.is_empty() {
+                word
+            } else {
+                labels::VERIFIED
+            };
             view = view.child(
                 RailRow::new(id.0.to_string(), finding.title.clone())
                     .mark(state)
@@ -472,7 +536,14 @@ impl ReviewsRail {
                     cx.notify();
                 });
             });
-            view = view.child(reviews::modify_reason("review-modify", input, self.busy, send, cancel, cx));
+            view = view.child(reviews::modify_reason(
+                "review-modify",
+                input,
+                self.busy,
+                send,
+                cancel,
+                cx,
+            ));
         }
         for (name, value) in reviews::finding_fields(&item.finding, item.schema.as_ref()) {
             view = view
@@ -480,14 +551,25 @@ impl ReviewsRail {
                 .child(div().text_size(px(13.0)).child(value));
         }
         if !item.finding.tasks.is_empty() {
-            view = view.child(rail_section(labels::PROPOSED_TASKS, cx))
-                .children(item.finding.tasks.iter().map(|task| div().child(task.title.clone())));
+            view = view
+                .child(rail_section(labels::PROPOSED_TASKS, cx))
+                .children(
+                    item.finding
+                        .tasks
+                        .iter()
+                        .map(|task| div().child(task.title.clone())),
+                );
         }
         if !item.finding.verified_by.is_empty() {
             view = view.child(rail_section(labels::VERIFIED_BY, cx));
             for review in item.finding.verified_by.iter().copied() {
-                view = view.child(Button::new(review.0.to_string()).ghost().small().label(labels::OPEN_VERIFYING_REVIEW)
-                    .on_click(cx.listener(move |rail, _, _, cx| rail.select_review(review, cx))));
+                view = view.child(
+                    Button::new(review.0.to_string())
+                        .ghost()
+                        .small()
+                        .label(labels::OPEN_VERIFYING_REVIEW)
+                        .on_click(cx.listener(move |rail, _, _, cx| rail.select_review(review, cx))),
+                );
             }
         }
         if let Some(task) = &item.remediation {
@@ -521,12 +603,13 @@ impl ReviewsRail {
         let can_finalize = detail.result == ReviewResult::Pending
             && !self.archived
             && !detail.awaiting_children
-            && (detail.child_of.is_some() || detail.findings.iter().all(|item| {
-                !matches!(
-                    item.finding.effective,
-                    EffectiveState::Undecided | EffectiveState::Outstanding
-                )
-            }));
+            && (detail.child_of.is_some()
+                || detail.findings.iter().all(|item| {
+                    !matches!(
+                        item.finding.effective,
+                        EffectiveState::Undecided | EffectiveState::Outstanding
+                    )
+                }));
         view = view
             .child(rail_section(labels::FULL_REQUEST, cx))
             .child(div().text_size(px(13.0)).child(detail.request.clone()));
@@ -540,12 +623,13 @@ impl ReviewsRail {
             view = view.child(rail_section(labels::WORKBOOKS, cx));
             for (index, workbook) in detail.workbooks.iter().enumerate() {
                 let row = match workbook {
-                    ReviewWorkbookRef::Resolved { name, level, .. } => RailRow::new(("review-workbook", index), name.clone())
-                        .meta(match level {
+                    ReviewWorkbookRef::Resolved { name, level, .. } => {
+                        RailRow::new(("review-workbook", index), name.clone()).meta(match level {
                             WorkbookLevel::Global => labels::GLOBAL_WORKBOOK,
                             WorkbookLevel::Project => labels::PROJECT_WORKBOOK,
                             WorkbookLevel::Ticket => labels::TICKET_WORKBOOK,
-                        }),
+                        })
+                    }
                     ReviewWorkbookRef::Unavailable { .. } => {
                         RailRow::new(("review-workbook", index), labels::WORKBOOK_UNAVAILABLE)
                     }
@@ -574,7 +658,11 @@ impl ReviewsRail {
                     Button::new("review-finalize")
                         .primary()
                         .xsmall()
-                        .label(if detail.child_of.is_some() { labels::DEFER_TO_PARENT } else { labels::FINALIZE })
+                        .label(if detail.child_of.is_some() {
+                            labels::DEFER_TO_PARENT
+                        } else {
+                            labels::FINALIZE
+                        })
                         .disabled(self.busy)
                         .on_click(cx.listener(|rail, _, _, cx| rail.finalize(cx))),
                 ),
@@ -638,8 +726,13 @@ impl Render for ReviewsRail {
                 return body.child(self.create_form(form, cx));
             }
             if !self.archived {
-                body = body.child(Button::new("new-phase-review").outline().small().label(labels::NEW_REVIEW)
-                    .on_click(cx.listener(|rail, _, window, cx| rail.open_create(window, cx))));
+                body = body.child(
+                    Button::new("new-phase-review")
+                        .outline()
+                        .small()
+                        .label(labels::NEW_REVIEW)
+                        .on_click(cx.listener(|rail, _, window, cx| rail.open_create(window, cx))),
+                );
             }
             return body.child(self.render_list(cx));
         }

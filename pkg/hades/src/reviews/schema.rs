@@ -4,7 +4,10 @@ use turso::{Connection, Row};
 use uuid::Uuid;
 
 use super::actor::ReviewsActor;
-use super::types::{FindingFields, Review, ReviewError, ReviewField, ReviewFieldKind, ReviewFieldValue, ReviewLocation, ReviewSchema, ReviewSchemaId, ReviewTask};
+use super::types::{
+    FindingFields, Review, ReviewError, ReviewField, ReviewFieldKind, ReviewFieldValue, ReviewLocation, ReviewSchema,
+    ReviewSchemaId, ReviewTask,
+};
 use crate::tasks::{TaskSchemaId, pin_review_task_schema, validate_review_task};
 
 const LIST: &str = include_str!("queries/schema_list.sql");
@@ -14,7 +17,10 @@ const NAME_TAKEN: &str = include_str!("queries/schema_name_taken.sql");
 
 impl ReviewsActor {
     pub(super) async fn validate_finding_schema(
-        tx: &Connection, review: &Review, fields: &FindingFields, tasks: &[ReviewTask],
+        tx: &Connection,
+        review: &Review,
+        fields: &FindingFields,
+        tasks: &[ReviewTask],
     ) -> Result<(), ReviewError> {
         let Some(schema) = &review.schema else {
             return if !tasks.is_empty() {
@@ -25,13 +31,20 @@ impl ReviewsActor {
                 Ok(())
             };
         };
-        if fields.keys().any(|name| !schema.fields.iter().any(|field| &field.name == name))
-            || schema.fields.iter().any(|field| !valid_field(field, fields.get(&field.name)))
+        if fields
+            .keys()
+            .any(|name| !schema.fields.iter().any(|field| &field.name == name))
+            || schema
+                .fields
+                .iter()
+                .any(|field| !valid_field(field, fields.get(&field.name)))
         {
             return Err(ReviewError::FindingSchemaMismatch);
         }
         if !tasks.is_empty() {
-            let (id, revision) = schema.task_schema_id.zip(review.task_schema_revision)
+            let (id, revision) = schema
+                .task_schema_id
+                .zip(review.task_schema_revision)
                 .ok_or(ReviewError::TaskSchemaRequired)?;
             for task in tasks {
                 validate_review_task(tx, id, revision, &task.title, &task.payload).await?;
@@ -80,7 +93,13 @@ impl ReviewsActor {
         let (id, revision) = match id {
             Some(id) => {
                 let previous = Self::read_schema(&tx, id).await?;
-                (id, previous.revision.checked_add(1).ok_or(ReviewError::SchemaInvalid)?)
+                (
+                    id,
+                    previous
+                        .revision
+                        .checked_add(1)
+                        .ok_or(ReviewError::SchemaInvalid)?,
+                )
             }
             None => (ReviewSchemaId(Uuid::new_v4()), 1),
         };
@@ -89,14 +108,28 @@ impl ReviewsActor {
             return Err(ReviewError::SchemaNameTaken);
         }
         drop(duplicates);
-        tx.execute(SAVE, (
-            id.0.to_string(), name, revision, serde_json::to_string(&fields)?,
-            task_schema_id.map(|id| id.0.to_string()),
-            i64::from(allow_parent),
-        )).await?;
+        tx.execute(
+            SAVE,
+            (
+                id.0.to_string(),
+                name,
+                revision,
+                serde_json::to_string(&fields)?,
+                task_schema_id.map(|id| id.0.to_string()),
+                i64::from(allow_parent),
+            ),
+        )
+        .await?;
         tx.commit().await?;
         self.broadcast_schemas_changed().await;
-        Ok(ReviewSchema { id, name: name.to_owned(), revision, fields, task_schema_id, allow_parent })
+        Ok(ReviewSchema {
+            id,
+            name: name.to_owned(),
+            revision,
+            fields,
+            task_schema_id,
+            allow_parent,
+        })
     }
 
     pub(super) async fn read_schema(tx: &Connection, id: ReviewSchemaId) -> Result<ReviewSchema, ReviewError> {
@@ -124,7 +157,9 @@ fn valid_location(location: &ReviewLocation) -> bool {
     let path = &location.path;
     !path.contains(['\\', ':'])
         && !path.chars().any(char::is_control)
-        && path.split('/').all(|part| !part.trim().is_empty() && !matches!(part, "." | ".."))
+        && path
+            .split('/')
+            .all(|part| !part.trim().is_empty() && !matches!(part, "." | ".."))
         && match (location.start_line, location.end_line) {
             (None, None) => true,
             (Some(start), end) => start > 0 && end.is_none_or(|end| end >= start),
@@ -139,7 +174,12 @@ fn decode(row: &Row) -> Result<ReviewSchema, ReviewError> {
         name: row.get(1)?,
         revision: row.get(2)?,
         fields: serde_json::from_str(&row.get::<String>(3)?)?,
-        task_schema_id: row.get::<Option<String>>(4)?.as_deref().map(parse).transpose()?.map(TaskSchemaId),
+        task_schema_id: row
+            .get::<Option<String>>(4)?
+            .as_deref()
+            .map(parse)
+            .transpose()?
+            .map(TaskSchemaId),
         allow_parent: row.get::<i64>(5)? != 0,
     })
 }

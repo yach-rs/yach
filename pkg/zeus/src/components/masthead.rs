@@ -466,7 +466,8 @@ fn publishers(checks: Option<&ProjectChecksRead>, cx: &Context<Masthead>) -> Div
     div().child(mono_text(labels::publisher_list(&names)))
 }
 
-fn next_task(tasks: Option<&[ProjectTaskView]>, cx: &Context<Masthead>) -> Div {
+/// The project's next scheduled routine and when it fires, as the masthead and project panel show it.
+pub(crate) fn next_task(tasks: Option<&[ProjectTaskView]>, cx: &App) -> Div {
     let Some(tasks) = tasks else {
         return div().child(labels::FIGURE_UNAVAILABLE);
     };

@@ -11,13 +11,13 @@ use gpui::{
     App, FontWeight, Global, HighlightStyle, IntoElement, ParentElement as _, RenderOnce, SharedString,
     StyleRefinement, Styled, StyledText, TextAlign, Window, div, px, relative, rems,
 };
-use ratatui_core::style::{Color, Modifier};
-use rio_vt::config::colors::ColorRgb;
 use gpui_kit::base::text::{CodeBlock, TextView as BaseTextView, TextViewStyle as BaseTextViewStyle};
 use gpui_kit::component::{
     ActiveTheme as _, Theme,
     text::{MarkdownNode, MarkdownParseContext, MarkdownPlugin, markdown_ast},
 };
+use ratatui_core::style::{Color, Modifier};
+use rio_vt::config::colors::ColorRgb;
 
 use {crate::settings::store::AssistantColorization, crate::settings::store::AssistantReadingSettings};
 
@@ -181,7 +181,10 @@ pub(crate) fn mono_text(text: impl Into<SharedString>) -> impl IntoElement {
 }
 
 /// Renders ANSI-styled output as inert monospace text in its own colours, mapped through the terminal palette.
-#[expect(clippy::disallowed_methods, reason = "The appearance owner applies Kit's monospace role")]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "The appearance owner applies Kit's monospace role"
+)]
 pub(crate) fn ansi_log_text(bytes: &[u8], cx: &App) -> impl IntoElement {
     let source = String::from_utf8_lossy(bytes);
     let mut text = String::with_capacity(source.len());
@@ -196,9 +199,21 @@ pub(crate) fn ansi_log_text(bytes: &[u8], cx: &App) -> impl IntoElement {
                 let start = text.len();
                 text.push_str(&span.content);
                 let style = HighlightStyle {
-                    color: span.style.fg.and_then(|color| ansi_rgb(color, &palette)).map(terminal_paint),
-                    background_color: span.style.bg.and_then(|color| ansi_rgb(color, &palette)).map(terminal_paint),
-                    font_weight: span.style.add_modifier.contains(Modifier::BOLD).then_some(FontWeight::BOLD),
+                    color: span
+                        .style
+                        .fg
+                        .and_then(|color| ansi_rgb(color, &palette))
+                        .map(terminal_paint),
+                    background_color: span
+                        .style
+                        .bg
+                        .and_then(|color| ansi_rgb(color, &palette))
+                        .map(terminal_paint),
+                    font_weight: span
+                        .style
+                        .add_modifier
+                        .contains(Modifier::BOLD)
+                        .then_some(FontWeight::BOLD),
                     ..Default::default()
                 };
                 if start != text.len() && style != HighlightStyle::default() {
@@ -207,7 +222,11 @@ pub(crate) fn ansi_log_text(bytes: &[u8], cx: &App) -> impl IntoElement {
             }
         }
     } else {
-        text.extend(source.chars().filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t')));
+        text.extend(
+            source
+                .chars()
+                .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t')),
+        );
     }
     div()
         .font_family(cx.theme().mono_font_family.clone())

@@ -11,7 +11,7 @@ use tokio::task::JoinHandle;
 use corv::DiscussStreamEvent;
 
 use hades::app::YachBackend;
-use hermes::DiscussBridge;
+use hermes::{DiscussBridge, SharedProjects};
 use zeus::settings::NotificationRouteSettings;
 use zeus::utils::desktop_action::DesktopAction;
 
@@ -19,6 +19,8 @@ use notifications::NotificationInputs;
 
 pub(super) struct Bridges {
     discuss_bridge: DiscussBridge,
+    /// The one Hermes store, shared by the notifier and every window.
+    store: SharedProjects,
     discuss_stream: JoinHandle<()>,
     notifications: JoinHandle<()>,
     shutdown: watch::Sender<bool>,
@@ -33,6 +35,11 @@ impl Bridges {
     ) -> Self {
         let connection = app.harness_connection();
         let broadcasts = connection.bus_broadcasts;
+        let store = SharedProjects::start(
+            connection.bus_requests.clone(),
+            executor.clone(),
+            app.subscribe_broadcasts(),
+        );
 
         let discuss_bridge = DiscussBridge::new(Some(app.discuss_streaming_service()), Some(connection.bus_requests))
             .with_ticket_service(app.ticket_sudo_service())
@@ -48,12 +55,14 @@ impl Bridges {
         let notifications = executor.spawn(notifications::start_notification_bridge(NotificationInputs {
             app,
             discuss: discuss_bridge.clone(),
+            store: store.clone(),
             enabled: notifications.enabled,
             routes: notifications.routes,
             actions: notifications.actions,
         }));
         Self {
             discuss_bridge,
+            store,
             discuss_stream,
             notifications,
             shutdown,
@@ -62,6 +71,10 @@ impl Bridges {
 
     pub(super) fn discuss(&self) -> DiscussBridge {
         self.discuss_bridge.clone()
+    }
+
+    pub(super) fn store(&self) -> SharedProjects {
+        self.store.clone()
     }
 
     pub(super) async fn shutdown(self) {

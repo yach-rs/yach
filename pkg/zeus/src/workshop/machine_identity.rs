@@ -83,10 +83,18 @@ impl MachineIdentity {
         self.certified = Load::Loading;
         let domains = self.domains.clone();
         let task = domains.runtime.clone().spawn(async move {
-            let root = stored_root_state(&domains).await.map(|(status, _)| RootSnapshot { status });
-            let user = domains.store.user_state().and_then(Result::ok).and_then(|state| state.public_id);
+            let root = stored_root_state(&domains)
+                .await
+                .map(|(status, _)| RootSnapshot { status });
+            let user = domains
+                .store
+                .user_state()
+                .and_then(Result::ok)
+                .and_then(|state| state.public_id);
             let certified = match user {
-                Some(user) => stored_certified_machines(&domains, user).await.map(|bindings| CertifiedSnapshot { bindings }),
+                Some(user) => stored_certified_machines(&domains, user)
+                    .await
+                    .map(|bindings| CertifiedSnapshot { bindings }),
                 None => Err(()),
             };
             (root, certified)
@@ -101,13 +109,19 @@ impl MachineIdentity {
                     cx.notify();
                 }
             });
-        }).detach();
+        })
+        .detach();
         cx.notify();
     }
 }
 
 impl Render for MachineIdentity {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
-        div().flex().flex_col().gap_6().child(self.render_personal_validators(cx)).child(self.render_sharing_notices(cx))
+        div()
+            .flex()
+            .flex_col()
+            .gap_6()
+            .child(self.render_personal_validators(cx))
+            .child(self.render_sharing_notices(cx))
     }
 }

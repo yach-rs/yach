@@ -267,7 +267,10 @@ impl BuildsRail {
     }
 
     fn render_builds(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut list = div().flex().flex_col().child(rail_section(labels::BUILDS, cx));
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .child(rail_section(labels::BUILDS, cx));
         match &self.builds {
             None => return list.child(rail_empty(labels::BUILD_LOADING, cx)),
             Some(builds) if builds.is_empty() => return list.child(rail_empty(labels::BUILD_NONE, cx)),
@@ -301,7 +304,10 @@ impl BuildsRail {
     }
 
     fn render_runs(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut list = div().flex().flex_col().child(rail_section(labels::BUILD_RUNS, cx));
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .child(rail_section(labels::BUILD_RUNS, cx));
         if self.runs.is_empty() {
             return list.child(rail_empty(labels::BUILD_RUNS_NONE, cx));
         }
@@ -342,11 +348,13 @@ impl BuildsRail {
         if let Some(failure) = run.failure_category {
             status.push(labels::build_failure(failure).to_owned());
         }
-        let tab = self.log_tab.unwrap_or(if run.state == BuildRunState::Failed {
-            LogTab::Stderr
-        } else {
-            LogTab::Stdout
-        });
+        let tab = self
+            .log_tab
+            .unwrap_or(if run.state == BuildRunState::Failed {
+                LogTab::Stderr
+            } else {
+                LogTab::Stdout
+            });
         let tabs = [LogTab::Stderr, LogTab::Stdout];
         let current = tabs.iter().position(|which| *which == tab).unwrap_or(0);
         let weak = cx.weak_entity();
@@ -442,6 +450,7 @@ impl Render for BuildsRail {
         if self.selected_run.is_some() {
             return body.child(self.render_detail(cx));
         }
-        body.child(self.render_builds(cx)).child(self.render_runs(cx))
+        body.child(self.render_builds(cx))
+            .child(self.render_runs(cx))
     }
 }

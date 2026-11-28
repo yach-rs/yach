@@ -1,10 +1,12 @@
+use std::collections::HashSet;
+
 use gpui::{
-    Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
-    Window, div, prelude::*, px, rems,
+    Anchor, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, Styled as _, Subscription, Window, div, prelude::*, px, rems,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Selectable as _, Sizable as _, button::ButtonVariants as _, text::TextView,
+    ActiveTheme as _, Selectable as _, Sizable as _, button::ButtonVariants as _, popover::Popover, text::TextView,
 };
 use hades::project::{
     DocClassification, DocInspection, ProjectVaultSelection, Workbook, WorkbookFileRole, WorkbookLocation,
@@ -12,7 +14,8 @@ use hades::project::{
 use kea::{SearchMode, VaultKnowledge, VaultKnowledgeTreeEntry, VaultKnowledgeTreeEntryKind};
 use uuid::Uuid;
 
-use super::{Button, Input, InputState};
+use super::library::{self, LibrarySwitch};
+use super::{Button, Icon, Input, InputEvent, InputState, layout};
 use crate::application::theme::{mono_text, section_heading};
 use crate::labels::context as labels;
 
@@ -86,26 +89,61 @@ pub(crate) struct DocsBrowser {
     promote_label: Option<&'static str>,
     workbooks: Option<WorkbookPicker>,
     workbooks_open: bool,
+    /// The host page's view switch, drawn under the search field.
+    switch: Option<LibrarySwitch>,
+    /// A project's Context shows only the project's vault; the Workshop offers both.
+    project_scoped: bool,
+    title: &'static str,
+    /// The tree's folded folders, by path.
+    collapsed: HashSet<String>,
+    _search_events: Subscription,
 }
 
 impl EventEmitter<DocsBrowserEvent> for DocsBrowser {}
 
 impl DocsBrowser {
     pub(crate) fn new(vault: ProjectVaultSelection, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(labels::SEARCH_HINT));
+        // Enter runs the search; an emptied field returns to the tree.
+        let search_events = cx.subscribe(&search, |view: &mut Self, _, event: &InputEvent, cx| match event {
+            InputEvent::PressEnter { .. } => view.search(cx),
+            InputEvent::Change if view.search.read(cx).value().is_empty() && view.results.is_some() => {
+                view.results = None;
+                cx.notify();
+            }
+            _ => {}
+        });
         Self {
             vault,
             tree: DocsLoad::Loading,
             document: None,
             inspection: None,
             selected: None,
-            search: cx.new(|cx| InputState::new(window, cx).placeholder(labels::SEARCH_HINT)),
-            mode: SearchMode::Similarity,
+            search,
+            mode: SearchMode::FullText,
             results: None,
             remote: false,
             promote_label: None,
             workbooks: None,
             workbooks_open: false,
+            switch: None,
+            project_scoped: false,
+            title: labels::VAULTS,
+            collapsed: HashSet::new(),
+            _search_events: search_events,
         }
+    }
+
+    /// Shows only the project's own vault, titled Docs: a project's Context never reaches the personal vault.
+    pub(crate) fn project_scoped(mut self) -> Self {
+        self.project_scoped = true;
+        self.title = labels::DOCS;
+        self
+    }
+
+    /// The host page's view switch, drawn under the search field.
+    pub(crate) fn set_switch(&mut self, switch: Option<LibrarySwitch>) {
+        self.switch = switch;
     }
 
     /// Offers the workbooks the open document can be added to; none hides the control.
@@ -277,9 +315,18 @@ fn group_label(text: impl Into<gpui::SharedString>, cx: &gpui::App) -> gpui::Div
         .child(text.into())
 }
 
+fn mode_label(mode: SearchMode) -> &'static str {
+    match mode {
+        SearchMode::Similarity => labels::SIMILARITY,
+        SearchMode::FrontMatter => labels::FRONT_MATTER,
+        SearchMode::FullText => labels::FULL_TEXT,
+    }
+}
+
 impl DocsBrowser {
-    fn render_search(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut vaults = div().flex().gap_2();
+    /// The Workshop's vault choice: Project or Personal, above the tree.
+    fn render_vaults(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut vaults = div().flex().gap_2().px_3().pt_3();
         for (id, label, choice) in [
             (
                 "context-project-vault",
@@ -312,68 +359,54 @@ impl DocsBrowser {
                     })),
             );
         }
-        let mut modes = div().flex().flex_wrap().gap_1();
-        for (id, label, mode) in [
-            ("context-similarity", labels::SIMILARITY, SearchMode::Similarity),
-            ("context-front-matter", labels::FRONT_MATTER, SearchMode::FrontMatter),
-            ("context-full-text", labels::FULL_TEXT, SearchMode::FullText),
-        ] {
-            modes = modes.child(
-                Button::new(id)
-                    .label(label)
+        vaults
+    }
+
+    /// The caret inside the search field: picks how the search matches, full text by default.
+    fn render_mode_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = cx.weak_entity();
+        let current = self.mode;
+        Popover::new("context-search-mode")
+            .anchor(Anchor::TopRight)
+            .trigger(
+                Button::new("context-search-mode-trigger")
                     .ghost()
                     .xsmall()
-                    .selected(self.mode == mode)
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        if view.mode != mode {
-                            view.mode = mode;
-                            view.results = None;
-                            cx.emit(DocsBrowserEvent::SearchModeChanged);
-                            cx.notify();
-                        }
-                    })),
-            );
-        }
-        let scope = if self.vault == ProjectVaultSelection::Project {
-            labels::SEARCH_PROJECT
-        } else {
-            labels::SEARCH_PERSONAL
-        };
-        let description = match self.mode {
-            SearchMode::Similarity => labels::SIMILARITY_DESCRIPTION,
-            SearchMode::FrontMatter => labels::FRONT_MATTER_DESCRIPTION,
-            SearchMode::FullText => labels::FULL_TEXT_DESCRIPTION,
-        };
-        let hint = if self.mode == SearchMode::FrontMatter {
-            [description, " · ", labels::FRONT_MATTER_HINT].concat()
-        } else {
-            description.to_owned()
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_3()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(vaults)
-            .child(group_label(scope, cx))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().flex_1().min_w_0().child(Input::new(&self.search)))
-                    .child(
-                        Button::new("context-search")
-                            .label(labels::SEARCH)
-                            .outline()
-                            .small()
-                            .on_click(cx.listener(|view, _, _, cx| view.search(cx))),
-                    ),
+                    .icon(IconName::ChevronDown)
+                    .tooltip(mode_label(current))
+                    .accessibility_label(labels::SEARCH_MODE),
             )
-            .child(modes)
-            .child(group_label(hint, cx))
+            .overlay_closable(true)
+            .content(move |_, _, cx| {
+                let popover = cx.entity().downgrade();
+                let mut menu = div().flex().flex_col().gap(px(2.0)).min_w(px(180.0));
+                for (index, mode) in [SearchMode::FullText, SearchMode::Similarity, SearchMode::FrontMatter]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let (page, popover) = (page.clone(), popover.clone());
+                    menu = menu.child(
+                        layout::menu_item(("context-search-mode-item", index), mode_label(mode))
+                            .when(mode == current, |item| item.icon(IconName::Check))
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                let _ = popover.update(cx, |state, cx| state.dismiss(window, cx));
+                                let _ = page.update(cx, |view, cx| {
+                                    if view.mode != mode {
+                                        view.mode = mode;
+                                        view.results = None;
+                                        cx.emit(DocsBrowserEvent::SearchModeChanged);
+                                        if !view.search.read(cx).value().is_empty() {
+                                            view.search(cx);
+                                        }
+                                        cx.notify();
+                                    }
+                                });
+                            }),
+                    );
+                }
+                menu
+            })
     }
 
     fn tree_row(&self, path: String, label: String, left: f32, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
@@ -441,15 +474,56 @@ impl DocsBrowser {
                     tree = tree.child(note(if flat { labels::SEARCH_EMPTY } else { labels::EMPTY }, cx));
                 }
                 for entry in entries {
+                    // A folded folder hides everything beneath it; search results are flat and never fold.
+                    if !flat
+                        && self
+                            .collapsed
+                            .iter()
+                            .any(|folder| entry.path.starts_with(&[folder.as_str(), "/"].concat()))
+                    {
+                        continue;
+                    }
                     if entry.kind == VaultKnowledgeTreeEntryKind::Directory {
+                        let folded = self.collapsed.contains(&entry.path);
+                        let folder = entry.path.clone();
+                        let id = gpui::ElementId::Name(["context-dir-", &entry.path].concat().into());
+                        let hover = cx.theme().secondary.opacity(0.5);
                         tree = tree.child(
                             div()
+                                .id(id)
                                 .pt_2()
                                 .pb_1()
-                                .pl(px(indent(&entry.path, flat)))
+                                .pl(px(indent(&entry.path, flat) - 4.0))
                                 .pr_3()
-                                .truncate()
-                                .child(group_label(entry_label(&entry.path, flat), cx)),
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .min_w_0()
+                                .when(!flat, |row| {
+                                    row.cursor_pointer()
+                                        .hover(move |style| style.bg(hover))
+                                        .on_click(cx.listener(move |view, _, _, cx| {
+                                            if !view.collapsed.remove(&folder) {
+                                                view.collapsed.insert(folder.clone());
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            Icon::new(if folded {
+                                                IconName::ChevronRight
+                                            } else {
+                                                IconName::ChevronDown
+                                            })
+                                            .xsmall()
+                                            .text_color(cx.theme().muted_foreground),
+                                        )
+                                })
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(group_label(entry_label(&entry.path, flat), cx)),
+                                ),
                         );
                         continue;
                     }
@@ -585,56 +659,54 @@ impl Render for DocsBrowser {
                 .text_color(cx.theme().muted_foreground)
                 .child(labels::REMOTE_UNAVAILABLE);
         }
-        let search = self.render_search(cx);
-        let tree = self.render_tree(cx);
+        // The standard library sidebar: title, the search field with its mode caret, the page's switch, then
+        // the tree. Only the Workshop, which reads both vaults, offers the vault choice above the tree.
+        let mut rows = div().flex().flex_col();
+        if !self.project_scoped {
+            rows = rows.child(self.render_vaults(cx));
+        }
+        let rows = rows.child(self.render_tree(cx));
+        let search = Input::new(&self.search).suffix(self.render_mode_menu(cx));
+        let sidebar = library::sidebar_with(
+            "context-tree",
+            self.title,
+            div(),
+            search,
+            self.switch.as_ref(),
+            rows,
+            cx,
+        );
         let reader = self.render_reader(cx);
         let inspector = self.render_inspector(cx);
-        div()
-            .flex()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .border_1()
-            .border_color(border)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .w(rems(19.0))
-                    .flex_shrink_0()
-                    .min_h_0()
-                    .border_r_1()
-                    .border_color(border)
-                    .child(search)
-                    .child(
-                        div()
-                            .id("context-tree")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .child(tree),
-                    ),
-            )
-            .child(
-                div()
-                    .id("context-reader")
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_y_scroll()
-                    .p_4()
-                    .child(reader),
-            )
-            .child(
-                div()
-                    .id("context-inspector")
-                    .w(rems(15.0))
-                    .flex_shrink_0()
-                    .min_w_0()
-                    .overflow_y_scroll()
-                    .border_l_1()
-                    .border_color(border)
-                    .p_3()
-                    .child(inspector),
-            )
+        library::frame(
+            sidebar,
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(
+                    div()
+                        .id("context-reader")
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_y_scroll()
+                        .p_4()
+                        .child(reader),
+                )
+                .child(
+                    div()
+                        .id("context-inspector")
+                        .w(rems(15.0))
+                        .flex_shrink_0()
+                        .min_w_0()
+                        .overflow_y_scroll()
+                        .border_l_1()
+                        .border_color(border)
+                        .p_3()
+                        .child(inspector),
+                ),
+            cx,
+        )
     }
 }

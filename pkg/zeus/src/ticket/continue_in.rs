@@ -1,7 +1,11 @@
 use aves::flow::{FlowExecutionId, FlowId};
-use gpui::{Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, Context, Div, Entity, IntoElement, ParentElement as _, Render, Styled as _, WeakEntity, Window,
+    div, prelude::*, px,
+};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, Sizable as _,
+    button::ButtonVariants as _,
     input::{Input, InputState},
     popover::Popover,
 };
@@ -12,7 +16,7 @@ use hades::project::ReadWorkLocationInput;
 use hades::ticket::{GetJoinOutcomeInput, HandOverSessionInput, SessionDriver, TicketDetail};
 use hades::utils::config::{ContinueSettings, ContinueTarget, load_continue_settings, save_continue_settings};
 use {
-    crate::application::shell::services::DomainServices, crate::components::Button,
+    crate::application::shell::services::DomainServices, crate::components::Button, crate::components::layout,
     crate::labels::continue_in as labels,
 };
 
@@ -63,6 +67,8 @@ pub(crate) struct ContinueIn {
     editor: Entity<InputState>,
     pending: bool,
     choosing: bool,
+    /// Whether its accordion row in a ticket row's ⋯ menu is open.
+    expanded: bool,
     error: Option<&'static str>,
     notice: Option<&'static str>,
 }
@@ -77,6 +83,7 @@ impl ContinueIn {
             editor,
             pending: true,
             choosing: false,
+            expanded: false,
             error: None,
             notice: None,
         };
@@ -86,6 +93,61 @@ impl ContinueIn {
 
     pub(crate) fn set_location(&mut self, location: Option<WorkLocation>) {
         self.location = location;
+    }
+
+    /// Continue in as an accordion row of a ticket row's ⋯ menu: a header that opens to the harness, editor
+    /// and forge, then "Choose where Continue goes…", with any status below.
+    pub(crate) fn menu_section(entity: &Entity<Self>, cx: &App) -> AnyElement {
+        let view = entity.read(cx);
+        let weak = entity.downgrade();
+        let toggle = weak.clone();
+        let header = layout::menu_item("continue-accordion", labels::CONTINUE)
+            .icon(if view.expanded {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            })
+            .disabled(view.pending || view.settings.is_none())
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                let _ = toggle.update(cx, |view, cx| {
+                    view.expanded = !view.expanded;
+                    cx.notify();
+                });
+            });
+        let status = view.status();
+        div()
+            .flex()
+            .flex_col()
+            .child(header)
+            .when(view.expanded, |section| {
+                section.child(
+                    div()
+                        .pl(px(16.0))
+                        .child(menu_items(weak, view.choosing, view.editor.clone(), true)),
+                )
+            })
+            .when(!status.is_empty(), |section| {
+                section.child(
+                    div()
+                        .pl(px(16.0))
+                        .flex()
+                        .flex_col()
+                        .text_size(px(12.0))
+                        .text_color(cx.theme().muted_foreground)
+                        .children(status),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn status(&self) -> Vec<&'static str> {
+        self.pending
+            .then_some(labels::PENDING)
+            .into_iter()
+            .chain(self.error)
+            .chain(self.notice)
+            .collect()
     }
 
     fn hand_over(&mut self, cx: &mut Context<Self>) {
@@ -289,6 +351,64 @@ impl ContinueIn {
     }
 }
 
+/// The harness, editor and forge targets, then "Choose where Continue goes…" and, while choosing, the default
+/// editor's command line. `quiet` draws them as ghost menu rows, as in a ticket row's ⋯ menu.
+fn menu_items(weak: WeakEntity<ContinueIn>, choosing: bool, editor: Entity<InputState>, quiet: bool) -> Div {
+    let row = move |id: &'static str, label: &'static str| {
+        if quiet {
+            layout::menu_item(id, label)
+        } else {
+            Button::new(id).label(label)
+        }
+    };
+    let mut menu = div()
+        .flex()
+        .flex_col()
+        .gap(if quiet { px(2.0) } else { px(8.0) });
+    for (id, label, target) in [
+        ("continue-harness", labels::HARNESS, ContinueTarget::Harness),
+        ("continue-editor", labels::EDITOR, ContinueTarget::Editor),
+        ("continue-forge", labels::FORGE, ContinueTarget::Forge),
+    ] {
+        let weak = weak.clone();
+        menu = menu.child(row(id, label).on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            let _ = weak.update(cx, |view, cx| {
+                if choosing {
+                    view.choose(target, cx)
+                } else {
+                    view.open(target, cx)
+                }
+            });
+        }));
+    }
+    let choose_weak = weak.clone();
+    menu = menu.child(
+        row("continue-choose", labels::CHOOSE).on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            let _ = choose_weak.update(cx, |view, cx| {
+                view.choosing = !view.choosing;
+                cx.notify();
+            });
+        }),
+    );
+    if choosing {
+        menu = menu
+            .child(labels::DEFAULT)
+            .child(labels::EDITOR_ARGV)
+            .child(Input::new(&editor))
+            .child(
+                Button::new("continue-save-editor")
+                    .label(labels::SAVE_EDITOR)
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        let _ = weak.update(cx, |view, cx| view.save_editor(cx));
+                    }),
+            );
+    }
+    menu
+}
+
 fn safe_url(url: &str) -> bool {
     let Some(rest) = url
         .strip_prefix("https://")
@@ -346,58 +466,8 @@ impl Render for ContinueIn {
                     .disabled(self.pending || self.settings.is_none()),
             )
             .overlay_closable(true)
-            .content(move |_, _, _| {
-                let mut menu = div().flex().flex_col().gap_2();
-                for (id, label, target) in [
-                    ("continue-harness", labels::HARNESS, ContinueTarget::Harness),
-                    ("continue-editor", labels::EDITOR, ContinueTarget::Editor),
-                    ("continue-forge", labels::FORGE, ContinueTarget::Forge),
-                ] {
-                    let weak = weak.clone();
-                    menu = menu.child(Button::new(id).label(label).on_click(move |_, _, cx| {
-                        let _ = weak.update(cx, |view, cx| {
-                            if choosing {
-                                view.choose(target, cx)
-                            } else {
-                                view.open(target, cx)
-                            }
-                        });
-                    }));
-                }
-                let choose_weak = weak.clone();
-                menu = menu.child(
-                    Button::new("continue-choose")
-                        .label(labels::CHOOSE)
-                        .on_click(move |_, _, cx| {
-                            let _ = choose_weak.update(cx, |view, cx| {
-                                view.choosing = !view.choosing;
-                                cx.notify();
-                            });
-                        }),
-                );
-                if choosing {
-                    let weak = weak.clone();
-                    menu = menu
-                        .child(labels::DEFAULT)
-                        .child(labels::EDITOR_ARGV)
-                        .child(Input::new(&editor))
-                        .child(
-                            Button::new("continue-save-editor")
-                                .label(labels::SAVE_EDITOR)
-                                .on_click(move |_, _, cx| {
-                                    let _ = weak.update(cx, |view, cx| view.save_editor(cx));
-                                }),
-                        );
-                }
-                menu.into_any_element()
-            });
-        let status = self
-            .pending
-            .then_some(labels::PENDING)
-            .into_iter()
-            .chain(self.error)
-            .chain(self.notice)
-            .collect::<Vec<_>>();
+            .content(move |_, _, _| menu_items(weak.clone(), choosing, editor.clone(), false));
+        let status = self.status();
         // Status floats under the button so the bar it sits in never changes height or alignment.
         div()
             .relative()

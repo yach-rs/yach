@@ -1,20 +1,21 @@
 use std::path::PathBuf;
 
 use gpui::{
-    Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Window, div,
-    prelude::*, px,
+    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
+    Subscription, Window, div, prelude::*,
 };
-use gpui_kit::component::{
-    ActiveTheme as _, Selectable as _, Sizable as _, button::ButtonVariants as _, text::TextView,
-};
+use gpui_kit::component::{Disableable as _, text::TextView};
 use hades::project::{
     InstructionInventory, ListProjectInstructionsInput, ProjectText, ReadProjectInstructionInput,
     dispatch_list_project_instructions, dispatch_read_project_instruction,
 };
 
 use crate::application::shell::services::DomainServices;
-use crate::components::{Button, Input, InputState};
+use crate::application::theme::section_heading;
+use crate::components::library::{self, LibrarySwitch};
+use crate::components::{Input, InputEvent, InputState};
 use crate::labels::context as labels;
+use crate::labels::workshop as workshop_labels;
 
 enum Load<T> {
     Loading,
@@ -36,11 +37,29 @@ pub(crate) struct Instructions {
     generation: u64,
     preview_generation: u64,
     read_generation: u64,
+    /// The Context tab's view switch, drawn under the sidebar's field.
+    switch: Option<LibrarySwitch>,
+    _folder_events: Subscription,
 }
 
 impl Instructions {
     pub(crate) fn new(id: String, domains: DomainServices, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let folder = cx.new(|cx| InputState::new(window, cx).placeholder(labels::FOLDER_HINT));
+        // Enter previews the rule files a folder would get; an emptied field returns to the project's own.
+        let folder_events = cx.subscribe(&folder, |view: &mut Self, _, event: &InputEvent, cx| match event {
+            InputEvent::PressEnter { .. } => {
+                let value = view.folder.read(cx).value().to_string();
+                if value.trim().is_empty() {
+                    view.clear_preview(cx);
+                } else {
+                    view.load_inventory(Some(PathBuf::from(value)), cx);
+                }
+            }
+            InputEvent::Change if view.folder.read(cx).value().is_empty() && view.preview.is_some() => {
+                view.clear_preview(cx);
+            }
+            _ => {}
+        });
         Self {
             id,
             root: None,
@@ -54,7 +73,19 @@ impl Instructions {
             generation: 0,
             preview_generation: 0,
             read_generation: 0,
+            switch: None,
+            _folder_events: folder_events,
         }
+    }
+
+    fn clear_preview(&mut self, cx: &mut Context<Self>) {
+        self.preview_generation = self.preview_generation.wrapping_add(1);
+        self.preview = None;
+        cx.notify();
+    }
+
+    pub(crate) fn set_switch(&mut self, switch: LibrarySwitch) {
+        self.switch = Some(switch);
     }
 
     pub(crate) fn set_project_root(&mut self, root: Option<PathBuf>, cx: &mut Context<Self>) {
@@ -151,118 +182,78 @@ impl Instructions {
 
 impl Render for Instructions {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut list = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(labels::RULE_FILES)
-            .child(labels::RULE_FILES_DESCRIPTION);
+        // The Workbooks layout: a titled sidebar whose field previews the rule files a folder would get (Enter;
+        // emptying it returns to the project's own), the switch, then one row per file; the file beside it.
+        let mut rows = div().flex().flex_col();
         let state = self.preview.as_ref().unwrap_or(&self.inventory);
-        if self.preview.is_some() {
-            list = list.child(labels::PREVIEW);
-        }
         match state {
-            Load::Loading => list = list.child(labels::CONTEXT_LOADING),
-            Load::Unavailable => list = list.child(labels::CONTEXT_UNAVAILABLE),
-            Load::Failed => list = list.child(labels::CONTEXT_FAILED),
+            Load::Loading => rows = rows.child(library::list_note(labels::CONTEXT_LOADING, cx)),
+            Load::Unavailable => rows = rows.child(library::list_note(labels::CONTEXT_UNAVAILABLE, cx)),
+            Load::Failed => rows = rows.child(library::list_note(labels::CONTEXT_FAILED, cx)),
             Load::Ready(inventory) => {
-                list = list.child(labels::total_estimate(inventory.estimated_tokens_total));
-                if inventory.truncated {
-                    list = list.child(labels::TRUNCATED);
-                }
                 if inventory.applicable_files.is_empty() {
-                    list = list.child(labels::INSTRUCTIONS_EMPTY);
+                    rows = rows.child(library::list_note(labels::INSTRUCTIONS_EMPTY, cx));
                 }
                 for entry in &inventory.applicable_files {
                     let path = entry.path.clone();
                     let name = path.to_string_lossy().into_owned();
                     let id = gpui::ElementId::Name(["instruction-", &name].concat().into());
-                    let selected = self.selected.as_ref() == Some(&path);
-                    list = list
-                        .child(
-                            Button::new(id)
-                                .label(name)
-                                .ghost()
-                                .small()
-                                .selected(selected)
-                                .on_click(cx.listener(move |view, _, _, cx| view.open(path.clone(), cx))),
+                    let chosen = self.selected.as_ref() == Some(&path);
+                    // The Workshop library's standard card, as Workbooks uses.
+                    rows = rows.child(
+                        library::card(
+                            id,
+                            div().truncate().child(name).into_any_element(),
+                            workshop_labels::workbook_tokens(entry.estimated_tokens),
+                            chosen,
+                            None,
+                            (gpui_kit::component::IconName::FileText, None),
+                            cx,
                         )
-                        .child(labels::estimate(entry.byte_size, entry.estimated_tokens));
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |view, _, _, cx| view.open(path.clone(), cx))),
+                    );
+                }
+                if inventory.truncated {
+                    rows = rows.child(library::list_note(labels::TRUNCATED, cx));
                 }
             }
         }
+        let sidebar = library::sidebar_with(
+            "instruction-list",
+            labels::INSTRUCTIONS,
+            div(),
+            Input::new(&self.folder).disabled(self.root.is_none()),
+            self.switch.as_ref(),
+            rows,
+            cx,
+        );
         let mut reader = div().flex().flex_col().gap_3();
         if let Some(path) = &self.selected {
-            reader = reader.child(path.to_string_lossy().into_owned());
+            reader = reader.child(section_heading(path.to_string_lossy().into_owned()));
         }
         match &self.document {
-            None => reader = reader.child(labels::SELECT_DOCUMENT),
-            Some(Load::Loading) => reader = reader.child(labels::CONTEXT_LOADING),
-            Some(Load::Unavailable) => reader = reader.child(labels::CONTEXT_UNAVAILABLE),
-            Some(Load::Failed) => reader = reader.child(labels::READ_FAILED),
+            None => reader = reader.child(library::list_note(labels::SELECT_DOCUMENT, cx)),
+            Some(Load::Loading) => reader = reader.child(library::list_note(labels::CONTEXT_LOADING, cx)),
+            Some(Load::Unavailable) => reader = reader.child(library::list_note(labels::CONTEXT_UNAVAILABLE, cx)),
+            Some(Load::Failed) => reader = reader.child(library::list_note(labels::READ_FAILED, cx)),
             Some(Load::Ready(document)) => {
                 if document.truncated {
-                    reader = reader.child(labels::TRUNCATED);
+                    reader = reader.child(library::list_note(labels::TRUNCATED, cx));
                 }
                 reader = reader.child(TextView::markdown("instruction-reader", document.text.clone()));
             }
         }
-        let preview = Button::new("instruction-preview")
-            .label(labels::PREVIEW_BUTTON)
-            .outline()
-            .small()
-            .on_click(cx.listener(|view, _, _, cx| {
-                let folder = PathBuf::from(view.folder.read(cx).value().to_string());
-                view.load_inventory(Some(folder), cx);
-            }));
-        let mut controls = div().flex().gap_2();
-        if self.root.is_some() {
-            controls = controls.child(Input::new(&self.folder)).child(preview);
-            if self.preview.is_some() {
-                controls = controls.child(
-                    Button::new("instruction-inventory")
-                        .label(labels::SHOW_INVENTORY)
-                        .ghost()
-                        .small()
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.preview_generation = view.preview_generation.wrapping_add(1);
-                            view.preview = None;
-                            cx.notify();
-                        })),
-                );
-            }
-        }
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .gap_2()
-            .child(controls)
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .id("instruction-list")
-                            .w(px(260.0))
-                            .overflow_y_scroll()
-                            .border_r_1()
-                            .border_color(cx.theme().border)
-                            .child(list),
-                    )
-                    .child(
-                        div()
-                            .id("instruction-document")
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_y_scroll()
-                            .p_3()
-                            .child(reader),
-                    ),
-            )
+        div().flex().flex_col().flex_1().min_h_0().child(library::frame(
+            sidebar,
+            div()
+                .id("instruction-document")
+                .flex_1()
+                .min_w_0()
+                .overflow_y_scroll()
+                .p_4()
+                .child(reader),
+            cx,
+        ))
     }
 }

@@ -458,40 +458,6 @@ impl ChatPage {
         )
     }
 
-    /// The embedded chat's right-aligned controls: context, the status pill and its menu, reconnect and reading.
-    pub(super) fn render_session_controls(
-        &mut self,
-        id: DiscussSessionId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let parts = self.session_parts(id, window, cx);
-        let muted = cx.theme().muted_foreground;
-        let pill = Button::new("chat-status-pill")
-            .outline()
-            .tooltip(parts.tooltip)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_color(muted)
-                    .child(parts.dot)
-                    .child(parts.text)
-                    .children(parts.mark)
-                    .child(Icon::new(IconName::ChevronDown).small()),
-            );
-        div()
-            .flex()
-            .items_center()
-            .gap_3()
-            .children(parts.context)
-            .child(self.render_conversation_menu(id, parts.details, pill, true, cx))
-            .children(parts.reconnect)
-            .child(self.render_reading_toggle(cx))
-            .into_any_element()
-    }
-
     /// The about bar under the chat tabs: project and ticket link-backs, a rule, buttons that dock the
     /// project's and ticket's details in the sidebar; at the right, the session's state, context,
     /// reconnect and ⋯.
@@ -537,12 +503,24 @@ impl ChatPage {
                     .child(div().flex_none().ml_1().w(px(1.0)).h_full().bg(border)),
             )
             .children(links.details)
+            // An embedded chat's host actions read like the rail buttons (Manage's Workspace setup).
+            .children(self.embedded_actions.iter().map(|action| {
+                let on_click = action.on_click.clone();
+                Button::new(action.id)
+                    .ghost()
+                    .small()
+                    .label(action.label)
+                    .on_click(move |_, window, cx| on_click(window, cx))
+            }))
             .child(div().flex_1().min_w_0())
             .children(limitations)
             .child(status)
             .children(parts.context)
             .children(parts.reconnect)
             .child(self.render_conversation_menu(id, parts.details, menu_trigger, false, cx))
+            .when(self.embedded_session.is_some(), |bar| {
+                bar.child(self.render_reading_toggle(cx))
+            })
     }
 
     /// The reading-settings toggle and its popover.

@@ -12,9 +12,7 @@ use crate::components::layout;
 use crate::components::project_store::ProjectStore;
 use crate::labels::{canvas as canvas_labels, project_view as labels};
 use crate::settings::store::Workspace;
-use hades::project::canvas::{
-    CanvasBlock, CanvasBuiltins, CanvasSession, CanvasSurface, ProjectCanvasContext, project_change_map,
-};
+use hades::project::canvas::{CanvasBuiltins, CanvasSession, CanvasSurface, ProjectCanvasContext};
 use hades::project::{
     CanvasTab, ProjectFlyoverSection, ResolveCanvasScriptInput, ResolvedCanvasScript, ScriptSurface,
     dispatch_resolve_canvas_script,
@@ -31,21 +29,15 @@ impl CanvasHost for ProjectCapability {
     }
 }
 
-enum Body {
-    Script(Option<(String, String)>),
-    Native(Vec<CanvasBlock>),
-}
-
 pub(crate) enum ProjectCanvasEvent {
     ExecuteCommand(&'static str, CommandContext),
     AskSonya(String),
 }
 
-/// What a project canvas shows: an agent-written script slot, or Yach's own change map.
+/// What a project canvas shows: an agent-written script slot.
 #[derive(Clone, Copy)]
 pub(crate) enum ProjectCanvasSource {
     Script { tab: CanvasTab, surface: ScriptSurface },
-    ChangeMap,
 }
 
 /// Retains a project canvas and resolves its current context and script off the UI thread.
@@ -159,9 +151,7 @@ impl ProjectCanvas {
         let width = self.width;
         let task = self.domains.runtime.spawn(async move {
             let context = (*stored).clone();
-            let ProjectCanvasSource::Script { tab, surface } = source else {
-                return Ok::<_, ()>((context, None));
-            };
+            let ProjectCanvasSource::Script { tab, surface } = source;
             // One held script per tab, surface and width; a change to the project's scripts asks for it again.
             let mut key = script_key(tab, surface).to_owned();
             key.push('@');
@@ -186,7 +176,7 @@ impl ProjectCanvas {
                 .map_err(|_| ())?
                 .result
                 .clone();
-            Ok((context, Some(script)))
+            Ok::<_, ()>((context, script))
         });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
@@ -205,45 +195,28 @@ impl ProjectCanvas {
                         };
                         let builtins = CanvasBuiltins::for_project(project, visual_surface, width);
                         let context = CommandContext::Project(view.project_id.clone());
-                        let body = match (source, resolved) {
-                            (ProjectCanvasSource::Script { tab, surface }, Some(resolved)) => {
-                                Body::Script(match resolved {
-                                    ResolvedCanvasScript::NoScript => None,
-                                    ResolvedCanvasScript::Script { source, .. } => {
-                                        Some((script_key(tab, surface).to_owned(), source))
-                                    }
-                                })
+                        let ProjectCanvasSource::Script { tab, surface } = source;
+                        let script = match resolved {
+                            ResolvedCanvasScript::NoScript => None,
+                            ResolvedCanvasScript::Script { source, .. } => {
+                                Some((script_key(tab, surface).to_owned(), source))
                             }
-                            _ => Body::Native(vec![project_change_map(&builtins)]),
                         };
                         if let Some(canvas) = &view.canvas {
-                            canvas.update(cx, |canvas, cx| match body {
-                                Body::Script(script) => {
-                                    canvas.update(script, builtins, Workspace::Project, context, cx)
-                                }
-                                Body::Native(blocks) => {
-                                    canvas.set_native(blocks, builtins, Workspace::Project, context, cx)
-                                }
+                            canvas.update(cx, |canvas, cx| {
+                                canvas.update(script, builtins, Workspace::Project, context, cx)
                             });
                         } else {
                             let host = Rc::new(ProjectCapability);
-                            let canvas = cx.new(|_| match body {
-                                Body::Script(script) => {
-                                    CanvasView::new(script, builtins, Workspace::Project, context, host)
-                                }
-                                Body::Native(blocks) => {
-                                    CanvasView::native(blocks, builtins, Workspace::Project, context, host)
-                                }
-                            });
+                            let canvas =
+                                cx.new(|_| CanvasView::new(script, builtins, Workspace::Project, context, host));
                             view.subscription = Some(cx.subscribe(&canvas, |view, _, event, cx| match event {
                                 CanvasEvent::ExecuteCommand(id, context) => {
                                     cx.emit(ProjectCanvasEvent::ExecuteCommand(id, context.clone()))
                                 }
                                 CanvasEvent::AskSonya => {
                                     // Flyover sections name their own section, never the placeholder tab.
-                                    let ProjectCanvasSource::Script { tab, surface } = view.source else {
-                                        return;
-                                    };
+                                    let ProjectCanvasSource::Script { tab, surface } = view.source;
                                     let (subject, surface_label) = match surface {
                                         ScriptSurface::ProjectFlyover { section } => {
                                             (section_label(section), canvas_labels::PROJECT_FLYOVER_SURFACE)
@@ -295,7 +268,6 @@ impl Render for ProjectCanvas {
             body = body.child(canvas.clone());
         } else {
             let text = match self.source {
-                ProjectCanvasSource::ChangeMap => labels::LOADING_CHANGE_MAP.to_owned(),
                 ProjectCanvasSource::Script {
                     surface: ScriptSurface::ProjectFlyover { section },
                     ..

@@ -596,30 +596,40 @@ impl Command for CancelTicket {
         let CommandContext::Ticket { ticket_id, .. } = context else {
             return;
         };
-        if window.has_active_dialog(cx) {
-            return;
-        }
-        let weak = cx.weak_entity();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let weak = weak.clone();
-            let ticket_id = ticket_id.clone();
-            alert
-                .title(labels::CANCEL_CONFIRM_TITLE)
-                .description(labels::CANCEL_CONFIRM_BODY)
-                .confirm()
-                .ok_text(labels::CANCEL_TICKET)
-                .cancel_text(labels::CANCEL_KEEP)
-                .ok_variant(ButtonVariant::Danger)
-                .on_ok(move |_, _, cx| {
-                    let _ = weak.update(cx, |shell, cx| cancel(shell, ticket_id.clone(), cx));
-                    true
-                })
-        });
-        shell.gate_command_message = None;
+        confirm_cancel(shell, ticket_id, window, cx);
     }
     fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
         install_handler::<Self>(root, cx)
     }
+}
+
+/// Asks before cancelling `ticket_id`; the ticket command and a ticket row's ⋯ menu both come here.
+pub(crate) fn confirm_cancel(
+    shell: &mut YachUserInterface,
+    ticket_id: TicketId,
+    window: &mut Window,
+    cx: &mut Context<YachUserInterface>,
+) {
+    if window.has_active_dialog(cx) {
+        return;
+    }
+    let weak = cx.weak_entity();
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let weak = weak.clone();
+        let ticket_id = ticket_id.clone();
+        alert
+            .title(labels::CANCEL_CONFIRM_TITLE)
+            .description(labels::CANCEL_CONFIRM_BODY)
+            .confirm()
+            .ok_text(labels::CANCEL_TICKET)
+            .cancel_text(labels::CANCEL_KEEP)
+            .ok_variant(ButtonVariant::Danger)
+            .on_ok(move |_, _, cx| {
+                let _ = weak.update(cx, |shell, cx| cancel(shell, ticket_id.clone(), cx));
+                true
+            })
+    });
+    shell.gate_command_message = None;
 }
 
 /// Requests cancellation; Ticket stops running work and closes the ticket once it has settled.

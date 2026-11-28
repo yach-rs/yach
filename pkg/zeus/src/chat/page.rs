@@ -13,9 +13,8 @@ use corv::{
 };
 use gpui::{
     Anchor, AnyElement, AnyView, App, AsyncWindowContext, Context, Div, Entity, EventEmitter, FocusHandle, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render,
-    RenderOnce, SharedString, SharedUri, StyleRefinement, Subscription, Task, WeakEntity, Window, div, prelude::*, px,
-    relative,
+    KeyDownEvent, ParentElement as _, Render, RenderOnce, SharedString, SharedUri, StyleRefinement, Subscription, Task,
+    WeakEntity, Window, div, prelude::*, px, relative,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Selectable, Sizable as _, WindowExt,
@@ -34,16 +33,17 @@ use hades::user::WorkshopRoom;
 use hermes::{BridgeError, DiscussBridge, SessionIssue, SessionRevision, SessionSnapshot};
 
 use {
-    crate::application::theme::mono_text, crate::application::theme::ticket_heading,
-    crate::chat::builds_rail::BuildsRail, crate::chat::composer::Composer,
-    crate::chat::composer::ComposerEvent, crate::chat::fullscreen::FullscreenContent,
+    crate::application::theme::mono_text, crate::application::theme::section_heading,
+    crate::application::theme::ticket_heading, crate::chat::EmbeddedAction,
+    crate::chat::builds_rail::BuildsRail, crate::chat::composer::Composer, crate::chat::composer::ComposerEvent,
+    crate::chat::file_viewer::FileSource, crate::chat::file_viewer::HostsFileViewer,
+    crate::chat::file_viewer::ViewerHost, crate::chat::fullscreen::FullscreenContent,
     crate::chat::fullscreen::FullscreenEvent, crate::chat::fullscreen::FullscreenView,
     crate::chat::reading::AssistantReadingView, crate::chat::requests::RequestsEvent,
     crate::chat::requests::RequestsView, crate::chat::reviews_rail::ReviewsRail, crate::chat::tasks_rail::TasksRail,
     crate::chat::tool_rail::PanelClick, crate::chat::tool_rail::PanelNav, crate::chat::tool_rail::SubagentSide,
-    crate::components::rail::RailDetail, crate::chat::tool_rail::SubagentSwitch,
-    crate::chat::tool_rail::render_panel, crate::chat::tool_rail::render_tool_details,
-    crate::chat::tool_rail::scroll_panel,
+    crate::chat::tool_rail::SubagentSwitch, crate::chat::tool_rail::render_panel,
+    crate::chat::tool_rail::render_tool_details, crate::chat::tool_rail::scroll_panel,
     crate::chat::transcript::HistoryLoad, crate::chat::transcript::TranscriptAction,
     crate::chat::transcript::TranscriptControls, crate::chat::transcript::TranscriptExpansion,
     crate::chat::transcript::TranscriptInputs, crate::chat::transcript::TranscriptPane,
@@ -52,17 +52,16 @@ use {
     crate::chat::view_model::DispatchProjection, crate::chat::view_model::TranscriptItem,
     crate::chat::view_model::TranscriptProjection, crate::chat::view_model::TurnIdentity,
     crate::chat::workbook_rail::WorkbookRail, crate::chat::workbook_rail::WorkbookRailEvent,
-    crate::chat::file_viewer::FileSource, crate::chat::file_viewer::FileViewer,
-    crate::chat::file_viewer::FileViewerEvent,
-    crate::commands::CommandContext, crate::workshop::WorkshopDestination, crate::components::Button,
-    crate::components::Destination, crate::components::layout::info_bar, crate::components::layout::page_header,
+    crate::commands::CommandContext, crate::components::Button, crate::components::Destination,
+    crate::components::layout::info_bar, crate::components::layout::page_header,
     crate::components::marks::compact_track_window, crate::components::nav_button,
-    crate::components::project_store::ProjectStore, crate::labels::chat as labels,
+    crate::components::project_store::ProjectStore, crate::components::rail::RailDetail, crate::labels::chat as labels,
     crate::labels::reviews as reviews_labels, crate::labels::tickets_commands as command_labels,
     crate::labels::tickets_ui as ticket_labels, crate::labels::workshop as workshop_labels,
     crate::project::flyover::ProjectFlyover, crate::project::flyover::ProjectFlyoverEvent,
     crate::settings::store::AssistantReadingSettings, crate::ticket::TicketFlyover, crate::ticket::TicketFlyoverEvent,
     crate::ticket::TicketPageEvent, crate::ticket::commands::gate_controls, crate::ticket::commands::stage_run,
+    crate::workshop::WorkshopDestination,
 };
 
 mod agent_menu;
@@ -91,10 +90,6 @@ pub(super) enum Rail {
 const SIDEBAR_OUTSIDE_BELOW: f32 = 0.6;
 /// The detached sidebar stops this far from the page's right edge.
 const SIDEBAR_EDGE: f32 = 8.0;
-/// The file viewer is never narrower than this.
-const VIEWER_MIN_WIDTH: f32 = 320.0;
-/// However wide the file viewer is dragged, this much of the window stays visible beside it.
-const VIEWER_KEEP_VISIBLE: f32 = 160.0;
 
 struct SessionSurface {
     builds: HashMap<DiscussSessionId, Entity<BuildsRail>>,
@@ -406,6 +401,8 @@ pub(crate) struct ChatPage {
     embedded_session: Option<DiscussSessionId>,
     /// A name that always replaces the session's own, e.g. for the onboarding chat.
     embedded_read_only: bool,
+    /// The host page's own actions in an embedded chat's info bar.
+    embedded_actions: Vec<EmbeddedAction>,
     composer_window: Option<AsyncWindowContext>,
     histories: HashMap<DiscussSessionId, HistoryLoad>,
     /// Where each chat's saved history continues before what is shown; absent once its start is shown.
@@ -475,6 +472,9 @@ pub(crate) struct ChatPage {
     _tickets_unit: Option<Subscription>,
     /// Follows the store's chat sessions.
     _sessions_unit: Option<Subscription>,
+    /// Follows the store's Discuss catalog, which supplies the agent picker's team leaders.
+    _catalog_unit: Option<Subscription>,
+    _acp_registry: Task<()>,
     /// The project details docked in the sidebar, opened from the about bar.
     project_panel: Option<Entity<ProjectFlyover>>,
     _project_panel_events: Option<Subscription>,
@@ -486,13 +486,8 @@ pub(crate) struct ChatPage {
     panel_full: bool,
     /// The track flow whose Tasks | Reviews menu is open, by entry index.
     track_menu: Option<usize>,
-    /// A workbook file or ticket document open in the viewer on the right.
-    file_viewer: Option<Entity<FileViewer>>,
-    _file_viewer_events: Option<Subscription>,
-    /// While its left edge is dragged: where the drag started and the viewer's width then.
-    viewer_drag: Option<(Pixels, f32)>,
-    /// The width dragged this session, ahead of the saved setting catching up.
-    viewer_width: Option<f32>,
+    /// A workbook file, ticket document or linked file open in the viewer on the right.
+    viewer: ViewerHost,
     _ticket_panel_events: Option<Subscription>,
     /// The ticket whose current stage the about bar is approving.
     approving: Option<TicketId>,
@@ -536,6 +531,8 @@ pub(crate) enum ChatPageEvent {
     ExecuteCommand(&'static str, CommandContext),
     /// Open the project page on its Manage tab.
     OpenProjectManage(ProjectId),
+    /// Open the project page with its New ticket dialog.
+    NewTicket(ProjectId),
     OpenDiscussSettings,
     /// Return a harness-driven session to Yach.
     TakeBack(DiscussSessionId),
@@ -780,19 +777,18 @@ impl ChatPage {
             cx.notify();
             return;
         }
-        let bridge = self.bridge.clone();
         let panel = cx.new(|cx| {
-            let mut panel = ProjectFlyover::new(project, domains, bridge, None, window, cx);
+            let mut panel = ProjectFlyover::new(project, domains, cx);
             panel.dock(cx);
             panel
         });
-        self._project_panel_events = Some(cx.subscribe(&panel, |this, _, event, cx| {
+        self._project_panel_events = Some(cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
             match event {
                 ProjectFlyoverEvent::DismissRequested => this.close_sidebar_panels(),
-                ProjectFlyoverEvent::ExecuteCommand(id, context) => {
-                    cx.emit(ChatPageEvent::ExecuteCommand(id, context.clone()))
-                }
-                ProjectFlyoverEvent::OpenManage(id) => cx.emit(ChatPageEvent::OpenProjectManage(id.clone())),
+                // A ticket opens in the same sidebar, as the chip beside the project's does.
+                ProjectFlyoverEvent::OpenTicket(ticket) => this.open_ticket_panel(ticket.id.clone(), window, cx),
+                ProjectFlyoverEvent::OpenProject(id) => cx.emit(ChatPageEvent::OpenProject(id.clone())),
+                ProjectFlyoverEvent::NewTicket(id) => cx.emit(ChatPageEvent::NewTicket(id.clone())),
             }
             cx.notify();
         }));
@@ -852,8 +848,7 @@ impl ChatPage {
 
     /// Escape: closes the file viewer, then full screen, then the supplemental sidebar; reports whether it did.
     fn close_sidebar(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.file_viewer.take().is_some() {
-            self._file_viewer_events = None;
+        if self.viewer.close() {
             cx.notify();
             return true;
         }
@@ -878,7 +873,11 @@ impl ChatPage {
             .session_links
             .get(&id)
             .map(|link| link.view().ticket.project_id.0.clone())
-            .or_else(|| self.project_links.get(&id).map(|(project, _)| project.0.clone()));
+            .or_else(|| {
+                self.project_links
+                    .get(&id)
+                    .map(|(project, _)| project.0.clone())
+            });
         let root = project.and_then(|project| {
             ProjectStore::global(cx)?
                 .read(cx)
@@ -896,81 +895,15 @@ impl ChatPage {
     /// Opens a file in the viewer, reusing the open viewer.
     fn open_file(&mut self, source: FileSource, cx: &mut Context<Self>) {
         let reading = self.surface.assistant_reading.clone();
-        if let Some(viewer) = &self.file_viewer {
-            viewer.update(cx, |viewer, cx| viewer.show(source, reading, cx));
+        let Some(domains) = self.workshop_domains.clone() else {
             return;
-        }
-        let Some(domains) = self.workshop_domains.clone() else { return };
-        let viewer = cx.new(|cx| FileViewer::new(source, reading, domains, cx));
-        self._file_viewer_events = Some(cx.subscribe(&viewer, |page, _, event, cx| match event {
-            FileViewerEvent::Close => {
-                page.file_viewer = None;
-                page._file_viewer_events = None;
-                cx.notify();
-            }
-        }));
-        self.file_viewer = Some(viewer);
-        cx.notify();
+        };
+        ViewerHost::open(self, source, reading, domains, cx);
     }
 
     /// Lays the file viewer over the right of `root`, resizable from its left edge; the width is remembered.
     fn with_file_viewer(&self, root: Div, window: &Window, cx: &mut Context<Self>) -> Div {
-        let Some(viewer) = self.file_viewer.clone() else {
-            return root;
-        };
-        let theme = cx.theme();
-        let (background, border, hover) = (theme.background, theme.border, theme.primary);
-        let limit = (window.bounds().size.width.as_f32() - VIEWER_KEEP_VISIBLE).max(VIEWER_MIN_WIDTH);
-        let width = self
-            .viewer_width
-            .unwrap_or(self.surface.assistant_reading.file_viewer_width)
-            .clamp(VIEWER_MIN_WIDTH, limit);
-        let handle = div()
-            .id("chat-file-viewer-resize")
-            .flex_none()
-            .w(px(6.0))
-            .h_full()
-            .cursor_col_resize()
-            .hover(move |edge| edge.bg(hover))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |page, event: &MouseDownEvent, _, cx| {
-                    page.viewer_drag = Some((event.position.x, width));
-                    cx.stop_propagation();
-                }),
-            );
-        let finish = |page: &mut ChatPage, cx: &mut Context<ChatPage>| {
-            if page.viewer_drag.take().is_some()
-                && let Some(width) = page.viewer_width
-            {
-                page.surface
-                    .reading_view
-                    .update(cx, |view, cx| view.set_file_viewer_width(width, cx));
-            }
-        };
-        root.relative()
-            .on_mouse_move(cx.listener(move |page, event: &MouseMoveEvent, _, cx| {
-                if let Some((start, from)) = page.viewer_drag {
-                    page.viewer_width = Some((from + (start - event.position.x).as_f32()).clamp(VIEWER_MIN_WIDTH, limit));
-                    cx.notify();
-                }
-            }))
-            .on_mouse_up(MouseButton::Left, cx.listener(move |page, _: &MouseUpEvent, _, cx| finish(page, cx)))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(move |page, _: &MouseUpEvent, _, cx| finish(page, cx)))
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .right_0()
-                    .w(px(width))
-                    .flex()
-                    .bg(background)
-                    .border_l_1()
-                    .border_color(border)
-                    .child(handle)
-                    .child(div().flex_1().min_w_0().h_full().p_3().child(viewer)),
-            )
+        ViewerHost::overlay(self, root, window, cx)
     }
 
     /// The header's full-screen toggle every sidebar panel carries, with whether the panels fill the chat now.
@@ -1050,8 +983,12 @@ impl ChatPage {
         let back = [
             nav_button("chat-project-page", Destination::Project, ticket_labels::PROJECT_PAGE)
                 .small()
-                .disabled(project_id.is_none())
-                .on_click(cx.listener(move |_, _, _, cx| {
+                // An embedded chat (Manage) already sits on its project page.
+                .disabled(project_id.is_none() || self.embedded_session.is_some())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.embedded_session.is_some() {
+                        return;
+                    }
                     if let Some(id) = project_id.clone() {
                         cx.emit(ChatPageEvent::OpenProject(id));
                     }
@@ -1059,7 +996,8 @@ impl ChatPage {
                 .into_any_element(),
             ticket_back.into_any_element(),
         ];
-        let project_details = project.map(|(id, name)| {
+        // An embedded chat (Manage) already sits on its project page, so it needs no project chip.
+        let project_details = project.filter(|_| self.embedded_session.is_none()).map(|(id, name)| {
             let avatar = ProjectStore::global(cx)
                 .and_then(|store| store.read(cx).identity(&id.0))
                 .map(|identity| identity.read(cx).avatar(18.0, cx));
@@ -1210,7 +1148,8 @@ impl ChatPage {
             if !available {
                 button = button.tooltip(labels::BUILD_NO_CONTEXT);
             }
-            overview = overview.child(button.on_click(cx.listener(|this, _, _, cx| this.toggle_rail(Rail::Builds, cx))));
+            overview =
+                overview.child(button.on_click(cx.listener(|this, _, _, cx| this.toggle_rail(Rail::Builds, cx))));
         }
         overview.into_any_element()
     }
@@ -1227,7 +1166,9 @@ impl ChatPage {
     /// Toggles the selected conversation's rail; historical phase panels give way to its own phase.
     pub(super) fn toggle_rail(&mut self, rail: Rail, cx: &mut Context<Self>) {
         let Some(session) = self.session_id else { return };
-        let Some(link) = self.session_links.get(&session) else { return };
+        let Some(link) = self.session_links.get(&session) else {
+            return;
+        };
         let view = link.view();
         let ticket = view.ticket.id.clone();
         let project = view.ticket.project_id.0.clone();
@@ -1244,8 +1185,12 @@ impl ChatPage {
             }
             return;
         }
-        let Some(entry) = link.here().and_then(|index| view.ticket.entries.get(index)) else { return };
-        let SequenceDefinition::Stage { stage } = &entry.definition else { return };
+        let Some(entry) = link.here().and_then(|index| view.ticket.entries.get(index)) else {
+            return;
+        };
+        let SequenceDefinition::Stage { stage } = &entry.definition else {
+            return;
+        };
         let number = entry.stage_number;
         match rail {
             Rail::Workbooks => {
@@ -1267,7 +1212,11 @@ impl ChatPage {
                 }
             }
             Rail::Tasks => {
-                let own = self.surface.tasks_stage.get(&session).is_some_and(|(_, other)| other.is_none());
+                let own = self
+                    .surface
+                    .tasks_stage
+                    .get(&session)
+                    .is_some_and(|(_, other)| other.is_none());
                 if own {
                     self.surface.tasks.remove(&session);
                     self.surface.tasks_stage.remove(&session);
@@ -1277,7 +1226,11 @@ impl ChatPage {
                 }
             }
             Rail::Reviews => {
-                let own = self.surface.reviews_stage.get(&session).is_some_and(|(_, other)| other.is_none());
+                let own = self
+                    .surface
+                    .reviews_stage
+                    .get(&session)
+                    .is_some_and(|(_, other)| other.is_none());
                 if own {
                     self.surface.reviews.remove(&session);
                     self.surface.reviews_stage.remove(&session);
@@ -1302,7 +1255,9 @@ impl ChatPage {
         cx: &mut Context<Self>,
     ) {
         self.clear_sidebar_for_panel(cx);
-        let Some(domains) = self.workshop_domains.clone() else { return };
+        let Some(domains) = self.workshop_domains.clone() else {
+            return;
+        };
         let label = foreign.then(|| name.clone());
         let rail = cx.new(|cx| TasksRail::new(ticket, project, stage, name, domains, cx));
         self.surface.tasks.insert(session, rail);
@@ -1321,7 +1276,9 @@ impl ChatPage {
         cx: &mut Context<Self>,
     ) {
         self.clear_sidebar_for_panel(cx);
-        let Some(domains) = self.workshop_domains.clone() else { return };
+        let Some(domains) = self.workshop_domains.clone() else {
+            return;
+        };
         let rail = cx.new(|cx| ReviewsRail::new(ticket, stage, domains, cx));
         self.surface.reviews.insert(session, rail);
         self.surface.reviews_stage.insert(session, (stage, foreign));
@@ -1382,23 +1339,25 @@ impl ChatPage {
                         .flex()
                         .flex_col()
                         .min_w(px(140.0))
-                        .child(row("chat-track-menu-tasks", crate::labels::tasks::RAIL_BUTTON).on_click(
-                            move |_, _, cx| {
-                                let _ = tasks.update(cx, |page, cx| {
-                                    page.track_menu = None;
-                                    page.show_tasks(
-                                        session,
-                                        tasks_ticket.clone(),
-                                        tasks_project.clone(),
-                                        (number, tasks_name.clone()),
-                                        true,
-                                        cx,
-                                    );
-                                });
-                            },
-                        ))
-                        .child(row("chat-track-menu-reviews", reviews_labels::RAIL_BUTTON).on_click(
-                            move |_, _, cx| {
+                        .child(
+                            row("chat-track-menu-tasks", crate::labels::tasks::RAIL_BUTTON).on_click(
+                                move |_, _, cx| {
+                                    let _ = tasks.update(cx, |page, cx| {
+                                        page.track_menu = None;
+                                        page.show_tasks(
+                                            session,
+                                            tasks_ticket.clone(),
+                                            tasks_project.clone(),
+                                            (number, tasks_name.clone()),
+                                            true,
+                                            cx,
+                                        );
+                                    });
+                                },
+                            ),
+                        )
+                        .child(
+                            row("chat-track-menu-reviews", reviews_labels::RAIL_BUTTON).on_click(move |_, _, cx| {
                                 let _ = reviews.update(cx, |page, cx| {
                                     page.track_menu = None;
                                     page.show_reviews(
@@ -1409,8 +1368,8 @@ impl ChatPage {
                                         cx,
                                     );
                                 });
-                            },
-                        ))
+                            }),
+                        )
                 })
                 .into_any_element()
         };
@@ -2177,6 +2136,7 @@ impl ChatPage {
                     back: detail_back(rail, cx),
                     full: self.full_toggle(cx),
                     scope: None,
+                    identity: None,
                 },
                 None,
                 None,
@@ -2201,6 +2161,7 @@ impl ChatPage {
                     back: detail_back(rail, cx),
                     full: self.full_toggle(cx),
                     scope: phase_scope(self.surface.tasks_stage.get(&id), cx),
+                    identity: None,
                 },
                 None,
                 None,
@@ -2224,6 +2185,7 @@ impl ChatPage {
                     back: None,
                     full: self.full_toggle(cx),
                     scope: None,
+                    identity: None,
                 },
                 None,
                 None,
@@ -2248,6 +2210,7 @@ impl ChatPage {
                     back: detail_back(rail, cx),
                     full: self.full_toggle(cx),
                     scope: phase_scope(self.surface.reviews_stage.get(&id), cx),
+                    identity: None,
                 },
                 None,
                 None,
@@ -2303,6 +2266,7 @@ impl ChatPage {
                     back: None,
                     full: self.full_toggle(cx),
                     scope: None,
+                    identity: None,
                 },
                 launcher,
                 switch,
@@ -2334,6 +2298,7 @@ impl ChatPage {
                     back: None,
                     full: self.full_toggle(cx),
                     scope: None,
+                    identity: None,
                 },
                 Some(tool),
                 switch,
@@ -2344,14 +2309,61 @@ impl ChatPage {
             ));
         }
         if let Some((_, form)) = &self.response_form {
-            sidebar.push(scroll_panel("chat-response-scroll", form.clone().into_any_element(), window, cx));
+            sidebar.push(scroll_panel(
+                "chat-response-scroll",
+                form.clone().into_any_element(),
+                window,
+                cx,
+            ));
         }
         if self.embedded_session.is_none() {
             if let Some(panel) = &self.project_panel {
-                sidebar.push(scroll_panel("chat-project-scroll", panel.clone().into_any_element(), window, cx));
+                // The project panel wears the shared rail header: its tile and name, full screen and close.
+                let (project_id, name) = {
+                    let panel = panel.read(cx);
+                    (panel.project_id().clone(), panel.title())
+                };
+                let avatar = ProjectStore::global(cx)
+                    .and_then(|store| store.read(cx).identity(&project_id.0))
+                    .map(|identity| identity.read(cx).avatar(18.0, cx));
+                let identity = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .children(avatar)
+                    .child(div().min_w_0().truncate().child(section_heading(name)))
+                    .into_any_element();
+                let page = cx.weak_entity();
+                let close: PanelClick = Box::new(move |_, _, cx| {
+                    let _ = page.update(cx, |page, cx| {
+                        page.close_sidebar_panels();
+                        cx.notify();
+                    });
+                });
+                sidebar.push(render_panel(
+                    labels::PROJECT_FLYOVER,
+                    PanelNav {
+                        back: None,
+                        full: self.full_toggle(cx),
+                        scope: None,
+                        identity: Some(identity),
+                    },
+                    None,
+                    None,
+                    close,
+                    panel.clone().into_any_element(),
+                    window,
+                    cx,
+                ));
             }
             if let Some(panel) = &self.ticket_panel {
-                sidebar.push(scroll_panel("chat-ticket-scroll", panel.clone().into_any_element(), window, cx));
+                sidebar.push(scroll_panel(
+                    "chat-ticket-scroll",
+                    panel.clone().into_any_element(),
+                    window,
+                    cx,
+                ));
             }
         }
         sidebar
@@ -2449,27 +2461,24 @@ impl ChatPage {
             }
         }
         let mut content = div().flex().flex_col().gap_3().flex_1().min_h_0().w_full();
-        if self.embedded_session.is_some() {
+        // A read-only embedded session (onboarding) shows its title only with launch limitations
+        // (chat/AGENTS.md); an interactive one wears Chat's info bar instead.
+        if self.embedded_session.is_some() && read_only {
             let limitation_icon = self.render_launch_limitations(id, cx);
-            let has_limitations = limitation_icon.is_some();
-            let title = self
-                .session_info(id)
-                .map(session_title)
-                .unwrap_or(labels::TITLE)
-                .to_owned();
-            let mut row = div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(ticket_heading(title))
-                .children(limitation_icon)
-                .child(div().flex_1());
-            if !read_only {
-                row = row.child(self.render_session_controls(id, window, cx));
-            }
-            // A read-only embedded session shows no row unless it has launch limitations (chat/AGENTS.md).
-            if has_limitations || !read_only {
-                content = content.child(row);
+            if limitation_icon.is_some() {
+                let title = self
+                    .session_info(id)
+                    .map(session_title)
+                    .unwrap_or(labels::TITLE)
+                    .to_owned();
+                content = content.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(ticket_heading(title))
+                        .children(limitation_icon),
+                );
             }
         }
         // Questions and permission requests dock between the transcript and the message input.
@@ -2519,6 +2528,26 @@ impl Selectable for FlowTrigger {
 impl RenderOnce for FlowTrigger {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         div().cursor_pointer().child(self.pill)
+    }
+}
+
+impl HostsFileViewer for ChatPage {
+    fn viewer_host(&mut self) -> &mut ViewerHost {
+        &mut self.viewer
+    }
+
+    fn viewer_host_ref(&self) -> &ViewerHost {
+        &self.viewer
+    }
+
+    fn saved_viewer_width(&self) -> f32 {
+        self.surface.assistant_reading.file_viewer_width
+    }
+
+    fn save_viewer_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        self.surface
+            .reading_view
+            .update(cx, |view, cx| view.set_file_viewer_width(width, cx));
     }
 }
 
@@ -2584,7 +2613,12 @@ impl Render for ChatPage {
         if let Some(id) = self.embedded_session {
             let mut view = div().size_full().min_h_0().flex().flex_col();
             let mut sidebar = None;
+            let mut bar = None;
             if self.session_id == Some(id) {
+                // A focused chat (Manage) wears Chat's own info bar across the page.
+                if !self.embedded_read_only {
+                    bar = Some(info_bar(self.render_info_bar(id, window, cx), cx));
+                }
                 let (session, detached) = self.render_session(id, window, cx);
                 view = view.child(session);
                 sidebar = detached;
@@ -2603,8 +2637,15 @@ impl Render for ChatPage {
                 }
             }
             let column = self.reading_column(view.pb(px(crate::components::layout::PAGE_PADDING)), sidebar);
+            let page = div()
+                .size_full()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .children(bar)
+                .child(div().flex_1().min_h_0().child(column));
             return self
-                .with_file_viewer(column, window, cx)
+                .with_file_viewer(page, window, cx)
                 .track_focus(&self.surface.page_focus)
                 .on_key_down(dismiss_sidebar);
         }
@@ -2751,14 +2792,16 @@ impl Render for ChatPage {
             .flex_col()
             .bg(background)
             .child(header)
-            .child(self.with_file_viewer(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.reading_column(page.pb(px(crate::components::layout::PAGE_PADDING)), sidebar)),
-                window,
-                cx,
-            ))
+            .child(
+                self.with_file_viewer(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.reading_column(page.pb(px(crate::components::layout::PAGE_PADDING)), sidebar)),
+                    window,
+                    cx,
+                ),
+            )
     }
 }
 

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use gpui::prelude::*;
-use gpui::{App, Context, Entity, IntoElement, Render, Subscription, Window, div, px};
+use gpui::{App, Context, Entity, IntoElement, Render, Subscription, Task, Window, div, px};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _};
 use serde_json::{Value, json};
 use tokio::{runtime::Handle, sync::oneshot};
@@ -49,6 +49,7 @@ struct DiscussArea {
     warnings: Vec<String>,
     provider_editor: Option<Entity<ProviderEditor>>,
     _provider_editor_subscription: Option<Subscription>,
+    _acp_registry: Task<()>,
     runtime: Handle,
     context: BusRpcContext,
 }
@@ -71,6 +72,7 @@ impl DiscussArea {
             warnings: Vec::new(),
             provider_editor: None,
             _provider_editor_subscription: None,
+            _acp_registry: crate::utils::bus_watch::follow_acp_registry(cx, |_, _| {}),
             runtime: runtime.clone(),
             context,
         };
@@ -265,7 +267,6 @@ impl DiscussArea {
         })
         .detach();
     }
-
 }
 
 impl Render for DiscussArea {
@@ -464,4 +465,3 @@ impl Render for DiscussArea {
 pub(super) fn view(cx: &mut App, runtime: &Handle, context: BusRpcContext) -> AreaView {
     cx.new(|cx| DiscussArea::new(runtime, context, cx)).into()
 }
-

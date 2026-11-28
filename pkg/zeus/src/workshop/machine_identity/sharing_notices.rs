@@ -229,15 +229,22 @@ impl MachineIdentity {
         match &self.sharing_notices.notices {
             Load::Loading => panel = panel.child(labels::LOADING),
             Load::Failed => {
-                panel = panel.child(div().flex().items_center().gap_2().child(labels::UNAVAILABLE).child(
-                    Button::new("workshop-sharing-notices-retry")
-                        .outline()
-                        .small()
-                        .label(labels::RETRY)
-                        .on_click(cx.listener(|page, _, _, _| {
-                            page.domains.store.invalidate_global(GlobalUnit::Sharing);
-                        })),
-                ));
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(labels::UNAVAILABLE)
+                        .child(
+                            Button::new("workshop-sharing-notices-retry")
+                                .outline()
+                                .small()
+                                .label(labels::RETRY)
+                                .on_click(cx.listener(|page, _, _, _| {
+                                    page.domains.store.invalidate_global(GlobalUnit::Sharing);
+                                })),
+                        ),
+                );
             }
             Load::Ready(notices) => {
                 for (index, notice) in notices.iter().enumerate() {
@@ -288,9 +295,9 @@ impl MachineIdentity {
                             .child(
                                 Button::new(("shared-story-open", index))
                                     .label(labels::OPEN_STORY)
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                         cx.emit(OpenReceivedStories(project.clone()))
-                                    })),
+                                    .on_click(
+                                        cx.listener(move |_, _, _, cx| cx.emit(OpenReceivedStories(project.clone()))),
+                                    ),
                             )
                             .child(
                                 Button::new(("shared-story-dismiss", index))

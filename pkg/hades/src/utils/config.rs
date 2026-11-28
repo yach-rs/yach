@@ -10,7 +10,7 @@ use aves::config::{
     ConfigError, GetConfigSectionInput, SaveConfigSectionInput, dispatch_get_config_section,
     dispatch_save_config_section,
 };
-use corv::{DiscussSessionId, ListSessionsInput, dispatch_list_sessions};
+use corv::DiscussSessionId;
 
 use crate::utils::error::YachError;
 
@@ -151,15 +151,14 @@ impl ChatProviderSettings {
 }
 
 /// Writes only the tab working set, preserving independently updated provider memories.
-pub async fn save_chat_tabs(context: &BusRpcContext, settings: &ChatProviderSettings) -> Result<(), YachError> {
+/// Tabs whose session is not in `existing` are dropped; the caller supplies the sessions it holds.
+pub async fn save_chat_tabs(
+    context: &BusRpcContext,
+    settings: &ChatProviderSettings,
+    existing: &HashSet<DiscussSessionId>,
+) -> Result<(), YachError> {
     settings.validate_tabs()?;
     update_chat_provider_settings(context, async |current: &mut ChatProviderSettings| {
-        let sessions = dispatch_list_sessions(context, ListSessionsInput {}).await?;
-        let existing: HashSet<_> = sessions
-            .sessions
-            .into_iter()
-            .map(|session| session.discuss_session_id)
-            .collect();
         let mut tabs = settings.clone();
         for id in settings
             .open_tabs

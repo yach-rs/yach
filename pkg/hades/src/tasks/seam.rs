@@ -104,36 +104,63 @@ async fn current_schema(tx: &Connection, id: TaskSchemaId) -> Result<Option<Sche
 
 /// Ensure a review schema references an existing Task schema.
 pub(crate) async fn pin_review_task_schema(tx: &Connection, id: TaskSchemaId) -> Result<i64, TaskError> {
-    let schema = current_schema(tx, id).await?.ok_or(TaskError::SetupRejected {
-        issues: vec![TaskSetupIssue::UnknownSchema { schema_id: id }],
-    })?;
+    let schema = current_schema(tx, id)
+        .await?
+        .ok_or(TaskError::SetupRejected {
+            issues: vec![TaskSetupIssue::UnknownSchema { schema_id: id }],
+        })?;
     Ok(schema.revision)
 }
 
 /// Validate a review proposal against the exact Task schema revision selected for the review.
 pub(crate) async fn validate_review_task(
-    tx: &Connection, schema: TaskSchemaId, revision: i64, title: &str, payload: &BTreeMap<String, Value>,
+    tx: &Connection,
+    schema: TaskSchemaId,
+    revision: i64,
+    title: &str,
+    payload: &BTreeMap<String, Value>,
 ) -> Result<(), TaskError> {
     if title.trim().is_empty() {
         return Err(TaskError::TitleRequired);
     }
-    let pin = schema_revision(tx, schema, revision).await?.ok_or(TaskError::InvalidInput)?;
+    let pin = schema_revision(tx, schema, revision)
+        .await?
+        .ok_or(TaskError::InvalidInput)?;
     validate_payload(&pin.document, payload)
 }
 
 /// Materialize an already validated review task in the finalization transaction.
 pub(crate) async fn insert_review_task(
-    tx: &Connection, ticket: &TicketId, stage: u32, title: &str, payload: &BTreeMap<String, Value>,
-    schema: (TaskSchemaId, i64), now: i64,
+    tx: &Connection,
+    ticket: &TicketId,
+    stage: u32,
+    title: &str,
+    payload: &BTreeMap<String, Value>,
+    schema: (TaskSchemaId, i64),
+    now: i64,
 ) -> Result<TaskId, TaskError> {
-    let snapshot = schema_revision(tx, schema.0, schema.1).await?.ok_or(TaskError::InvalidInput)?;
+    let snapshot = schema_revision(tx, schema.0, schema.1)
+        .await?
+        .ok_or(TaskError::InvalidInput)?;
     let snapshot = serde_json::to_string(&snapshot)?;
     let id = TaskId(Uuid::new_v4());
-    tx.execute(INSERT_TASK, turso::params![
-        id.0.to_string(), ticket.0.as_str(), i64::from(stage), TaskKind::Dynamic.as_str(),
-        title.trim(), serde_json::to_string(payload)?, TaskProgress::Pending.as_str(), now, now,
-    ]).await?;
-    tx.execute(SET_REVIEW_SCHEMA_SNAPSHOT, (id.0.to_string(), snapshot)).await?;
+    tx.execute(
+        INSERT_TASK,
+        turso::params![
+            id.0.to_string(),
+            ticket.0.as_str(),
+            i64::from(stage),
+            TaskKind::Dynamic.as_str(),
+            title.trim(),
+            serde_json::to_string(payload)?,
+            TaskProgress::Pending.as_str(),
+            now,
+            now,
+        ],
+    )
+    .await?;
+    tx.execute(SET_REVIEW_SCHEMA_SNAPSHOT, (id.0.to_string(), snapshot))
+        .await?;
     Ok(id)
 }
 
@@ -359,17 +386,17 @@ pub async fn restore_stage_tasks(
 ) -> Result<(), TaskError> {
     if let Some(plan) = held.plan {
         tx.execute(
-        INSERT_PLAN,
-        (
-            ticket_id.0.as_str(),
-            i64::from(stage_number),
-            plan.id,
-            plan.mode,
-            plan.dynamic_schema,
-            plan.affixed,
-            plan.created_at,
-        ),
-    )
+            INSERT_PLAN,
+            (
+                ticket_id.0.as_str(),
+                i64::from(stage_number),
+                plan.id,
+                plan.mode,
+                plan.dynamic_schema,
+                plan.affixed,
+                plan.created_at,
+            ),
+        )
         .await?;
     }
     for task in held.tasks {
@@ -389,10 +416,12 @@ pub async fn restore_stage_tasks(
         )
         .await?;
         if task.cancelled != 0 {
-            tx.execute(RESTORE_CANCELLATION, (task.id.as_str(), task.superseded_by)).await?;
+            tx.execute(RESTORE_CANCELLATION, (task.id.as_str(), task.superseded_by))
+                .await?;
         }
         if let Some(snapshot) = task.review_schema_snapshot {
-            tx.execute(SET_REVIEW_SCHEMA_SNAPSHOT, (task.id, snapshot)).await?;
+            tx.execute(SET_REVIEW_SCHEMA_SNAPSHOT, (task.id, snapshot))
+                .await?;
         }
     }
     for (id, target) in held.dependencies {

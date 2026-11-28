@@ -31,7 +31,10 @@ pub(super) use agent_repository::ensure_agent_repository;
 #[cfg(test)]
 pub(crate) use commit_back::WorkspaceService;
 pub(crate) use commit_back::commit_back;
-pub use git_reads::{ProjectDirtyCount, ProjectGitHistory, ProjectHistoryEvidence, ProjectRefComparison};
+pub use git_reads::{
+    ProjectBranch, ProjectDirtyCount, ProjectGitHistory, ProjectHistoryCommit, ProjectHistoryEvidence,
+    ProjectRefComparison,
+};
 pub(crate) use git_reads::{checked_out_branch, compare_ref, read_dirty_count, read_history, supported_root};
 pub(crate) use hook::git_head;
 pub(crate) use hook::{YachWorkspaceHook, canonical_execution_blob_uri};

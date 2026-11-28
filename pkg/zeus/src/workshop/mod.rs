@@ -4,15 +4,13 @@ mod data;
 mod machine_identity;
 mod machine_management;
 mod manage;
-mod project_entry;
 mod refined_terrain;
+mod review_schemas;
 mod rooms;
 mod stages_room;
 mod tasks_room;
-mod review_schemas;
 mod workbooks_room;
 
-pub(crate) use project_entry::{ProjectEntry, ProjectEntryEvent};
 pub(crate) use refined_terrain::RefinedTerrain;
 pub(crate) use rooms::TeamSegment;
 
@@ -135,7 +133,12 @@ const TABS: [(&str, &str, TabIcon, WorkshopDestination); 15] = [
         TabIcon::Changes,
         WorkshopDestination::Tasks(TaskSegment::Schemas),
     ),
-    ("workshop-review-schemas", labels::REVIEW_SCHEMAS, TabIcon::Changes, WorkshopDestination::ReviewSchemas),
+    (
+        "workshop-review-schemas",
+        labels::REVIEW_SCHEMAS,
+        TabIcon::Changes,
+        WorkshopDestination::ReviewSchemas,
+    ),
     (
         "workshop-global-workbooks",
         labels::GLOBAL_WORKBOOKS,
@@ -198,6 +201,7 @@ pub(crate) struct WorkshopPage {
     _project_watch: Option<Subscription>,
     _responses_watch: Option<Subscription>,
     _review_schema_watch: Option<Subscription>,
+    _acp_registry: gpui::Task<()>,
     researcher_error: Option<String>,
     manage: manage::Manage,
     stages: stages_room::StagesRoom,
@@ -259,12 +263,17 @@ impl WorkshopPage {
             context,
             _context_events: context_events,
             _project_watch: project_watch,
+            _acp_registry: crate::utils::bus_watch::follow_acp_registry(cx, |_, _| {}),
             _responses_watch: ProjectStore::watch_user(UserUnit::SavedResponses, cx, |page: &mut Self, cx| {
                 page.refresh_team_responses(cx)
             }),
-            _review_schema_watch: ProjectStore::watch_global(hermes::GlobalUnit::ReviewSchemas, cx, |page: &mut Self, cx| {
-                page.refresh_floor(cx);
-            }),
+            _review_schema_watch: ProjectStore::watch_global(
+                hermes::GlobalUnit::ReviewSchemas,
+                cx,
+                |page: &mut Self, cx| {
+                    page.refresh_floor(cx);
+                },
+            ),
             manage: manage::Manage::new(domains.clone(), chat_inputs, cx),
             researcher_error: None,
             stages: stages_room::StagesRoom::default(),
@@ -480,9 +489,8 @@ impl Render for WorkshopPage {
         let destinations = self.tab_destinations();
         let current = Self::tab_of(self.selection);
         for (position, (id, label, role, _)) in TABS.into_iter().enumerate() {
-            let target = destinations[position].filter(|target| {
-                self.visible || *target == WorkshopDestination::Researcher(WorkshopRoom::Terrain)
-            });
+            let target = destinations[position]
+                .filter(|target| self.visible || *target == WorkshopDestination::Researcher(WorkshopRoom::Terrain));
             let selected = position == current;
             let first = position == 0;
             nav = nav.child(match target {
@@ -626,9 +634,15 @@ impl WorkshopPage {
                     && let (Some(domains), Some(search)) = (self.data.domains.clone(), self.library_search().cloned())
                 {
                     let order = self.order.clone();
-                    self.review_schemas = Some(cx.new(|cx| review_schemas::ReviewSchemas::new(domains, search, order, cx)));
+                    self.review_schemas =
+                        Some(cx.new(|cx| review_schemas::ReviewSchemas::new(domains, search, order, cx)));
                 }
-                div().flex_1().min_h_0().flex().flex_col().children(self.review_schemas.clone())
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .children(self.review_schemas.clone())
             }
             WorkshopDestination::Workbooks(_) => div()
                 .flex_1()
@@ -652,14 +666,19 @@ impl WorkshopPage {
                         .min_h_0()
                         .child(self.context.clone())
                 } else if room == WorkshopRoom::Terrain {
-                    if self.machine_identity.is_none() && let Some(domains) = self.data.domains.clone() {
+                    if self.machine_identity.is_none()
+                        && let Some(domains) = self.data.domains.clone()
+                    {
                         let view = cx.new(|cx| machine_identity::MachineIdentity::new(domains, cx));
                         let events = cx.subscribe(&view, |_, _, event: &machine_identity::OpenReceivedStories, cx| {
                             cx.emit(WorkshopPageEvent::OpenReceivedStories(event.0.clone()));
                         });
                         self.machine_identity = Some((view, events));
                     }
-                    div().flex().flex_col().gap_6()
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_6()
                         .child(self.machine_management(cx))
                         .child(rooms::render(room, self, window, cx))
                         .children(self.machine_identity.as_ref().map(|(view, _)| view.clone()))
@@ -675,18 +694,29 @@ impl WorkshopPage {
             && let Some(domains) = &self.data.domains
             && let (Some(enclave), Some((auth, bus))) = (domains.enclave.clone(), domains.machine_pairing.clone())
         {
-            let view = cx.new(|cx| machine_management::MachinesView::new(
-                domains.clone(),
-                machine_management::MachineServices { enclave, auth, bus, project: domains.project.clone() },
-                domains.subscribe(),
-                cx,
-            ));
+            let view = cx.new(|cx| {
+                machine_management::MachinesView::new(
+                    domains.clone(),
+                    machine_management::MachineServices {
+                        enclave,
+                        auth,
+                        bus,
+                        project: domains.project.clone(),
+                    },
+                    domains.subscribe(),
+                    cx,
+                )
+            });
             let events = cx.subscribe(&view, |_, _, _: &machine_management::OpenIdentityKeys, cx| {
                 cx.emit(WorkshopPageEvent::OpenIdentityKeys);
             });
             self.machine_management = Some((view, events));
         }
-        div().children(self.machine_management.as_ref().map(|(view, _)| view.clone()))
+        div().children(
+            self.machine_management
+                .as_ref()
+                .map(|(view, _)| view.clone()),
+        )
     }
 
     fn prepare_library_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {

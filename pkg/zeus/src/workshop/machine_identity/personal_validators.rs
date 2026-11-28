@@ -1,8 +1,8 @@
 use aves::coordination::{MachineId, PublicKey};
 use gpui::prelude::*;
 use gpui::{Context, Div, div, px};
-use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::{Disableable as _, Sizable as _};
 
 use crate::components::Button;
 use crate::components::layout::section_header;
@@ -338,7 +338,13 @@ impl MachineIdentity {
 
         match &state.chain {
             Load::Loading => panel = panel.child(profile_labels::LOADING),
-            Load::Failed => panel = panel.child(validator_read_failure("workshop-validator-chain-retry", labels::CHAIN_UNAVAILABLE, cx)),
+            Load::Failed => {
+                panel = panel.child(validator_read_failure(
+                    "workshop-validator-chain-retry",
+                    labels::CHAIN_UNAVAILABLE,
+                    cx,
+                ))
+            }
             Load::Ready(PersonalChainState::Initializing) => panel = panel.child(labels::INITIALIZING),
             Load::Ready(PersonalChainState::Conflict) => panel = panel.child(labels::CONFLICT),
             Load::Ready(PersonalChainState::Pending { reason }) => {
@@ -351,7 +357,14 @@ impl MachineIdentity {
             }
             Load::Ready(PersonalChainState::Hosted { .. }) => {}
         }
-        if chain_hosted && matches!(&self.root, Load::Ready(RootSnapshot { status: RootStatus::Locked { .. } })) {
+        if chain_hosted
+            && matches!(
+                &self.root,
+                Load::Ready(RootSnapshot {
+                    status: RootStatus::Locked { .. }
+                })
+            )
+        {
             panel = panel.child(labels::ROOT_LOCKED);
         }
 
@@ -419,7 +432,11 @@ impl MachineIdentity {
         match &state.roster {
             Load::Loading => panel = panel.child(profile_labels::LOADING),
             Load::Failed if matches!(&state.chain, Load::Ready(PersonalChainState::Hosted { .. })) => {
-                panel = panel.child(validator_read_failure("workshop-validator-roster-retry", labels::ROSTER_UNAVAILABLE, cx));
+                panel = panel.child(validator_read_failure(
+                    "workshop-validator-roster-retry",
+                    labels::ROSTER_UNAVAILABLE,
+                    cx,
+                ));
             }
             Load::Failed => {}
             Load::Ready(roster) => {
@@ -559,8 +576,15 @@ impl MachineIdentity {
 
 fn validator_read_failure(id: &'static str, message: &'static str, cx: &mut Context<MachineIdentity>) -> Div {
     div().flex().items_center().gap_2().child(message).child(
-        Button::new(id).outline().small().label(profile_labels::RETRY)
-            .on_click(cx.listener(|view, _, _, _| view.domains.store.invalidate_global(GlobalUnit::PersonalChain))),
+        Button::new(id)
+            .outline()
+            .small()
+            .label(profile_labels::RETRY)
+            .on_click(cx.listener(|view, _, _, _| {
+                view.domains
+                    .store
+                    .invalidate_global(GlobalUnit::PersonalChain)
+            })),
     )
 }
 

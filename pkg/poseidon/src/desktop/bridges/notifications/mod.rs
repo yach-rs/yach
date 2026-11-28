@@ -26,7 +26,7 @@ use crate::ticket::{
 use hades::app::YachBackend;
 use hades::gate::{GateBroadcast, GateEvaluation, StageRunBasis};
 use hades::utils::events::YachBroadcast;
-use hermes::DiscussBridge;
+use hermes::{DiscussBridge, Scope, SharedProjects};
 use zeus::labels::notifications as labels;
 use zeus::settings::NotificationRouteSettings;
 use zeus::utils::desktop_action::{DesktopAction, OpenTarget};
@@ -45,6 +45,8 @@ const TICKET_SETTLE: Duration = Duration::from_millis(750);
 pub(crate) struct NotificationInputs {
     pub(crate) app: Arc<YachBackend>,
     pub(crate) discuss: DiscussBridge,
+    /// The Hermes store the notifier reads session names through.
+    pub(crate) store: SharedProjects,
     pub(crate) enabled: watch::Receiver<bool>,
     pub(crate) routes: watch::Receiver<NotificationRouteSettings>,
     /// The window loop's action queue; absent for launches without windows.
@@ -473,16 +475,25 @@ impl Notifier {
     }
 
     async fn session_name(&self, id: DiscussSessionId) -> String {
-        dispatch_list_sessions(&self.context, ListSessionsInput {})
+        self.inputs
+            .store
+            .query(Scope::Sessions, "", "", |requests| async move {
+                dispatch_list_sessions(&requests, ListSessionsInput {}).await
+            })
             .await
             .ok()
             .and_then(|output| {
                 output
                     .sessions
-                    .into_iter()
+                    .iter()
                     .find(|session| session.discuss_session_id == id)
+                    .map(|session| {
+                        session
+                            .display_title
+                            .clone()
+                            .unwrap_or_else(|| session.session_name.clone())
+                    })
             })
-            .map(|session| session.display_title.unwrap_or(session.session_name))
             .unwrap_or_else(|| labels::UNKNOWN_SESSION.to_owned())
     }
 }

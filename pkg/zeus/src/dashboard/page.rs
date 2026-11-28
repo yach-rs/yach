@@ -18,6 +18,7 @@ use crate::components::marks::{MarkState, ticket_mark_state};
 use crate::components::masthead::Masthead;
 use crate::settings::store::{read_workshop_order, save_workshop_order};
 use crate::ticket::just_do_it::SeededCompletion;
+use crate::ticket::{ContinueIn, WorkLocation};
 use hades::project::{CreateProjectInput, Project, ProjectMachineKind, dispatch_create_project};
 use hades::ticket::ProjectId;
 use hades::ticket::{TicketId, TicketState};
@@ -50,6 +51,9 @@ pub(crate) enum DashboardEvent {
     OpenTicketPage(TicketId),
     /// Open the current stage's session in Chat.
     OpenSession(DiscussSessionId),
+    ReopenTicket(TicketId),
+    ArchiveTicket(TicketId),
+    CancelTicket(TicketId),
     OpenProject(ProjectId),
     OpenCommandPalette,
     ProjectSelected(Option<ProjectId>),
@@ -78,6 +82,8 @@ pub(crate) struct Dashboard {
     pub(crate) order: Vec<TicketId>,
     pub(crate) order_read_failed: bool,
     pub(crate) row_errors: HashMap<TicketId, &'static str>,
+    /// Each row's Continue in control, for rows whose current phase has a work location.
+    pub(crate) controls: HashMap<TicketId, Entity<ContinueIn>>,
     pub(crate) selected_project: Option<ProjectId>,
     /// Project IDs in the order the user dragged the tabs into.
     project_order: Vec<String>,
@@ -129,6 +135,7 @@ impl Dashboard {
             order: Vec::new(),
             order_read_failed: false,
             row_errors: HashMap::new(),
+            controls: HashMap::new(),
             selected_project: None,
             project_order: Vec::new(),
             selected_ticket: None,
@@ -604,7 +611,12 @@ impl Dashboard {
             Some(Ok(tickets)) => {
                 let rows = tickets
                     .into_iter()
-                    .map(|ticket| TicketRow { view: ticket.view })
+                    .map(|ticket| TicketRow {
+                        location: ticket.detail.as_deref().and_then(|detail| {
+                            WorkLocation::from_detail(ticket.view.ticket.project_id.0.clone(), detail)
+                        }),
+                        view: ticket.view,
+                    })
                     .collect();
                 self.apply_tickets(rows, cx);
             }
@@ -616,6 +628,8 @@ impl Dashboard {
     fn apply_tickets(&mut self, tickets: Vec<TicketRow>, cx: &mut Context<Self>) {
         self.row_errors
             .retain(|id, _| tickets.iter().any(|ticket| &ticket.view.ticket.id == id));
+        self.controls
+            .retain(|id, _| tickets.iter().any(|ticket| &ticket.view.ticket.id == id));
         self.tickets = Some(tickets);
         self.refresh_order(cx);
         self.failed = false;
@@ -625,6 +639,7 @@ impl Dashboard {
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_build_box(window, cx);
+        self.sync_controls(window, cx);
         let compact_empty = !self.failed && self.compact_empty_agent_groups();
         let content = div()
             .id("delivery-dashboard-content")

@@ -32,4 +32,5 @@ pub const FINDING_SCHEMA_MISMATCH: &str = "The finding does not match the fields
 pub const TASK_SCHEMA_REQUIRED: &str = "A review needs a Task schema before it can propose tasks.";
 pub(crate) const INVALID_VERIFICATION: &str = "Select a Fix finding from an earlier finalized review on this ticket.";
 pub const FINDING_NOT_AT_ROOT: &str = "Defer the finding through the review tree before adjudicating it at the root.";
-pub const INVALID_ADOPTION: &str = "Adopt a proposal or finding from a deferred descendant into its pending root review.";
+pub const INVALID_ADOPTION: &str =
+    "Adopt a proposal or finding from a deferred descendant into its pending root review.";

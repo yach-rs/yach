@@ -9,6 +9,6 @@ mod projects;
 pub use discuss::{DiscussBridge, SessionIssue, SessionPhase, SessionRevision, SessionSnapshot, SnapshotRef};
 pub use errors::BridgeError;
 pub use projects::{
-    Avatar, BuildLogs, BuildRunFeed, CanvasContext, FLOWS_KEY, GlobalUnit, Landings, ProjectFacts, ProjectList, Scope,
-    SharedProjects, StoreChange, Stored, StoredTicket, UserUnit, merge_ticket_order,
+    Avatar, BuildLogs, BuildRunFeed, CanvasContext, FLOWS_KEY, GlobalUnit, Landings, ModelCatalog, ProjectFacts,
+    ProjectList, Scope, SharedProjects, StoreChange, Stored, StoredTicket, UserUnit, merge_ticket_order,
 };

@@ -597,6 +597,21 @@ pub enum ProjectError {
     /// The build logs folder contains a NUL character.
     #[error("{}", labels::INVALID_LOG_DIR)]
     InvalidBuildLogDir,
+    /// A branch action needs a clean project folder, and this one has uncommitted changes (or can't be read).
+    #[error("{}", labels::BRANCH_DIRTY)]
+    BranchDirty,
+    /// The checked-out branch and the base are never deleted.
+    #[error("{}", labels::BRANCH_PROTECTED)]
+    BranchProtected,
+    /// The named local branch does not exist.
+    #[error("{}", labels::BRANCH_NOT_FOUND)]
+    BranchNotFound,
+    /// A new branch's name is already taken.
+    #[error("{}", labels::BRANCH_EXISTS)]
+    BranchExists,
+    /// A new branch's name is not a valid Git branch name.
+    #[error("{}", labels::BRANCH_NAME_INVALID)]
+    BranchNameInvalid,
     /// Remote task handoff failed.
     #[error("Delegation transport or authentication is unavailable")]
     #[specta(skip)]
@@ -874,6 +889,11 @@ impl ProjectError {
             Self::LocalRootMissing => "project_local_root_missing",
             Self::LogoUnavailable => "project_logo_unavailable",
             Self::InvalidBuildLogDir => "invalid_build_log_dir",
+            Self::BranchDirty => "project_branch_dirty",
+            Self::BranchProtected => "project_branch_protected",
+            Self::BranchNotFound => "project_branch_not_found",
+            Self::BranchExists => "project_branch_exists",
+            Self::BranchNameInvalid => "project_branch_name_invalid",
             Self::DuplicateTicketOrder => "project_duplicate_ticket_order",
             Self::RootDivergent => "project_root_divergent",
             Self::NothingToCheckOut => "nothing_to_check_out",

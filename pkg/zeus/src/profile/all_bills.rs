@@ -103,7 +103,10 @@ impl AllBills {
         match self.domains.store.user_state() {
             None => self.state = LoadState::Loading,
             Some(Ok(state)) => {
-                if self.selected.is_none_or(|slot| Self::bill_for(slot, &state).is_none()) {
+                if self
+                    .selected
+                    .is_none_or(|slot| Self::bill_for(slot, &state).is_none())
+                {
                     self.selected = Self::latest_slot(&state);
                 }
                 self.state = LoadState::Ready(Box::new(state.as_ref().clone()));

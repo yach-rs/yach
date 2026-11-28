@@ -829,7 +829,10 @@ mod tests {
         let query = command_query("/01", "", false);
         let matches = filter_commands(&commands, &query);
         assert_eq!(
-            matches.iter().map(|command| command.name.as_str()).collect::<Vec<_>>(),
+            matches
+                .iter()
+                .map(|command| command.name.as_str())
+                .collect::<Vec<_>>(),
             ["01-explore", "02-plan"]
         );
     }

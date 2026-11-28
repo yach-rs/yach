@@ -7,47 +7,13 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use crate::components::layout::page_header;
 use crate::components::masthead::Masthead;
 use {
-    crate::components::Destination, crate::components::nav_button, crate::labels::project_view as project_labels,
-    crate::labels::tickets_ui as labels,
+    crate::components::Destination, crate::components::nav_button, crate::labels::tickets_ui as labels,
 };
 use {crate::ticket::page::TicketPage, crate::ticket::page::TicketPageEvent};
 
 /// Gives each full-page toolbar the shared page header's height, rule and spacing.
 pub(crate) fn toolbar_row<Content: IntoElement>(content: Content, cx: &App) -> impl IntoElement + use<Content> {
     page_header(content, cx)
-}
-
-/// Pins the shared Sonya input chrome to the bottom edge of a full page.
-pub(crate) fn sonya_bar<Content: IntoElement>(content: Content, cx: &App) -> impl IntoElement + use<Content> {
-    let accent = cx.theme().primary;
-    div()
-        .w_full()
-        .mt_auto()
-        .pt_3()
-        .border_t_1()
-        .border_color(cx.theme().border)
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .gap_4()
-                .child(
-                    div()
-                        .size(px(28.0))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_full()
-                        .border_1()
-                        .border_color(accent)
-                        .text_color(accent)
-                        .child(project_labels::SONYA_BAR_MARK),
-                )
-                .child(project_labels::SONYA_BAR_IDENTITY)
-                .child(div().flex_1().child(content)),
-        )
 }
 
 /// A 1px vertical rule separating toolbar groups, as in Chat's info bar.
@@ -192,7 +158,7 @@ pub(crate) fn icon_segment(
 ) -> Stateful<Div> {
     let theme = cx.theme();
     let hue = match role {
-        TabIcon::Now => theme.primary,
+        TabIcon::Now => theme.blue,
         TabIcon::Changes => theme.colors.success,
         TabIcon::Context => theme.yellow,
         TabIcon::Machines => theme.cyan,

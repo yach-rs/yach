@@ -65,4 +65,3 @@ pub(crate) fn provider_failure(message: &str) -> String {
 pub(crate) fn provider_control_id(provider: &str, action: &str) -> String {
     format!("discuss-provider-{provider}-{action}")
 }
-

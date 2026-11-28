@@ -262,19 +262,6 @@ impl CanvasView {
         self.read_only = read_only;
     }
 
-    /// Renders a Yach-built block tree; it never evaluates a script.
-    pub(crate) fn native(
-        blocks: Vec<CanvasBlock>,
-        builtins: CanvasBuiltins,
-        workspace: Workspace,
-        context: CommandContext,
-        host: Rc<dyn CanvasHost>,
-    ) -> Self {
-        let mut view = Self::new(None, builtins, workspace, context, host);
-        view.native = Some(blocks);
-        view
-    }
-
     /// Shows a Yach-built block tree in place of any script, keeping selection state.
     pub(crate) fn set_native(
         &mut self,

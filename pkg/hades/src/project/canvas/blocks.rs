@@ -492,23 +492,6 @@ fn decode_node(value: rhai::Dynamic, builtins: &CanvasBuiltins, script: &str) ->
     Ok(block)
 }
 
-/// Yach's own change map for the project Changes tab: the project's full recorded history as a commit graph.
-pub fn project_change_map(builtins: &CanvasBuiltins) -> CanvasBlock {
-    let items = builtins
-        .project
-        .iter()
-        .flat_map(|project| &project.history.graph_commits)
-        .map(|commit| CommitItem {
-            id: commit.id.clone(),
-            summary: None,
-            has_record: None,
-        })
-        .collect();
-    CanvasBlock::CommitGraph {
-        commits: graph_commits(items, builtins),
-    }
-}
-
 fn graph_commits(items: Vec<CommitItem>, builtins: &CanvasBuiltins) -> Vec<GraphCommit> {
     items
         .into_iter()

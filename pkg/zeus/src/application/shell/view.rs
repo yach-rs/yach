@@ -502,6 +502,7 @@ impl YachUserInterface {
                         ChatPageEvent::ExecuteCommand(command, context.clone())
                     }
                     ChatPageEvent::OpenProjectManage(id) => ChatPageEvent::OpenProjectManage(id.clone()),
+                    ChatPageEvent::NewTicket(id) => ChatPageEvent::NewTicket(id.clone()),
                     ChatPageEvent::OpenDiscussSettings => ChatPageEvent::OpenDiscussSettings,
                     ChatPageEvent::TakeBack(id) => ChatPageEvent::TakeBack(*id),
                     ChatPageEvent::OpenTicket(ticket) => ChatPageEvent::OpenTicket(ticket.clone()),

@@ -1,5 +1,6 @@
 mod actor;
 mod agent_project;
+mod branches;
 mod build_remote;
 mod canvas_context;
 mod delegation_ops;
@@ -50,7 +51,7 @@ mod workbooks;
 pub(crate) mod workspace;
 mod workspace_ops;
 pub use records::{ExecutionDisposition, ProjectExecutionRecord, PublicationAttestation, PublicationSnapshot};
-pub use workspace::{ProjectDirtyCount, ProjectGitHistory, ProjectRefComparison};
+pub use workspace::{ProjectBranch, ProjectDirtyCount, ProjectGitHistory, ProjectHistoryCommit, ProjectRefComparison};
 pub use workspace::{RecordColumnError, RecordColumns};
 
 pub use canvas::CanvasErrorReason;
@@ -150,7 +151,7 @@ pub use messages::{ListSharingReceiptsInput, dispatch_list_sharing_receipts};
 pub use messages::{ReadProjectChecksInput, dispatch_read_project_checks};
 pub use messages::{ReadProjectDirtyCountInput, dispatch_read_project_dirty_count};
 pub use messages::{RespondToSharingInvitationInput, dispatch_respond_to_sharing_invitation};
-pub use messages::{SetBuildLogDirInput, SetProjectLogoInput};
+pub use messages::{CheckOutBranchInput, CreateBranchInput, DeleteBranchInput, SetBuildLogDirInput, SetProjectLogoInput};
 pub use types::SharingInvitationResponse;
 pub use workbooks::{
     ResolvedWorkbooks, Workbook, WorkbookFile, WorkbookFileRef, WorkbookFileRole, WorkbookLevel, WorkbookLocation,

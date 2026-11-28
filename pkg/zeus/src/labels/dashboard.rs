@@ -124,6 +124,7 @@ pub(crate) const OPEN_CHAT: &str = "Open chat";
 pub(crate) const START: &str = "Start";
 pub(crate) const START_FAILED: &str = "Couldn't start this phase. Open the ticket for details.";
 pub(crate) const OPEN_TICKET: &str = "Open ticket";
+pub(crate) const ROW_MORE: &str = "More ticket actions";
 
 // Landing axis and rows.
 pub(crate) const TODAY: &str = "Today";

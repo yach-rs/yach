@@ -191,7 +191,12 @@ fn render_row(view: &KeyboardShortcuts, binding: EffectiveBinding, cx: &mut Cont
 }
 
 fn column(value: impl IntoElement, index: usize) -> Div {
-    div().w(px(COLUMN_WIDTHS[index])).flex_shrink_0().min_w_0().truncate().child(value)
+    div()
+        .w(px(COLUMN_WIDTHS[index]))
+        .flex_shrink_0()
+        .min_w_0()
+        .truncate()
+        .child(value)
 }
 
 fn matches_query(binding: &EffectiveBinding, query: &str) -> bool {

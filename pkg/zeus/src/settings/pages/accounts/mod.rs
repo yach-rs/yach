@@ -7,5 +7,5 @@ mod probe;
 mod publishing;
 mod retention;
 
-pub(in crate::settings::pages) use area::{AREA, view};
 pub(in crate::settings::pages) use area::AccountsServices;
+pub(in crate::settings::pages) use area::{AREA, view};

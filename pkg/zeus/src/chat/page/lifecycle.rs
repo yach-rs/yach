@@ -14,6 +14,8 @@ use corv::{
 use gpui::{AppContext as _, Context, VisualContext as _, Window};
 use tokio::{runtime::Handle, sync::watch};
 
+use crate::chat::EmbeddedAction;
+use crate::chat::file_viewer::ViewerHost;
 use crate::utils::bus_watch::watch_bridge_with;
 use hades::project::{ListSonyaScopeSessionsInput, SonyaScope, dispatch_list_sonya_scope_sessions};
 use hades::ticket::{ListArchivedTicketSessionsInput, dispatch_list_archived_ticket_sessions};
@@ -27,7 +29,7 @@ use hades::{
         remove_chat_session_settings, save_provider_agent, save_provider_agent_model, save_provider_model_effort,
     },
 };
-use hermes::{BridgeError, DiscussBridge, Scope};
+use hermes::{BridgeError, DiscussBridge, GlobalUnit, Scope};
 use {
     crate::application::shell::services::DomainServices, crate::chat::transcript::EarlierHistory,
     crate::chat::transcript::HistoryLoad, crate::chat::view_model::decode_persisted,
@@ -116,6 +118,10 @@ impl ChatPage {
         });
         // The store holds the session list and announces when it may have changed.
         let sessions_unit = ProjectStore::watch_sessions(cx, |page: &mut Self, cx| page.read_sessions(cx));
+        // The agent picker's team leaders come from the store's Discuss catalog.
+        let catalog_unit = ProjectStore::watch_global(GlobalUnit::DiscussCatalog, cx, |page: &mut Self, cx| {
+            page.read_sessions(cx)
+        });
         let surface = SessionSurface::new(bridge.clone(), runtime.clone(), bus.clone(), assistant_reading, cx);
         let mut page = Self {
             bridge,
@@ -146,6 +152,7 @@ impl ChatPage {
             requested_session_missing: false,
             embedded_session: None,
             embedded_read_only: false,
+            embedded_actions: Vec::new(),
             composer_window: None,
             histories: HashMap::new(),
             earlier_history: HashMap::new(),
@@ -206,10 +213,7 @@ impl ChatPage {
             sidebar_shown: false,
             panel_full: false,
             track_menu: None,
-            file_viewer: None,
-            _file_viewer_events: None,
-            viewer_drag: None,
-            viewer_width: None,
+            viewer: ViewerHost::default(),
             _ticket_panel_events: None,
             approving: None,
             approve_error: None,
@@ -218,6 +222,8 @@ impl ChatPage {
             _project_store: project_store,
             _tickets_unit: tickets_unit,
             _sessions_unit: sessions_unit,
+            _catalog_unit: catalog_unit,
+            _acp_registry: crate::utils::bus_watch::follow_acp_registry(cx, |_, _| {}),
         };
         page.load_providers(cx);
         page.load_sessions(cx);
@@ -268,6 +274,12 @@ impl ChatPage {
     }
 
     /// Apply the freshly read durable driver without losing the retained draft.
+    /// The host page's own actions, drawn in the embedded chat's info bar.
+    pub(crate) fn set_embedded_actions(&mut self, actions: Vec<EmbeddedAction>, cx: &mut Context<Self>) {
+        self.embedded_actions = actions;
+        cx.notify();
+    }
+
     pub(crate) fn set_embedded_read_only(&mut self, read_only: bool, reconnect: bool, cx: &mut Context<Self>) {
         if self.embedded_read_only == read_only {
             return;
@@ -427,7 +439,7 @@ impl ChatPage {
             let builtin = hades::project::list_builtin_agent_sessions(&data_dir)
                 .await
                 .ok();
-            let leaders = load_team_leaders(&bus).await;
+            let leaders = load_team_leaders(&store).await;
             let associations = store
                 .query(Scope::Sessions, "", "", |bus| async move {
                     dispatch_list_sonya_scope_sessions(&bus, ListSonyaScopeSessionsInput {}).await
@@ -1635,19 +1647,20 @@ impl ChatPage {
             )
             .await;
             // The rename changed the list, so the store's held sessions are asked for again.
+            // Without a store, the renamed title is shown locally and nothing is re-read.
             let sessions = match &store {
                 Some(store) => {
                     store.invalidate(Scope::Sessions, "");
-                    store
-                        .query(Scope::Sessions, "", "", |bus| async move {
-                            dispatch_list_sessions(&bus, ListSessionsInput {}).await
-                        })
-                        .await
-                        .map(|output| output.sessions.clone())
+                    Some(
+                        store
+                            .query(Scope::Sessions, "", "", |bus| async move {
+                                dispatch_list_sessions(&bus, ListSessionsInput {}).await
+                            })
+                            .await
+                            .map(|output| output.sessions.clone()),
+                    )
                 }
-                None => dispatch_list_sessions(&bus, ListSessionsInput {})
-                    .await
-                    .map(|output| output.sessions),
+                None => None,
             };
             (renamed, sessions)
         });
@@ -1665,11 +1678,12 @@ impl ChatPage {
                                 session.display_title = Some(display_title_for_ui);
                             }
                             match loaded_sessions {
-                                Ok(sessions) => {
+                                Some(Ok(sessions)) => {
                                     this.sessions = SessionListLoad::Ready(this.listed(sessions));
                                     this.rename_open = false;
                                 }
-                                Err(error) => this.action_error = Some(Arc::new(BridgeError::from(error))),
+                                None => this.rename_open = false,
+                                Some(Err(error)) => this.action_error = Some(Arc::new(BridgeError::from(error))),
                             }
                         }
                         Err(error) => this.action_error = Some(Arc::new(BridgeError::from(error))),

@@ -5,8 +5,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use futures_util::future::try_join_all;
 use gpui::{
     App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Subscription,
-    Window, div, prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Selectable as _,
@@ -17,9 +16,7 @@ use gpui_kit::component::{
 
 use super::{
     page::{ReportsCompletion, ReportsPage},
-    queries::{
-        ReportRange, TokenUsageReply, UsageGroupBy, UsageRow, read_filtered_token_usage, read_token_usage,
-    },
+    queries::{ReportRange, TokenUsageReply, UsageGroupBy, UsageRow, read_filtered_token_usage, read_token_usage},
 };
 use crate::application::{shell::services::DomainServices, theme};
 use crate::labels::reports as labels;
@@ -236,7 +233,11 @@ impl UsageState {
 
     fn open_details(&mut self, metric: Metric, provider: Option<String>, cx: &mut Context<ReportsPage>) {
         self.details = Some(Breakdown {
-            group: if provider.is_some() { UsageGroupBy::Model } else { UsageGroupBy::Provider },
+            group: if provider.is_some() {
+                UsageGroupBy::Model
+            } else {
+                UsageGroupBy::Provider
+            },
             metric,
             provider,
             model: None,
@@ -266,7 +267,9 @@ impl UsageState {
         let task = self.domains.runtime.spawn(async move {
             if !split {
                 let mut reply = read_filtered_token_usage(requests, range, group, provider.clone(), model).await?;
-                if group == UsageGroupBy::Model && let Some(provider) = provider {
+                if group == UsageGroupBy::Model
+                    && let Some(provider) = provider
+                {
                     for row in &mut reply.report.rows {
                         row.key.provider = Some(provider.clone());
                     }
@@ -274,18 +277,25 @@ impl UsageState {
                 return Ok(reply);
             }
             let mut providers = read_token_usage(requests.clone(), range, UsageGroupBy::Provider).await?;
-            let ids: BTreeSet<_> = providers.report.rows.drain(..).filter_map(|row| row.key.provider).collect();
+            let ids: BTreeSet<_> = providers
+                .report
+                .rows
+                .drain(..)
+                .filter_map(|row| row.key.provider)
+                .collect();
             let replies = try_join_all(ids.into_iter().map(|provider| {
                 let requests = requests.clone();
                 let model = model.clone();
                 async move {
-                    let mut reply = read_filtered_token_usage(requests, range, group, Some(provider.clone()), model).await?;
+                    let mut reply =
+                        read_filtered_token_usage(requests, range, group, Some(provider.clone()), model).await?;
                     for row in &mut reply.report.rows {
                         row.key.provider = Some(provider.clone());
                     }
                     Ok::<_, YachError>(reply)
                 }
-            })).await?;
+            }))
+            .await?;
             for reply in replies {
                 providers.report.truncated |= reply.report.truncated;
                 providers.report.rows.extend(reply.report.rows);
@@ -293,15 +303,20 @@ impl UsageState {
             Ok::<_, YachError>(providers)
         });
         cx.spawn(async move |page, cx| {
-            let result = task.await.map_err(|error| error.to_string())
+            let result = task
+                .await
+                .map_err(|error| error.to_string())
                 .and_then(|result| result.map_err(|error| error.to_string()));
             let _ = page.update(cx, |page, cx| {
-                if page.usage.detail_generation == generation && let Some(details) = &mut page.usage.details {
+                if page.usage.detail_generation == generation
+                    && let Some(details) = &mut page.usage.details
+                {
                     details.source.apply(result);
                     cx.notify();
                 }
             });
-        }).detach();
+        })
+        .detach();
         cx.notify();
     }
 
@@ -408,24 +423,29 @@ impl UsageState {
                 chart = chart.child(labels::EMPTY_PERIOD);
             } else if !points.is_empty() {
                 chart = chart.child(
-                    div().id("usage-trend").h(px(360.)).w_full().focusable().tab_stop(true)
+                    div()
+                        .id("usage-trend")
+                        .h(px(360.))
+                        .w_full()
+                        .focusable()
+                        .tab_stop(true)
                         .role(gpui::Role::Button)
                         .aria_label(labels::DETAILS_TITLE)
                         .on_click(cx.listener(|page, _, _, cx| page.usage.open_details(Metric::Tokens, None, cx)))
                         .child(
-                        AreaChart::new(points)
-                            .x(|point: &(i64, u64)| labels::day_label(point.0))
-                            .y(|point| point.1 as f64)
-                            .tooltip_title(|point| labels::usage_tooltip_date(point.0).into())
-                            .tooltip_value(|point, _, _| labels::tooltip_value(point.1).into())
-                            .x_axis(true)
-                            .x_tick_count(5)
-                            .y_axis(true)
-                            .y_tick_format(labels::token_axis_tick)
-                            .appear_key((self.key.from_ms, self.key.to_ms))
-                            .stroke(cx.theme().blue)
-                            .fill(cx.theme().blue.opacity(0.15)),
-                    ),
+                            AreaChart::new(points)
+                                .x(|point: &(i64, u64)| labels::day_label(point.0))
+                                .y(|point| point.1 as f64)
+                                .tooltip_title(|point| labels::usage_tooltip_date(point.0).into())
+                                .tooltip_value(|point, _, _| labels::tooltip_value(point.1).into())
+                                .x_axis(true)
+                                .x_tick_count(5)
+                                .y_axis(true)
+                                .y_tick_format(labels::token_axis_tick)
+                                .appear_key((self.key.from_ms, self.key.to_ms))
+                                .stroke(cx.theme().blue)
+                                .fill(cx.theme().blue.opacity(0.15)),
+                        ),
                 );
             }
             if data.report.truncated {
@@ -436,7 +456,7 @@ impl UsageState {
         }
         left = left.child(chart);
         if let Some(details) = &self.details {
-            left = left.child(details.render(cx));
+            left = left.child(details.render(self.domains.store.models().as_deref(), cx));
         }
         let mut breakdown = div()
             .flex()
@@ -452,7 +472,13 @@ impl UsageState {
             breakdown = breakdown.child(labels::error(error));
         }
         if let Some(data) = &self.providers.data {
-            breakdown = breakdown.children(data.report.rows.iter().enumerate().map(|(index, row)| provider_row(index, row, cx)));
+            breakdown = breakdown.children(
+                data.report
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .map(|(index, row)| provider_row(index, row, cx)),
+            );
             if data.report.truncated {
                 breakdown = breakdown.child(labels::TRUNCATED);
             }
@@ -540,7 +566,13 @@ fn provider_row(index: usize, row: &UsageRow, cx: &mut Context<ReportsPage>) -> 
                 .unwrap_or_else(|| id.clone())
         })
         .unwrap_or_else(|| labels::UNAVAILABLE.to_owned());
-    let mut track = div().flex().flex_1().h(px(14.)).rounded_full().overflow_hidden().bg(cx.theme().muted);
+    let mut track = div()
+        .flex()
+        .flex_1()
+        .h(px(14.))
+        .rounded_full()
+        .overflow_hidden()
+        .bg(cx.theme().muted);
     if let Some(total) = row.tokens.total_tokens.filter(|total| *total > 0) {
         for (value, category) in values.into_iter().zip(CATEGORIES) {
             if let Some(value) = value {
@@ -568,7 +600,11 @@ fn provider_row(index: usize, row: &UsageRow, cx: &mut Context<ReportsPage>) -> 
         .flex()
         .flex_col()
         .child(
-            div().id(("usage-provider", index)).focusable().tab_stop(true).role(gpui::Role::Button)
+            div()
+                .id(("usage-provider", index))
+                .focusable()
+                .tab_stop(true)
+                .role(gpui::Role::Button)
                 .aria_label(name.clone())
                 .flex()
                 .items_center()
@@ -577,7 +613,8 @@ fn provider_row(index: usize, row: &UsageRow, cx: &mut Context<ReportsPage>) -> 
                 .border_t_1()
                 .border_color(cx.theme().border)
                 .on_click(cx.listener(move |page, _, _, cx| {
-                    page.usage.open_details(Metric::Tokens, provider.clone(), cx);
+                    page.usage
+                        .open_details(Metric::Tokens, provider.clone(), cx);
                 }))
                 .child(div().w(px(150.)).min_w_0().truncate().child(name))
                 .child(
@@ -652,10 +689,20 @@ fn summary(rows: &[UsageRow], cx: &mut Context<ReportsPage>) -> impl IntoElement
     div().w(px(280.)).flex().flex_col().gap(px(8.0)).children(
         items
             .into_iter()
-            .zip([Metric::Tokens, Metric::Tokens, Metric::Cache, Metric::Rate, Metric::Cost])
+            .zip([
+                Metric::Tokens,
+                Metric::Tokens,
+                Metric::Cache,
+                Metric::Rate,
+                Metric::Cost,
+            ])
             .enumerate()
             .map(|(index, ((icon, name, value), metric))| {
-                div().id(("usage-summary", index)).focusable().tab_stop(true).role(gpui::Role::Button)
+                div()
+                    .id(("usage-summary", index))
+                    .focusable()
+                    .tab_stop(true)
+                    .role(gpui::Role::Button)
                     .aria_label(name)
                     .flex()
                     .flex_col()
@@ -673,7 +720,12 @@ fn summary(rows: &[UsageRow], cx: &mut Context<ReportsPage>) -> impl IntoElement
                                 let theme = cx.theme();
                                 [theme.blue, theme.cyan, theme.magenta, theme.green, theme.yellow][index % 5]
                             }))
-                            .child(div().text_size(px(28.)).whitespace_nowrap().child(theme::mono_text(value))),
+                            .child(
+                                div()
+                                    .text_size(px(28.))
+                                    .whitespace_nowrap()
+                                    .child(theme::mono_text(value)),
+                            ),
                     )
                     .child(
                         div()
@@ -715,87 +767,185 @@ struct Breakdown {
 }
 
 impl Breakdown {
-    fn render(&self, cx: &mut Context<ReportsPage>) -> Div {
-        let mut header = div().flex().items_center().justify_between()
+    fn render(&self, catalog: Option<&hermes::ModelCatalog>, cx: &mut Context<ReportsPage>) -> Div {
+        let mut header = div()
+            .flex()
+            .items_center()
+            .justify_between()
             .child(theme::section_heading(labels::DETAILS_TITLE))
-            .child(Button::new("usage-details-close").text().label(labels::CLOSE_BREAKDOWN)
-                .on_click(cx.listener(|page, _, _, cx| { page.usage.details = None; cx.notify(); })));
+            .child(
+                Button::new("usage-details-close")
+                    .text()
+                    .label(labels::CLOSE_BREAKDOWN)
+                    .on_click(cx.listener(|page, _, _, cx| {
+                        page.usage.details = None;
+                        cx.notify();
+                    })),
+            );
         if self.group == UsageGroupBy::Model {
             let split = self.split;
-            header = header.child(Button::new("usage-details-split").outline().label(labels::SPLIT_PROVIDER)
-                .selected(split).on_click(cx.listener(|page, _, _, cx| {
-                    if let Some(details) = &mut page.usage.details { details.split = !details.split; }
-                    page.usage.fetch_details(cx);
-                })));
+            header = header.child(
+                Button::new("usage-details-split")
+                    .outline()
+                    .label(labels::SPLIT_PROVIDER)
+                    .selected(split)
+                    .on_click(cx.listener(|page, _, _, cx| {
+                        if let Some(details) = &mut page.usage.details {
+                            details.split = !details.split;
+                        }
+                        page.usage.fetch_details(cx);
+                    })),
+            );
         }
         let mut groups = div().flex().items_center().gap_2().child(labels::GROUP_BY);
         for (index, (group, label)) in [
             (UsageGroupBy::Provider, labels::PROVIDER),
             (UsageGroupBy::Model, labels::MODEL),
             (UsageGroupBy::Session, labels::SESSION),
-        ].into_iter().enumerate() {
-            groups = groups.child(Button::new(("usage-detail-group", index)).outline().label(label)
-                .selected(self.group == group).on_click(cx.listener(move |page, _, _, cx| {
-                    if let Some(details) = &mut page.usage.details { details.group = group; }
-                    page.usage.fetch_details(cx);
-                })));
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            groups = groups.child(
+                Button::new(("usage-detail-group", index))
+                    .outline()
+                    .label(label)
+                    .selected(self.group == group)
+                    .on_click(cx.listener(move |page, _, _, cx| {
+                        if let Some(details) = &mut page.usage.details {
+                            details.group = group;
+                        }
+                        page.usage.fetch_details(cx);
+                    })),
+            );
         }
         let mut metrics = div().flex().items_center().gap_2().child(labels::SHOW);
-        for (index, metric) in [Metric::Tokens, Metric::Rate, Metric::Cost, Metric::Cache].into_iter().enumerate() {
-            metrics = metrics.child(Button::new(("usage-detail-metric", index)).outline().label(metric.label())
-                .selected(self.metric == metric).on_click(cx.listener(move |page, _, _, cx| {
-                    if let Some(details) = &mut page.usage.details { details.metric = metric; }
-                    cx.notify();
-                })));
+        for (index, metric) in [Metric::Tokens, Metric::Rate, Metric::Cost, Metric::Cache]
+            .into_iter()
+            .enumerate()
+        {
+            metrics = metrics.child(
+                Button::new(("usage-detail-metric", index))
+                    .outline()
+                    .label(metric.label())
+                    .selected(self.metric == metric)
+                    .on_click(cx.listener(move |page, _, _, cx| {
+                        if let Some(details) = &mut page.usage.details {
+                            details.metric = metric;
+                        }
+                        cx.notify();
+                    })),
+            );
         }
-        let mut panel = div().flex().flex_col().gap_3().p_4().border_1()
-            .border_color(cx.theme().border).bg(cx.theme().muted)
-            .child(header).child(div().flex().flex_wrap().gap_3().child(groups).child(metrics));
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().muted)
+            .child(header)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_3()
+                    .child(groups)
+                    .child(metrics),
+            );
         for (value, provider, name, id) in [
             (&self.provider, true, labels::PROVIDER, "usage-clear-provider"),
             (&self.model, false, labels::MODEL, "usage-clear-model"),
         ] {
             if let Some(value) = value {
-                panel = panel.child(Button::new(id).text().label(labels::remove_filter(name, value))
-                    .on_click(cx.listener(move |page, _, _, cx| {
-                        if let Some(details) = &mut page.usage.details {
-                            if provider { details.provider = None; } else { details.model = None; }
-                        }
-                        page.usage.fetch_details(cx);
-                    })));
+                panel = panel.child(
+                    Button::new(id)
+                        .text()
+                        .label(labels::remove_filter(name, value))
+                        .on_click(cx.listener(move |page, _, _, cx| {
+                            if let Some(details) = &mut page.usage.details {
+                                if provider {
+                                    details.provider = None;
+                                } else {
+                                    details.model = None;
+                                }
+                            }
+                            page.usage.fetch_details(cx);
+                        })),
+                );
             }
         }
         if let Some(error) = &self.source.error {
             panel.child(labels::error(error))
         } else if let Some(data) = &self.source.data {
-            self.render_rows(panel, data, cx)
+            self.render_rows(panel, data, catalog, cx)
         } else {
             panel.child(labels::LOADING)
         }
     }
 
-    fn render_rows(&self, panel: Div, data: &TokenUsageReply, cx: &mut Context<ReportsPage>) -> Div {
+    fn render_rows(
+        &self,
+        panel: Div,
+        data: &TokenUsageReply,
+        catalog: Option<&hermes::ModelCatalog>,
+        cx: &mut Context<ReportsPage>,
+    ) -> Div {
         let mut rows = breakdown_rows(&data.report.rows, self.group, self.split);
         if rows.is_empty() {
-            return panel.child(labels::EMPTY_PERIOD).children(data.report.truncated.then_some(labels::TRUNCATED));
+            return panel
+                .child(labels::EMPTY_PERIOD)
+                .children(data.report.truncated.then_some(labels::TRUNCATED));
         }
-        let peak = rows.iter().filter_map(|row| row.value(self.metric)).fold(0.0, f64::max);
+        let peak = rows
+            .iter()
+            .filter_map(|row| row.value(self.metric))
+            .fold(0.0, f64::max);
         self.sort_rows(&mut rows);
-        let sort = if self.ascending { labels::SORT_DESCENDING } else { labels::SORT_ASCENDING };
-        panel.child(div().flex().items_center().justify_between()
-            .child(div().w(px(280.)).min_w_0().child(match self.group {
-                UsageGroupBy::Model => labels::MODEL,
-                UsageGroupBy::Session => labels::SESSION,
-                _ => labels::PROVIDER,
-            }))
-            .child(div().flex_1())
-            .child(Button::new("usage-details-sort").text().label(self.metric.label()).tooltip(sort)
-                .accessibility_label(sort).on_click(cx.listener(|page, _, _, cx| {
-                    if let Some(details) = &mut page.usage.details { details.ascending = !details.ascending; }
-                    cx.notify();
-                })))
-            .child(div().w(px(84.)).flex_shrink_0().text_right().child(labels::TURNS)))
-            .children(rows.into_iter().enumerate().map(|(index, row)| self.detail_row(index, row, peak, cx)))
+        let sort = if self.ascending {
+            labels::SORT_DESCENDING
+        } else {
+            labels::SORT_ASCENDING
+        };
+        panel
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().w(px(280.)).min_w_0().child(match self.group {
+                        UsageGroupBy::Model => labels::MODEL,
+                        UsageGroupBy::Session => labels::SESSION,
+                        _ => labels::PROVIDER,
+                    }))
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("usage-details-sort")
+                            .text()
+                            .label(self.metric.label())
+                            .tooltip(sort)
+                            .accessibility_label(sort)
+                            .on_click(cx.listener(|page, _, _, cx| {
+                                if let Some(details) = &mut page.usage.details {
+                                    details.ascending = !details.ascending;
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .w(px(84.))
+                            .flex_shrink_0()
+                            .text_right()
+                            .child(labels::TURNS),
+                    ),
+            )
+            .children(
+                rows.into_iter()
+                    .enumerate()
+                    .map(|(index, row)| self.detail_row(index, row, peak, catalog, cx)),
+            )
             .children(data.report.truncated.then_some(labels::TRUNCATED))
     }
 
@@ -827,8 +977,18 @@ impl Breakdown {
         });
     }
 
-    fn detail_row(&self, index: usize, row: DetailRow, peak: f64, cx: &mut Context<ReportsPage>) -> Div {
-        let fraction = row.value(self.metric).filter(|_| peak > 0.0).map_or(0.0, |value| (value / peak).clamp(0., 1.));
+    fn detail_row(
+        &self,
+        index: usize,
+        row: DetailRow,
+        peak: f64,
+        catalog: Option<&hermes::ModelCatalog>,
+        cx: &mut Context<ReportsPage>,
+    ) -> Div {
+        let fraction = row
+            .value(self.metric)
+            .filter(|_| peak > 0.0)
+            .map_or(0.0, |value| (value / peak).clamp(0., 1.));
         let value = row.display(self.metric);
         let mut filter = div().flex().flex_wrap().gap_2().w(px(280.)).min_w_0();
         if let Some(provider) = row.provider {
@@ -836,43 +996,103 @@ impl Breakdown {
             if self.provider.is_some() {
                 filter = filter.child(name);
             } else {
-                filter = filter.child(Button::new(("detail-provider", index)).text().label(name)
-                    .tooltip(labels::FILTER_PROVIDER).on_click(cx.listener(move |page, _, _, cx| {
-                        if let Some(details) = &mut page.usage.details { details.provider = Some(provider.clone()); }
-                        page.usage.fetch_details(cx);
-                    })));
+                filter = filter.child(
+                    Button::new(("detail-provider", index))
+                        .text()
+                        .label(name)
+                        .tooltip(labels::FILTER_PROVIDER)
+                        .on_click(cx.listener(move |page, _, _, cx| {
+                            if let Some(details) = &mut page.usage.details {
+                                details.provider = Some(provider.clone());
+                            }
+                            page.usage.fetch_details(cx);
+                        })),
+                );
             }
         }
         for model in row.models {
+            let name = catalog
+                .and_then(|catalog| {
+                    model
+                        .0
+                        .as_deref()
+                        .and_then(|provider| catalog.model_name(provider, &model.1))
+                        .or_else(|| {
+                            let (provider, id) = model.1.split_once('/')?;
+                            catalog.model_name(provider, id)
+                        })
+                })
+                .unwrap_or(&model.1)
+                .to_owned();
+            let model = model.1;
             if self.model.is_some() {
-                filter = filter.child(model);
+                filter = filter.child(name);
             } else {
-                filter = filter.child(Button::new((gpui::ElementId::from(("detail-model", index)), model.clone())).text().label(model.clone())
-                    .tooltip(labels::FILTER_MODEL).on_click(cx.listener(move |page, _, _, cx| {
-                        if let Some(details) = &mut page.usage.details { details.model = Some(model.clone()); }
-                        page.usage.fetch_details(cx);
-                    })));
+                filter = filter.child(
+                    Button::new((gpui::ElementId::from(("detail-model", index)), model.clone()))
+                        .text()
+                        .label(name)
+                        .tooltip(labels::FILTER_MODEL)
+                        .on_click(cx.listener(move |page, _, _, cx| {
+                            if let Some(details) = &mut page.usage.details {
+                                details.model = Some(model.clone());
+                            }
+                            page.usage.fetch_details(cx);
+                        })),
+                );
             }
         }
         filter = filter.children(row.session);
         if !row.identified {
             filter = filter.child(labels::UNAVAILABLE);
         }
-        div().flex().items_center().gap_3().py_2().border_t_1().border_color(cx.theme().border)
-            .child(filter).child(div().flex_1().min_w_0().h(px(10.)).bg(cx.theme().border)
-                .child(div().h_full().w(gpui::relative(fraction as f32)).bg(cx.theme().blue)))
-            .child(div().flex_shrink_0().whitespace_nowrap().child(theme::mono_text(value)))
-            .child(div().w(px(84.)).flex_shrink_0().whitespace_nowrap().text_right().child(theme::mono_text(labels::count(row.turns))))
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .py_2()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(filter)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(10.))
+                    .bg(cx.theme().border)
+                    .child(
+                        div()
+                            .h_full()
+                            .w(gpui::relative(fraction as f32))
+                            .bg(cx.theme().blue),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .child(theme::mono_text(value)),
+            )
+            .child(
+                div()
+                    .w(px(84.))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .text_right()
+                    .child(theme::mono_text(labels::count(row.turns))),
+            )
     }
 }
 
 fn provider_name(provider: &str) -> String {
-    display_name(provider).map(crate::labels::providers::provider_name).unwrap_or_else(|| provider.to_owned())
+    display_name(provider)
+        .map(crate::labels::providers::provider_name)
+        .unwrap_or_else(|| provider.to_owned())
 }
 
 struct DetailRow {
     provider: Option<String>,
-    models: BTreeSet<String>,
+    models: BTreeSet<(Option<String>, String)>,
     model_key: Option<String>,
     session: Option<String>,
     identified: bool,
@@ -890,7 +1110,9 @@ impl DetailRow {
             Metric::Tokens => self.tokens.map(|tokens| tokens as f64),
             Metric::Rate => (self.elapsed > 0).then(|| self.output as f64 * 1000.0 / self.elapsed as f64),
             Metric::Cost => self.cost,
-            Metric::Cache => self.cached.zip(self.tokens.filter(|&total| total > 0))
+            Metric::Cache => self
+                .cached
+                .zip(self.tokens.filter(|&total| total > 0))
                 .map(|(cached, total)| cached as f64 / total as f64),
         }
     }
@@ -901,7 +1123,8 @@ impl DetailRow {
             Metric::Rate => self.value(metric).map(labels::rate),
             Metric::Cost => self.cost.map(labels::money_usd),
             Metric::Cache => self.value(metric).map(labels::share_percent),
-        }.unwrap_or_else(|| labels::UNAVAILABLE.to_owned())
+        }
+        .unwrap_or_else(|| labels::UNAVAILABLE.to_owned())
     }
 }
 
@@ -910,25 +1133,58 @@ fn breakdown_rows(rows: &[UsageRow], group: UsageGroupBy, split: bool) -> Vec<De
     for row in rows {
         let model = row.key.model_id.as_deref();
         let key = match group {
-            UsageGroupBy::Model => (model.and_then(|id| id.rsplit('/').next()), split.then_some(row.key.provider.as_deref()).flatten()),
+            UsageGroupBy::Model => (
+                model.and_then(|id| id.rsplit('/').next()),
+                split.then_some(row.key.provider.as_deref()).flatten(),
+            ),
             UsageGroupBy::Session => (row.key.session_id.as_deref(), None),
             _ => (row.key.provider.as_deref(), None),
         };
-        let cost = row.calculated_cost_usd.as_ref().and_then(|value| value.parse::<f64>().ok()).filter(|value| value.is_finite());
+        let cost = row
+            .calculated_cost_usd
+            .as_ref()
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|value| value.is_finite());
         let detail = grouped.entry(key).or_insert_with(|| DetailRow {
             provider: row.key.provider.clone(),
             models: BTreeSet::new(),
-            model_key: model.and_then(|id| id.rsplit('/').next()).map(str::to_owned),
+            model_key: model
+                .and_then(|id| id.rsplit('/').next())
+                .map(str::to_owned),
             session: row.key.session_id.clone(),
             identified: key.0.is_some() || row.key.provider.is_some(),
-            tokens: Some(0), cached: Some(0), cost: Some(0.), output: 0, elapsed: 0, turns: 0,
+            tokens: Some(0),
+            cached: Some(0),
+            cost: Some(0.),
+            output: 0,
+            elapsed: 0,
+            turns: 0,
         });
-        detail.models.extend(row.key.model_id.clone());
-        detail.tokens = detail.tokens.zip(row.tokens.total_tokens).and_then(|(a, b)| a.checked_add(b));
-        detail.cached = detail.cached.zip(row.tokens.cached_read_tokens).and_then(|(a, b)| a.checked_add(b));
-        detail.cost = detail.cost.zip(cost).map(|(a, b)| a + b).filter(|value| value.is_finite());
-        detail.output = detail.output.saturating_add(row.tokens.throughput_output_tokens);
-        detail.elapsed = detail.elapsed.saturating_add(row.tokens.throughput_end_to_end_ms);
+        detail.models.extend(
+            row.key
+                .model_id
+                .clone()
+                .map(|model| (row.key.provider.clone(), model)),
+        );
+        detail.tokens = detail
+            .tokens
+            .zip(row.tokens.total_tokens)
+            .and_then(|(a, b)| a.checked_add(b));
+        detail.cached = detail
+            .cached
+            .zip(row.tokens.cached_read_tokens)
+            .and_then(|(a, b)| a.checked_add(b));
+        detail.cost = detail
+            .cost
+            .zip(cost)
+            .map(|(a, b)| a + b)
+            .filter(|value| value.is_finite());
+        detail.output = detail
+            .output
+            .saturating_add(row.tokens.throughput_output_tokens);
+        detail.elapsed = detail
+            .elapsed
+            .saturating_add(row.tokens.throughput_end_to_end_ms);
         detail.turns = detail.turns.saturating_add(row.coverage.turns_total);
     }
     grouped.into_values().collect()

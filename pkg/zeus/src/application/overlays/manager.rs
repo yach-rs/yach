@@ -581,11 +581,7 @@ impl OverlayManager {
             }
             Overlay::ProjectFlyover => {
                 let project = self.selected_project.clone()?;
-                let (domains, bridge, _) = self.ticket_inputs.clone()?;
-                let data_dir = self
-                    .ticket_roots
-                    .as_ref()
-                    .map(|roots| roots.data_dir().to_path_buf());
+                let (domains, _, _) = self.ticket_inputs.clone()?;
                 if self
                     .project_flyover
                     .as_ref()
@@ -597,19 +593,25 @@ impl OverlayManager {
                 let surface = self
                     .project_flyover
                     .get_or_insert_with(|| {
-                        cx.new(|cx| ProjectFlyover::new(project, domains, bridge, data_dir, window, cx))
+                        cx.new(|cx| ProjectFlyover::new(project, domains, cx))
                     })
                     .clone();
                 if self.project_flyover_events.is_none() {
                     self.project_flyover_events = Some(cx.subscribe(&surface, |host, _, event, cx| {
                         match event {
                             ProjectFlyoverEvent::DismissRequested => host.request_dismiss(),
-                            ProjectFlyoverEvent::ExecuteCommand(id, context) => {
-                                host.pending_command = Some((*id, context.clone()));
+                            ProjectFlyoverEvent::OpenTicket(ticket) => {
+                                host.pending_ticket_event = Some(HostEvent::OpenTicket((**ticket).clone()));
                                 host.request_dismiss();
                             }
-                            ProjectFlyoverEvent::OpenManage(id) => {
-                                host.pending_ticket_event = Some(HostEvent::OpenProjectManage(id.clone()));
+                            ProjectFlyoverEvent::OpenProject(id) => {
+                                host.pending_ticket_event =
+                                    Some(HostEvent::Chat(crate::chat::ChatPageEvent::OpenProject(id.clone())));
+                                host.request_dismiss();
+                            }
+                            ProjectFlyoverEvent::NewTicket(id) => {
+                                host.pending_ticket_event =
+                                    Some(HostEvent::Chat(crate::chat::ChatPageEvent::NewTicket(id.clone())));
                                 host.request_dismiss();
                             }
                         }

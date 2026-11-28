@@ -314,6 +314,15 @@ pub enum ProjectRequestPayload {
     #[privileged(reason = "Only the user may remove a machine-local project binding")]
     #[serde(skip)]
     UnbindProject { project_id: String },
+    #[privileged(reason = "Only the user may switch the branch checked out in the project folder")]
+    #[serde(skip)]
+    CheckOutBranch { project_id: String, branch: String },
+    #[privileged(reason = "Only the user may create and check out a branch in the project folder")]
+    #[serde(skip)]
+    CreateBranch { project_id: String, branch: String, from: String },
+    #[privileged(reason = "Only the user may delete a branch in the project folder")]
+    #[serde(skip)]
+    DeleteBranch { project_id: String, branch: String },
     #[operation(
         name = "renameProject",
         kind = "mutation",
@@ -970,6 +979,7 @@ mod responses {
             exists: bool,
         },
         ProjectVaultRootSet,
+        BranchChanged,
         ProjectInstructionsListed {
             inventory: InstructionInventory,
         },
@@ -1143,7 +1153,7 @@ mod responses {
 }
 
 pub use responses::{
-    AddressedSharingStatusReadOutput, BuildAuthorizationGrantedOutput, BuildRunAuthorizedOutput,
+    AddressedSharingStatusReadOutput, BranchChangedOutput, BuildAuthorizationGrantedOutput, BuildRunAuthorizedOutput,
     CanvasScriptResolvedOutput, ConnectionConfirmedOutput, CurrentScriptsReadOutput,
     DelegatedExecutionRecordOpenedOutput, DelegatedExecutionRecordsListedOutput, DelegatedStageLandedOutput,
     DelegationForFlowReadOutput, DelegationReviewReadOutput, DelegationUpdatedOutput, DocumentWorkbooksSetOutput,

@@ -250,6 +250,28 @@ pub struct ProjectGitHistory {
     pub landings: Vec<ProjectHistoryLanding>,
     /// The ref scan reached its limit and may have omitted matches.
     pub refs_truncated: bool,
+    /// The workspace's local branches (Yach's own stage refs excluded), each at its tip.
+    #[serde(default)]
+    pub branches: Vec<ProjectBranch>,
+    /// The branch checked out in the project folder; absent when HEAD is detached or unborn.
+    #[serde(default)]
+    pub checked_out: Option<String>,
+}
+
+/// One local branch of the project's repository and the commit it points at.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, JsonSchema)]
+pub struct ProjectBranch {
+    /// The short name, e.g. `main` or `feat/usage-report`.
+    pub name: String,
+    pub commit_id: String,
+    /// The tip commit's facts: its subject, author and time.
+    pub tip: ProjectHistoryCommit,
+    /// Commits on this branch that the base lacks, and the reverse; absent when no base is recorded or a
+    /// walk exceeds its bound.
+    pub ahead: Option<usize>,
+    pub behind: Option<usize>,
+    /// The first commits not on the base (at most `AHEAD_LISTED`), newest first, for the delete confirmation.
+    pub ahead_commits: Vec<ProjectHistoryCommit>,
 }
 
 /// Repository-sourced facts for one commit, without inferred review evidence.
@@ -258,6 +280,12 @@ pub struct ProjectHistoryCommit {
     pub id: String,
     pub summary: String,
     pub parents: Vec<String>,
+    /// The author's name as recorded in the commit.
+    #[serde(default)]
+    pub author: String,
+    /// When the commit was made, in seconds since the Unix epoch; absent when unreadable.
+    #[serde(default)]
+    pub time: Option<i64>,
 }
 
 /// A stage ref and independently matched gate and landing evidence.
@@ -281,6 +309,132 @@ pub enum ProjectHistoryEvidence {
     },
     NoDecision,
     Unavailable,
+}
+
+/// One commit's readable facts: first message line, parents, author and time.
+fn history_commit(commit: &gix::Commit<'_>) -> Result<ProjectHistoryCommit, WorkspaceError> {
+    let message = commit
+        .message_raw()
+        .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
+    Ok(ProjectHistoryCommit {
+        id: commit.id.to_string(),
+        summary: String::from_utf8_lossy(message.as_ref())
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(240)
+            .collect(),
+        parents: commit
+            .parent_ids()
+            .map(|parent| parent.to_string())
+            .collect(),
+        author: commit
+            .author()
+            .map(|author| author.name.to_string())
+            .unwrap_or_default(),
+        time: commit.time().ok().map(|time| time.seconds),
+    })
+}
+
+/// The repository's local branches, bounded by `REF_LIMIT`, and the commits of each branch that the base
+/// window does not already hold, walked from its tip until it meets that window (at most `BRANCH_COMMITS`).
+fn read_branches(
+    repo: &gix::Repository,
+    base_tip: gix::ObjectId,
+    window: &[String],
+) -> Result<(Vec<ProjectBranch>, Vec<ProjectHistoryCommit>), WorkspaceError> {
+    let base = reachable(repo, base_tip)?;
+    let platform = repo
+        .references()
+        .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
+    let heads = platform
+        .local_branches()
+        .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
+    let mut seen: HashSet<String> = window.iter().cloned().collect();
+    let mut branches = Vec::new();
+    let mut extra = Vec::new();
+    for reference in heads.take(REF_LIMIT) {
+        let reference = reference.map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
+        let name = reference.name().shorten().to_string();
+        // Yach's own stage refs are landings, not the user's branches.
+        if name.starts_with("yach/") {
+            continue;
+        }
+        let Some(tip) = reference.try_id().map(|id| id.detach()) else {
+            continue;
+        };
+        let ours = reachable(repo, tip)?;
+        let (ahead, behind, ahead_ids) = match (&base, &ours) {
+            (Some(base), Some(ours)) => (
+                Some(ours.difference(base).count()),
+                Some(base.difference(ours).count()),
+                ours.difference(base).copied().collect::<Vec<_>>(),
+            ),
+            _ => (None, None, Vec::new()),
+        };
+        let mut ahead_commits = ahead_ids
+            .into_iter()
+            .map(|id| {
+                repo.find_commit(id)
+                    .map_err(|error| WorkspaceError::Jj(Box::new(error)))
+                    .and_then(|commit| history_commit(&commit))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        ahead_commits.sort_by_key(|commit| std::cmp::Reverse(commit.time.unwrap_or(i64::MIN)));
+        ahead_commits.truncate(AHEAD_LISTED);
+        let tip_commit = repo
+            .find_commit(tip)
+            .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
+        branches.push(ProjectBranch {
+            name,
+            commit_id: tip.to_string(),
+            tip: history_commit(&tip_commit)?,
+            ahead,
+            behind,
+            ahead_commits,
+        });
+        let walk = repo
+            .rev_walk([tip])
+            .use_commit_graph(false)
+            .all()
+            .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
+        for item in walk.take(BRANCH_COMMITS) {
+            let id = item
+                .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
+                .id;
+            if !seen.insert(id.to_string()) {
+                break;
+            }
+            let commit = repo
+                .find_commit(id)
+                .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
+            extra.push(history_commit(&commit)?);
+        }
+    }
+    Ok((branches, extra))
+}
+
+/// The most commits one branch adds to the change map beyond the base branch's window.
+const BRANCH_COMMITS: usize = 200;
+/// How many of a branch's commits not on the base its delete confirmation lists.
+const AHEAD_LISTED: usize = 20;
+
+/// Every commit reachable from `tip`, or none when the walk exceeds `GRAPH_LIMIT`.
+fn reachable(repo: &gix::Repository, tip: gix::ObjectId) -> Result<Option<HashSet<gix::ObjectId>>, WorkspaceError> {
+    let walk = repo
+        .rev_walk([tip])
+        .use_commit_graph(false)
+        .all()
+        .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
+    let mut ids = HashSet::new();
+    for item in walk.take(GRAPH_LIMIT + 1) {
+        ids.insert(item.map_err(|error| WorkspaceError::Jj(Box::new(error)))?.id);
+        if ids.len() > GRAPH_LIMIT {
+            return Ok(None);
+        }
+    }
+    Ok(Some(ids))
 }
 
 /// Reads the same HEAD used by project-sourced workspace takeoff, without changing it.
@@ -308,6 +462,8 @@ pub(crate) async fn read_history(
                 available: false,
                 landings: Vec::new(),
                 refs_truncated: false,
+                branches: Vec::new(),
+                checked_out: None,
             });
         };
         let reference = repo
@@ -324,6 +480,8 @@ pub(crate) async fn read_history(
                 available: false,
                 landings: Vec::new(),
                 refs_truncated: false,
+                branches: Vec::new(),
+                checked_out: None,
             });
         };
         let mut walk = repo
@@ -340,23 +498,7 @@ pub(crate) async fn read_history(
             let commit = repo
                 .find_commit(id)
                 .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
-            let message = commit
-                .message_raw()
-                .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
-            graph_commits.push(ProjectHistoryCommit {
-                id: id.to_string(),
-                summary: String::from_utf8_lossy(message.as_ref())
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .chars()
-                    .take(240)
-                    .collect(),
-                parents: commit
-                    .parent_ids()
-                    .map(|parent| parent.to_string())
-                    .collect(),
-            });
+            graph_commits.push(history_commit(&commit)?);
             commits.push(id.to_string());
         }
         let truncated = walk
@@ -403,6 +545,13 @@ pub(crate) async fn read_history(
                 });
             }
         }
+        let (branches, branch_commits) = read_branches(&repo, id, &commits)?;
+        graph_commits.extend(branch_commits);
+        let checked_out = repo
+            .head_name()
+            .ok()
+            .flatten()
+            .map(|name| name.shorten().to_string());
         Ok(ProjectGitHistory {
             branch_ref: Some(base),
             provenance,
@@ -413,6 +562,8 @@ pub(crate) async fn read_history(
             available: true,
             landings,
             refs_truncated,
+            branches,
+            checked_out,
         })
     })
     .await

@@ -15,10 +15,7 @@ use gpui_kit::component::{
     button::ButtonVariants as _,
     input::{Input, InputState},
 };
-use tokio::{
-    runtime::Handle,
-    sync::oneshot,
-};
+use tokio::{runtime::Handle, sync::oneshot};
 use uuid::Uuid;
 
 use aves::bus::BusRpcContext;
@@ -38,7 +35,6 @@ use hades::utils::error::YachError;
 use {crate::components::Button, crate::components::RotationChanged, crate::components::RotationDecisions};
 
 use crate::components::layout::{action, hint};
-
 
 /// Public root read model; carries no secret material.
 #[derive(Clone)]
@@ -96,15 +92,8 @@ pub(super) struct IdentityArea {
 }
 
 impl IdentityArea {
-    fn new(
-        runtime: &Handle,
-        context: BusRpcContext,
-        services: IdentityServices,
-    ) -> Self {
-        let IdentityServices {
-            service,
-            project,
-        } = services;
+    fn new(runtime: &Handle, context: BusRpcContext, services: IdentityServices) -> Self {
+        let IdentityServices { service, project } = services;
         Self {
             runtime: runtime.clone(),
             service,

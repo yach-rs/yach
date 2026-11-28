@@ -15,14 +15,13 @@ use gpui_kit::component::{
 use gpui_kit::assets::IconName;
 use {
     crate::application::theme::mono_text, crate::application::theme::section_heading,
-    crate::application::theme::ticket_heading,
-    crate::chat::transcript::LUCIDE_BOT_SVG, crate::chat::transcript::element_key,
-    crate::chat::transcript_rows::status_chip, crate::chat::transcript_rows::tool_kind_icon,
-    crate::chat::transcript_rows::tool_kind_text, crate::chat::transcript_rows::tool_status,
-    crate::chat::view_model::ToolCall, crate::chat::view_model::ToolIdentity,
-    crate::chat::view_model::code_block_markdown, crate::chat::view_model::pretty_json, crate::components::Button,
-    crate::components::Icon, crate::components::rail::rail_section, crate::components::rail::rail_switch,
-    crate::labels::chat as labels,
+    crate::application::theme::ticket_heading, crate::chat::transcript::LUCIDE_BOT_SVG,
+    crate::chat::transcript::element_key, crate::chat::transcript_rows::status_chip,
+    crate::chat::transcript_rows::tool_kind_icon, crate::chat::transcript_rows::tool_kind_text,
+    crate::chat::transcript_rows::tool_status, crate::chat::view_model::ToolCall,
+    crate::chat::view_model::ToolIdentity, crate::chat::view_model::code_block_markdown,
+    crate::chat::view_model::pretty_json, crate::components::Button, crate::components::Icon,
+    crate::components::rail::rail_section, crate::components::rail::rail_switch, crate::labels::chat as labels,
 };
 
 /// A click action on the supplemental panel.
@@ -36,6 +35,8 @@ pub(crate) struct PanelNav {
     pub(crate) full: Option<(bool, PanelClick)>,
     /// The phase the panel shows when it is not the conversation's own phase, drawn after the title.
     pub(crate) scope: Option<AnyElement>,
+    /// Who the panel is about, drawn in place of the title (a project's tile and name).
+    pub(crate) identity: Option<AnyElement>,
 }
 
 pub(super) fn scroll_link(id: &'static str, label: &'static str, cx: &App) -> Link {
@@ -97,7 +98,10 @@ fn scroll_by_key(handle: &ScrollHandle, event: &KeyDownEvent, cx: &App) -> bool 
 /// The one supplemental panel frame: "Tool details" and an X on top, the tool's name, status and ID, the
 /// Tool | Chat switch for a subagent, a rule, then a body that scrolls on its own. Both sides of a
 /// subagent share everything above the rule.
-#[expect(clippy::too_many_arguments, reason = "The one panel frame takes every part a rail may carry")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The one panel frame takes every part a rail may carry"
+)]
 pub(crate) fn render_panel(
     title: &'static str,
     nav: PanelNav,
@@ -196,7 +200,11 @@ pub(crate) fn render_panel(
                             .on_click(on_back),
                     )
                     .child(div().min_w_0().truncate().child(section_heading(detail))),
-                None => div().flex().items_center().min_w_0().child(section_heading(title)),
+                None => div()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .child(nav.identity.unwrap_or_else(|| section_heading(title).into_any_element())),
             }
             .gap_2()
             .children(nav.scope.map(|scope| div().flex_none().child(scope)));
@@ -225,7 +233,11 @@ pub(crate) fn render_panel(
             &[labels::PANEL_CHAT, labels::PANEL_TOOL],
             current,
             move |index, window, app| {
-                let side = if index == 0 { SubagentSide::Chat } else { SubagentSide::Tool };
+                let side = if index == 0 {
+                    SubagentSide::Chat
+                } else {
+                    SubagentSide::Tool
+                };
                 on_switch(side, window, app);
             },
         ));
@@ -243,12 +255,7 @@ pub(crate) fn render_panel(
 }
 
 /// Owns scrolling for supplemental content, including panels that supply their own header.
-pub(super) fn scroll_panel(
-    id: &'static str,
-    body: AnyElement,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
+pub(super) fn scroll_panel(id: &'static str, body: AnyElement, window: &mut Window, cx: &mut App) -> AnyElement {
     let scroll = window.use_keyed_state(ElementId::Name(id.into()), cx, |_, cx| PanelScroll {
         handle: ScrollHandle::new(),
         focus: cx.focus_handle().tab_stop(true),
@@ -362,14 +369,18 @@ pub(super) fn render_nested_tool(
         .flex_col()
         .gap_2()
         .child(
-            div().flex().justify_between().child(labels::TOOL_DETAILS).child(
-                Button::new("chat-nested-tool-close")
-                    .ghost()
-                    .small()
-                    .icon(Icon::new(IconName::Close))
-                    .tooltip(labels::CLOSE_PANEL)
-                    .on_click(on_close),
-            ),
+            div()
+                .flex()
+                .justify_between()
+                .child(labels::TOOL_DETAILS)
+                .child(
+                    Button::new("chat-nested-tool-close")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::Close))
+                        .tooltip(labels::CLOSE_PANEL)
+                        .on_click(on_close),
+                ),
         )
         .child(tool_meta_line(tool, cx))
         .child(render_tool_details(tool, identity, cx))

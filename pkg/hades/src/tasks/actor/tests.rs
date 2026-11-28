@@ -535,17 +535,29 @@ async fn cancellation_records_a_replacement_without_editing_the_task() {
     let stage = read_stage(&actor, 1).await;
     let original = &stage.tasks[0];
     let replacement = stage.tasks[1].id;
-    let cancelled = actor.set_task_progress(SetTaskProgressInput {
-        task_id: original.id, progress: TaskProgress::Cancelled, superseded_by: Some(replacement),
-    }).await.unwrap();
+    let cancelled = actor
+        .set_task_progress(SetTaskProgressInput {
+            task_id: original.id,
+            progress: TaskProgress::Cancelled,
+            superseded_by: Some(replacement),
+        })
+        .await
+        .unwrap();
     assert_eq!(cancelled.progress, TaskProgress::Cancelled);
     assert_eq!(cancelled.superseded_by, Some(replacement));
     assert_eq!(cancelled.title, original.title);
     assert_eq!(cancelled.payload, original.payload);
 
-    assert!(matches!(actor.set_task_progress(SetTaskProgressInput {
-        task_id: replacement, progress: TaskProgress::Cancelled, superseded_by: Some(original.id),
-    }).await, Err(TaskError::InvalidInput)));
+    assert!(matches!(
+        actor
+            .set_task_progress(SetTaskProgressInput {
+                task_id: replacement,
+                progress: TaskProgress::Cancelled,
+                superseded_by: Some(original.id),
+            })
+            .await,
+        Err(TaskError::InvalidInput)
+    ));
 }
 
 #[tokio::test]
@@ -574,7 +586,11 @@ async fn runtime_rejects_affixed_add_and_inactive_or_archived_writes() {
         TaskProgress::Cancelled,
     ] {
         let task = actor
-            .set_task_progress(SetTaskProgressInput { task_id: id, progress, superseded_by: None })
+            .set_task_progress(SetTaskProgressInput {
+                task_id: id,
+                progress,
+                superseded_by: None,
+            })
             .await
             .unwrap();
         assert_eq!(task.progress, progress);

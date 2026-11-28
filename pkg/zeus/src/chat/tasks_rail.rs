@@ -126,7 +126,10 @@ impl TasksRail {
             .filter(|task| task.progress == TaskProgress::Completed)
             .count();
         let orders = [TaskOrder::Dependencies, TaskOrder::Title];
-        let current = orders.iter().position(|order| *order == self.order).unwrap_or(0);
+        let current = orders
+            .iter()
+            .position(|order| *order == self.order)
+            .unwrap_or(0);
         let weak = cx.weak_entity();
         let mut list = div()
             .flex()
@@ -171,9 +174,14 @@ impl TasksRail {
                 .render(cx),
         );
         if let Some(replacement) = task.superseded_by {
-            let name = stage.tasks.iter().find(|task| task.id == replacement)
+            let name = stage
+                .tasks
+                .iter()
+                .find(|task| task.id == replacement)
                 .map_or_else(|| replacement.0.to_string(), |task| task.title.clone());
-            view = view.child(rail_section(labels::SUPERSEDED_BY, cx)).child(name);
+            view = view
+                .child(rail_section(labels::SUPERSEDED_BY, cx))
+                .child(name);
         }
         if let Some(marks) = workbook_labels(&task_workbook_ids(stage, task), &self.workbooks, cx) {
             view = view.child(div().py_2().child(marks));
@@ -214,7 +222,12 @@ impl TasksRail {
 impl RailDetail for TasksRail {
     fn detail_title(&self) -> Option<SharedString> {
         let id = self.expanded?;
-        let task = self.tasks.as_ref()?.tasks.iter().find(|task| task.id == id)?;
+        let task = self
+            .tasks
+            .as_ref()?
+            .tasks
+            .iter()
+            .find(|task| task.id == id)?;
         Some(task.title.clone().into())
     }
 

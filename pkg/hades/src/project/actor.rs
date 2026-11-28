@@ -4634,6 +4634,15 @@ impl Actor {
                     .await
             }
             ProjectRequestPayload::UnbindProject { project_id } => self.unbind_project(project_id).await,
+            ProjectRequestPayload::CheckOutBranch { project_id, branch } => {
+                self.check_out_branch(project_id, branch).await
+            }
+            ProjectRequestPayload::CreateBranch {
+                project_id,
+                branch,
+                from,
+            } => self.create_branch(project_id, branch, from).await,
+            ProjectRequestPayload::DeleteBranch { project_id, branch } => self.delete_branch(project_id, branch).await,
             ProjectRequestPayload::SetProjectLogo { project_id, logo_path } => {
                 self.set_project_logo(project_id, logo_path).await
             }

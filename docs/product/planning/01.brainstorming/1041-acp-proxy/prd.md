@@ -1,5 +1,5 @@
 ---
-title: 1030 ACP Proxy Layer
+title: 1041 ACP Proxy Layer
 description: Put a Yach-owned ACP proxy between Corv and every provider to enforce permissions and normalise provider quirks
 roadmap_row: aha
 depends_on: []
@@ -19,11 +19,8 @@ references: []
 
 ## Later, same mechanism
 
-* Yach in front of agents the user drives from other tools (editors), so those sessions are visible and governed
 * Context injection (ticket context bundle, PRD 1020) and Yach MCP tools without per-provider launch changes
-* Full message recording for the Review view (PRD 1022)
 
 ## Open
 
-* The spec is unstable
 * Corv needs a conductor instead of connecting to providers directly

@@ -1,4 +1,3 @@
-use aves::bus::BusRpcContext;
 use corv::DiscussSessionId;
 use gpui::{
     Anchor, AnyElement, Context, Entity, Focusable as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
@@ -10,12 +9,12 @@ use gpui_kit::component::{
     popover::Popover,
 };
 use serde::Deserialize;
-use serde_json::json;
 
 use super::{ChatPage, OptionChoice};
 use crate::components::frame::cycled;
-use hades::app::discuss_context_operation;
+use crate::components::project_store::stored_discuss_query;
 use hades::utils::{acp_registry, agents};
+use hermes::SharedProjects;
 use {
     crate::components::{Button, Icon, ProviderIcon, ProviderMark},
     crate::labels::chat as labels,
@@ -38,9 +37,8 @@ struct CatalogTeam {
 }
 
 /// The user's own team leaders from the team catalog; `None` when the catalog can't be read.
-pub(super) async fn load_team_leaders(bus: &BusRpcContext) -> Option<Vec<OptionChoice>> {
-    let operation = discuss_context_operation("listTeamCatalog")?;
-    let value = (operation.dispatch)(bus.clone(), json!({})).await.ok()?;
+pub(super) async fn load_team_leaders(store: &SharedProjects) -> Option<Vec<OptionChoice>> {
+    let value = stored_discuss_query(store, "listTeamCatalog").await.ok()?;
     let catalog: TeamCatalog = serde_json::from_value(value).ok()?;
     Some(
         catalog
@@ -415,7 +413,12 @@ impl Render for AgentMenu {
                     .map(|button| {
                         let current = self.option.as_ref().map(|(_, _, current)| current.as_str());
                         match (self.agent_owned, self.compact) {
-                            (true, true) => button.child(ProviderIcon::new(current.and_then(acp_registry::icon))),
+                            // An agent with no registry icon (Sonya, a researcher) shows the agent glyph rather
+                            // than an empty mark.
+                            (true, true) => match current.and_then(acp_registry::icon) {
+                                Some(icon) => button.child(ProviderIcon::new(Some(icon))),
+                                None => button.icon(IconName::Bot),
+                            },
                             (true, false) => button.child(ProviderMark::new(
                                 current.and_then(acp_registry::icon),
                                 self.trigger.clone(),

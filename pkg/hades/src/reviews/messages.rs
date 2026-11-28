@@ -5,8 +5,8 @@ use uuid::Uuid;
 
 use super::domain::ReviewDomain;
 use super::types::{
-    DecisionKind, Finding, FindingDraft, FindingFields, FindingId, Review, ReviewBinding, ReviewDetail, ReviewError, ReviewId, ReviewTask,
-    ReviewField, ReviewSchema, ReviewSchemaId, ReviewSummary,
+    DecisionKind, Finding, FindingDraft, FindingFields, FindingId, Review, ReviewBinding, ReviewDetail, ReviewError,
+    ReviewField, ReviewId, ReviewSchema, ReviewSchemaId, ReviewSummary, ReviewTask,
 };
 use crate::tasks::{TaskId, TaskSchemaId};
 use crate::ticket::TicketId;
@@ -171,8 +171,8 @@ mod responses {
 
 pub use responses::{
     FindingDecidedOutput, FindingRevisedOutput, FindingsAddedOutput, RemediationTaskLinkedOutput, ReviewCreatedOutput,
-    ReviewFinalizedOutput, ReviewReadOutput, ReviewResponse, ReviewUpdatedOutput, ReviewsListedOutput,
-    ReviewSchemaSavedOutput, ReviewSchemasListedOutput,
+    ReviewFinalizedOutput, ReviewReadOutput, ReviewResponse, ReviewSchemaSavedOutput, ReviewSchemasListedOutput,
+    ReviewUpdatedOutput, ReviewsListedOutput,
 };
 
 /// Ticket review changes.

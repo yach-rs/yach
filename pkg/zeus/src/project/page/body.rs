@@ -1,26 +1,28 @@
+use std::rc::Rc;
+
 use aves::flow::{FlowDefinition, FlowId, ListFlowsInput, dispatch_list_flows};
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    Styled as _, Window, div, prelude::*, px,
+    Styled as _, Window, div, prelude::*, px, relative,
 };
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, button::ButtonVariants as _,
-};
+use gpui_kit::component::{Disableable as _, Selectable as _, button::ButtonVariants as _};
 
 use crate::application::shell::services::DomainServices;
-use crate::commands::CommandContext;
 use crate::components::frame::cycled;
 use crate::components::layout;
+use crate::components::library::LibrarySwitch;
 use crate::components::{Input, InputEvent, InputState, WindowExt as _};
 use hades::project::{AttachProjectTaskInput, dispatch_attach_project_routine};
 use hades::ticket::TicketId;
-use hades::user::{UserState, WorkshopRoom};
 use hermes::{FLOWS_KEY, Scope};
-use {crate::components::Button, crate::labels::project_view as labels, crate::labels::workshop as workshop_labels};
+use {crate::components::Button, crate::labels::project_view as labels};
 use {
     crate::components::machine_row, crate::project::page::ProjectTab, crate::project::page::ProjectView,
-    crate::project::page::ProjectViewEvent,
+    crate::project::page::ProjectViewEvent, crate::project::page::WORK_CHUNK,
 };
+
+/// Work paints its next chunk once the user scrolls within this distance of the bottom.
+const WORK_LOAD_MARGIN: f32 = 400.0;
 
 struct RoutineCreated;
 
@@ -265,36 +267,6 @@ impl ProjectView {
                 .child(body.clone())
         });
     }
-    /// A quiet text action that opens the matching refined Workshop view.
-    fn refined_link(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        room: WorkshopRoom,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        if !self.user.as_ref().is_some_and(UserState::workshop_visible) {
-            return div()
-                .text_size(px(12.0))
-                .text_color(cx.theme().muted_foreground)
-                .child(workshop_labels::WORKSHOP_LOCKED)
-                .into_any_element();
-        }
-        div()
-            .flex()
-            .child(
-                Button::new(id)
-                    .label(label)
-                    .ghost()
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(ProjectViewEvent::OpenWorkshop {
-                            room: Some(room),
-                            schemas: false,
-                        })
-                    })),
-            )
-            .into_any_element()
-    }
 
     pub(super) fn selected_body(&self, body: AnyElement, cx: &mut Context<Self>) -> AnyElement {
         if self.records.is_some() {
@@ -311,49 +283,82 @@ impl ProjectView {
                 .gap(px(28.0))
         };
         match self.tab {
-            // Tickets and tasks lead; Yach's change map follows beneath them.
-            ProjectTab::Changes => scroll("project-changes-scroll")
-                .child(body)
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .child(layout::section_header(labels::CHANGE_MAP, cx))
-                        .child(self.canvases[1].clone()),
-                )
-                .into_any_element(),
+            // Tickets stay at the top, routines dock at the bottom above the status bar, and only the change
+            // map between them scrolls, painting a chunk of commits at a time as the user nears its end.
+            ProjectTab::Changes => {
+                let map = div()
+                    .id("project-change-map-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.work_scroll)
+                    .on_scroll(cx.listener(|view, _, _, cx| {
+                        let offset = -view.work_scroll.offset().y;
+                        let max = view.work_scroll.max_offset().y;
+                        if offset + px(WORK_LOAD_MARGIN) >= max {
+                            view.work_limit += WORK_CHUNK;
+                            cx.notify();
+                        }
+                    }))
+                    .child(self.change_map(self.work_limit, cx));
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(28.0))
+                    // A long ticket list scrolls within its own half rather than pushing the map away.
+                    .child(
+                        div()
+                            .id("project-tickets-scroll")
+                            .flex_none()
+                            .max_h(relative(0.5))
+                            .overflow_y_scroll()
+                            .child(body),
+                    )
+                    .child(map)
+                    .child(self.routines_body(cx))
+                    .into_any_element()
+            }
             // Machines is native, not a canvas: it never reads or renders a canvas body.
             ProjectTab::Machines => scroll("project-refined-terrain")
                 .child(self.terrain_body(cx))
                 .child(self.sharing.clone())
-                .child(self.workshop_section(&[WorkshopRoom::Terrain], cx))
-                .child(self.refined_link(
-                    "open-refined-terrain",
-                    workshop_labels::OPEN_REFINED_TERRAIN,
-                    WorkshopRoom::Terrain,
-                    cx,
-                ))
                 .into_any_element(),
             ProjectTab::Context => {
                 if self.failed && self.project.is_none() {
                     return div().child(labels::FAILED).into_any_element();
                 }
-                let mut segments = div().flex().gap_2();
-                for section in crate::project::context::Section::ALL {
-                    segments = segments.child(
-                        Button::new(section.id())
-                            .label(section.label())
-                            .outline()
-                            .small()
-                            .selected(self.context_section == section)
-                            .on_click(cx.listener(move |view, _, _, cx| view.select_context_section(section, cx))),
-                    );
-                }
+                // The view switch lives in the shown section's sidebar, under its search field.
+                let sections = crate::project::context::Section::ALL;
+                let page = cx.weak_entity();
+                let switch = LibrarySwitch {
+                    id: "project-context-switch",
+                    segments: sections.iter().map(|section| section.label()).collect(),
+                    current: sections
+                        .iter()
+                        .position(|section| *section == self.context_section)
+                        .unwrap_or_default(),
+                    on_select: Rc::new(move |index, _, cx| {
+                        if let Some(section) = sections.get(index).copied() {
+                            let _ = page.update(cx, |view, cx| view.select_context_section(section, cx));
+                        }
+                    }),
+                };
                 let content = match self.context_section {
-                    crate::project::context::Section::Workbooks => self.context_workbooks.clone().into_any_element(),
-                    crate::project::context::Section::Docs => self.context_docs.clone().into_any_element(),
+                    crate::project::context::Section::Workbooks => {
+                        self.context_workbooks
+                            .update(cx, |view, _| view.set_switch(Some(switch)));
+                        self.context_workbooks.clone().into_any_element()
+                    }
+                    crate::project::context::Section::Docs => {
+                        self.context_docs
+                            .update(cx, |view, cx| view.set_switch(switch, cx));
+                        self.context_docs.clone().into_any_element()
+                    }
                     crate::project::context::Section::Instructions => {
+                        self.context_instructions
+                            .update(cx, |view, _| view.set_switch(switch));
                         self.context_instructions.clone().into_any_element()
                     }
                 };
@@ -362,8 +367,6 @@ impl ProjectView {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .gap_3()
-                    .child(segments)
                     .child(content)
                     .into_any_element()
             }
@@ -379,47 +382,8 @@ impl ProjectView {
                 panel.into_any_element()
             }
             ProjectTab::Manage => {
-                // Manage is also where project values are edited: one quiet strip over Sonya's conversation.
-                let project_id = self.project_id.clone();
-                let records_id = self.project_id.clone();
-                let values = div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .pb_3()
-                    .mb_3()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(12.0))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(labels::PROJECT_VALUES),
-                    )
-                    .child(
-                        Button::new("manage-workspace-setup")
-                            .label(labels::SETUP_COMMAND)
-                            .outline()
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(ProjectViewEvent::ExecuteCommand(
-                                    "yach.project.workspace-setup",
-                                    CommandContext::Project(project_id.clone()),
-                                ))
-                            })),
-                    )
-                    .child(
-                        Button::new("manage-execution-records")
-                            .label(labels::RECORDS_COMMAND)
-                            .outline()
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(ProjectViewEvent::ExecuteCommand(
-                                    "yach.project.open-execution-records",
-                                    CommandContext::Project(records_id.clone()),
-                                ))
-                            })),
-                    );
-                let panel = div().flex_1().min_h_0().flex().flex_col().child(values);
+                // Manage is a focused chat: its project actions sit in the chat's own info bar.
+                let panel = div().flex_1().min_h_0().flex().flex_col();
                 let panel = if let Some(chat) = &self.manage_chat {
                     panel.child(div().flex_1().min_h_0().child(chat.clone()))
                 } else if self.manage_loading {

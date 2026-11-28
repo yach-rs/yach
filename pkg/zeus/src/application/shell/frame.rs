@@ -123,12 +123,7 @@ impl Render for YachUserInterface {
             Some(
                 Overlay::ApplicationSettings | Overlay::KeyboardShortcuts | Overlay::Myself | Overlay::Celebration,
             ) => false,
-            Some(
-                Overlay::TopbarMenu
-                | Overlay::TicketFlyover
-                | Overlay::ProjectFlyover
-                | Overlay::MyDay,
-            ) => true,
+            Some(Overlay::TopbarMenu | Overlay::TicketFlyover | Overlay::ProjectFlyover | Overlay::MyDay) => true,
         };
 
         let view = self.framed_workspace_view(window, cx);
@@ -338,6 +333,11 @@ impl YachUserInterface {
                     );
                 }
                 DashboardEvent::OpenSession(id) => self.open_session_in_chat(id, window, cx),
+                DashboardEvent::ReopenTicket(id) => crate::ticket::commands::reopen(self, id, cx),
+                DashboardEvent::ArchiveTicket(id) => {
+                    crate::ticket::commands::confirm_archive(self, id, None, window, cx)
+                }
+                DashboardEvent::CancelTicket(id) => crate::ticket::commands::confirm_cancel(self, id, window, cx),
                 DashboardEvent::OpenCommandPalette => {
                     if self.workspace == Workspace::Dashboard {
                         self.command_context = self
@@ -368,6 +368,12 @@ impl YachUserInterface {
                     self.open_project(id, window, cx);
                     if let Some(project) = &self.project_view {
                         project.update(cx, |project, cx| project.open_tab(ProjectTab::Manage, cx));
+                    }
+                }
+                ChatPageEvent::NewTicket(id) => {
+                    self.open_project(id, window, cx);
+                    if let Some(project) = &self.project_view {
+                        project.update(cx, |project, cx| project.open_new_ticket(window, cx));
                     }
                 }
                 ChatPageEvent::OpenDiscussSettings => self.open_overlay(Overlay::ApplicationSettings, window, cx),

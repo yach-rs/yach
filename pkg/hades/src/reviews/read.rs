@@ -72,18 +72,24 @@ impl ReviewsActor {
                     .unwrap_or(ReviewTaskRef::Unavailable { id: *id })
             })
             .collect();
-        let findings = branch.into_iter().flat_map(|(owner, findings)| {
-            let resolved = &resolved;
-            findings.into_iter().map(move |finding| {
-                let remediation = finding.remediation_task.map(|id| {
-                    resolved
-                        .get(&id)
-                        .cloned()
-                        .unwrap_or(ReviewTaskRef::Unavailable { id })
-                });
-                FindingDetail { finding, remediation, schema: owner.schema.clone() }
+        let findings = branch
+            .into_iter()
+            .flat_map(|(owner, findings)| {
+                let resolved = &resolved;
+                findings.into_iter().map(move |finding| {
+                    let remediation = finding.remediation_task.map(|id| {
+                        resolved
+                            .get(&id)
+                            .cloned()
+                            .unwrap_or(ReviewTaskRef::Unavailable { id })
+                    });
+                    FindingDetail {
+                        finding,
+                        remediation,
+                        schema: owner.schema.clone(),
+                    }
+                })
             })
-        })
             .collect();
         let workbooks = self
             .resolve_workbooks(&review.ticket_id, &review.workbooks)
@@ -113,9 +119,13 @@ impl ReviewsActor {
         let review = load_review(conn, id).await?;
         let (branch, _) = Self::review_branch(conn, &review).await?;
         let findings = branch.iter().flat_map(|(_, findings)| findings);
-        let states = findings.clone()
+        let states = findings
+            .clone()
             .map(|finding| finding.effective)
             .collect::<Vec<_>>();
-        Ok(ReviewSummary { resolved: resolved(&review, findings), ..summary(&review, &states) })
+        Ok(ReviewSummary {
+            resolved: resolved(&review, findings),
+            ..summary(&review, &states)
+        })
     }
 }

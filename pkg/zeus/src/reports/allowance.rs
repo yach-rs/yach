@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
 use corv::{DiscussAllowanceProjection, DiscussAllowanceWindow, DiscussAllowanceWindows, DiscussError};
 use gpui::{
-    AnyElement, Context, Div, ElementId, Hsla, IntoElement, ParentElement as _, PathBuilder, Pixels, Point, Styled as _,
-    canvas, div, point, px, relative,
+    AnyElement, Context, Div, ElementId, Hsla, IntoElement, ParentElement as _, PathBuilder, Pixels, Point,
+    Styled as _, canvas, div, point, px, relative,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Selectable as _,
@@ -12,7 +12,6 @@ use gpui_kit::component::{
     button::{Button, ButtonGroup},
 };
 
-use hades::utils::acp_registry;
 use hades::utils::error::YachError;
 use {
     crate::application::shell::services::DomainServices, crate::application::theme, crate::components::ProviderIcon,
@@ -195,8 +194,16 @@ impl AllowanceState {
         let readings = self.recent_readings(entries, now);
         let chart = self.chart;
         let switcher = ButtonGroup::new("allowance-chart")
-            .child(Button::new("allowance-chart-burn").label(labels::CHART_BURN).selected(chart == AllowanceChart::Burn))
-            .child(Button::new("allowance-chart-pace").label(labels::CHART_PACE).selected(chart == AllowanceChart::Pace))
+            .child(
+                Button::new("allowance-chart-burn")
+                    .label(labels::CHART_BURN)
+                    .selected(chart == AllowanceChart::Burn),
+            )
+            .child(
+                Button::new("allowance-chart-pace")
+                    .label(labels::CHART_PACE)
+                    .selected(chart == AllowanceChart::Pace),
+            )
             .on_click(cx.listener(|page, indices: &Vec<usize>, _, cx| {
                 page.allowance.chart = match indices.last() {
                     Some(1) => AllowanceChart::Pace,
@@ -229,7 +236,11 @@ impl AllowanceState {
                 labels::ALLOWANCES_UNAVAILABLE
             });
         }
-        balances = balances.children(readings.into_iter().map(|(entry, at)| self.provider(entry, at, now, cx)));
+        balances = balances.children(
+            readings
+                .into_iter()
+                .map(|(entry, at)| self.provider(entry, at, now, cx)),
+        );
         balances
     }
 
@@ -240,20 +251,34 @@ impl AllowanceState {
         now: DateTime<Utc>,
     ) -> Vec<(&'a DiscussAllowanceProjection, DateTime<Utc>)> {
         let cutoff = now - TimeDelta::hours(24);
-        let history = self.history.iter().flat_map(|reply| &reply.report.rows)
+        let history = self
+            .history
+            .iter()
+            .flat_map(|reply| &reply.report.rows)
             .flat_map(|row| &row.observations)
             .filter(|sample| sample.observed_at_ms >= cutoff.timestamp_millis())
             .map(|sample| &sample.projection);
         let mut readings = BTreeMap::new();
-        for entry in current.iter().chain(history).filter(|entry| !unavailable(entry)) {
+        for entry in current
+            .iter()
+            .chain(history)
+            .filter(|entry| !unavailable(entry))
+        {
             // Repeated snapshots of stale data must not move the original fetch time forward.
-            let Some(at) = entry.fetched_at.as_deref().and_then(parse_time).map(|at| at.to_utc()) else {
+            let Some(at) = entry
+                .fetched_at
+                .as_deref()
+                .and_then(parse_time)
+                .map(|at| at.to_utc())
+            else {
                 continue;
             };
             if at < cutoff {
                 continue;
             }
-            let reading = readings.entry((entry.provider.as_str(), entry.account.as_deref())).or_insert((entry, at));
+            let reading = readings
+                .entry((entry.provider.as_str(), entry.account.as_deref()))
+                .or_insert((entry, at));
             if at > reading.1 {
                 *reading = (entry, at);
             }
@@ -268,6 +293,17 @@ impl AllowanceState {
         now: DateTime<Utc>,
         cx: &mut Context<ReportsPage>,
     ) -> AnyElement {
+        let catalog = self.domains.store.models();
+        let name = entry
+            .api_provider
+            .as_deref()
+            .and_then(|id| catalog.as_ref()?.provider_name(id))
+            .unwrap_or(&entry.provider);
+        let logo = entry.api_provider.as_deref().and_then(|id| {
+            self.domains
+                .store
+                .model_logo(self.domains.roots.cache_dir(), id)
+        });
         let mut header = div()
             .flex()
             .flex_wrap()
@@ -275,12 +311,8 @@ impl AllowanceState {
             .gap_3()
             .px(px(20.0))
             .py(px(16.0))
-            .child(ProviderIcon::new(acp_registry::icon(&entry.display_provider)))
-            .child(theme::section_heading(
-                acp_registry::display_name(&entry.display_provider)
-                    .map(crate::labels::providers::provider_name)
-                    .unwrap_or_else(|| entry.display_provider.clone()),
-            ));
+            .child(ProviderIcon::new(logo))
+            .child(theme::section_heading(name.to_owned()));
         if entry.stale.is_some() {
             header = header.child(labels::STALE);
         }
@@ -305,33 +337,59 @@ impl AllowanceState {
                 card = card.child(self.window_row(entry, key, name, window, cx));
             }
         }
-        card.child(self.saved_resets_footer(entry, cx)).into_any_element()
+        card.child(self.saved_resets_footer(entry, cx))
+            .into_any_element()
     }
 
     fn saved_resets_footer(&self, entry: &DiscussAllowanceProjection, cx: &mut Context<ReportsPage>) -> Div {
-        let footer = div().border_t_1().border_color(cx.theme().border).text_color(cx.theme().muted_foreground);
-        let credits = div().flex().flex_wrap().items_center().gap(px(24.0)).children(entry.pools.iter().flatten().map(|pool| {
-            let amount = if pool.unlimited == Some(true) {
-                labels::UNLIMITED.to_owned()
-            } else {
-                match (&pool.remaining, &pool.total) {
-                    (Some(remaining), Some(total)) => labels::pool_of_total(
-                        &labels::pool_amount(remaining.minor, remaining.exponent, &remaining.unit),
-                        &labels::pool_amount(total.minor, total.exponent, &total.unit),
-                    ),
-                    (Some(amount), None) => labels::pool_amount(amount.minor, amount.exponent, &amount.unit),
-                    _ => labels::UNAVAILABLE.to_owned(),
-                }
-            };
-            div()
+        let footer = div()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .text_color(cx.theme().muted_foreground);
+        let credits = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(24.0))
+            .children(entry.pools.iter().flatten().map(|pool| {
+                let amount = if pool.unlimited == Some(true) {
+                    labels::UNLIMITED.to_owned()
+                } else {
+                    match (&pool.remaining, &pool.total) {
+                        (Some(remaining), Some(total)) => labels::pool_of_total(
+                            &labels::pool_amount(remaining.minor, remaining.exponent, &remaining.unit),
+                            &labels::pool_amount(total.minor, total.exponent, &total.unit),
+                        ),
+                        (Some(amount), None) => labels::pool_amount(amount.minor, amount.exponent, &amount.unit),
+                        _ => labels::UNAVAILABLE.to_owned(),
+                    }
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(labels::prepaid_credits(&amount))
+                    .children(
+                        pool.expires_at
+                            .as_deref()
+                            .and_then(parse_time)
+                            .map(|at| labels::expires(&at)),
+                    )
+            }));
+        let Some(saved) = entry
+            .saved_resets
+            .as_ref()
+            .filter(|saved| saved.available_count > 0)
+        else {
+            return footer
+                .px(px(20.0))
+                .py(px(12.0))
                 .flex()
+                .flex_wrap()
                 .items_center()
-                .gap_2()
-                .child(labels::prepaid_credits(&amount))
-                .children(pool.expires_at.as_deref().and_then(parse_time).map(|at| labels::expires(&at)))
-        }));
-        let Some(saved) = entry.saved_resets.as_ref().filter(|saved| saved.available_count > 0) else {
-            return footer.px(px(20.0)).py(px(12.0)).flex().flex_wrap().items_center().gap(px(24.0)).child(labels::NO_SAVED_RESETS).child(credits);
+                .gap(px(24.0))
+                .child(labels::NO_SAVED_RESETS)
+                .child(credits);
         };
         let key = (entry.provider.clone(), entry.account.clone());
         let open = self.expanded_resets.contains(&key);
@@ -343,14 +401,20 @@ impl AllowanceState {
             .filter_map(|value| parse_time(value))
             .collect();
         expiries.sort_unstable();
-        let missing = saved.available_count.saturating_sub(u32::try_from(expiries.len()).unwrap_or(u32::MAX));
+        let missing = saved
+            .available_count
+            .saturating_sub(u32::try_from(expiries.len()).unwrap_or(u32::MAX));
         let dates = div()
             .flex()
             .flex_col()
             .gap_1()
             .children(expiries.iter().map(labels::expires))
             .children((missing > 0).then(|| labels::missing_reset_expiries(missing)));
-        let soonest = saved.soonest_expires_at.as_deref().and_then(parse_time).or_else(|| expiries.first().copied());
+        let soonest = saved
+            .soonest_expires_at
+            .as_deref()
+            .and_then(parse_time)
+            .or_else(|| expiries.first().copied());
         let heading = div()
             .flex()
             .flex_wrap()
@@ -402,18 +466,28 @@ impl AllowanceState {
                     .flex()
                     .items_end()
                     .gap_2()
-                    .child(div().text_size(px(24.0)).child(theme::mono_text(labels::percent_used(window.used_percent))))
-                    .child(div().text_color(cx.theme().muted_foreground).child(labels::USED)),
+                    .child(
+                        div()
+                            .text_size(px(24.0))
+                            .child(theme::mono_text(labels::percent_used(window.used_percent))),
+                    )
+                    .child(
+                        div()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(labels::USED),
+                    ),
             )
-            .children(
-                window
-                    .resets_at
-                    .as_deref()
-                    .and_then(parse_time)
-                    .map(|at| div().text_color(cx.theme().muted_foreground).child(labels::reset_moment(&at))),
-            );
+            .children(window.resets_at.as_deref().and_then(parse_time).map(|at| {
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(labels::reset_moment(&at))
+            }));
         if window.used_percent >= 100.0 {
-            figures = figures.child(div().text_color(cx.theme().warning).child(labels::LIMIT_REACHED));
+            figures = figures.child(
+                div()
+                    .text_color(cx.theme().warning)
+                    .child(labels::LIMIT_REACHED),
+            );
         }
         div()
             .flex()
@@ -447,8 +521,15 @@ impl AllowanceState {
         key: WindowKey<'_>,
         window: &DiscussAllowanceWindow,
     ) -> Option<Trend> {
-        let reset = window.resets_at.as_deref().and_then(parse_time)?.timestamp_millis();
-        let duration = window.window_minutes?.checked_mul(60_000).filter(|duration| *duration > 0)?;
+        let reset = window
+            .resets_at
+            .as_deref()
+            .and_then(parse_time)?
+            .timestamp_millis();
+        let duration = window
+            .window_minutes?
+            .checked_mul(60_000)
+            .filter(|duration| *duration > 0)?;
         let start = reset.checked_sub(duration)?;
         // A sample belongs to this window only when it reported the same reset; earlier windows' levels would
         // otherwise draw a spike at the start.
@@ -476,7 +557,11 @@ impl AllowanceState {
             })
             .filter(|(at, percent)| (start..=reset).contains(at) && percent.is_finite())
             .collect::<Vec<_>>();
-        let used = if window.used_percent.is_finite() { window.used_percent.clamp(0.0, 100.0) } else { 0.0 };
+        let used = if window.used_percent.is_finite() {
+            window.used_percent.clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
         let now = Utc::now().timestamp_millis().clamp(start, reset);
         if samples.iter().all(|sample| sample.0 < now) {
             samples.push((now, used));
@@ -484,7 +569,14 @@ impl AllowanceState {
         samples.sort_by_key(|sample| sample.0);
         let elapsed = (now - start) as f64 / duration as f64;
         let projected = if elapsed > 0.0 { used / elapsed } else { 0.0 };
-        Some(Trend { start, reset, samples, elapsed, used, projected })
+        Some(Trend {
+            start,
+            reset,
+            samples,
+            elapsed,
+            used,
+            projected,
+        })
     }
 
     /// Option A: filled use up to now, the even-pace diagonal, a dashed projection to the reset and the 100% line.
@@ -503,56 +595,74 @@ impl AllowanceState {
             (1.0, (trend.projected / 100.0).clamp(0.0, 1.0) as f32)
         };
         let hot = trend.projected > 100.0 && trend.elapsed >= 0.1;
-        canvas(|_, _, _| (), move |bounds, (), window, _| {
-            let at = |(x, y): (f32, f32)| {
-                point(bounds.left() + bounds.size.width * x, bounds.bottom() - px(4.0) - (bounds.size.height - px(8.0)) * y)
-            };
-            let mut lines = PathBuilder::stroke(px(1.0));
-            dashes(&mut lines, at((0.0, 1.0)), at((1.0, 1.0)), bounds.size.width);
-            lines.move_to(at((0.0, 0.0)));
-            lines.line_to(at((1.0, 1.0)));
-            if let Ok(path) = lines.build() {
-                window.paint_path(path, guide);
-            }
-            if let (Some(first), Some(last)) = (points.first(), points.last()) {
-                let mut area = PathBuilder::fill();
-                area.move_to(at((first.0, 0.0)));
-                for sample in &points {
-                    area.line_to(at(*sample));
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                let at = |(x, y): (f32, f32)| {
+                    point(
+                        bounds.left() + bounds.size.width * x,
+                        bounds.bottom() - px(4.0) - (bounds.size.height - px(8.0)) * y,
+                    )
+                };
+                let mut lines = PathBuilder::stroke(px(1.0));
+                dashes(&mut lines, at((0.0, 1.0)), at((1.0, 1.0)), bounds.size.width);
+                lines.move_to(at((0.0, 0.0)));
+                lines.line_to(at((1.0, 1.0)));
+                if let Ok(path) = lines.build() {
+                    window.paint_path(path, guide);
                 }
-                area.line_to(at((last.0, 0.0)));
-                area.close();
-                if let Ok(path) = area.build() {
-                    window.paint_path(path, colour.opacity(0.28));
+                if let (Some(first), Some(last)) = (points.first(), points.last()) {
+                    let mut area = PathBuilder::fill();
+                    area.move_to(at((first.0, 0.0)));
+                    for sample in &points {
+                        area.line_to(at(*sample));
+                    }
+                    area.line_to(at((last.0, 0.0)));
+                    area.close();
+                    if let Ok(path) = area.build() {
+                        window.paint_path(path, colour.opacity(0.28));
+                    }
+                    let mut line = PathBuilder::stroke(px(2.0));
+                    line.move_to(at(*first));
+                    for sample in &points[1..] {
+                        line.line_to(at(*sample));
+                    }
+                    if let Ok(path) = line.build() {
+                        window.paint_path(path, colour);
+                    }
                 }
-                let mut line = PathBuilder::stroke(px(2.0));
-                line.move_to(at(*first));
-                for sample in &points[1..] {
-                    line.line_to(at(*sample));
-                }
-                if let Ok(path) = line.build() {
+                let mut projection = PathBuilder::stroke(px(1.5));
+                dashes(
+                    &mut projection,
+                    at(now),
+                    at(end),
+                    bounds.size.width * (end.0 - now.0).max(0.0),
+                );
+                if let Ok(path) = projection.build() {
                     window.paint_path(path, colour);
                 }
-            }
-            let mut projection = PathBuilder::stroke(px(1.5));
-            dashes(&mut projection, at(now), at(end), bounds.size.width * (end.0 - now.0).max(0.0));
-            if let Ok(path) = projection.build() {
-                window.paint_path(path, colour);
-            }
-            for (centre, radius) in [(now, 4.0), (end, 3.5)].into_iter().take(if hot { 2 } else { 1 }) {
-                let mut dot = PathBuilder::fill();
-                let centre = at(centre);
-                for step in 0..12 {
-                    let angle = step as f32 * std::f32::consts::TAU / 12.0;
-                    let corner = point(centre.x + px(radius * angle.cos()), centre.y + px(radius * angle.sin()));
-                    if step == 0 { dot.move_to(corner) } else { dot.line_to(corner) }
+                for (centre, radius) in [(now, 4.0), (end, 3.5)]
+                    .into_iter()
+                    .take(if hot { 2 } else { 1 })
+                {
+                    let mut dot = PathBuilder::fill();
+                    let centre = at(centre);
+                    for step in 0..12 {
+                        let angle = step as f32 * std::f32::consts::TAU / 12.0;
+                        let corner = point(centre.x + px(radius * angle.cos()), centre.y + px(radius * angle.sin()));
+                        if step == 0 {
+                            dot.move_to(corner)
+                        } else {
+                            dot.line_to(corner)
+                        }
+                    }
+                    dot.close();
+                    if let Ok(path) = dot.build() {
+                        window.paint_path(path, colour);
+                    }
                 }
-                dot.close();
-                if let Ok(path) = dot.build() {
-                    window.paint_path(path, colour);
-                }
-            }
-        })
+            },
+        )
         .w_full()
         .h(px(64.0))
         .into_any_element()
@@ -569,8 +679,26 @@ impl AllowanceState {
             .h(px(14.0))
             .rounded_full()
             .bg(theme.border)
-            .child(div().absolute().left_0().top_0().h_full().w(fraction(trend.projected)).rounded_full().bg(colour.opacity(0.35)))
-            .child(div().absolute().left_0().top_0().h_full().w(fraction(trend.used)).rounded_full().bg(colour))
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .h_full()
+                    .w(fraction(trend.projected))
+                    .rounded_full()
+                    .bg(colour.opacity(0.35)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .h_full()
+                    .w(fraction(trend.used))
+                    .rounded_full()
+                    .bg(colour),
+            )
             .child(
                 div()
                     .absolute()
@@ -580,20 +708,16 @@ impl AllowanceState {
                     .h(px(20.0))
                     .bg(theme.foreground),
             );
-        let pace = div()
-            .relative()
-            .w_full()
-            .h(px(20.0))
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left(relative(trend.elapsed.clamp(0.0, 1.0) as f32))
-                    .ml(px(6.0))
-                    .text_size(px(12.0))
-                    .text_color(theme.muted_foreground)
-                    .child(labels::PACE),
-            );
+        let pace = div().relative().w_full().h(px(20.0)).child(
+            div()
+                .absolute()
+                .top_0()
+                .left(relative(trend.elapsed.clamp(0.0, 1.0) as f32))
+                .ml(px(6.0))
+                .text_size(px(12.0))
+                .text_color(theme.muted_foreground)
+                .child(labels::PACE),
+        );
         let days = ((trend.reset - trend.start) / 86_400_000).clamp(0, 31) as usize;
         let mut daily = vec![None::<f64>; days];
         for (at, used) in &trend.samples {
@@ -612,17 +736,33 @@ impl AllowanceState {
                 })
             })
             .collect();
-        let peak = increments.iter().flatten().fold(0.0_f64, |peak, value| peak.max(*value));
+        let peak = increments
+            .iter()
+            .flatten()
+            .fold(0.0_f64, |peak, value| peak.max(*value));
         let histogram = (days > 1).then(|| {
-            div().mt(px(8.0)).h(px(20.0)).flex().items_end().gap(px(4.0)).children(increments.iter().map(|increment| {
-                let height = match increment {
-                    Some(value) if peak > 0.0 => (20.0 * value / peak).max(2.0) as f32,
-                    _ => 0.0,
-                };
-                div().w(px(12.0)).h(px(height)).bg(colour.opacity(0.5))
-            }))
+            div()
+                .mt(px(8.0))
+                .h(px(20.0))
+                .flex()
+                .items_end()
+                .gap(px(4.0))
+                .children(increments.iter().map(|increment| {
+                    let height = match increment {
+                        Some(value) if peak > 0.0 => (20.0 * value / peak).max(2.0) as f32,
+                        _ => 0.0,
+                    };
+                    div().w(px(12.0)).h(px(height)).bg(colour.opacity(0.5))
+                }))
         });
-        div().w_full().flex().flex_col().child(pace).child(track).children(histogram).into_any_element()
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(pace)
+            .child(track)
+            .children(histogram)
+            .into_any_element()
     }
 }
 
@@ -724,4 +864,3 @@ fn source_message(state: &SourceState) -> Option<String> {
         SourceState::Ready => None,
     }
 }
-

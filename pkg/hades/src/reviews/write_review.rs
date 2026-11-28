@@ -34,10 +34,14 @@ impl ReviewsActor {
         parent_of: Vec<ReviewId>,
         binding: ReviewBinding,
     ) -> Result<Review, ReviewError> {
-        self.create_review_with_schema(ticket_id, request, tasks, workbooks, parent_of, binding, None, None).await
+        self.create_review_with_schema(ticket_id, request, tasks, workbooks, parent_of, binding, None, None)
+            .await
     }
 
-    #[expect(clippy::too_many_arguments, reason = "The review request carries independent references and a verified binding")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The review request carries independent references and a verified binding"
+    )]
     pub(super) async fn create_review_with_schema(
         &self,
         ticket_id: TicketId,
@@ -58,7 +62,12 @@ impl ReviewsActor {
         let mut conn = self.connection().await?;
         let tx = Self::begin_write(&mut conn).await?;
         Self::guard_ticket(&tx, ticket_id.clone()).await?;
-        let mut stages = tx.query(STAGE_DEFINITION, (ticket_id.0.as_str(), i64::from(binding.stage_number))).await?;
+        let mut stages = tx
+            .query(
+                STAGE_DEFINITION,
+                (ticket_id.0.as_str(), i64::from(binding.stage_number)),
+            )
+            .await?;
         let default_schema = match stages.next().await? {
             Some(row) => match serde_json::from_str::<SequenceDefinition>(&row.get::<String>(0)?)? {
                 SequenceDefinition::Stage { stage } => stage.review_schema_id,
@@ -230,7 +239,11 @@ async fn load_ids(conn: &Connection, id: &ReviewId, sql: &'static str) -> Result
 }
 
 pub(super) async fn child_ids(conn: &Connection, id: ReviewId) -> Result<Vec<ReviewId>, ReviewError> {
-    Ok(load_ids(conn, &id, CHILDREN).await?.into_iter().map(ReviewId).collect())
+    Ok(load_ids(conn, &id, CHILDREN)
+        .await?
+        .into_iter()
+        .map(ReviewId)
+        .collect())
 }
 
 /// A finding can be adjudicated only in its pending root, after every hop has deferred.
@@ -267,11 +280,23 @@ pub(super) async fn load_review(conn: &Connection, id: &ReviewId) -> Result<Revi
     let requested_at = row.get(3)?;
     let finalized_at = row.get(4)?;
     let stage_number: Option<i64> = row.get(5)?;
-    let stage_number = stage_number.map(u32::try_from).transpose().map_err(|_| ReviewError::BindingMismatch)?;
-    let schema = row.get::<Option<String>>(6)?.as_deref().map(serde_json::from_str).transpose()?;
+    let stage_number = stage_number
+        .map(u32::try_from)
+        .transpose()
+        .map_err(|_| ReviewError::BindingMismatch)?;
+    let schema = row
+        .get::<Option<String>>(6)?
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?;
     let task_schema_revision = row.get(7)?;
-    let child_of = row.get::<Option<String>>(8)?.as_deref()
-        .map(Uuid::parse_str).transpose().map_err(|_| ReviewError::ParentInvalid)?.map(ReviewId);
+    let child_of = row
+        .get::<Option<String>>(8)?
+        .as_deref()
+        .map(Uuid::parse_str)
+        .transpose()
+        .map_err(|_| ReviewError::ParentInvalid)?
+        .map(ReviewId);
     if row.get::<Option<i64>>(9)?.is_some() {
         result = ReviewResult::DeferredToParent;
     }

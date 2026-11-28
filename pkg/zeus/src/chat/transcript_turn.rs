@@ -49,19 +49,32 @@ impl TranscriptView<'_> {
                 .to_owned()
         };
         // The header gives way before the actions: its metrics truncate rather than run under the buttons.
-        let mut head = div().flex().flex_1().items_center().gap_2().min_w_0().overflow_hidden().child(
-            div()
-                .flex_none()
-                .text_size(px(13.0))
-                .font_weight(FontWeight::MEDIUM)
-                .child(name),
-        );
+        let mut head = div()
+            .flex()
+            .flex_1()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .overflow_hidden()
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(name),
+            );
         if let Some(time) = turn
             .at_ms
             .map(labels::turn_time)
             .filter(|time| !time.is_empty())
         {
-            head = head.child(div().flex_none().text_size(px(12.0)).text_color(muted).child(time));
+            head = head.child(
+                div()
+                    .flex_none()
+                    .text_size(px(12.0))
+                    .text_color(muted)
+                    .child(time),
+            );
         }
         if assistant {
             head = head.children(match &turn.lifecycle {
@@ -234,9 +247,12 @@ impl TranscriptView<'_> {
                 &code_block_markdown(language.as_deref(), source),
                 AssistantLineBreaks::Standard,
             ),
-            MessagePart::Table { headers, rows } => {
-                self.markdown(turn, index, &table_markdown(headers, rows), AssistantLineBreaks::Standard)
-            }
+            MessagePart::Table { headers, rows } => self.markdown(
+                turn,
+                index,
+                &table_markdown(headers, rows),
+                AssistantLineBreaks::Standard,
+            ),
             MessagePart::Image { mime_type, data, uri } => render_image(
                 &turn.identity,
                 index,
@@ -438,13 +454,7 @@ impl TranscriptView<'_> {
         )
     }
 
-    fn markdown(
-        &self,
-        turn: &Turn,
-        part_index: usize,
-        markdown: &str,
-        line_breaks: AssistantLineBreaks,
-    ) -> AnyElement {
+    fn markdown(&self, turn: &Turn, part_index: usize, markdown: &str, line_breaks: AssistantLineBreaks) -> AnyElement {
         let markdown = if turn.speaker == Speaker::Assistant {
             strip_section_markers(markdown)
         } else {

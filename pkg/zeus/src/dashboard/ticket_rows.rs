@@ -1,31 +1,21 @@
-use std::sync::Arc;
+use std::rc::Rc;
 
-use aves::flow::FlowExecutionId;
-use gpui::prelude::FluentBuilder as _;
-use gpui::{
-    Context, Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px,
-};
-use gpui_kit::component::{ActiveTheme as _, button::ButtonVariants as _};
+use gpui::{AppContext as _, Context, Div, IntoElement, ParentElement as _, Styled as _, Window, div, px};
+use gpui_kit::component::ActiveTheme as _;
 
 use super::page::{Dashboard, DashboardEvent};
 use crate::components::frame::cycled;
-use crate::components::marks::{compact_track, ticket_dot};
+use crate::components::ticket_row::{RowAction, RowParts, approve_current_stage, start_current_stage, ticket_row};
 use crate::project::workspace_setup;
-use hades::gate::GateEvaluation;
-use hades::ticket::{
-    ApproveStageInput, CurrentFactKind, EntryStatus, LaunchCurrentStageInput, ProjectId, TicketError, TicketId,
-    TicketReadView, TicketState, dispatch_launch_current_stage,
-};
+use crate::ticket::{ContinueIn, WorkLocation};
+use hades::ticket::{CurrentFactKind, ProjectId, TicketError, TicketId, TicketReadView, TicketState};
 use hermes::merge_ticket_order;
-use {
-    crate::components::Button, crate::components::layout::section_header, crate::labels::dashboard as labels,
-    crate::labels::project_view as project_labels, crate::ticket::commands::gate_controls,
-    crate::ticket::commands::stage_run,
-};
+use {crate::components::layout::section_header, crate::labels::dashboard as labels};
 
 pub(crate) struct TicketRow {
     pub(crate) view: TicketReadView,
+    /// Where the current phase's work lives, for the row's Continue in.
+    pub(crate) location: Option<WorkLocation>,
 }
 
 impl Dashboard {
@@ -71,7 +61,12 @@ impl Dashboard {
             (false, labels::IN_FLIGHT, labels::IN_FLIGHT_EMPTY),
         ] {
             if compact_empty && !needs_you {
-                groups = groups.child(div().text_size(px(12.0)).text_color(cx.theme().muted_foreground).child(empty));
+                groups = groups.child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(empty),
+                );
                 continue;
             }
             groups = groups.child(div().mt(px(24.0)).child(section_header(title, cx)));
@@ -161,11 +156,7 @@ impl Dashboard {
             return;
         };
         self.row_errors.remove(&id);
-        let ticket = id.clone();
-        let requests = domains.requests.clone();
-        let task = domains.runtime.spawn(async move {
-            dispatch_launch_current_stage(&requests, LaunchCurrentStageInput { ticket_id: ticket }).await
-        });
+        let task = start_current_stage(domains.clone(), id.clone());
         cx.spawn_in(window, async move |weak, cx| {
             let result = task.await;
             let _ = weak.update_in(cx, |this, window, cx| {
@@ -185,55 +176,15 @@ impl Dashboard {
         .detach();
     }
 
-    fn approve_row(
-        &mut self,
-        id: TicketId,
-        project: ProjectId,
-        stage: u32,
-        execution: Option<FlowExecutionId>,
-        cx: &mut Context<Self>,
-    ) {
+    fn approve_row(&mut self, view: &TicketReadView, cx: &mut Context<Self>) {
+        let id = view.ticket.id.clone();
         let Some(domains) = self.domains.clone() else {
             self.row_errors.insert(id, labels::APPROVE_FAILED);
             cx.notify();
             return;
         };
         self.row_errors.remove(&id);
-        let ticket = id.clone();
-        let runtime = domains.runtime.clone();
-        let task = runtime.spawn(async move {
-            // A fresh read: the approval must not rest on a held ticket.
-            let detail = domains
-                .store
-                .fresh_ticket_detail(&ticket)
-                .await
-                .map_err(|_| ())?;
-            let controls = gate_controls(&detail);
-            let current = detail
-                .view
-                .ticket
-                .entries
-                .iter()
-                .find(|entry| entry.stage_number == stage);
-            if detail.view.ticket.project_id != project
-                || !controls.approve_enabled
-                || controls.stage_number != stage
-                || current.and_then(|entry| entry.execution_id) != execution
-            {
-                return Err(());
-            }
-            let run = stage_run(current.ok_or(())?).ok_or(())?;
-            domains
-                .ticket
-                .approve_stage(ApproveStageInput {
-                    ticket_id: ticket,
-                    stage_number: stage,
-                    run,
-                })
-                .await
-                .map_err(|_| ())?;
-            Ok::<(), ()>(())
-        });
+        let task = approve_current_stage(domains, view);
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |this, cx| {
@@ -247,144 +198,65 @@ impl Dashboard {
         .detach();
     }
 
-    fn row_action(&self, view: &TicketReadView, cx: &mut Context<Self>) -> Button {
-        let current = view
-            .ticket
-            .entries
-            .iter()
-            .position(|entry| entry.stage_number == view.ticket.current_stage);
-        let entry = current.and_then(|index| view.ticket.entries.get(index));
-        let gate = current
-            .and_then(|index| view.gates.get(index))
-            .and_then(Option::as_ref);
-        let decision = matches!(view.current_fact.kind, CurrentFactKind::DecisionDue);
-        let approval = decision && gate.is_some_and(|gate| gate.state == Some(GateEvaluation::WaitingForApproval));
-        let blocked = decision && gate.is_some_and(|gate| gate.state == Some(GateEvaluation::Blocked));
-        let failure = matches!(view.current_fact.kind, CurrentFactKind::Failure);
-        let setup = view.ticket.setup_approval_due();
-        let session = entry.and_then(|entry| entry.session_id);
-        let start = matches!(view.ticket.state, TicketState::Active)
-            && entry.is_some_and(|entry| entry.status == EntryStatus::Upcoming && entry.execution_id.is_none());
-        let label = if setup {
-            project_labels::SETUP_APPROVE_SETUP
-        } else if approval {
-            labels::APPROVE
-        } else if blocked {
-            labels::GIVE_DIRECTION
-        } else if failure {
-            labels::INSPECT
-        } else if session.is_some() {
-            labels::OPEN_CHAT
-        } else if start {
-            labels::START
-        } else {
-            labels::INSPECT
-        };
+    /// Gives every row with a work location its Continue in control, and clears the others.
+    pub(super) fn sync_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(domains) = self.domains.clone() else { return };
+        for row in self.tickets.iter().flatten() {
+            let id = &row.view.ticket.id;
+            if let Some(location) = &row.location {
+                if !self.controls.contains_key(id) {
+                    let domains = domains.clone();
+                    self.controls
+                        .insert(id.clone(), cx.new(|cx| ContinueIn::new(domains, window, cx)));
+                }
+                if let Some(control) = self.controls.get(id) {
+                    control.update(cx, |control, _| control.set_location(Some(location.clone())));
+                }
+            } else if let Some(control) = self.controls.get(id) {
+                control.update(cx, |control, _| control.set_location(None));
+            }
+        }
+    }
+
+    /// Carries out a shared row's action for the ticket `view` shows.
+    fn row_action(&mut self, view: &TicketReadView, action: &RowAction, window: &mut Window, cx: &mut Context<Self>) {
         let id = view.ticket.id.clone();
         let project = view.ticket.project_id.clone();
-        let stage = view.ticket.current_stage;
-        let execution = entry.and_then(|entry| entry.execution_id);
-        let mut button = Button::new(ElementId::NamedChild(Arc::new(id.0.clone().into()), "action".into()))
-            .label(label)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                if setup {
-                    if let Some(domains) = this.domains.clone() {
-                        workspace_setup::open(window, cx, domains, project.clone(), Some(id.clone()));
-                    }
-                } else if approval {
-                    this.approve_row(id.clone(), project.clone(), stage, execution, cx);
-                } else if blocked || failure {
-                    cx.emit(DashboardEvent::OpenTicket(id.clone()));
-                } else if let Some(session) = session {
-                    cx.emit(DashboardEvent::OpenSession(session));
-                } else if start {
-                    this.start_row(id.clone(), project.clone(), window, cx);
-                } else {
-                    cx.emit(DashboardEvent::OpenTicket(id.clone()));
+        match action {
+            RowAction::ApproveSetup => {
+                if let Some(domains) = self.domains.clone() {
+                    workspace_setup::open(window, cx, domains, project, Some(id));
                 }
-            }));
-        button = if approval || setup {
-            button.primary()
-        } else {
-            button.outline()
-        };
-        button
+            }
+            RowAction::Approve => self.approve_row(view, cx),
+            RowAction::GiveDirection | RowAction::Inspect => {
+                cx.emit(DashboardEvent::OpenTicket(id))
+            }
+            RowAction::Start => self.start_row(id, project, window, cx),
+            RowAction::OpenTicket => cx.emit(DashboardEvent::OpenTicketPage(id)),
+            RowAction::OpenChat(session) => cx.emit(DashboardEvent::OpenSession(*session)),
+            RowAction::Reopen => cx.emit(DashboardEvent::ReopenTicket(id)),
+            RowAction::Archive => cx.emit(DashboardEvent::ArchiveTicket(id)),
+            RowAction::Cancel => cx.emit(DashboardEvent::CancelTicket(id)),
+        }
     }
 
     fn ticket_line(&self, view: &TicketReadView, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = view.ticket.id.clone();
-        let dot = ticket_dot(view, cx);
-        let open = id.clone();
-        let page = id.clone();
-        let error = self.row_errors.get(&id).copied();
-        let selector = id.0.clone();
-        div()
-            .id(ElementId::NamedChild(Arc::new(id.0.clone().into()), "row".into()))
-            .debug_selector(move || selector)
-            .flex()
-            .items_center()
-            .gap(px(14.0))
-            .h(px(50.0))
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .when(self.selected_ticket.as_ref() == Some(&id), |row| {
-                row.bg(cx.theme().secondary)
-            })
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(DashboardEvent::OpenTicket(open.clone()))))
-            .child(dot)
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(view.ticket.title.clone()),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_shrink_0()
-                    .max_w(px(240.0))
-                    .truncate()
-                    .text_size(px(12.0))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(crate::labels::ticket::current_fact(
-                        view.current_fact.text,
-                        view.current_fact.instruction_uncertain,
-                    )),
-            )
-            .children(error.map(|error| {
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(12.0))
-                    .text_color(cx.theme().danger)
-                    .child(error)
-            }))
-            .child(div().flex_1().min_w_0())
-            .child(compact_track(view, cx))
-            .child(
-                div()
-                    .w(px(120.0))
-                    .flex_shrink_0()
-                    .flex()
-                    .justify_end()
-                    .child(self.row_action(view, cx)),
-            )
-            .child(
-                div()
-                    .w(px(112.0))
-                    .flex_shrink_0()
-                    .flex()
-                    .justify_end()
-                    .child(
-                        Button::new(ElementId::NamedChild(Arc::new(id.0.clone().into()), "open-page".into()))
-                            .outline()
-                            .label(labels::OPEN_TICKET)
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.stop_propagation();
-                                cx.emit(DashboardEvent::OpenTicketPage(page.clone()));
-                            })),
-                    ),
-            )
+        let shown = view.clone();
+        let handler = cx.listener(move |this, action: &RowAction, window, cx| {
+            this.row_action(&shown, action, window, cx);
+        });
+        ticket_row(
+            view,
+            RowParts {
+                grip: None,
+                selected: self.selected_ticket.as_ref() == Some(&id),
+                error: self.row_errors.get(&id).copied(),
+                continue_in: self.controls.get(&id).cloned(),
+            },
+            Rc::new(handler),
+            cx,
+        )
     }
 }

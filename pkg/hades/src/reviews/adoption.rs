@@ -13,14 +13,19 @@ const TASKS: &str = include_str!("queries/adopted_tasks.sql");
 
 impl ReviewsActor {
     pub(super) async fn adopt_finding(
-        &self, id: ReviewId, finding_id: FindingId, binding: ReviewBinding,
+        &self,
+        id: ReviewId,
+        finding_id: FindingId,
+        binding: ReviewBinding,
     ) -> Result<Review, ReviewError> {
         let mut conn = self.connection().await?;
         let tx = Self::begin_write(&mut conn).await?;
         let root = Self::adoption_root(&tx, id, &binding).await?;
         let (_, source) = load_finding(&tx, &finding_id).await?;
         require_deferred_descendant(&tx, source, id).await?;
-        let changed = tx.execute(ADOPT_FINDING, (id.0.to_string(), finding_id.0.to_string())).await?;
+        let changed = tx
+            .execute(ADOPT_FINDING, (id.0.to_string(), finding_id.0.to_string()))
+            .await?;
         tx.commit().await?;
         if changed != 0 {
             self.broadcast_changed(root.ticket_id.clone()).await;
@@ -29,7 +34,12 @@ impl ReviewsActor {
     }
 
     pub(super) async fn adopt_task(
-        &self, id: ReviewId, source_id: FindingId, index: u32, target_id: FindingId, binding: ReviewBinding,
+        &self,
+        id: ReviewId,
+        source_id: FindingId,
+        index: u32,
+        target_id: FindingId,
+        binding: ReviewBinding,
     ) -> Result<Review, ReviewError> {
         let mut conn = self.connection().await?;
         let tx = Self::begin_write(&mut conn).await?;
@@ -40,24 +50,49 @@ impl ReviewsActor {
         if target.id != id && !adopted_findings(&tx, id).await?.contains(&target_id) {
             return Err(ReviewError::InvalidAdoption);
         }
-        if let Some(existing) = adopted_tasks(&tx, id).await?.into_iter().find(|task| {
-            task.source_finding_id == source_id && task.source_index == index
-        }) {
-            return if existing.target_finding_id == target_id { Ok(root) } else { Err(ReviewError::InvalidAdoption) };
+        if let Some(existing) = adopted_tasks(&tx, id)
+            .await?
+            .into_iter()
+            .find(|task| task.source_finding_id == source_id && task.source_index == index)
+        {
+            return if existing.target_finding_id == target_id {
+                Ok(root)
+            } else {
+                Err(ReviewError::InvalidAdoption)
+            };
         }
-        let task = source_finding.tasks.get(index as usize).ok_or(ReviewError::InvalidAdoption)?;
-        let schema = root.schema.as_ref().and_then(|schema| schema.task_schema_id)
-            .zip(root.task_schema_revision).ok_or(ReviewError::TaskSchemaRequired)?;
+        let task = source_finding
+            .tasks
+            .get(index as usize)
+            .ok_or(ReviewError::InvalidAdoption)?;
+        let schema = root
+            .schema
+            .as_ref()
+            .and_then(|schema| schema.task_schema_id)
+            .zip(root.task_schema_revision)
+            .ok_or(ReviewError::TaskSchemaRequired)?;
         crate::tasks::validate_review_task(&tx, schema.0, schema.1, &task.title, &task.payload).await?;
-        tx.execute(ADOPT_TASK, (
-            id.0.to_string(), source_id.0.to_string(), i64::from(index), target_id.0.to_string(), serde_json::to_string(task)?,
-        )).await?;
+        tx.execute(
+            ADOPT_TASK,
+            (
+                id.0.to_string(),
+                source_id.0.to_string(),
+                i64::from(index),
+                target_id.0.to_string(),
+                serde_json::to_string(task)?,
+            ),
+        )
+        .await?;
         tx.commit().await?;
         self.broadcast_changed(root.ticket_id.clone()).await;
         Ok(root)
     }
 
-    async fn adoption_root(conn: &Transaction<'_>, id: ReviewId, binding: &ReviewBinding) -> Result<Review, ReviewError> {
+    async fn adoption_root(
+        conn: &Transaction<'_>,
+        id: ReviewId,
+        binding: &ReviewBinding,
+    ) -> Result<Review, ReviewError> {
         let root = load_review(conn, &id).await?;
         Self::check_binding(Some(binding), &root)?;
         require_pending(&root)?;

@@ -66,6 +66,10 @@ use super::messages::{
 };
 use super::messages::{ProjectPrivilegedSetProjectVaultRoot, ProjectVaultRootSetOutput, SetProjectVaultRootInput};
 use super::messages::{ProjectPrivilegedStartRuntime, RuntimeStartedOutput, StartRuntimeInput};
+use super::messages::{
+    BranchChangedOutput, CheckOutBranchInput, CreateBranchInput, DeleteBranchInput, ProjectPrivilegedCheckOutBranch,
+    ProjectPrivilegedCreateBranch, ProjectPrivilegedDeleteBranch,
+};
 use super::types::ProjectError;
 
 /// Marker for Yach's project and handed-over repository domain.
@@ -110,6 +114,9 @@ aves::domain! {
         SetProjectVaultRoot => ProjectVaultRootSet,
         PromoteVaultNote => VaultNotePromoted,
         UnbindProject => ProjectBindingChanged,
+        CheckOutBranch => BranchChanged,
+        CreateBranch => BranchChanged,
+        DeleteBranch => BranchChanged,
         ApproveWorkspaceSetupCommand => WorkspaceSetupApproved,
         ValidateProjectRoot => ProjectRootValidated,
         SaveWorkspaceIntent => WorkspaceIntentSaved,

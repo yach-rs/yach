@@ -8,38 +8,20 @@ pub(crate) const CONTEXT_UNAVAILABLE: &str = "Context is unavailable without a l
 pub(crate) const INSTRUCTIONS_EMPTY: &str = "No rule files found.";
 pub(crate) const CONTEXT_FAILED: &str = "Context could not be loaded.";
 pub(crate) const TRUNCATED: &str = "Some content is not shown.";
-pub(crate) const RULE_FILES: &str = "Rule files";
-pub(crate) const RULE_FILES_DESCRIPTION: &str = "Rule files are distinct from pullable vault documents.";
-pub(crate) const PREVIEW: &str = "Preview — files that apply to this folder (estimate)";
-pub(crate) const PREVIEW_BUTTON: &str = "Preview folder";
-pub(crate) const SHOW_INVENTORY: &str = "Show rule-file inventory";
-pub(crate) const FOLDER_HINT: &str = "Project-relative folder";
-
-pub(crate) fn estimate(bytes: u64, tokens: usize) -> String {
-    format!("{bytes} bytes · ~{tokens} tokens")
-}
-
-pub(crate) fn total_estimate(tokens: usize) -> String {
-    format!("~{tokens} tokens (estimate)")
-}
+pub(crate) const FOLDER_HINT: &str = "Rules for a folder…";
 pub(crate) const PROJECT_VAULT: &str = "Project";
 pub(crate) const PERSONAL_VAULT: &str = "Personal";
-pub(crate) const SEARCH_PROJECT: &str = "Searching Project vault";
-pub(crate) const SEARCH_PERSONAL: &str = "Searching Personal vault";
+pub(crate) const VAULTS: &str = "Vaults";
+pub(crate) const SEARCH_MODE: &str = "How the search matches";
 pub(crate) const SIMILARITY: &str = "Similarity";
-pub(crate) const SIMILARITY_DESCRIPTION: &str = "Term similarity";
 pub(crate) const FRONT_MATTER: &str = "Front matter";
-pub(crate) const FRONT_MATTER_DESCRIPTION: &str = "Exact front-matter match";
 pub(crate) const FULL_TEXT: &str = "Full text";
-pub(crate) const FULL_TEXT_DESCRIPTION: &str = "Word-level full text with typo tolerance";
 pub(crate) const LOADING: &str = "Loading documents…";
 pub(crate) const UNAVAILABLE: &str = "This vault is unavailable.";
 pub(crate) const EMPTY: &str = "This vault has no documents.";
 pub(crate) const READ_FAILED: &str = "This document could not be read.";
 pub(crate) const ASK_SONYA: &str = "Ask Sonya to update";
-pub(crate) const SEARCH: &str = "Search";
 pub(crate) const SEARCH_HINT: &str = "Search documents";
-pub(crate) const FRONT_MATTER_HINT: &str = "key=value";
 pub(crate) const SEARCH_FAILED: &str = "Search failed.";
 pub(crate) const SEARCH_EMPTY: &str = "No matching documents.";
 pub(crate) const SELECT_DOCUMENT: &str = "Select a document to read it.";
@@ -104,7 +86,7 @@ pub(crate) fn workbook_references(count: u64) -> String {
     }
 }
 
-pub(crate) fn workbook_summary(docs: usize, exemplars: usize, bytes: u64, tokens: usize) -> String {
+pub(crate) fn workbook_summary(docs: usize, exemplars: usize, tokens: usize) -> String {
     let docs = if docs == 1 {
         "1 doc".to_owned()
     } else {
@@ -115,7 +97,10 @@ pub(crate) fn workbook_summary(docs: usize, exemplars: usize, bytes: u64, tokens
     } else {
         format!("{exemplars} exemplars")
     };
-    format!("{docs} · {exemplars} · {}", estimate(bytes, tokens))
+    format!(
+        "{docs} · {exemplars} · {}",
+        crate::labels::workshop::workbook_tokens(tokens)
+    )
 }
 
 pub(crate) fn add_to_workbooks_count(count: usize) -> String {

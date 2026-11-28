@@ -43,7 +43,7 @@ impl ProjectDocs {
         cx: &mut Context<Self>,
     ) -> Self {
         let vault = ProjectVaultSelection::Project;
-        let browser = cx.new(|cx| DocsBrowser::new(vault, window, cx));
+        let browser = cx.new(|cx| DocsBrowser::new(vault, window, cx).project_scoped());
         let subscription = cx.subscribe(&browser, |view, _, event, cx| match event {
             DocsBrowserEvent::VaultSelected(vault) => {
                 view.vault = *vault;
@@ -264,6 +264,14 @@ impl ProjectDocs {
             });
         })
         .detach();
+    }
+}
+
+impl ProjectDocs {
+    /// The Context tab's view switch, drawn under the documents' search field.
+    pub(crate) fn set_switch(&mut self, switch: crate::components::library::LibrarySwitch, cx: &mut Context<Self>) {
+        self.browser
+            .update(cx, |browser, _| browser.set_switch(Some(switch)));
     }
 }
 

@@ -7,8 +7,8 @@ use corv::{
     InspectorBinding,
 };
 use gpui::{
-    Context, Entity, EventEmitter, IntoElement, ParentElement as _, Pixels, Render, Subscription, Task,
-    Window, div, prelude::*, px,
+    Context, Entity, EventEmitter, IntoElement, ParentElement as _, Pixels, Render, Subscription, Task, Window, div,
+    prelude::*, px,
 };
 use tokio::{runtime::Handle, sync::oneshot};
 
@@ -515,7 +515,8 @@ impl Render for InspectorView {
         )
         .w_full()
         .h_0();
-        view.child(measure).child(render_transcript(items, &transcript, cx))
+        view.child(measure)
+            .child(render_transcript(items, &transcript, cx))
     }
 }
 

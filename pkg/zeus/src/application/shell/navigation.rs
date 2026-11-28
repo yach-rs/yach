@@ -491,7 +491,9 @@ impl YachUserInterface {
                     cx.notify();
                 }
                 WorkshopPageEvent::OpenReceivedStories(id) => {
-                    shell.pending_host_events.push(HostEvent::OpenProjectRecords(id.clone()));
+                    shell
+                        .pending_host_events
+                        .push(HostEvent::OpenProjectRecords(id.clone()));
                     cx.notify();
                 }
             });
@@ -758,6 +760,9 @@ impl YachUserInterface {
                         .pending_host_events
                         .push(HostEvent::ArchiveTicket(id.clone())),
                     ProjectViewEvent::ReopenTicket(id) => crate::ticket::commands::reopen(shell, id.clone(), cx),
+                    ProjectViewEvent::CancelTicket(id) => shell
+                        .pending_dashboard_events
+                        .push(DashboardEvent::CancelTicket(id.clone())),
                     ProjectViewEvent::ShowEverything(project_id) => {
                         shell.pending_host_events.push(HostEvent::ExecuteCommand(
                             crate::project::commands::SHOW_EVERYTHING_ID,
@@ -778,7 +783,6 @@ impl YachUserInterface {
                             page.update(cx, |page, cx| page.select_refined_project(workshop_project.clone(), cx));
                         }
                     }
-                    ProjectViewEvent::CallWorkshopResearcher { room } => shell.call_workshop_researcher(*room, cx),
                 }
                 cx.notify();
             });

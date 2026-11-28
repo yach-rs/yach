@@ -1000,7 +1000,12 @@ impl TicketPage {
 
 impl Render for TicketPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut root = div().w_full().when(!self.docked, |root| root.h_full()).flex().flex_col().gap_4();
+        let mut root = div()
+            .w_full()
+            .when(!self.docked, |root| root.h_full())
+            .flex()
+            .flex_col()
+            .gap_4();
         let page = self.surface == CanvasSurface::Page;
         let identity = self.detail.as_ref().and_then(|detail| {
             ProjectStore::global(cx)?

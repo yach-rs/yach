@@ -331,7 +331,8 @@ fn result_glyph(state: MarkState) -> Option<&'static str> {
     }
 }
 
-/// The compact flow-and-gate track drawn on dashboard and project ticket rows.
+/// The compact flow-and-gate track drawn on the shared ticket row; the current flow's hover carries the
+/// ticket's current fact.
 pub(crate) fn compact_track(view: &TicketReadView, cx: &App) -> Div {
     join_track(
         track_nodes(view, true, cx)
@@ -394,7 +395,17 @@ fn track_nodes(view: &TicketReadView, tooltips: bool, cx: &App) -> Vec<TrackNode
         let flow_state = flow_mark_state(&entry.status, gate);
         let name = entry.definition.step_name(entry.stage_number);
         let accessible = mark_name(view, &name, flow_state);
-        let tooltip = accessible.clone();
+        // Rows carry no status sentence: the current flow's hover says what the ticket is doing.
+        let tooltip = if entry.stage_number == view.ticket.current_stage {
+            [
+                name.as_str(),
+                labels::INLINE_SEPARATOR,
+                &crate::labels::ticket::current_fact(view.current_fact.text, view.current_fact.instruction_uncertain),
+            ]
+            .concat()
+        } else {
+            accessible.clone()
+        };
         let id = ElementId::NamedChild(
             Arc::new(ElementId::NamedChild(
                 Arc::new(view.ticket.id.0.clone().into()),

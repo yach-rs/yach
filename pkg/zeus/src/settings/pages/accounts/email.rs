@@ -640,30 +640,22 @@ impl EmailSetup {
             )
             .child(hint(labels::USE_FOR, cx).mt(px(4.0)))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        Switch::new("email-reading-capability")
-                            .checked(self.reading)
-                            .label(labels::READING)
-                            .accessibility_label(labels::READING)
-                            .on_change(cx.listener(|this, value: &bool, _, cx| this.capability(true, *value, cx))),
-                    ),
+                div().flex().items_center().gap(px(8.0)).child(
+                    Switch::new("email-reading-capability")
+                        .checked(self.reading)
+                        .label(labels::READING)
+                        .accessibility_label(labels::READING)
+                        .on_change(cx.listener(|this, value: &bool, _, cx| this.capability(true, *value, cx))),
+                ),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        Switch::new("email-sending-capability")
-                            .checked(self.sending)
-                            .label(labels::SENDING)
-                            .accessibility_label(labels::SENDING)
-                            .on_change(cx.listener(|this, value: &bool, _, cx| this.capability(false, *value, cx))),
-                    ),
+                div().flex().items_center().gap(px(8.0)).child(
+                    Switch::new("email-sending-capability")
+                        .checked(self.sending)
+                        .label(labels::SENDING)
+                        .accessibility_label(labels::SENDING)
+                        .on_change(cx.listener(|this, value: &bool, _, cx| this.capability(false, *value, cx))),
+                ),
             )
             .child(
                 form_actions()

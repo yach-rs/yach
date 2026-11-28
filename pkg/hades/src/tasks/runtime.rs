@@ -176,7 +176,9 @@ impl TaskActor {
             if input.progress != TaskProgress::Cancelled {
                 return Err(TaskError::InvalidInput);
             }
-            let mut rows = tx.query(CHECK_SUPERSESSION, (key.as_str(), replacement)).await?;
+            let mut rows = tx
+                .query(CHECK_SUPERSESSION, (key.as_str(), replacement))
+                .await?;
             let valid: i64 = rows.next().await?.ok_or(TaskError::InvalidInput)?.get(0)?;
             if valid == 0 {
                 return Err(TaskError::InvalidInput);
@@ -226,17 +228,22 @@ impl TaskActor {
             .map(|json| serde_json::from_str(&json))
             .transpose()?
             .unwrap_or_default();
-        let review_schema = row.get::<Option<String>>(11)?.as_deref()
-            .map(serde_json::from_str::<SchemaSnapshot>).transpose()?;
+        let review_schema = row
+            .get::<Option<String>>(11)?
+            .as_deref()
+            .map(serde_json::from_str::<SchemaSnapshot>)
+            .transpose()?;
         drop(rows);
         let fields = if let Some(schema) = review_schema {
             schema.fields
         } else {
-            Self::read_plan(&connection, &ticket_id, stage_number).await?
+            Self::read_plan(&connection, &ticket_id, stage_number)
+                .await?
                 .and_then(|plan| match task.kind {
                     TaskKind::Dynamic => plan.summary.dynamic_fields,
                     TaskKind::Affixed => plan.summary.affixed_fields,
-                }).unwrap_or_default()
+                })
+                .unwrap_or_default()
         };
         let any_level = task.kind == TaskKind::Dynamic;
         let mut workbook_ids = phase_globals;
@@ -285,8 +292,11 @@ impl TaskActor {
         let kind = TaskKind::from_db(&row.get::<String>(1)?)?;
         let ticket_id = TicketId(row.get(7)?);
         let stage_number = u32::try_from(row.get::<i64>(8)?).map_err(|_| TaskError::InvalidInput)?;
-        let review_schema = row.get::<Option<String>>(11)?.as_deref()
-            .map(serde_json::from_str::<SchemaSnapshot>).transpose()?;
+        let review_schema = row
+            .get::<Option<String>>(11)?
+            .as_deref()
+            .map(serde_json::from_str::<SchemaSnapshot>)
+            .transpose()?;
         drop(rows);
         if kind == TaskKind::Affixed && !allow_affixed_payload {
             return Err(TaskError::DynamicWritesRefused);
@@ -302,7 +312,8 @@ impl TaskActor {
             let document = match review_schema {
                 Some(schema) => schema.document,
                 None => Self::plan_document(&tx, &ticket_id, stage_number, kind)
-                    .await?.ok_or(TaskError::StageNotEnabled)?,
+                    .await?
+                    .ok_or(TaskError::StageNotEnabled)?,
             };
             validate_payload(&document, payload)?;
         }
@@ -422,7 +433,11 @@ impl TaskActor {
             title: row.get(2)?,
             payload: serde_json::from_str(&row.get::<String>(3)?)?,
             progress: TaskProgress::from_db(&row.get::<String>(4)?)?,
-            superseded_by: row.get::<Option<String>>(supersession_column)?.as_deref().map(Self::task_id).transpose()?,
+            superseded_by: row
+                .get::<Option<String>>(supersession_column)?
+                .as_deref()
+                .map(Self::task_id)
+                .transpose()?,
             created_at: row.get(5)?,
             updated_at: row.get(6)?,
         })

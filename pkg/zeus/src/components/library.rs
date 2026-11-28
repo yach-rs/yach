@@ -310,12 +310,45 @@ pub(crate) fn list<I: Into<ElementId>>(id: I, rows: Div, cx: &App) -> impl IntoE
         .overflow_y_scrollbar()
 }
 
+/// A library sidebar's view switch: the standard segmented switch under the search field, for a page whose one
+/// sidebar shows several kinds of item.
+#[derive(Clone)]
+pub(crate) struct LibrarySwitch {
+    pub(crate) id: &'static str,
+    pub(crate) segments: Vec<&'static str>,
+    pub(crate) current: usize,
+    pub(crate) on_select: Rc<dyn Fn(usize, &mut Window, &mut App)>,
+}
+
+impl LibrarySwitch {
+    pub(crate) fn render(&self) -> impl IntoElement {
+        let on_select = Rc::clone(&self.on_select);
+        crate::components::rail::rail_switch(self.id, &self.segments, self.current, move |index, window, cx| {
+            on_select(index, window, cx)
+        })
+    }
+}
+
 /// A fixed header above a scrolling Workshop list. The caller owns search and creation behavior.
 pub(crate) fn sidebar(
     id: impl Into<ElementId>,
     title: &'static str,
     create: impl IntoElement,
     search: &Entity<InputState>,
+    rows: Div,
+    cx: &App,
+) -> Div {
+    sidebar_with(id, title, create, Input::new(search), None, rows, cx)
+}
+
+/// The library sidebar, with its view switch under the search field when the page has one. The caller passes the
+/// search field itself, so a page can add a suffix such as a search-mode caret.
+pub(crate) fn sidebar_with(
+    id: impl Into<ElementId>,
+    title: &'static str,
+    create: impl IntoElement,
+    search: Input,
+    switch: Option<&LibrarySwitch>,
     rows: Div,
     cx: &App,
 ) -> Div {
@@ -346,7 +379,8 @@ pub(crate) fn sidebar(
                         .child(section_heading(title))
                         .child(create),
                 )
-                .child(Input::new(search)),
+                .child(search)
+                .children(switch.map(LibrarySwitch::render)),
         )
         .child(
             div()

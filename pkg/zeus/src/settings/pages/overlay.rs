@@ -47,7 +47,9 @@ pub(super) const ORDER: [Area; 8] = [
 ];
 
 fn visible_areas() -> impl Iterator<Item = Area> {
-    ORDER.into_iter().filter(|&area| area != super::accounts::AREA)
+    ORDER
+        .into_iter()
+        .filter(|&area| area != super::accounts::AREA)
 }
 
 /// The full-window Settings sheet; area views own their respective data and controls.

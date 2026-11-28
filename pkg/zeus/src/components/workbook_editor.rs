@@ -1,9 +1,11 @@
 //! The workbook editor shared by Workshop → Phases → Workbooks (global workbooks) and Project → Context →
 //! Workbooks (one project's workbooks): a list, then each workbook's name, description, docs and exemplars.
 
+use std::rc::Rc;
+
 use gpui::{
-    App, AppContext as _, Context, Div, Entity, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, rems,
+    App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    PathPromptOptions, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, rems,
 };
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::ButtonVariants as _};
 use hades::project::{
@@ -16,6 +18,7 @@ use uuid::Uuid;
 
 use crate::application::shell::services::DomainServices;
 use crate::application::theme::mono_text;
+use crate::chat::FileSource;
 use crate::components::project_store::ProjectStore;
 use crate::components::task_workbooks::{stored_global_workbooks, stored_project_workbooks};
 use crate::components::{Button, Input, InputEvent, InputState, library};
@@ -45,8 +48,15 @@ pub(crate) struct WorkbookEditor {
     generation: u64,
     workshop: Option<(Entity<library::OrderState>, Subscription)>,
     search: Option<(Entity<InputState>, Subscription)>,
+    /// The host page's view switch, drawn under the search field.
+    switch: Option<library::LibrarySwitch>,
+    /// Opens a listed file in the host page's file viewer.
+    open_file: Option<OpenFile>,
     _global_watch: Option<Subscription>,
 }
+
+/// The host page's way to show a workbook file in its file viewer.
+pub(crate) type OpenFile = Rc<dyn Fn(FileSource, &mut Window, &mut App)>;
 
 impl WorkbookEditor {
     pub(crate) fn new(project_id: Option<String>, domains: DomainServices) -> Self {
@@ -61,8 +71,21 @@ impl WorkbookEditor {
             generation: 0,
             workshop: None,
             search: None,
+            switch: None,
+            open_file: None,
             _global_watch: None,
         }
+    }
+
+    /// Opens clicked files in the host page's file viewer.
+    pub(crate) fn with_file_viewer(mut self, open_file: OpenFile) -> Self {
+        self.open_file = Some(open_file);
+        self
+    }
+
+    /// The host page's view switch, drawn under the search field.
+    pub(crate) fn set_switch(&mut self, switch: Option<library::LibrarySwitch>) {
+        self.switch = switch;
     }
 
     /// Use the Workshop sidebar rather than the project editor's chrome.
@@ -369,12 +392,20 @@ impl WorkbookEditor {
         match &self.workbooks {
             None => rail = rail.child(library::list_note(labels::WORKBOOKS_LOADING, cx)),
             Some(Err(())) => rail = rail.child(library::list_note(labels::WORKBOOKS_FAILED, cx)),
+            // With no workbooks yet, a project says what a workbook is; New sits in the sidebar's header.
             Some(Ok(workbooks)) if workbooks.is_empty() => {
-                rail = rail.child(library::list_note(labels::WORKBOOKS_EMPTY, cx));
+                rail = rail.child(library::list_note(
+                    if self.project_id.is_some() {
+                        labels::WORKBOOKS_NOTE
+                    } else {
+                        labels::WORKBOOKS_EMPTY
+                    },
+                    cx,
+                ));
             }
             Some(Ok(workbooks)) => {
                 let mut matches = 0;
-                for (index, workbook) in workbooks.iter().enumerate() {
+                for workbook in workbooks {
                     let id = workbook.id;
                     if query.as_ref().is_some_and(|query| {
                         !workbook.name.to_lowercase().contains(query.as_str())
@@ -389,20 +420,17 @@ impl WorkbookEditor {
                         .truncate()
                         .child(workbook.name.clone())
                         .into_any_element();
-                    let meta = labels::total_estimate(workbook.estimated_tokens_total);
-                    let row = if self.workshop.is_some() {
-                        library::card(
-                            gpui::ElementId::Name(id.to_string().into()),
-                            name,
-                            meta,
-                            chosen,
-                            None,
-                            (gpui_kit::component::IconName::BookOpen, None),
-                            cx,
-                        )
-                    } else {
-                        library::row(("project-workbook", index), name, meta, chosen, None, cx)
-                    };
+                    let meta = workshop_labels::workbook_tokens(workbook.estimated_tokens_total);
+                    // The Workshop library's standard card, on the project page too.
+                    let row = library::card(
+                        gpui::ElementId::Name(id.to_string().into()),
+                        name,
+                        meta,
+                        chosen,
+                        None,
+                        (gpui_kit::component::IconName::BookOpen, None),
+                        cx,
+                    );
                     let row = row
                         .cursor_pointer()
                         .on_click(cx.listener(move |view, _, _, cx| {
@@ -508,19 +536,53 @@ impl WorkbookEditor {
                     .text_sm()
                     .text_color(cx.theme().danger)
                     .child(labels::WORKBOOK_BROKEN),
-                Some((bytes, tokens, false)) => note(labels::estimate(bytes, tokens), cx),
+                Some((_, tokens, false)) => note(workshop_labels::workbook_tokens(tokens), cx),
                 None => div(),
             };
+            // The vault chip sits beside its path; the size on the right.
+            let chip = (!place.is_empty()).then(|| {
+                div()
+                    .flex_none()
+                    .px(gpui::px(6.0))
+                    .rounded(cx.theme().semantic_tokens().radius.sm)
+                    .bg(cx.theme().secondary)
+                    .text_size(gpui::px(12.0))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(place)
+            });
+            let opens = (!editing)
+                .then(|| {
+                    let open = self.open_file.clone()?;
+                    let source = FileSource::Workbook {
+                        project: self.project_id.clone()?,
+                        workbook: workbook?.id,
+                        path: file.path.clone(),
+                    };
+                    Some((open, source))
+                })
+                .flatten();
             let mut line = row(cx)
                 .child(
                     div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
-                        .child(mono_text(file.path.clone())),
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(mono_text(file.path.clone())),
+                        )
+                        .children(chip)
+                        .child(div().flex_1()),
                 )
-                .when(!place.is_empty(), |line| line.child(note(place, cx)))
                 .child(size);
+            let line_id = (
+                "project-workbook-file",
+                index + usize::from(role == WorkbookFileRole::Exemplar) * 10_000,
+            );
             if editing {
                 let removed = file.clone();
                 line = line.child(
@@ -539,7 +601,16 @@ impl WorkbookEditor {
                     })),
                 );
             }
-            list = list.child(line);
+            list = list.child(if let Some((open, source)) = opens {
+                let hover = cx.theme().secondary;
+                line.id(line_id)
+                    .cursor_pointer()
+                    .hover(move |line| line.bg(hover))
+                    .on_click(move |_, window, cx| open(source.clone(), window, cx))
+                    .into_any_element()
+            } else {
+                line.into_any_element()
+            });
         }
         div()
             .flex()
@@ -636,12 +707,7 @@ impl WorkbookEditor {
         detail = detail
             .child(library::heading(workbook.name.clone(), Some(actions)))
             .child(note(
-                labels::workbook_summary(
-                    docs,
-                    workbook.files.len() - docs,
-                    workbook.byte_size_total,
-                    workbook.estimated_tokens_total,
-                ),
+                labels::workbook_summary(docs, workbook.files.len() - docs, workbook.estimated_tokens_total),
                 cx,
             ));
         if let Some((pending, count)) = self.deleting
@@ -690,7 +756,7 @@ impl WorkbookEditor {
 
 impl Render for WorkbookEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.workshop.is_some() && self.search.is_none() {
+        if self.search.is_none() {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(workshop_labels::LIBRARY_SEARCH));
             let subscription = cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -699,34 +765,29 @@ impl Render for WorkbookEditor {
             });
             self.search = Some((input, subscription));
         }
-        let header = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .child(note(self.note_text(), cx))
-            .child(
-                Button::new("project-workbook-new")
-                    .label(labels::WORKBOOK_NEW)
-                    .outline()
-                    .small()
-                    .on_click(cx.listener(|view, _, window, cx| view.edit(None, window, cx))),
-            );
+        // Project and Workshop both draw the library sidebar: title, New and search, then the page's switch.
         let rail = self.render_rail(cx);
-        let rail = if let Some((search, _)) = &self.search {
-            let create = library::new_button("workbook-global-new", workshop_labels::WORKBOOK_GLOBAL_NEW)
-                .on_click(cx.listener(|view, _, window, cx| view.edit(None, window, cx)));
-            library::sidebar(
-                "project-workbooks-rail",
-                workshop_labels::WORKBOOKS_SIDEBAR,
-                create,
-                search,
-                rail,
-                cx,
-            )
-            .into_any_element()
-        } else {
-            library::list("project-workbooks-rail", rail, cx).into_any_element()
+        let rail = match &self.search {
+            Some((search, _)) => {
+                let (id, action) = if self.project_id.is_some() {
+                    ("project-workbook-new", labels::WORKBOOK_NEW)
+                } else {
+                    ("workbook-global-new", workshop_labels::WORKBOOK_GLOBAL_NEW)
+                };
+                let create = library::new_button(id, action)
+                    .on_click(cx.listener(|view, _, window, cx| view.edit(None, window, cx)));
+                library::sidebar_with(
+                    "project-workbooks-rail",
+                    workshop_labels::WORKBOOKS_SIDEBAR,
+                    create,
+                    Input::new(search),
+                    self.switch.as_ref(),
+                    rail,
+                    cx,
+                )
+                .into_any_element()
+            }
+            None => library::list("project-workbooks-rail", rail, cx).into_any_element(),
         };
         let detail = self.render_detail(cx);
         div()
@@ -734,8 +795,6 @@ impl Render for WorkbookEditor {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .gap_3()
-            .when(self.workshop.is_none(), |body| body.child(header))
             .child(library::frame(
                 rail,
                 library::detail("project-workbooks-detail", detail),

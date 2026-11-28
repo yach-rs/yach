@@ -39,6 +39,8 @@ use hades::utils::events::YachBroadcast;
 use hades::workshop::WorkshopBroadcast;
 
 mod builds;
+mod models;
+pub use models::ModelCatalog;
 mod user;
 
 use builds::LiveLogs;
@@ -133,10 +135,12 @@ pub enum GlobalUnit {
     Executions,
     /// Custom agents, skills, teams and what each provider has installed.
     DiscussCatalog,
+    /// Display metadata from the last good models.dev catalog.
+    Models,
 }
 
 impl GlobalUnit {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::Workshop,
         Self::Workbooks,
         Self::WorkbookCatalog,
@@ -149,6 +153,7 @@ impl GlobalUnit {
         Self::Sharing,
         Self::Executions,
         Self::DiscussCatalog,
+        Self::Models,
     ];
 
     /// The owner id the unit's answers are held under.
@@ -166,6 +171,7 @@ impl GlobalUnit {
             Self::Sharing => "sharing",
             Self::Executions => "executions",
             Self::DiscussCatalog => "discuss-catalog",
+            Self::Models => "models",
         }
     }
 
@@ -199,6 +205,8 @@ struct Inner {
 
 #[derive(Default)]
 struct State {
+    models: Option<Arc<ModelCatalog>>,
+    model_logos: HashMap<String, models::Logo>,
     projects: Option<ProjectList>,
     generation: u64,
     contexts: Slots<ProjectCanvasContext>,
@@ -786,7 +794,9 @@ impl SharedProjects {
             }
             YachBroadcast::Gate(GateBroadcast::PoliciesChanged) => self.invalidate_global(GlobalUnit::Policies),
             YachBroadcast::Task(TaskBroadcast::SchemasChanged) => self.invalidate_global(GlobalUnit::TaskSchemas),
-            YachBroadcast::Reviews(ReviewBroadcast::SchemasChanged) => self.invalidate_global(GlobalUnit::ReviewSchemas),
+            YachBroadcast::Reviews(ReviewBroadcast::SchemasChanged) => {
+                self.invalidate_global(GlobalUnit::ReviewSchemas)
+            }
             YachBroadcast::Workshop(WorkshopBroadcast::Work | WorkshopBroadcast::Links) => {
                 self.invalidate_global(GlobalUnit::Workshop);
                 let projects = {

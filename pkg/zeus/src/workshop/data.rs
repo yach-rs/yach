@@ -5,16 +5,15 @@ use aves::machine::MachineStatus;
 use corv::ProviderRuntimeState;
 use gpui::{Context, Entity, Subscription, Task};
 use serde::Deserialize;
-use serde_json::{Value, from_value, json};
+use serde_json::from_value;
 
 use crate::application::shell::services::DomainServices;
 use crate::components::library::{OrderChanged, OrderState};
 use crate::components::machine_row::stored_machine_status;
-use crate::components::project_store::ProjectStore;
+use crate::components::project_store::{ProjectStore, stored_discuss_query};
 use crate::components::task_workbooks::stored_global_workbooks;
 use crate::labels::workshop as labels;
 use crate::settings::store::{read_workshop_order, save_workshop_order};
-use hades::app::discuss_context_operation;
 use hades::documents::{
     GetWorkbookSchemaInput, ListWorkbookSchemasInput, WorkbookEntry, WorkbookSchema, dispatch_get_workbook_schema,
     dispatch_list_workbook_schemas,
@@ -275,19 +274,6 @@ struct CustomAgents {
     entries: Vec<CustomAgent>,
 }
 
-/// One Discuss catalog query, held by the store until a catalog or provider change.
-async fn discuss_query(store: &SharedProjects, name: &'static str) -> Result<Value, ()> {
-    let operation = discuss_context_operation(name).ok_or(())?;
-    store
-        .query_global(GlobalUnit::DiscussCatalog, name, |requests| async move {
-            (operation.dispatch)(requests, json!({}))
-                .await
-                .map_err(|_| ())
-        })
-        .await
-        .map(|value| value.as_ref().clone())
-}
-
 /// Every installed provider's default, followed by the agents installed for it that can lead a session:
 /// a team's leader (built-in or custom) or a standalone custom agent. Team followers cannot launch alone.
 async fn session_agents(
@@ -295,8 +281,9 @@ async fn session_agents(
     providers: Option<Vec<ProviderRuntimeState>>,
 ) -> Result<Vec<SessionAgent>, ()> {
     let providers = providers.ok_or(())?;
-    let claims: AgentClaims = from_value(discuss_query(store, "listProviderInstalledAssets").await?).map_err(|_| ())?;
-    let custom: CustomAgents = from_value(discuss_query(store, "listCustomAgents").await?).map_err(|_| ())?;
+    let claims: AgentClaims =
+        from_value(stored_discuss_query(store, "listProviderInstalledAssets").await?).map_err(|_| ())?;
+    let custom: CustomAgents = from_value(stored_discuss_query(store, "listCustomAgents").await?).map_err(|_| ())?;
     let catalog = agents::library();
     let name = |id: &str| {
         catalog
@@ -614,9 +601,14 @@ impl WorkshopPage {
                 .await
                 .map(|output| output.lists.clone())
                 .map_err(|_| labels::TASK_LOAD_FAILED);
-            let review_schemas = store.query_global(GlobalUnit::ReviewSchemas, "schemas", |requests| async move {
-                hades::reviews::dispatch_list_review_schemas(&requests, hades::reviews::ListReviewSchemasInput {}).await
-            }).await.map(|output| output.schemas.clone()).map_err(|_| ());
+            let review_schemas = store
+                .query_global(GlobalUnit::ReviewSchemas, "schemas", |requests| async move {
+                    hades::reviews::dispatch_list_review_schemas(&requests, hades::reviews::ListReviewSchemasInput {})
+                        .await
+                })
+                .await
+                .map(|output| output.schemas.clone())
+                .map_err(|_| ());
             let workbook_schemas = phase_workbook_schemas(&store).await;
             let global_workbooks = stored_global_workbooks(&store).await;
             Ok(WorkshopData {

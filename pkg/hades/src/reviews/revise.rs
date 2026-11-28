@@ -1,6 +1,8 @@
 use super::actor::ReviewsActor;
 use super::state::can_answer;
-use super::types::{EffectiveState, Finding, FindingFields, FindingId, ReviewActor, ReviewBinding, ReviewError, ReviewTask};
+use super::types::{
+    EffectiveState, Finding, FindingFields, FindingId, ReviewActor, ReviewBinding, ReviewError, ReviewTask,
+};
 use super::write_findings::load_finding;
 use super::write_review::require_adjudication_open;
 
@@ -38,7 +40,10 @@ impl ReviewsActor {
             fields,
             tasks,
         } = patch;
-        if title.as_deref().is_some_and(|value| value.trim().is_empty()) {
+        if title
+            .as_deref()
+            .is_some_and(|value| value.trim().is_empty())
+        {
             return Err(ReviewError::FindingFieldEmpty);
         }
         let mut conn = self.connection().await?;
@@ -72,8 +77,12 @@ impl ReviewsActor {
             return Err(ReviewError::DecisionStale);
         }
         Self::validate_finding_schema(
-            &tx, &review, fields.as_ref().unwrap_or(&finding.fields), tasks.as_deref().unwrap_or(&finding.tasks),
-        ).await?;
+            &tx,
+            &review,
+            fields.as_ref().unwrap_or(&finding.fields),
+            tasks.as_deref().unwrap_or(&finding.tasks),
+        )
+        .await?;
         tx.execute(
             REVISE,
             turso::params![

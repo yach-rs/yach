@@ -32,26 +32,31 @@ const MARK_COLUMN: f32 = 16.0;
 /// A rail row's state mark from the shared stage classifier: a check when landed, a cross when failed, a triangle
 /// for a warning, a solid point while running or when a decision or approval is due, otherwise a hollow point. Only
 /// work that is executing right now spins.
-fn rail_mark(state: MarkState, spinning: bool, cx: &App) -> AnyElement {
+pub(crate) fn rail_mark(state: MarkState, spinning: bool, cx: &App) -> AnyElement {
     let color = state.color(cx);
     let mark = match state {
         MarkState::Running if spinning => div()
             .size(px(14.0))
             .child(Spinner::new().color(color))
             .into_any_element(),
-        MarkState::Landed => Icon::new(IconName::Check).small().text_color(color).into_any_element(),
-        MarkState::Failed => Icon::new(IconName::CircleX).small().text_color(color).into_any_element(),
+        MarkState::Landed => Icon::new(IconName::Check)
+            .small()
+            .text_color(color)
+            .into_any_element(),
+        MarkState::Failed => Icon::new(IconName::CircleX)
+            .small()
+            .text_color(color)
+            .into_any_element(),
         MarkState::Warning => Icon::new(IconName::TriangleAlert)
             .small()
             .text_color(color)
             .into_any_element(),
-        MarkState::Running | MarkState::DecisionDue | MarkState::ApprovalDue => {
-            div().size(px(8.0)).rounded_full().bg(color).into_any_element()
-        }
-        MarkState::Upcoming
-        | MarkState::Waiting
-        | MarkState::CancelledNeverStarted
-        | MarkState::Unavailable => div()
+        MarkState::Running | MarkState::DecisionDue | MarkState::ApprovalDue => div()
+            .size(px(8.0))
+            .rounded_full()
+            .bg(color)
+            .into_any_element(),
+        MarkState::Upcoming | MarkState::Waiting | MarkState::CancelledNeverStarted | MarkState::Unavailable => div()
             .size(px(8.0))
             .rounded_full()
             .border_1()
@@ -152,7 +157,11 @@ pub(crate) fn rail_switch(
             .label(*label)
             .flex_1()
             .selected(index == current);
-        group = group.child(if index == current { segment.primary() } else { segment.outline() });
+        group = group.child(if index == current {
+            segment.primary()
+        } else {
+            segment.outline()
+        });
     }
     group.on_click(move |clicked: &Vec<usize>, window, cx| {
         if let Some(index) = clicked.first().copied()
@@ -251,7 +260,10 @@ impl RailRow {
                             .child(meta)
                     })),
             )
-            .children(self.trailing.map(|trailing| div().flex_none().child(trailing)))
+            .children(
+                self.trailing
+                    .map(|trailing| div().flex_none().child(trailing)),
+            )
             .when(opens, |row| {
                 row.child(
                     div()

@@ -11,14 +11,12 @@ use super::messages::{
     AcceptWorkshopTrialInput, ApplyLinkedPlacementInput, ApproveProjectPatchInput, CopyWorkInput,
     DismissProjectPatchInput, DismissStageDraftInput, DismissSuggestionInput, LinkWorkInput,
     LinkedPlacementAppliedOutput, ProjectPatchAppliedOutput, ProjectPatchDismissedOutput, RunTrialInput,
-    StageDraftDismissedOutput, SuggestionDismissedOutput, SwitchWorkInput,
-    TrialStartedOutput, UnlinkWorkInput, WorkAcceptedOutput, WorkLinkedOutput, WorkshopBroadcast,
-    WorkshopPrivilegedAcceptWorkshopTrial, WorkshopPrivilegedApplyLinkedPlacement,
-    WorkshopPrivilegedApproveProjectPatch, WorkshopPrivilegedCopyWork, WorkshopPrivilegedDismissProjectPatch,
-    WorkshopPrivilegedDismissStageDraft, WorkshopPrivilegedDismissSuggestion, WorkshopPrivilegedLinkWork,
-    WorkshopPrivilegedRunTrial, WorkshopPrivilegedSwitchWork,
-    WorkshopPrivilegedUnlinkWork, WorkshopRequest, WorkshopRequestPayload, WorkshopResponse,
-    WorkshopSudoServicePrivilegeMapping,
+    StageDraftDismissedOutput, SuggestionDismissedOutput, SwitchWorkInput, TrialStartedOutput, UnlinkWorkInput,
+    WorkAcceptedOutput, WorkLinkedOutput, WorkshopBroadcast, WorkshopPrivilegedAcceptWorkshopTrial,
+    WorkshopPrivilegedApplyLinkedPlacement, WorkshopPrivilegedApproveProjectPatch, WorkshopPrivilegedCopyWork,
+    WorkshopPrivilegedDismissProjectPatch, WorkshopPrivilegedDismissStageDraft, WorkshopPrivilegedDismissSuggestion,
+    WorkshopPrivilegedLinkWork, WorkshopPrivilegedRunTrial, WorkshopPrivilegedSwitchWork, WorkshopPrivilegedUnlinkWork,
+    WorkshopRequest, WorkshopRequestPayload, WorkshopResponse, WorkshopSudoServicePrivilegeMapping,
 };
 use super::types::{StageNodeKinds, WorkshopError};
 use crate::app::ProfileRoots;

@@ -5,7 +5,8 @@ pub(crate) const OPEN_MY_PROFILE: &str = "Open my profile";
 pub(crate) const YOU: &str = "You";
 pub(crate) const IDENTITY_UNAVAILABLE: &str = "Identity unavailable";
 pub(crate) const IDENTITY_READ_FAILED: &str = "Your profile could not be loaded.";
-pub(crate) const ROOT_READ_FAILED: &str = "Yach couldn’t read the root key status. Retry before making changes to your identity.";
+pub(crate) const ROOT_READ_FAILED: &str =
+    "Yach couldn’t read the root key status. Retry before making changes to your identity.";
 pub(crate) const MACHINES_READ_FAILED: &str = "Machine inventory unavailable.";
 pub(crate) const BILLS_READ_FAILED: &str = "Bills could not be loaded.";
 pub(crate) const BILLS_LOADING: &str = "Loading Bills…";
@@ -22,7 +23,8 @@ pub(crate) const SECURITY_KEY_WRAPPING: &str = "Security key";
 pub(crate) const LOADING: &str = "Loading…";
 pub(crate) const PROVIDER_UNAVAILABLE: &str = "Provider unavailable";
 pub(crate) const ROOT_KEY_PREFIX: &str = "Root key · ";
-pub(crate) const ROOTLESS: &str = "This machine has no root key. You can pair it with a machine that already holds your identity.";
+pub(crate) const ROOTLESS: &str =
+    "This machine has no root key. You can pair it with a machine that already holds your identity.";
 pub(crate) const CERTIFIED: &str = "certified";
 pub(crate) const NOT_CERTIFIED: &str = "This machine isn’t certified.";
 pub(crate) const TRUST_BRANCH_UNAVAILABLE: &str = "Yach couldn’t check which machines are certified.";
@@ -82,7 +84,8 @@ pub(crate) mod personal_validators {
     pub const ROOT_LOCKED: &str = "Unlock your root key to manage personal-chain validators.";
     pub const CREATOR_SELECTION_PENDING: &str = "Creator selection is required before the personal chain can start.";
     pub const CHAIN_UNAVAILABLE: &str = "Personal-chain state is unavailable.";
-    pub const ROSTER_UNAVAILABLE: &str = "Yach couldn’t load your validator list. Retry before changing validator weights.";
+    pub const ROSTER_UNAVAILABLE: &str =
+        "Yach couldn’t load your validator list. Retry before changing validator weights.";
     pub const NO_CERTIFIED_MACHINES: &str = "No certified machines are available.";
     pub const NO_VALIDATORS: &str = "No machines are assigned as validators.";
     pub(crate) const TOTAL: &str = "Total voting power";
@@ -282,4 +285,3 @@ pub(crate) fn full_hex(key: &[u8; 32]) -> String {
     }
     result
 }
-

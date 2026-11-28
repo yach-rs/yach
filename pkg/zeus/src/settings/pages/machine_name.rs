@@ -1,6 +1,10 @@
 use aves::machine::messages::{RenameMachineInput, dispatch_rename_machine};
 use gpui::{App, Context, Entity, IntoElement, Render, Window, div, prelude::*, px};
-use gpui_kit::component::{Disableable as _, button::ButtonVariants as _, input::{Input, InputState}};
+use gpui_kit::component::{
+    Disableable as _,
+    button::ButtonVariants as _,
+    input::{Input, InputState},
+};
 use hermes::GlobalUnit;
 
 use super::types::{AreaView, hint};
@@ -19,7 +23,10 @@ struct MachineName {
 impl MachineName {
     fn load(&mut self, cx: &mut Context<Self>) {
         let domains = self.domains.clone();
-        let task = domains.runtime.clone().spawn(async move { stored_machine_status(&domains).await });
+        let task = domains
+            .runtime
+            .clone()
+            .spawn(async move { stored_machine_status(&domains).await });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |view, cx| {
@@ -29,7 +36,8 @@ impl MachineName {
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     fn rename(&mut self, name: String, cx: &mut Context<Self>) {
@@ -42,9 +50,10 @@ impl MachineName {
         self.note = Some(labels::RENAMING.to_owned());
         let requests = self.domains.requests.clone();
         let selected = name.clone();
-        let task = self.domains.runtime.spawn(async move {
-            dispatch_rename_machine(&requests, RenameMachineInput { name }).await
-        });
+        let task = self
+            .domains
+            .runtime
+            .spawn(async move { dispatch_rename_machine(&requests, RenameMachineInput { name }).await });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |view, cx| {
@@ -60,7 +69,8 @@ impl MachineName {
                 });
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
         cx.notify();
     }
 }
@@ -70,22 +80,45 @@ impl Render for MachineName {
         let mut body = div().flex().flex_col().gap_2().child(labels::THIS_MACHINE);
         if let Some(name) = &self.name {
             body = body.child(name.clone());
-            let input = self.input.get_or_insert_with(|| cx.new(|cx| {
-                let mut state = InputState::new(window, cx);
-                state.set_value(name.clone(), window, cx);
-                state
-            })).clone();
+            let input = self
+                .input
+                .get_or_insert_with(|| {
+                    cx.new(|cx| {
+                        let mut state = InputState::new(window, cx);
+                        state.set_value(name.clone(), window, cx);
+                        state
+                    })
+                })
+                .clone();
             let field = input.clone();
-            body = body.child(div().flex().items_center().gap_2()
-                .child(Input::new(&input).aria_label(labels::NAME).w(px(220.0)))
-                .child(Button::new("settings-machines-rename").outline().label(labels::RENAME)
-                    .disabled(self.saving).on_click(cx.listener(move |view, _, _, cx| {
-                        let name = field.read(cx).value().trim().to_owned();
-                        view.rename(name, cx);
-                    }))));
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(Input::new(&input).aria_label(labels::NAME).w(px(220.0)))
+                    .child(
+                        Button::new("settings-machines-rename")
+                            .outline()
+                            .label(labels::RENAME)
+                            .disabled(self.saving)
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                let name = field.read(cx).value().trim().to_owned();
+                                view.rename(name, cx);
+                            })),
+                    ),
+            );
         } else if self.note.is_some() {
-            body = body.child(Button::new("settings-machines-retry").text().label(labels::RETRY)
-                .on_click(cx.listener(|view, _, _, cx| { view.note = None; view.load(cx); cx.notify(); })));
+            body = body.child(
+                Button::new("settings-machines-retry")
+                    .text()
+                    .label(labels::RETRY)
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.note = None;
+                        view.load(cx);
+                        cx.notify();
+                    })),
+            );
         } else {
             body = body.child(labels::LOADING);
         }
@@ -95,8 +128,15 @@ impl Render for MachineName {
 
 pub(super) fn view(cx: &mut App, domains: DomainServices) -> AreaView {
     cx.new(|cx| {
-        let mut view = MachineName { domains, name: None, input: None, saving: false, note: None };
+        let mut view = MachineName {
+            domains,
+            name: None,
+            input: None,
+            saving: false,
+            note: None,
+        };
         view.load(cx);
         view
-    }).into()
+    })
+    .into()
 }

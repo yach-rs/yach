@@ -113,7 +113,9 @@ impl WorkbookRail {
             (ticket, project, named)
         });
         cx.spawn(async move |weak, cx| {
-            let Ok((ticket, project, named)) = spawned.await else { return };
+            let Ok((ticket, project, named)) = spawned.await else {
+                return;
+            };
             let _ = weak.update(cx, |rail, cx| {
                 if rail.generation == generation {
                     rail.loaded = ticket;
@@ -238,8 +240,11 @@ impl WorkbookRail {
                 .and_then(|bundle| bundle.slots.iter().find(|slot| slot.slot.kind == *kind))
                 .map(|slot| slot.documents.as_slice())
                 .unwrap_or_default();
-            let row = RailRow::new(["workbook-entry-", title, "-", &index.to_string()].concat(), mono_text(kind.clone()))
-                .meta(description);
+            let row = RailRow::new(
+                ["workbook-entry-", title, "-", &index.to_string()].concat(),
+                mono_text(kind.clone()),
+            )
+            .meta(description);
             group = group.child(
                 if filed.is_empty() {
                     row.mark(MarkState::Waiting).trailing(
@@ -293,9 +298,13 @@ impl WorkbookRail {
                         .text_color(muted)
                         .child(labels::workbook_tokens(workbook.estimated_tokens_total))
                         .child(
-                            Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
-                                .small()
-                                .text_color(muted),
+                            Icon::new(if open {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .small()
+                            .text_color(muted),
                         ),
                 )
                 .render(cx)
@@ -334,13 +343,14 @@ impl WorkbookRail {
                 )
                 .opens();
                 if file.broken {
-                    file_row = file_row.mark(MarkState::Warning).meta(labels::WORKBOOK_RAIL_MISSING);
+                    file_row = file_row
+                        .mark(MarkState::Warning)
+                        .meta(labels::WORKBOOK_RAIL_MISSING);
                 }
-                group = group.child(
-                    file_row
-                        .render(cx)
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(WorkbookRailEvent::OpenFile(source.clone())))),
-                );
+                group =
+                    group.child(file_row.render(cx).on_click(
+                        cx.listener(move |_, _, _, cx| cx.emit(WorkbookRailEvent::OpenFile(source.clone()))),
+                    ));
             }
             row = row.child(group);
         }
@@ -352,7 +362,11 @@ impl WorkbookRail {
         let Some(Ok(workbooks)) = &self.project_workbooks else {
             return None;
         };
-        let workbooks: Vec<Workbook> = workbooks.iter().filter(|workbook| keep(workbook)).cloned().collect();
+        let workbooks: Vec<Workbook> = workbooks
+            .iter()
+            .filter(|workbook| keep(workbook))
+            .cloned()
+            .collect();
         if workbooks.is_empty() {
             return None;
         }

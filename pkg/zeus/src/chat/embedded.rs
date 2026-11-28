@@ -1,5 +1,7 @@
 //! The inputs a page needs to embed a chat bound to an existing session (the Manage tabs).
 
+use std::rc::Rc;
+
 use corv::DiscussSessionId;
 use gpui::{App, AppContext as _, Entity, Window};
 use tokio::sync::watch;
@@ -8,6 +10,15 @@ use crate::application::shell::services::DomainServices;
 use crate::chat::ChatPage;
 use crate::settings::store::AssistantReadingSettings;
 use hermes::DiscussBridge;
+
+/// A host page's own action in an embedded chat's info bar, drawn like the chat's rail buttons (Manage's
+/// Workspace setup and Execution records).
+#[derive(Clone)]
+pub(crate) struct EmbeddedAction {
+    pub(crate) id: &'static str,
+    pub(crate) label: &'static str,
+    pub(crate) on_click: Rc<dyn Fn(&mut Window, &mut App)>,
+}
 
 /// Prepared inputs for a retained chat bound to an existing Discuss session.
 #[derive(Clone)]

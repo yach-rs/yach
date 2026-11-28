@@ -112,6 +112,8 @@ impl Services {
             },
             discuss_stream_rx,
         );
+        bridges.store().follow_models(roots.cache_dir());
+        hades::utils::acp_registry::start(roots.cache_dir());
         Ok(Some(Self {
             app,
             bridges,
@@ -127,6 +129,7 @@ impl Services {
         UserInterfaceInputs::new(
             Arc::clone(&self.app),
             self.bridges.discuss(),
+            self.bridges.store(),
             (
                 runtime,
                 self.notifications.clone(),

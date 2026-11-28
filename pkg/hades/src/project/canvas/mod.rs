@@ -10,7 +10,7 @@ pub use blocks::CanvasErrorReason;
 pub use blocks::{
     AccordionSection, CanvasBlock, CanvasError, CanvasErrorKind, CanvasValidationError, CommandCall, CommandScope,
     CommitItem, DiagramEdge, DiagramNode, DrawingElement, GraphCommit, GraphDirection, GraphLanding, GraphSummary,
-    StatusKind, project_change_map,
+    StatusKind,
 };
 pub use builtins::{
     CanvasBuiltins, CanvasCommit, CanvasController, CanvasDecision, CanvasDisplayLevel, CanvasGate, CanvasGateState,

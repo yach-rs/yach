@@ -268,9 +268,10 @@ impl Render for SetupEditor {
                         Button::new("setup-approve-launch")
                             .label(labels::SETUP_APPROVE_AND_LAUNCH)
                             .primary()
-                            .disabled(self.busy || self.loading)
+                            // After a failed read there is nothing shown to approve; Retry re-reads first.
+                            .disabled(self.busy || self.loading || self.error.is_some())
                             .on_click(cx.listener(move |editor, _, window, cx| {
-                                if !editor.busy {
+                                if !editor.busy && editor.error.is_none() {
                                     editor.approve_and_launch(ticket.clone(), window, cx);
                                 }
                             })),

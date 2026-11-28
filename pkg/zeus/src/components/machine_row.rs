@@ -13,6 +13,8 @@ use gpui_kit::component::{ActiveTheme as _, tooltip::Tooltip};
 
 use crate::application::shell::services::DomainServices;
 use crate::application::theme;
+use crate::components::marks::{MarkState, entry_mark_state};
+use crate::components::rail::{RailRow, rail_empty, rail_mark};
 use crate::labels::project_view as labels;
 use aves::coordination::{DomainId, MachineBound, PublicKey, SignedBody, UserId};
 use hades::enclave::{
@@ -189,9 +191,16 @@ fn root_line(root: Option<&RootStatus>) -> &'static str {
 }
 
 /// Liveness is never inferred from trust; the engine reports it as unavailable.
-fn reachability(status: &MachineStatus) -> &'static str {
+pub(crate) fn reachability(status: &MachineStatus) -> &'static str {
     match status.peers.online {
         OnlineState::Unavailable => labels::terrain_sharing::NOT_CHECKED,
+    }
+}
+
+/// The shared status mark for a machine's reachability.
+pub(crate) fn reachability_mark(status: &MachineStatus) -> MarkState {
+    match status.peers.online {
+        OnlineState::Unavailable => MarkState::Unavailable,
     }
 }
 
@@ -226,30 +235,6 @@ fn local_rows(status: &MachineStatus, root: Option<&RootStatus>, facts: &Certifi
         .child(root_line(root))
         .child(known_key_rows(root, facts))
         .child(labels::PLACEMENT_UNAVAILABLE)
-}
-
-/// Only certified machines are attributed to the user on the Network surface.
-fn peer_rows(status: &MachineStatus, facts: &CertificationFacts) -> Div {
-    let mut body = div().flex().flex_col().gap_1().child(reachability(status));
-    let Some(bindings) = &facts.bindings else {
-        return body.child(labels::CERTIFICATION_UNAVAILABLE);
-    };
-    for (key, _) in bindings
-        .iter()
-        .filter(|(key, _)| key != &status.inventory.local.machine_key)
-    {
-        body = body
-            .child(labels::machine_fact(labels::MACHINE_KEY, key))
-            .child(labels::CERTIFIED)
-            .child(if status.peers.admitted_remote_machines.contains(key) {
-                labels::PEER_ADMITTED
-            } else {
-                labels::PEER_NOT_ADMITTED
-            })
-            .child(sonya_line(facts, key, false))
-            .child(labels::PLACEMENT_UNAVAILABLE);
-    }
-    body
 }
 
 /// Machine inventory with recorded placements, optionally scoped to selected tickets.
@@ -312,11 +297,49 @@ fn machine_rows_inner(
                 continue;
             };
             for stage in stages {
-                let mut row = div().flex().flex_col().gap_1().child(labels::placed_stage(
+                let title = labels::placed_stage(
                     &detail.view.ticket.title,
                     stage.stage_number,
                     stage.flow_name.as_deref(),
-                ));
+                );
+                if project_terrain && !show_details && stage.delegation_id.is_none() {
+                    // Project Machines: the shared rail row, its mark from the shared stage classifier.
+                    let ticket = &detail.view.ticket;
+                    let index = ticket
+                        .entries
+                        .iter()
+                        .position(|entry| entry.stage_number == stage.stage_number);
+                    let state = index.map_or(MarkState::Waiting, |index| {
+                        entry_mark_state(
+                            &ticket.entries[index].status,
+                            detail.view.gates.get(index).and_then(Option::as_ref),
+                        )
+                    });
+                    let fact = (ticket.current_stage == stage.stage_number).then(|| {
+                        crate::labels::ticket::current_fact(
+                            detail.view.current_fact.text,
+                            detail.view.current_fact.instruction_uncertain,
+                        )
+                    });
+                    let row = RailRow::new(
+                        ElementId::Name(
+                            ["machine-stage-", &ticket.id.0, "-", &stage.stage_number.to_string()]
+                                .concat()
+                                .into(),
+                        ),
+                        title,
+                    )
+                    .mark(state)
+                    .spinning(state == MarkState::Running)
+                    .meta(fact.unwrap_or_default())
+                    .render(cx);
+                    groups
+                        .entry(stage.placement_machine.as_ref().map(ToString::to_string))
+                        .or_default()
+                        .push(div().pl(gpui::px(16.0)).child(row));
+                    continue;
+                }
+                let mut row = div().flex().flex_col().gap_1().child(title);
                 let mut evidence = div()
                     .flex()
                     .flex_col()
@@ -370,26 +393,36 @@ fn machine_rows_inner(
         .flex_col()
         .when(!project_terrain, |body| body.gap_3());
     if unavailable {
-        body = body.child(
-            div()
-                .py_2()
-                .text_size(gpui::px(12.0))
-                .text_color(cx.theme().muted_foreground)
-                .child(labels::STAGES_UNAVAILABLE),
-        );
+        body = body.child(rail_empty(labels::STAGES_UNAVAILABLE, cx));
     }
     if let Some(status) = status {
         let local_key = status.transport_identity.to_string();
         let mut local = if project_terrain {
+            // The machine row: its name, "This machine" as a quiet tag, and its state on the right.
             div().flex().flex_col().gap_1().child(
                 div()
                     .flex()
-                    .flex_wrap()
                     .items_center()
                     .gap_2()
                     .child(theme::ticket_heading(status.inventory.local.name.clone()))
-                    .child(labels::HERE)
-                    .child(reachability(status)),
+                    .child(
+                        div()
+                            .px(gpui::px(6.0))
+                            .rounded(cx.theme().semantic_tokens().radius.sm)
+                            .bg(cx.theme().secondary)
+                            .text_size(gpui::px(12.0))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(labels::HERE),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(rail_mark(reachability_mark(status), false, cx))
+                            .child(reachability(status)),
+                    ),
             )
         } else {
             local_rows(status, root, facts)
@@ -429,12 +462,7 @@ fn machine_rows_inner(
             body = body.child(labels::admitted_peers(status.peers.admitted_remote_machines.len()));
         }
         if status.peers.admitted_remote_machines.is_empty() {
-            body = body.child(
-                div()
-                    .text_size(gpui::px(12.0))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(labels::NO_ADMITTED_PEERS),
-            );
+            body = body.child(rail_empty(labels::NO_ADMITTED_PEERS, cx));
         }
         for key in &status.peers.admitted_remote_machines {
             let mut peer = div().flex().flex_col().gap_1();
@@ -507,31 +535,6 @@ fn machine_rows_inner(
         );
     }
     body
-}
-
-/// Network section: this machine's key and the admitted peers only.
-pub(crate) fn network_rows(
-    status: Option<&MachineStatus>,
-    root: Option<&RootStatus>,
-    facts: &CertificationFacts,
-) -> Div {
-    let Some(status) = status else {
-        return div()
-            .child(labels::MACHINE_STATUS_UNAVAILABLE)
-            .child(known_key_rows(root, facts));
-    };
-    div()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .child(labels::machine_fact(
-            labels::MACHINE_KEY,
-            &status.inventory.local.machine_key,
-        ))
-        .child(certification_line(facts, &status.inventory.local.machine_key))
-        .child(sonya_line(facts, &status.inventory.local.machine_key, true))
-        .child(peer_rows(status, facts))
-        .child(known_key_rows(root, facts))
 }
 
 /// Repository hub facts read with the project canvas context; each absent fact stays unavailable.

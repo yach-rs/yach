@@ -2,9 +2,10 @@ use turso::Connection;
 use uuid::Uuid;
 
 use super::actor::ReviewsActor;
-use super::types::{FindingId, Review, ReviewBinding, ReviewError, ReviewId, ReviewResult};
-use crate::tasks::TaskId;
-use crate::ticket::TicketId;
+use super::types::{FindingId, Review, ReviewBinding, ReviewError, ReviewId, ReviewResult, ReviewSchemaId};
+use super::write_findings::require_pending;
+use crate::tasks::{TaskId, pin_review_task_schema};
+use crate::ticket::{SequenceDefinition, TicketId};
 
 const INSERT: &str = include_str!("queries/review_insert.sql");
 const UPDATE: &str = include_str!("queries/review_update.sql");
@@ -19,8 +20,11 @@ const TASK_SELECT: &str = include_str!("queries/review_tasks_select.sql");
 const WORKBOOK_SELECT: &str = include_str!("queries/review_workbooks_select.sql");
 const PARENT_SELECT: &str = include_str!("queries/review_parents_select.sql");
 const FINDING_SELECT: &str = include_str!("queries/review_findings_select.sql");
+const STAGE_DEFINITION: &str = include_str!("queries/stage_definition.sql");
+const CHILDREN: &str = include_str!("queries/review_children.sql");
 
 impl ReviewsActor {
+    #[cfg(test)]
     pub(super) async fn create_review(
         &self,
         ticket_id: TicketId,
@@ -30,14 +34,58 @@ impl ReviewsActor {
         parent_of: Vec<ReviewId>,
         binding: ReviewBinding,
     ) -> Result<Review, ReviewError> {
-        Self::check_binding(Some(&binding), &ticket_id)?;
+        self.create_review_with_schema(ticket_id, request, tasks, workbooks, parent_of, binding, None, None).await
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "The review request carries independent references and a verified binding")]
+    pub(super) async fn create_review_with_schema(
+        &self,
+        ticket_id: TicketId,
+        request: String,
+        tasks: Vec<TaskId>,
+        workbooks: Vec<Uuid>,
+        parent_of: Vec<ReviewId>,
+        binding: ReviewBinding,
+        schema_id: Option<ReviewSchemaId>,
+        child_of: Option<ReviewId>,
+    ) -> Result<Review, ReviewError> {
+        if binding.ticket_id != ticket_id {
+            return Err(ReviewError::BindingMismatch);
+        }
         check_request(&request)?;
         self.validate_tasks(&ticket_id, &tasks).await?;
         self.validate_workbooks(&ticket_id, &workbooks).await?;
         let mut conn = self.connection().await?;
         let tx = Self::begin_write(&mut conn).await?;
         Self::guard_ticket(&tx, ticket_id.clone()).await?;
+        let mut stages = tx.query(STAGE_DEFINITION, (ticket_id.0.as_str(), i64::from(binding.stage_number))).await?;
+        let default_schema = match stages.next().await? {
+            Some(row) => match serde_json::from_str::<SequenceDefinition>(&row.get::<String>(0)?)? {
+                SequenceDefinition::Stage { stage } => stage.review_schema_id,
+                SequenceDefinition::Publication { .. } => return Err(ReviewError::BindingMismatch),
+            },
+            None => return Err(ReviewError::BindingMismatch),
+        };
+        drop(stages);
+        let schema = match schema_id.or(default_schema) {
+            Some(id) => Some(Self::read_schema(&tx, id).await?),
+            None => None,
+        };
+        let task_schema_revision = match schema.as_ref().and_then(|schema| schema.task_schema_id) {
+            Some(id) => Some(pin_review_task_schema(&tx, id).await?),
+            None => None,
+        };
         Self::validate_parents(&tx, &ticket_id, None, &parent_of).await?;
+        if let Some(parent_id) = child_of {
+            if !schema.as_ref().is_some_and(|schema| schema.allow_parent) {
+                return Err(ReviewError::ParentInvalid);
+            }
+            let parent = load_review(&tx, &parent_id).await?;
+            if parent.ticket_id != ticket_id || parent.stage_number != Some(binding.stage_number) {
+                return Err(ReviewError::ParentInvalid);
+            }
+            require_pending(&parent)?;
+        }
         let id = ReviewId(Uuid::new_v4());
         let id_string = id.0.to_string();
         tx.execute(
@@ -48,6 +96,10 @@ impl ReviewsActor {
                 request.as_str(),
                 ReviewResult::Pending.as_str(),
                 Self::now_millis(),
+                i64::from(binding.stage_number),
+                schema.as_ref().map(serde_json::to_string).transpose()?,
+                task_schema_revision,
+                child_of.map(|id| id.0.to_string()),
             ),
         )
         .await?;
@@ -85,7 +137,7 @@ impl ReviewsActor {
     ) -> Result<Review, ReviewError> {
         let mut conn = self.connection().await?;
         let initial = load_review(&conn, &review_id).await?;
-        Self::check_binding(Some(&binding), &initial.ticket_id)?;
+        Self::check_binding(Some(&binding), &initial)?;
         if let Some(request) = &request {
             check_request(request)?;
         }
@@ -98,7 +150,7 @@ impl ReviewsActor {
         }
         let tx = Self::begin_write(&mut conn).await?;
         let current = load_review(&tx, &review_id).await?;
-        Self::check_binding(Some(&binding), &current.ticket_id)?;
+        Self::check_binding(Some(&binding), &current)?;
         if current.result != ReviewResult::Pending || current.finalized_at.is_some() {
             return Err(ReviewError::ReviewNotPending);
         }
@@ -177,6 +229,30 @@ async fn load_ids(conn: &Connection, id: &ReviewId, sql: &'static str) -> Result
     Ok(ids)
 }
 
+pub(super) async fn child_ids(conn: &Connection, id: ReviewId) -> Result<Vec<ReviewId>, ReviewError> {
+    Ok(load_ids(conn, &id, CHILDREN).await?.into_iter().map(ReviewId).collect())
+}
+
+/// A finding can be adjudicated only in its pending root, after every hop has deferred.
+pub(super) async fn require_adjudication_open(conn: &Connection, review: &Review) -> Result<(), ReviewError> {
+    let Some(mut parent) = review.child_of else {
+        return require_pending(review);
+    };
+    if review.result != ReviewResult::DeferredToParent {
+        return Err(ReviewError::FindingNotAtRoot);
+    }
+    loop {
+        let ancestor = load_review(conn, &parent).await?;
+        let Some(next) = ancestor.child_of else {
+            return require_pending(&ancestor);
+        };
+        if ancestor.result != ReviewResult::DeferredToParent {
+            return Err(ReviewError::FindingNotAtRoot);
+        }
+        parent = next;
+    }
+}
+
 /// Read a complete review from either a connection or a writer transaction.
 pub(super) async fn load_review(conn: &Connection, id: &ReviewId) -> Result<Review, ReviewError> {
     let mut rows = conn.query(SELECT, (id.0.to_string(),)).await?;
@@ -184,16 +260,29 @@ pub(super) async fn load_review(conn: &Connection, id: &ReviewId) -> Result<Revi
     let ticket_id = TicketId(row.get(0)?);
     let request = row.get(1)?;
     let result_string: String = row.get(2)?;
-    let result = ReviewResult::from_db(&result_string).ok_or_else(|| ReviewError::UnexpectedResponse {
+    let mut result = ReviewResult::from_db(&result_string).ok_or_else(|| ReviewError::UnexpectedResponse {
         expected: "review result".to_owned(),
         actual: result_string,
     })?;
     let requested_at = row.get(3)?;
     let finalized_at = row.get(4)?;
+    let stage_number: Option<i64> = row.get(5)?;
+    let stage_number = stage_number.map(u32::try_from).transpose().map_err(|_| ReviewError::BindingMismatch)?;
+    let schema = row.get::<Option<String>>(6)?.as_deref().map(serde_json::from_str).transpose()?;
+    let task_schema_revision = row.get(7)?;
+    let child_of = row.get::<Option<String>>(8)?.as_deref()
+        .map(Uuid::parse_str).transpose().map_err(|_| ReviewError::ParentInvalid)?.map(ReviewId);
+    if row.get::<Option<i64>>(9)?.is_some() {
+        result = ReviewResult::DeferredToParent;
+    }
     drop(rows);
     Ok(Review {
         id: *id,
+        child_of,
         ticket_id,
+        stage_number,
+        schema,
+        task_schema_revision,
         request,
         result,
         requested_at,

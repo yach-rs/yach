@@ -39,6 +39,8 @@ fn draft() -> FindingDraft {
         impact: "impact".into(),
         risk: "risk".into(),
         evidence: "evidence".into(),
+        fields: Default::default(),
+        tasks: vec![],
     }
 }
 
@@ -98,6 +100,7 @@ fn insert_task(lookups: &Lookups, id: TaskId, owner: &str, title: &str, stage: u
                 title: title.into(),
                 payload: Default::default(),
                 progress: TaskProgress::Pending,
+                superseded_by: None,
                 created_at: 0,
                 updated_at: 0,
             },
@@ -118,6 +121,23 @@ fn workbook(id: Uuid) -> Workbook {
         byte_size_total: 0,
         estimated_tokens_total: 0,
     }
+}
+
+#[tokio::test]
+async fn new_reviews_belong_to_the_verified_phase() {
+    let (_dir, actor, _events) = setup().await;
+    let review = actor
+        .create_review(ticket("ticket"), "request".into(), vec![], vec![], vec![], binding("ticket"))
+        .await
+        .unwrap();
+
+    assert_eq!(actor.list_reviews(ticket("ticket")).await.unwrap()[0].stage_number, Some(1));
+    let mut other_phase = binding("ticket");
+    other_phase.stage_number = 2;
+    assert!(matches!(
+        actor.add_findings(review.id, vec![draft()], other_phase).await,
+        Err(ReviewError::BindingMismatch)
+    ));
 }
 
 #[tokio::test]
@@ -290,8 +310,64 @@ async fn setup() -> (tempfile::TempDir, ReviewsActor, mpsc::Receiver<ReviewBroad
     let conn = actor.connection().await.unwrap();
     for id in ["ticket", "other"] {
         conn.execute("INSERT INTO tickets (id, project_id, title, state, current_stage, shape_path) VALUES (?1, 'project', 'Ticket', '\"active\"', 1, 'shape')", (id,)).await.unwrap();
+        conn.execute(
+            "INSERT INTO ticket_stages (ticket_id, stage_number, definition, status) VALUES (?1, 1, ?2, '\"upcoming\"')",
+            (id, r#"{"stage":{"stage":{"child":{"referenced":{"flow_id":"00000000-0000-0000-0000-000000000000"}},"gate":"userOpen","permissionSetIds":[]}}}"#),
+        ).await.unwrap();
     }
     (dir, actor, receiver)
+}
+
+#[tokio::test]
+async fn finalization_creates_only_fix_tasks_on_an_unconfigured_phase() {
+    use crate::reviews::types::{DecisionKind, ReviewField, ReviewTask};
+    use crate::tasks::TaskSchemaId;
+
+    let (_dir, actor, _events) = setup().await;
+    let conn = actor.connection().await.unwrap();
+    let id = TaskSchemaId(Uuid::new_v4());
+    let key = id.0.to_string();
+    conn.execute("INSERT INTO todo_schemas VALUES (?1, 'Remediation', 1, 0, 0)", (key.as_str(),)).await.unwrap();
+    conn.execute(
+        "INSERT INTO todo_schema_revisions VALUES (?1, 1, '[]', ?2, 0)",
+        (key.as_str(), r#"{"type":"object","additionalProperties":false}"#),
+    ).await.unwrap();
+    let schema = actor.save_schema(None, "UI".into(), vec![ReviewField { name: "Proof".into(), required: true, kind: Default::default() }], Some(id), false)
+        .await.unwrap();
+    let review = actor.create_review_with_schema(
+        ticket("ticket"), "request".into(), vec![], vec![], vec![], binding("ticket"), Some(schema.id), None,
+    ).await.unwrap();
+    actor.save_schema(Some(schema.id), "UI".into(), vec![], None, false).await.unwrap();
+    conn.execute(
+        "INSERT INTO todo_schema_revisions VALUES (?1, 2, '[]', ?2, 0)",
+        (key.as_str(), r#"{"type":"object","required":["newField"]}"#),
+    ).await.unwrap();
+    conn.execute("UPDATE todo_schemas SET current_revision = 2 WHERE id = ?1", (key.as_str(),)).await.unwrap();
+    assert!(matches!(
+        actor.add_findings(review.id, vec![draft()], binding("ticket")).await,
+        Err(ReviewError::FindingSchemaMismatch),
+    ));
+    let proposed = |title: &str| {
+        let mut draft = draft();
+        draft.fields.insert("Proof".into(), crate::reviews::ReviewFieldValue::Text("Observed on screen".into()));
+        draft.tasks.push(ReviewTask { title: title.into(), payload: Default::default() });
+        draft
+    };
+    let findings = actor.add_findings(review.id, vec![proposed("Fix layout"), proposed("Leave unchanged")], binding("ticket"))
+        .await.unwrap();
+    let titles = || async {
+        let mut rows = conn.query("SELECT title FROM todo_todos WHERE ticket_id = 'ticket' AND stage_number = 1", ()).await.unwrap();
+        let mut titles = Vec::<String>::new();
+        while let Some(row) = rows.next().await.unwrap() { titles.push(row.get(0).unwrap()); }
+        titles
+    };
+    assert!(titles().await.is_empty());
+    actor.decide_finding(findings[0].id, DecisionKind::Fix, None, None).await.unwrap();
+    actor.decide_finding(findings[1].id, DecisionKind::NoFix, None, None).await.unwrap();
+    assert!(titles().await.is_empty());
+    actor.finalize_review(review.id, None).await.unwrap();
+    assert!(matches!(actor.finalize_review(review.id, None).await, Err(ReviewError::ReviewNotPending)));
+    assert_eq!(titles().await, ["Fix layout"]);
 }
 
 async fn create(actor: &ReviewsActor, id: &str, parents: Vec<ReviewId>) -> Review {
@@ -299,6 +375,137 @@ async fn create(actor: &ReviewsActor, id: &str, parents: Vec<ReviewId>) -> Revie
         .create_review(ticket(id), "request".into(), vec![], vec![], parents, binding(id))
         .await
         .unwrap()
+}
+
+#[tokio::test]
+async fn deferred_tree_is_adjudicated_by_root_without_child_verdicts() {
+    let (_dir, actor, _events) = setup().await;
+    let root = create(&actor, "ticket", vec![]).await;
+    let schema = actor.save_schema(None, "Child".into(), vec![], None, true).await.unwrap();
+    let create_child = |parent| actor.create_review_with_schema(
+        ticket("ticket"), "Child".into(), vec![], vec![], vec![], binding("ticket"), Some(schema.id), Some(parent),
+    );
+    let child = create_child(root.id).await.unwrap();
+    let leaf = create_child(child.id).await.unwrap();
+    assert!(matches!(actor.finalize_review(child.id, None).await, Err(ReviewError::ReviewNotFinalizable)));
+    let finding = actor.add_findings(leaf.id, vec![draft()], binding("ticket")).await.unwrap().remove(0);
+    assert!(matches!(actor.decide_finding(finding.id, DecisionKind::Fix, None, None).await, Err(ReviewError::FindingNotAtRoot)));
+    assert_eq!(actor.finalize_review(leaf.id, None).await.unwrap().result, ReviewResult::DeferredToParent);
+    assert!(matches!(actor.decide_finding(finding.id, DecisionKind::Fix, None, None).await, Err(ReviewError::FindingNotAtRoot)));
+    assert!(actor.read_review(root.id).await.unwrap().findings.is_empty());
+    assert_eq!(actor.finalize_review(child.id, None).await.unwrap().result, ReviewResult::DeferredToParent);
+    let detail = actor.read_review(root.id).await.unwrap();
+    assert_eq!(detail.findings[0].finding.id, finding.id);
+    assert_eq!(detail.findings[0].finding.actor, finding.actor);
+    assert!(matches!(actor.finalize_review(root.id, None).await, Err(ReviewError::ReviewNotFinalizable)));
+    actor.decide_finding(finding.id, DecisionKind::Fix, None, None).await.unwrap();
+    assert_eq!(actor.finalize_review(root.id, None).await.unwrap().result, ReviewResult::Fail);
+    assert_eq!(actor.read_review(leaf.id).await.unwrap().result, ReviewResult::DeferredToParent);
+    assert!(matches!(actor.decide_finding(finding.id, DecisionKind::NoFix, None, None).await, Err(ReviewError::ReviewNotPending)));
+}
+
+#[tokio::test]
+async fn only_root_written_and_adopted_fix_proposals_become_phase_tasks() {
+    use crate::reviews::types::ReviewTask;
+    use crate::tasks::TaskSchemaId;
+
+    let (_dir, actor, _events) = setup().await;
+    let conn = actor.connection().await.unwrap();
+    let task_schema = TaskSchemaId(Uuid::new_v4());
+    let key = task_schema.0.to_string();
+    conn.execute("INSERT INTO todo_schemas VALUES (?1, 'Remediation', 1, 0, 0)", (key.as_str(),)).await.unwrap();
+    conn.execute("INSERT INTO todo_schema_revisions VALUES (?1, 1, '[]', ?2, 0)", (key.as_str(), r#"{"type":"object"}"#)).await.unwrap();
+    let schema = actor.save_schema(None, "Tree".into(), vec![], Some(task_schema), true).await.unwrap();
+    let create_review = |parent| actor.create_review_with_schema(
+        ticket("ticket"), "Review".into(), vec![], vec![], vec![], binding("ticket"), Some(schema.id), parent,
+    );
+    let root = create_review(None).await.unwrap();
+    let child = create_review(Some(root.id)).await.unwrap();
+    let proposed = |title: &str| {
+        let mut input = draft();
+        input.tasks.push(ReviewTask { title: title.into(), payload: Default::default() });
+        input
+    };
+    let child_finding = actor.add_findings(child.id, vec![proposed("Child proposal")], binding("ticket")).await.unwrap().remove(0);
+    let unadopted = actor.add_findings(child.id, vec![proposed("Left behind")], binding("ticket")).await.unwrap().remove(0);
+    let root_finding = actor.add_findings(root.id, vec![proposed("Root proposal")], binding("ticket")).await.unwrap().remove(0);
+    assert_eq!(child_finding.tasks[0].title, "Child proposal");
+    assert!(matches!(actor.adopt_finding(root.id, child_finding.id, binding("ticket")).await, Err(ReviewError::InvalidAdoption)));
+    actor.finalize_review(child.id, None).await.unwrap();
+    for _ in 0..2 {
+        actor.adopt_finding(root.id, child_finding.id, binding("ticket")).await.unwrap();
+        actor.adopt_task(root.id, child_finding.id, 0, child_finding.id, binding("ticket")).await.unwrap();
+    }
+    let detail = actor.read_review(root.id).await.unwrap();
+    assert_eq!(detail.adopted_findings, [child_finding.id]);
+    assert_eq!(detail.adopted_tasks.len(), 1);
+    assert_eq!(detail.findings.iter().filter(|item| item.finding.id == child_finding.id).count(), 1);
+    for id in [child_finding.id, root_finding.id, unadopted.id] {
+        actor.decide_finding(id, DecisionKind::Fix, None, None).await.unwrap();
+    }
+    actor.finalize_review(root.id, None).await.unwrap();
+    let mut rows = conn.query("SELECT title FROM todo_todos WHERE ticket_id = 'ticket' AND stage_number = 1 ORDER BY title", ()).await.unwrap();
+    assert_eq!(rows.next().await.unwrap().unwrap().get::<String>(0).unwrap(), "Child proposal");
+    assert_eq!(rows.next().await.unwrap().unwrap().get::<String>(0).unwrap(), "Root proposal");
+    assert!(rows.next().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn finding_schema_validates_locations_and_refuses_caller_reviewer_identity() {
+    use crate::reviews::{ReviewField, ReviewFieldKind, ReviewFieldValue, ReviewLocation};
+
+    let (_dir, actor, _events) = setup().await;
+    let fields = [
+        ("Severity", ReviewFieldKind::Severity),
+        ("Locations", ReviewFieldKind::Locations),
+        ("Reviewer", ReviewFieldKind::Reviewer),
+    ].into_iter().map(|(name, kind)| ReviewField { name: name.into(), kind, required: true }).collect();
+    let schema = actor.save_schema(None, "Structured".into(), fields, None, false).await.unwrap();
+    let review = actor.create_review_with_schema(
+        ticket("ticket"), "request".into(), vec![], vec![], vec![], binding("ticket"), Some(schema.id), None,
+    ).await.unwrap();
+    let mut input = draft();
+    input.fields.insert("Severity".into(), ReviewFieldValue::Text("high".into()));
+    for path in ["../outside.rs", "src/view.rs"] {
+        input.fields.insert("Locations".into(), ReviewFieldValue::Locations(vec![ReviewLocation {
+            path: path.into(), start_line: Some(2), end_line: Some(4),
+        }]));
+        if path.starts_with("..") {
+            assert!(matches!(actor.add_findings(review.id, vec![input.clone()], binding("ticket")).await,
+                Err(ReviewError::FindingSchemaMismatch)));
+        }
+    }
+    input.fields.insert("Reviewer".into(), ReviewFieldValue::Text("someone else".into()));
+    assert!(matches!(actor.add_findings(review.id, vec![input.clone()], binding("ticket")).await,
+        Err(ReviewError::FindingSchemaMismatch)));
+    input.fields.remove("Reviewer");
+    let stored = actor.add_findings(review.id, vec![input], binding("ticket")).await.unwrap().remove(0);
+    assert_eq!(stored.actor, binding("ticket").actor);
+    assert!(matches!(stored.fields.get("Locations"), Some(ReviewFieldValue::Locations(locations)) if locations[0].path == "src/view.rs"));
+}
+
+#[tokio::test]
+async fn a_later_finalized_review_resolves_fix_without_rewriting_the_result() {
+    use crate::reviews::types::{DecisionKind, EffectiveState};
+
+    let (_dir, actor, _events) = setup().await;
+    let original = create(&actor, "ticket", vec![]).await;
+    let finding = actor.add_findings(original.id, vec![draft()], binding("ticket")).await.unwrap().remove(0);
+    actor.decide_finding(finding.id, DecisionKind::Fix, None, None).await.unwrap();
+    actor.finalize_review(original.id, None).await.unwrap();
+
+    let later = create(&actor, "ticket", vec![original.id]).await;
+    actor.verify_fix_finding(later.id, finding.id, binding("ticket")).await.unwrap();
+    let pending = actor.read_review(original.id).await.unwrap();
+    assert!(!pending.resolved);
+    assert!(pending.findings[0].finding.verified_by.is_empty());
+
+    actor.finalize_review(later.id, None).await.unwrap();
+    let resolved = actor.read_review(original.id).await.unwrap();
+    assert_eq!(resolved.result, ReviewResult::Fail);
+    assert!(resolved.resolved);
+    assert_eq!(resolved.findings[0].finding.effective, EffectiveState::Fix);
+    assert_eq!(resolved.findings[0].finding.verified_by, vec![later.id]);
 }
 
 fn changed(events: &mut mpsc::Receiver<ReviewBroadcast>, id: &str) {
@@ -340,6 +547,8 @@ async fn requests_bindings_and_finalization() {
     let payload = ReviewRequestPayload::CreateReview {
         ticket_id: ticket("ticket"),
         request: "request".into(),
+        schema_id: None,
+        child_of: None,
         tasks: vec![],
         workbooks: vec![],
         parent_of: vec![],
@@ -427,7 +636,7 @@ async fn findings_are_atomic_and_record_verified_author() {
     let review = create(&actor, "ticket", vec![]).await;
     changed(&mut events, "ticket");
     let mut invalid = draft();
-    invalid.evidence = "  ".into();
+    invalid.title = "  ".into();
     assert!(matches!(
         actor
             .add_findings(review.id, vec![draft(), invalid], binding("ticket"))
@@ -449,6 +658,16 @@ async fn findings_are_atomic_and_record_verified_author() {
         .unwrap();
     assert_eq!(findings[0].actor, binding("ticket").actor);
     changed(&mut events, "ticket");
+}
+
+#[tokio::test]
+async fn schema_less_finding_accepts_only_a_title() {
+    let (_dir, actor, _) = setup().await;
+    let review = create(&actor, "ticket", vec![]).await;
+    let draft = serde_json::from_value(serde_json::json!({"title": "A finding"})).unwrap();
+    let findings = actor.add_findings(review.id, vec![draft], binding("ticket")).await.unwrap();
+    assert_eq!(findings[0].title, "A finding");
+    assert!(findings[0].evidence.is_empty());
 }
 
 #[tokio::test]
@@ -575,6 +794,8 @@ async fn assert_guarded_writes(
         impact: None,
         risk: None,
         evidence: None,
+        fields: None,
+        tasks: None,
     };
     assert_eq!(
         actor
@@ -617,6 +838,8 @@ async fn agent_revision_and_decisions_each_broadcast_once() {
         impact: None,
         risk: None,
         evidence: None,
+        fields: None,
+        tasks: None,
     };
     actor
         .revise_finding(finding.id, 1, patch, binding("ticket"))
@@ -740,6 +963,8 @@ fn empty_patch() -> crate::reviews::revise::FindingPatch {
         impact: None,
         risk: None,
         evidence: None,
+        fields: None,
+        tasks: None,
     }
 }
 
@@ -1208,6 +1433,8 @@ mod forwarder_tests {
             ReviewRequestPayload::CreateReview {
                 ticket_id: TicketId("ticket".into()),
                 request: "request".into(),
+                schema_id: None,
+                child_of: None,
                 tasks: vec![],
                 workbooks: vec![],
                 parent_of: vec![],
@@ -1237,6 +1464,8 @@ mod forwarder_tests {
                 impact: None,
                 risk: None,
                 evidence: None,
+                fields: None,
+                tasks: None,
             },
             ReviewRequestPayload::LinkRemediationTask {
                 finding_id,

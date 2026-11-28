@@ -1539,6 +1539,7 @@ mod tests {
                 workspace: crate::ticket::types::StageWorkspace::User,
                 workbook: None,
                 global_workbooks: Vec::new(),
+                review_schema_id: None,
             },
         };
         assert!(!has_failure(&entry));

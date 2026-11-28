@@ -116,6 +116,7 @@ impl Actor {
                     workspace: stage.workspace,
                     workbook: stage.workbook,
                     global_workbooks: stage.global_workbooks,
+                    review_schema_id: stage.review_schema_id,
                 })
                 .collect(),
         })
@@ -473,6 +474,7 @@ fn just_do_it_payload(provider: &str) -> Result<StagePayload, WorkshopError> {
             workspace: StageWorkspace::User,
             workbook: None,
             global_workbooks: Vec::new(),
+            review_schema_id: None,
         }],
     })
 }

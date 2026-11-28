@@ -132,6 +132,3 @@ pub(crate) fn review_rule(role: &str, yes: u64, required: u64, eligible: u64, re
 pub(crate) fn review_identity(provider: &str, agent: &str) -> String {
     format!("{provider} · {agent}")
 }
-pub(crate) const TASK_PENDING_MARK: &str = "○";
-pub(crate) const TASK_CLAIMED_MARK: &str = "●";
-pub(crate) const TASK_REVIEW_MARK: &str = "◆";

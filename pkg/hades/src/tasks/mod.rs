@@ -26,6 +26,7 @@ pub use messages::{
 pub use seam::{
     HeldStageTasks, attach_stage_tasks, detach_stage_tasks, reset_stage_tasks, restore_stage_tasks, take_stage_tasks,
 };
+pub(crate) use seam::{insert_review_task, pin_review_task_schema, validate_review_task};
 pub use types::{
     StageTask, StageTaskDetail, StageTaskSetup, StageTasks, TaskEntryDependency, TaskEntryId, TaskError, TaskField,
     TaskFieldKind, TaskId, TaskKind, TaskList, TaskListEntry, TaskListId, TaskProgress, TaskSchema, TaskSchemaId,

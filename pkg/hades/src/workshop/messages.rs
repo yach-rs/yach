@@ -184,8 +184,7 @@ pub enum WorkshopRequestPayload {
     },
     #[operation(name = "listStageDrafts", kind = "query", response = StageDraftsListedOutput, response_variant = "StageDraftsListed")]
     ListStageDrafts,
-    #[privileged(reason = "Only the user may save a stage set into their Work")]
-    #[serde(skip)]
+    /// Save a new set or write the next revision of a saved set.
     #[operation(name = "saveStageSet", kind = "mutation", response = StageSetSavedOutput, response_variant = "StageSetSaved")]
     SaveStageSet {
         /// The draft this save closes, if any.

@@ -2,6 +2,7 @@ mod builds_rail;
 mod commands;
 mod composer;
 mod embedded;
+mod file_viewer;
 mod fullscreen;
 mod page;
 mod reading;

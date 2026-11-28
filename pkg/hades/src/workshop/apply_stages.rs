@@ -175,6 +175,7 @@ impl Actor {
                         workspace: stage.workspace,
                         workbook: stage.workbook,
                         global_workbooks: stage.global_workbooks,
+                        review_schema_id: stage.review_schema_id,
                     })
                     .collect(),
             });

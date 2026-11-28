@@ -1,16 +1,43 @@
 //! Display text for ticket reviews and the Chat reviews rail.
 
+use chrono::{DateTime, Utc};
+use chrono_humanize::HumanTime;
+
 pub(crate) const TAB_TITLE: &str = "Reviews";
 pub(crate) const RAIL_TITLE: &str = "Reviews";
 pub(crate) const RAIL_BUTTON: &str = "Reviews";
-pub(crate) const SELECTOR_HEADING: &str = "Review selector";
-pub(crate) const SELECT_REVIEW_HINT: &str = "Select a review to see its findings and context.";
+pub(crate) const REVIEWS: &str = "Reviews";
+pub(crate) const META_SEPARATOR: &str = " · ";
 pub(crate) const NO_REVIEWS: &str = "No reviews on this ticket.";
+pub(crate) const NO_PHASE_REVIEWS: &str = "No reviews in this phase.";
+pub(crate) const TICKET_HISTORY: &str = "Ticket-wide history";
+pub(crate) const PROPOSED_TASKS: &str = "Proposed tasks";
+pub(crate) const RESOLVED: &str = "Resolved";
+pub(crate) const VERIFIED: &str = "Verified";
+pub(crate) const VERIFIED_BY: &str = "Verified by";
+pub(crate) const OPEN_VERIFYING_REVIEW: &str = "Open verifying review";
+
+pub(crate) fn finding_location(location: &hades::reviews::ReviewLocation) -> String {
+    let path = &location.path;
+    match (location.start_line, location.end_line) {
+        (Some(start), Some(end)) => format!("{path}:{start}–{end}"),
+        (Some(start), None) => format!("{path}:{start}"),
+        _ => path.clone(),
+    }
+}
+pub(crate) const NEW_REVIEW: &str = "New review";
+pub(crate) const REVIEW_REQUEST: &str = "What should be reviewed?";
+pub(crate) const REVIEW_SCHEMA: &str = "Review schema";
+pub(crate) const PHASE_DEFAULT_SCHEMA: &str = "Use phase default";
+pub(crate) const REVIEW_SCHEMAS_FAILED: &str = "Review schemas could not be loaded.";
+pub(crate) const REVIEW_CREATE_FAILED: &str = "The review could not be created.";
+
+pub(crate) fn phase_group(number: u32) -> String {
+    format!("Phase {number}")
+}
 pub(crate) const NO_FINDINGS_YET: &str = "No findings yet.";
 pub(crate) const NO_FINDINGS: &str = "No findings";
 pub(crate) const FINDINGS: &str = "Findings";
-pub(crate) const FINDING_EVIDENCE: &str = "Finding evidence";
-pub(crate) const REVIEW_CONTEXT: &str = "Review context";
 
 pub(crate) const FIX: &str = "Fix";
 pub(crate) const NO_FIX: &str = "No fix";
@@ -19,6 +46,9 @@ pub(crate) const MODIFY: &str = "Modify";
 pub(crate) const SEND: &str = "Send";
 pub(crate) const CANCEL: &str = "Cancel";
 pub(crate) const FINALIZE: &str = "Finalize";
+pub(crate) const DEFER_TO_PARENT: &str = "Defer to parent";
+pub(crate) const DEFERRED_TO_PARENT: &str = "Deferred to parent";
+pub(crate) const AWAITING_CHILDREN: &str = "Waiting for child reviews to defer.";
 pub(crate) const MODIFY_REASON_PLACEHOLDER: &str = "Explain what should change";
 pub(crate) const MODIFY_REASON_REQUIRED: &str = "Reason for Modify (required)";
 
@@ -55,6 +85,13 @@ pub(crate) const USER: &str = "You";
 
 pub(crate) fn agent(provider: &str, name: &str) -> String {
     format!("{provider} · {name}")
+}
+
+/// When a decision was recorded, relative to now, e.g. "2 hours ago"; `millis` is a Unix time in milliseconds.
+pub(crate) fn decided_at(millis: i64) -> String {
+    DateTime::from_timestamp_millis(millis)
+        .map(|at| HumanTime::from(at - Utc::now()).to_string())
+        .unwrap_or_default()
 }
 
 pub(crate) fn decision_line(kind: &str, actor: &str, time: &str, reason: Option<&str>) -> String {

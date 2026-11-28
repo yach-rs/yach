@@ -493,6 +493,7 @@ fn task_stage(name: &str) -> crate::ticket::types::SequenceDefinition {
             },
             workbook: None,
             global_workbooks: Vec::new(),
+            review_schema_id: None,
             workspace: Default::default(),
         },
     }
@@ -1063,6 +1064,7 @@ async fn renaming_a_running_stage_preserves_its_execution_definition() {
             task: StageTaskSetup::Unconfigured,
             workbook: None,
             global_workbooks: Vec::new(),
+            review_schema_id: None,
             workspace: Default::default(),
         },
     })
@@ -1203,6 +1205,7 @@ fn pinned_stage_round_trips_with_and_without_provenance() {
                 task: StageTaskSetup::Unconfigured,
                 workbook: None,
                 global_workbooks: Vec::new(),
+                review_schema_id: None,
                 workspace: Default::default(),
             },
         };
@@ -1532,6 +1535,7 @@ async fn publication_context_reads_and_validates_the_durable_launch() {
             task: StageTaskSetup::Unconfigured,
             workbook: None,
             global_workbooks: Vec::new(),
+            review_schema_id: None,
             workspace: Default::default(),
         },
     };
@@ -1697,6 +1701,7 @@ fn step_names_fill_trim_and_default_for_old_records() {
             task: StageTaskSetup::Unconfigured,
             workbook: None,
             global_workbooks: Vec::new(),
+            review_schema_id: None,
             workspace: Default::default(),
         },
     };
@@ -1767,6 +1772,7 @@ fn stage_sessions_are_named_project_ticket_step() {
                         task: StageTaskSetup::Unconfigured,
                         workbook: None,
                         global_workbooks: Vec::new(),
+                        review_schema_id: None,
                         workspace: Default::default(),
                     },
                 },
@@ -1844,6 +1850,7 @@ async fn publication_pin_is_validated_and_returned_from_the_durable_context() {
                 task: StageTaskSetup::Unconfigured,
                 workbook: None,
                 global_workbooks: Vec::new(),
+                review_schema_id: None,
                 workspace: Default::default(),
             },
         },

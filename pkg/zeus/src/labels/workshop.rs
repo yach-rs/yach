@@ -676,7 +676,6 @@ pub fn researcher_name(researcher: hades::user::Researcher) -> &'static str {
 pub(crate) const WORKBOOK_PREVIEW: &str = "Entry preview";
 pub(crate) const WORKBOOK_RAIL_BUTTON: &str = "Workbooks";
 pub(crate) const WORKBOOK_RAIL_TITLE: &str = "Workbooks";
-pub(crate) const WORKBOOK_RAIL_SUBTITLE: &str = "What this phase's agent reads";
 pub(crate) const WORKBOOK_RAIL_LOADED: &str = "Loaded by this phase";
 pub(crate) const WORKBOOK_RAIL_ALSO: &str = "Also in this project · not loaded";
 pub(crate) const WORKBOOK_RAIL_NONE: &str = "No workbook for this phase.";
@@ -684,15 +683,13 @@ pub(crate) const WORKBOOK_RAIL_CHOOSE: &str = "Choose one in Workshop → Phases
 pub(crate) const WORKBOOK_RAIL_UNAVAILABLE: &str = "The workbook can't be read.";
 pub(crate) const WORKBOOK_RAIL_LOADING: &str = "Reading the workbook…";
 pub(crate) const WORKBOOK_NOT_WRITTEN: &str = "Not written yet";
-pub(crate) const WORKBOOK_RAIL_GLOBALS_NONE: &str = "No global workbooks attached.";
-pub(crate) const WORKBOOK_RAIL_TASKS_NONE: &str = "This phase's tasks name no project workbooks.";
+pub(crate) const WORKBOOK_RAIL_GLOBALS: &str = "Global workbooks";
+pub(crate) const WORKBOOK_RAIL_NAMED: &str = "Named by this phase's tasks";
 pub(crate) const WORKBOOK_RAIL_DOCS: &str = "Docs";
 pub(crate) const WORKBOOK_RAIL_EXEMPLARS: &str = "Exemplars";
 pub(crate) const WORKBOOK_RAIL_MISSING: &str = "missing";
 pub(crate) const WORKBOOK_RAIL_FILE_LOADING: &str = "Reading the file…";
 pub(crate) const WORKBOOK_RAIL_FILE_UNAVAILABLE: &str = "This file can't be read.";
-pub(crate) const WORKBOOK_RAIL_EXPANDED: &str = "▾";
-pub(crate) const WORKBOOK_RAIL_COLLAPSED: &str = "▸";
 /// A workbook's size as the agent sees it, e.g. "~11k tokens".
 pub(crate) fn workbook_tokens(tokens: usize) -> String {
     match tokens {
@@ -720,3 +717,26 @@ pub(crate) const WORKBOOK_HIDDEN: &str = "Not shown";
 pub(crate) fn workbook_phase_summary(name: &str, writes: usize, reads: usize) -> String {
     format!("{name} · writes {writes} · reads {reads}")
 }
+pub(crate) const REVIEW_SCHEMAS: &str = "Review schemas";
+
+pub(crate) fn review_field_kind(kind: hades::reviews::ReviewFieldKind) -> &'static str {
+    use hades::reviews::ReviewFieldKind;
+    match kind {
+        ReviewFieldKind::Text => "Text",
+        ReviewFieldKind::Severity => "Severity",
+        ReviewFieldKind::Locations => "Locations",
+        ReviewFieldKind::Reviewer => "Reviewer",
+    }
+}
+pub(crate) const STAGES_NO_REVIEW_SCHEMA: &str = "No default review schema";
+pub(crate) const STAGES_REVIEW_SCHEMA_NOTE: &str = "New reviews in this phase use this schema unless another is selected.";
+pub(crate) const NEW_REVIEW_SCHEMA: &str = "New review schema";
+pub(crate) const REVIEW_SCHEMA_NAME: &str = "Review schema name";
+pub(crate) const REVIEW_SCHEMA_ALLOW_PARENT: &str = "Can defer to a parent review";
+pub(crate) const REVIEW_SELECT_SCHEMA: &str = "Choose a review schema, or start a new one.";
+pub(crate) const REVIEW_SCHEMAS_EMPTY: &str = "No review schemas yet.";
+pub(crate) const REVIEW_SCHEMAS_LOADING: &str = "Loading review schemas…";
+pub(crate) const REVIEW_SCHEMAS_FAILED: &str = "Review schemas could not be loaded.";
+pub(crate) const REVIEW_TASK_SCHEMA: &str = "Remediation Task schema";
+pub(crate) const REVIEW_NO_TASK_SCHEMA: &str = "No Task schema";
+pub(crate) const REVIEW_SCHEMA_REMOVE_FIELD: &str = "Remove field";

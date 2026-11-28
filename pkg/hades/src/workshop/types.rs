@@ -388,6 +388,9 @@ pub struct StageStep {
     /// Global workbooks every task of this phase carries; left out of stored definitions when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub global_workbooks: Vec<Uuid>,
+    /// The reusable review schema this phase selects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_schema_id: Option<crate::reviews::ReviewSchemaId>,
 }
 
 /// An open phase-set or context-set draft from an agent, in one or more alternative shapes.

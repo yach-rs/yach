@@ -5,10 +5,10 @@ use uuid::Uuid;
 
 use super::domain::ReviewDomain;
 use super::types::{
-    DecisionKind, Finding, FindingDraft, FindingId, Review, ReviewBinding, ReviewDetail, ReviewError, ReviewId,
-    ReviewSummary,
+    DecisionKind, Finding, FindingDraft, FindingFields, FindingId, Review, ReviewBinding, ReviewDetail, ReviewError, ReviewId, ReviewTask,
+    ReviewField, ReviewSchema, ReviewSchemaId, ReviewSummary,
 };
-use crate::tasks::TaskId;
+use crate::tasks::{TaskId, TaskSchemaId};
 use crate::ticket::TicketId;
 
 /// Reviews actor request routed over the application bus.
@@ -21,17 +21,45 @@ pub struct ReviewRequest {
 #[aves::bus_requests(marker = ReviewDomain, context = BusRpcContext, root_error = ReviewError, domain_error = ReviewError)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ReviewRequestPayload {
-    /// Create a ticket review with optional task, workbook and child review links.
+    /// List reusable review schemas.
+    #[operation(name = "listReviewSchemas", kind = "query", response = ReviewSchemasListedOutput, response_variant = "ReviewSchemasListed")]
+    ListReviewSchemas,
+    /// Create or revise a reusable review schema.
+    #[operation(name = "saveReviewSchema", kind = "mutation", response = ReviewSchemaSavedOutput, response_variant = "ReviewSchemaSaved")]
+    SaveReviewSchema {
+        id: Option<ReviewSchemaId>,
+        name: String,
+        fields: Vec<ReviewField>,
+        task_schema_id: Option<TaskSchemaId>,
+        #[serde(default)]
+        allow_parent: bool,
+    },
+    /// Create a review in the caller's phase, using its default schema unless one is selected.
     #[operation(name = "createReview", kind = "mutation", response = ReviewCreatedOutput, response_variant = "ReviewCreated")]
     CreateReview {
         ticket_id: TicketId,
         request: String,
+        #[serde(default)]
+        schema_id: Option<ReviewSchemaId>,
+        #[serde(default)]
+        /// Requires an opted-in schema and an existing pending parent in the same phase.
+        child_of: Option<ReviewId>,
         #[serde(default)]
         tasks: Vec<TaskId>,
         #[serde(default)]
         workbooks: Vec<Uuid>,
         #[serde(default)]
         parent_of: Vec<ReviewId>,
+    },
+    /// Open a review in a phase selected by the user.
+    #[privileged(reason = "Only the user can create a review outside a verified agent session")]
+    #[serde(skip)]
+    #[operation(name = "createReviewAsUser", kind = "mutation", response = ReviewCreatedOutput, response_variant = "ReviewCreated")]
+    CreateReviewAsUser {
+        ticket_id: TicketId,
+        stage_number: u32,
+        request: String,
+        schema_id: Option<ReviewSchemaId>,
     },
     /// Update a pending review's request or replace its links.
     #[operation(name = "updateReview", kind = "mutation", response = ReviewUpdatedOutput, response_variant = "ReviewUpdated")]
@@ -42,7 +70,7 @@ pub enum ReviewRequestPayload {
         workbooks: Option<Vec<Uuid>>,
         parent_of: Option<Vec<ReviewId>>,
     },
-    /// Add findings; each requires title, expected, actual, impact, risk and evidence.
+    /// Add findings governed by the review's pinned schema, with optional proposed tasks.
     #[operation(name = "addFindings", kind = "mutation", response = FindingsAddedOutput, response_variant = "FindingsAdded")]
     AddFindings {
         review_id: ReviewId,
@@ -66,11 +94,27 @@ pub enum ReviewRequestPayload {
         impact: Option<String>,
         risk: Option<String>,
         evidence: Option<String>,
+        fields: Option<FindingFields>,
+        tasks: Option<Vec<ReviewTask>>,
     },
     /// Link a remediation task to a finding.
     #[operation(name = "linkRemediationTask", kind = "mutation", response = RemediationTaskLinkedOutput, response_variant = "RemediationTaskLinked")]
     LinkRemediationTask { finding_id: FindingId, task_id: TaskId },
-    /// Finalize when every finding is decided and no Modify remains outstanding; no findings means Pass.
+    /// Record explicit verification of an earlier finalized Fix. Visible when this review finalizes.
+    #[operation(name = "verifyFixFinding", kind = "mutation", response = ReviewUpdatedOutput, response_variant = "ReviewUpdated")]
+    VerifyFixFinding { review_id: ReviewId, finding_id: FindingId },
+    /// Adopt a deferred descendant finding by reference, without adopting its proposed tasks.
+    #[operation(name = "adoptFinding", kind = "mutation", response = ReviewUpdatedOutput, response_variant = "ReviewUpdated")]
+    AdoptFinding { review_id: ReviewId, finding_id: FindingId },
+    /// Copy one child proposal onto a finding written or adopted by the root. Indexes are zero-based.
+    #[operation(name = "adoptTask", kind = "mutation", response = ReviewUpdatedOutput, response_variant = "ReviewUpdated")]
+    AdoptTask {
+        review_id: ReviewId,
+        source_finding_id: FindingId,
+        source_index: u32,
+        target_finding_id: FindingId,
+    },
+    /// A child hands off to its parent without a verdict. A root finalizes only after adjudication.
     #[operation(name = "finalizeReview", kind = "mutation", response = ReviewFinalizedOutput, response_variant = "ReviewFinalized")]
     FinalizeReview { review_id: ReviewId },
     /// List ticket reviews, newest request first.
@@ -104,13 +148,15 @@ pub enum ReviewRequestPayload {
     reason = "Aves-generated protocol diagnostics use format!"
 )]
 mod responses {
-    use super::{Finding, Review, ReviewDetail, ReviewSummary};
+    use super::{Finding, Review, ReviewDetail, ReviewSchema, ReviewSummary};
     use serde::{Deserialize, Serialize};
 
     /// Responses to review requests.
     #[aves::bus_responses]
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub enum ReviewResponse {
+        ReviewSchemasListed { schemas: Vec<ReviewSchema> },
+        ReviewSchemaSaved { schema: ReviewSchema },
         ReviewCreated { review: Review },
         ReviewUpdated { review: Review },
         FindingsAdded { findings: Vec<Finding> },
@@ -126,10 +172,12 @@ mod responses {
 pub use responses::{
     FindingDecidedOutput, FindingRevisedOutput, FindingsAddedOutput, RemediationTaskLinkedOutput, ReviewCreatedOutput,
     ReviewFinalizedOutput, ReviewReadOutput, ReviewResponse, ReviewUpdatedOutput, ReviewsListedOutput,
+    ReviewSchemaSavedOutput, ReviewSchemasListedOutput,
 };
 
 /// Ticket review changes.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ReviewBroadcast {
     ReviewsChanged { ticket_id: TicketId },
+    SchemasChanged,
 }

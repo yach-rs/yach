@@ -1,13 +1,13 @@
 use agent_client_protocol::v1::schema::{ContentBlock, ToolCallContent};
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement as _, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Window, canvas, div,
-    px,
+    MouseButton, ParentElement as _, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    canvas, div, px,
 };
 use gpui_kit::base::Link;
 use gpui_kit::component::{
-    ActiveTheme as _, Selectable as _, Sizable as _,
-    button::{ButtonGroup, ButtonVariants as _},
+    ActiveTheme as _, Sizable as _,
+    button::ButtonVariants as _,
     scroll::{Scrollbar, ScrollbarMode},
     text::TextView,
 };
@@ -21,11 +21,22 @@ use {
     crate::chat::transcript_rows::tool_kind_text, crate::chat::transcript_rows::tool_status,
     crate::chat::view_model::ToolCall, crate::chat::view_model::ToolIdentity,
     crate::chat::view_model::code_block_markdown, crate::chat::view_model::pretty_json, crate::components::Button,
-    crate::components::Icon, crate::labels::chat as labels,
+    crate::components::Icon, crate::components::rail::rail_section, crate::components::rail::rail_switch,
+    crate::labels::chat as labels,
 };
 
 /// A click action on the supplemental panel.
 pub(crate) type PanelClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+/// What a panel's header carries besides its title and close: a back arrow with the open detail's title, which
+/// replaces the panel title, and the full-screen toggle with whether the panel is full screen now.
+#[derive(Default)]
+pub(crate) struct PanelNav {
+    pub(crate) back: Option<(SharedString, PanelClick)>,
+    pub(crate) full: Option<(bool, PanelClick)>,
+    /// The phase the panel shows when it is not the conversation's own phase, drawn after the title.
+    pub(crate) scope: Option<AnyElement>,
+}
 
 pub(super) fn scroll_link(id: &'static str, label: &'static str, cx: &App) -> Link {
     Link::new(id)
@@ -86,8 +97,10 @@ fn scroll_by_key(handle: &ScrollHandle, event: &KeyDownEvent, cx: &App) -> bool 
 /// The one supplemental panel frame: "Tool details" and an X on top, the tool's name, status and ID, the
 /// Tool | Chat switch for a subagent, a rule, then a body that scrolls on its own. Both sides of a
 /// subagent share everything above the rule.
+#[expect(clippy::too_many_arguments, reason = "The one panel frame takes every part a rail may carry")]
 pub(crate) fn render_panel(
     title: &'static str,
+    nav: PanelNav,
     tool: Option<&ToolCall>,
     switch: Option<SubagentSwitch>,
     on_close: PanelClick,
@@ -110,6 +123,29 @@ pub(crate) fn render_panel(
         .pb(px(12.0))
         .border_b_1()
         .border_color(cx.theme().border);
+    // Every panel's header ends with full screen (or its exit) and close.
+    let actions = move |full: Option<(bool, PanelClick)>| {
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .children(full.map(|(expanded, toggle)| {
+                let (icon, tip) = if expanded {
+                    (IconName::Minimize, labels::CLOSE_FULLSCREEN)
+                } else {
+                    (IconName::Maximize, labels::VIEW_FULL_SCREEN)
+                };
+                Button::new("chat-panel-expand")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(icon))
+                    .tooltip(tip)
+                    .accessibility_label(tip)
+                    .on_click(toggle)
+            }))
+            .child(close)
+    };
     match (&switch, tool) {
         // A subagent leads with who was delegated to and what for; the launching call is one quiet line.
         (Some(switch), Some(tool)) => {
@@ -128,7 +164,7 @@ pub(crate) fn render_panel(
                             .child(Icon::default().data(LUCIDE_BOT_SVG).text_color(muted))
                             .child(ticket_heading(switch.agent_name.clone())),
                     )
-                    .child(close),
+                    .child(actions(nav.full)),
             );
             if let Some(description) = &switch.description {
                 header = header.child(div().text_size(px(13.0)).child(description.clone()));
@@ -144,13 +180,34 @@ pub(crate) fn render_panel(
             header = header.child(tool_meta_line(tool, cx));
         }
         _ => {
+            let lead = match nav.back {
+                Some((detail, on_back)) => div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .min_w_0()
+                    .child(
+                        Button::new("chat-panel-back")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::ArrowLeft))
+                            .tooltip(labels::RAIL_BACK)
+                            .accessibility_label(labels::RAIL_BACK)
+                            .on_click(on_back),
+                    )
+                    .child(div().min_w_0().truncate().child(section_heading(detail))),
+                None => div().flex().items_center().min_w_0().child(section_heading(title)),
+            }
+            .gap_2()
+            .children(nav.scope.map(|scope| div().flex_none().child(scope)));
             header = header.child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(section_heading(title))
-                    .child(close),
+                    .gap_2()
+                    .child(lead)
+                    .child(actions(nav.full)),
             );
             if let Some(tool) = tool {
                 header = tool_identity_lines(header, tool, cx);
@@ -158,36 +215,20 @@ pub(crate) fn render_panel(
         }
     }
     if let Some(switch) = switch {
-        let current = switch.current;
         let on_switch = switch.on_switch;
-        let mut group = ButtonGroup::new("chat-panel-switch").w_full();
-        for (index, (label, side)) in [
-            (labels::PANEL_CHAT, SubagentSide::Chat),
-            (labels::PANEL_TOOL, SubagentSide::Tool),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let segment = Button::new(("chat-panel-side", index))
-                .label(label)
-                .flex_1()
-                .selected(side == current);
-            group = group.child(if side == current {
-                segment.primary()
-            } else {
-                segment.outline()
-            });
-        }
-        header = header.child(group.on_click(move |clicked: &Vec<usize>, window, app| {
-            let side = match clicked.first() {
-                Some(0) => SubagentSide::Chat,
-                Some(_) => SubagentSide::Tool,
-                None => return,
-            };
-            if side != current {
+        let current = match switch.current {
+            SubagentSide::Chat => 0,
+            SubagentSide::Tool => 1,
+        };
+        header = header.child(rail_switch(
+            "chat-panel-side",
+            &[labels::PANEL_CHAT, labels::PANEL_TOOL],
+            current,
+            move |index, window, app| {
+                let side = if index == 0 { SubagentSide::Chat } else { SubagentSide::Tool };
                 on_switch(side, window, app);
-            }
-        }));
+            },
+        ));
     }
     div()
         .id(title)
@@ -416,13 +457,7 @@ fn tool_identity_lines(mut header: Div, tool: &ToolCall, cx: &App) -> Div {
 /// A tool's reported data — input, output, locations and content — in the panel viewport.
 pub(crate) fn render_tool_details(tool: &ToolCall, identity: &ToolIdentity, cx: &App) -> AnyElement {
     let muted = cx.theme().muted_foreground;
-    let section = |label: &'static str| {
-        div()
-            .pt(px(8.0))
-            .text_size(px(12.0))
-            .text_color(muted)
-            .child(label)
-    };
+    let section = |label: &'static str| rail_section(label, cx);
     let mut rail: Div = div().flex().flex_col().gap_2();
 
     if let Some(input) = tool.input.as_ref().and_then(pretty_json) {

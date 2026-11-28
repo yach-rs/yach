@@ -4,7 +4,7 @@ This folder holds the Workshop bus domain: trials, revisions, links and Bill evi
 
 ## Rules
 
-- Human actions are `#[privileged]` and reach the actor only through `WorkshopSudoService`. Agent submissions are public and must declare their expected submitter in `forwarder.rs`; the match stays exhaustive.
+- User-only actions are `#[privileged]` and reach the actor through `WorkshopSudoService`. `saveStageSet` is a public local operation shared by the Workshop UI and agents. Agent submissions that record author attribution must declare their expected submitter in `forwarder.rs`; the match stays exhaustive.
 - The actor never calls itself through the bus. Ticket's actor never calls Workshop; Workshop calls run in the Flow node runtime or the UI.
 - Trials never land and never touch live setup. A trial flow is created at revision 1 with `automatic_enabled = false`, and it is persisted before any side effect.
 - Work revisions are immutable. A change writes the next revision; it never edits a row.

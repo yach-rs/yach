@@ -1,7 +1,8 @@
 use super::actor::ReviewsActor;
 use super::state::can_answer;
-use super::types::{EffectiveState, Finding, FindingId, ReviewActor, ReviewBinding, ReviewError};
-use super::write_findings::{load_finding, require_pending};
+use super::types::{EffectiveState, Finding, FindingFields, FindingId, ReviewActor, ReviewBinding, ReviewError, ReviewTask};
+use super::write_findings::load_finding;
+use super::write_review::require_adjudication_open;
 
 const REVISE: &str = include_str!("queries/finding_revise.sql");
 
@@ -12,6 +13,8 @@ pub(super) struct FindingPatch {
     pub(super) impact: Option<String>,
     pub(super) risk: Option<String>,
     pub(super) evidence: Option<String>,
+    pub(super) fields: Option<FindingFields>,
+    pub(super) tasks: Option<Vec<ReviewTask>>,
 }
 
 impl ReviewsActor {
@@ -32,22 +35,17 @@ impl ReviewsActor {
             impact,
             risk,
             evidence,
+            fields,
+            tasks,
         } = patch;
-        if [&title, &expected, &actual, &impact, &risk, &evidence]
-            .iter()
-            .any(|field| {
-                field
-                    .as_deref()
-                    .is_some_and(|value| value.trim().is_empty())
-            })
-        {
+        if title.as_deref().is_some_and(|value| value.trim().is_empty()) {
             return Err(ReviewError::FindingFieldEmpty);
         }
         let mut conn = self.connection().await?;
         let tx = Self::begin_write(&mut conn).await?;
         let (finding, review) = load_finding(&tx, &finding_id).await?;
-        let actor = Self::check_binding(Some(&binding), &review.ticket_id)?;
-        require_pending(&review)?;
+        let actor = Self::check_binding(Some(&binding), &review)?;
+        require_adjudication_open(&tx, &review).await?;
         Self::guard_ticket(&tx, review.ticket_id.clone()).await?;
         if !matches!((&finding.actor, &actor),
             (ReviewActor::Agent { provider: author_provider, name: author_name, .. },
@@ -73,6 +71,9 @@ impl ReviewsActor {
         if !can_answer(&finding.decisions, responds_to) {
             return Err(ReviewError::DecisionStale);
         }
+        Self::validate_finding_schema(
+            &tx, &review, fields.as_ref().unwrap_or(&finding.fields), tasks.as_deref().unwrap_or(&finding.tasks),
+        ).await?;
         tx.execute(
             REVISE,
             turso::params![
@@ -83,7 +84,9 @@ impl ReviewsActor {
                 impact.as_deref(),
                 risk.as_deref(),
                 evidence.as_deref(),
-                i64::from(responds_to)
+                i64::from(responds_to),
+                fields.as_ref().map(serde_json::to_string).transpose()?,
+                tasks.as_ref().map(serde_json::to_string).transpose()?
             ],
         )
         .await?;

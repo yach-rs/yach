@@ -499,6 +499,10 @@ fn progress_mark(progress: TaskProgress, ready: bool, cx: &App) -> AnyElement {
             .border_color(color)
     };
     match progress {
+        TaskProgress::Cancelled => Icon::new(IconName::Close)
+            .with_size(px(12.0))
+            .text_color(color)
+            .into_any_element(),
         TaskProgress::Completed => Icon::new(IconName::CircleCheck)
             .with_size(px(12.0))
             .text_color(color)

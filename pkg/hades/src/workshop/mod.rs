@@ -45,7 +45,9 @@ pub use messages::{
     dispatch_move_stage_set_to_drafts, dispatch_restore_stage_set,
 };
 pub use messages::{CopyWorkInput, LinkWorkInput, ListWorkshopLinksInput, dispatch_list_workshop_links};
-pub use messages::{DismissStageDraftInput, ListStageDraftsInput, SaveStageSetInput, dispatch_list_stage_drafts};
+pub use messages::{
+    DismissStageDraftInput, ListStageDraftsInput, SaveStageSetInput, dispatch_list_stage_drafts, dispatch_save_stage_set,
+};
 pub use messages::{
     GetJustDoItSetInput, SetJustDoItProviderInput, dispatch_get_just_do_it_set, dispatch_set_just_do_it_provider,
 };
@@ -261,5 +263,6 @@ fn qa_stage(name: &str, nodes: &[(&str, &str)]) -> Result<StageStep, WorkshopErr
         workspace: StageWorkspace::Agent,
         workbook: None,
         global_workbooks: Vec::new(),
+        review_schema_id: None,
     })
 }

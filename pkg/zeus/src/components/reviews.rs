@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use gpui::{App, Div, Entity, ParentElement as _, Styled as _, Window, div};
 use gpui_kit::component::{Disableable as _, Sizable as _, button::ButtonVariants as _};
-use hades::reviews::{DecisionKind, EffectiveState, ReviewActor, ReviewResult, ReviewSummary};
+use hades::reviews::{DecisionKind, EffectiveState, Finding, ReviewActor, ReviewFieldKind, ReviewFieldValue, ReviewResult, ReviewSchema, ReviewSummary};
 
 use crate::components::marks::MarkState;
 use crate::components::{Button, Input, InputState};
@@ -10,6 +10,30 @@ use crate::labels::reviews as labels;
 
 /// The owner handles Modify by opening a reason input, not by recording a decision yet.
 pub(crate) type DecisionCallback = Rc<dyn Fn(DecisionKind, &mut Window, &mut App)>;
+
+/// Display stored finding values in schema order, with the original fields for older reviews.
+pub(crate) fn finding_fields<'a>(finding: &'a Finding, schema: Option<&'a ReviewSchema>) -> Vec<(&'a str, String)> {
+    match schema {
+        Some(schema) => schema.fields.iter().filter_map(|field| {
+            let value = if field.kind == ReviewFieldKind::Reviewer {
+                actor(&finding.actor)
+            } else {
+                match finding.fields.get(&field.name)? {
+                    ReviewFieldValue::Text(value) => value.clone(),
+                    ReviewFieldValue::Locations(locations) => locations.iter().map(labels::finding_location).collect::<Vec<_>>().join("\n"),
+                }
+            };
+            Some((field.name.as_str(), value))
+        }).collect(),
+        None => vec![
+            (labels::EXPECTED, finding.expected.clone()),
+            (labels::ACTUAL, finding.actual.clone()),
+            (labels::IMPACT, finding.impact.clone()),
+            (labels::RISK, finding.risk.clone()),
+            (labels::EVIDENCE, finding.evidence.clone()),
+        ],
+    }
+}
 
 /// The four direct decisions for a finding. `id` is a stable, unique widget prefix.
 pub(crate) fn action_row(id: &str, disabled: bool, on_decision: DecisionCallback) -> Div {
@@ -109,24 +133,47 @@ pub(crate) fn outstanding(count: usize) -> String {
     labels::outstanding_summary(count)
 }
 
+/// A review outcome's state for the shared classifier, and its word.
+pub(crate) fn result_state(result: ReviewResult) -> (MarkState, &'static str) {
+    match result {
+        ReviewResult::Pending => (MarkState::Waiting, labels::PENDING),
+        ReviewResult::DeferredToParent => (MarkState::Waiting, labels::DEFERRED_TO_PARENT),
+        ReviewResult::Pass => (MarkState::Landed, labels::PASS),
+        ReviewResult::Fail => (MarkState::Failed, labels::FAIL),
+    }
+}
+
+/// A finding's current disposition for the shared classifier, and its word.
+pub(crate) fn effective_state(effective: EffectiveState) -> (MarkState, &'static str) {
+    match effective {
+        EffectiveState::Undecided => (MarkState::Waiting, labels::UNDECIDED),
+        EffectiveState::Outstanding => (MarkState::DecisionDue, labels::OUTSTANDING),
+        EffectiveState::Fix => (MarkState::Failed, labels::FIX),
+        EffectiveState::NoFix => (MarkState::Landed, labels::NO_FIX),
+        EffectiveState::Reject => (MarkState::Landed, labels::REJECTED),
+    }
+}
+
 /// Render the outcome with a distinct form and the shared semantic role.
 pub(crate) fn result_mark(result: ReviewResult, cx: &App) -> Div {
-    let (state, glyph, label) = match result {
-        ReviewResult::Pending => (MarkState::Waiting, "○", labels::PENDING),
-        ReviewResult::Pass => (MarkState::Landed, "✓", labels::PASS),
-        ReviewResult::Fail => (MarkState::Failed, "✗", labels::FAIL),
+    let (state, label) = result_state(result);
+    let glyph = match result {
+        ReviewResult::Pending => "○",
+        ReviewResult::DeferredToParent => "↳",
+        ReviewResult::Pass => "✓",
+        ReviewResult::Fail => "✗",
     };
     mark(state, glyph, label, cx)
 }
 
 /// Render a finding's current disposition.
 pub(crate) fn effective_mark(effective: EffectiveState, cx: &App) -> Div {
-    let (state, glyph, label) = match effective {
-        EffectiveState::Undecided => (MarkState::Waiting, "○", labels::UNDECIDED),
-        EffectiveState::Outstanding => (MarkState::DecisionDue, "●", labels::OUTSTANDING),
-        EffectiveState::Fix => (MarkState::Failed, "✗", labels::FIX),
-        EffectiveState::NoFix => (MarkState::Landed, "✓", labels::NO_FIX),
-        EffectiveState::Reject => (MarkState::Landed, "✓", labels::REJECTED),
+    let (state, label) = effective_state(effective);
+    let glyph = match effective {
+        EffectiveState::Undecided => "○",
+        EffectiveState::Outstanding => "●",
+        EffectiveState::Fix => "✗",
+        EffectiveState::NoFix | EffectiveState::Reject => "✓",
     };
     mark(state, glyph, label, cx)
 }

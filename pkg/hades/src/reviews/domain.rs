@@ -6,6 +6,7 @@ use corv::DiscussIdentityService;
 
 use super::handle;
 use super::messages::{
+    CreateReviewAsUserInput, ReviewCreatedOutput, ReviewPrivilegedCreateReviewAsUser,
     DecideFindingAsUserInput, FinalizeReviewAsUserInput, FindingDecidedOutput, ReviewBroadcast, ReviewFinalizedOutput,
     ReviewPrivilegedDecideFindingAsUser, ReviewPrivilegedFinalizeReviewAsUser, ReviewRequest, ReviewRequestPayload,
     ReviewSudoServicePrivilegeMapping,
@@ -24,11 +25,13 @@ aves::domain! {
     transport_error_path = SharedInfraError
     target = "ticket_reviews";
     pub service ReviewSudoService {
+        CreateReviewAsUser => ReviewCreated,
         DecideFindingAsUser => FindingDecided,
         FinalizeReviewAsUser => ReviewFinalized,
     }
     outbound ReviewBroadcast => ReviewBroadcast {
         ReviewsChanged { ticket_id } => ReviewsChanged { ticket_id },
+        SchemasChanged => SchemasChanged,
     }
 }
 

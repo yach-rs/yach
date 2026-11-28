@@ -95,6 +95,7 @@ pub(super) struct WorkshopData {
     pub(super) publication_facts: HashMap<String, Result<Vec<(String, ConfigurationFacts)>, ()>>,
     pub(super) drafts: Result<Vec<StageDraftRow>, ()>,
     pub(super) todo_schemas: Result<Vec<TaskSchema>, &'static str>,
+    pub(super) review_schemas: Result<Vec<hades::reviews::ReviewSchema>, ()>,
     pub(super) todo_lists: Result<Vec<TaskList>, &'static str>,
     /// Global reviewer quorum policy IDs a phase's gate may select.
     pub(super) quorum_policies: Result<Vec<String>, ()>,
@@ -613,6 +614,9 @@ impl WorkshopPage {
                 .await
                 .map(|output| output.lists.clone())
                 .map_err(|_| labels::TASK_LOAD_FAILED);
+            let review_schemas = store.query_global(GlobalUnit::ReviewSchemas, "schemas", |requests| async move {
+                hades::reviews::dispatch_list_review_schemas(&requests, hades::reviews::ListReviewSchemasInput {}).await
+            }).await.map(|output| output.schemas.clone()).map_err(|_| ());
             let workbook_schemas = phase_workbook_schemas(&store).await;
             let global_workbooks = stored_global_workbooks(&store).await;
             Ok(WorkshopData {
@@ -630,6 +634,7 @@ impl WorkshopPage {
                 drafts,
                 todo_schemas,
                 todo_lists,
+                review_schemas,
                 quorum_policies,
                 session_agents,
             })

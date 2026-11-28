@@ -27,26 +27,13 @@ impl ReviewsActor {
         findings: Vec<FindingDraft>,
         binding: ReviewBinding,
     ) -> Result<Vec<Finding>, ReviewError> {
-        if findings.is_empty()
-            || findings.iter().any(|draft| {
-                [
-                    &draft.title,
-                    &draft.expected,
-                    &draft.actual,
-                    &draft.impact,
-                    &draft.risk,
-                    &draft.evidence,
-                ]
-                .iter()
-                .any(|field| field.trim().is_empty())
-            })
-        {
+        if findings.is_empty() {
             return Err(ReviewError::FindingFieldEmpty);
         }
         let mut conn = self.connection().await?;
         let tx = Self::begin_write(&mut conn).await?;
         let review = load_review(&tx, &review_id).await?;
-        let actor = Self::check_binding(Some(&binding), &review.ticket_id)?;
+        let actor = Self::check_binding(Some(&binding), &review)?;
         require_pending(&review)?;
         Self::guard_ticket(&tx, review.ticket_id.clone()).await?;
         let review_key = review_id.0.to_string();
@@ -60,6 +47,10 @@ impl ReviewsActor {
         let (kind, provider, name, session_id) = encode_actor(&actor);
         let mut inserted = HashSet::with_capacity(findings.len());
         for draft in findings {
+            if draft.title.trim().is_empty() {
+                return Err(ReviewError::FindingFieldEmpty);
+            }
+            Self::validate_finding_schema(&tx, &review, &draft.fields, &draft.tasks).await?;
             let id = FindingId(Uuid::new_v4());
             tx.execute(
                 INSERT,
@@ -77,7 +68,9 @@ impl ReviewsActor {
                     draft.risk.as_str(),
                     draft.evidence.as_str(),
                     position,
-                    Self::now_millis()
+                    Self::now_millis(),
+                    serde_json::to_string(&draft.fields)?,
+                    serde_json::to_string(&draft.tasks)?
                 ],
             )
             .await?;
@@ -102,11 +95,11 @@ impl ReviewsActor {
     ) -> Result<Finding, ReviewError> {
         let mut conn = self.connection().await?;
         let (_, initial) = load_finding(&conn, &finding_id).await?;
-        Self::check_binding(Some(&binding), &initial.ticket_id)?;
+        Self::check_binding(Some(&binding), &initial)?;
         self.validate_tasks(&initial.ticket_id, &[task_id]).await?;
         let tx = Self::begin_write(&mut conn).await?;
         let (_, review) = load_finding(&tx, &finding_id).await?;
-        Self::check_binding(Some(&binding), &review.ticket_id)?;
+        Self::check_binding(Some(&binding), &review)?;
         require_pending(&review)?;
         Self::guard_ticket(&tx, review.ticket_id.clone()).await?;
         tx.execute(UPDATE_REMEDIATION, (finding_id.0.to_string(), task_id.0.to_string()))
@@ -155,7 +148,7 @@ pub(super) fn decode_actor(row: &Row, offset: usize) -> Result<ReviewActor, Revi
     }
 }
 
-fn parse_uuid(value: String) -> Result<Uuid, ReviewError> {
+pub(super) fn parse_uuid(value: String) -> Result<Uuid, ReviewError> {
     Uuid::parse_str(&value).map_err(|_| ReviewError::UnexpectedResponse {
         expected: "UUID".to_owned(),
         actual: value,
@@ -218,6 +211,8 @@ fn decode_finding(row: &Row, id: FindingId, offset: usize) -> Result<Finding, Re
     let actor = decode_actor(row, offset + 1)?;
     let task: Option<String> = row.get(offset + 11)?;
     let marker: Option<i64> = row.get(offset + 12)?;
+    let mut verified_by: Vec<ReviewId> = serde_json::from_str(&row.get::<String>(offset + 18)?)?;
+    verified_by.sort_unstable_by_key(|id| id.0);
     Ok(Finding {
         id,
         review_id,
@@ -228,6 +223,10 @@ fn decode_finding(row: &Row, id: FindingId, offset: usize) -> Result<Finding, Re
         impact: row.get(offset + 8)?,
         risk: row.get(offset + 9)?,
         evidence: row.get(offset + 10)?,
+        fields: serde_json::from_str(&row.get::<String>(offset + 15)?)?,
+        tasks: serde_json::from_str(&row.get::<String>(offset + 16)?)?,
+        created_tasks: serde_json::from_str(&row.get::<String>(offset + 17)?)?,
+        verified_by,
         decisions: Vec::new(),
         remediation_task: task.map(parse_uuid).transpose()?.map(TaskId),
         revision_marker: marker.map(sequence).transpose()?,

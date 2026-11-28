@@ -119,6 +119,8 @@ pub enum GlobalUnit {
     Policies,
     /// The task schemas and task lists.
     TaskSchemas,
+    /// Reusable review schemas.
+    ReviewSchemas,
     /// This machine's status and its peers.
     Machine,
     /// Root custody, certified machines, the trust anchor, the Sonya key and the personal descriptor.
@@ -134,12 +136,13 @@ pub enum GlobalUnit {
 }
 
 impl GlobalUnit {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Workshop,
         Self::Workbooks,
         Self::WorkbookCatalog,
         Self::Policies,
         Self::TaskSchemas,
+        Self::ReviewSchemas,
         Self::Machine,
         Self::Enclave,
         Self::PersonalChain,
@@ -156,6 +159,7 @@ impl GlobalUnit {
             Self::WorkbookCatalog => "workbook-catalog",
             Self::Policies => "policies",
             Self::TaskSchemas => "task-schemas",
+            Self::ReviewSchemas => "review-schemas",
             Self::Machine => "machine",
             Self::Enclave => "enclave",
             Self::PersonalChain => "personal-chain",
@@ -782,6 +786,7 @@ impl SharedProjects {
             }
             YachBroadcast::Gate(GateBroadcast::PoliciesChanged) => self.invalidate_global(GlobalUnit::Policies),
             YachBroadcast::Task(TaskBroadcast::SchemasChanged) => self.invalidate_global(GlobalUnit::TaskSchemas),
+            YachBroadcast::Reviews(ReviewBroadcast::SchemasChanged) => self.invalidate_global(GlobalUnit::ReviewSchemas),
             YachBroadcast::Workshop(WorkshopBroadcast::Work | WorkshopBroadcast::Links) => {
                 self.invalidate_global(GlobalUnit::Workshop);
                 let projects = {

@@ -17,7 +17,8 @@ use gpui_kit::component::text::TableData;
 
 use {
     crate::application::TypographyPairing, crate::application::theme::code_text, crate::chat::fullscreen::MessageImage,
-    crate::chat::fullscreen::SafeImagePlugin, crate::chat::fullscreen::open_web_link,
+    crate::chat::fullscreen::SafeImagePlugin, crate::chat::fullscreen::file_link,
+    crate::chat::fullscreen::link_activates, crate::chat::fullscreen::open_web_link,
     crate::chat::fullscreen::safe_image_source, crate::chat::page::ChatPage, crate::chat::tool_rail::scroll_link,
     crate::chat::transcript_rows::ActivityLayer, crate::chat::transcript_rows::ActivitySlots,
     crate::chat::transcript_turn::error_block, crate::chat::view_model::BoundaryReason,
@@ -156,6 +157,8 @@ pub(crate) enum TranscriptUiAction {
     /// Load the page of saved history before what is shown.
     LoadEarlier(DiscussSessionId),
     RetryMessage(TurnIdentity),
+    /// Show a file the agent linked to, by the link's path, in the chat's file viewer.
+    OpenFile(String),
 }
 
 pub(crate) type TranscriptUiHandler = Arc<dyn Fn(TranscriptUiAction, &mut App) + Send + Sync>;
@@ -1043,11 +1046,17 @@ pub(super) fn markdown_view(
         let on_action = Arc::clone(on_action);
         Arc::new(move |expansion, app| on_action(TranscriptUiAction::Expand(expansion), app))
     };
+    // A file the agent linked to opens in the file viewer; any other link opens only when it is a web link.
+    let on_file = Arc::clone(on_action);
     let view = TextView::markdown(
         element_key("chat-markdown", &turn.identity, part_index),
         markdown.to_owned(),
     )
-    .on_link_click(open_web_link)
+    .on_link_click(move |url, event, window, cx| match file_link(url) {
+        Some(path) if link_activates(event) => on_file(TranscriptUiAction::OpenFile(path), cx),
+        Some(_) => {}
+        None => open_web_link(url, event, window, cx),
+    })
     .image_source(safe_image_source as fn(&SharedUri) -> ImageSource)
     .plugin(SafeImagePlugin {
         session,

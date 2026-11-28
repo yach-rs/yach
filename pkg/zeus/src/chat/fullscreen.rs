@@ -27,7 +27,6 @@ use thiserror::Error;
 use url::Url;
 
 use {
-    crate::chat::builds_rail::BuildsRail, crate::chat::tool_rail::scroll_panel,
     crate::chat::transcript::TranscriptExpansion, crate::chat::transcript::TranscriptExpansionHandler,
     crate::chat::transcript::element_key, crate::chat::view_model::TurnIdentity,
     crate::chat::view_model::image_data_url, crate::chat::view_model::is_safe_image_source, crate::components::Button,
@@ -39,7 +38,6 @@ use {
 pub(super) enum FullscreenContent {
     Table(TableData),
     Image(SharedUri),
-    Build(gpui::Entity<BuildsRail>),
 }
 
 #[derive(Clone)]
@@ -768,14 +766,34 @@ fn deny_table_image_resolution(_: &SharedUri) -> ImageSource {
     ImageSource::Custom(Arc::new(|_, _| None))
 }
 
-/// Opens only web links, retaining TextView's normal activation gestures.
-pub(super) fn open_web_link(url: &SharedString, event: &ClickEvent, _: &mut Window, cx: &mut App) {
-    let activate = match event {
+/// Whether a click on a link is one of TextView's normal activation gestures.
+pub(super) fn link_activates(event: &ClickEvent) -> bool {
+    match event {
         ClickEvent::Mouse(click) => matches!(click.up.button, MouseButton::Left | MouseButton::Middle),
         ClickEvent::Keyboard(_) => true,
         ClickEvent::Touch(click) => !click.long_press,
-    };
-    if activate
+    }
+}
+
+/// The file a Markdown link points at: a `file:` URL, or a path with no scheme. Web and other URLs, in-page
+/// anchors and empty targets are not files; a `#` fragment is dropped.
+pub(super) fn file_link(url: &str) -> Option<String> {
+    match Url::parse(url) {
+        Ok(parsed) if parsed.scheme() == "file" => parsed
+            .to_file_path()
+            .ok()
+            .map(|path| path.to_string_lossy().into_owned()),
+        Ok(_) => None,
+        Err(_) => {
+            let path = url.split('#').next().unwrap_or_default().trim();
+            (!path.is_empty()).then(|| path.to_owned())
+        }
+    }
+}
+
+/// Opens only web links, retaining TextView's normal activation gestures.
+pub(super) fn open_web_link(url: &SharedString, event: &ClickEvent, _: &mut Window, cx: &mut App) {
+    if link_activates(event)
         && let Ok(url) = Url::parse(url)
         && matches!(url.scheme(), "http" | "https")
     {
@@ -817,13 +835,10 @@ impl FullscreenView {
         cx.emit(FullscreenEvent::Close);
     }
 
-    fn render_content(&self, window: &mut Window, cx: &mut App) -> AnyElement {
+    fn render_content(&self) -> AnyElement {
         match &self.content {
             FullscreenContent::Table(table) => render_table(table),
             FullscreenContent::Image(uri) => safe_image_asset(uri.clone()).into_any_element(),
-            FullscreenContent::Build(rail) => {
-                scroll_panel("chat-build-fullscreen", rail.clone().into_any_element(), window, cx)
-            }
         }
     }
 }
@@ -856,7 +871,7 @@ impl Render for FullscreenView {
                         .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
                 ),
             )
-            .child(div().flex().flex_col().flex_1().min_h_0().child(self.render_content(window, cx)))
+            .child(div().flex().flex_col().flex_1().min_h_0().child(self.render_content()))
     }
 }
 

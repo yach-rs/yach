@@ -230,6 +230,8 @@ pub(crate) struct AssistantReadingSettings {
     pub(crate) tool_calls: AssistantDisplayPreference,
     pub(crate) subagents: AssistantDisplayPreference,
     pub(crate) thinking: AssistantDisplayPreference,
+    /// The width, in pixels, the user last dragged Chat's file viewer to.
+    pub(crate) file_viewer_width: f32,
 }
 
 impl Default for AssistantReadingSettings {
@@ -247,6 +249,7 @@ impl Default for AssistantReadingSettings {
             tool_calls: AssistantDisplayPreference::default(),
             subagents: AssistantDisplayPreference::default(),
             thinking: AssistantDisplayPreference::default(),
+            file_viewer_width: 640.0,
         }
     }
 }

@@ -12,14 +12,16 @@ use corv::{
     DiscussSubagentRecord, ProviderRuntimeState, SetSessionModeInput, dispatch_set_session_mode,
 };
 use gpui::{
-    AnyElement, AnyView, App, AsyncWindowContext, Context, Div, Entity, EventEmitter, FocusHandle, IntoElement,
-    KeyDownEvent, ParentElement as _, Render, SharedString, SharedUri, StyleRefinement, Subscription, Task, WeakEntity,
-    Window, div, prelude::*, px, relative,
+    Anchor, AnyElement, AnyView, App, AsyncWindowContext, Context, Div, Entity, EventEmitter, FocusHandle, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render,
+    RenderOnce, SharedString, SharedUri, StyleRefinement, Subscription, Task, WeakEntity, Window, div, prelude::*, px,
+    relative,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _, WindowExt,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable, Sizable as _, WindowExt,
     button::{ButtonVariant, ButtonVariants as _},
     input::{InputEvent, InputState},
+    popover::Popover,
     select::{SearchableVec, SelectEvent, SelectItem, SelectState},
 };
 use tokio::{
@@ -27,17 +29,19 @@ use tokio::{
     sync::{oneshot, watch},
 };
 
-use hades::ticket::{ApproveStageInput, ProjectId, SequenceDefinition, TicketId, TicketState};
+use hades::ticket::{ApproveStageInput, ProjectId, SequenceDefinition, TicketId, TicketReadView, TicketState};
 use hades::user::WorkshopRoom;
 use hermes::{BridgeError, DiscussBridge, SessionIssue, SessionRevision, SessionSnapshot};
 
 use {
-    crate::application::theme::ticket_heading, crate::chat::builds_rail::BuildsRail, crate::chat::composer::Composer,
+    crate::application::theme::mono_text, crate::application::theme::ticket_heading,
+    crate::chat::builds_rail::BuildsRail, crate::chat::composer::Composer,
     crate::chat::composer::ComposerEvent, crate::chat::fullscreen::FullscreenContent,
     crate::chat::fullscreen::FullscreenEvent, crate::chat::fullscreen::FullscreenView,
     crate::chat::reading::AssistantReadingView, crate::chat::requests::RequestsEvent,
     crate::chat::requests::RequestsView, crate::chat::reviews_rail::ReviewsRail, crate::chat::tasks_rail::TasksRail,
-    crate::chat::tool_rail::PanelClick, crate::chat::tool_rail::SubagentSide, crate::chat::tool_rail::SubagentSwitch,
+    crate::chat::tool_rail::PanelClick, crate::chat::tool_rail::PanelNav, crate::chat::tool_rail::SubagentSide,
+    crate::components::rail::RailDetail, crate::chat::tool_rail::SubagentSwitch,
     crate::chat::tool_rail::render_panel, crate::chat::tool_rail::render_tool_details,
     crate::chat::tool_rail::scroll_panel,
     crate::chat::transcript::HistoryLoad, crate::chat::transcript::TranscriptAction,
@@ -48,6 +52,8 @@ use {
     crate::chat::view_model::DispatchProjection, crate::chat::view_model::TranscriptItem,
     crate::chat::view_model::TranscriptProjection, crate::chat::view_model::TurnIdentity,
     crate::chat::workbook_rail::WorkbookRail, crate::chat::workbook_rail::WorkbookRailEvent,
+    crate::chat::file_viewer::FileSource, crate::chat::file_viewer::FileViewer,
+    crate::chat::file_viewer::FileViewerEvent,
     crate::commands::CommandContext, crate::workshop::WorkshopDestination, crate::components::Button,
     crate::components::Destination, crate::components::layout::info_bar, crate::components::layout::page_header,
     crate::components::marks::compact_track_window, crate::components::nav_button,
@@ -72,16 +78,33 @@ mod tabs;
 use agent_menu::AgentMenu;
 use model_menu::ModelMenu;
 
+/// The supplemental rails that can be opened from the stage bar or a Chat command.
+#[derive(Clone, Copy)]
+pub(super) enum Rail {
+    Workbooks,
+    Tasks,
+    Reviews,
+    Builds,
+}
+
 /// Reading width below which supplemental content moves out to the page's free space.
 const SIDEBAR_OUTSIDE_BELOW: f32 = 0.6;
 /// The detached sidebar stops this far from the page's right edge.
 const SIDEBAR_EDGE: f32 = 8.0;
+/// The file viewer is never narrower than this.
+const VIEWER_MIN_WIDTH: f32 = 320.0;
+/// However wide the file viewer is dragged, this much of the window stays visible beside it.
+const VIEWER_KEEP_VISIBLE: f32 = 160.0;
 
 struct SessionSurface {
     builds: HashMap<DiscussSessionId, Entity<BuildsRail>>,
     tasks: HashMap<DiscussSessionId, Entity<TasksRail>>,
     workbooks: HashMap<DiscussSessionId, Entity<WorkbookRail>>,
     reviews: HashMap<DiscussSessionId, Entity<ReviewsRail>>,
+    /// The phase each open Tasks and Reviews panel shows, with that phase's name when it is not the
+    /// conversation's own (picked from another flow on the track).
+    tasks_stage: HashMap<DiscussSessionId, (u32, Option<String>)>,
+    reviews_stage: HashMap<DiscussSessionId, (u32, Option<String>)>,
     bridge: DiscussBridge,
     runtime: Handle,
     requests: Option<Entity<RequestsView>>,
@@ -163,6 +186,8 @@ impl SessionSurface {
             tasks: HashMap::new(),
             workbooks: HashMap::new(),
             reviews: HashMap::new(),
+            tasks_stage: HashMap::new(),
+            reviews_stage: HashMap::new(),
             bridge,
             runtime,
             requests: None,
@@ -457,6 +482,17 @@ pub(crate) struct ChatPage {
     ticket_panel: Option<Entity<TicketFlyover>>,
     /// Whether the last render showed the supplemental sidebar, which Escape closes.
     sidebar_shown: bool,
+    /// Whether the sidebar's panels fill the chat area in place of the conversation.
+    panel_full: bool,
+    /// The track flow whose Tasks | Reviews menu is open, by entry index.
+    track_menu: Option<usize>,
+    /// A workbook file or ticket document open in the viewer on the right.
+    file_viewer: Option<Entity<FileViewer>>,
+    _file_viewer_events: Option<Subscription>,
+    /// While its left edge is dragged: where the drag started and the viewer's width then.
+    viewer_drag: Option<(Pixels, f32)>,
+    /// The width dragged this session, ahead of the saved setting catching up.
+    viewer_width: Option<f32>,
     _ticket_panel_events: Option<Subscription>,
     /// The ticket whose current stage the about bar is approving.
     approving: Option<TicketId>,
@@ -814,8 +850,18 @@ impl ChatPage {
         cx.notify();
     }
 
-    /// Escape: closes the supplemental sidebar when one is shown; reports whether it did.
+    /// Escape: closes the file viewer, then full screen, then the supplemental sidebar; reports whether it did.
     fn close_sidebar(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.file_viewer.take().is_some() {
+            self._file_viewer_events = None;
+            cx.notify();
+            return true;
+        }
+        if self.panel_full {
+            self.panel_full = false;
+            cx.notify();
+            return true;
+        }
         if !self.sidebar_shown {
             return false;
         }
@@ -825,12 +871,125 @@ impl ChatPage {
         true
     }
 
+    /// Opens a file an agent linked to in session `id`, resolved within that session's project folder; a session
+    /// with no project folder on this machine opens nothing, so a link never reaches elsewhere on disk.
+    fn open_linked_file(&mut self, id: DiscussSessionId, path: String, cx: &mut Context<Self>) {
+        let project = self
+            .session_links
+            .get(&id)
+            .map(|link| link.view().ticket.project_id.0.clone())
+            .or_else(|| self.project_links.get(&id).map(|(project, _)| project.0.clone()));
+        let root = project.and_then(|project| {
+            ProjectStore::global(cx)?
+                .read(cx)
+                .project(&project)?
+                .local_binding
+                .as_ref()?
+                .root
+                .clone()
+        });
+        if let Some(root) = root {
+            self.open_file(FileSource::Linked { root, path }, cx);
+        }
+    }
+
+    /// Opens a file in the viewer, reusing the open viewer.
+    fn open_file(&mut self, source: FileSource, cx: &mut Context<Self>) {
+        let reading = self.surface.assistant_reading.clone();
+        if let Some(viewer) = &self.file_viewer {
+            viewer.update(cx, |viewer, cx| viewer.show(source, reading, cx));
+            return;
+        }
+        let Some(domains) = self.workshop_domains.clone() else { return };
+        let viewer = cx.new(|cx| FileViewer::new(source, reading, domains, cx));
+        self._file_viewer_events = Some(cx.subscribe(&viewer, |page, _, event, cx| match event {
+            FileViewerEvent::Close => {
+                page.file_viewer = None;
+                page._file_viewer_events = None;
+                cx.notify();
+            }
+        }));
+        self.file_viewer = Some(viewer);
+        cx.notify();
+    }
+
+    /// Lays the file viewer over the right of `root`, resizable from its left edge; the width is remembered.
+    fn with_file_viewer(&self, root: Div, window: &Window, cx: &mut Context<Self>) -> Div {
+        let Some(viewer) = self.file_viewer.clone() else {
+            return root;
+        };
+        let theme = cx.theme();
+        let (background, border, hover) = (theme.background, theme.border, theme.primary);
+        let limit = (window.bounds().size.width.as_f32() - VIEWER_KEEP_VISIBLE).max(VIEWER_MIN_WIDTH);
+        let width = self
+            .viewer_width
+            .unwrap_or(self.surface.assistant_reading.file_viewer_width)
+            .clamp(VIEWER_MIN_WIDTH, limit);
+        let handle = div()
+            .id("chat-file-viewer-resize")
+            .flex_none()
+            .w(px(6.0))
+            .h_full()
+            .cursor_col_resize()
+            .hover(move |edge| edge.bg(hover))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |page, event: &MouseDownEvent, _, cx| {
+                    page.viewer_drag = Some((event.position.x, width));
+                    cx.stop_propagation();
+                }),
+            );
+        let finish = |page: &mut ChatPage, cx: &mut Context<ChatPage>| {
+            if page.viewer_drag.take().is_some()
+                && let Some(width) = page.viewer_width
+            {
+                page.surface
+                    .reading_view
+                    .update(cx, |view, cx| view.set_file_viewer_width(width, cx));
+            }
+        };
+        root.relative()
+            .on_mouse_move(cx.listener(move |page, event: &MouseMoveEvent, _, cx| {
+                if let Some((start, from)) = page.viewer_drag {
+                    page.viewer_width = Some((from + (start - event.position.x).as_f32()).clamp(VIEWER_MIN_WIDTH, limit));
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(move |page, _: &MouseUpEvent, _, cx| finish(page, cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(move |page, _: &MouseUpEvent, _, cx| finish(page, cx)))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .w(px(width))
+                    .flex()
+                    .bg(background)
+                    .border_l_1()
+                    .border_color(border)
+                    .child(handle)
+                    .child(div().flex_1().min_w_0().h_full().p_3().child(viewer)),
+            )
+    }
+
+    /// The header's full-screen toggle every sidebar panel carries, with whether the panels fill the chat now.
+    fn full_toggle(&self, cx: &mut Context<Self>) -> Option<(bool, PanelClick)> {
+        let toggle: PanelClick = Box::new(cx.listener(|page, _, _, cx| {
+            page.panel_full = !page.panel_full;
+            cx.notify();
+        }));
+        Some((self.panel_full, toggle))
+    }
+
     fn close_sidebar_panels(&mut self) {
         if let Some(id) = self.session_id {
             self.surface.builds.remove(&id);
             self.surface.tasks.remove(&id);
             self.surface.workbooks.remove(&id);
             self.surface.reviews.remove(&id);
+            self.surface.tasks_stage.remove(&id);
+            self.surface.reviews_stage.remove(&id);
         }
         self.project_panel = None;
         self._project_panel_events = None;
@@ -962,20 +1121,18 @@ impl ChatPage {
         }
     }
 
-    /// At most four nodes of the ticket's track centred on this session's place, then Approve when this
+    /// The ticket's track from the flow before this session's phase to the flow after it, then Approve when this
     /// session's stage is the current one and a gate follows it.
     fn render_stage_overview(&self, link: &header::SessionLink, cx: &mut Context<Self>) -> AnyElement {
         let view = link.view();
-        let rule = || div().flex_none().w(px(1.0)).h_full().bg(cx.theme().border);
         let mut overview = div()
-            .h_full()
             .flex()
             .flex_none()
             .items_center()
             .gap_3()
-            .child(rule());
+            .child(crate::components::frame::rule(cx));
         if let Some(here) = link.here() {
-            overview = overview.child(compact_track_window(view, here, cx));
+            overview = overview.child(self.render_track(view, here, cx));
         }
         let approvable = link.approvable_entry().and_then(|index| {
             let entry = view.ticket.entries.get(index)?;
@@ -1009,82 +1166,29 @@ impl ChatPage {
                     .child(reason)
             }));
         }
-        if let Some((session, entry)) = self
-            .session_id
-            .zip(link.here().and_then(|index| view.ticket.entries.get(index)))
-            && let SequenceDefinition::Stage { stage } = &entry.definition
+        if let Some(session) = self.session_id
+            && link
+                .here()
+                .and_then(|index| view.ticket.entries.get(index))
+                .is_some_and(|entry| matches!(entry.definition, SequenceDefinition::Stage { .. }))
         {
-            let ticket = view.ticket.id.clone();
-            let number = entry.stage_number;
-            let name = stage.name.clone().unwrap_or_default();
-            let workbook_ticket = ticket.clone();
-            let reviews_ticket = ticket.clone();
-            let workbook_name = name.clone();
-            let workbook = stage.workbook.clone();
-            let workbook_globals = stage.global_workbooks.clone();
-            let project = view.ticket.project_id.0.clone();
-            let workbook_project = project.clone();
             overview = overview
-                .child(rule())
-                .child(
-                    Button::new("chat-tasks-rail")
-                        .ghost()
-                        .small()
-                        .label(crate::labels::tasks::RAIL_BUTTON)
-                        .selected(self.surface.tasks.contains_key(&session))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.surface.tasks.remove(&session).is_none() {
-                                this.clear_sidebar_for_panel(cx);
-                                if let Some(domains) = this.workshop_domains.clone() {
-                                    let rail = cx.new(|cx| {
-                                        TasksRail::new(
-                                            ticket.clone(),
-                                            project.clone(),
-                                            number,
-                                            name.clone(),
-                                            domains,
-                                            cx,
-                                        )
-                                    });
-                                    this.surface.tasks.insert(session, rail);
-                                }
-                            }
-                            cx.notify();
-                        })),
-                )
+                .child(crate::components::frame::rule(cx))
                 .child(
                     Button::new("chat-workbook-rail")
                         .ghost()
                         .small()
                         .label(workshop_labels::WORKBOOK_RAIL_BUTTON)
                         .selected(self.surface.workbooks.contains_key(&session))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.surface.workbooks.remove(&session).is_none() {
-                                this.clear_sidebar_for_panel(cx);
-                                if let Some(domains) = this.workshop_domains.clone() {
-                                    let rail = cx.new(|cx| {
-                                        WorkbookRail::new(
-                                            workbook_ticket.clone(),
-                                            workbook_project.clone(),
-                                            workbook_name.clone(),
-                                            number,
-                                            workbook.clone(),
-                                            workbook_globals.clone(),
-                                            domains,
-                                            cx,
-                                        )
-                                    });
-                                    cx.subscribe(&rail, |_, _, event, cx| match event {
-                                        WorkbookRailEvent::OpenPhases => cx.emit(ChatPageEvent::OpenWorkshop(
-                                            WorkshopDestination::Researcher(WorkshopRoom::Stages),
-                                        )),
-                                    })
-                                    .detach();
-                                    this.surface.workbooks.insert(session, rail);
-                                }
-                            }
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_rail(Rail::Workbooks, cx))),
+                )
+                .child(
+                    Button::new("chat-tasks-rail")
+                        .ghost()
+                        .small()
+                        .label(crate::labels::tasks::RAIL_BUTTON)
+                        .selected(self.surface.tasks.contains_key(&session))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_rail(Rail::Tasks, cx))),
                 )
                 .child(
                     Button::new("chat-reviews-rail")
@@ -1092,27 +1196,11 @@ impl ChatPage {
                         .small()
                         .label(reviews_labels::RAIL_BUTTON)
                         .selected(self.surface.reviews.contains_key(&session))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.surface.reviews.remove(&session).is_none() {
-                                this.clear_sidebar_for_panel(cx);
-                                if let Some(domains) = this.workshop_domains.clone() {
-                                    let rail = cx.new(|cx| ReviewsRail::new(reviews_ticket.clone(), domains, cx));
-                                    this.surface.reviews.insert(session, rail);
-                                }
-                            }
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_rail(Rail::Reviews, cx))),
                 );
         }
         if let Some(session) = self.session_id {
-            let ticket = view.ticket.id.clone();
-            let project = view.ticket.project_id.0.clone();
-            let available = view.ticket.state == TicketState::Active
-                && view.ticket.entries.iter().any(|entry| {
-                    entry.stage_number == view.ticket.current_stage
-                        && entry.status == hades::ticket::EntryStatus::Running
-                        && matches!(entry.definition, SequenceDefinition::Stage { .. })
-                });
+            let available = Self::builds_available(view);
             let mut button = Button::new("chat-builds-rail")
                 .ghost()
                 .small()
@@ -1122,18 +1210,211 @@ impl ChatPage {
             if !available {
                 button = button.tooltip(labels::BUILD_NO_CONTEXT);
             }
-            overview = overview.child(button.on_click(cx.listener(move |this, _, _, cx| {
-                if this.surface.builds.remove(&session).is_none() {
-                    this.clear_sidebar_for_panel(cx);
-                    if let Some(domains) = this.workshop_domains.clone() {
-                        let rail = cx.new(|cx| BuildsRail::new(ticket.clone(), project.clone(), domains, cx));
-                        this.surface.builds.insert(session, rail);
-                    }
-                }
-                cx.notify();
-            })));
+            overview = overview.child(button.on_click(cx.listener(|this, _, _, cx| this.toggle_rail(Rail::Builds, cx))));
         }
         overview.into_any_element()
+    }
+
+    fn builds_available(view: &TicketReadView) -> bool {
+        view.ticket.state == TicketState::Active
+            && view.ticket.entries.iter().any(|entry| {
+                entry.stage_number == view.ticket.current_stage
+                    && entry.status == hades::ticket::EntryStatus::Running
+                    && matches!(entry.definition, SequenceDefinition::Stage { .. })
+            })
+    }
+
+    /// Toggles the selected conversation's rail; historical phase panels give way to its own phase.
+    pub(super) fn toggle_rail(&mut self, rail: Rail, cx: &mut Context<Self>) {
+        let Some(session) = self.session_id else { return };
+        let Some(link) = self.session_links.get(&session) else { return };
+        let view = link.view();
+        let ticket = view.ticket.id.clone();
+        let project = view.ticket.project_id.0.clone();
+        if let Rail::Builds = rail {
+            if Self::builds_available(view) {
+                if self.surface.builds.remove(&session).is_none()
+                    && let Some(domains) = self.workshop_domains.clone()
+                {
+                    self.clear_sidebar_for_panel(cx);
+                    let rail = cx.new(|cx| BuildsRail::new(ticket, project, domains, cx));
+                    self.surface.builds.insert(session, rail);
+                }
+                cx.notify();
+            }
+            return;
+        }
+        let Some(entry) = link.here().and_then(|index| view.ticket.entries.get(index)) else { return };
+        let SequenceDefinition::Stage { stage } = &entry.definition else { return };
+        let number = entry.stage_number;
+        match rail {
+            Rail::Workbooks => {
+                if self.surface.workbooks.remove(&session).is_none()
+                    && let Some(domains) = self.workshop_domains.clone()
+                {
+                    let workbook = stage.workbook.clone();
+                    let globals = stage.global_workbooks.clone();
+                    self.clear_sidebar_for_panel(cx);
+                    let rail = cx.new(|cx| WorkbookRail::new(ticket, project, number, workbook, globals, domains, cx));
+                    cx.subscribe(&rail, |page, _, event, cx| match event {
+                        WorkbookRailEvent::OpenPhases => cx.emit(ChatPageEvent::OpenWorkshop(
+                            WorkshopDestination::Researcher(WorkshopRoom::Stages),
+                        )),
+                        WorkbookRailEvent::OpenFile(source) => page.open_file(source.clone(), cx),
+                    })
+                    .detach();
+                    self.surface.workbooks.insert(session, rail);
+                }
+            }
+            Rail::Tasks => {
+                let own = self.surface.tasks_stage.get(&session).is_some_and(|(_, other)| other.is_none());
+                if own {
+                    self.surface.tasks.remove(&session);
+                    self.surface.tasks_stage.remove(&session);
+                } else {
+                    let name = stage.name.clone().unwrap_or_default();
+                    self.show_tasks(session, ticket, project, (number, name), false, cx);
+                }
+            }
+            Rail::Reviews => {
+                let own = self.surface.reviews_stage.get(&session).is_some_and(|(_, other)| other.is_none());
+                if own {
+                    self.surface.reviews.remove(&session);
+                    self.surface.reviews_stage.remove(&session);
+                } else {
+                    self.show_reviews(session, ticket, number, None, cx);
+                }
+            }
+            Rail::Builds => return,
+        }
+        cx.notify();
+    }
+
+    /// Shows one phase's tasks in the sidebar, closing whatever it showed. `phase` is its stage number and name;
+    /// `foreign` marks a phase other than the conversation's own, which the panel header names.
+    fn show_tasks(
+        &mut self,
+        session: DiscussSessionId,
+        ticket: TicketId,
+        project: String,
+        (stage, name): (u32, String),
+        foreign: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_sidebar_for_panel(cx);
+        let Some(domains) = self.workshop_domains.clone() else { return };
+        let label = foreign.then(|| name.clone());
+        let rail = cx.new(|cx| TasksRail::new(ticket, project, stage, name, domains, cx));
+        self.surface.tasks.insert(session, rail);
+        self.surface.tasks_stage.insert(session, (stage, label));
+        cx.notify();
+    }
+
+    /// Shows one phase's reviews in the sidebar, closing whatever it showed; `foreign` names a phase other than
+    /// the conversation's own.
+    fn show_reviews(
+        &mut self,
+        session: DiscussSessionId,
+        ticket: TicketId,
+        stage: u32,
+        foreign: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_sidebar_for_panel(cx);
+        let Some(domains) = self.workshop_domains.clone() else { return };
+        let rail = cx.new(|cx| ReviewsRail::new(ticket, stage, domains, cx));
+        self.surface.reviews.insert(session, rail);
+        self.surface.reviews_stage.insert(session, (stage, foreign));
+        cx.notify();
+    }
+
+    /// The ticket's track around this conversation's phase; every other phase's flow opens a Tasks | Reviews menu
+    /// that shows that phase's tasks or reviews in the sidebar.
+    fn render_track(&self, view: &TicketReadView, here: usize, cx: &mut Context<Self>) -> Div {
+        let weak = cx.weak_entity();
+        let open = self.track_menu;
+        let session = self.session_id;
+        let ticket = view.ticket.id.clone();
+        let project = view.ticket.project_id.0.clone();
+        let stages: Vec<Option<(u32, String)>> = view
+            .ticket
+            .entries
+            .iter()
+            .map(|entry| match &entry.definition {
+                SequenceDefinition::Stage { stage } => {
+                    Some((entry.stage_number, stage.name.clone().unwrap_or_default()))
+                }
+                _ => None,
+            })
+            .collect();
+        let selection = cx.theme().selection;
+        let wrap = move |index: usize, pill: AnyElement| -> AnyElement {
+            let (Some(session), Some(Some((number, name)))) = (session, stages.get(index).cloned()) else {
+                return pill;
+            };
+            let toggle = weak.clone();
+            let menu = weak.clone();
+            let (ticket, project) = (ticket.clone(), project.clone());
+            Popover::new(("chat-track-menu", index))
+                .anchor(Anchor::TopLeft)
+                .open(open == Some(index))
+                .on_open_change(move |opened, _, cx| {
+                    let _ = toggle.update(cx, |page, cx| {
+                        page.track_menu = opened.then_some(index);
+                        cx.notify();
+                    });
+                })
+                .trigger(FlowTrigger { pill, selected: false })
+                .content(move |_, _, _| {
+                    let row = |id: &'static str, label: &'static str| {
+                        div()
+                            .id(id)
+                            .px(px(12.0))
+                            .py(px(6.0))
+                            .cursor_pointer()
+                            .hover(move |row| row.bg(selection))
+                            .child(label)
+                    };
+                    let (tasks, reviews) = (menu.clone(), menu.clone());
+                    let (tasks_ticket, tasks_project, tasks_name) = (ticket.clone(), project.clone(), name.clone());
+                    let (reviews_ticket, reviews_name) = (ticket.clone(), name.clone());
+                    div()
+                        .flex()
+                        .flex_col()
+                        .min_w(px(140.0))
+                        .child(row("chat-track-menu-tasks", crate::labels::tasks::RAIL_BUTTON).on_click(
+                            move |_, _, cx| {
+                                let _ = tasks.update(cx, |page, cx| {
+                                    page.track_menu = None;
+                                    page.show_tasks(
+                                        session,
+                                        tasks_ticket.clone(),
+                                        tasks_project.clone(),
+                                        (number, tasks_name.clone()),
+                                        true,
+                                        cx,
+                                    );
+                                });
+                            },
+                        ))
+                        .child(row("chat-track-menu-reviews", reviews_labels::RAIL_BUTTON).on_click(
+                            move |_, _, cx| {
+                                let _ = reviews.update(cx, |page, cx| {
+                                    page.track_menu = None;
+                                    page.show_reviews(
+                                        session,
+                                        reviews_ticket.clone(),
+                                        number,
+                                        Some(reviews_name.clone()),
+                                        cx,
+                                    );
+                                });
+                            },
+                        ))
+                })
+                .into_any_element()
+        };
+        compact_track_window(view, here, &wrap, cx)
     }
 
     /// Approves the current stage's gate after re-reading the ticket, as the dashboard row does: the
@@ -1624,6 +1905,7 @@ impl ChatPage {
                 TranscriptUiAction::LoadEarlier(id) => page.load_earlier(id, cx),
                 TranscriptUiAction::RetryMessage(identity) => page.retry_message(id, &identity, cx),
                 TranscriptUiAction::SaveResponse(identity, text) => page.open_response_save(identity, text, cx),
+                TranscriptUiAction::OpenFile(path) => page.open_linked_file(id, path, cx),
                 TranscriptUiAction::CopyMarkdown(identity) => {
                     let markdown = page
                         .transcripts
@@ -1883,11 +2165,6 @@ impl ChatPage {
         let mut sidebar: Vec<AnyElement> = Vec::new();
         if let Some(rail) = self.surface.builds.get(&id) {
             let weak = cx.weak_entity();
-            let expand = cx.listener(move |page, _, _, cx| {
-                if let Some(rail) = page.surface.builds.get(&id).cloned() {
-                    page.surface.open_fullscreen(FullscreenContent::Build(rail), cx);
-                }
-            });
             let close: PanelClick = Box::new(move |_, _, cx| {
                 let _ = weak.update(cx, |page, cx| {
                     page.surface.builds.remove(&id);
@@ -1896,24 +2173,15 @@ impl ChatPage {
             });
             sidebar.push(render_panel(
                 labels::BUILDS,
+                PanelNav {
+                    back: detail_back(rail, cx),
+                    full: self.full_toggle(cx),
+                    scope: None,
+                },
                 None,
                 None,
                 close,
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div().flex().justify_end().child(
-                            Button::new("chat-build-expand")
-                                .ghost()
-                                .xsmall()
-                                .icon(Icon::new(IconName::Maximize))
-                                .tooltip(labels::VIEW_FULL_SCREEN)
-                                .on_click(expand),
-                        ),
-                    )
-                    .child(rail.clone())
-                    .into_any_element(),
+                rail.clone().into_any_element(),
                 window,
                 cx,
             ));
@@ -1923,11 +2191,17 @@ impl ChatPage {
             let close: PanelClick = Box::new(move |_, _, cx| {
                 let _ = weak.update(cx, |page, cx| {
                     page.surface.tasks.remove(&id);
+                    page.surface.tasks_stage.remove(&id);
                     cx.notify();
                 });
             });
             sidebar.push(render_panel(
                 crate::labels::tasks::RAIL_TITLE,
+                PanelNav {
+                    back: detail_back(rail, cx),
+                    full: self.full_toggle(cx),
+                    scope: phase_scope(self.surface.tasks_stage.get(&id), cx),
+                },
                 None,
                 None,
                 close,
@@ -1946,6 +2220,11 @@ impl ChatPage {
             });
             sidebar.push(render_panel(
                 workshop_labels::WORKBOOK_RAIL_TITLE,
+                PanelNav {
+                    back: None,
+                    full: self.full_toggle(cx),
+                    scope: None,
+                },
                 None,
                 None,
                 close,
@@ -1959,11 +2238,17 @@ impl ChatPage {
             let close: PanelClick = Box::new(move |_, _, cx| {
                 let _ = weak.update(cx, |page, cx| {
                     page.surface.reviews.remove(&id);
+                    page.surface.reviews_stage.remove(&id);
                     cx.notify();
                 });
             });
             sidebar.push(render_panel(
                 reviews_labels::RAIL_TITLE,
+                PanelNav {
+                    back: detail_back(rail, cx),
+                    full: self.full_toggle(cx),
+                    scope: phase_scope(self.surface.reviews_stage.get(&id), cx),
+                },
                 None,
                 None,
                 close,
@@ -2014,6 +2299,11 @@ impl ChatPage {
             });
             sidebar.push(render_panel(
                 labels::TOOL_DETAILS,
+                PanelNav {
+                    back: None,
+                    full: self.full_toggle(cx),
+                    scope: None,
+                },
                 launcher,
                 switch,
                 close,
@@ -2040,6 +2330,11 @@ impl ChatPage {
             });
             sidebar.push(render_panel(
                 labels::TOOL_DETAILS,
+                PanelNav {
+                    back: None,
+                    full: self.full_toggle(cx),
+                    scope: None,
+                },
                 Some(tool),
                 switch,
                 close,
@@ -2122,6 +2417,20 @@ impl ChatPage {
             .child(history);
         let sidebar = self.render_supplemental_sidebar(id, composer_view.as_ref(), window, cx);
         self.sidebar_shown = !sidebar.is_empty();
+        // Full screen: the panels take the whole chat area, conversation and composer set aside until it closes.
+        self.panel_full &= self.sidebar_shown;
+        if self.panel_full {
+            let full = div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .pb(px(crate::components::layout::PAGE_PADDING))
+                .children(sidebar);
+            return (full.into_any_element(), None);
+        }
         // A wide conversation keeps the sidebar beside its transcript; a narrow one hands it to the page.
         let outside = self.sidebar_outside();
         let mut detached = None;
@@ -2167,6 +2476,49 @@ impl ChatPage {
         content = content.child(body).children(requests);
         content = content.child(self.render_input_area(id, composer_view, attached, has_provider_session, cx));
         (content.into_any_element(), detached)
+    }
+}
+
+/// The header mark of a Tasks or Reviews panel showing another phase than the conversation's own: that phase's
+/// name in the code face, outlined in the selection colour, so the panel is not read as the current phase.
+fn phase_scope(stage: Option<&(u32, Option<String>)>, cx: &App) -> Option<AnyElement> {
+    let name = stage?.1.clone()?;
+    let theme = cx.theme();
+    Some(
+        div()
+            .px(px(8.0))
+            .py(px(1.0))
+            .rounded(px(999.0))
+            .border_1()
+            .border_color(theme.primary)
+            .text_size(px(12.0))
+            .text_color(theme.primary)
+            .child(mono_text(name))
+            .into_any_element(),
+    )
+}
+
+/// Another phase's flow on the track, as the trigger of its Tasks | Reviews menu.
+#[derive(IntoElement)]
+struct FlowTrigger {
+    pill: AnyElement,
+    selected: bool,
+}
+
+impl Selectable for FlowTrigger {
+    fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        self.selected
+    }
+}
+
+impl RenderOnce for FlowTrigger {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div().cursor_pointer().child(self.pill)
     }
 }
 
@@ -2250,8 +2602,9 @@ impl Render for ChatPage {
                         .child(error.to_string());
                 }
             }
+            let column = self.reading_column(view.pb(px(crate::components::layout::PAGE_PADDING)), sidebar);
             return self
-                .reading_column(view.pb(px(crate::components::layout::PAGE_PADDING)), sidebar)
+                .with_file_viewer(column, window, cx)
                 .track_focus(&self.surface.page_focus)
                 .on_key_down(dismiss_sidebar);
         }
@@ -2398,12 +2751,14 @@ impl Render for ChatPage {
             .flex_col()
             .bg(background)
             .child(header)
-            .child(
+            .child(self.with_file_viewer(
                 div()
                     .flex_1()
                     .min_h_0()
                     .child(self.reading_column(page.pb(px(crate::components::layout::PAGE_PADDING)), sidebar)),
-            )
+                window,
+                cx,
+            ))
     }
 }
 
@@ -2435,6 +2790,16 @@ impl ChatPage {
     fn sidebar_outside(&self) -> bool {
         self.surface.assistant_reading.content_width < SIDEBAR_OUTSIDE_BELOW
     }
+}
+
+/// The back arrow for a rail showing one of its items: the item's title, and a click that returns the rail to its list.
+fn detail_back<R: RailDetail + 'static>(rail: &Entity<R>, cx: &App) -> Option<(SharedString, PanelClick)> {
+    let title = rail.read(cx).detail_title()?;
+    let rail = rail.downgrade();
+    let back: PanelClick = Box::new(move |_, _, cx| {
+        let _ = rail.update(cx, |rail, cx| rail.back(cx));
+    });
+    Some((title, back))
 }
 
 /// What the subagent was asked to do, as the provider reported it.

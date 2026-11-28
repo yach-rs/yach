@@ -23,8 +23,14 @@ pub(super) async fn forward(
             | ReviewRequestPayload::DecideFinding { .. }
             | ReviewRequestPayload::ReviseFinding { .. }
             | ReviewRequestPayload::LinkRemediationTask { .. }
+            | ReviewRequestPayload::VerifyFixFinding { .. }
+            | ReviewRequestPayload::AdoptFinding { .. }
+            | ReviewRequestPayload::AdoptTask { .. }
             | ReviewRequestPayload::FinalizeReview { .. } => true,
             ReviewRequestPayload::ListReviews { .. }
+            | ReviewRequestPayload::ListReviewSchemas
+            | ReviewRequestPayload::SaveReviewSchema { .. }
+            | ReviewRequestPayload::CreateReviewAsUser { .. }
             | ReviewRequestPayload::ReadReview { .. }
             | ReviewRequestPayload::DecideFindingAsUser { .. }
             | ReviewRequestPayload::FinalizeReviewAsUser { .. }

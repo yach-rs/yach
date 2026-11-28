@@ -9,6 +9,7 @@ mod refined_terrain;
 mod rooms;
 mod stages_room;
 mod tasks_room;
+mod review_schemas;
 mod workbooks_room;
 
 pub(crate) use project_entry::{ProjectEntry, ProjectEntryEvent};
@@ -45,6 +46,7 @@ pub(crate) enum WorkshopDestination {
     /// A room's own tab: Stages, Tasks and Publication share the Phases tab.
     Researcher(WorkshopRoom),
     Tasks(TaskSegment),
+    ReviewSchemas,
     /// Phases → Global workbooks or Ticket workbooks.
     Workbooks(WorkbookSegment),
     Team(TeamSegment),
@@ -90,7 +92,7 @@ pub(crate) enum WorkshopPageEvent {
 }
 
 /// The Workshop's tabs in order: Team's and Phases' tabs take Work's hue; Manage holds the researchers' chats.
-const TABS: [(&str, &str, TabIcon, WorkshopDestination); 14] = [
+const TABS: [(&str, &str, TabIcon, WorkshopDestination); 15] = [
     (
         "workshop-teams",
         labels::TEAM_TEAMS,
@@ -133,6 +135,7 @@ const TABS: [(&str, &str, TabIcon, WorkshopDestination); 14] = [
         TabIcon::Changes,
         WorkshopDestination::Tasks(TaskSegment::Schemas),
     ),
+    ("workshop-review-schemas", labels::REVIEW_SCHEMAS, TabIcon::Changes, WorkshopDestination::ReviewSchemas),
     (
         "workshop-global-workbooks",
         labels::GLOBAL_WORKBOOKS,
@@ -194,11 +197,13 @@ pub(crate) struct WorkshopPage {
     _context_events: Subscription,
     _project_watch: Option<Subscription>,
     _responses_watch: Option<Subscription>,
+    _review_schema_watch: Option<Subscription>,
     researcher_error: Option<String>,
     manage: manage::Manage,
     stages: stages_room::StagesRoom,
     builds: builds_room::BuildsRoom,
     tasks: tasks_room::TasksRoom,
+    review_schemas: Option<Entity<review_schemas::ReviewSchemas>>,
     workbooks: Entity<workbooks_room::WorkbooksRoom>,
     team: rooms::TeamState,
     library_searches: [Option<(Entity<InputState>, Subscription)>; TABS.len()],
@@ -257,11 +262,15 @@ impl WorkshopPage {
             _responses_watch: ProjectStore::watch_user(UserUnit::SavedResponses, cx, |page: &mut Self, cx| {
                 page.refresh_team_responses(cx)
             }),
+            _review_schema_watch: ProjectStore::watch_global(hermes::GlobalUnit::ReviewSchemas, cx, |page: &mut Self, cx| {
+                page.refresh_floor(cx);
+            }),
             manage: manage::Manage::new(domains.clone(), chat_inputs, cx),
             researcher_error: None,
             stages: stages_room::StagesRoom::default(),
             builds: builds_room::BuildsRoom::default(),
             tasks: Default::default(),
+            review_schemas: None,
             workbooks: cx.new(|cx| {
                 let mut room = workbooks_room::WorkbooksRoom::new(domains.clone(), order.clone(), cx);
                 room.refresh(cx);
@@ -372,7 +381,7 @@ impl WorkshopPage {
     }
 
     /// The Workshop's tabs in order, each as the destination it opens; `None` when its room is locked.
-    fn tab_destinations(&self) -> [Option<WorkshopDestination>; 14] {
+    fn tab_destinations(&self) -> [Option<WorkshopDestination>; TABS.len()] {
         TABS.map(|(_, _, _, target)| match target {
             WorkshopDestination::Researcher(WorkshopRoom::Build | WorkshopRoom::Terrain) => Some(target),
             WorkshopDestination::Researcher(room) => self.unlocked_rooms[room_index(room)].then_some(target),
@@ -454,6 +463,7 @@ fn permitted_selection(
         }
         WorkshopDestination::Team(_)
         | WorkshopDestination::Tasks(_)
+        | WorkshopDestination::ReviewSchemas
         | WorkshopDestination::Workbooks(_)
         | WorkshopDestination::Manage
             if visible =>
@@ -487,6 +497,7 @@ impl Render for WorkshopPage {
                 WorkshopDestination::Manage
                     | WorkshopDestination::Team(_)
                     | WorkshopDestination::Tasks(_)
+                    | WorkshopDestination::ReviewSchemas
                     | WorkshopDestination::Workbooks(_)
                     | WorkshopDestination::Researcher(WorkshopRoom::Stages)
                     | WorkshopDestination::Researcher(WorkshopRoom::Build)
@@ -594,6 +605,7 @@ impl WorkshopPage {
             self.selection,
             WorkshopDestination::Team(_)
                 | WorkshopDestination::Tasks(_)
+                | WorkshopDestination::ReviewSchemas
                 | WorkshopDestination::Researcher(
                     WorkshopRoom::Stages | WorkshopRoom::Publication | WorkshopRoom::Build
                 )
@@ -609,6 +621,15 @@ impl WorkshopPage {
             }
             WorkshopDestination::Manage => self.render_manage(window, cx),
             WorkshopDestination::Tasks(segment) => tasks_room::render_tasks_room(segment, self, cx),
+            WorkshopDestination::ReviewSchemas => {
+                if self.review_schemas.is_none()
+                    && let (Some(domains), Some(search)) = (self.data.domains.clone(), self.library_search().cloned())
+                {
+                    let order = self.order.clone();
+                    self.review_schemas = Some(cx.new(|cx| review_schemas::ReviewSchemas::new(domains, search, order, cx)));
+                }
+                div().flex_1().min_h_0().flex().flex_col().children(self.review_schemas.clone())
+            }
             WorkshopDestination::Workbooks(_) => div()
                 .flex_1()
                 .min_h_0()
@@ -722,6 +743,7 @@ impl WorkshopPage {
             WorkshopDestination::Researcher(room) => Some(room),
             WorkshopDestination::Team(_)
             | WorkshopDestination::Tasks(_)
+            | WorkshopDestination::ReviewSchemas
             | WorkshopDestination::Workbooks(_)
             | WorkshopDestination::Manage => None,
         }

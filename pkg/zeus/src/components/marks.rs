@@ -333,26 +333,38 @@ fn result_glyph(state: MarkState) -> Option<&'static str> {
 
 /// The compact flow-and-gate track drawn on dashboard and project ticket rows.
 pub(crate) fn compact_track(view: &TicketReadView, cx: &App) -> Div {
-    join_track(track_nodes(view, cx).into_iter().map(|(_, node)| node), cx)
-}
-
-/// At most four nodes of the compact track — one before the entry at `here`, its own node, two after —
-/// where a flow pill and its gate diamond are separate nodes. `here` is an entry index.
-pub(crate) fn compact_track_window(view: &TicketReadView, here: usize, cx: &App) -> Div {
-    let nodes = track_nodes(view, cx);
-    let center = nodes
-        .iter()
-        .position(|(entry, _)| *entry == here)
-        .unwrap_or(0);
-    let start = center.saturating_sub(1);
     join_track(
-        nodes
+        track_nodes(view, true, cx)
             .into_iter()
-            .skip(start)
-            .take(center - start + 3)
-            .map(|(_, node)| node),
+            .map(|node| node.element),
         cx,
     )
+}
+
+/// The track around the entry at `here`: one flow before it with its gate, the entry's own flow and gate, and
+/// one flow after, as far as the ticket has them. Gates never count as the flow before or after. No tooltips;
+/// `wrap` receives every other entry's flow so the caller can make it act, with that entry's index.
+pub(crate) fn compact_track_window(
+    view: &TicketReadView,
+    here: usize,
+    wrap: &dyn Fn(usize, AnyElement) -> AnyElement,
+    cx: &App,
+) -> Div {
+    let first = here.saturating_sub(1);
+    let last = here + 1;
+    let nodes = track_nodes(view, false, cx)
+        .into_iter()
+        .filter(|node| (first..=last).contains(&node.entry))
+        // The flow after ends the window; its own gate is not shown.
+        .filter(|node| !(node.entry == last && node.gate))
+        .map(|node| {
+            if node.gate || node.entry == here {
+                node.element
+            } else {
+                wrap(node.entry, node.element)
+            }
+        });
+    join_track(nodes, cx)
 }
 
 fn join_track(nodes: impl Iterator<Item = AnyElement>, cx: &App) -> Div {
@@ -366,9 +378,16 @@ fn join_track(nodes: impl Iterator<Item = AnyElement>, cx: &App) -> Div {
     track
 }
 
-/// Each entry's track nodes in order, tagged with the entry index: a flow pill then its gate diamond, or a
-/// publication's single mark.
-fn track_nodes(view: &TicketReadView, cx: &App) -> Vec<(usize, AnyElement)> {
+/// One node of the compact track: the entry it belongs to, whether it is that entry's gate, and its mark.
+struct TrackNode {
+    entry: usize,
+    gate: bool,
+    element: AnyElement,
+}
+
+/// Each entry's track nodes in order: a flow pill then its gate diamond, or a publication's single mark. With
+/// `tooltips` off the marks keep their accessible names but show nothing on hover.
+fn track_nodes(view: &TicketReadView, tooltips: bool, cx: &App) -> Vec<TrackNode> {
     let mut track = Vec::new();
     for (index, entry) in view.ticket.entries.iter().enumerate() {
         let gate = view.gates.get(index).and_then(Option::as_ref);
@@ -384,20 +403,23 @@ fn track_nodes(view: &TicketReadView, cx: &App) -> Vec<(usize, AnyElement)> {
             index.to_string().into(),
         );
         if matches!(entry.definition, SequenceDefinition::Publication { .. }) {
-            track.push((
-                index,
-                div()
-                    .id(id)
-                    .focusable()
-                    .tab_stop(true)
-                    .aria_label(accessible)
-                    .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-                    .size(px(9.0))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(cx.theme().muted_foreground)
-                    .into_any_element(),
-            ));
+            let mark = div()
+                .id(id)
+                .focusable()
+                .tab_stop(true)
+                .aria_label(accessible)
+                .when(tooltips, |mark| {
+                    mark.tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                })
+                .size(px(9.0))
+                .rounded_full()
+                .border_1()
+                .border_color(cx.theme().muted_foreground);
+            track.push(TrackNode {
+                entry: index,
+                gate: false,
+                element: mark.into_any_element(),
+            });
             continue;
         }
         let flow = stage_pill(&name, flow_state, MarkSize::Compact, cx)
@@ -405,7 +427,9 @@ fn track_nodes(view: &TicketReadView, cx: &App) -> Vec<(usize, AnyElement)> {
             .focusable()
             .tab_stop(true)
             .aria_label(accessible)
-            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx));
+            .when(tooltips, |flow| {
+                flow.tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            });
         let gate_state = gate_mark_state(gate);
         let gate_name = mark_name(view, &name, gate_state);
         let gate_tip = gate_name.clone();
@@ -421,10 +445,20 @@ fn track_nodes(view: &TicketReadView, cx: &App) -> Vec<(usize, AnyElement)> {
             .focusable()
             .tab_stop(true)
             .aria_label(gate_name)
-            .tooltip(move |window, cx| Tooltip::new(gate_tip.clone()).build(window, cx))
+            .when(tooltips, |diamond| {
+                diamond.tooltip(move |window, cx| Tooltip::new(gate_tip.clone()).build(window, cx))
+            })
             .mx(px(3.0));
-        track.push((index, flow.into_any_element()));
-        track.push((index, diamond.into_any_element()));
+        track.push(TrackNode {
+            entry: index,
+            gate: false,
+            element: flow.into_any_element(),
+        });
+        track.push(TrackNode {
+            entry: index,
+            gate: true,
+            element: diamond.into_any_element(),
+        });
     }
     track
 }
@@ -437,6 +471,7 @@ pub(crate) fn task_mark_state(progress: TaskProgress) -> MarkState {
         TaskProgress::Claimed => MarkState::Running,
         TaskProgress::Submitted => MarkState::ApprovalDue,
         TaskProgress::Approved | TaskProgress::Completed => MarkState::Landed,
+        TaskProgress::Cancelled => MarkState::CancelledNeverStarted,
     }
 }
 

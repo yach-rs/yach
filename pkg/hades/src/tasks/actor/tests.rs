@@ -388,6 +388,7 @@ async fn affixed_seam_pins_moves_resets_and_detaches() {
         .set_task_progress(SetTaskProgressInput {
             task_id: first.id,
             progress: TaskProgress::Completed,
+            superseded_by: None,
         })
         .await
         .unwrap();
@@ -524,6 +525,30 @@ async fn correction_preserves_identity_and_locks_when_its_own_stage_starts() {
 }
 
 #[tokio::test]
+async fn cancellation_records_a_replacement_without_editing_the_task() {
+    let (_dir, actor, _events) = setup().await;
+    seed(&actor).await;
+    let schema = schema(&actor).await;
+    let list = list(&actor, &schema).await;
+    attach_schema(&actor, &schema).await;
+    attach(&actor, 1, &StageTaskSetup::Affixed { list_id: list.id }).await;
+    let stage = read_stage(&actor, 1).await;
+    let original = &stage.tasks[0];
+    let replacement = stage.tasks[1].id;
+    let cancelled = actor.set_task_progress(SetTaskProgressInput {
+        task_id: original.id, progress: TaskProgress::Cancelled, superseded_by: Some(replacement),
+    }).await.unwrap();
+    assert_eq!(cancelled.progress, TaskProgress::Cancelled);
+    assert_eq!(cancelled.superseded_by, Some(replacement));
+    assert_eq!(cancelled.title, original.title);
+    assert_eq!(cancelled.payload, original.payload);
+
+    assert!(matches!(actor.set_task_progress(SetTaskProgressInput {
+        task_id: replacement, progress: TaskProgress::Cancelled, superseded_by: Some(original.id),
+    }).await, Err(TaskError::InvalidInput)));
+}
+
+#[tokio::test]
 async fn runtime_rejects_affixed_add_and_inactive_or_archived_writes() {
     let (_dir, actor, _events) = setup().await;
     seed(&actor).await;
@@ -546,9 +571,10 @@ async fn runtime_rejects_affixed_add_and_inactive_or_archived_writes() {
         TaskProgress::Claimed,
         TaskProgress::Submitted,
         TaskProgress::Approved,
+        TaskProgress::Cancelled,
     ] {
         let task = actor
-            .set_task_progress(SetTaskProgressInput { task_id: id, progress })
+            .set_task_progress(SetTaskProgressInput { task_id: id, progress, superseded_by: None })
             .await
             .unwrap();
         assert_eq!(task.progress, progress);
@@ -557,7 +583,8 @@ async fn runtime_rejects_affixed_add_and_inactive_or_archived_writes() {
         actor
             .set_task_progress(SetTaskProgressInput {
                 task_id: TaskId(Uuid::new_v4()),
-                progress: TaskProgress::Pending
+                progress: TaskProgress::Pending,
+                superseded_by: None,
             })
             .await,
         Err(TaskError::NotFound)
@@ -586,7 +613,8 @@ async fn runtime_rejects_affixed_add_and_inactive_or_archived_writes() {
         actor
             .set_task_progress(SetTaskProgressInput {
                 task_id: id,
-                progress: TaskProgress::Pending
+                progress: TaskProgress::Pending,
+                superseded_by: None,
             })
             .await,
         Err(TaskError::StageNotEnabled)

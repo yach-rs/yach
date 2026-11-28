@@ -180,7 +180,7 @@ pub(crate) fn mono_text(text: impl Into<SharedString>) -> impl IntoElement {
     MonoText { text: text.into() }
 }
 
-/// Renders ANSI-styled output as inert monospace text, using the terminal palette.
+/// Renders ANSI-styled output as inert monospace text in its own colours, mapped through the terminal palette.
 #[expect(clippy::disallowed_methods, reason = "The appearance owner applies Kit's monospace role")]
 pub(crate) fn ansi_log_text(bytes: &[u8], cx: &App) -> impl IntoElement {
     let source = String::from_utf8_lossy(bytes);

@@ -353,6 +353,7 @@ pub async fn bootstrap_nudges(
         workspace: StageWorkspace::User,
         workbook: None,
         global_workbooks: Vec::new(),
+        review_schema_id: None,
     };
     for (key, title) in nudges {
         let created = dispatch_create_ticket(

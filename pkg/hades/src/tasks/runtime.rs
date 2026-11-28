@@ -26,6 +26,7 @@ const DEPENDENCY_EXISTS: &str = include_str!("queries/runtime_dependency_exists.
 const INSERT: &str = include_str!("queries/runtime_insert.sql");
 const INSERT_DEPENDENCY: &str = include_str!("queries/runtime_insert_dependency.sql");
 const UPDATE: &str = include_str!("queries/runtime_update.sql");
+const CHECK_SUPERSESSION: &str = include_str!("queries/runtime_check_supersession.sql");
 const TASK: &str = include_str!("queries/runtime_task.sql");
 const TASK_CONTEXT: &str = include_str!("queries/runtime_task_context.sql");
 const EDIT_TASK: &str = include_str!("queries/runtime_edit.sql");
@@ -58,7 +59,7 @@ impl TaskActor {
         let mut rows = connection.query(TASKS, key).await?;
         let mut tasks = Vec::new();
         while let Some(row) = rows.next().await? {
-            tasks.push(Self::read_task(&row)?);
+            tasks.push(Self::read_task(&row, 7)?);
         }
         drop(rows);
         let mut rows = connection.query(DEPENDENCIES, key).await?;
@@ -157,6 +158,7 @@ impl TaskActor {
             title,
             payload: input.payload,
             progress: TaskProgress::Pending,
+            superseded_by: None,
             created_at: now,
             updated_at: now,
         })
@@ -168,13 +170,26 @@ impl TaskActor {
         let tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
+        let key = input.task_id.0.to_string();
+        let replacement = input.superseded_by.map(|id| id.0.to_string());
+        if let Some(replacement) = replacement.as_deref() {
+            if input.progress != TaskProgress::Cancelled {
+                return Err(TaskError::InvalidInput);
+            }
+            let mut rows = tx.query(CHECK_SUPERSESSION, (key.as_str(), replacement)).await?;
+            let valid: i64 = rows.next().await?.ok_or(TaskError::InvalidInput)?.get(0)?;
+            if valid == 0 {
+                return Err(TaskError::InvalidInput);
+            }
+        }
         let count = tx
             .execute(
                 UPDATE,
                 (
                     input.progress.as_str(),
                     Utc::now().timestamp_millis(),
-                    input.task_id.0.to_string(),
+                    key.as_str(),
+                    replacement,
                 ),
             )
             .await?;
@@ -183,7 +198,7 @@ impl TaskActor {
         if count == 0 {
             return Err(TaskError::StageNotEnabled);
         }
-        let task = Self::read_task(&row)?;
+        let task = Self::read_task(&row, 8)?;
         let ticket_id = TicketId(row.get(7)?);
         drop(rows);
         tx.commit().await?;
@@ -202,7 +217,7 @@ impl TaskActor {
             .query(TASK_CONTEXT, (task_id.0.to_string(),))
             .await?;
         let row = rows.next().await?.ok_or(TaskError::NotFound)?;
-        let task = Self::read_task(&row)?;
+        let task = Self::read_task(&row, 12)?;
         let ticket_id = TicketId(row.get(7)?);
         let stage_number = u32::try_from(row.get::<i64>(8)?).map_err(|_| TaskError::InvalidInput)?;
         let project_id: String = row.get(9)?;
@@ -211,16 +226,18 @@ impl TaskActor {
             .map(|json| serde_json::from_str(&json))
             .transpose()?
             .unwrap_or_default();
+        let review_schema = row.get::<Option<String>>(11)?.as_deref()
+            .map(serde_json::from_str::<SchemaSnapshot>).transpose()?;
         drop(rows);
-        let plan = Self::read_plan(&connection, &ticket_id, stage_number)
-            .await?
-            .map(|plan| plan.summary);
-        let fields = match (plan.as_ref(), task.kind) {
-            (Some(plan), TaskKind::Dynamic) => plan.dynamic_fields.clone(),
-            (Some(plan), TaskKind::Affixed) => plan.affixed_fields.clone(),
-            (None, _) => None,
-        }
-        .unwrap_or_default();
+        let fields = if let Some(schema) = review_schema {
+            schema.fields
+        } else {
+            Self::read_plan(&connection, &ticket_id, stage_number).await?
+                .and_then(|plan| match task.kind {
+                    TaskKind::Dynamic => plan.summary.dynamic_fields,
+                    TaskKind::Affixed => plan.summary.affixed_fields,
+                }).unwrap_or_default()
+        };
         let any_level = task.kind == TaskKind::Dynamic;
         let mut workbook_ids = phase_globals;
         for field in fields
@@ -268,6 +285,8 @@ impl TaskActor {
         let kind = TaskKind::from_db(&row.get::<String>(1)?)?;
         let ticket_id = TicketId(row.get(7)?);
         let stage_number = u32::try_from(row.get::<i64>(8)?).map_err(|_| TaskError::InvalidInput)?;
+        let review_schema = row.get::<Option<String>>(11)?.as_deref()
+            .map(serde_json::from_str::<SchemaSnapshot>).transpose()?;
         drop(rows);
         if kind == TaskKind::Affixed && !allow_affixed_payload {
             return Err(TaskError::DynamicWritesRefused);
@@ -280,9 +299,11 @@ impl TaskActor {
             return Err(TaskError::InvalidInput);
         }
         if let Some(payload) = &payload {
-            let document = Self::plan_document(&tx, &ticket_id, stage_number, kind)
-                .await?
-                .ok_or(TaskError::StageNotEnabled)?;
+            let document = match review_schema {
+                Some(schema) => schema.document,
+                None => Self::plan_document(&tx, &ticket_id, stage_number, kind)
+                    .await?.ok_or(TaskError::StageNotEnabled)?,
+            };
             validate_payload(&document, payload)?;
         }
         let count = tx
@@ -323,7 +344,7 @@ impl TaskActor {
             }
         }
         let mut rows = tx.query(TASK, (task_id.0.to_string(),)).await?;
-        let task = Self::read_task(&rows.next().await?.ok_or(TaskError::NotFound)?)?;
+        let task = Self::read_task(&rows.next().await?.ok_or(TaskError::NotFound)?, 8)?;
         drop(rows);
         tx.commit().await?;
         let _ = self
@@ -394,13 +415,14 @@ impl TaskActor {
             .map_err(|_| TaskError::InvalidInput)
     }
 
-    fn read_task(row: &Row) -> Result<StageTask, TaskError> {
+    fn read_task(row: &Row, supersession_column: usize) -> Result<StageTask, TaskError> {
         Ok(StageTask {
             id: Self::task_id(&row.get::<String>(0)?)?,
             kind: TaskKind::from_db(&row.get::<String>(1)?)?,
             title: row.get(2)?,
             payload: serde_json::from_str(&row.get::<String>(3)?)?,
             progress: TaskProgress::from_db(&row.get::<String>(4)?)?,
+            superseded_by: row.get::<Option<String>>(supersession_column)?.as_deref().map(Self::task_id).transpose()?,
             created_at: row.get(5)?,
             updated_at: row.get(6)?,
         })

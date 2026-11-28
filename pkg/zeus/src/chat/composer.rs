@@ -7,11 +7,11 @@ use std::{
 use corv::{DiscussSessionId, DiscussStreamEvent, DiscussSubagentRecord, DiscussUtilityPayload};
 use gpui::{
     Anchor, AnyView, AsyncWindowContext, Context, Entity, EventEmitter, Focusable as _, IntoElement,
-    ParentElement as _, Pixels, Render, Subscription, Task, Window, div, prelude::*, px,
+    ParentElement as _, Pixels, Render, ScrollHandle, Subscription, Task, Window, div, prelude::*, px,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, Selectable as _,
-    input::{InputEvent, InputState, Textarea, TextareaState},
+    input::{InputEvent, InputState, MoveDown, MoveUp, Textarea, TextareaState},
     popover::Popover,
 };
 use tokio::runtime::Handle;
@@ -105,6 +105,7 @@ pub(super) struct Composer {
     /// Page-owned agent and model controls in the footer.
     leading: Vec<AnyView>,
     selected_command: usize,
+    command_scroll: ScrollHandle,
     command_search_text: String,
     slash_query: Option<String>,
     responses: responses::ResponsesList,
@@ -219,6 +220,7 @@ impl Composer {
             compact: false,
             leading: Vec::new(),
             selected_command: 0,
+            command_scroll: ScrollHandle::new(),
             command_search_text: String::new(),
             slash_query: None,
             responses: responses::ResponsesList::default(),
@@ -243,7 +245,7 @@ impl Composer {
         }
         if self.commands != commands {
             self.commands = commands;
-            self.selected_command = 0;
+            self.select_command_row(0);
             cx.notify();
         }
     }
@@ -272,7 +274,7 @@ impl Composer {
                         self.refresh_responses(cx);
                     }
                     self.slash_query = query;
-                    self.selected_command = 0;
+                    self.select_command_row(0);
                 }
                 cx.notify();
             }
@@ -560,6 +562,17 @@ impl Composer {
     }
 
     fn handle_key_down(&mut self, event: &gpui::KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        match event.keystroke.key.as_str() {
+            "up" => self.move_command_selection(false, cx),
+            "down" => self.move_command_selection(true, cx),
+            _ => {}
+        }
+    }
+
+    fn move_command_selection(&mut self, down: bool, cx: &mut Context<Self>) {
         if !self.commands_open && self.slash_query.is_none() {
             return;
         }
@@ -567,24 +580,20 @@ impl Composer {
         if count == 0 {
             return;
         }
-        match event.keystroke.key.as_str() {
-            "up" => {
-                self.selected_command = self.selected_command.saturating_sub(1);
-                cx.stop_propagation();
-                cx.notify();
-            }
-            "down" => {
-                self.selected_command = (self.selected_command + 1).min(count - 1);
-                cx.stop_propagation();
-                cx.notify();
-            }
-            "escape" if self.commands_open => {
-                self.commands_open = false;
-                cx.stop_propagation();
-                cx.notify();
-            }
-            _ => {}
-        }
+        let selected = self.selected_command.min(count - 1);
+        let next = if down {
+            (selected + 1).min(count - 1)
+        } else {
+            selected.saturating_sub(1)
+        };
+        self.select_command_row(next);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn select_command_row(&mut self, index: usize) {
+        self.selected_command = index;
+        self.command_scroll.scroll_to_item(index);
     }
 }
 
@@ -632,7 +641,7 @@ impl Render for Composer {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.commands_open = !this.commands_open;
                         if this.commands_open {
-                            this.selected_command = 0;
+                            this.select_command_row(0);
                             this.refresh_responses(cx);
                         }
                         cx.notify();
@@ -647,12 +656,24 @@ impl Render for Composer {
         let footer_actions = self
             .queue
             .footer_actions(!input_text.trim().is_empty() || !self.attachments.is_empty());
+        // Every status line sits in the footer just before Attach, muted, so nothing appears under the agent picker.
+        let muted = cx.theme().muted_foreground;
+        let status = |text: &'static str| div().text_size(px(12.0)).text_color(muted).child(text);
         let mut actions = div().flex().items_center().gap_2();
         if footer_actions.show_dispatch_status {
-            actions = actions.child(labels::DISPATCH_PENDING);
+            actions = actions.child(status(labels::DISPATCH_PENDING));
+        }
+        if self.disconnected {
+            actions = actions.child(status(labels::DRAFT_KEPT));
+        }
+        if self.inspector_opening {
+            actions = actions.child(status(labels::SESSION_STARTING));
+        }
+        if self.inspector_error || self.queue.cancel_failed {
+            actions = actions.child(status(labels::SESSION_ACTION_FAILED));
         }
         if footer_actions.show_retry {
-            actions = actions.child(labels::QUEUED_SEND_FAILED).child(
+            actions = actions.child(status(labels::QUEUED_SEND_FAILED)).child(
                 Button::new("chat-retry-queued-send")
                     .label(labels::RETRY_QUEUED_MESSAGES)
                     .on_click(cx.listener(|this, _, _, cx| this.retry_queued_text(cx))),
@@ -702,18 +723,20 @@ impl Render for Composer {
         .left_0()
         .w_full()
         .h_0();
-        let mut view = div()
+        div()
             .relative()
             .flex()
             .flex_col()
             .gap_2()
-            .on_key_down(cx.listener(Self::handle_key_down))
             .child(measure)
             .child(self.render_queue(cx))
             .children(self.render_attachments(cx))
             .child(
                 div()
                     .capture_action(cx.listener(Self::paste_images))
+                    .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.move_command_selection(false, cx)))
+                    .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.move_command_selection(true, cx)))
+                    .capture_key_down(cx.listener(Self::handle_key_down))
                     .rounded(cx.theme().radius)
                     .border_1()
                     .border_color(cx.theme().input)
@@ -724,22 +747,7 @@ impl Render for Composer {
                             .w_full(),
                     ),
             )
-            .child(footer);
-        if self.disconnected {
-            view = view.child(
-                div()
-                    .text_size(gpui::px(12.0))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(labels::DRAFT_KEPT),
-            );
-        }
-        if self.inspector_opening {
-            view = view.child(labels::SESSION_STARTING);
-        }
-        if self.inspector_error || self.queue.cancel_failed {
-            view = view.child(labels::SESSION_ACTION_FAILED);
-        }
-        view
+            .child(footer)
     }
 }
 
@@ -805,10 +813,33 @@ mod tests {
     }
 
     #[test]
+    fn slash_command_prefix_ranks_ahead_of_a_description_match() {
+        let commands = [
+            AdvertisedCommand {
+                name: "02-plan".to_owned(),
+                description: Some("Run after 01-explore".to_owned()),
+                input_hint: None,
+            },
+            AdvertisedCommand {
+                name: "01-explore".to_owned(),
+                description: None,
+                input_hint: None,
+            },
+        ];
+        let query = command_query("/01", "", false);
+        let matches = filter_commands(&commands, &query);
+        assert_eq!(
+            matches.iter().map(|command| command.name.as_str()).collect::<Vec<_>>(),
+            ["01-explore", "02-plan"]
+        );
+    }
+
+    #[test]
     fn slash_completion_requires_a_command_token_prefix() {
         assert!(slash_completion_active("/review"));
         assert!(slash_completion_active("  /rev"));
         assert!(!slash_completion_active("/review scope"));
+        assert!(!slash_completion_active("/review "));
         assert!(!slash_completion_active("plain text"));
     }
 

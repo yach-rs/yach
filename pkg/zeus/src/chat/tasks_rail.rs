@@ -1,14 +1,12 @@
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div,
+    Context, Div, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, px,
 };
-use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, button::ButtonVariants as _};
 
 use crate::application::shell::services::DomainServices;
-use crate::components::Button;
 use crate::components::marks;
 use crate::components::project_store::ProjectStore;
+use crate::components::rail::{RailDetail, RailRow, rail_empty, rail_failure, rail_section, rail_switch};
 use crate::components::task_order::{TaskOrder, ordered};
 use crate::components::task_workbooks::{TaskWorkbookChoices, task_workbook_ids, workbook_labels};
 use crate::labels::tasks as labels;
@@ -119,143 +117,137 @@ fn dependencies(stage: &StageTasks, id: TaskId) -> Vec<&StageTask> {
         .collect()
 }
 
+impl TasksRail {
+    /// The phase's tasks in the chosen order, each a row that opens the task.
+    fn render_list(&self, stage: &StageTasks, cx: &mut Context<Self>) -> Div {
+        let done = stage
+            .tasks
+            .iter()
+            .filter(|task| task.progress == TaskProgress::Completed)
+            .count();
+        let orders = [TaskOrder::Dependencies, TaskOrder::Title];
+        let current = orders.iter().position(|order| *order == self.order).unwrap_or(0);
+        let weak = cx.weak_entity();
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .child(div().pt_1().child(rail_switch(
+                "tasks-order",
+                &[labels::ORDER_DEPENDENCIES, labels::ORDER_TITLE],
+                current,
+                move |index, _, cx| {
+                    let _ = weak.update(cx, |rail, cx| {
+                        rail.order = orders[index.min(1)];
+                        cx.notify();
+                    });
+                },
+            )))
+            .child(rail_section(
+                labels::rail_subtitle(&self.name, &labels::completed_summary(done, stage.tasks.len())),
+                cx,
+            ));
+        for task in ordered(stage, self.order) {
+            let id = task.id;
+            list = list.child(
+                RailRow::new(id.0.to_string(), task.title.clone())
+                    .mark(marks::task_mark_state(task.progress))
+                    .meta(labels::progress_label(task.progress))
+                    .opens()
+                    .render(cx)
+                    .on_click(cx.listener(move |rail, _, _, cx| {
+                        rail.expanded = Some(id);
+                        cx.notify();
+                    })),
+            );
+        }
+        list
+    }
+
+    /// One task: its state, workbooks, fields and the tasks it depends on.
+    fn render_task(&self, stage: &StageTasks, task: &StageTask, cx: &mut Context<Self>) -> Div {
+        let mut view = div().flex().flex_col().child(
+            RailRow::new("task-detail-status", labels::progress_label(task.progress))
+                .mark(marks::task_mark_state(task.progress))
+                .render(cx),
+        );
+        if let Some(replacement) = task.superseded_by {
+            let name = stage.tasks.iter().find(|task| task.id == replacement)
+                .map_or_else(|| replacement.0.to_string(), |task| task.title.clone());
+            view = view.child(rail_section(labels::SUPERSEDED_BY, cx)).child(name);
+        }
+        if let Some(marks) = workbook_labels(&task_workbook_ids(stage, task), &self.workbooks, cx) {
+            view = view.child(div().py_2().child(marks));
+        }
+        for field in stage
+            .fields_for(task.kind)
+            .iter()
+            .filter(|field| field.kind != TaskFieldKind::Workbooks)
+        {
+            if let Some(value) = task.payload.get(&field.name) {
+                view = view
+                    .child(rail_section(field.name.clone(), cx))
+                    .child(div().text_size(px(13.0)).child(labels::payload_text(value)));
+            }
+        }
+        let deps = dependencies(stage, task.id);
+        if !deps.is_empty() {
+            view = view.child(rail_section(labels::DEPENDS_ON, cx));
+            for dep in deps {
+                let id = dep.id;
+                view = view.child(
+                    RailRow::new(["task-dependency-", &id.0.to_string()].concat(), dep.title.clone())
+                        .mark(marks::task_mark_state(dep.progress))
+                        .meta(labels::progress_label(dep.progress))
+                        .opens()
+                        .render(cx)
+                        .on_click(cx.listener(move |rail, _, _, cx| {
+                            rail.expanded = Some(id);
+                            cx.notify();
+                        })),
+                );
+            }
+        }
+        view
+    }
+}
+
+impl RailDetail for TasksRail {
+    fn detail_title(&self) -> Option<SharedString> {
+        let id = self.expanded?;
+        let task = self.tasks.as_ref()?.tasks.iter().find(|task| task.id == id)?;
+        Some(task.title.clone().into())
+    }
+
+    fn back(&mut self, cx: &mut Context<Self>) {
+        self.expanded = None;
+        cx.notify();
+    }
+}
+
 impl Render for TasksRail {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
         let mut body = div().flex().flex_col();
         if self.failed {
-            body = body.child(labels::STORAGE);
+            body = body.child(rail_failure(
+                "tasks-retry",
+                labels::STORAGE,
+                cx.listener(|rail, _, _, cx| rail.refresh(cx)),
+                cx,
+            ));
         }
-        if self.tasks.as_ref().is_some_and(|stage| stage.tasks.is_empty()) {
-            body = body.child(div().text_color(theme.muted_foreground).child(labels::RAIL_EMPTY));
-        } else if let Some(stage) = &self.tasks {
-            let done = stage
-                .tasks
-                .iter()
-                .filter(|task| task.progress == TaskProgress::Completed)
-                .count();
-            let mut switcher = div().flex().items_center().gap_1();
-            for (id, label, order) in [
-                (
-                    "tasks-order-dependencies",
-                    labels::ORDER_DEPENDENCIES,
-                    TaskOrder::Dependencies,
-                ),
-                ("tasks-order-title", labels::ORDER_TITLE, TaskOrder::Title),
-            ] {
-                switcher = switcher.child(
-                    Button::new(id)
-                        .ghost()
-                        .xsmall()
-                        .label(label)
-                        .selected(self.order == order)
-                        .on_click(cx.listener(move |rail, _, _, cx| {
-                            rail.order = order;
-                            cx.notify();
-                        })),
-                );
-            }
-            body = body
-                .child(
-                    div()
-                        .text_color(theme.muted_foreground)
-                        .child(labels::rail_subtitle(
-                            &self.name,
-                            &labels::completed_summary(done, stage.tasks.len()),
-                        )),
-                )
-                .child(switcher);
-            for task in ordered(stage, self.order) {
-                let id = task.id;
-                let color = marks::task_progress_color(task.progress, cx);
-                let open = self.expanded == Some(id);
-                let mut row = div()
-                    .flex()
-                    .flex_col()
-                    .p_2()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .when(open, |row| row.bg(theme.secondary));
-                row = row.child(
-                    div()
-                        .id(id.0.to_string())
-                        .cursor_pointer()
-                        .flex()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_color(color)
-                                .child(labels::progress_mark(task.progress)),
-                        )
-                        .child(div().flex_1().child(task.title.clone()))
-                        .child(if open {
-                            labels::EXPANDED_MARK
-                        } else {
-                            labels::COLLAPSED_MARK
-                        })
-                        .on_click(cx.listener(move |rail, _, _, cx| {
-                            rail.expanded = if rail.expanded == Some(id) { None } else { Some(id) };
-                            cx.notify();
-                        })),
-                );
-                row = row.child(
-                    div()
-                        .pl_4()
-                        .text_color(color)
-                        .child(labels::progress_label(task.progress)),
-                );
-                if let Some(marks) = workbook_labels(&task_workbook_ids(stage, task), &self.workbooks, cx) {
-                    row = row.child(div().pl_4().pt_1().child(marks));
-                }
-                if open {
-                    let mut details = div()
-                        .ml_4()
-                        .mt_2()
-                        .pt_2()
-                        .border_t_1()
-                        .border_color(theme.border)
-                        .flex()
-                        .flex_col()
-                        .gap_1();
-                    for field in stage
-                        .fields_for(task.kind)
-                        .iter()
-                        .filter(|field| field.kind != TaskFieldKind::Workbooks)
-                    {
-                        if let Some(value) = task.payload.get(&field.name) {
-                            details = details
-                                .child(
-                                    div()
-                                        .text_color(theme.muted_foreground)
-                                        .child(field.name.clone()),
-                                )
-                                .child(labels::payload_text(value));
-                        }
-                    }
-                    let deps = dependencies(stage, id);
-                    if !deps.is_empty() {
-                        details = details.child(
-                            div()
-                                .text_color(theme.muted_foreground)
-                                .child(labels::DEPENDS_ON),
-                        );
-                        for dep in deps {
-                            details = details.child(
-                                div()
-                                    .flex()
-                                    .gap_1()
-                                    .child(dep.title.clone())
-                                    .child(labels::DEPENDENCY_SEPARATOR)
-                                    .child(labels::progress_label(dep.progress)),
-                            );
-                        }
-                    }
-                    row = row.child(details);
-                }
-                body = body.child(row);
-            }
+        let Some(stage) = self.tasks.clone() else {
+            return body;
+        };
+        if stage.tasks.is_empty() {
+            return body.child(rail_empty(labels::RAIL_EMPTY, cx));
         }
-        body
+        match self
+            .expanded
+            .and_then(|id| stage.tasks.iter().find(|task| task.id == id))
+        {
+            Some(task) => body.child(self.render_task(&stage, task, cx)),
+            None => body.child(self.render_list(&stage, cx)),
+        }
     }
 }
 

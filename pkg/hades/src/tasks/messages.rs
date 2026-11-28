@@ -76,7 +76,12 @@ pub enum TaskRequestPayload {
     },
     /// Set a task's communicated progress.
     #[operation(name = "setTaskProgress", kind = "mutation", response = TaskProgressSetOutput, response_variant = "TaskProgressSet")]
-    SetTaskProgress { task_id: TaskId, progress: TaskProgress },
+    SetTaskProgress {
+        task_id: TaskId,
+        progress: TaskProgress,
+        #[serde(default)]
+        superseded_by: Option<TaskId>,
+    },
     /// Read one task. When its Workbooks field names any of the project's workbooks, the response carries the
     /// full text of their docs and exemplars; read these before starting the task.
     #[operation(name = "getStageTask", kind = "query", response = StageTaskReadOutput, response_variant = "StageTaskRead")]

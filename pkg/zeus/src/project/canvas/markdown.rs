@@ -10,11 +10,9 @@ use gpui::{
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::text::{MarkdownNode, TextView, markdown_ast};
 use image::{Frame, RgbaImage};
-use merman::{Engine, MermaidConfig, ParseOptions, ParsedDiagram};
-use merman_render::{
-    LayoutOptions, layout_parsed,
-    svg::{SvgRenderOptions, render_layouted_svg},
-    text::VendoredFontMetricsTextMeasurer,
+use merman::{
+    MermaidEngine, OperationControl, ParseOptions, ParsedDiagramRender, RenderRequest, Renderer,
+    SourcePresentationConfig, SvgRequest, model::presentation::RenderSemanticModel,
 };
 use resvg::{
     render as render_svg,
@@ -198,7 +196,7 @@ pub(super) fn rasterize_mermaid(
     if has_author_configuration(source) {
         return Err(MermaidFailure::Configuration);
     }
-    let config = MermaidConfig::from_value(serde_json::json!({
+    let config = SourcePresentationConfig::from_value(serde_json::json!({
         "securityLevel": "strict",
         "htmlLabels": false,
         "flowchart": { "htmlLabels": false },
@@ -215,18 +213,21 @@ pub(super) fn rasterize_mermaid(
             "edgeLabelBackground": theme.background
         }
     }));
-    let parsed = Engine::new()
-        .with_site_config(config)
-        .parse_diagram_sync(source, ParseOptions::strict())
+    let engine = MermaidEngine::new().with_site_config(config);
+    let parsed = engine
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
         .map_err(|_| MermaidFailure::Parse)?
         .ok_or(MermaidFailure::Parse)?;
     vet_mermaid(&parsed)?;
 
-    let measurer = Arc::new(VendoredFontMetricsTextMeasurer::default());
-    let options = LayoutOptions::default().with_text_measurer(measurer.clone());
-    let layout = layout_parsed(&parsed, &options).map_err(|_| MermaidFailure::Rasterization)?;
-    let svg = render_layouted_svg(&layout, measurer.as_ref(), &SvgRenderOptions::default())
-        .map_err(|_| MermaidFailure::Svg)?;
+    let svg = Renderer::new()
+        .with_presentation_engine(engine)
+        .render_svg_data(
+            RenderRequest::svg(source, OperationControl::new(), SvgRequest::default())
+                .with_parse_options(ParseOptions::strict()),
+        )
+        .map_err(|_| MermaidFailure::Svg)?
+        .ok_or(MermaidFailure::Svg)?;
     screen_svg(&svg)?;
 
     let options = Options {
@@ -249,28 +250,22 @@ pub(super) fn rasterize_mermaid(
     Ok(RenderImage::new(smallvec![Frame::new(image)]))
 }
 
-fn vet_mermaid(parsed: &ParsedDiagram) -> Result<(), MermaidFailure> {
+fn vet_mermaid(parsed: &ParsedDiagramRender) -> Result<(), MermaidFailure> {
     if !matches!(
-        parsed.meta.diagram_type.as_str(),
+        parsed.metadata().diagram_type.as_str(),
         "flowchart" | "flowchart-v2" | "graph"
     ) {
         return Err(MermaidFailure::DiagramType);
     }
-    if has_forbidden_construct(&parsed.model) {
-        return Err(MermaidFailure::Construct);
-    }
-    let nodes = parsed
-        .model
-        .get("nodes")
-        .and_then(Value::as_array)
-        .ok_or(MermaidFailure::Parse)?;
-    let edges = parsed
-        .model
-        .get("edges")
-        .and_then(Value::as_array)
-        .ok_or(MermaidFailure::Parse)?;
-    if nodes.len() > 256 || edges.len() > 512 {
+    let RenderSemanticModel::Flowchart(chart) = parsed.model() else {
+        return Err(MermaidFailure::DiagramType);
+    };
+    if chart.nodes.len() > 256 || chart.edges.len() > 512 {
         return Err(MermaidFailure::Bound);
+    }
+    let model = serde_json::to_value(chart).map_err(|_| MermaidFailure::Parse)?;
+    if !chart.vertex_calls.is_empty() || has_forbidden_construct(&model) {
+        return Err(MermaidFailure::Construct);
     }
     Ok(())
 }

@@ -3,22 +3,23 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
+    Context, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, Window, div, px,
 };
-use gpui_kit::assets::IconName;
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, button::ButtonVariants as _, spinner::Spinner,
-};
+use gpui_kit::component::{Disableable as _, Sizable as _};
 use hades::ticket::{BuildRun, BuildRunState, ListBuildRunsInput, ReadBuildRunInput, RunBuildAsUserInput, TicketId};
 use hades::workshop::{ListProjectBuildsInput, ProjectBuild, dispatch_list_project_builds};
 use hermes::{BuildLogs, BuildRunFeed, Scope};
 use uuid::Uuid;
 
 use crate::application::shell::services::DomainServices;
-use crate::application::theme::{ansi_log_text, mono_text, ticket_heading};
+use crate::application::theme::ansi_log_text;
+use crate::components::Button;
+use crate::components::marks::MarkState;
 use crate::components::project_store::ProjectStore;
-use crate::components::{Button, Icon};
+use crate::components::rail::{
+    RailDetail, RailRow, rail_code_box, rail_empty, rail_failure, rail_section, rail_switch,
+};
 use crate::labels::chat as labels;
 
 /// Which of a run's two logs is shown.
@@ -164,16 +165,6 @@ impl BuildsRail {
         self.refresh(cx);
     }
 
-    /// Leaves a run's view for the list.
-    fn back(&mut self, cx: &mut Context<Self>) {
-        self.selected_run = None;
-        self.detail = None;
-        self.detail_failed = false;
-        self.log_tab = None;
-        self.stop_logs();
-        cx.notify();
-    }
-
     fn stop_logs(&mut self) {
         self.log_updates = None;
         self.logs = BuildLogs::default();
@@ -253,51 +244,16 @@ impl BuildsRail {
         cx.notify();
     }
 
-    /// A small muted label leading one part of the rail.
-    fn label(text: &'static str, cx: &Context<Self>) -> gpui::Div {
-        div()
-            .text_size(px(13.0))
-            .text_color(cx.theme().muted_foreground)
-            .child(text)
-    }
-
-    /// A failure line naming what failed, with Retry beside it.
-    fn failure(id: &'static str, message: &'static str, cx: &mut Context<Self>) -> gpui::Div {
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(div().text_color(cx.theme().danger).child(message))
-            .child(
-                Button::new(id)
-                    .outline()
-                    .xsmall()
-                    .label(labels::BUILD_RETRY)
-                    .on_click(cx.listener(|rail, _, _, cx| rail.refresh(cx))),
-            )
-    }
-
-    /// The shared state mark: the Active spinner, the Passed check or the Failed cross.
-    fn mark(state: BuildRunState, cx: &Context<Self>) -> AnyElement {
-        let theme = cx.theme();
+    /// A run's state as the shared classifier reads it.
+    fn mark(state: BuildRunState) -> MarkState {
         match state {
-            BuildRunState::Running => div()
-                .size(px(14.0))
-                .flex_none()
-                .child(Spinner::new().color(theme.cyan))
-                .into_any_element(),
-            BuildRunState::Succeeded => Icon::new(IconName::Check)
-                .small()
-                .text_color(theme.success)
-                .into_any_element(),
-            BuildRunState::Failed => Icon::new(IconName::CircleX)
-                .small()
-                .text_color(theme.danger)
-                .into_any_element(),
+            BuildRunState::Running => MarkState::Running,
+            BuildRunState::Succeeded => MarkState::Landed,
+            BuildRunState::Failed => MarkState::Failed,
         }
     }
 
-    /// A run's facts after its name: when it started, how long it took, its exit code and machine.
+    /// A run's facts: when it started, how long it took, its exit code and machine.
     fn facts(run: &BuildRun) -> String {
         let mut facts = vec![labels::build_started(run.started_at)];
         if let Some(finished) = run.finished_at {
@@ -311,13 +267,10 @@ impl BuildsRail {
     }
 
     fn render_builds(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let border = theme.border;
-        let mut list = div().flex().flex_col().gap_1().child(Self::label(labels::BUILDS, cx));
+        let mut list = div().flex().flex_col().child(rail_section(labels::BUILDS, cx));
         match &self.builds {
-            None => return list.child(div().text_color(muted).child(labels::BUILD_LOADING)),
-            Some(builds) if builds.is_empty() => return list.child(div().text_color(muted).child(labels::BUILD_NONE)),
+            None => return list.child(rail_empty(labels::BUILD_LOADING, cx)),
+            Some(builds) if builds.is_empty() => return list.child(rail_empty(labels::BUILD_NONE, cx)),
             Some(builds) => {
                 for build in builds {
                     let Ok(id) = Uuid::parse_str(&build.work_item_id) else {
@@ -328,43 +281,18 @@ impl BuildsRail {
                         .first()
                         .map(|step| step.command.clone())
                         .unwrap_or_default();
+                    let meta = [command, labels::build_steps(build.steps.len())].join(labels::BUILD_SEPARATOR);
+                    let run = Button::new(["chat-build-run-", &build.work_item_id].concat())
+                        .outline()
+                        .xsmall()
+                        .label(labels::BUILD_RUN)
+                        .disabled(self.busy)
+                        .on_click(cx.listener(move |rail, _, _, cx| rail.run(id, cx)));
                     list = list.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .py_2()
-                            .border_b_1()
-                            .border_color(border)
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap(px(2.0))
-                                    .child(div().truncate().child(build.name.clone()))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_1()
-                                            .min_w_0()
-                                            .text_size(px(12.0))
-                                            .text_color(muted)
-                                            .child(div().min_w_0().truncate().child(mono_text(command)))
-                                            .child(labels::BUILD_SEPARATOR)
-                                            .child(div().flex_none().child(labels::build_steps(build.steps.len()))),
-                                    ),
-                            )
-                            .child(
-                                Button::new(["chat-build-run-", &build.work_item_id].concat())
-                                    .outline()
-                                    .small()
-                                    .label(labels::BUILD_RUN)
-                                    .disabled(self.busy)
-                                    .on_click(cx.listener(move |rail, _, _, cx| rail.run(id, cx))),
-                            ),
+                        RailRow::new(["chat-build-", &build.work_item_id].concat(), build.name.clone())
+                            .meta(meta)
+                            .trailing(run)
+                            .render(cx),
                     );
                 }
             }
@@ -373,59 +301,37 @@ impl BuildsRail {
     }
 
     fn render_runs(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let border = theme.border;
-        let hover = theme.secondary;
-        let mut list = div().flex().flex_col().child(Self::label(labels::BUILD_RUNS, cx));
+        let mut list = div().flex().flex_col().child(rail_section(labels::BUILD_RUNS, cx));
         if self.runs.is_empty() {
-            return list.child(div().pt_1().text_color(muted).child(labels::BUILD_RUNS_NONE));
+            return list.child(rail_empty(labels::BUILD_RUNS_NONE, cx));
         }
         for run in &self.runs {
             let id = run.run_id;
             list = list.child(
-                div()
-                    .id(["chat-build-runs-", &id.to_string()].concat())
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(border)
-                    .hover(move |row| row.bg(hover))
-                    .on_click(cx.listener(move |rail, _, _, cx| rail.select_run(id, cx)))
-                    .child(Self::mark(run.state, cx))
-                    .child(div().flex_none().child(run.build_name.clone()))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(12.0))
-                            .text_color(muted)
-                            .child(Self::facts(run)),
-                    ),
+                RailRow::new(["chat-build-runs-", &id.to_string()].concat(), run.build_name.clone())
+                    .mark(Self::mark(run.state))
+                    .spinning(run.state == BuildRunState::Running)
+                    .meta(Self::facts(run))
+                    .opens()
+                    .render(cx)
+                    .on_click(cx.listener(move |rail, _, _, cx| rail.select_run(id, cx))),
             );
         }
         list
     }
 
     fn render_detail(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let border = theme.border;
-        let inset = theme.secondary;
-        let back = Button::new("chat-build-back")
-            .link()
-            .small()
-            .label(labels::BUILD_BACK)
-            .on_click(cx.listener(|rail, _, _, cx| rail.back(cx)));
-        let mut view = div().flex().flex_col().gap_3().child(div().child(back));
+        let view = div().flex().flex_col().gap_3();
         if self.detail_failed {
-            return view.child(Self::failure("chat-build-detail-retry", labels::BUILD_RUN_FAILED_READ, cx));
+            return view.child(rail_failure(
+                "chat-build-detail-retry",
+                labels::BUILD_RUN_FAILED_READ,
+                cx.listener(|rail, _, _, cx| rail.refresh(cx)),
+                cx,
+            ));
         }
         let Some(run) = &self.detail else {
-            return view.child(div().text_color(muted).child(labels::BUILD_LOADING));
+            return view.child(rail_empty(labels::BUILD_LOADING, cx));
         };
         let state = match run.state {
             BuildRunState::Running => labels::BUILD_RUNNING,
@@ -436,111 +342,102 @@ impl BuildsRail {
         if let Some(failure) = run.failure_category {
             status.push(labels::build_failure(failure).to_owned());
         }
-        status.push(Self::facts(run));
-        view = view.child(ticket_heading(run.build_name.clone())).child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(Self::mark(run.state, cx))
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .text_color(muted)
-                        .child(status.join(labels::BUILD_SEPARATOR)),
-                ),
-        );
         let tab = self.log_tab.unwrap_or(if run.state == BuildRunState::Failed {
             LogTab::Stderr
         } else {
             LogTab::Stdout
         });
-        let mut tabs = div().flex().items_center().gap_1();
-        for (index, (label, which)) in [
-            (labels::BUILD_STDERR, LogTab::Stderr),
-            (labels::BUILD_STDOUT, LogTab::Stdout),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            tabs = tabs.child(
-                Button::new(("chat-build-log-tab", index))
-                    .ghost()
-                    .xsmall()
-                    .label(label)
-                    .selected(tab == which)
-                    .on_click(cx.listener(move |rail, _, _, cx| {
-                        rail.log_tab = Some(which);
-                        cx.notify();
-                    })),
-            );
-        }
+        let tabs = [LogTab::Stderr, LogTab::Stdout];
+        let current = tabs.iter().position(|which| *which == tab).unwrap_or(0);
+        let weak = cx.weak_entity();
+        let switch = rail_switch(
+            "chat-build-log-tab",
+            &[labels::BUILD_STDERR, labels::BUILD_STDOUT],
+            current,
+            move |index, _, cx| {
+                let _ = weak.update(cx, |rail, cx| {
+                    rail.log_tab = Some(tabs[index.min(1)]);
+                    cx.notify();
+                });
+            },
+        );
         let bytes = match tab {
             LogTab::Stdout => &self.logs.stdout,
             LogTab::Stderr => &self.logs.stderr,
         };
+        // The log keeps its own colours, on the tool output's code-block background.
         let log = if bytes.is_empty() {
-            div().text_color(muted).child(labels::BUILD_LOG_EMPTY).into_any_element()
+            rail_empty(labels::BUILD_LOG_EMPTY, cx).into_any_element()
         } else {
-            ansi_log_text(bytes, cx).into_any_element()
+            rail_code_box(div().text_size(px(12.0)).child(ansi_log_text(bytes, cx)), cx).into_any_element()
         };
-        view = view
-            .child(tabs)
-            .when(self.logs.unavailable, |view| {
-                view.child(div().text_color(muted).child(labels::BUILD_LOGS_UNAVAILABLE))
-            })
-            .when(self.logs.watch_failed, |view| {
-                view.child(div().text_color(muted).child(labels::BUILD_LOG_WATCH_FAILED))
-            })
-            .child(
-                div()
-                    .id("chat-build-log")
-                    .max_h(px(420.0))
-                    .overflow_y_scroll()
-                    .p_2()
-                    .bg(inset)
-                    .border_1()
-                    .border_color(border)
-                    .text_size(px(12.0))
-                    .child(log),
-            );
-        let build_id = run.build_work_item_id;
-        if run.state != BuildRunState::Running {
-            view = view.child(
-                div().child(
-                    Button::new("chat-build-run-again")
-                        .outline()
-                        .small()
-                        .label(labels::BUILD_RUN_AGAIN)
-                        .disabled(self.busy)
-                        .on_click(cx.listener(move |rail, _, _, cx| rail.run(build_id, cx))),
-                ),
-            );
-        }
-        view
+        let running = run.state == BuildRunState::Running;
+        view.child(
+            RailRow::new("chat-build-detail-status", status.join(labels::BUILD_SEPARATOR))
+                .mark(Self::mark(run.state))
+                .spinning(running)
+                .meta(Self::facts(run))
+                .render(cx),
+        )
+        .child(switch)
+        .when(self.logs.unavailable, |view| {
+            view.child(rail_empty(labels::BUILD_LOGS_UNAVAILABLE, cx))
+        })
+        .when(self.logs.watch_failed, |view| {
+            view.child(rail_empty(labels::BUILD_LOG_WATCH_FAILED, cx))
+        })
+        .child(log)
+    }
+}
+
+impl RailDetail for BuildsRail {
+    fn detail_title(&self) -> Option<SharedString> {
+        self.selected_run?;
+        Some(
+            self.detail
+                .as_ref()
+                .map(|run| SharedString::from(run.build_name.clone()))
+                .unwrap_or_else(|| SharedString::from(labels::BUILD_RUNS)),
+        )
+    }
+
+    fn back(&mut self, cx: &mut Context<Self>) {
+        self.selected_run = None;
+        self.detail = None;
+        self.detail_failed = false;
+        self.log_tab = None;
+        self.stop_logs();
+        cx.notify();
     }
 }
 
 impl Render for BuildsRail {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut body = div().flex().flex_col().gap_4();
+        let mut body = div().flex().flex_col().gap_3();
         if let Some(reason) = self.start_failed.clone() {
             body = body.child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1()
-                    .child(div().text_color(cx.theme().danger).child(labels::BUILD_START_FAILED))
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(reason),
-                    ),
+                    .child(rail_failure(
+                        "chat-build-start-retry",
+                        labels::BUILD_START_FAILED,
+                        cx.listener(|rail, _, _, cx| {
+                            rail.start_failed = None;
+                            rail.refresh(cx);
+                        }),
+                        cx,
+                    ))
+                    .child(rail_empty(reason, cx)),
             );
         }
         if self.load_failed {
-            return body.child(Self::failure("chat-build-load-retry", labels::BUILD_LOAD_FAILED, cx));
+            return body.child(rail_failure(
+                "chat-build-load-retry",
+                labels::BUILD_LOAD_FAILED,
+                cx.listener(|rail, _, _, cx| rail.refresh(cx)),
+                cx,
+            ));
         }
         if self.selected_run.is_some() {
             return body.child(self.render_detail(cx));

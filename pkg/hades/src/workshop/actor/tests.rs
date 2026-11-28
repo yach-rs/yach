@@ -179,6 +179,7 @@ mod bill_evidence_tests {
             task: StageTaskSetup::Unconfigured,
             workbook: None,
             global_workbooks: Vec::new(),
+            review_schema_id: None,
             workspace: Default::default(),
         };
         let sequence = SequenceDefinition::Stage { stage };
@@ -220,6 +221,7 @@ mod bill_evidence_tests {
                 task: StageTaskSetup::Unconfigured,
                 workbook: None,
                 global_workbooks: Vec::new(),
+                review_schema_id: None,
                 workspace: Default::default(),
             }],
         });
@@ -859,6 +861,7 @@ async fn linked_stage_read_pins_last_applied_and_excludes_detached() {
                 workspace: Default::default(),
                 workbook: None,
                 global_workbooks: Vec::new(),
+                review_schema_id: None,
             }],
         }))
         .unwrap()
@@ -2450,6 +2453,7 @@ fn room_payload_maps_each_room() {
                     task: StageTaskSetup::Unconfigured,
                     workbook: None,
                     global_workbooks: Vec::new(),
+                    review_schema_id: None,
                     workspace: Default::default(),
                 }],
             }),
@@ -3075,6 +3079,7 @@ mod stage_set_lifecycle {
                 task: StageTaskSetup::Unconfigured,
                 workbook: None,
                 global_workbooks: Vec::new(),
+                review_schema_id: None,
                 workspace: Default::default(),
             }],
         }

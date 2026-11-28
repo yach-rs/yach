@@ -374,6 +374,9 @@ pub struct StageDefinition {
     /// Global workbooks every task of this phase carries; left out of stored definitions when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub global_workbooks: Vec<Uuid>,
+    /// The default review schema for this phase.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_schema_id: Option<crate::reviews::ReviewSchemaId>,
 }
 
 /// A publication has a child Flow but no gate.

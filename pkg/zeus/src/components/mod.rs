@@ -16,6 +16,7 @@ pub(crate) mod moment;
 pub(crate) mod placement_chooser;
 pub(crate) mod project_store;
 mod provider_mark;
+pub(crate) mod rail;
 pub(crate) mod reviews;
 mod rotation;
 pub(crate) mod sonya_bar;

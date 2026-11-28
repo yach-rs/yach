@@ -1,6 +1,9 @@
 //! The Workshop's Stages room: the library of stage sets and drafts, the set being examined, and the
 //! stage workspace. The first visit is a single box that starts the conversation.
 
+use std::future::Future;
+
+use crate::application::shell::services::DomainServices;
 use crate::components::{layout, library};
 use aves::flow::{FlowNodeId, GraphNode};
 use gpui::prelude::FluentBuilder as _;
@@ -26,12 +29,13 @@ use hades::user::WorkshopRoom;
 use hades::workshop::{
     ArchiveStageSetInput, DismissStageDraftInput, LinkWorkInput, MoveStageSetToDraftsInput, ROOM_PAYLOAD_VERSION,
     RestoreStageSetInput, RoomPayload, SaveStageSetInput, SetPayload, StageDraftRow, StagePayload, StageStep,
-    TrialStatus, WorkItemRow, WorkItemState, dispatch_archive_stage_set, dispatch_move_stage_set_to_drafts,
-    dispatch_restore_stage_set, trial_supports_acceptance,
+    TrialStatus, WorkItemRow, WorkItemState, WorkshopError, dispatch_archive_stage_set, dispatch_move_stage_set_to_drafts,
+    dispatch_restore_stage_set, dispatch_save_stage_set, trial_supports_acceptance,
 };
 use {
     crate::application::theme, crate::components::Button, crate::components::Icon, crate::labels::workshop as labels,
 };
+use uuid::Uuid;
 use {
     crate::components::marks::MarkSize, crate::components::marks::MarkState, crate::components::marks::gate_mark,
     crate::components::marks::stage_pill,
@@ -58,6 +62,7 @@ enum PhaseSetting {
     Agent,
     Workspace,
     Tasks,
+    ReviewSchema,
     Workbook,
     GlobalWorkbooks,
     Gate,
@@ -1279,6 +1284,14 @@ impl WorkshopPage {
             labels::TASKS,
             super::tasks_room::phase_tasks_mode_label(&stage.step.task).to_owned(),
         ));
+        let review_schemas = data.review_schemas.as_deref().unwrap_or_default();
+        let review_schema = stage.step.review_schema_id;
+        let review_summary = match review_schema {
+            None => labels::STAGES_NO_REVIEW_SCHEMA,
+            Some(id) => review_schemas.iter().find(|schema| schema.id == id)
+                .map_or(labels::REVIEW_SCHEMAS_FAILED, |schema| schema.name.as_str()),
+        };
+        rows.push((PhaseSetting::ReviewSchema, labels::REVIEW_SCHEMA_NAME, review_summary.to_owned()));
         rows.push((
             PhaseSetting::Workbook,
             labels::WORKBOOK_PHASE,
@@ -1351,6 +1364,7 @@ impl WorkshopPage {
                     PhaseSetting::Agent => self.stages_agent(data, &steps, index, cx),
                     PhaseSetting::Workspace => self.stages_workspace(stage, index, cx),
                     PhaseSetting::Tasks => self.render_phase_tasks(index, &stage.step.task, cx),
+                    PhaseSetting::ReviewSchema => self.stages_review_schema(data, stage, index, cx),
                     PhaseSetting::Workbook => self.render_phase_workbook(index, stage.step.workbook.as_ref(), cx),
                     PhaseSetting::GlobalWorkbooks => self.render_phase_globals(
                         index,
@@ -1377,6 +1391,21 @@ impl WorkshopPage {
             .pt_3()
             .child(theme::ticket_heading(labels::STAGES_CONFIGURE))
             .child(list)
+    }
+
+    fn stages_review_schema(&self, data: &WorkshopData, stage: &EditStage, index: usize, cx: &mut Context<Self>) -> Div {
+        let mut choices = div();
+        let choices_by_id = std::iter::once((None, labels::STAGES_NO_REVIEW_SCHEMA)).chain(
+            data.review_schemas.as_deref().unwrap_or_default().iter().map(|schema| (Some(schema.id), schema.name.as_str())),
+        );
+        for (position, (id, name)) in choices_by_id.enumerate() {
+            choices = choices.child(Button::new(("stage-review-schema", position)).outline()
+                .label(name.to_owned()).selected(stage.step.review_schema_id == id).disabled(self.stages.busy)
+                .on_click(cx.listener(move |page, _, _, cx| {
+                    page.edit_stage(index, cx, |stage| stage.step.review_schema_id = id);
+                })));
+        }
+        setting_body(labels::STAGES_REVIEW_SCHEMA_NOTE, [choice_group(None, choices, None, cx)], cx)
     }
 
     /// The selected phase's gate: opened by you, or by one of the global reviewer quorum policies.
@@ -1598,13 +1627,14 @@ impl WorkshopPage {
             payload: SetPayload::Stages(payload),
             project_id,
         };
-        self.run_stages_action(cx, move |service| {
-            Box::pin(async move {
-                service
-                    .save_stage_set(input)
-                    .await
-                    .map(|output| Some(output.work_item_id))
-            })
+        let Some(domains) = self.data.domains.clone() else {
+            return;
+        };
+        let requests = domains.requests.clone();
+        self.run_set_write(&domains, cx, async move {
+            dispatch_save_stage_set(&requests, input)
+                .await
+                .map(|output| Some(output.work_item_id))
         });
     }
 
@@ -1709,9 +1739,18 @@ impl WorkshopPage {
             cx.notify();
             return;
         };
+        self.run_set_write(&domains, cx, async move { action(service).await });
+    }
+
+    fn run_set_write(
+        &mut self,
+        domains: &DomainServices,
+        cx: &mut Context<Self>,
+        write: impl Future<Output = Result<Option<Uuid>, WorkshopError>> + Send + 'static,
+    ) {
         self.stages.busy = true;
         self.stages.error = None;
-        let spawned = domains.runtime.spawn(async move { action(service).await });
+        let spawned = domains.runtime.spawn(write);
         cx.spawn(async move |weak, cx| {
             let result = spawned.await;
             let _ = weak.update(cx, |page, cx| {

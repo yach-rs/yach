@@ -61,7 +61,7 @@ grit-lib = { version = "=0.5.33", default-features = false, features = ["http-ur
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 image-webp = { version = "=0.2.4" }
 iroh = { version = "=1.4.1" }
-jsonschema = { version = "=0.63.1", default-features = false }
+jsonschema = { version = "=0.63.2", default-features = false }
 jj-lib = { version = "=0.47.1" }
 keyring = { version = "=4.2.0", features = ["v1"] }
 keyring-core = { version = "=1.1.0" }
@@ -69,15 +69,15 @@ layout-rs = { version = "=0.1.3" }
 linkme = { version = "=0.3.38" }
 log = { version = "=0.4.35" }
 markdown = { version = "=1.0.0" }
-merman = { version = "=0.7.0" }
-merman-render = { version = "=0.7.0" }
+merman = { version = "=0.11.0" }
+merman-render = { version = "=0.11.0" }
 notify = { version = "=9.0.0" }
 notify-rust = { version = "=4.19.0", features = ["images_no_default_features"] }
 parquet = { version = "=60.2.0", features = ["zstd"] }
 ratatui-core = { version = "=0.1.2" }
 regex = { version = "=1.13.2" }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls"] }
-resvg = { version = "=0.46.0", default-features = false, features = ["text"] }
+resvg = { version = "=0.50.0", default-features = false, features = ["text"] }
 rhai = { version = "=1.27.0", features = ["internals"] }
 rio-vt = { version = "=0.5.32" }
 roxmltree = { version = "=0.21.2" }
@@ -88,7 +88,7 @@ serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.154" }
 sha2 = { version = "=0.11.1" }
 slint = { version = "=1.19.1" }
-smallvec = { version = "=1.16.2" }
+smallvec = { version = "=1.16.6" }
 slint-build = { version = "=1.19.1" }
 specta = { version = "=2.0.0-rc.22", features = ["derive", "serde_json", "uuid"] }
 thiserror = { version = "=2.0.21" }
@@ -98,12 +98,12 @@ toml = { version = "=1.2.3" }
 tracing = { version = "=0.1.44" }
 tracing-subscriber = { version = "=0.3.23" }
 tracing-appender = { version = "=0.2.5" }
-tray-icon = { version = "=0.26.1", default-features = false, features = ["ksni"] }
+tray-icon = { version = "=0.27.0", default-features = false, features = ["ksni"] }
 turso = { version = "=0.8.4", default-features = false }
 turbovault-core = { version = "=4.1.0" }
 url = { version = "=2.5.9" }
 uuid = { version = "=1.29.3", features = ["v4", "serde"] }
-vergen-gitcl = { version = "=10.0.4" }
+vergen-gitcl = { version = "=10.1.0" }
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }
 yaml_serde = { version = "=0.10.7" }
 zbus = { version = "=6.5.0" }

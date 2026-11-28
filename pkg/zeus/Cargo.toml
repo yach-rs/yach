@@ -39,7 +39,6 @@ image-webp = { workspace = true }
 linkme = { workspace = true }
 markdown = { workspace = true }
 merman = { workspace = true }
-merman-render = { workspace = true }
 resvg = { workspace = true }
 roxmltree = { workspace = true }
 url = { workspace = true }

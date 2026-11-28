@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use image::imageops::FilterType;
 use image::{ImageFormat, load_from_memory_with_format};
 use tokio::sync::mpsc;
@@ -76,11 +78,11 @@ impl Tray {
             .build()?;
         let menu_actions = actions.clone();
 
-        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+        MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
             if let Some(action) = menu_action(event.id.as_ref()) {
                 send_action(&menu_actions, action);
             }
-        }));
+        })));
 
         TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
             if matches!(

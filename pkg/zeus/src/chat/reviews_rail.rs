@@ -1,37 +1,46 @@
-//! Ticket-wide review decisions and their evidence in Chat's supplemental rail.
+//! Phase review decisions and their evidence in Chat's supplemental rail.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    App, AppContext as _, Context, Div, Entity, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, button::ButtonVariants as _,
-};
+use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, button::ButtonVariants as _};
 use hades::reviews::{
-    DecisionKind, EffectiveState, FindingId, ReviewDetail, ReviewId, ReviewResult, ReviewSummary, ReviewTaskRef,
-    ReviewWorkbookRef, WorkbookLevel,
+    CreateReviewAsUserInput, DecisionKind, EffectiveState, FindingId, ListReviewSchemasInput, ReviewDetail, ReviewId,
+    ReviewResult, ReviewSchema, ReviewSchemaId, ReviewSummary, ReviewTaskRef, ReviewWorkbookRef, WorkbookLevel,
+    dispatch_list_review_schemas,
 };
 use hades::ticket::TicketId;
+use hermes::GlobalUnit;
 
 use crate::application::shell::services::DomainServices;
 use crate::components::project_store::ProjectStore;
+use crate::components::rail::{RailDetail, RailRow, rail_empty, rail_failure, rail_section};
 use crate::components::reviews;
-use crate::components::{Button, InputState};
+use crate::components::{Button, Input, InputState};
 use crate::labels::reviews as labels;
 use crate::utils::reviews as review_store;
 
+struct NewReview {
+    request: Entity<InputState>,
+    schema_id: Option<ReviewSchemaId>,
+    schemas: Option<Vec<ReviewSchema>>,
+}
+
 pub(super) struct ReviewsRail {
     ticket: TicketId,
+    stage: u32,
     domains: DomainServices,
     reviews: Option<Vec<ReviewSummary>>,
     detail: Option<Arc<ReviewDetail>>,
     selected: Option<ReviewId>,
     finding: Option<FindingId>,
-    evidence: bool,
     draft: Option<(FindingId, Entity<InputState>, Subscription)>,
+    new_review: Option<NewReview>,
     busy: bool,
     failed: bool,
     error: Option<(Option<FindingId>, String)>,
@@ -41,17 +50,18 @@ pub(super) struct ReviewsRail {
 }
 
 impl ReviewsRail {
-    pub(super) fn new(ticket: TicketId, domains: DomainServices, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(ticket: TicketId, stage: u32, domains: DomainServices, cx: &mut Context<Self>) -> Self {
         let watch = ProjectStore::watch_ticket(&ticket, cx, |rail: &mut Self, cx| rail.refresh(cx));
         let mut rail = Self {
             ticket,
+            stage,
             domains,
             reviews: None,
             detail: None,
             selected: None,
             finding: None,
-            evidence: false,
             draft: None,
+            new_review: None,
             busy: false,
             failed: false,
             error: None,
@@ -85,7 +95,8 @@ impl ReviewsRail {
                     return;
                 }
                 match result {
-                    Ok((Ok(list), detail, archived)) => {
+                    Ok((Ok(mut list), detail, archived)) => {
+                        list.retain(|review| review.stage_number == Some(rail.stage));
                         rail.reviews = Some(list);
                         rail.failed = false;
                         if let Ok(ticket) = archived {
@@ -111,12 +122,97 @@ impl ReviewsRail {
     fn select_review(&mut self, id: ReviewId, cx: &mut Context<Self>) {
         self.selected = Some(id);
         self.finding = None;
-        self.evidence = false;
         self.draft = None;
         self.error = None;
         self.detail = None;
         self.refresh(cx);
         cx.notify();
+    }
+
+    fn open_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let request = cx.new(|cx| InputState::new(window, cx).placeholder(labels::REVIEW_REQUEST));
+        self.new_review = Some(NewReview { request: request.clone(), schema_id: None, schemas: None });
+        self.error = None;
+        let store = self.domains.store.clone();
+        let task = self.domains.runtime.spawn(async move {
+            store.query_global(GlobalUnit::ReviewSchemas, "schemas", |requests| async move {
+                dispatch_list_review_schemas(&requests, ListReviewSchemasInput {}).await
+            }).await
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |rail, cx| {
+                if let Some(form) = &mut rail.new_review && form.request == request {
+                    match result {
+                        Ok(Ok(output)) => form.schemas = Some(output.schemas.clone()),
+                        _ => rail.error = Some((None, labels::REVIEW_SCHEMAS_FAILED.to_owned())),
+                    }
+                    cx.notify();
+                }
+            });
+        }).detach();
+        cx.notify();
+    }
+
+    fn create(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = &self.new_review else { return; };
+        if self.busy || self.archived || form.schemas.is_none() { return; }
+        let input = CreateReviewAsUserInput {
+            ticket_id: self.ticket.clone(), stage_number: self.stage,
+            request: form.request.read(cx).value().to_string(), schema_id: form.schema_id,
+        };
+        self.busy = true;
+        self.error = None;
+        let service = self.domains.reviews.clone();
+        let task = self.domains.runtime.spawn(async move { service.create_review_as_user(input).await });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |rail, cx| {
+                rail.busy = false;
+                match result {
+                    Ok(Ok(output)) => {
+                        rail.new_review = None;
+                        rail.select_review(output.review.id, cx);
+                    }
+                    Ok(Err(error)) => rail.error = Some((None, error.to_string())),
+                    Err(_) => rail.error = Some((None, labels::REVIEW_CREATE_FAILED.to_owned())),
+                }
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
+    fn create_form(&self, form: &NewReview, cx: &mut Context<Self>) -> Div {
+        let mut body = div().flex().flex_col().gap_2()
+            .child(rail_section(labels::REVIEW_REQUEST, cx))
+            .child(Input::new(&form.request).disabled(self.busy).w_full());
+        if let Some(schemas) = &form.schemas {
+            body = body.child(rail_section(labels::REVIEW_SCHEMA, cx));
+            let options = std::iter::once((None, labels::PHASE_DEFAULT_SCHEMA))
+                .chain(schemas.iter().map(|schema| (Some(schema.id), schema.name.as_str())));
+            for (index, (id, name)) in options.enumerate() {
+                body = body.child(Button::new(("new-review-schema", index)).outline().small()
+                    .label(name.to_owned()).selected(form.schema_id == id).disabled(self.busy)
+                    .on_click(cx.listener(move |rail, _, _, cx| {
+                        if let Some(form) = &mut rail.new_review { form.schema_id = id; }
+                        cx.notify();
+                    })));
+            }
+        }
+        if let Some((None, error)) = &self.error {
+            body = body.child(error.clone());
+        }
+        body.child(div().flex().gap_2()
+            .child(Button::new("create-review-submit").primary().small().label(labels::NEW_REVIEW)
+                .disabled(self.busy || self.archived || form.schemas.is_none())
+                .on_click(cx.listener(|rail, _, _, cx| rail.create(cx))))
+            .child(Button::new("create-review-cancel").ghost().small().label(labels::CANCEL)
+                .disabled(self.busy).on_click(cx.listener(|rail, _, _, cx| {
+                    rail.new_review = None;
+                    rail.error = None;
+                    cx.notify();
+                }))))
     }
 
     fn decide(&mut self, id: FindingId, decision: DecisionKind, reason: Option<String>, cx: &mut Context<Self>) {
@@ -160,7 +256,6 @@ impl ReviewsRail {
                                     })
                                     .map(|item| item.finding.id)
                             });
-                            rail.evidence = rail.finding.is_some();
                             rail.refresh(cx);
                         }
                         _ => rail.error = Some((Some(id), labels::DECISION_FAILED.to_owned())),
@@ -222,295 +317,338 @@ fn decision_name(kind: DecisionKind) -> &'static str {
 }
 
 impl ReviewsRail {
-    fn render_selector(&self, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
-        let mut upper = div().flex().flex_col().gap_1();
-        if self.failed {
-            upper = upper.child(labels::LOAD_FAILED);
+    /// The ticket's reviews, each a row that opens the review.
+    fn render_list(&self, cx: &mut Context<Self>) -> Div {
+        let mut list = div().flex().flex_col();
+        let Some(reviews) = &self.reviews else { return list };
+        if reviews.is_empty() {
+            return list.child(rail_empty(labels::NO_PHASE_REVIEWS, cx));
         }
-        if self.archived {
-            upper = upper.child(labels::ARCHIVED_READ_ONLY);
+        list = list.child(rail_section(labels::REVIEWS, cx));
+        let mut children = HashMap::<_, Vec<_>>::new();
+        for review in reviews {
+            children.entry(review.child_of).or_default().push(review);
         }
-        if let Some(list) = &self.reviews {
-            if list.is_empty() {
-                upper = upper.child(labels::NO_REVIEWS);
-            } else {
-                upper = upper.child(labels::SELECTOR_HEADING);
-                for review in list {
-                    let id = review.id;
-                    upper = upper.child(
-                        div()
-                            .id(id.0.to_string())
-                            .cursor_pointer()
-                            .border_t_1()
-                            .border_color(theme.border)
-                            .p_1()
-                            .child(review.request.clone())
-                            .child(reviews::result_mark(review.result, cx))
-                            .child(reviews::progress(review))
-                            .on_click(cx.listener(move |rail, _, _, cx| rail.select_review(id, cx))),
-                    );
-                }
-                if self.selected.is_none() {
-                    upper = upper.child(labels::SELECT_REVIEW_HINT);
-                }
+        let mut pending: Vec<_> = children.remove(&None).unwrap_or_default().into_iter().rev()
+            .map(|review| (review, 0_u8)).collect();
+        while let Some((review, depth)) = pending.pop() {
+            let id = review.id;
+            let (state, word) = reviews::result_state(review.result);
+            let word = if review.resolved { labels::RESOLVED } else { word };
+            list = list.child(
+                div().pl(px(f32::from(depth.min(6)) * 12.0)).child(RailRow::new(id.0.to_string(), review.request.clone())
+                    .mark(state)
+                    .meta([word.to_owned(), reviews::progress(review)].join(labels::META_SEPARATOR))
+                    .opens()
+                    .render(cx)
+                    .on_click(cx.listener(move |rail, _, _, cx| rail.select_review(id, cx)))),
+            );
+            if let Some(branch) = children.remove(&Some(id)) {
+                pending.extend(branch.into_iter().rev().map(|child| (child, depth.saturating_add(1))));
             }
         }
-        upper
+        list
     }
 
-    fn render_summary(&self, detail: &ReviewDetail, mut upper: Div) -> Div {
-        upper = upper.child(detail.request.clone());
-        if let Some(summary) = self
-            .reviews
-            .as_ref()
-            .and_then(|list| list.iter().find(|review| review.id == detail.id))
-        {
-            upper = upper.child(reviews::progress(summary));
-        }
+    /// One review: its outcome, its findings (each opening its evidence) and the context it reviewed.
+    fn render_review(&self, detail: &ReviewDetail, cx: &mut Context<Self>) -> Div {
+        let (state, word) = reviews::result_state(detail.result);
         let outstanding = detail
             .findings
             .iter()
             .filter(|item| item.finding.effective == EffectiveState::Outstanding)
             .count();
-        upper = upper.child(reviews::outstanding(outstanding));
-        if detail.result != ReviewResult::Pending {
-            let result = match detail.result {
-                ReviewResult::Pass => labels::PASS,
-                ReviewResult::Fail => labels::FAIL,
-                ReviewResult::Pending => labels::PENDING,
-            };
-            upper = upper.child(if detail.findings.is_empty() {
-                labels::finalized_no_findings(result)
-            } else {
-                labels::finalized_result(result)
-            });
-        } else if detail.findings.is_empty() {
-            upper = upper.child(labels::NO_FINDINGS_YET);
+        let mut meta = Vec::new();
+        if let Some(summary) = self
+            .reviews
+            .as_ref()
+            .and_then(|list| list.iter().find(|review| review.id == detail.id))
+        {
+            meta.push(reviews::progress(summary));
         }
-        upper
-    }
-
-    fn render_findings(&self, detail: &ReviewDetail, mut upper: Div, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
+        meta.push(reviews::outstanding(outstanding));
+              let status = if detail.resolved {
+                  meta.push(word.to_owned());
+                  labels::RESOLVED.to_owned()
+              } else if matches!(detail.result, ReviewResult::Pending | ReviewResult::DeferredToParent) {
+            word.to_owned()
+        } else if detail.findings.is_empty() {
+            labels::finalized_no_findings(word)
+        } else {
+            labels::finalized_result(word)
+        };
+        let mut view = div().flex().flex_col().child(
+            RailRow::new("review-status", status)
+                .mark(state)
+                .meta(meta.join(labels::META_SEPARATOR))
+                .render(cx),
+        );
+        view = view.child(rail_section(labels::FINDINGS, cx));
+        if detail.findings.is_empty() {
+            view = view.child(rail_empty(labels::NO_FINDINGS_YET, cx));
+        }
         for item in &detail.findings {
             let finding = &item.finding;
             let id = finding.id;
-            let mut row = div()
-                .flex()
-                .flex_col()
-                .border_t_1()
-                .border_color(theme.border)
-                .p_1();
-            row = row.child(
-                div()
-                    .id(id.0.to_string())
-                    .cursor_pointer()
-                    .flex()
-                    .gap_2()
-                    .child(reviews::actor(&finding.actor))
-                    .child(finding.title.clone())
-                    .child(reviews::effective_mark(finding.effective, cx))
+                  let (state, word) = reviews::effective_state(finding.effective);
+                  let word = if finding.verified_by.is_empty() { word } else { labels::VERIFIED };
+            view = view.child(
+                RailRow::new(id.0.to_string(), finding.title.clone())
+                    .mark(state)
+                    .meta([reviews::actor(&finding.actor), word.to_owned()].join(labels::META_SEPARATOR))
+                    .opens()
+                    .render(cx)
                     .on_click(cx.listener(move |rail, _, _, cx| {
                         rail.finding = Some(id);
-                        rail.evidence = true;
                         cx.notify();
                     })),
             );
-            if detail.result == ReviewResult::Pending && !self.archived {
-                let weak = cx.entity().downgrade();
-                let callback = Rc::new(move |decision, window: &mut Window, cx: &mut App| {
-                    let _ = weak.update(cx, |rail, cx| {
-                        if decision == DecisionKind::Modify {
-                            let input =
-                                cx.new(|cx| InputState::new(window, cx).placeholder(labels::MODIFY_REASON_PLACEHOLDER));
-                            let subscription = cx.observe(&input, |_, _, cx| cx.notify());
-                            rail.draft = Some((id, input, subscription));
-                            rail.finding = Some(id);
-                            rail.evidence = true;
-                            cx.notify();
-                        } else {
-                            rail.decide(id, decision, None, cx);
-                        }
-                    });
-                });
-                row = row.child(reviews::action_row(&id.0.to_string(), self.busy, callback));
-            }
-            if let Some((Some(error_id), error)) = &self.error
-                && *error_id == id
-            {
-                row = row.child(div().text_color(theme.danger).child(error.clone()));
-            }
-            upper = upper.child(row);
         }
-        upper
+        self.render_context(detail, view, cx)
     }
 
-    fn render_inspector_tabs(&self, mut inspector: Div, cx: &mut Context<Self>) -> Div {
-        inspector = inspector.child(
-            div()
-                .flex()
-                .gap_1()
-                .child(
-                    Button::new("review-evidence")
-                        .ghost()
-                        .xsmall()
-                        .label(labels::FINDING_EVIDENCE)
-                        .selected(self.evidence)
-                        .disabled(self.finding.is_none())
-                        .on_click(cx.listener(|rail, _, _, cx| {
-                            rail.evidence = true;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("review-context")
-                        .ghost()
-                        .xsmall()
-                        .label(labels::REVIEW_CONTEXT)
-                        .selected(!self.evidence)
-                        .on_click(cx.listener(|rail, _, _, cx| {
-                            rail.evidence = false;
-                            cx.notify();
-                        })),
-                ),
-        );
-        inspector
-    }
-
-    fn render_evidence(&self, detail: &ReviewDetail, mut inspector: Div, cx: &mut Context<Self>) -> Div {
-        if let Some(item) = detail
-            .findings
-            .iter()
-            .find(|item| Some(item.finding.id) == self.finding)
-        {
-            for (name, value) in [
-                (labels::EXPECTED, &item.finding.expected),
-                (labels::ACTUAL, &item.finding.actual),
-                (labels::IMPACT, &item.finding.impact),
-                (labels::RISK, &item.finding.risk),
-                (labels::EVIDENCE, &item.finding.evidence),
-            ] {
-                inspector = inspector.child(div().child(name).child(value.clone()));
-            }
-            inspector = inspector.child(labels::DECISION_HISTORY);
-            for decision in &item.finding.decisions {
-                inspector = inspector.child(labels::decision_line(
-                    decision_name(decision.kind),
-                    &reviews::actor(&decision.actor),
-                    &decision.decided_at.to_string(),
-                    decision.reason.as_deref(),
-                ));
-            }
-            if let Some(task) = &item.remediation {
-                inspector = inspector.child(
-                    div()
-                        .child(labels::REMEDIATION_TASK)
-                        .child(task_name(task).to_owned()),
-                );
-            }
-            if let Some((id, input, _)) = &self.draft
-                && *id == item.finding.id
-            {
-                let id = *id;
-                let weak = cx.entity().downgrade();
-                let send = Rc::new(move |reason, _: &mut Window, cx: &mut App| {
-                    let _ = weak.update(cx, |rail, cx| rail.decide(id, DecisionKind::Modify, Some(reason), cx));
-                });
-                let weak = cx.entity().downgrade();
-                let cancel = Rc::new(move |_: &mut Window, cx: &mut App| {
-                    let _ = weak.update(cx, |rail, cx| {
-                        rail.draft = None;
+    /// The decision buttons for a finding while its review is open, and any error from the last decision.
+    fn render_actions(&self, detail: &ReviewDetail, id: FindingId, cx: &mut Context<Self>) -> Div {
+        let mut actions = div().flex().flex_col().gap_1().py_2();
+        if detail.child_of.is_none() && detail.result == ReviewResult::Pending && !self.archived {
+            let weak = cx.entity().downgrade();
+            let callback = Rc::new(move |decision, window: &mut Window, cx: &mut App| {
+                let _ = weak.update(cx, |rail, cx| {
+                    if decision == DecisionKind::Modify {
+                        let input =
+                            cx.new(|cx| InputState::new(window, cx).placeholder(labels::MODIFY_REASON_PLACEHOLDER));
+                        let subscription = cx.observe(&input, |_, _, cx| cx.notify());
+                        rail.draft = Some((id, input, subscription));
                         cx.notify();
-                    });
+                    } else {
+                        rail.decide(id, decision, None, cx);
+                    }
                 });
-                inspector = inspector.child(reviews::modify_reason(
-                    "review-modify",
-                    input,
-                    self.busy,
-                    send,
-                    cancel,
-                    cx,
-                ));
-            }
+            });
+            actions = actions.child(reviews::action_row(&id.0.to_string(), self.busy, callback));
         }
-        inspector
+        if let Some((Some(error_id), error)) = &self.error
+            && *error_id == id
+        {
+            actions = actions.child(rail_failure(
+                "review-decision-retry",
+                error.clone(),
+                cx.listener(|rail, _, _, cx| {
+                    rail.error = None;
+                    rail.refresh(cx);
+                }),
+                cx,
+            ));
+        }
+        actions
     }
 
-    fn render_context(&self, detail: &ReviewDetail, mut inspector: Div, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
+    /// One finding: its decisions, its evidence and its decision history.
+    fn render_finding(&self, detail: &ReviewDetail, id: FindingId, cx: &mut Context<Self>) -> Div {
+        let mut view = div().flex().flex_col();
+        let Some(item) = detail.findings.iter().find(|item| item.finding.id == id) else {
+            return view;
+        };
+        let (state, word) = reviews::effective_state(item.finding.effective);
+        view = view
+            .child(
+                RailRow::new("finding-status", word)
+                    .mark(state)
+                    .meta(reviews::actor(&item.finding.actor))
+                    .render(cx),
+            )
+            .child(self.render_actions(detail, id, cx));
+        if let Some((draft, input, _)) = &self.draft
+            && *draft == id
+        {
+            let weak = cx.entity().downgrade();
+            let send = Rc::new(move |reason, _: &mut Window, cx: &mut App| {
+                let _ = weak.update(cx, |rail, cx| rail.decide(id, DecisionKind::Modify, Some(reason), cx));
+            });
+            let weak = cx.entity().downgrade();
+            let cancel = Rc::new(move |_: &mut Window, cx: &mut App| {
+                let _ = weak.update(cx, |rail, cx| {
+                    rail.draft = None;
+                    cx.notify();
+                });
+            });
+            view = view.child(reviews::modify_reason("review-modify", input, self.busy, send, cancel, cx));
+        }
+        for (name, value) in reviews::finding_fields(&item.finding, item.schema.as_ref()) {
+            view = view
+                .child(rail_section(name.to_owned(), cx))
+                .child(div().text_size(px(13.0)).child(value));
+        }
+        if !item.finding.tasks.is_empty() {
+            view = view.child(rail_section(labels::PROPOSED_TASKS, cx))
+                .children(item.finding.tasks.iter().map(|task| div().child(task.title.clone())));
+        }
+        if !item.finding.verified_by.is_empty() {
+            view = view.child(rail_section(labels::VERIFIED_BY, cx));
+            for review in item.finding.verified_by.iter().copied() {
+                view = view.child(Button::new(review.0.to_string()).ghost().small().label(labels::OPEN_VERIFYING_REVIEW)
+                    .on_click(cx.listener(move |rail, _, _, cx| rail.select_review(review, cx))));
+            }
+        }
+        if let Some(task) = &item.remediation {
+            view = view
+                .child(rail_section(labels::REMEDIATION_TASK, cx))
+                .child(div().text_size(px(13.0)).child(task_name(task).to_owned()));
+        }
+        view = view.child(rail_section(labels::DECISION_HISTORY, cx));
+        if item.finding.decisions.is_empty() {
+            view = view.child(rail_empty(labels::UNDECIDED, cx));
+        }
+        for (index, decision) in item.finding.decisions.iter().enumerate() {
+            view = view.child(
+                RailRow::new(
+                    ("finding-decision", index),
+                    labels::decision_line(
+                        decision_name(decision.kind),
+                        &reviews::actor(&decision.actor),
+                        &labels::decided_at(decision.decided_at),
+                        decision.reason.as_deref(),
+                    ),
+                )
+                .render(cx),
+            );
+        }
+        view
+    }
+
+    /// What the review looked at: its full request, tasks, workbooks and child reviews, then Finalize.
+    fn render_context(&self, detail: &ReviewDetail, mut view: Div, cx: &mut Context<Self>) -> Div {
         let can_finalize = detail.result == ReviewResult::Pending
             && !self.archived
-            && detail.findings.iter().all(|item| {
+            && !detail.awaiting_children
+            && (detail.child_of.is_some() || detail.findings.iter().all(|item| {
                 !matches!(
                     item.finding.effective,
                     EffectiveState::Undecided | EffectiveState::Outstanding
                 )
-            });
-        inspector = inspector
-            .child(labels::FULL_REQUEST)
-            .child(detail.request.clone())
-            .child(labels::TASKS);
-        for task in &detail.tasks {
-            inspector = inspector.child(task_name(task).to_owned());
-        }
-        inspector = inspector.child(labels::WORKBOOKS);
-        for workbook in &detail.workbooks {
-            match workbook {
-                ReviewWorkbookRef::Resolved { name, level, .. } => {
-                    let level = match level {
-                        WorkbookLevel::Global => labels::GLOBAL_WORKBOOK,
-                        WorkbookLevel::Project => labels::PROJECT_WORKBOOK,
-                        WorkbookLevel::Ticket => labels::TICKET_WORKBOOK,
-                    };
-                    inspector = inspector.child(div().child(name.clone()).child(level));
-                }
-                ReviewWorkbookRef::Unavailable { .. } => inspector = inspector.child(labels::WORKBOOK_UNAVAILABLE),
+            }));
+        view = view
+            .child(rail_section(labels::FULL_REQUEST, cx))
+            .child(div().text_size(px(13.0)).child(detail.request.clone()));
+        if !detail.tasks.is_empty() {
+            view = view.child(rail_section(labels::TASKS, cx));
+            for (index, task) in detail.tasks.iter().enumerate() {
+                view = view.child(RailRow::new(("review-task", index), task_name(task).to_owned()).render(cx));
             }
         }
-        inspector = inspector.child(labels::CHILD_REVIEWS);
-        for child in &detail.children {
-            inspector = inspector.child(
-                div()
-                    .child(child.request.clone())
-                    .child(reviews::result_mark(child.result, cx)),
-            );
+        if !detail.workbooks.is_empty() {
+            view = view.child(rail_section(labels::WORKBOOKS, cx));
+            for (index, workbook) in detail.workbooks.iter().enumerate() {
+                let row = match workbook {
+                    ReviewWorkbookRef::Resolved { name, level, .. } => RailRow::new(("review-workbook", index), name.clone())
+                        .meta(match level {
+                            WorkbookLevel::Global => labels::GLOBAL_WORKBOOK,
+                            WorkbookLevel::Project => labels::PROJECT_WORKBOOK,
+                            WorkbookLevel::Ticket => labels::TICKET_WORKBOOK,
+                        }),
+                    ReviewWorkbookRef::Unavailable { .. } => {
+                        RailRow::new(("review-workbook", index), labels::WORKBOOK_UNAVAILABLE)
+                    }
+                };
+                view = view.child(row.render(cx));
+            }
+        }
+        if detail.awaiting_children {
+            view = view.child(rail_empty(labels::AWAITING_CHILDREN, cx));
+        }
+        if !detail.children.is_empty() {
+            view = view.child(rail_section(labels::CHILD_REVIEWS, cx));
+            for (index, child) in detail.children.iter().enumerate() {
+                let (state, word) = reviews::result_state(child.result);
+                view = view.child(
+                    RailRow::new(("review-child", index), child.request.clone())
+                        .mark(state)
+                        .meta(word)
+                        .render(cx),
+                );
+            }
         }
         if can_finalize {
-            inspector = inspector.child(
-                Button::new("review-finalize")
-                    .xsmall()
-                    .label(labels::FINALIZE)
-                    .disabled(self.busy)
-                    .on_click(cx.listener(|rail, _, _, cx| rail.finalize(cx))),
+            view = view.child(
+                div().flex().py_2().child(
+                    Button::new("review-finalize")
+                        .primary()
+                        .xsmall()
+                        .label(if detail.child_of.is_some() { labels::DEFER_TO_PARENT } else { labels::FINALIZE })
+                        .disabled(self.busy)
+                        .on_click(cx.listener(|rail, _, _, cx| rail.finalize(cx))),
+                ),
             );
         }
         if let Some((None, error)) = &self.error {
-            inspector = inspector.child(div().text_color(theme.danger).child(error.clone()));
+            view = view.child(rail_failure(
+                "review-finalize-retry",
+                error.clone(),
+                cx.listener(|rail, _, _, cx| rail.finalize(cx)),
+                cx,
+            ));
         }
-        inspector
+        view
+    }
+}
+
+impl RailDetail for ReviewsRail {
+    fn detail_title(&self) -> Option<SharedString> {
+        let detail = self.detail.as_ref().filter(|_| self.selected.is_some());
+        if let Some(id) = self.finding
+            && let Some(item) = detail.and_then(|detail| detail.findings.iter().find(|item| item.finding.id == id))
+        {
+            return Some(item.finding.title.clone().into());
+        }
+        self.selected?;
+        Some(
+            detail
+                .map(|detail| SharedString::from(detail.request.clone()))
+                .unwrap_or_else(|| SharedString::from(labels::REVIEWS)),
+        )
+    }
+
+    fn back(&mut self, cx: &mut Context<Self>) {
+        if self.finding.take().is_none() {
+            self.selected = None;
+            self.detail = None;
+        }
+        self.draft = None;
+        self.error = None;
+        cx.notify();
     }
 }
 
 impl Render for ReviewsRail {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut upper = self.render_selector(cx);
-        let mut inspector = div().flex().flex_col().gap_2();
-        if let Some(detail) = &self.detail {
-            upper = self.render_summary(detail, upper);
-            upper = self.render_findings(detail, upper, cx);
-            inspector = self.render_inspector_tabs(inspector, cx);
-            inspector = if self.evidence {
-                self.render_evidence(detail, inspector, cx)
-            } else {
-                self.render_context(detail, inspector, cx)
-            };
+        let mut body = div().flex().flex_col();
+        if self.failed {
+            body = body.child(rail_failure(
+                "reviews-retry",
+                labels::LOAD_FAILED,
+                cx.listener(|rail, _, _, cx| rail.refresh(cx)),
+                cx,
+            ));
         }
-        let theme = cx.theme();
-        div()
-            .flex()
-            .flex_col()
-            .child(upper)
-            .child(div().border_t_1().border_color(theme.border).child(inspector))
+        if self.archived {
+            body = body.child(rail_empty(labels::ARCHIVED_READ_ONLY, cx));
+        }
+        if self.selected.is_none() {
+            if let Some(form) = &self.new_review {
+                return body.child(self.create_form(form, cx));
+            }
+            if !self.archived {
+                body = body.child(Button::new("new-phase-review").outline().small().label(labels::NEW_REVIEW)
+                    .on_click(cx.listener(|rail, _, window, cx| rail.open_create(window, cx))));
+            }
+            return body.child(self.render_list(cx));
+        }
+        let Some(detail) = self.detail.clone() else {
+            return body;
+        };
+        match self.finding {
+            Some(id) => body.child(self.render_finding(&detail, id, cx)),
+            None => body.child(self.render_review(&detail, cx)),
+        }
     }
 }

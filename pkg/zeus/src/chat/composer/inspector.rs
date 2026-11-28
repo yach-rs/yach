@@ -450,7 +450,8 @@ impl InspectorView {
                 }
                 TranscriptUiAction::RetryHistory(_)
                 | TranscriptUiAction::LoadEarlier(_)
-                | TranscriptUiAction::RetryMessage(_) => {}
+                | TranscriptUiAction::RetryMessage(_)
+                | TranscriptUiAction::OpenFile(_) => {}
             });
         })
     }

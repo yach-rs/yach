@@ -254,7 +254,7 @@ async fn tasks(data_dir: &Path, requests: &BusRpcContext) -> Result<(), YachErro
         TaskProgress::Submitted,
         TaskProgress::Approved,
     ]) {
-        dispatch_set_task_progress(requests, SetTaskProgressInput { task_id, progress }).await?;
+        dispatch_set_task_progress(requests, SetTaskProgressInput { task_id, progress, superseded_by: None }).await?;
     }
     Ok(())
 }

@@ -3,7 +3,7 @@
 use gpui::{AnyElement, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Window, div, prelude::*, px};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _,
-    input::{Input, InputEvent, InputState},
+    input::{Input, InputEvent, InputState, MoveDown, MoveUp},
 };
 
 use super::Composer;
@@ -24,7 +24,7 @@ impl Composer {
                 let query = state.read(cx).value().to_string();
                 if query != self.command_search_text {
                     self.command_search_text = query;
-                    self.selected_command = 0;
+                    self.select_command_row(0);
                     cx.notify();
                 }
             }
@@ -97,7 +97,8 @@ impl Composer {
             .flex_col()
             .gap_1()
             .max_h(px(320.0))
-            .overflow_y_scroll();
+            .overflow_y_scroll()
+            .track_scroll(&self.command_scroll);
         for (index, command) in commands.iter().enumerate() {
             let name = command.name.clone();
             let detail = command
@@ -237,7 +238,23 @@ impl Composer {
                     )
                     .child(labels::COMMANDS_SELECT),
             );
-        let mut picker = div().flex().flex_col().gap_2().w(px(360.0));
+        let mut picker = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w(px(360.0))
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.move_command_selection(false, cx)))
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.move_command_selection(true, cx)))
+            .capture_key_down(cx.listener(Self::handle_key_down))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && this.commands_open {
+                    this.commands_open = false;
+                    this.slash_query = None;
+                    window.focus(&this.input.read(cx).focus_handle(cx), cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }));
         if self.commands_open {
             picker = picker.child(
                 Input::new(&self.command_search)
@@ -257,7 +274,7 @@ pub(super) fn slash_completion_active(value: &str) -> bool {
 
 pub(super) fn slash_completion_query(value: &str) -> Option<String> {
     let value = value.trim_start();
-    (value.starts_with('/') && value.split_whitespace().nth(1).is_none())
+    (value.starts_with('/') && !value.contains(char::is_whitespace))
         .then(|| value.trim_start_matches('/').to_lowercase())
 }
 
@@ -272,21 +289,33 @@ pub(super) fn command_query(message: &str, search: &str, picker_open: bool) -> S
 }
 
 pub(super) fn filter_commands<'a>(commands: &'a [AdvertisedCommand], query: &str) -> Vec<&'a AdvertisedCommand> {
-    commands
+    if query.is_empty() {
+        return commands.iter().collect();
+    }
+    let mut matches: Vec<_> = commands
         .iter()
-        .filter(|command| {
-            query.is_empty()
-                || command.name.to_lowercase().contains(query)
-                || command
-                    .description
-                    .as_ref()
-                    .is_some_and(|text| text.to_lowercase().contains(query))
-                || command
-                    .input_hint
-                    .as_ref()
-                    .is_some_and(|text| text.to_lowercase().contains(query))
+        .filter_map(|command| {
+            let name = command.name.to_lowercase();
+            let rank = if name == query {
+                0
+            } else if name.starts_with(query) {
+                1
+            } else if name.contains(query) {
+                2
+            } else if [command.description.as_deref(), command.input_hint.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|text| text.to_lowercase().contains(query))
+            {
+                3
+            } else {
+                return None;
+            };
+            Some((rank, command))
         })
-        .collect()
+        .collect();
+    matches.sort_by_key(|(rank, _)| *rank);
+    matches.into_iter().map(|(_, command)| command).collect()
 }
 
 /// One line under a response's name: its description, else the message's first non-blank line.

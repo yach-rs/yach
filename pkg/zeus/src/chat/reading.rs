@@ -282,6 +282,15 @@ impl AssistantReadingView {
         cx.notify();
     }
 
+    /// Remembers the width the user dragged the file viewer to, through this view's one serialized writer.
+    pub(super) fn set_file_viewer_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        let next = AssistantReadingSettings {
+            file_viewer_width: width,
+            ..self.settings.clone()
+        };
+        self.save(next, cx);
+    }
+
     /// Applies `next` to the controls at once and persists it; one write is in flight at a time.
     fn save(&mut self, next: AssistantReadingSettings, cx: &mut Context<Self>) {
         if self.settings == next {

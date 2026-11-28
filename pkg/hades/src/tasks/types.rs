@@ -149,6 +149,7 @@ pub enum TaskProgress {
     Submitted,
     Approved,
     Completed,
+    Cancelled,
 }
 
 macro_rules! database_names {
@@ -167,7 +168,7 @@ macro_rules! database_names {
 }
 database_names!(TaskPlanMode { Dynamic => "dynamic", Affixed => "affixed", Hybrid => "hybrid" });
 database_names!(TaskKind { Affixed => "affixed", Dynamic => "dynamic" });
-database_names!(TaskProgress { Pending => "pending", Claimed => "claimed", Submitted => "submitted", Approved => "approved", Completed => "completed" });
+database_names!(TaskProgress { Pending => "pending", Claimed => "claimed", Submitted => "submitted", Approved => "approved", Completed => "completed", Cancelled => "cancelled" });
 
 /// One stage's persisted task.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
@@ -178,6 +179,8 @@ pub struct StageTask {
     pub title: String,
     pub payload: BTreeMap<String, Value>,
     pub progress: TaskProgress,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<TaskId>,
     pub created_at: i64,
     pub updated_at: i64,
 }

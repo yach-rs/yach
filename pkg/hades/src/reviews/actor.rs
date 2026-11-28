@@ -10,7 +10,7 @@ use turso::transaction::{Transaction, TransactionBehavior};
 use super::messages::{ReviewBroadcast, ReviewRequest, ReviewRequestPayload, ReviewResponse};
 use super::references::ReferenceLookup;
 use super::revise::FindingPatch;
-use super::types::{ReviewActor, ReviewBinding, ReviewError};
+use super::types::{Review, ReviewActor, ReviewBinding, ReviewError};
 use crate::ticket::TicketId;
 use crate::utils::database::open_local_db;
 use crate::utils::session_attribution::UnresolvedSessionClass;
@@ -52,23 +52,43 @@ impl ReviewsActor {
         };
         let missing = || ReviewError::SessionUnresolved(UnresolvedSessionClass::Unrecorded);
         match payload {
+            ReviewRequestPayload::ListReviewSchemas if binding.is_none() => {
+                Ok(ReviewResponse::ReviewSchemasListed { schemas: self.list_schemas().await? })
+            }
+            ReviewRequestPayload::SaveReviewSchema { id, name, fields, task_schema_id, allow_parent } if binding.is_none() => {
+                let schema = self.save_schema(id, name, fields, task_schema_id, allow_parent).await?;
+                Ok(ReviewResponse::ReviewSchemaSaved { schema })
+            }
             ReviewRequestPayload::CreateReview {
                 ticket_id,
                 request,
+                schema_id,
+                child_of,
                 tasks,
                 workbooks,
                 parent_of,
             } => {
                 let review = self
-                    .create_review(
+                    .create_review_with_schema(
                         ticket_id,
                         request,
                         tasks,
                         workbooks,
                         parent_of,
                         binding.ok_or_else(missing)?,
+                        schema_id,
+                        child_of,
                     )
                     .await?;
+                Ok(ReviewResponse::ReviewCreated { review })
+            }
+            ReviewRequestPayload::CreateReviewAsUser { ticket_id, stage_number, request, schema_id }
+                if binding.is_none() =>
+            {
+                let binding = ReviewBinding { ticket_id: ticket_id.clone(), stage_number, actor: ReviewActor::User };
+                let review = self.create_review_with_schema(
+                    ticket_id, request, Vec::new(), Vec::new(), Vec::new(), binding, schema_id, None,
+                ).await?;
                 Ok(ReviewResponse::ReviewCreated { review })
             }
             ReviewRequestPayload::UpdateReview {
@@ -115,6 +135,8 @@ impl ReviewsActor {
                 impact,
                 risk,
                 evidence,
+                fields,
+                tasks,
             } => {
                 let patch = FindingPatch {
                     title,
@@ -123,6 +145,8 @@ impl ReviewsActor {
                     impact,
                     risk,
                     evidence,
+                    fields,
+                    tasks,
                 };
                 let finding = self
                     .revise_finding(finding_id, responds_to, patch, binding.ok_or_else(missing)?)
@@ -140,6 +164,18 @@ impl ReviewsActor {
                     .finalize_review(review_id, Some(binding.ok_or_else(missing)?))
                     .await?;
                 Ok(ReviewResponse::ReviewFinalized { review })
+            }
+            ReviewRequestPayload::VerifyFixFinding { review_id, finding_id } => {
+                let review = self.verify_fix_finding(review_id, finding_id, binding.ok_or_else(missing)?).await?;
+                Ok(ReviewResponse::ReviewUpdated { review })
+            }
+            ReviewRequestPayload::AdoptFinding { review_id, finding_id } => {
+                let review = self.adopt_finding(review_id, finding_id, binding.ok_or_else(missing)?).await?;
+                Ok(ReviewResponse::ReviewUpdated { review })
+            }
+            ReviewRequestPayload::AdoptTask { review_id, source_finding_id, source_index, target_finding_id } => {
+                let review = self.adopt_task(review_id, source_finding_id, source_index, target_finding_id, binding.ok_or_else(missing)?).await?;
+                Ok(ReviewResponse::ReviewUpdated { review })
             }
             ReviewRequestPayload::DecideFindingAsUser {
                 finding_id,
@@ -164,6 +200,9 @@ impl ReviewsActor {
                 Ok(ReviewResponse::ReviewRead { detail })
             }
             ReviewRequestPayload::AttributedWrite { .. }
+            | ReviewRequestPayload::ListReviewSchemas
+            | ReviewRequestPayload::SaveReviewSchema { .. }
+            | ReviewRequestPayload::CreateReviewAsUser { .. }
             | ReviewRequestPayload::DecideFindingAsUser { .. }
             | ReviewRequestPayload::FinalizeReviewAsUser { .. }
             | ReviewRequestPayload::ListReviews { .. }
@@ -201,12 +240,13 @@ impl ReviewsActor {
     }
 
     /// Privileged callers use None; agent-only operations require a binding in the router.
-    pub(super) fn check_binding(
-        binding: Option<&ReviewBinding>,
-        ticket_id: &TicketId,
-    ) -> Result<ReviewActor, ReviewError> {
+    pub(super) fn check_binding(binding: Option<&ReviewBinding>, review: &Review) -> Result<ReviewActor, ReviewError> {
         match binding {
-            Some(binding) if &binding.ticket_id != ticket_id => Err(ReviewError::BindingMismatch),
+            Some(binding)
+                if binding.ticket_id != review.ticket_id || Some(binding.stage_number) != review.stage_number =>
+            {
+                Err(ReviewError::BindingMismatch)
+            }
             Some(binding) => Ok(binding.actor.clone()),
             None => Ok(ReviewActor::User),
         }
@@ -222,6 +262,10 @@ impl ReviewsActor {
 
     pub(super) fn now_millis() -> i64 {
         Utc::now().timestamp_millis()
+    }
+
+    pub(super) async fn broadcast_schemas_changed(&self) {
+        let _ = self.broadcasts.send(ReviewBroadcast::SchemasChanged).await;
     }
 }
 

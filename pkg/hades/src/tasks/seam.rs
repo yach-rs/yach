@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use crate::ticket::{ProjectId, TicketId};
 
+use super::catalog::validate_payload;
 use super::types::{
     StageTaskSetup, TaskEntryDependency, TaskError, TaskField, TaskId, TaskKind, TaskListEntry, TaskListId, TaskPlanId,
     TaskPlanMode, TaskProgress, TaskSchemaId, TaskSetupIssue,
@@ -19,6 +20,8 @@ const CURRENT_LIST: &str = include_str!("queries/seam_current_list.sql");
 const ATTACHMENT: &str = include_str!("queries/seam_attachment.sql");
 const INSERT_PLAN: &str = include_str!("queries/seam_insert_plan.sql");
 const INSERT_TASK: &str = include_str!("queries/seam_insert_task.sql");
+const SET_REVIEW_SCHEMA_SNAPSHOT: &str = include_str!("queries/seam_set_review_schema_snapshot.sql");
+const RESTORE_CANCELLATION: &str = include_str!("queries/seam_restore_cancellation.sql");
 const INSERT_DEPENDENCY: &str = include_str!("queries/seam_insert_dependency.sql");
 const READ_PLAN: &str = include_str!("queries/seam_read_plan.sql");
 const READ_TASKS: &str = include_str!("queries/seam_read_tasks.sql");
@@ -62,11 +65,14 @@ struct TaskRow {
     progress: String,
     created_at: i64,
     updated_at: i64,
+    review_schema_snapshot: Option<String>,
+    cancelled: i64,
+    superseded_by: Option<String>,
 }
 
 /// Stage rows held across Ticket's structural rewrite.
 pub struct HeldStageTasks {
-    plan: PlanRow,
+    plan: Option<PlanRow>,
     tasks: Vec<TaskRow>,
     dependencies: Vec<(String, String)>,
 }
@@ -94,6 +100,41 @@ async fn current_schema(tx: &Connection, id: TaskSchemaId) -> Result<Option<Sche
     let revision = row.get(0)?;
     drop(rows);
     schema_revision(tx, id, revision).await
+}
+
+/// Ensure a review schema references an existing Task schema.
+pub(crate) async fn pin_review_task_schema(tx: &Connection, id: TaskSchemaId) -> Result<i64, TaskError> {
+    let schema = current_schema(tx, id).await?.ok_or(TaskError::SetupRejected {
+        issues: vec![TaskSetupIssue::UnknownSchema { schema_id: id }],
+    })?;
+    Ok(schema.revision)
+}
+
+/// Validate a review proposal against the exact Task schema revision selected for the review.
+pub(crate) async fn validate_review_task(
+    tx: &Connection, schema: TaskSchemaId, revision: i64, title: &str, payload: &BTreeMap<String, Value>,
+) -> Result<(), TaskError> {
+    if title.trim().is_empty() {
+        return Err(TaskError::TitleRequired);
+    }
+    let pin = schema_revision(tx, schema, revision).await?.ok_or(TaskError::InvalidInput)?;
+    validate_payload(&pin.document, payload)
+}
+
+/// Materialize an already validated review task in the finalization transaction.
+pub(crate) async fn insert_review_task(
+    tx: &Connection, ticket: &TicketId, stage: u32, title: &str, payload: &BTreeMap<String, Value>,
+    schema: (TaskSchemaId, i64), now: i64,
+) -> Result<TaskId, TaskError> {
+    let snapshot = schema_revision(tx, schema.0, schema.1).await?.ok_or(TaskError::InvalidInput)?;
+    let snapshot = serde_json::to_string(&snapshot)?;
+    let id = TaskId(Uuid::new_v4());
+    tx.execute(INSERT_TASK, turso::params![
+        id.0.to_string(), ticket.0.as_str(), i64::from(stage), TaskKind::Dynamic.as_str(),
+        title.trim(), serde_json::to_string(payload)?, TaskProgress::Pending.as_str(), now, now,
+    ]).await?;
+    tx.execute(SET_REVIEW_SCHEMA_SNAPSHOT, (id.0.to_string(), snapshot)).await?;
+    Ok(id)
 }
 
 async fn current_list(tx: &Connection, id: TaskListId) -> Result<Option<AffixedSnapshot>, TaskError> {
@@ -264,13 +305,15 @@ pub async fn take_stage_tasks(
 ) -> Result<Option<HeldStageTasks>, TaskError> {
     let key = (ticket_id.0.as_str(), i64::from(stage_number));
     let mut rows = tx.query(READ_PLAN, key).await?;
-    let Some(row) = rows.next().await? else { return Ok(None) };
-    let plan = PlanRow {
-        id: row.get(0)?,
-        mode: row.get(1)?,
-        dynamic_schema: row.get(2)?,
-        affixed: row.get(3)?,
-        created_at: row.get(4)?,
+    let plan = match rows.next().await? {
+        Some(row) => Some(PlanRow {
+            id: row.get(0)?,
+            mode: row.get(1)?,
+            dynamic_schema: row.get(2)?,
+            affixed: row.get(3)?,
+            created_at: row.get(4)?,
+        }),
+        None => None,
     };
     drop(rows);
     let mut rows = tx.query(READ_TASKS, key).await?;
@@ -284,9 +327,15 @@ pub async fn take_stage_tasks(
             progress: row.get(4)?,
             created_at: row.get(5)?,
             updated_at: row.get(6)?,
+            review_schema_snapshot: row.get(7)?,
+            cancelled: row.get(8)?,
+            superseded_by: row.get(9)?,
         });
     }
     drop(rows);
+    if plan.is_none() && tasks.is_empty() {
+        return Ok(None);
+    }
     let mut rows = tx.query(READ_DEPENDENCIES, key).await?;
     let mut dependencies = Vec::new();
     while let Some(row) = rows.next().await? {
@@ -308,8 +357,8 @@ pub async fn restore_stage_tasks(
     stage_number: u32,
     held: HeldStageTasks,
 ) -> Result<(), TaskError> {
-    let plan = held.plan;
-    tx.execute(
+    if let Some(plan) = held.plan {
+        tx.execute(
         INSERT_PLAN,
         (
             ticket_id.0.as_str(),
@@ -321,12 +370,13 @@ pub async fn restore_stage_tasks(
             plan.created_at,
         ),
     )
-    .await?;
+        .await?;
+    }
     for task in held.tasks {
         tx.execute(
             INSERT_TASK,
             (
-                task.id,
+                task.id.as_str(),
                 ticket_id.0.as_str(),
                 i64::from(stage_number),
                 task.kind,
@@ -338,6 +388,12 @@ pub async fn restore_stage_tasks(
             ),
         )
         .await?;
+        if task.cancelled != 0 {
+            tx.execute(RESTORE_CANCELLATION, (task.id.as_str(), task.superseded_by)).await?;
+        }
+        if let Some(snapshot) = task.review_schema_snapshot {
+            tx.execute(SET_REVIEW_SCHEMA_SNAPSHOT, (task.id, snapshot)).await?;
+        }
     }
     for (id, target) in held.dependencies {
         tx.execute(INSERT_DEPENDENCY, (id, target)).await?;

@@ -1,6 +1,5 @@
 use serde_json::Value;
 
-use super::{chat, tickets_ui};
 use hades::tasks::TaskProgress;
 
 pub(crate) fn progress_label(progress: TaskProgress) -> &'static str {
@@ -10,15 +9,7 @@ pub(crate) fn progress_label(progress: TaskProgress) -> &'static str {
         TaskProgress::Submitted => "Submitted",
         TaskProgress::Approved => "Approved",
         TaskProgress::Completed => "Completed",
-    }
-}
-
-pub(crate) fn progress_mark(progress: TaskProgress) -> &'static str {
-    match progress {
-        TaskProgress::Pending => tickets_ui::TASK_PENDING_MARK,
-        TaskProgress::Claimed => tickets_ui::TASK_CLAIMED_MARK,
-        TaskProgress::Submitted | TaskProgress::Approved => tickets_ui::TASK_REVIEW_MARK,
-        TaskProgress::Completed => tickets_ui::GLYPH_PASSED,
+        TaskProgress::Cancelled => "Cancelled",
     }
 }
 
@@ -69,12 +60,10 @@ pub(crate) const NO_DEPENDENCIES: &str = "No dependencies";
 pub(crate) const NO_PROJECT_WORKBOOKS: &str = "No workbooks to choose from yet.";
 pub(crate) const TICKET_WORKBOOK: &str = "Ticket workbook";
 pub(crate) const OPEN_TASKS_ON_TICKET: &str = "Open on the ticket page";
-pub(crate) const EXPANDED_MARK: &str = "⌄";
-pub(crate) const COLLAPSED_MARK: &str = tickets_ui::SCROLL_RIGHT;
-pub(crate) const DEPENDENCY_SEPARATOR: &str = chat::META_SEPARATOR;
 
 pub(crate) fn rail_subtitle(stage: &str, summary: &str) -> String {
     format!("{stage} · {summary}")
 }
 
 pub(crate) const STORAGE: &str = "Could not read or write task storage.";
+pub(crate) const SUPERSEDED_BY: &str = "Superseded by";

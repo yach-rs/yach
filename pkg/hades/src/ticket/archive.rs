@@ -223,6 +223,7 @@ mod tests {
                 task: StageTaskSetup::Unconfigured,
                 workbook: None,
                 global_workbooks: Vec::new(),
+                review_schema_id: None,
                 workspace: Default::default(),
             },
         };

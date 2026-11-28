@@ -181,12 +181,23 @@ mod test_reviews {
     use hades::reviews::{
         DecideFindingAsUserInput, FinalizeReviewAsUserInput, FindingDecidedOutput, ReviewError, ReviewFinalizedOutput,
         ReviewSudoService,
+        CreateReviewAsUserInput, ReviewCreatedOutput,
     };
     use std::{future::Future, pin::Pin};
 
     pub(super) struct Unavailable;
 
     impl ReviewSudoService for Unavailable {
+        fn create_review_as_user<'a, 'b>(
+            &'a self,
+            _: CreateReviewAsUserInput,
+        ) -> Pin<Box<dyn Future<Output = Result<ReviewCreatedOutput, ReviewError>> + Send + 'b>>
+        where
+            'a: 'b,
+            Self: 'b,
+        {
+            Box::pin(async { Err(ReviewError::ChannelSend) })
+        }
         fn decide_finding_as_user<'a, 'b>(
             &'a self,
             _: DecideFindingAsUserInput,

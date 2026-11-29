@@ -18,6 +18,7 @@ workspace = true
 hades = { workspace = true }
 hermes = { workspace = true }
 aves = { workspace = true }
+aves-utils = { workspace = true }
 corv = { workspace = true }
 kea = { workspace = true }
 tyto = { workspace = true }

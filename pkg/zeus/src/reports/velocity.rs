@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use aves::flow::{ListTerminalExecutionsInput, dispatch_list_terminal_executions};
 use chrono::{DateTime, NaiveDate, Utc};
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, relative,
@@ -387,8 +388,9 @@ impl VelocityState {
     fn report_body(&self, report: &VelocityReport, cx: &mut Context<ReportsPage>) -> AnyElement {
         let elapsed = report.max_elapsed_ms.max(0);
         let hours = (elapsed / 3_600_000 + i64::from(elapsed % 3_600_000 != 0)).max(8);
-        let hours = hours + hours % 2;
-        let scale_ms = hours.saturating_mul(3_600_000);
+        const AXIS_INTERVALS: i64 = 8;
+        let step = (hours + AXIS_INTERVALS - 1) / AXIS_INTERVALS;
+        let scale_ms = (step * AXIS_INTERVALS).saturating_mul(3_600_000);
         let mut body = div()
             .flex()
             .flex_col()
@@ -404,12 +406,15 @@ impl VelocityState {
                             .relative()
                             .w_full()
                             .h(px(24.0))
-                            .children((0..=hours / 2).map(|tick| {
-                                let hour = tick * 2;
+                            .children((0..=AXIS_INTERVALS).map(|tick| {
                                 div()
                                     .absolute()
-                                    .left(relative(hour as f32 / hours as f32))
-                                    .child(labels::axis_hours(hour as _))
+                                    .when(tick == AXIS_INTERVALS, |label| label.right_0())
+                                    .when(tick != AXIS_INTERVALS, |label| {
+                                        label.left(relative(tick as f32 / AXIS_INTERVALS as f32))
+                                    })
+                                    .whitespace_nowrap()
+                                    .child(labels::axis_hours((tick * step) as _))
                             })),
                     ),
             );
@@ -526,22 +531,14 @@ fn segment_view(segment: &Segment, max_elapsed: i64, cx: &mut Context<ReportsPag
     let denominator = max_elapsed.max(1) as f32;
     let start = (segment.start_offset_ms.unwrap_or(0).max(0) as f32 / denominator).clamp(0.0, 1.0);
     let width = (segment.duration_ms.unwrap_or(0).max(0) as f32 / denominator).clamp(0.0, 1.0 - start);
-    let label = match &segment.kind {
-        SegmentKind::Flow => labels::segment_label(&segment.name, &duration_or_unavailable(segment.duration_ms)),
-        SegmentKind::GateWait => labels::LEGEND_GATE_WAIT.to_owned(),
-        SegmentKind::Unavailable => labels::LEGEND_UNAVAILABLE.to_owned(),
-    };
-    let mut bar = div()
+    let bar = div()
         .absolute()
         .left(relative(start))
         .h_full()
         .overflow_hidden()
         .w(relative(width))
-        .min_w(px(3.0))
-        .child(label)
-        .children(matches!(&segment.kind, SegmentKind::GateWait).then(|| duration_or_unavailable(segment.duration_ms)));
-    bar = segment_shape(bar, &segment.kind, cx);
-    bar.into_any_element()
+        .min_w(px(3.0));
+    segment_shape(bar, &segment.kind, cx).into_any_element()
 }
 
 fn legend_item(kind: SegmentKind, label: &'static str, cx: &mut Context<ReportsPage>) -> AnyElement {
@@ -557,7 +554,10 @@ fn legend_item(kind: SegmentKind, label: &'static str, cx: &mut Context<ReportsP
 
 fn segment_shape(bar: gpui::Div, kind: &SegmentKind, cx: &mut Context<ReportsPage>) -> gpui::Div {
     match kind {
-        SegmentKind::Flow => bar.bg(cx.theme().muted_foreground),
+        SegmentKind::Flow => bar
+            .bg(cx.theme().muted_foreground)
+            .border_r_1()
+            .border_color(cx.theme().background),
         SegmentKind::GateWait => bar
             .bg(cx.theme().muted)
             .border_1()

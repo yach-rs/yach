@@ -76,9 +76,14 @@ impl ReviewsActor {
             None => return Err(ReviewError::BindingMismatch),
         };
         drop(stages);
-        let schema = match schema_id.or(default_schema) {
-            Some(id) => Some(Self::read_schema(&tx, id).await?),
-            None => None,
+        let schema = match (schema_id, default_schema) {
+            (Some(id), _) => Some(Self::read_schema(&tx, id).await?),
+            // A phase's default that has since been removed opens the review without a schema.
+            (None, Some(id)) => match Self::read_schema(&tx, id).await {
+                Err(ReviewError::SchemaNotFound) => None,
+                read => Some(read?),
+            },
+            (None, None) => None,
         };
         let task_schema_revision = match schema.as_ref().and_then(|schema| schema.task_schema_id) {
             Some(id) => Some(pin_review_task_schema(&tx, id).await?),

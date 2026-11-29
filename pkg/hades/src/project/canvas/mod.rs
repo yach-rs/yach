@@ -18,10 +18,8 @@ pub use builtins::{
     CanvasStage, CanvasStageStatus, CanvasSurface, CanvasTicket, CanvasVote,
 };
 pub use builtins::{
-    ProjectCanvasActors, ProjectCanvasAgent, ProjectCanvasAvailability, ProjectCanvasCredentialState,
-    ProjectCanvasDelivery, ProjectCanvasPeer, ProjectCanvasPusher, ProjectCanvasPusherUnavailable,
-    ProjectCanvasPushers, ProjectCanvasReadiness, ProjectCanvasStagePlacement, ProjectCanvasTicketRef,
-    ProjectCanvasUser,
+    ProjectCanvasActors, ProjectCanvasAgent, ProjectCanvasAvailability, ProjectCanvasDelivery, ProjectCanvasPeer,
+    ProjectCanvasReadiness, ProjectCanvasStagePlacement, ProjectCanvasTicketRef, ProjectCanvasUser,
 };
 pub use builtins::{
     ProjectCanvasContext, ProjectCanvasDocument, ProjectCanvasKnowledge, ProjectCanvasOwnershipArea,

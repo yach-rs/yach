@@ -10,10 +10,7 @@ use tyto::{
     MessagingRuntimeService, dispatch_list_connections,
 };
 
-use super::publishing::{PublishingCredentials, view as publishing_view};
 use hades::{
-    enclave::EnclaveCredentialService,
-    publishing::PublishingSudoService,
     utils::credentials::{CredentialOwner, CredentialSupplyFailureKind, CredentialSupplyState},
     utils::error::YachError,
 };
@@ -26,8 +23,6 @@ pub(in crate::settings::pages) const AREA: Area = Area::Accounts;
 pub(in crate::settings::pages) struct AccountsServices {
     pub(in crate::settings::pages) owner: Arc<CredentialOwner>,
     pub(in crate::settings::pages) service: Arc<dyn MessagingRuntimeService>,
-    pub(in crate::settings::pages) enclave_credentials: Arc<dyn EnclaveCredentialService>,
-    pub(in crate::settings::pages) publishing: Arc<dyn PublishingSudoService>,
 }
 
 enum LoadState {
@@ -46,9 +41,6 @@ pub(in crate::settings::pages) struct AccountsArea {
     context: BusRpcContext,
     owner: Arc<CredentialOwner>,
     service: Arc<dyn MessagingRuntimeService>,
-    enclave_credentials: Arc<dyn EnclaveCredentialService>,
-    publishing: Arc<dyn PublishingSudoService>,
-    publishing_form: Option<Entity<PublishingCredentials>>,
     supply: CredentialSupplyState,
     load_generation: u64,
     email_form: Option<Entity<super::email::EmailSetup>>,
@@ -56,7 +48,7 @@ pub(in crate::settings::pages) struct AccountsArea {
     details: Option<Entity<super::details::ConnectionDetails>>,
     expanded_connection: Option<uuid::Uuid>,
     _form_subscriptions: Vec<Subscription>,
-    group_anchors: [ScrollAnchor; 3],
+    group_anchors: [ScrollAnchor; 2],
 }
 
 impl AccountsArea {
@@ -65,7 +57,7 @@ impl AccountsArea {
         context: BusRpcContext,
         services: AccountsServices,
         supply: CredentialSupplyState,
-        group_anchors: [ScrollAnchor; 3],
+        group_anchors: [ScrollAnchor; 2],
         cx: &mut Context<Self>,
     ) -> Self {
         let mut area = Self {
@@ -77,9 +69,6 @@ impl AccountsArea {
             context,
             owner: services.owner,
             service: services.service,
-            enclave_credentials: services.enclave_credentials,
-            publishing: services.publishing,
-            publishing_form: None,
             supply,
             load_generation: 0,
             email_form: None,
@@ -127,20 +116,6 @@ impl AccountsArea {
             self.email_open = !self.email_open;
         } else {
             self.chat_open = !self.chat_open;
-        }
-        cx.notify();
-    }
-
-    fn open_publishing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.publishing_form.is_none() {
-            self.publishing_form = Some(publishing_view(
-                cx,
-                window,
-                self.runtime.clone(),
-                self.context.clone(),
-                Arc::clone(&self.enclave_credentials),
-                Arc::clone(&self.publishing),
-            ));
         }
         cx.notify();
     }
@@ -467,33 +442,6 @@ impl Render for AccountsArea {
             .w_full()
             .text_color(cx.theme().foreground)
             .child(connections)
-            .child(
-                div()
-                    .id(GroupTarget::PublishingCredentials.element_id())
-                    .anchor_scroll(Some(
-                        self.group_anchors[GroupTarget::PublishingCredentials.index()].clone(),
-                    ))
-                    .child(
-                        Button::new("accounts-publishing-open")
-                            .ghost()
-                            .rounded(px(2.0))
-                            .min_h(px(66.0))
-                            .w_full()
-                            .child(
-                                div()
-                                    .flex()
-                                    .w_full()
-                                    .items_center()
-                                    .child(ticket_heading(labels::PUBLISHING_CREDENTIALS)),
-                            )
-                            .on_click(cx.listener(|this, _, window, cx| this.open_publishing(window, cx))),
-                    )
-                    .children(
-                        self.publishing_form
-                            .clone()
-                            .map(|form| div().px(px(8.0)).pb(px(8.0)).child(form)),
-                    ),
-            )
             .into_any_element()
     }
 }
@@ -503,7 +451,6 @@ impl Render for AccountsArea {
 enum GroupTarget {
     Email,
     Chat,
-    PublishingCredentials,
 }
 
 impl GroupTarget {
@@ -512,7 +459,6 @@ impl GroupTarget {
         match self {
             Self::Email => "accounts-email",
             Self::Chat => "accounts-chat",
-            Self::PublishingCredentials => "accounts-publishing-credentials",
         }
     }
 
@@ -520,7 +466,6 @@ impl GroupTarget {
         match self {
             Self::Email => 0,
             Self::Chat => 1,
-            Self::PublishingCredentials => 2,
         }
     }
 }
@@ -532,7 +477,7 @@ pub(in crate::settings::pages) fn view(
     context: BusRpcContext,
     services: AccountsServices,
     supply: CredentialSupplyState,
-    group_anchors: [ScrollAnchor; 3],
+    group_anchors: [ScrollAnchor; 2],
 ) -> Entity<AccountsArea> {
     cx.new(|cx| AccountsArea::new(runtime, context, services, supply, group_anchors, cx))
 }

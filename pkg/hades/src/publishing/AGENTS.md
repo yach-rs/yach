@@ -1,18 +1,17 @@
 # Publishing — Publication Pushers and Outcomes
 
-Owns the Publishing bus domain: the pusher node kinds a ticket's final publication entry runs, the shared publishing profiles and their project assignments, credential grants, and the durable operation outcomes. Enclave owns credential custody, Ticket owns the publication entry, and Flow owns graph execution, ordering and retry.
+Owns the Publishing bus domain: the YachShare pusher node kind that shares work with teammates' machines, and the durable operation outcomes. A ticket's publication is an ordinary gateless flow; it may use YachShare, shell nodes or any other node kind. Ticket owns the publication entry, and Flow owns graph execution, ordering and retry.
 
 ## Bus identity
 
 - `PublishingDomain` targets `"publishing"`; requests are `PublishingRequestPayload` → `PublishingResponse`, errors `PublishingError`, broadcast `PublishingBroadcast`.
-- Public operations reach agents as `yach publishing`: provider listing, profile CRUD, profile/project assignment, `materialize`, credential metadata listing and outcome listing.
-- `PublishingSudoService` is native-only user authority: credential grants are set, removed and listed there and nowhere else. Credential CRUD belongs to Enclave's `EnclaveCredentialService`; the Settings Accounts area owns the forms.
+- The public operation reaching agents as `yach publishing` is outcome listing. Shared-envelope reads are privileged, for Project only.
 
 ## Binding rules
 
 - **No provider switch.** Providers register through the `linkme` registry and each owns its typed node registration. The core iterates the registry and never matches a provider name to choose behaviour; there is no provider enum and no transport selector.
 - **Lifecycle never on the bus.** Flow node start, tick and cancel travel over the private owner-state channel to the actor. Lifecycle types and configured pusher jobs are not bus DTOs and never enter generated serde messages.
-- **Secrets only through the Enclave publishing service.** A pusher resolves its secret through `EnclavePublishingCredentialsService`, which checks the credential's origin binding. Publishing never stores, logs or returns secret material, and a resolved credential is used only for the configured destination.
+- **No credentials in Yach.** Publication flows that push to external destinations use ordinary flow nodes (for example ShellNode), whose commands authenticate through the operating system. Publishing holds no credential store, grants or profiles.
 - **Association before network.** The worker persists the operation's project/ticket association before any provider call, after Ticket's and Project's publication-context reads. A refused context is provenance denied, not a transport failure.
 - **Context reads never call Publishing.** Ticket's and Project's publication-context reads answer from their own records; Publishing calls them, and neither calls Publishing while serving a publication-context read.
 - **Provider-neutral core.** Provider configuration, validation and transport belong to the provider implementation; the core depends on traits only.
@@ -23,8 +22,6 @@ Owns the Publishing bus domain: the pusher node kinds a ticket's final publicati
 - **Lazy sweep.** The first operation marks leftover `running` rows `uncertain` before admitting new work. The sweep runs once per actor and never replays an interrupted push.
 - **Cancellation is not rollback.** A cancelled push whose refs were already applied is `uncertain`, never `cancelled`.
 - **A failed outcome write ends the node uncertain.** Nothing is broadcast, the push is not repeated, and success is never reported unpersisted.
-- **Grants are checked at operation start**, independently of profile selection. A deleted credential leaves a missing reference, never a fallback identity.
-- **Configured is not authenticated.** Provider facts describe configuration only; they never prove that a push will authenticate.
 
 ## YachShare provider contracts
 
@@ -39,12 +36,11 @@ Test path: `publishing::actor::tests`, run through the [root](../../../../AGENTS
 
 ## Adjudicated gaps
 
-Adjudicated **NO FIX** on 2026-11-14; do not re-raise them as findings: F1 (an unreadable credential payload can strand root rotation — Enclave's), F4 (the sweep and the association-before-push ordering have no test), F5 (the Git push execution and result aggregation have no test), F6 (the Project and Ticket actor files exceed the production size cap — those domains own it), F10 (free helpers in the operations module), F11 (an inline `uuid::Error` path in an error variant). Two product findings stay open and are recorded in the architecture doc: A1 (a failure after the pack was sent is recorded `failed`, not `uncertain`) and A2 (Readiness and Actors Choose have no route into Manage).
+Adjudicated **NO FIX** on 2026-11-14; do not re-raise them as findings: F4 (the sweep and the association-before-push ordering have no test), F6 (the Project and Ticket actor files exceed the production size cap — those domains own it), F10 (free helpers in the operations module), F11 (an inline `uuid::Error` path in an error variant).
 
 ## Related
 
 - [Publishing domain](../../../../docs/engineering/architecture/publishing-domain.md)
-- [Publishing setup](../../../../docs/engineering/guides/publishing-setup.md)
 
 ## Engineering context lookup
 

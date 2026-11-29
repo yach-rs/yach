@@ -7,8 +7,8 @@ use gpui_kit::component::{
 };
 use hermes::GlobalUnit;
 
-use super::types::{AreaView, hint};
 use crate::application::shell::services::DomainServices;
+use crate::components::layout::{hint, settings_section};
 use crate::components::{Button, machine_row::stored_machine_status};
 use crate::labels::machines as labels;
 
@@ -77,9 +77,8 @@ impl MachineName {
 
 impl Render for MachineName {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut body = div().flex().flex_col().gap_2().child(labels::THIS_MACHINE);
+        let mut body = div().flex().flex_col().gap_2();
         if let Some(name) = &self.name {
-            body = body.child(name.clone());
             let input = self
                 .input
                 .get_or_insert_with(|| {
@@ -122,11 +121,12 @@ impl Render for MachineName {
         } else {
             body = body.child(labels::LOADING);
         }
-        body.children(self.note.as_ref().map(|note| hint(note.clone(), cx)))
+        let body = body.children(self.note.as_ref().map(|note| hint(note.clone(), cx)));
+        settings_section(labels::THIS_MACHINE, None, body, cx)
     }
 }
 
-pub(super) fn view(cx: &mut App, domains: DomainServices) -> AreaView {
+pub(super) fn view(cx: &mut App, domains: DomainServices) -> gpui::AnyView {
     cx.new(|cx| {
         let mut view = MachineName {
             domains,

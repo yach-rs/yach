@@ -23,12 +23,10 @@ use aves::machine::messages::{
 use aves::machine::{ContentHash, ContentRoot, EncryptedContent};
 use linkme::distributed_slice;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use crate::enclave::HttpsOrigin;
 use crate::project::{
     ProjectSharingState, PublicationAttestation, PublicationSnapshot, ReadProjectSharingInput,
     ReadPublicationRecordsInput, dispatch_read_project_sharing,
@@ -38,12 +36,11 @@ use super::super::flow_nodes::{self, PublishingNodeHandle};
 use super::super::messages::SharedEnvelopeLookup;
 use super::super::operations::{IntentStore, SharedWrap, SharedWrapKey};
 use super::super::types::{
-    CredentialFact, ItemCategory, ItemResult, ItemSummary, OperationResult, OperationStatus, ProviderName,
-    PublishingError, SharedIntentPhase, UnavailableReason,
+    ItemCategory, ItemResult, ItemSummary, OperationResult, OperationStatus, PublishingError, SharedIntentPhase,
 };
 use super::{
-    ConfiguredPusher, CoverageInput, CoverageResult, FactInputs, FrozenIntent, PUBLISHING_PROVIDERS,
-    PublishingProvider, PushContext, PushOutcome, QueryContext, ReconcileInput,
+    ConfiguredPusher, CoverageInput, CoverageResult, FrozenIntent, PUBLISHING_PROVIDERS, PublishingProvider,
+    PushContext, PushOutcome, QueryContext, ReconcileInput,
 };
 
 #[derive(Deserialize, Serialize)]
@@ -103,58 +100,13 @@ impl SubmissionTransport for BusSubmissionTransport {
 #[distributed_slice(PUBLISHING_PROVIDERS)]
 static YACH_SHARE: &dyn PublishingProvider = &YachShare;
 
+/// The stable destination every Yach share records: the project's collective chain.
+const DESTINATION: &str = "Yach Share";
+
 #[async_trait]
 impl PublishingProvider for YachShare {
     fn identity(&self) -> &'static str {
         "YachShare"
-    }
-
-    fn display_name(&self) -> ProviderName {
-        ProviderName::YachShare
-    }
-
-    fn schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "story_scope": { "type": "string", "enum": ["ticket", "project"], "default": "ticket" }
-            },
-            "additionalProperties": false
-        })
-    }
-
-    fn validate(&self, settings: &Value) -> Result<Value, PublishingError> {
-        let config: YachShareConfig =
-            serde_json::from_value(settings.clone()).map_err(|_| PublishingError::SettingsInvalid)?;
-        serde_json::to_value(config).map_err(|_| PublishingError::SettingsInvalid)
-    }
-
-    fn materialize(&self, settings: &Value) -> Result<Value, PublishingError> {
-        self.validate(settings)
-    }
-
-    async fn facts(
-        &self,
-        _settings: &Value,
-        _inputs: &FactInputs,
-        context: &QueryContext,
-    ) -> (CredentialFact, Option<UnavailableReason>) {
-        let availability = match context.project_id.as_ref() {
-            Some(project_id) => dispatch_read_project_sharing(
-                &context.bus,
-                ReadProjectSharingInput {
-                    project_id: project_id.0.clone(),
-                },
-            )
-            .await
-            .map(|output| matches!(output.state, ProjectSharingState::Enabled { .. }))
-            .unwrap_or(false),
-            None => false,
-        };
-        (
-            CredentialFact::NotRequired,
-            (!availability).then_some(UnavailableReason::SharingNotEnabled),
-        )
     }
 
     async fn reconcile(&self, input: ReconcileInput) -> OperationStatus {
@@ -163,10 +115,7 @@ impl PublishingProvider for YachShare {
     }
 
     async fn reconcile_coverage(&self, input: CoverageInput) -> CoverageResult {
-        let query = QueryContext {
-            project_id: None,
-            bus: input.bus.clone(),
-        };
+        let query = QueryContext { bus: input.bus.clone() };
         for entry in input
             .intents
             .into_iter()
@@ -474,11 +423,7 @@ impl ConfiguredPusher for ConfiguredYachShare {
     }
 
     fn destination(&self) -> String {
-        ProviderName::YachShare.stable_name().to_owned()
-    }
-
-    fn credential(&self) -> Option<(Uuid, HttpsOrigin)> {
-        None
+        DESTINATION.to_owned()
     }
 
     async fn push(&self, context: PushContext) -> PushOutcome {
@@ -1149,7 +1094,7 @@ fn item_outcome(
                 .map(|(_, snapshot_record)| {
                     let root = snapshot_record.root.hash().to_string();
                     ItemResult {
-                        item: ProviderName::YachShare.stable_name().to_owned(),
+                        item: DESTINATION.to_owned(),
                         category,
                         object_id: Some([root.as_str(), ":", event.as_str()].concat()),
                         summary: None,
@@ -1295,7 +1240,7 @@ fn state_outcome(category: ItemCategory, summary: ItemSummary, status: Operation
         status,
         result: OperationResult {
             items: vec![ItemResult {
-                item: ProviderName::YachShare.stable_name().to_owned(),
+                item: DESTINATION.to_owned(),
                 category,
                 object_id: None,
                 summary: Some(summary),
@@ -1317,9 +1262,8 @@ mod tests {
     use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
     use aves::coordination::{DomainId, UserId};
     use aves::flow::{FlowExecutionStatus, NodeExecutionId};
+    use serde_json::json;
     use tokio::sync::watch;
-
-    use crate::enclave::publishing_credentials_test_service;
 
     use super::*;
 
@@ -1327,43 +1271,20 @@ mod tests {
     fn identity_and_registration() {
         let provider = super::super::provider("YachShare").expect("YachShare registered");
         assert_eq!(provider.identity(), "YachShare");
-        assert_eq!(provider.display_name(), ProviderName::YachShare);
-        assert_eq!(
-            provider.schema(),
-            json!({
-                "type": "object",
-                "properties": { "story_scope": { "type": "string", "enum": ["ticket", "project"], "default": "ticket" } },
-                "additionalProperties": false
-            })
-        );
     }
 
     #[test]
-    fn config_is_empty_and_rejects_unknown_fields() {
-        assert_eq!(
-            YachShare.validate(&json!({})).unwrap(),
-            json!({ "story_scope": "ticket" })
-        );
-        assert_eq!(
-            YachShare.materialize(&json!({})).unwrap(),
-            json!({ "story_scope": "ticket" })
-        );
-        assert_eq!(
-            YachShare
-                .validate(&json!({ "story_scope": "project" }))
-                .unwrap(),
-            json!({ "story_scope": "project" })
-        );
-        assert!(matches!(
-            YachShare.validate(&json!({ "recipients": [] })),
-            Err(PublishingError::SettingsInvalid)
-        ));
-        assert!(YachShare.validate(&json!(null)).is_err());
+    fn config_defaults_to_ticket_and_rejects_unknown_fields() {
+        let config: YachShareConfig = serde_json::from_value(json!({})).unwrap();
+        assert!(matches!(config.story_scope, StoryScope::Ticket));
+        let config: YachShareConfig = serde_json::from_value(json!({ "story_scope": "project" })).unwrap();
+        assert!(matches!(config.story_scope, StoryScope::Project));
+        assert!(serde_json::from_value::<YachShareConfig>(json!({ "recipients": [] })).is_err());
+        assert!(serde_json::from_value::<YachShareConfig>(json!(null)).is_err());
     }
 
     fn query_context() -> QueryContext {
         QueryContext {
-            project_id: None,
             bus: aves::bus::BusRpcContext::unavailable(),
         }
     }
@@ -1872,18 +1793,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn facts_report_unavailable_sharing_without_credentials() {
-        let inputs = FactInputs {
-            credentials: vec![],
-            granted: vec![],
-        };
-        assert_eq!(
-            YachShare.facts(&json!({}), &inputs, &query_context()).await,
-            (CredentialFact::NotRequired, Some(UnavailableReason::SharingNotEnabled))
-        );
-    }
-
-    #[tokio::test]
     async fn push_fails_without_sharing() {
         let (_sender, cancel) = watch::channel(false);
         let directory = tempfile::tempdir().unwrap();
@@ -1902,8 +1811,6 @@ mod tests {
             intent: crate::publishing::operations::IntentStore::new(operation_id, directory.path())
                 .await
                 .unwrap(),
-            repository_path: PathBuf::new(),
-            credentials: publishing_credentials_test_service(vec![]),
             signing: None,
             cancel,
         };
@@ -1913,14 +1820,13 @@ mod tests {
             },
         };
         assert_eq!(ConfiguredPusher::provider(&pusher), "YachShare");
-        assert_eq!(pusher.destination(), ProviderName::YachShare.stable_name());
-        assert!(pusher.credential().is_none());
+        assert_eq!(pusher.destination(), DESTINATION);
         let outcome = pusher.push(context).await;
         assert_eq!(outcome.status, OperationStatus::Failed);
         assert_eq!(
             outcome.result.items,
             vec![ItemResult {
-                item: ProviderName::YachShare.stable_name().to_owned(),
+                item: DESTINATION.to_owned(),
                 category: ItemCategory::Unavailable,
                 object_id: None,
                 summary: Some(ItemSummary::ServiceUnavailable),

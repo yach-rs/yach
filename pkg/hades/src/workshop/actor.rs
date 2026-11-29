@@ -341,6 +341,10 @@ impl Actor {
                 let (work_item_id, revision) = self.save_build(work_item_id, payload).await?;
                 Ok(WorkshopResponse::BuildSaved { work_item_id, revision })
             }
+            WorkshopRequestPayload::DeleteBuild { work_item_id } => {
+                self.delete_build(work_item_id).await?;
+                Ok(WorkshopResponse::BuildDeleted { work_item_id })
+            }
             WorkshopRequestPayload::ListWorkshopFinishedWork { project_id } => Ok(WorkshopResponse::FinishedWorkListed {
                 projects: list_finished_work(&BusFinishedWorkSource(&self.bus_context), project_id.as_deref()).await?,
             }),
@@ -353,10 +357,6 @@ impl Actor {
                 let definitions = sets.iter().flat_map(|set| set.stages.iter().cloned()).collect();
                 Ok(WorkshopResponse::LinkedStageDefinitionsListed { definitions, sets })
             }
-            // --- publication apply (subtask 10) ---
-            WorkshopRequestPayload::GetLinkedPublicationPin { project_id } => Ok(WorkshopResponse::LinkedPublicationPinFound {
-                pin: self.get_linked_publication_pin(&project_id).await?,
-            }),
             // --- terrain apply (subtask 12) ---
             WorkshopRequestPayload::GetLinkedPlacement { project_id } => Ok(WorkshopResponse::LinkedPlacementFound {
                 placement: self.get_linked_placement(&project_id).await?,

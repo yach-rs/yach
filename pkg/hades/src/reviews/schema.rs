@@ -14,6 +14,7 @@ const LIST: &str = include_str!("queries/schema_list.sql");
 const READ: &str = include_str!("queries/schema_read.sql");
 const SAVE: &str = include_str!("queries/schema_save.sql");
 const NAME_TAKEN: &str = include_str!("queries/schema_name_taken.sql");
+const DELETE: &str = include_str!("queries/schema_delete.sql");
 
 impl ReviewsActor {
     pub(super) async fn validate_finding_schema(
@@ -108,6 +109,7 @@ impl ReviewsActor {
             return Err(ReviewError::SchemaNameTaken);
         }
         drop(duplicates);
+        let updated_at = chrono::Utc::now().timestamp_millis();
         tx.execute(
             SAVE,
             (
@@ -117,6 +119,7 @@ impl ReviewsActor {
                 serde_json::to_string(&fields)?,
                 task_schema_id.map(|id| id.0.to_string()),
                 i64::from(allow_parent),
+                updated_at,
             ),
         )
         .await?;
@@ -129,7 +132,21 @@ impl ReviewsActor {
             fields,
             task_schema_id,
             allow_parent,
+            updated_at: Some(updated_at),
+            last_used_at: None,
         })
+    }
+
+    /// Removes a schema. Reviews already opened keep the snapshot they were opened with.
+    pub(super) async fn delete_schema(&self, id: ReviewSchemaId) -> Result<(), ReviewError> {
+        let mut connection = self.connection().await?;
+        let tx = Self::begin_write(&mut connection).await?;
+        if tx.execute(DELETE, (id.0.to_string(),)).await? == 0 {
+            return Err(ReviewError::SchemaNotFound);
+        }
+        tx.commit().await?;
+        self.broadcast_schemas_changed().await;
+        Ok(())
     }
 
     pub(super) async fn read_schema(tx: &Connection, id: ReviewSchemaId) -> Result<ReviewSchema, ReviewError> {
@@ -181,5 +198,7 @@ fn decode(row: &Row) -> Result<ReviewSchema, ReviewError> {
             .transpose()?
             .map(TaskSchemaId),
         allow_parent: row.get::<i64>(5)? != 0,
+        updated_at: row.get(6)?,
+        last_used_at: row.get(7)?,
     })
 }

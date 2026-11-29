@@ -68,10 +68,6 @@ A **link** connects one Workshop work item to one project. A **copy** is a link 
 
 Restore follows the same shape at the recorded revision. An expected-revision mismatch is `StaleTaskRevision` and changes nothing.
 
-## Publication pins
-
-`get_linked_publication_pin` returns the latest applied linked publication for a project, with the destination and the materialized pusher node. Publishing records that pin on each operation (`workshop_pin_json`, `workshop_pin_matched`; migration `0071`). See [Publishing domain](../architecture/publishing-domain.md).
-
 ## Project-owned fixes
 
 Project-owned values are not linked. A researcher or Sonya proposes a `ProjectPatch` (task, profile, placement or context slot). The user then approves or dismisses it. `approve` re-reads the current value and refuses a stale expected value with `StaleTarget` before writing. Dismiss only records the decision.

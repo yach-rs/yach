@@ -33,7 +33,7 @@ Enclave is Yach's user-root custody domain. Its wrapping implementation is adapt
 
 ## Bus surface and state
 
-A single actor serializes custody requests. Every request is `#[privileged]` and `#[serde(skip)]`, exposed to native callers through `EnclaveManagementService`. The service covers root load, read, creation, lock and unlock; mechanism management and rotation; machine certification, certificate import and reads; publishing credentials; and the machine-local Sonya public key. It signs machine certifications and nothing else. Successful custody changes publish a root-state broadcast. `ReadRootState` returns only public status and mechanism metadata, never a seed or credential secret.
+A single actor serializes custody requests. Every request is `#[privileged]` and `#[serde(skip)]`, exposed to native callers through `EnclaveManagementService`. The service covers root load, read, creation, lock and unlock; mechanism management and rotation; machine certification, certificate import and reads; and the machine-local Sonya public key. It signs machine certifications and nothing else. Successful custody changes publish a root-state broadcast. `ReadRootState` returns only public status and mechanism metadata, never a seed.
 
 | State | Meaning |
 |---|---|

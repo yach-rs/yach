@@ -34,7 +34,6 @@ use crate::project::{
     ProjectSudoService, ProjectWorkspaceIntent, ReadDelegatedTrialInput, SaveWorkspaceIntentInput,
     dispatch_get_project,
 };
-use crate::publishing::{OperationRecord, PublishingError};
 use crate::ticket::ProjectId;
 use crate::utils::database::open_local_db;
 
@@ -61,9 +60,6 @@ pub(super) enum TrialRuntimeError {
     /// A project operation failed with a Project service error.
     #[error("Workshop trial operation failed")]
     Project(#[from] ProjectError),
-    /// A publication operation failed with a Publishing service error.
-    #[error("Workshop trial operation failed")]
-    Publishing(#[from] PublishingError),
     /// A handed-over workspace root was invalid, as reported by Workspace.
     #[error("Workshop trial operation failed")]
     Workspace(#[from] WorkspaceError),
@@ -76,9 +72,6 @@ pub(super) enum TrialRuntimeError {
     /// A recorded execution ID could not be parsed as a UUID.
     #[error("Workshop trial operation failed")]
     InvalidId(#[from] UuidError),
-    /// The trial runtime does not provide the requested publication operation.
-    #[error("Workshop trial operation failed")]
-    Unavailable,
     /// Terrain baseline, project, or delegation work failed; the source may be unavailable.
     #[error("Workshop trial operation failed")]
     Terrain {
@@ -102,12 +95,6 @@ impl TrialRuntimeError {
             source: Some(Box::new(source)),
         }
     }
-}
-
-// --- publication trial (subtask 06) ---
-pub(super) struct PublicationExecution {
-    pub(super) record: Value,
-    pub(super) node_configuration: Option<Value>,
 }
 
 #[async_trait]
@@ -141,24 +128,6 @@ pub(super) trait TrialRuntime: Send + Sync {
             rejected: false,
             source: None,
         })
-    }
-    // --- publication trial (subtask 06) ---
-    async fn publication_operations(&self, _project_id: &str) -> Result<Vec<OperationRecord>, TrialRuntimeError> {
-        Err(TrialRuntimeError::Unavailable)
-    }
-    async fn publication_settings(
-        &self,
-        _provider: &str,
-        _settings: Value,
-    ) -> Result<Option<Value>, TrialRuntimeError> {
-        Err(TrialRuntimeError::Unavailable)
-    }
-    async fn publication_execution(
-        &self,
-        _project_id: &str,
-        _operation: &OperationRecord,
-    ) -> Result<PublicationExecution, TrialRuntimeError> {
-        Err(TrialRuntimeError::Unavailable)
     }
     async fn create_flow(&self, flow: FlowDefinition) -> Result<(), TrialRuntimeError>;
     async fn save_intent(&self, intent: TrialIntent) -> Result<(), TrialRuntimeError>;
@@ -268,66 +237,6 @@ impl TrialRuntime for BusTrialRuntime {
             .await
             .map(|_| ())
             .map_err(|error| TrialRuntimeError::terrain(false, error))
-    }
-    // --- publication trial (subtask 06) ---
-    async fn publication_operations(&self, project_id: &str) -> Result<Vec<OperationRecord>, TrialRuntimeError> {
-        let tickets = crate::project::dispatch_list_project_tickets(
-            &self.context,
-            crate::project::ListProjectTicketsInput {
-                project_id: project_id.to_owned(),
-            },
-        )
-        .await?
-        .ticket_ids;
-        let mut operations = Vec::new();
-        for ticket in tickets {
-            operations.extend(
-                crate::publishing::dispatch_list_outcomes(
-                    &self.context,
-                    crate::publishing::ListOutcomesInput {
-                        ticket_id: crate::ticket::TicketId(ticket),
-                    },
-                )
-                .await?
-                .operations,
-            );
-        }
-        Ok(operations)
-    }
-    async fn publication_settings(&self, provider: &str, settings: Value) -> Result<Option<Value>, TrialRuntimeError> {
-        let result = crate::publishing::dispatch_check_provider_settings(
-            &self.context,
-            crate::publishing::CheckProviderSettingsInput {
-                provider: provider.to_owned(),
-                settings,
-            },
-        )
-        .await?;
-        if result.valid {
-            Ok(result.node_configuration)
-        } else {
-            Ok(None)
-        }
-    }
-    async fn publication_execution(
-        &self,
-        project_id: &str,
-        operation: &OperationRecord,
-    ) -> Result<PublicationExecution, TrialRuntimeError> {
-        let result = crate::project::dispatch_open_execution_record(
-            &self.context,
-            crate::project::OpenExecutionRecordInput {
-                project_id: project_id.to_owned(),
-                flow_id: operation.flow_id,
-                execution_id: operation.flow_execution_id,
-            },
-        )
-        .await?;
-        // The current Project job-record schema does not retain node configuration.
-        Ok(PublicationExecution {
-            record: serde_json::to_value(result.columns)?,
-            node_configuration: None,
-        })
     }
     async fn create_flow(&self, flow: FlowDefinition) -> Result<(), TrialRuntimeError> {
         dispatch_create_flow(&self.context, CreateFlowInput { flow })
@@ -504,13 +413,6 @@ pub(super) async fn run_trial(
             .await?
             .ok_or(WorkshopError::NotFound);
     }
-    if let RoomPayload::Publication(payload) = payload {
-        super::trials_publication::run(&connection, runtime, broadcasts, trial_id, row.source.as_ref(), payload)
-            .await?;
-        return load_trial(&connection, trial_id)
-            .await?
-            .ok_or(WorkshopError::NotFound);
-    }
     let source = row.source.clone().ok_or(WorkshopError::InvalidInput)?;
     let (mut definition, pulse) = match payload {
         RoomPayload::Stages(payload) => match <[_; 1]>::try_from(payload.stages) {
@@ -518,7 +420,7 @@ pub(super) async fn run_trial(
             Err(_) => return Err(WorkshopError::StageTrialNeedsOneStage),
         },
         RoomPayload::Tasks(payload) => (payload.definition, task_pulse(&payload.schedule)?),
-        RoomPayload::Publication(_) | RoomPayload::Terrain(_) | RoomPayload::Build(_) => {
+        RoomPayload::Terrain(_) | RoomPayload::Build(_) => {
             return Err(WorkshopError::TrialRoomNotSupported);
         }
     };

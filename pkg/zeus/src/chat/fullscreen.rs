@@ -10,9 +10,9 @@ use corv::DiscussSessionId;
 use data_url::{DataUrl, DataUrlError, forgiving_base64::InvalidBase64};
 use gif::{ColorOutput, DecodeOptions as GifDecodeOptions, DecodingError as GifDecodingError};
 use gpui::{
-    AnyElement, App, Asset, ClickEvent, Context, Div, EventEmitter, FocusHandle, ImageCacheError, ImageSource, Img,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels, Render, RenderImage,
-    SharedString, SharedUri, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, img, px,
+    AnyElement, App, Asset, Context, Div, EventEmitter, FocusHandle, ImageCacheError, ImageSource, Img,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, RenderImage, SharedString,
+    SharedUri, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, img, px,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::text::{TableData, TextView};
@@ -30,7 +30,7 @@ use {
     crate::chat::transcript::TranscriptExpansion, crate::chat::transcript::TranscriptExpansionHandler,
     crate::chat::transcript::element_key, crate::chat::view_model::TurnIdentity,
     crate::chat::view_model::image_data_url, crate::chat::view_model::is_safe_image_source, crate::components::Button,
-    crate::labels::chat as labels,
+    crate::components::markdown, crate::labels::chat as labels,
 };
 
 /// The exact retained table or immutable image identity shared with inline rendering.
@@ -766,15 +766,6 @@ fn deny_table_image_resolution(_: &SharedUri) -> ImageSource {
     ImageSource::Custom(Arc::new(|_, _| None))
 }
 
-/// Whether a click on a link is one of TextView's normal activation gestures.
-pub(super) fn link_activates(event: &ClickEvent) -> bool {
-    match event {
-        ClickEvent::Mouse(click) => matches!(click.up.button, MouseButton::Left | MouseButton::Middle),
-        ClickEvent::Keyboard(_) => true,
-        ClickEvent::Touch(click) => !click.long_press,
-    }
-}
-
 /// The file a Markdown link points at: a `file:` URL, or a path with no scheme. Web and other URLs, in-page
 /// anchors and empty targets are not files; a `#` fragment is dropped.
 pub(super) fn file_link(url: &str) -> Option<String> {
@@ -791,22 +782,14 @@ pub(super) fn file_link(url: &str) -> Option<String> {
     }
 }
 
-/// Opens only web links, retaining TextView's normal activation gestures.
-pub(super) fn open_web_link(url: &SharedString, event: &ClickEvent, _: &mut Window, cx: &mut App) {
-    if link_activates(event)
-        && let Ok(url) = Url::parse(url)
-        && matches!(url.scheme(), "http" | "https")
-    {
-        cx.open_url(url.as_str());
-    }
-}
-
 fn render_table(table: &TableData) -> AnyElement {
-    TextView::markdown("chat-fullscreen-table", table.markdown.clone())
-        .on_link_click(open_web_link)
-        .image_source(deny_table_image_resolution)
-        .plugin(FullscreenTableImagePlugin)
-        .into_any_element()
+    markdown::styled(
+        TextView::markdown("chat-fullscreen-table", table.markdown.clone())
+            .on_link_click(markdown::open_web_link)
+            .image_source(deny_table_image_resolution)
+            .plugin(FullscreenTableImagePlugin),
+        None,
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

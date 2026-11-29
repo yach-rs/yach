@@ -2706,8 +2706,7 @@ async fn publication_records_read_returns_unattested_then_attested() {
         },
     });
     let (tickets, mut ticket_requests) = crate::ticket::test_service_channel();
-    let ticket_context =
-        json!({ "ticket_id": ticket_id.clone(), "project_id": project_id.clone(), "publication_pin": null });
+    let ticket_context = json!({ "ticket_id": ticket_id.clone(), "project_id": project_id.clone() });
     tokio::spawn(async move {
         while let Some(request) = ticket_requests.recv().await {
             assert!(matches!(

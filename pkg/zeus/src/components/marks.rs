@@ -12,7 +12,7 @@ use gpui_kit::component::{ActiveTheme as _, tooltip::Tooltip};
 
 use crate::application::theme::mono_text;
 use crate::labels::{dashboard as labels, tickets_ui as ticket_labels};
-use hades::gate::{DecisionKind, GateEvaluation};
+use hades::gate::{DecisionKind, GateEvaluation, GatePolicySelection};
 use hades::tasks::TaskProgress;
 use hades::ticket::{CurrentFactKind, EntryStatus, FinishedStage, GateReadView, SequenceDefinition, TicketReadView};
 
@@ -99,6 +99,12 @@ pub(crate) fn gate_mark_state(gate: Option<&GateReadView>) -> MarkState {
     }
     match gate.and_then(|gate| gate.state) {
         Some(GateEvaluation::WaitingForWork) => MarkState::Waiting,
+        // A quorum still collecting votes waits on its reviewers; only a gate the user opens is theirs to approve.
+        Some(GateEvaluation::WaitingForApproval)
+            if gate.is_some_and(|gate| matches!(gate.rule, GatePolicySelection::Quorum { .. })) =>
+        {
+            MarkState::Waiting
+        }
         Some(GateEvaluation::WaitingForApproval) => MarkState::ApprovalDue,
         Some(GateEvaluation::Blocked) => MarkState::DecisionDue,
         Some(GateEvaluation::Open) => MarkState::Landed,
@@ -258,11 +264,13 @@ pub(crate) fn ticket_dot(view: &TicketReadView, cx: &App) -> Stateful<Div> {
         .flex_shrink_0()
 }
 
-/// The two sizes of the shared stage marks: rows and the chat overview, or the ticket strip.
+/// The sizes of the shared stage marks: rows, sidebars and the chat overview; the Workshop's phase editor; and the
+/// ticket page's stage line, the Work tab's lead.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum MarkSize {
     Compact,
     Full,
+    Large,
 }
 
 /// The one flow pill every stage surface draws: outlined and named in its state colour, filled while running;
@@ -284,6 +292,7 @@ pub(crate) fn stage_pill(name: &str, state: MarkState, size: MarkSize, cx: &App)
     match size {
         MarkSize::Compact => pill.h(px(24.0)).px(px(10.0)).text_size(px(12.0)),
         MarkSize::Full => pill.px(px(16.0)).py(px(4.0)).children(result_glyph(state)),
+        MarkSize::Large => pill.h(px(36.0)).px(px(18.0)).text_size(px(15.0)),
     }
 }
 
@@ -297,11 +306,11 @@ pub(crate) fn gate_mark(state: MarkState, size: MarkSize, cx: &App) -> Div {
         } else {
             DIAMOND_OUTLINE
         })
-        .size(px(9.0))
+        .size(px(if size == MarkSize::Large { 14.0 } else { 9.0 }))
         .text_color(color);
     let mark = div().flex().flex_shrink_0().items_center().justify_center();
     match size {
-        MarkSize::Compact => mark
+        MarkSize::Compact | MarkSize::Large => mark
             .when(state == MarkState::ApprovalDue, |mark| {
                 mark.rounded_full()
                     .border_1()
@@ -321,6 +330,82 @@ pub(crate) fn gate_mark(state: MarkState, size: MarkSize, cx: &App) -> Div {
             .child(mono_text(ticket_labels::GATE_NAME))
             .children(result_glyph(state)),
     }
+}
+
+/// The one stage line every editable or navigable stage surface draws: points joined left to right, scrolling
+/// sideways when they outrun the width. Callers add points with [`line_point`] and joins with [`line_join`].
+pub(crate) fn stage_line(id: impl Into<ElementId>) -> Stateful<Div> {
+    div()
+        .id(id.into())
+        .w_full()
+        .min_w_0()
+        .overflow_x_scroll()
+        .flex()
+        .items_start()
+}
+
+/// A mark on the stage line made choosable: a ring while chosen, its status on hover. Callers add the click.
+pub(crate) fn line_mark(
+    id: impl Into<ElementId>,
+    mark: Div,
+    status: impl Into<SharedString>,
+    chosen: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let status = status.into();
+    div()
+        .id(id.into())
+        .flex_shrink_0()
+        .p(px(2.0))
+        .rounded_full()
+        .border_1()
+        .border_color(if chosen {
+            cx.theme().primary
+        } else {
+            gpui::transparent_black()
+        })
+        .cursor_pointer()
+        .tooltip(move |window, cx| Tooltip::new(status.clone()).build(window, cx))
+        .child(mark)
+}
+
+/// The stage line's gate diamond at the line's size.
+pub(crate) fn line_gate(state: MarkState, size: MarkSize, cx: &App) -> Div {
+    gate_mark(state, size, cx).size(px(if size == MarkSize::Large { 36.0 } else { 22.0 }))
+}
+
+/// One point on the stage line, with an optional caption using the supplied status role.
+pub(crate) fn line_point(control: impl IntoElement, caption: Option<(SharedString, MarkState)>, cx: &App) -> Div {
+    div()
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap_1()
+        .child(control)
+        .children(caption.map(|(text, state)| {
+            div()
+                .text_size(px(12.0))
+                .text_color(state.color(cx))
+                .child(text)
+        }))
+}
+
+/// The line joining two points, in the active colour once work has reached it; it meets each mark at its middle,
+/// under the choice ring's clearance.
+pub(crate) fn line_join(reached: bool, size: MarkSize, cx: &App) -> Div {
+    let large = size == MarkSize::Large;
+    div()
+        .flex_shrink_0()
+        .mt(px(if large { 21.0 } else { 15.0 }))
+        .mx(px(-3.0))
+        .w(px(if large { 42.0 } else { 30.0 }))
+        .h(px(1.0))
+        .bg(if reached {
+            MarkState::Running.color(cx)
+        } else {
+            cx.theme().border
+        })
 }
 
 fn result_glyph(state: MarkState) -> Option<&'static str> {

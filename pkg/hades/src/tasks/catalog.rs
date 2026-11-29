@@ -38,6 +38,11 @@ const SCHEMAS: &str = include_str!("queries/catalog_schemas.sql");
 const LISTS: &str = include_str!("queries/catalog_lists.sql");
 const SCHEMA: &str = include_str!("queries/catalog_schema.sql");
 const LIST: &str = include_str!("queries/catalog_list.sql");
+const SCHEMA_LIST_COUNT: &str = include_str!("queries/catalog_schema_list_count.sql");
+const DELETE_SCHEMA_REVISIONS: &str = include_str!("queries/catalog_delete_schema_revisions.sql");
+const DELETE_SCHEMA: &str = include_str!("queries/catalog_delete_schema.sql");
+const DELETE_LIST_REVISIONS: &str = include_str!("queries/catalog_delete_list_revisions.sql");
+const DELETE_LIST: &str = include_str!("queries/catalog_delete_list.sql");
 
 /// Validate a payload without exposing submitted values or validator diagnostics.
 pub(super) fn validate_payload(document: &Value, payload: &BTreeMap<String, Value>) -> Result<(), TaskError> {
@@ -271,6 +276,52 @@ impl TaskActor {
             .ok_or(TaskError::NotFound)?;
         transaction.commit().await?;
         Ok(list)
+    }
+
+    /// Removes a schema, its revisions and attachments, unless a task list still uses it.
+    pub(super) async fn delete_task_schema(&self, schema_id: TaskSchemaId) -> Result<(), TaskError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let mut connection = connect_database(&database).await?;
+        let transaction = connection.transaction().await?;
+        let id = schema_id.0.to_string();
+        let mut rows = transaction.query(SCHEMA_LIST_COUNT, (id.as_str(),)).await?;
+        let lists = rows
+            .next()
+            .await?
+            .map(|row| row.get::<i64>(0))
+            .transpose()?
+            .unwrap_or(0);
+        drop(rows);
+        if lists > 0 {
+            return Err(TaskError::SchemaInUse);
+        }
+        transaction
+            .execute(DELETE_ATTACHMENTS, (id.as_str(),))
+            .await?;
+        transaction
+            .execute(DELETE_SCHEMA_REVISIONS, (id.as_str(),))
+            .await?;
+        if transaction.execute(DELETE_SCHEMA, (id.as_str(),)).await? == 0 {
+            return Err(TaskError::NotFound);
+        }
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Removes a task list and its revisions.
+    pub(super) async fn delete_task_list(&self, list_id: TaskListId) -> Result<(), TaskError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let mut connection = connect_database(&database).await?;
+        let transaction = connection.transaction().await?;
+        let id = list_id.0.to_string();
+        transaction
+            .execute(DELETE_LIST_REVISIONS, (id.as_str(),))
+            .await?;
+        if transaction.execute(DELETE_LIST, (id.as_str(),)).await? == 0 {
+            return Err(TaskError::NotFound);
+        }
+        transaction.commit().await?;
+        Ok(())
     }
 
     pub(super) async fn set_task_schema_attachments(

@@ -54,6 +54,7 @@ pub(super) async fn forward(
             | DocumentsRequestPayload::GetWorkbookSchema { .. }
             | DocumentsRequestPayload::ListWorkbookSchemaTemplates { .. }
             | DocumentsRequestPayload::SaveWorkbookSchema { .. }
+            | DocumentsRequestPayload::DeleteWorkbookSchema { .. }
             | DocumentsRequestPayload::ResolveTicketWorkbook { .. } => false,
         };
         if !expected {

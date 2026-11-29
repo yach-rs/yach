@@ -28,7 +28,6 @@ impl WorkshopRoom {
             Self::Stages => "stages",
             Self::Tasks => "tasks",
             Self::Build => "build",
-            Self::Publication => "publication",
             Self::Context => "context",
             Self::Terrain => "terrain",
         }
@@ -39,7 +38,6 @@ impl WorkshopRoom {
             "stages" => Ok(Self::Stages),
             "tasks" => Ok(Self::Tasks),
             "build" => Ok(Self::Build),
-            "publication" => Ok(Self::Publication),
             "context" => Ok(Self::Context),
             "terrain" => Ok(Self::Terrain),
             _ => Err(WorkshopError::InvalidInput),
@@ -166,11 +164,6 @@ pub enum WorkshopError {
     #[error("Workshop dispatch failed")]
     #[specta(skip)]
     Machine(#[from] aves::machine::MachineError),
-    // --- publication apply (subtask 10) ---
-    /// A publishing operation failed.
-    #[error("Workshop dispatch failed")]
-    #[specta(skip)]
-    Publishing(#[from] crate::publishing::PublishingError),
 }
 
 impl rspc::Error for WorkshopError {
@@ -214,8 +207,7 @@ impl WorkshopError {
             | Self::Project(_)
             | Self::Knowledge(_)
             | Self::Ticket(_)
-            | Self::Machine(_)
-            | Self::Publishing(_) => "infrastructure",
+            | Self::Machine(_) => "infrastructure",
         }
     }
 }
@@ -255,7 +247,6 @@ pub struct ReadinessReport {
 pub enum ReadinessCheck {
     Definition,
     Schedule,
-    PublicationSettings,
     Machine,
     Baseline,
 }
@@ -266,7 +257,6 @@ pub enum ReadinessCheck {
 pub enum MissingInput {
     Definition,
     Schedule,
-    PublicationSettings { detail: Option<String> },
     Machine,
     BaselineUnavailable,
 }
@@ -277,7 +267,6 @@ pub enum MissingInput {
 pub enum RoomPayload {
     Stages(StagePayload),
     Tasks(TaskPayload),
-    Publication(PublicationPayload),
     Terrain(TerrainPayload),
     Build(BuildPayload),
 }
@@ -288,7 +277,6 @@ impl RoomPayload {
         match self {
             Self::Stages(_) => WorkshopRoom::Stages,
             Self::Tasks(_) => WorkshopRoom::Tasks,
-            Self::Publication(_) => WorkshopRoom::Publication,
             Self::Terrain(_) => WorkshopRoom::Terrain,
             Self::Build(_) => WorkshopRoom::Build,
         }
@@ -354,13 +342,24 @@ pub enum StageGateKind {
     Quorum,
 }
 
-/// A named, ordered set of stages that a ticket runs in order.
+/// A named, ordered set of stages that a ticket runs in order, optionally ending in one publication.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct StagePayload {
     pub payload_version: u32,
     pub name: String,
     pub stages: Vec<StageStep>,
+    /// The flow that sends approved work out after the last gate; it has no gate of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publication: Option<PublicationStep>,
+}
+
+/// A phase set's publication: an ordinary flow, any node kinds, with no gate after it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicationStep {
+    pub name: Option<String>,
+    pub child: FlowDefinition,
 }
 
 impl StagePayload {
@@ -418,6 +417,9 @@ pub struct LinkedStageSet {
     pub revision: i64,
     pub name: String,
     pub stages: Vec<crate::ticket::StageDefinition>,
+    /// The set's closing publication, pinned like its stages; a ticket from the set ends with it.
+    #[serde(default)]
+    pub publication: Option<crate::ticket::SequenceDefinition>,
 }
 
 /// A scheduled task and its flow definition.
@@ -428,16 +430,6 @@ pub struct TaskPayload {
     pub name: String,
     pub schedule: String,
     pub definition: FlowDefinition,
-}
-
-/// Publication provider, destination and settings.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PublicationPayload {
-    pub payload_version: u32,
-    pub provider: String,
-    pub destination: String,
-    pub settings: Value,
 }
 
 /// What a Phases draft or save carries: a phase set.
@@ -558,13 +550,7 @@ pub enum ProjectPatch {
         task_flow_id: FlowId,
         expected_revision: i64,
         schedule: String,
-        definition: FlowDefinition,
-    },
-    Profile {
-        project_id: String,
-        profile_id: Uuid,
-        expected_settings: Value,
-        settings: Value,
+        definition: Box<FlowDefinition>,
     },
     Placement {
         project_id: String,
@@ -760,7 +746,6 @@ pub enum LaunchType {
     StageLaunch,
     TaskFiring,
     Session,
-    PublicationOperation,
     DelegatedExecution,
 }
 impl LaunchType {
@@ -770,7 +755,6 @@ impl LaunchType {
             Self::StageLaunch => "stage_launch",
             Self::TaskFiring => "task_firing",
             Self::Session => "session",
-            Self::PublicationOperation => "publication_operation",
             Self::DelegatedExecution => "delegated_execution",
         }
     }
@@ -780,7 +764,6 @@ impl LaunchType {
             "stage_launch" => Ok(Self::StageLaunch),
             "task_firing" => Ok(Self::TaskFiring),
             "session" => Ok(Self::Session),
-            "publication_operation" => Ok(Self::PublicationOperation),
             "delegated_execution" => Ok(Self::DelegatedExecution),
             _ => Err(WorkshopError::InvalidInput),
         }
@@ -906,8 +889,6 @@ pub enum AppliedTarget {
     Build { revision: i64 },
     /// An installed scheduled task.
     Tasks(TaskTarget),
-    /// A project-scoped publishing profile.
-    Publication { profile_id: Uuid },
     /// A project placement default.
     Terrain {
         machine: MachineIssuerId,
@@ -929,9 +910,6 @@ pub enum ApplyFailureReason {
     TaskSchemasUnattached,
     InvalidTerrain,
     MachineNotAdmitted,
-    InvalidPublication,
-    PublicationNameTaken,
-    PublicationUnavailable,
     InvalidTask,
     TaskUnavailable,
     RevisionNotApplied,
@@ -939,13 +917,6 @@ pub enum ApplyFailureReason {
     TaskHandoffInProgress,
     /// A historical reason recorded before structured failure codes.
     Legacy(String),
-}
-
-/// Publication trial baseline availability.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum PublicationBaseline {
-    NoRetainedPublications,
 }
 
 /// A project's link to a work item and its application state.

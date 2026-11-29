@@ -154,6 +154,9 @@ pub struct Workbook {
     pub files: Vec<WorkbookFile>,
     pub byte_size_total: u64,
     pub estimated_tokens_total: usize,
+    /// Last saved time in Unix milliseconds.
+    #[serde(default)]
+    pub updated_at: Option<i64>,
 }
 
 /// One resolved file's full text.
@@ -178,6 +181,7 @@ struct Row {
     project_id: Option<String>,
     name: String,
     description: String,
+    updated_at: i64,
 }
 
 fn row_from(row: &turso::Row) -> Result<Row, ProjectError> {
@@ -187,6 +191,7 @@ fn row_from(row: &turso::Row) -> Result<Row, ProjectError> {
         project_id: row.get(2)?,
         name: row.get(3)?,
         description: row.get(4)?,
+        updated_at: row.get(5)?,
     })
 }
 
@@ -286,6 +291,7 @@ impl Actor {
             project_id: row.project_id,
             name: row.name,
             description: row.description,
+            updated_at: Some(row.updated_at),
             files,
         })
     }
@@ -413,6 +419,7 @@ impl Actor {
             project_id,
             name,
             description,
+            updated_at: now,
         };
         self.describe_workbook(&connection, row).await
     }

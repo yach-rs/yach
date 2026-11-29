@@ -8,7 +8,7 @@ use crate::project::{ListProjectPermissionSetsInput, dispatch_list_project_permi
 use crate::tasks::{
     CheckTaskSetupEligibilityInput, StageTaskSetup, TaskSetupIssue, dispatch_check_task_setup_eligibility,
 };
-use crate::ticket::{ChildSource, ProjectId, StageDefinition, WorkshopProvenance};
+use crate::ticket::{ChildSource, ProjectId, SequenceDefinition, StageDefinition, WorkshopProvenance};
 use crate::user::WorkshopRoom;
 
 use super::actor::Actor;
@@ -178,6 +178,15 @@ impl Actor {
                         review_schema_id: stage.review_schema_id,
                     })
                     .collect(),
+                publication: payload
+                    .publication
+                    .map(|step| SequenceDefinition::Publication {
+                        child: ChildSource::Pinned {
+                            definition: step.child,
+                            provenance: Some(provenance.clone()),
+                        },
+                        name: step.name,
+                    }),
             });
         }
         Ok(sets)

@@ -21,7 +21,6 @@ use crate::components::project_store::ProjectStore;
 use crate::dashboard::{Dashboard, DashboardEvent};
 use crate::onboarding::provider_screen::ProviderScreen;
 use crate::profile::{MyselfEvent, MyselfPage};
-use crate::reports::ReportsPage;
 use crate::terminal::TerminalPage;
 use crate::utils::bus_watch::BusUpdate;
 use crate::workshop::WorkshopPage;
@@ -83,22 +82,15 @@ pub(crate) struct YachUserInterface {
     pub(crate) terminal_chrome: TerminalSettings,
     pub(crate) workshop: Option<Entity<WorkshopPage>>,
     pub(crate) myself: Option<Entity<MyselfPage>>,
-    pub(crate) reports: Option<Entity<ReportsPage>>,
     pub(crate) terminal_page_changes: Option<Subscription>,
-    pub(crate) reports_page_changes: Option<Subscription>,
-    pub(crate) reports_events: Option<Subscription>,
     pub(crate) myself_events: Option<Subscription>,
     pub(crate) workshop_events: Option<Subscription>,
-    pub(crate) last_collection: WorkspaceChoice,
     pub(crate) machine_place: (Workspace, CommandContext),
-    pub(crate) machine_project_view: Option<Entity<ProjectView>>,
-    pub(crate) machine_project_events: Option<Subscription>,
-    pub(crate) machine_ticket_page: Option<Entity<TicketPage>>,
-    pub(crate) machine_ticket_events: Option<Subscription>,
     pub(crate) project_view_events: Option<Subscription>,
     pub(crate) ticket_page_events: Option<Subscription>,
     pub(crate) ticket_session_inputs: Option<(DiscussBridge, watch::Receiver<AssistantReadingSettings>)>,
     pub(crate) project_chat_inputs: Option<EmbeddedChatInputs>,
+    pub(crate) workshop_chat_inputs: Option<EmbeddedChatInputs>,
     pub(crate) welcome_session: Option<corv::DiscussSessionId>,
     pub(crate) welcome_bound: Option<corv::DiscussSessionId>,
     pub(crate) welcome_provider: Option<String>,
@@ -227,11 +219,14 @@ impl YachUserInterface {
             notification_routes,
             appearance,
             assistant_reading,
+            workshop_reading,
             credential_owner,
             credential_supply,
             roots,
             ..
         } = inputs;
+        // Every Markdown text follows the user's reading settings, wherever it renders.
+        crate::application::theme::install_reading_settings(assistant_reading.clone(), cx);
         let mut boot_state = shell_state.borrow().clone();
         if !restore_last_view {
             boot_state.last_view = LastView::Dashboard;
@@ -250,6 +245,12 @@ impl YachUserInterface {
         let project_chat_inputs = EmbeddedChatInputs {
             bridge: discuss.clone(),
             reading: assistant_reading.clone(),
+            reading_scope: Default::default(),
+        };
+        let workshop_chat_inputs = EmbeddedChatInputs {
+            bridge: discuss.clone(),
+            reading: workshop_reading,
+            reading_scope: crate::settings::store::ReadingScope::Sidebar,
         };
         let surfaces = LiveSettingsSurfaceFactory {
             application: Arc::clone(&application),
@@ -280,10 +281,8 @@ impl YachUserInterface {
             });
             shell.status_bar = Some(status_bar);
             shell.ticket_session_inputs = Some(ticket_session_inputs);
-            shell
-                .overlays
-                .update(cx, |host, _| host.set_ticket_roots(roots.clone()));
             shell.project_chat_inputs = Some(project_chat_inputs);
+            shell.workshop_chat_inputs = Some(workshop_chat_inputs);
             shell.refresh_first_touch(cx);
             if let (Some(domains), Some((bridge, reading))) = (
                 shell.runtime_services.domains.clone(),
@@ -447,7 +446,6 @@ impl YachUserInterface {
             | HostEvent::OpenTicket(_)
             | HostEvent::OpenProjectFlyover(_)
             | HostEvent::OpenProjectManage(_)
-            | HostEvent::OpenProjectTerrain(_)
             | HostEvent::OpenProjectRecords(_)
             | HostEvent::OpenIdentityKeys
             | HostEvent::ArchiveTicket(_)
@@ -459,7 +457,6 @@ impl YachUserInterface {
                     HostEvent::OpenTicket(ticket) => HostEvent::OpenTicket(ticket.clone()),
                     HostEvent::OpenProjectFlyover(id) => HostEvent::OpenProjectFlyover(id.clone()),
                     HostEvent::OpenProjectManage(id) => HostEvent::OpenProjectManage(id.clone()),
-                    HostEvent::OpenProjectTerrain(id) => HostEvent::OpenProjectTerrain(id.clone()),
                     HostEvent::OpenProjectRecords(id) => HostEvent::OpenProjectRecords(id.clone()),
                     HostEvent::OpenIdentityKeys => HostEvent::OpenIdentityKeys,
                     HostEvent::ArchiveTicket(id) => HostEvent::ArchiveTicket(id.clone()),
@@ -501,7 +498,6 @@ impl YachUserInterface {
                     ChatPageEvent::ExecuteCommand(command, context) => {
                         ChatPageEvent::ExecuteCommand(command, context.clone())
                     }
-                    ChatPageEvent::OpenProjectManage(id) => ChatPageEvent::OpenProjectManage(id.clone()),
                     ChatPageEvent::NewTicket(id) => ChatPageEvent::NewTicket(id.clone()),
                     ChatPageEvent::OpenDiscussSettings => ChatPageEvent::OpenDiscussSettings,
                     ChatPageEvent::TakeBack(id) => ChatPageEvent::TakeBack(*id),
@@ -533,22 +529,15 @@ impl YachUserInterface {
             terminal_chrome: TerminalSettings::default(),
             workshop: None,
             myself: None,
-            reports: None,
             terminal_page_changes: None,
-            reports_page_changes: None,
-            reports_events: None,
             myself_events: None,
             workshop_events: None,
-            last_collection: WorkspaceChoice::Machine,
             machine_place: (Workspace::Dashboard, CommandContext::None),
-            machine_project_view: None,
-            machine_project_events: None,
-            machine_ticket_page: None,
-            machine_ticket_events: None,
             project_view_events: None,
             ticket_page_events: None,
             ticket_session_inputs: None,
             project_chat_inputs: None,
+            workshop_chat_inputs: None,
             workspace,
             workspace_generation: 0,
             first_touch: FirstTouchScreen::Checking,
@@ -697,13 +686,14 @@ impl YachUserInterface {
         cx.notify();
     }
 
-    pub(crate) fn open_machines_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_machines_settings(&mut self, cx: &mut Context<Self>) {
         if self.first_touch != FirstTouchScreen::Finished {
             return;
         }
-        self.overlays
-            .update(cx, |host, cx| host.show_machines_in_settings(cx));
-        self.open_overlay(Overlay::ApplicationSettings, window, cx);
+        self.open_workshop(
+            crate::workshop::WorkshopDestination::Researcher(hades::user::WorkshopRoom::Terrain),
+            cx,
+        );
     }
 
     pub(crate) fn current_overlay(&self, cx: &App) -> Option<Overlay> {
@@ -749,13 +739,6 @@ impl YachUserInterface {
     pub(crate) fn open_project_manage(&mut self, id: ProjectId, cx: &mut Context<Self>) {
         self.pending_host_events
             .push(HostEvent::OpenProjectManage(id));
-        cx.notify();
-    }
-
-    /// Queues opening the project Terrain tab for the next render.
-    pub(crate) fn open_project_terrain(&mut self, id: ProjectId, cx: &mut Context<Self>) {
-        self.pending_host_events
-            .push(HostEvent::OpenProjectTerrain(id));
         cx.notify();
     }
 
@@ -923,11 +906,10 @@ impl YachUserInterface {
     }
 }
 
-pub(crate) fn workshop_rooms(state: Option<&UserState>) -> [bool; 5] {
+pub(crate) fn workshop_rooms(state: Option<&UserState>) -> [bool; 4] {
     [
         hades::user::WorkshopRoom::Stages,
         hades::user::WorkshopRoom::Tasks,
-        hades::user::WorkshopRoom::Publication,
         hades::user::WorkshopRoom::Context,
         hades::user::WorkshopRoom::Terrain,
     ]

@@ -1,29 +1,41 @@
-//! Phase review decisions and their evidence in Chat's supplemental rail.
+//! One phase's reviews, their decisions and evidence: Chat's supplemental rail and the ticket's Work stack.
 
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext as _, Context, Div, Entity, IntoElement, ParentElement as _, Render, SharedString,
+    App, AppContext as _, Context, Div, ElementId, Entity, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, button::ButtonVariants as _};
 use hades::reviews::{
-    CreateReviewAsUserInput, DecisionKind, EffectiveState, FindingId, ListReviewSchemasInput, ReviewDetail, ReviewId,
-    ReviewResult, ReviewSchema, ReviewSchemaId, ReviewSummary, ReviewTaskRef, ReviewWorkbookRef, WorkbookLevel,
-    dispatch_list_review_schemas,
+    CreateReviewAsUserInput, DecisionKind, EffectiveState, FindingId, ReviewDetail, ReviewId, ReviewResult,
+    ReviewSchema, ReviewSchemaId, ReviewSummary, ReviewTaskRef, ReviewWorkbookRef, WorkbookLevel,
 };
 use hades::ticket::TicketId;
-use hermes::GlobalUnit;
+use tokio::task::JoinHandle;
 
-use crate::application::shell::services::DomainServices;
+use crate::components::markdown::markdown;
 use crate::components::project_store::ProjectStore;
 use crate::components::rail::{RailDetail, RailRow, rail_empty, rail_failure, rail_section};
 use crate::components::reviews;
 use crate::components::{Button, Input, InputState};
 use crate::labels::reviews as labels;
-use crate::utils::reviews as review_store;
+
+pub(crate) type ReviewList = Result<Vec<ReviewSummary>, ()>;
+pub(crate) type ReviewDetailResult = Result<Arc<ReviewDetail>, ()>;
+pub(crate) type ReviewRefresh = (ReviewList, Option<ReviewDetailResult>, Result<bool, ()>);
+type DecideFinding = dyn Fn(FindingId, DecisionKind, Option<String>) -> JoinHandle<Result<(), ()>>;
+
+/// Operations supplied by the owner of the review data.
+pub(crate) struct ReviewCallbacks {
+    pub(crate) refresh: Rc<dyn Fn(Option<ReviewId>) -> JoinHandle<ReviewRefresh>>,
+    pub(crate) schemas: Rc<dyn Fn() -> JoinHandle<Result<Vec<ReviewSchema>, ()>>>,
+    pub(crate) create: Rc<dyn Fn(CreateReviewAsUserInput) -> JoinHandle<Result<ReviewId, String>>>,
+    pub(crate) decide: Rc<DecideFinding>,
+    pub(crate) finalize: Rc<dyn Fn(ReviewId) -> JoinHandle<Result<(), ()>>>,
+}
 
 struct NewReview {
     request: Entity<InputState>,
@@ -31,10 +43,10 @@ struct NewReview {
     schemas: Option<Vec<ReviewSchema>>,
 }
 
-pub(super) struct ReviewsRail {
+pub(crate) struct ReviewsRail {
     ticket: TicketId,
     stage: u32,
-    domains: DomainServices,
+    callbacks: ReviewCallbacks,
     reviews: Option<Vec<ReviewSummary>>,
     detail: Option<Arc<ReviewDetail>>,
     selected: Option<ReviewId>,
@@ -46,16 +58,20 @@ pub(super) struct ReviewsRail {
     error: Option<(Option<FindingId>, String)>,
     archived: bool,
     generation: u64,
+    /// Whether the list carries its own Reviews label; the ticket's Work stack heads it itself.
+    list_heading: bool,
+    /// Whether the list offers New review; only Chat's Reviews rail does.
+    creates: bool,
     _watch: Option<Subscription>,
 }
 
 impl ReviewsRail {
-    pub(super) fn new(ticket: TicketId, stage: u32, domains: DomainServices, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(ticket: TicketId, stage: u32, callbacks: ReviewCallbacks, cx: &mut Context<Self>) -> Self {
         let watch = ProjectStore::watch_ticket(&ticket, cx, |rail: &mut Self, cx| rail.refresh(cx));
         let mut rail = Self {
             ticket,
             stage,
-            domains,
+            callbacks,
             reviews: None,
             detail: None,
             selected: None,
@@ -67,27 +83,31 @@ impl ReviewsRail {
             error: None,
             archived: false,
             generation: 0,
+            list_heading: true,
+            creates: true,
             _watch: watch,
         };
         rail.refresh(cx);
         rail
     }
 
+    /// Drops the list's own Reviews label, for a page that heads the section itself.
+    pub(crate) fn without_heading(mut self) -> Self {
+        self.list_heading = false;
+        self
+    }
+
+    /// Drops New review, for the ticket's Work stack, which only shows a stage's reviews.
+    pub(crate) fn without_create(mut self) -> Self {
+        self.creates = false;
+        self
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
-        let store = self.domains.store.clone();
-        let ticket = self.ticket.clone();
         let selected = self.selected;
-        let task = self.domains.runtime.spawn(async move {
-            let list = review_store::list(&store, &ticket).await;
-            let detail = match selected {
-                Some(id) => Some(review_store::detail(&store, &ticket, id).await),
-                None => None,
-            };
-            let archived = store.ticket_detail(&ticket).await;
-            (list, detail, archived)
-        });
+        let task = (self.callbacks.refresh)(selected);
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |rail, cx| {
@@ -99,8 +119,8 @@ impl ReviewsRail {
                         list.retain(|review| review.stage_number == Some(rail.stage));
                         rail.reviews = Some(list);
                         rail.failed = false;
-                        if let Ok(ticket) = archived {
-                            rail.archived = ticket.archived;
+                        if let Ok(archived) = archived {
+                            rail.archived = archived;
                         }
                         match detail {
                             Some(Ok(detail)) => rail.detail = Some(detail),
@@ -137,14 +157,7 @@ impl ReviewsRail {
             schemas: None,
         });
         self.error = None;
-        let store = self.domains.store.clone();
-        let task = self.domains.runtime.spawn(async move {
-            store
-                .query_global(GlobalUnit::ReviewSchemas, "schemas", |requests| async move {
-                    dispatch_list_review_schemas(&requests, ListReviewSchemasInput {}).await
-                })
-                .await
-        });
+        let task = (self.callbacks.schemas)();
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |rail, cx| {
@@ -152,7 +165,7 @@ impl ReviewsRail {
                     && form.request == request
                 {
                     match result {
-                        Ok(Ok(output)) => form.schemas = Some(output.schemas.clone()),
+                        Ok(Ok(schemas)) => form.schemas = Some(schemas),
                         _ => rail.error = Some((None, labels::REVIEW_SCHEMAS_FAILED.to_owned())),
                     }
                     cx.notify();
@@ -178,21 +191,17 @@ impl ReviewsRail {
         };
         self.busy = true;
         self.error = None;
-        let service = self.domains.reviews.clone();
-        let task = self
-            .domains
-            .runtime
-            .spawn(async move { service.create_review_as_user(input).await });
+        let task = (self.callbacks.create)(input);
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |rail, cx| {
                 rail.busy = false;
                 match result {
-                    Ok(Ok(output)) => {
+                    Ok(Ok(id)) => {
                         rail.new_review = None;
-                        rail.select_review(output.review.id, cx);
+                        rail.select_review(id, cx);
                     }
-                    Ok(Err(error)) => rail.error = Some((None, error.to_string())),
+                    Ok(Err(error)) => rail.error = Some((None, error)),
                     Err(_) => rail.error = Some((None, labels::REVIEW_CREATE_FAILED.to_owned())),
                 }
                 cx.notify();
@@ -269,13 +278,8 @@ impl ReviewsRail {
         }
         self.busy = true;
         self.error = None;
-        let domains = self.domains.clone();
-        let ticket = self.ticket.clone();
         let selected = self.selected;
-        let task = self
-            .domains
-            .runtime
-            .spawn(async move { review_store::decide(&domains, &ticket, id, decision, reason).await });
+        let task = (self.callbacks.decide)(id, decision, reason);
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |rail, cx| {
@@ -322,12 +326,7 @@ impl ReviewsRail {
             return;
         }
         self.busy = true;
-        let domains = self.domains.clone();
-        let ticket = self.ticket.clone();
-        let task = self
-            .domains
-            .runtime
-            .spawn(async move { review_store::finalize(&domains, &ticket, id).await });
+        let task = (self.callbacks.finalize)(id);
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |rail, cx| {
@@ -372,7 +371,9 @@ impl ReviewsRail {
         if reviews.is_empty() {
             return list.child(rail_empty(labels::NO_PHASE_REVIEWS, cx));
         }
-        list = list.child(rail_section(labels::REVIEWS, cx));
+        if self.list_heading {
+            list = list.child(rail_section(labels::REVIEWS, cx));
+        }
         let mut children = HashMap::<_, Vec<_>>::new();
         for review in reviews {
             children.entry(review.child_of).or_default().push(review);
@@ -545,10 +546,16 @@ impl ReviewsRail {
                 cx,
             ));
         }
-        for (name, value) in reviews::finding_fields(&item.finding, item.schema.as_ref()) {
+        for (index, (name, value)) in reviews::finding_fields(&item.finding, item.schema.as_ref())
+            .into_iter()
+            .enumerate()
+        {
             view = view
                 .child(rail_section(name.to_owned(), cx))
-                .child(div().text_size(px(13.0)).child(value));
+                .child(markdown(
+                    ElementId::NamedInteger("finding-field".into(), index as u64),
+                    value,
+                ));
         }
         if !item.finding.tasks.is_empty() {
             view = view
@@ -612,7 +619,7 @@ impl ReviewsRail {
                 }));
         view = view
             .child(rail_section(labels::FULL_REQUEST, cx))
-            .child(div().text_size(px(13.0)).child(detail.request.clone()));
+            .child(markdown("review-request", detail.request.clone()));
         if !detail.tasks.is_empty() {
             view = view.child(rail_section(labels::TASKS, cx));
             for (index, task) in detail.tasks.iter().enumerate() {
@@ -725,13 +732,16 @@ impl Render for ReviewsRail {
             if let Some(form) = &self.new_review {
                 return body.child(self.create_form(form, cx));
             }
-            if !self.archived {
+            if !self.archived && self.creates {
+                // A row of its own, so the button keeps its own width.
                 body = body.child(
-                    Button::new("new-phase-review")
-                        .outline()
-                        .small()
-                        .label(labels::NEW_REVIEW)
-                        .on_click(cx.listener(|rail, _, window, cx| rail.open_create(window, cx))),
+                    div().flex().child(
+                        Button::new("new-phase-review")
+                            .outline()
+                            .small()
+                            .label(labels::NEW_REVIEW)
+                            .on_click(cx.listener(|rail, _, window, cx| rail.open_create(window, cx))),
+                    ),
                 );
             }
             return body.child(self.render_list(cx));

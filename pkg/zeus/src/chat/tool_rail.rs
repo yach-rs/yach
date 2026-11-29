@@ -1,16 +1,9 @@
 use agent_client_protocol::v1::schema::{ContentBlock, ToolCallContent};
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement as _, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    canvas, div, px,
+    AnyElement, App, ClickEvent, Div, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    Styled as _, Window, div, px,
 };
-use gpui_kit::base::Link;
-use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
-    button::ButtonVariants as _,
-    scroll::{Scrollbar, ScrollbarMode},
-    text::TextView,
-};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::ButtonVariants as _};
 
 use gpui_kit::assets::IconName;
 use {
@@ -19,9 +12,10 @@ use {
     crate::chat::transcript::element_key, crate::chat::transcript_rows::status_chip,
     crate::chat::transcript_rows::tool_kind_icon, crate::chat::transcript_rows::tool_kind_text,
     crate::chat::transcript_rows::tool_status, crate::chat::view_model::ToolCall,
-    crate::chat::view_model::ToolIdentity, crate::chat::view_model::code_block_markdown,
-    crate::chat::view_model::pretty_json, crate::components::Button, crate::components::Icon,
-    crate::components::rail::rail_section, crate::components::rail::rail_switch, crate::labels::chat as labels,
+    crate::chat::view_model::ToolIdentity, crate::chat::view_model::pretty_json, crate::components::Button,
+    crate::components::Icon, crate::components::markdown::code_block_markdown, crate::components::markdown::markdown,
+    crate::components::rail::rail_header, crate::components::rail::rail_section, crate::components::rail::rail_switch,
+    crate::components::rail::scroll_panel, crate::labels::chat as labels,
 };
 
 /// A click action on the supplemental panel.
@@ -37,17 +31,6 @@ pub(crate) struct PanelNav {
     pub(crate) scope: Option<AnyElement>,
     /// Who the panel is about, drawn in place of the title (a project's tile and name).
     pub(crate) identity: Option<AnyElement>,
-}
-
-pub(super) fn scroll_link(id: &'static str, label: &'static str, cx: &App) -> Link {
-    Link::new(id)
-        .accessibility_label(label)
-        .text_size(px(12.0))
-        .text_color(cx.theme().link)
-        .cursor_pointer()
-        .hover(|style| style.underline())
-        .focus_visible(|style| style.underline())
-        .child(label)
 }
 
 /// A switch between the two sides of a subagent panel.
@@ -68,31 +51,6 @@ pub(crate) struct SubagentSwitch {
     pub(crate) model: Option<String>,
     pub(crate) current: SubagentSide,
     pub(crate) on_switch: SubagentSwitchHandler,
-}
-
-/// A panel body's own scroll position and keyboard focus, kept across renders.
-struct PanelScroll {
-    handle: ScrollHandle,
-    focus: FocusHandle,
-}
-
-/// Page Up/Down and Ctrl+Home/End over a panel body; reports whether the key scrolled it.
-fn scroll_by_key(handle: &ScrollHandle, event: &KeyDownEvent, cx: &App) -> bool {
-    let mut offset = handle.offset();
-    let max = handle.max_offset().y;
-    let page = handle.bounds().size.height * 0.9;
-    let secondary = event.keystroke.modifiers.secondary(cx);
-    offset.y = match event.keystroke.key.as_str() {
-        "pagedown" => offset.y - page,
-        "pageup" => offset.y + page,
-        "end" if secondary => -max,
-        "home" if secondary => px(0.0),
-        _ => return false,
-    }
-    .max(-max)
-    .min(px(0.0));
-    handle.set_offset(offset);
-    true
 }
 
 /// The one supplemental panel frame: "Tool details" and an X on top, the tool's name, status and ID, the
@@ -131,7 +89,6 @@ pub(crate) fn render_panel(
     let actions = move |full: Option<(bool, PanelClick)>| {
         div()
             .flex()
-            .flex_none()
             .items_center()
             .gap_1()
             .children(full.map(|(expanded, toggle)| {
@@ -153,23 +110,16 @@ pub(crate) fn render_panel(
     match (&switch, tool) {
         // A subagent leads with who was delegated to and what for; the launching call is one quiet line.
         (Some(switch), Some(tool)) => {
-            header = header.child(
+            header = header.child(rail_header(
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
                     .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .min_w_0()
-                            .child(Icon::default().data(LUCIDE_BOT_SVG).text_color(muted))
-                            .child(ticket_heading(switch.agent_name.clone())),
-                    )
-                    .child(actions(nav.full)),
-            );
+                    .min_w_0()
+                    .child(Icon::default().data(LUCIDE_BOT_SVG).text_color(muted))
+                    .child(ticket_heading(switch.agent_name.clone())),
+                actions(nav.full),
+            ));
             if let Some(description) = &switch.description {
                 header = header.child(div().text_size(px(13.0)).child(description.clone()));
             }
@@ -200,23 +150,14 @@ pub(crate) fn render_panel(
                             .on_click(on_back),
                     )
                     .child(div().min_w_0().truncate().child(section_heading(detail))),
-                None => div()
-                    .flex()
-                    .items_center()
-                    .min_w_0()
-                    .child(nav.identity.unwrap_or_else(|| section_heading(title).into_any_element())),
+                None => div().flex().items_center().min_w_0().child(
+                    nav.identity
+                        .unwrap_or_else(|| section_heading(title).into_any_element()),
+                ),
             }
             .gap_2()
             .children(nav.scope.map(|scope| div().flex_none().child(scope)));
-            header = header.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(lead)
-                    .child(actions(nav.full)),
-            );
+            header = header.child(rail_header(lead, actions(nav.full)));
             if let Some(tool) = tool {
                 header = tool_identity_lines(header, tool, cx);
             }
@@ -252,109 +193,6 @@ pub(crate) fn render_panel(
         .child(header)
         .child(scroll_panel(title, body, window, cx))
         .into_any_element()
-}
-
-/// Owns scrolling for supplemental content, including panels that supply their own header.
-pub(super) fn scroll_panel(id: &'static str, body: AnyElement, window: &mut Window, cx: &mut App) -> AnyElement {
-    let scroll = window.use_keyed_state(ElementId::Name(id.into()), cx, |_, cx| PanelScroll {
-        handle: ScrollHandle::new(),
-        focus: cx.focus_handle().tab_stop(true),
-    });
-    let scroll = scroll.read(cx);
-    let (handle, focus) = (scroll.handle.clone(), scroll.focus.clone());
-    let click_focus = focus.clone();
-    let keys = handle.clone();
-    div()
-        .id(id)
-        .track_focus(&focus)
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_h_0()
-        .on_key_down(move |event, window, cx| {
-            if scroll_by_key(&keys, event, cx) {
-                window.refresh();
-                cx.stop_propagation();
-            }
-        })
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .relative()
-                .child(
-                    div()
-                        .id("chat-panel-viewport")
-                        .size_full()
-                        .overflow_y_scroll()
-                        .track_scroll(&handle)
-                        .pr(Scrollbar::width())
-                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                            if !click_focus.contains_focused(window, cx) {
-                                window.focus(&click_focus, cx);
-                            }
-                        })
-                        .child(body),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .child(Scrollbar::vertical(&handle).mode(ScrollbarMode::Always)),
-                ),
-        )
-        .child(panel_scroll_footer(handle, focus, cx))
-        .into_any_element()
-}
-
-fn scroll_edges(handle: &ScrollHandle) -> (bool, bool) {
-    let max = handle.max_offset().y;
-    let position = (-handle.offset().y).clamp(px(0.0), max);
-    (position > px(0.0), position < max)
-}
-
-fn panel_scroll_footer(handle: ScrollHandle, focus: FocusHandle, cx: &App) -> impl IntoElement {
-    let edges = scroll_edges(&handle);
-    let measured = handle.clone();
-    let measure = canvas(
-        move |_, window, cx| {
-            if scroll_edges(&measured) != edges {
-                let view = window.current_view();
-                cx.defer(move |cx| cx.notify(view));
-            }
-        },
-        |_, _, _, _| {},
-    )
-    .absolute()
-    .w_0()
-    .h_0();
-
-    let mut footer = div()
-        .relative()
-        .flex()
-        .flex_shrink_0()
-        .h(px(22.0))
-        .items_end()
-        .justify_end()
-        .gap_3()
-        .child(measure);
-    for (visible, bottom, id, label) in [
-        (edges.0, false, "rail-scroll-top", labels::SCROLL_TO_TOP),
-        (edges.1, true, "rail-scroll-bottom", labels::SCROLL_TO_BOTTOM),
-    ] {
-        if visible {
-            let handle = handle.clone();
-            let focus = focus.clone();
-            footer = footer.child(scroll_link(id, label, cx).on_activate(move |_, window, cx| {
-                let mut offset = handle.offset();
-                offset.y = if bottom { -handle.max_offset().y } else { px(0.0) };
-                handle.set_offset(offset);
-                window.focus(&focus, cx);
-                window.refresh();
-            }));
-        }
-    }
-    footer
 }
 
 /// A nested tool's details share the parent panel viewport.
@@ -472,20 +310,16 @@ pub(crate) fn render_tool_details(tool: &ToolCall, identity: &ToolIdentity, cx: 
     let mut rail: Div = div().flex().flex_col().gap_2();
 
     if let Some(input) = tool.input.as_ref().and_then(pretty_json) {
-        rail = rail
-            .child(section(labels::TOOL_INPUT))
-            .child(TextView::markdown(
-                element_key("tool-input", &identity.turn, identity.part_index),
-                code_block_markdown(Some("json"), &input),
-            ));
+        rail = rail.child(section(labels::TOOL_INPUT)).child(markdown(
+            element_key("tool-input", &identity.turn, identity.part_index),
+            code_block_markdown(Some("json"), &input),
+        ));
     }
     if let Some(output) = tool.output.as_ref().and_then(pretty_json) {
-        rail = rail
-            .child(section(labels::TOOL_OUTPUT))
-            .child(TextView::markdown(
-                element_key("tool-output", &identity.turn, identity.part_index),
-                code_block_markdown(Some("json"), &output),
-            ));
+        rail = rail.child(section(labels::TOOL_OUTPUT)).child(markdown(
+            element_key("tool-output", &identity.turn, identity.part_index),
+            code_block_markdown(Some("json"), &output),
+        ));
     }
     if !tool.locations.is_empty() {
         rail = rail.child(section(labels::TOOL_LOCATION));
@@ -513,28 +347,23 @@ pub(crate) fn render_tool_details(tool: &ToolCall, identity: &ToolIdentity, cx: 
                 let ContentBlock::Text(text) = &block.content else {
                     unreachable!()
                 };
-                rail.child(section(labels::TOOL_CONTENT))
-                    .child(TextView::markdown(
-                        content_id("tool-content", identity, index),
-                        code_block_markdown(Some("text"), &text.text),
-                    ))
+                rail.child(section(labels::TOOL_CONTENT)).child(markdown(
+                    content_id("tool-content", identity, index),
+                    code_block_markdown(Some("text"), &text.text),
+                ))
             }
             ToolCallContent::Diff(diff) => {
                 rail = rail.child(diff.path.to_string_lossy().into_owned());
                 if let Some(text) = &diff.old_text {
-                    rail = rail
-                        .child(section(labels::DIFF_OLD))
-                        .child(TextView::markdown(
-                            content_id("tool-diff-old", identity, index),
-                            code_block_markdown(Some("diff"), text),
-                        ));
-                }
-                rail = rail
-                    .child(section(labels::DIFF_NEW))
-                    .child(TextView::markdown(
-                        content_id("tool-diff-new", identity, index),
-                        code_block_markdown(Some("diff"), &diff.new_text),
+                    rail = rail.child(section(labels::DIFF_OLD)).child(markdown(
+                        content_id("tool-diff-old", identity, index),
+                        code_block_markdown(Some("diff"), text),
                     ));
+                }
+                rail = rail.child(section(labels::DIFF_NEW)).child(markdown(
+                    content_id("tool-diff-new", identity, index),
+                    code_block_markdown(Some("diff"), &diff.new_text),
+                ));
                 rail
             }
             ToolCallContent::Terminal(terminal) => rail
@@ -542,7 +371,7 @@ pub(crate) fn render_tool_details(tool: &ToolCall, identity: &ToolIdentity, cx: 
                 .child(mono_text(terminal.terminal_id.to_string())),
             other => {
                 if let Ok(text) = serde_json::to_string_pretty(other) {
-                    rail.child(TextView::markdown(
+                    rail.child(markdown(
                         content_id("tool-content-json", identity, index),
                         code_block_markdown(Some("json"), &text),
                     ))

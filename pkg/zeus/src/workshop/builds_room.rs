@@ -1,12 +1,8 @@
 //! The Workshop's named build library and direct editor.
 
-use gpui::{
-    AppContext as _, Context, Div, Entity, IntoElement as _, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div,
-};
+use gpui::{AppContext as _, Context, Div, Entity, ParentElement as _, Styled as _, Subscription, Window, div, px};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
-    button::ButtonVariants as _,
     input::{Input, InputState},
 };
 use uuid::Uuid;
@@ -15,8 +11,8 @@ use super::{WorkshopPage, data::WorkshopData};
 use crate::components::{Button, library};
 use crate::labels::builds as labels;
 use hades::workshop::{
-    BuildPayload, BuildStep, BuildValidationError, LinkWorkInput, ROOM_PAYLOAD_VERSION, RoomPayload, SaveBuildInput,
-    UnlinkWorkInput, WorkItemRow, WorkshopError, dispatch_save_build,
+    BuildPayload, BuildStep, BuildValidationError, DeleteBuildInput, LinkWorkInput, ROOM_PAYLOAD_VERSION, RoomPayload,
+    SaveBuildInput, UnlinkWorkInput, WorkItemRow, WorkshopError, dispatch_delete_build, dispatch_save_build,
 };
 
 #[derive(Default)]
@@ -181,6 +177,16 @@ impl WorkshopPage {
         cx.notify();
     }
 
+    /// Opens the build, unless it is already open with its edits, and puts the cursor in its name.
+    fn rename_build(&mut self, id: Uuid, payload: BuildPayload, window: &mut Window, cx: &mut Context<Self>) {
+        if self.builds.form.as_ref().and_then(|form| form.id) != Some(id) {
+            self.select_build(id, payload, window, cx);
+        }
+        if let Some(form) = &self.builds.form {
+            library::focus_name(&form.name, window, cx);
+        }
+    }
+
     fn add_build_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.builds.busy || self.builds.form.is_none() {
             return;
@@ -278,6 +284,56 @@ impl WorkshopPage {
                         page.builds.error = Some(BuildError {
                             field: ErrorField::General,
                             message: labels::SAVE_FAILED.to_owned(),
+                        })
+                    }
+                }
+                page.refresh_floor_after_write(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Deletes a build after detaching it from its projects; its open form closes.
+    fn remove_build(&mut self, work_item_id: Uuid, cx: &mut Context<Self>) {
+        if self.builds.busy {
+            return;
+        }
+        let Some(domains) = self.data.domains.clone() else {
+            return;
+        };
+        self.builds.busy = true;
+        self.builds.error = None;
+        let requests = domains.requests.clone();
+        let task = domains
+            .runtime
+            .spawn(async move { dispatch_delete_build(&requests, DeleteBuildInput { work_item_id }).await });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |page, cx| {
+                page.builds.busy = false;
+                match result {
+                    Ok(Ok(_)) => {
+                        if page
+                            .builds
+                            .form
+                            .as_ref()
+                            .is_some_and(|form| form.id == Some(work_item_id))
+                        {
+                            page.builds.form = None;
+                        }
+                    }
+                    Ok(Err(error)) => {
+                        page.builds.error = Some(BuildError {
+                            field: ErrorField::General,
+                            message: error.to_string(),
+                        })
+                    }
+                    Err(_) => {
+                        page.builds.error = Some(BuildError {
+                            field: ErrorField::General,
+                            message: labels::REMOVE_FAILED.to_owned(),
                         })
                     }
                 }
@@ -392,7 +448,13 @@ pub(super) fn render(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div
     };
     let query = search.read(cx).value().trim().to_lowercase();
     let mut rows = div().flex().flex_col();
-    let mut cards = library::Cards::default();
+    let mut cards = page.library_cards();
+    cards.drafting(
+        page.builds
+            .form
+            .as_ref()
+            .is_some_and(|form| form.id.is_none()),
+    );
     match &data.builds {
         Err(()) => rows = rows.child(library::list_note(labels::LOAD_FAILED, cx)),
         Ok(items) => {
@@ -405,6 +467,11 @@ pub(super) fn render(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div
                     continue;
                 };
                 let meta = linked_label(&item.id, data);
+                let badge = if meta == labels::NOT_LINKED {
+                    library::pill(crate::labels::workshop::CARD_LOCAL, library::PillTone::Blue, cx)
+                } else {
+                    library::pill(crate::labels::workshop::CARD_LINKED, library::PillTone::Cyan, cx)
+                };
                 if !payload.name.to_lowercase().contains(&query) && !meta.to_lowercase().contains(&query) {
                     cards.hidden(item.id.clone());
                     continue;
@@ -416,27 +483,30 @@ pub(super) fn render(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div
                     .form
                     .as_ref()
                     .is_some_and(|form| form.id == Some(id));
+                let (renamed, target, removed) = (payload.clone(), cx.weak_entity(), cx.weak_entity());
+                let remove = library::ItemAction::offered(move |_, cx| {
+                    let _ = removed.update(cx, |page, cx| page.remove_build(id, cx));
+                });
+                let rename = library::ItemAction::offered(move |window, cx| {
+                    let _ = target.update(cx, |page, cx| page.rename_build(id, renamed.clone(), window, cx));
+                });
                 cards.push(
                     item.id.clone(),
                     payload.name.clone(),
-                    library::card(
+                    library::workshop_card(
                         gpui::ElementId::Name(item.id.clone().into()),
-                        div()
-                            .truncate()
-                            .child(payload.name.clone())
-                            .into_any_element(),
+                        payload.name.clone(),
                         meta,
                         selected,
-                        None,
+                        badge,
                         (
-                            gpui_kit::component::IconName::FileText,
-                            item.created_at.checked_mul(1000),
+                            library::CardIcon::Glyph(gpui_kit::component::IconName::SquareTerminal),
+                            super::rooms::revision_date(item),
                         ),
                         cx,
-                    )
-                    .on_click(
-                        cx.listener(move |page, _, window, cx| page.select_build(id, payload.clone(), window, cx)),
                     ),
+                    cx.listener(move |page, _, window, cx| page.select_build(id, payload.clone(), window, cx)),
+                    library::CardMenu::new(rename, remove),
                 );
             }
             if items.is_empty() {
@@ -446,13 +516,19 @@ pub(super) fn render(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div
             }
         }
     }
-    let rows = page.render_library_cards(cards, rows, cx);
+    let actions = page
+        .builds
+        .form
+        .as_ref()
+        .and_then(|form| form.id)
+        .and_then(|id| cards.actions(&id.to_string()));
+    let rows = cards.render(rows, cx);
     let new = library::new_button("build-new", labels::NEW)
         .disabled(page.builds.busy)
         .on_click(cx.listener(|page, _, window, cx| page.new_build(window, cx)));
     let editor = match &page.builds.form {
-        Some(form) => editor(page, data, form, cx),
-        None => library::panel().child(library::muted(labels::SELECT, cx)),
+        Some(form) => editor(page, data, form, actions, cx),
+        None => library::empty_detail(labels::SELECT, cx),
     };
     library::frame(
         library::sidebar("builds-rail", labels::BUILDS, new, search, rows, cx),
@@ -461,11 +537,17 @@ pub(super) fn render(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div
     )
 }
 
-fn editor(page: &WorkshopPage, data: &WorkshopData, form: &BuildForm, cx: &mut Context<WorkshopPage>) -> Div {
+fn editor(
+    page: &WorkshopPage,
+    data: &WorkshopData,
+    form: &BuildForm,
+    actions: Option<library::ItemActions>,
+    cx: &mut Context<WorkshopPage>,
+) -> library::Detail {
     let mut steps = div()
         .flex()
         .flex_col()
-        .gap_4()
+        .gap(px(28.0))
         .children(error_at(page, ErrorField::Steps, cx));
     for (index, step) in form.steps.iter().enumerate() {
         let controls = div()
@@ -492,42 +574,37 @@ fn editor(page: &WorkshopPage, data: &WorkshopData, form: &BuildForm, cx: &mut C
                     .on_click(cx.listener(move |page, _, _, cx| page.move_build_step(index, Some(index + 1), cx))),
             )
             .child(
-                Button::new(("build-remove", index))
-                    .label(labels::REMOVE)
-                    .outline()
-                    .small()
+                library::remove_button(("build-remove", index))
                     .disabled(page.builds.busy)
                     .on_click(cx.listener(move |page, _, _, cx| page.move_build_step(index, None, cx))),
             );
-        steps = steps.child(
+        // Each step is its own section: its number on the rule with its order controls, its fields two by two.
+        let pair = |left: Div, right: Div| {
             div()
                 .flex()
-                .flex_col()
-                .gap_2()
-                .child(library::heading(labels::step(index + 1), Some(controls)))
-                .child(text_field(
+                .gap_3()
+                .child(div().flex_1().min_w_0().child(left))
+                .child(div().flex_1().min_w_0().child(right))
+        };
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(pair(
+                text_field(
                     labels::INTERPRETER,
                     &step.interpreter,
                     ErrorField::Interpreter,
                     page,
                     cx,
-                ))
-                .child(text_field(
-                    labels::COMMAND,
-                    &step.command,
-                    ErrorField::Command,
-                    page,
-                    cx,
-                ))
-                .child(text_field(labels::CWD, &step.cwd, ErrorField::Cwd, page, cx))
-                .child(text_field(
-                    labels::TIMEOUT,
-                    &step.timeout,
-                    ErrorField::Timeout,
-                    page,
-                    cx,
-                )),
-        );
+                ),
+                text_field(labels::COMMAND, &step.command, ErrorField::Command, page, cx),
+            ))
+            .child(pair(
+                text_field(labels::CWD, &step.cwd, ErrorField::Cwd, page, cx),
+                text_field(labels::TIMEOUT, &step.timeout, ErrorField::Timeout, page, cx),
+            ));
+        steps = steps.child(library::section(labels::step(index + 1), Some(controls), body, cx));
     }
     let add = Button::new("build-add-step")
         .label(labels::ADD_STEP)
@@ -535,79 +612,95 @@ fn editor(page: &WorkshopPage, data: &WorkshopData, form: &BuildForm, cx: &mut C
         .small()
         .disabled(page.builds.busy)
         .on_click(cx.listener(|page, _, window, cx| page.add_build_step(window, cx)));
+    // The step sections follow a heading-only Steps rule whose right end holds Add step.
     let fields = div()
         .flex()
         .flex_col()
-        .gap_4()
-        .child(library::heading(labels::BUILDS, None))
+        .gap(px(28.0))
         .children(error_at(page, ErrorField::General, cx))
-        .child(text_field(labels::NAME, &form.name, ErrorField::Name, page, cx))
-        .child(library::section(labels::STEPS, Some(div().child(add)), steps))
-        .children(project_links(page, data, form, cx));
-    let cancel = Button::new("build-cancel")
+        .children(error_at(page, ErrorField::Name, cx))
+        .child(library::section(labels::STEPS, Some(add), steps, cx));
+    let cancel = library::cancel_button("build-cancel")
         .label(labels::CANCEL)
-        .outline()
         .disabled(page.builds.busy)
         .on_click(cx.listener(|page, _, _, cx| {
             page.builds.form = None;
             page.builds.error = None;
             cx.notify();
         }));
-    let save = Button::new("build-save")
+    let save = library::save_button("build-save")
         .label(labels::SAVE)
-        .primary()
         .disabled(page.builds.busy)
         .on_click(cx.listener(|page, _, _, cx| page.save_build(cx)));
-    library::panel()
-        .flex_1()
-        .min_h_0()
-        .min_w_0()
-        .child(library::detail("build-editor", fields))
-        .child(library::footer(cx).child(cancel).child(save))
+    let mut footer = library::DetailFooter::new(cancel, save);
+    if let Some(id) = form.id {
+        let item = id.to_string();
+        footer = page.projects_footer(footer, super::link_choices(data, &item, |_| true), page.builds.busy, cx);
+    }
+    let header = build_header(data, form, actions, cx);
+    library::detail("build-editor", header, library::panel().child(fields), footer, cx)
 }
 
-fn project_links(
-    page: &WorkshopPage,
+/// The open build's header, from the same values as its card; a new build is a draft with no menu yet.
+fn build_header(
     data: &WorkshopData,
     form: &BuildForm,
+    actions: Option<library::ItemActions>,
     cx: &mut Context<WorkshopPage>,
-) -> Option<Div> {
-    let id = form.id?;
-    let item = data
-        .builds
-        .as_ref()
-        .ok()?
-        .iter()
-        .find(|item| item.id == id.to_string())?;
-    let mut projects = div().flex().flex_col().gap_2();
-    if data.projects.is_empty() {
-        projects = projects.child(labels::NO_PROJECTS);
-    }
-    for (index, project) in data.projects.iter().enumerate() {
-        let link = data
-            .links
+) -> library::DetailHeader {
+    let icon = library::CardIcon::Glyph(gpui_kit::component::IconName::SquareTerminal);
+    let saved = form.id.and_then(|id| {
+        let item = data
+            .builds
+            .as_ref()
+            .ok()?
             .iter()
-            .find(|link| !link.detached && link.work_item_id == item.id && link.project_id == project.id);
-        let link_id = link.and_then(|link| Uuid::parse_str(&link.id).ok());
-        let project_id = project.id.clone();
-        let revision = item.current_revision;
-        projects = projects.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(project.name.clone())
-                .child(
-                    Button::new(("build-project", index))
-                        .label(if link.is_some() { labels::UNLINK } else { labels::APPLY })
-                        .outline()
-                        .small()
-                        .disabled(page.builds.busy || (link.is_some() && link_id.is_none()))
-                        .on_click(cx.listener(move |page, _, _, cx| {
-                            page.change_build_link(id, revision, project_id.clone(), link_id, cx)
-                        })),
-                ),
-        );
+            .find(|item| item.id == id.to_string())?;
+        Some((current(item)?.name.clone(), linked_label(&item.id, data)))
+    });
+    let (Some((name, meta)), Some(actions)) = (saved, actions) else {
+        return library::DetailHeader::new(icon, labels::NEW, crate::labels::workshop::LIBRARY_NOT_SAVED)
+            .pill(library::pill(
+                crate::labels::workshop::LIBRARY_DRAFT,
+                library::PillTone::Yellow,
+                cx,
+            ))
+            .name(&form.name);
+    };
+    let pill = if meta == labels::NOT_LINKED {
+        library::pill(crate::labels::workshop::CARD_LOCAL, library::PillTone::Blue, cx)
+    } else {
+        library::pill(crate::labels::workshop::CARD_LINKED, library::PillTone::Cyan, cx)
+    };
+    library::DetailHeader::new(icon, name, meta)
+        .pill(pill)
+        .actions(actions)
+        .name(&form.name)
+}
+
+impl WorkshopPage {
+    /// Links the open build to a project, or removes its link.
+    pub(super) fn toggle_build_project(&mut self, project: String, on: bool, cx: &mut Context<Self>) {
+        let Some(id) = self.builds.form.as_ref().and_then(|form| form.id) else {
+            return;
+        };
+        let Some(data) = self.data.data.as_ref().and_then(|data| data.as_ref().ok()) else {
+            return;
+        };
+        let item = id.to_string();
+        let Some(revision) = data
+            .builds
+            .as_ref()
+            .ok()
+            .and_then(|items| items.iter().find(|candidate| candidate.id == item))
+            .map(|item| item.current_revision)
+        else {
+            return;
+        };
+        let link = super::active_link(data, &item, &project).and_then(|link| Uuid::parse_str(&link.id).ok());
+        if on == link.is_some() {
+            return;
+        }
+        self.change_build_link(id, revision, project, link, cx);
     }
-    Some(library::section(labels::PROJECTS, None, projects))
 }

@@ -17,10 +17,11 @@ mod write_review;
 
 pub use domain::{ReviewDomain, ReviewSudoService};
 pub use messages::{
-    CreateReviewAsUserInput, DecideFindingAsUserInput, FinalizeReviewAsUserInput, FindingDecidedOutput,
-    ListReviewSchemasInput, ListReviewsInput, ReadReviewInput, ReviewBroadcast, ReviewCreatedOutput,
-    ReviewFinalizedOutput, SaveReviewSchemaInput, dispatch_list_review_schemas, dispatch_list_reviews,
-    dispatch_read_review, dispatch_save_review_schema, review_operation_descriptors_with_root_error,
+    CreateReviewAsUserInput, DecideFindingAsUserInput, DeleteReviewSchemaInput, FinalizeReviewAsUserInput,
+    FindingDecidedOutput, ListReviewSchemasInput, ListReviewsInput, ReadReviewInput, ReviewBroadcast,
+    ReviewCreatedOutput, ReviewFinalizedOutput, SaveReviewSchemaInput, dispatch_delete_review_schema,
+    dispatch_list_review_schemas, dispatch_list_reviews, dispatch_read_review, dispatch_save_review_schema,
+    review_operation_descriptors_with_root_error,
 };
 pub use types::{
     AdoptedReviewTask, Decision, DecisionKind, EffectiveState, Finding, FindingDetail, FindingDraft, FindingId, Review,

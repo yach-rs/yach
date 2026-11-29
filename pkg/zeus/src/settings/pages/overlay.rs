@@ -7,17 +7,14 @@ use gpui::{
     AnyElement, AnyView, App, Context, Entity, FocusHandle, IntoElement, Render, ScrollAnchor, ScrollHandle, Window,
     div, px,
 };
-use gpui_kit::component::{ActiveTheme, FocusTrapElement as _, Selectable as _, button::ButtonVariants as _};
-use tokio::{
-    runtime::Handle,
-    sync::{broadcast, watch},
+use gpui_kit::component::{
+    ActiveTheme, FocusTrapElement as _, Icon, IconName, Selectable as _, button::ButtonVariants as _,
 };
+use tokio::{runtime::Handle, sync::watch};
 
 use aves::bus::BusRpcContext;
 
 use hades::app::YachBackend;
-use hades::enclave::EnclaveCredentialService;
-use hades::publishing::PublishingSudoService;
 use hades::utils::credentials::{CredentialOwner, CredentialSupplyState};
 use {
     crate::application::theme::page_heading, crate::application::theme::section_heading, crate::components::Button,
@@ -35,11 +32,9 @@ type CloseHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 type BoxedCloseHandler = Box<dyn Fn(&mut Window, &mut App)>;
 
 /// Visual order of the sections. Desktop has no section of its own: Notifications shows it.
-pub(super) const ORDER: [Area; 8] = [
+pub(super) const ORDER: [Area; 6] = [
     super::flow::AREA,
     Area::Discuss,
-    super::knowledge::AREA,
-    Area::Identity,
     super::terminal::AREA,
     super::appearance::AREA,
     super::notifications::AREA,
@@ -57,9 +52,9 @@ pub(crate) struct ApplicationSettings {
     close: CloseHandler,
     focus_handle: FocusHandle,
     scroll_handle: ScrollHandle,
-    anchors: [ScrollAnchor; 9],
-    expanded: [bool; 9],
-    areas: [AnyView; 9],
+    anchors: [ScrollAnchor; 7],
+    expanded: [bool; 7],
+    areas: [AnyView; 7],
 }
 
 impl ApplicationSettings {
@@ -67,7 +62,7 @@ impl ApplicationSettings {
     pub(crate) fn new(
         cx: &mut Context<Self>,
         close: impl Fn(&mut Window, &mut App) + 'static,
-        areas: [AreaView; 9],
+        areas: [AreaView; 7],
     ) -> Self {
         let focus_handle = cx.focus_handle();
         let scroll_handle = ScrollHandle::default();
@@ -77,7 +72,7 @@ impl ApplicationSettings {
             focus_handle,
             anchors: std::array::from_fn(|_| ScrollAnchor::for_handle(scroll_handle.clone())),
             scroll_handle,
-            expanded: [false; 9],
+            expanded: [false; 7],
             areas,
         }
     }
@@ -85,11 +80,6 @@ impl ApplicationSettings {
     /// Focuses the sheet after the overlay coordinator opens or resumes it.
     pub(crate) fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
-    }
-
-    /// Reveal the existing identity and machines section.
-    pub(crate) fn show_machines(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.jump_to(Area::Identity, window, cx);
     }
 
     fn toggle_section(&mut self, area: Area, cx: &mut Context<Self>) {
@@ -111,8 +101,20 @@ impl ApplicationSettings {
         let desktop = (area == super::notifications::AREA).then(|| self.areas[super::desktop::AREA.index()].clone());
         let header = Button::new(area.id())
             .ghost()
-            .child(section_heading(area.title()))
-            .dropdown_caret(true)
+            .accessibility_label(area.title())
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(section_heading(area.title()))
+                    .child(Icon::new(if expanded {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })),
+            )
             .selected(expanded)
             .toggled(expanded)
             .rounded(px(2.0))
@@ -153,18 +155,14 @@ impl ApplicationSettings {
 }
 
 pub(crate) struct SettingsInputs {
-    pub(crate) domains: crate::application::shell::services::DomainServices,
     pub(crate) runtime: Handle,
     pub(crate) application: Arc<YachBackend>,
     pub(crate) notifications: watch::Receiver<bool>,
     pub(crate) notification_routes: watch::Receiver<NotificationRouteSettings>,
     pub(crate) appearance: watch::Receiver<AppearanceSettings>,
     pub(crate) data_dir: PathBuf,
-    pub(crate) broadcasts: broadcast::Receiver<hades::utils::events::YachBroadcast>,
     pub(crate) credential_owner: Arc<CredentialOwner>,
     pub(crate) credential_service: Arc<dyn tyto::MessagingRuntimeService>,
-    pub(crate) enclave_credentials: Arc<dyn EnclaveCredentialService>,
-    pub(crate) publishing: Arc<dyn PublishingSudoService>,
     pub(crate) credential_supply: CredentialSupplyState,
     pub(crate) close: BoxedCloseHandler,
 }
@@ -202,12 +200,10 @@ impl Render for ApplicationSettings {
             .flex()
             .flex_row()
             .justify_center()
-            .items_start()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll_handle)
             .bg(cx.theme().background)
             .child(
                 div()
+                    .h_full()
                     .w_full()
                     .max_w(px(1000.0))
                     .flex()
@@ -217,6 +213,7 @@ impl Render for ApplicationSettings {
                         div()
                             .flex()
                             .flex_row()
+                            .flex_none()
                             .items_center()
                             .justify_between()
                             .mb(px(24.0))
@@ -231,20 +228,29 @@ impl Render for ApplicationSettings {
                         div()
                             .flex()
                             .flex_row()
+                            .flex_none()
                             .flex_wrap()
                             .gap(px(8.0))
                             .mb(px(28.0))
                             .children(navigation),
                     )
-                    .children(sections)
                     .child(
-                        div().flex().justify_center().pt(px(16.0)).child(
-                            gpui::svg()
-                                .data(bird)
-                                .w(px(28.0))
-                                .h(px(28.0))
-                                .text_color(cx.theme().foreground),
-                        ),
+                        div()
+                            .id("settings-sections")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll_handle)
+                            .children(sections)
+                            .child(
+                                div().flex().justify_center().pt(px(16.0)).child(
+                                    gpui::svg()
+                                        .data(bird)
+                                        .w(px(28.0))
+                                        .h(px(28.0))
+                                        .text_color(cx.theme().foreground),
+                                ),
+                            ),
                     ),
             )
             .role(gpui::Role::Dialog)
@@ -295,7 +301,7 @@ fn build(
     notification_writer: impl Fn(bool) -> SaveFuture + Send + Sync + 'static,
     context: BusRpcContext,
     scroll_handle: ScrollHandle,
-) -> ([AreaView; 9], BoxedCloseHandler) {
+) -> ([AreaView; 7], BoxedCloseHandler) {
     let accounts = super::accounts::view(
         cx,
         &inputs.runtime,
@@ -303,12 +309,9 @@ fn build(
         super::accounts::AccountsServices {
             owner: inputs.credential_owner,
             service: inputs.credential_service,
-            enclave_credentials: inputs.enclave_credentials,
-            publishing: inputs.publishing,
         },
         inputs.credential_supply,
         [
-            ScrollAnchor::for_handle(scroll_handle.clone()),
             ScrollAnchor::for_handle(scroll_handle.clone()),
             ScrollAnchor::for_handle(scroll_handle.clone()),
         ],
@@ -321,12 +324,16 @@ fn build(
             inputs.notifications,
             notification_writer,
         ),
-        super::flow::view(cx, &inputs.runtime, context.clone(), &inputs.data_dir),
+        super::flow::view(
+            cx,
+            &inputs.runtime,
+            context.clone(),
+            &inputs.data_dir,
+            &inputs.application,
+        ),
         super::appearance::view(cx, &inputs.runtime, context.clone(), inputs.appearance),
-        super::knowledge::view(cx, &inputs.runtime, context.clone(), inputs.data_dir, inputs.broadcasts),
         super::discuss::view(cx, &inputs.runtime, context.clone()),
         accounts.into(),
-        super::machine_name::view(cx, inputs.domains),
         super::terminal::view(cx, &inputs.runtime, context.clone()),
         super::notifications::view(cx, &inputs.runtime, context.clone(), inputs.notification_routes),
     ];

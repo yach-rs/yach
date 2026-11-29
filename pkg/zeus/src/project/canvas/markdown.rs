@@ -7,8 +7,9 @@ use gpui::{
     AnyElement, Context, ImageSource, IntoElement as _, ParentElement as _, RenderImage, Styled as _, Window, div, img,
     swap_rgba_pa_to_bgra,
 };
+use gpui_kit::base::text::TextView;
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::text::{MarkdownNode, TextView, markdown_ast};
+use gpui_kit::component::text::{MarkdownNode, markdown_ast};
 use image::{Frame, RgbaImage};
 use merman::{
     MermaidEngine, OperationControl, ParseOptions, ParsedDiagramRender, RenderRequest, Renderer,
@@ -50,7 +51,8 @@ pub(super) fn render_markdown(
     let width = width.max(1);
     let weak = cx.weak_entity();
     let cache = state.mermaid.clone();
-    TextView::markdown(id, text)
+    // The shared styling, keeping the canvas's own rules: links are text and images are inert.
+    let view = TextView::markdown(id, text)
         .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
         .link(|_, _| None)
         .markdown_block_parser(|node, context| {
@@ -119,8 +121,8 @@ pub(super) fn render_markdown(
                     div().child(labels::MERMAID_PENDING).into_any_element()
                 }
             }
-        })
-        .into_any_element()
+        });
+    crate::components::markdown::styled(view, None)
 }
 
 #[expect(
@@ -263,8 +265,46 @@ fn vet_mermaid(parsed: &ParsedDiagramRender) -> Result<(), MermaidFailure> {
     if chart.nodes.len() > 256 || chart.edges.len() > 512 {
         return Err(MermaidFailure::Bound);
     }
-    let model = serde_json::to_value(chart).map_err(|_| MermaidFailure::Parse)?;
-    if !chart.vertex_calls.is_empty() || has_forbidden_construct(&model) {
+    // Merman also records ordinary edge endpoints in vertex_calls; the list itself is not a callback flag.
+    if !chart.class_defs.is_empty()
+        || !chart.tooltips.is_empty()
+        || chart.vertex_calls.iter().any(|value| value == "clickable")
+        || chart.edge_defaults.as_ref().is_some_and(|defaults| {
+            !defaults.style.is_empty()
+                || defaults
+                    .interpolate
+                    .as_ref()
+                    .is_some_and(|value| !value.is_empty())
+        })
+        || chart.nodes.iter().any(|node| {
+            !node.styles.is_empty()
+                || node.classes.iter().any(|value| value == "clickable")
+                || node.link.as_ref().is_some_and(|value| !value.is_empty())
+                || node
+                    .link_target
+                    .as_ref()
+                    .is_some_and(|value| !value.is_empty())
+                || node.img.as_ref().is_some_and(|value| !value.is_empty())
+                || node.have_callback
+        })
+        || chart.edges.iter().any(|edge| {
+            !edge.style.is_empty()
+                || edge.classes.iter().any(|value| value == "clickable")
+                || edge
+                    .interpolate
+                    .as_ref()
+                    .is_some_and(|value| !value.is_empty())
+        })
+        || chart.subgraphs.iter().any(|subgraph| {
+            !subgraph.styles.is_empty()
+                || subgraph.classes.iter().any(|value| value == "clickable")
+                || subgraph.nodes.iter().any(|value| value == "clickable")
+                || subgraph
+                    .metadata
+                    .as_ref()
+                    .is_some_and(has_forbidden_construct)
+        })
+    {
         return Err(MermaidFailure::Construct);
     }
     Ok(())
@@ -429,7 +469,7 @@ mod tests {
 
     #[test]
     fn renders_simple_graph_with_bundled_fonts() {
-        assert!(rasterize_mermaid("graph LR\nA-->B", &theme(), 400, &fonts()).is_ok());
+        rasterize_mermaid("graph LR\nA-->B", &theme(), 400, &fonts()).unwrap();
     }
 
     #[test]

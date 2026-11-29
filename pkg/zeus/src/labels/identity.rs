@@ -1,6 +1,5 @@
 //! Identity & machines settings text: root custody, unlock mechanisms and certified keys.
 
-pub(crate) const AREA_TITLE: &str = "Machines";
 pub(crate) const LOADING: &str = "Loading identity…";
 pub(crate) const UNAVAILABLE: &str = "Identity status is unavailable on this machine. Nothing shown here is current.";
 pub(crate) const LOAD_FAILED: &str = "Retry to read the current identity state.";

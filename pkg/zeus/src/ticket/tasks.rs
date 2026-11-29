@@ -7,24 +7,28 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, canvas, div, px,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, scroll::ScrollableElement as _, tooltip::Tooltip,
+    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, button::ButtonVariants as _,
+    scroll::ScrollableElement as _, tooltip::Tooltip,
 };
 
 use crate::application::theme;
 use crate::components::Button;
 use crate::components::diagram_layout::{self, NodeSize, Placement};
+use crate::components::layout::section_header_meta;
+use crate::components::markdown::markdown;
 use crate::components::marks;
-use crate::components::marks::legend_entry;
+use crate::components::rail::{RailRow, rail_section};
 use crate::components::task_workbooks::{TaskWorkbookChoices, task_workbook_ids, workbook_labels};
-use crate::labels::status_bar as status_labels;
 use crate::labels::tasks as labels;
+use crate::labels::tickets_ui as ticket_labels;
 use hades::project::WorkbookLevel;
 use hades::project::canvas::CanvasSurface;
 use hades::tasks::{StageTask, StageTasks, TaskFieldKind, TaskId, TaskKind, TaskProgress};
 use serde_json::Value;
 
 pub(crate) type OnSelectTask = Rc<dyn Fn(TaskId, &mut Window, &mut App)>;
-pub(crate) type OnOpenTasks = Rc<dyn Fn(&mut Window, &mut App)>;
+/// Returns the sidebar from a task's detail to its task list.
+pub(crate) type OnBack = Rc<dyn Fn(&mut Window, &mut App)>;
 /// Replaces a task's field values; the task graph uses it to change which workbooks a task names.
 pub(crate) type OnSetPayload = Rc<dyn Fn(TaskId, BTreeMap<String, Value>, &mut Window, &mut App)>;
 
@@ -32,6 +36,8 @@ pub(crate) struct TaskGraph {
     tasks: Option<StageTasks>,
     selected: Option<TaskId>,
     workbooks: TaskWorkbookChoices,
+    /// The sidebar shows the selected task's detail in place of its list.
+    opened: bool,
 }
 
 impl TaskGraph {
@@ -40,6 +46,7 @@ impl TaskGraph {
             tasks: None,
             selected: None,
             workbooks: TaskWorkbookChoices::default(),
+            opened: false,
         }
     }
 
@@ -54,6 +61,9 @@ impl TaskGraph {
                 .filter(|id| stage.tasks.iter().any(|task| task.id == *id))
                 .or_else(|| stage.tasks.first().map(|task| task.id))
         });
+        if tasks.is_none() {
+            self.opened = false;
+        }
         self.tasks = tasks;
     }
 
@@ -67,11 +77,18 @@ impl TaskGraph {
         }
     }
 
+    /// Shows the selected task's detail in the sidebar, or returns to the list.
+    pub(crate) fn open(&mut self, opened: bool) {
+        self.opened = opened;
+    }
+
+    /// The stage's tasks under one section heading. The page draws the dependency graph with the selected task's
+    /// detail under it; the sidebar lists the tasks as rows indented by dependency, a row opening its detail.
     pub(crate) fn render(
         &self,
         surface: CanvasSurface,
         on_select: OnSelectTask,
-        on_open: OnOpenTasks,
+        on_back: OnBack,
         on_payload: OnSetPayload,
         cx: &App,
     ) -> Option<AnyElement> {
@@ -79,62 +96,100 @@ impl TaskGraph {
             .tasks
             .as_ref()
             .filter(|stage| !stage.tasks.is_empty())?;
-        let vertical = surface == CanvasSurface::Flyover;
         let done = stage
             .tasks
             .iter()
             .filter(|task| task.progress == TaskProgress::Completed)
             .count();
-        let theme = cx.theme();
-        let graph = graph(stage, self.selected, vertical, &self.workbooks, on_select, cx);
-        let details = self
+        let summary = labels::completed_summary(done, stage.tasks.len());
+        let selected = self
             .selected
-            .and_then(|id| stage.tasks.iter().find(|task| task.id == id))
-            .map(|task| detail(stage, task, vertical, &self.workbooks, on_payload, cx));
-        // Side by side, the graph takes the room left and scrolls; the details keep a fixed, wrapping column.
-        let mut body = div().w_full().flex().gap_4();
-        if vertical {
-            body = body.flex_col();
+            .and_then(|id| stage.tasks.iter().find(|task| task.id == id));
+        if surface == CanvasSurface::Flyover {
+            let mut section = div()
+                .flex()
+                .flex_col()
+                .child(rail_section(labels::tasks_heading(&summary), cx));
+            section = match selected.filter(|_| self.opened) {
+                Some(task) => section
+                    .child(
+                        Button::new("task-detail-back")
+                            .ghost()
+                            .small()
+                            .label(ticket_labels::BACK_TO_TASKS)
+                            .on_click(move |_, window, cx| on_back(window, cx)),
+                    )
+                    .child(detail(stage, task, &self.workbooks, on_payload, cx)),
+                None => section.child(rows(stage, on_select, cx)),
+            };
+            return Some(section.into_any_element());
         }
-        body = body.child(graph).children(details);
-        if vertical {
-            body = body.child(
-                div()
-                    .id("task-open-ticket")
-                    .cursor_pointer()
-                    .text_color(theme.colors.info)
-                    .child(labels::OPEN_TASKS_ON_TICKET)
-                    .on_click(move |_, window, cx| on_open(window, cx)),
-            );
-        }
+        let graph = graph(stage, self.selected, false, &self.workbooks, on_select, cx);
         Some(
             div()
                 .flex()
                 .flex_col()
                 .gap_3()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(theme::section_heading(labels::TASKS))
-                        .child(
-                            div()
-                                .text_color(theme.muted_foreground)
-                                .child(labels::completed_summary(done, stage.tasks.len())),
-                        ),
-                )
-                .child(legend(cx))
-                .child(body)
+                .child(section_header_meta(labels::TASKS, summary, cx))
+                .child(graph)
+                .children(selected.map(|task| {
+                    detail(stage, task, &self.workbooks, on_payload, cx)
+                        .border_1()
+                        .rounded(px(4.0))
+                }))
                 .into_any_element(),
         )
     }
 }
 
+/// The sidebar's task list: one rail row per task, indented by how many dependencies stand before it.
+fn rows(stage: &StageTasks, on_select: OnSelectTask, cx: &App) -> Div {
+    let mut depth: HashMap<TaskId, usize> = HashMap::new();
+    // Repeated passes settle each task's depth one dependency at a time; a cycle simply stops deepening.
+    for _ in 0..stage.tasks.len() {
+        for task in &stage.tasks {
+            let deepest = stage
+                .dependencies
+                .iter()
+                .filter(|edge| edge.task_id == task.id && edge.depends_on != task.id)
+                .filter_map(|edge| depth.get(&edge.depends_on).map(|depth| depth + 1))
+                .max()
+                .unwrap_or(0);
+            depth.insert(task.id, deepest.min(stage.tasks.len()));
+        }
+    }
+    let mut ordered: Vec<_> = stage.tasks.iter().enumerate().collect();
+    ordered.sort_by_key(|(index, task)| (depth.get(&task.id).copied().unwrap_or(0), *index));
+    let mut list = div().flex().flex_col();
+    for (_, task) in ordered {
+        let id = task.id;
+        let indent = depth.get(&id).copied().unwrap_or(0).min(6) as f32 * 16.0;
+        let owner = task
+            .payload
+            .get("owner")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let on_select = on_select.clone();
+        list = list.child(
+            div().pl(px(indent)).child(
+                RailRow::new(id.0.to_string(), task.title.clone())
+                    .mark(marks::task_mark_state(task.progress))
+                    .meta(owner)
+                    .opens()
+                    .render(cx)
+                    .on_click(move |_, window, cx| on_select(id, window, cx)),
+            ),
+        );
+    }
+    list
+}
+
 const NODE_WIDTH: f32 = 224.0;
 /// Room for a two-line title over one status line.
 const NODE_HEIGHT: f32 = 76.0;
-const DETAIL_WIDTH: f32 = 480.0;
+/// The label column of a task's field rows.
+const FIELD_LABEL_WIDTH: f32 = 120.0;
 /// The clear space layout-rs keeps around each card, applied on every side.
 const NODE_GAP: f32 = 12.0;
 /// The clear space between layers, on each side of a card along the flow.
@@ -151,11 +206,19 @@ fn graph(
 ) -> AnyElement {
     let connected = connected(stage);
     let placement = place(stage, &connected, vertical);
+    // The drawing always reaches past its furthest card, so a scrolling graph never clips a card's edge.
+    let (width, height) = placement
+        .cards
+        .iter()
+        .flatten()
+        .fold((placement.width, placement.height), |(width, height), (x, y)| {
+            (width.max(x + NODE_WIDTH + 1.0), height.max(y + NODE_HEIGHT + 1.0))
+        });
     let mut drawing = div()
         .relative()
         .flex_shrink_0()
-        .w(px(placement.width))
-        .h(px(placement.height))
+        .w(px(width))
+        .h(px(height))
         .child(
             edge_paths(
                 &placement,
@@ -209,37 +272,6 @@ fn graph(
         .child(graph)
         .overflow_x_scrollbar()
         .into_any_element()
-}
-
-/// What each card mark means, drawn as the cards draw it, in the status bar's words and order.
-fn legend(cx: &App) -> Div {
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(12.0))
-        .text_size(px(12.0))
-        .text_color(cx.theme().muted_foreground)
-        .child(legend_entry(
-            progress_mark(TaskProgress::Pending, true, cx),
-            status_labels::UPCOMING,
-        ))
-        .child(legend_entry(
-            progress_mark(TaskProgress::Pending, false, cx),
-            labels::BLOCKED,
-        ))
-        .child(legend_entry(
-            progress_mark(TaskProgress::Claimed, false, cx),
-            status_labels::CURRENT,
-        ))
-        .child(legend_entry(
-            progress_mark(TaskProgress::Submitted, false, cx),
-            status_labels::APPROVAL,
-        ))
-        .child(legend_entry(
-            progress_mark(TaskProgress::Completed, false, cx),
-            status_labels::COMPLETED,
-        ))
 }
 
 /// Lays connected tasks out in dependency order, leaving isolated tasks outside the graph.
@@ -597,21 +629,23 @@ fn workbook_choice(
             .child(
                 div()
                     .text_color(cx.theme().muted_foreground)
-                    .child(field.name.clone()),
+                    .child(labels::field_label(&field.name)),
             )
             .child(choices),
     )
 }
 
+/// The selected task: its title and progress, then each field as a labelled row read as words, then its
+/// Workbooks choice.
 fn detail(
     stage: &StageTasks,
     task: &StageTask,
-    vertical: bool,
     workbooks: &TaskWorkbookChoices,
     on_payload: OnSetPayload,
     cx: &App,
 ) -> Div {
     let theme = cx.theme();
+    // Under the section's heading: the task's name in interface text with its state beside it, then the fields.
     let mut detail = div()
         .flex()
         .flex_col()
@@ -619,24 +653,56 @@ fn detail(
         .p_3()
         .min_w_0()
         .border_color(theme.border)
-        .when(vertical, |pane| pane.border_t_1())
-        .when(!vertical, |pane| pane.flex_none().w(px(DETAIL_WIDTH)).border_l_1())
-        .child(theme::section_heading(task.title.clone()))
-        .child(progress_text(task.progress, cx).child(labels::progress_label(task.progress)))
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap_3()
+                .child(
+                    div()
+                        .text_size(px(15.0))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .child(task.title.clone()),
+                )
+                .child(
+                    progress_text(task.progress, cx)
+                        .text_size(px(12.0))
+                        .child(labels::progress_label(task.progress)),
+                ),
+        )
         .child(div().w_full().h(px(1.0)).bg(theme.border));
-    for field in stage
+    for (index, field) in stage
         .fields_for(task.kind)
         .iter()
         .filter(|field| field.kind != TaskFieldKind::Workbooks)
+        .enumerate()
     {
-        if let Some(value) = task.payload.get(&field.name) {
-            detail = detail
-                .child(
-                    div()
-                        .text_color(theme.muted_foreground)
-                        .child(field.name.clone()),
-                )
-                .child(labels::payload_text(value));
+        let value = task
+            .payload
+            .get(&field.name)
+            .map(labels::payload_text)
+            .filter(|value| !value.trim().is_empty());
+        if let Some(value) = value {
+            detail = detail.child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(FIELD_LABEL_WIDTH))
+                            .pt(px(2.0))
+                            .text_size(px(13.0))
+                            .text_color(theme.muted_foreground)
+                            .child(labels::field_label(&field.name)),
+                    )
+                    // Agents write task fields in Markdown; they read as Chat reads it.
+                    .child(div().flex_1().min_w_0().child(markdown(
+                        gpui::ElementId::NamedInteger("task-field".into(), index as u64),
+                        value,
+                    ))),
+            );
         }
     }
     detail.children(workbook_choice(stage, task, workbooks, on_payload, cx))

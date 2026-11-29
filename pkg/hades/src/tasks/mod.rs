@@ -15,7 +15,8 @@ pub use messages::{
     SaveTaskSchemaInput, SetTaskSchemaAttachmentsInput, TaskBroadcast, task_operation_descriptors_with_root_error,
 };
 pub use messages::{
-    CountWorkbookReferencesInput, GetStageTaskInput, SetTaskPayloadInput, dispatch_count_workbook_references,
+    CountWorkbookReferencesInput, DeleteTaskListInput, DeleteTaskSchemaInput, GetStageTaskInput, SetTaskPayloadInput,
+    dispatch_count_workbook_references, dispatch_delete_task_list, dispatch_delete_task_schema,
     dispatch_get_stage_task, dispatch_set_task_payload,
 };
 pub use messages::{

@@ -12,11 +12,9 @@ pub(crate) mod just_do_it_commands;
 pub(crate) mod new_ticket;
 pub(crate) mod page;
 pub(crate) mod review;
-mod reviews;
 pub(crate) mod strip;
 pub(crate) mod tasks;
 pub(crate) mod ticket_share;
-pub(crate) mod upcoming_stages;
 
 pub(crate) use continue_in::{ContinueIn, WorkLocation};
 pub(crate) use flyover::{TicketFlyover, TicketFlyoverEvent};

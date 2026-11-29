@@ -104,20 +104,25 @@ fn render_loaded(view: &KeyboardShortcuts, cx: &mut Context<KeyboardShortcuts>) 
     div()
         .flex_1()
         .min_h(px(0.0))
-        .overflow_y_scrollbar()
+        .flex()
+        .flex_col()
+        .child(header)
         .child(
-            div()
-                .min_w(px(TABLE_MIN_WIDTH))
-                .flex()
-                .flex_col()
-                .child(header)
-                .children(rows),
+            div().flex_1().min_h(px(0.0)).overflow_y_scrollbar().child(
+                div()
+                    .min_w(px(TABLE_MIN_WIDTH))
+                    .flex()
+                    .flex_col()
+                    .children(rows),
+            ),
         )
         .into_any_element()
 }
 
 fn render_header(cx: &Context<KeyboardShortcuts>) -> impl IntoElement {
     div()
+        .min_w(px(TABLE_MIN_WIDTH))
+        .flex_shrink_0()
         .flex()
         .flex_row()
         .items_center()

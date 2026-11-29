@@ -16,9 +16,6 @@ pub(crate) const NEW_TICKET_FLOWS_EMPTY_HINT: &str =
 pub(crate) const NEW_TICKET_FLOWS_LOADING: &str = "Loading linked phase sets…";
 pub(crate) const NEW_TICKET_FLOWS_FAILED: &str = "Could not load this project's linked phase sets.";
 pub(crate) const NEW_TICKET_FLOWS_EMPTY: &str = "This project has no linked phase sets yet.";
-pub(crate) const NEW_TICKET_ADD: &str = "Add";
-pub(crate) const NEW_TICKET_PUBLISH: &str = "Publish when the last phase lands";
-pub(crate) const NEW_TICKET_PUBLICATION_FAILED: &str = "Could not load this project's publication.";
 pub(crate) fn new_ticket_uncommitted(files: usize) -> String {
     if files == 1 {
         "1 uncommitted change won't be in this ticket: its phases start from your last commit.".to_owned()
@@ -34,35 +31,16 @@ pub(crate) const NEW_TICKET_CANCEL: &str = "Cancel";
 pub(crate) const NEW_TICKET_CREATING: &str = "Creating the ticket…";
 pub(crate) const NEW_TICKET_TITLE_REQUIRED: &str = "Give the ticket a title.";
 pub(crate) const NEW_TICKET_STAGE_REQUIRED: &str = "Choose a phase set.";
-pub(crate) const STAGE_MOVE_UP: &str = "Move up";
-pub(crate) const STAGE_MOVE_DOWN: &str = "Move down";
-pub(crate) const STAGE_REMOVE: &str = "Remove";
-pub(crate) const GATE_USER_OPEN: &str = "You open the gate";
-pub(crate) const GATE_QUORUM: &str = "Reviewer quorum opens the gate";
 pub(crate) const UNNAMED_FLOW: &str = "Unnamed flow";
-/// A numbered stage in a ticket's sequence.
-pub(crate) fn numbered_stage(position: usize, name: &str) -> String {
-    format!("{position}. {name}")
-}
-/// A stage set's stages, in order, as one line.
-pub(crate) fn stage_chain(names: &[String]) -> String {
-    names.join(" › ")
-}
-pub(crate) const NOW: &str = "Now";
+pub(crate) const ABOUT: &str = "About";
 pub(crate) const CHANGES: &str = "Work";
 pub(crate) const CHANGE_MAP: &str = "Change map";
 pub(crate) const CONTEXT: &str = "Context";
-pub(crate) const MACHINES: &str = "Machines";
 pub(crate) const MANAGE: &str = "Manage";
 pub(crate) const OPEN_MANAGE_COMMAND: &str = "Open project Manage";
-pub(crate) const OPEN_TERRAIN_COMMAND: &str = "Manage sharing in Machines";
 pub(crate) const MANAGE_LOADING: &str = "Connecting to Sonya…";
 pub(crate) const MANAGE_FAILED: &str = "Could not connect to Sonya. Try again.";
 pub(crate) const MANAGE_RETRY: &str = "Retry";
-pub(crate) const TERRAIN_SHOW_DETAILS: &str = "Show placement details";
-pub(crate) const TERRAIN_HIDE_DETAILS: &str = "Hide placement details";
-pub(crate) const MANAGE_SHOW_DETAILS: &str = "Show project details";
-pub(crate) const MANAGE_HIDE_DETAILS: &str = "Hide project details";
 pub(crate) const MANAGE_PROVIDER_REQUIRED: &str = "Choose a provider to talk to Sonya.";
 pub(crate) const TICKETS: &str = "Tickets";
 pub(crate) const LOADING: &str = "Loading project…";
@@ -166,12 +144,6 @@ pub(crate) fn commit_time(seconds: i64) -> String {
 pub(crate) fn loading(what: &str) -> String {
     format!("Loading {what}…")
 }
-pub(crate) const THIS_MACHINE_AND_PEERS: &str = "This machine and peers";
-pub(crate) const REPOSITORY_AND_DELIVERY: &str = "Repository and delivery";
-pub(crate) const BUILDS: &str = "Builds";
-pub(crate) const BUILD_LOG_DIR: &str = "Build logs folder";
-pub(crate) const BUILD_LOG_DIR_SAVE: &str = "Save";
-pub(crate) const BUILD_LOG_DIR_SAVE_FAILED: &str = "Could not save the build logs folder.";
 pub(crate) const BUILDS_LOADING: &str = "Loading phase sets and builds…";
 pub(crate) const BUILDS_FAILED: &str = "Could not load phase sets, builds, and permissions.";
 pub(crate) const BUILDS_EMPTY: &str = "No builds are available to this project.";
@@ -202,18 +174,6 @@ pub(crate) const FLYOVER_ACTORS: &str = "Actors";
 /// The project panel's section for the project folder: its checked-out branch and this machine.
 pub(crate) const THIS_FOLDER: &str = "This folder";
 pub(crate) const CLOSE_PROJECT_FLYOVER: &str = "Close project overview";
-pub(crate) const MACHINE_STATUS_UNAVAILABLE: &str = "Machine status is not available yet.";
-pub(crate) const MACHINE_NAME: &str = "Name";
-pub(crate) const MACHINE_KEY: &str = "Machine key";
-pub(crate) const NO_ADMITTED_PEERS: &str = "No admitted peers.";
-
-pub(crate) fn machine_fact(label: &str, value: &str) -> String {
-    format!("{label}: {value}")
-}
-
-pub(crate) fn admitted_peers(count: usize) -> String {
-    format!("Admitted peers: {count}")
-}
 pub(crate) const NO_MATCHES: &str = "No matching tickets.";
 pub(crate) const NO_ROUTINES: &str = "No routines yet.";
 pub(crate) const NO_MATCHING_ROUTINES: &str = "No matching routines.";
@@ -247,71 +207,16 @@ pub(crate) const SETUP_APPROVE_SETUP: &str = "Approve setup";
 pub(crate) fn setup_origin(file: &str, hook: &str) -> String {
     [file, " · ", hook].concat()
 }
-pub(crate) const HERE: &str = "This machine";
-pub(crate) const SONYA_KEY_UNAVAILABLE: &str = "Sonya key: not reported yet.";
 pub(crate) const CERTIFICATION_UNAVAILABLE: &str = "Machine certification: not reported.";
 pub(crate) const CERTIFIED: &str = "Machine key: certified.";
 pub(crate) const NOT_CERTIFIED: &str = "Machine key: not certified for this user.";
-pub(crate) fn sonya_key(key: &str) -> String {
-    format!("Sonya key: {key}")
-}
-pub(crate) const PLACEMENT_UNAVAILABLE: &str = "Session and working directory: not reported yet.";
-pub(crate) const ROOT_UNAVAILABLE: &str = "Root state is unavailable. It is not assumed to be rootless.";
-pub(crate) const ROOT_REMOTE: &str =
-    "Root: none on this machine (rootless). Root-controlled actions need a root-holding interactive machine.";
-pub(crate) const ROOT_PLAINTEXT: &str = "Root: held on this machine, unencrypted.";
-pub(crate) const ROOT_LOCKED: &str = "Root: held on this machine, locked.";
-pub(crate) const ROOT_UNLOCKED: &str = "Root: held on this machine, unlocked.";
 pub(crate) const STAGE_PLACEMENT: &str = "Where it runs";
 pub(crate) const RUNS_ON_LOCAL_DEFAULT: &str = "Runs on this machine.";
-pub(crate) const PAIR_ANOTHER_MACHINE: &str = "Pair another machine";
-pub(crate) const REPO_HUB: &str = "Repository";
-pub(crate) const DELIVERY_PORTS: &str = "Publishes to";
-pub(crate) const REPO_UNAVAILABLE: &str = "Repository status is unavailable.";
-pub(crate) const PROJECT_ROOT_AVAILABLE: &str = "Local directory ready";
-pub(crate) const PROJECT_ROOT_INVALID: &str = "Local directory is not a valid repository";
-pub(crate) const PROJECT_ROOT_NOT_CHOSEN: &str = "No local directory chosen";
-pub(crate) const PROJECT_ROOT_UNAVAILABLE: &str = "Local directory can't be read";
-pub(crate) const DIRTY_UNAVAILABLE: &str = "Uncommitted files: unavailable.";
-pub(crate) const COMPARISON_UNBORN: &str = "Project base has no commits yet.";
-pub(crate) const COMPARISON_MISSING_REF: &str = "Your copy has no stage ref yet.";
-pub(crate) const COMPARISON_TRUNCATED: &str = "Comparison is too large to count exactly.";
-pub(crate) const COMPARISON_BASE_UNAVAILABLE: &str = "No comparison base is recorded.";
-pub(crate) const COMPARISON_BASE_READ_FAILED: &str = "Comparison base: unavailable.";
-pub(crate) const COMPARISON_BASE_MISSING: &str = "The recorded base branch no longer exists.";
-pub(crate) const PUSHER_AVAILABLE: &str = "Pusher ready";
-pub(crate) const PUSHER_INVALID: &str = "Pusher settings are invalid";
-pub(crate) const PUSHER_NOT_CHOSEN: &str = "Nowhere yet";
-pub(crate) const PUSHER_UNAVAILABLE: &str = "Pusher can't be read";
-pub(crate) const KNOWN_KEYS: &str = "Known keys";
-pub(crate) const KNOWN_KEYS_UNAVAILABLE: &str = "Your key: unavailable.";
-pub(crate) const KEY_NOT_REPORTED: &str = "Your key: not reported on this rootless machine.";
-
-pub(crate) fn dirty_files(files: usize) -> String {
-    format!("Uncommitted files: {files}")
-}
-
-pub(crate) fn dirty_at_least(at_least: usize) -> String {
-    format!("Uncommitted files: at least {at_least}")
-}
-
-pub(crate) fn comparison_counts(ahead: usize, behind: usize) -> String {
-    format!("Your copy: {ahead} ahead, {behind} behind the project base.")
-}
-
-pub(crate) fn user_key(key: &str) -> String {
-    format!("Your key: {key}")
-}
 
 pub(crate) fn key_hex(key: &[u8; 32]) -> String {
     key.iter().map(|byte| format!("{byte:02x}")).collect()
 }
-pub(crate) const STAGES_UNAVAILABLE: &str = "Phase placement is unavailable.";
-pub(crate) const GATE_CONTROLLER_UNAVAILABLE: &str = "Gate controller machine: not reported.";
-pub(crate) const TARGET_NOT_IN_INVENTORY: &str = "Target machine details and availability are unavailable.";
-pub(crate) const DEFAULT_MACHINE_UNAVAILABLE: &str = "Ticket's local default: machine identity unavailable.";
-pub(crate) const STAGE_LOCAL_DEFAULT: &str = "Target machine: ticket's local default.";
-pub(crate) const STAGE_BASE_UNAVAILABLE: &str = "Known base commit: not recorded.";
+pub(crate) const STAGES_UNAVAILABLE: &str = "Where this flow runs is unavailable.";
 pub(crate) const DELEGATION_PREPARED: &str = "Remote flow: prepared.";
 pub(crate) const DELEGATION_START_ATTEMPTED: &str = "Remote flow: start requested.";
 pub(crate) const DELEGATION_FAILED: &str = "Remote flow: failed.";
@@ -319,16 +224,6 @@ pub(crate) const DELEGATION_RUNNING: &str = "Remote flow: running.";
 pub(crate) const DELEGATION_FINISHED: &str = "Remote flow: finished.";
 pub(crate) const DELEGATION_LANDED: &str = "Remote flow: landed.";
 pub(crate) const DELEGATION_UNKNOWN: &str = "Remote flow: status unavailable.";
-pub(crate) const REVIEW_UNAVAILABLE: &str = "Remote review: unavailable.";
-pub(crate) const REVIEW_AVAILABLE: &str = "Remote review: available.";
-
-pub(crate) fn delegation_id(id: &str) -> String {
-    format!("Delegation: {id}")
-}
-
-pub(crate) fn comparison_base(base: &str) -> String {
-    format!("Comparison base: {base}")
-}
 
 pub(crate) fn runs_on_here(name: &str) -> String {
     format!("Runs on {name} (this machine).")
@@ -338,29 +233,14 @@ pub(crate) fn runs_on(key: &str) -> String {
     format!("Runs on {key}.")
 }
 
-pub(crate) fn stage_target(key: &str) -> String {
-    format!("Target machine: {key}")
-}
-
-pub(crate) fn placed_stage(ticket: &str, stage: u32, flow: Option<&str>) -> String {
-    match flow {
-        Some(flow) => format!("{ticket} · phase {stage} · {flow}"),
-        None => format!("{ticket} · phase {stage}"),
-    }
-}
-
-pub(crate) fn stage_base(commit: &str) -> String {
-    format!("Known base commit: {commit}")
-}
-pub(crate) const RECORDS_COMMAND: &str = "Open execution records";
-pub(crate) const RECORDS_TITLE: &str = "Execution records";
+pub(crate) const RECORDS_COMMAND: &str = "Ticket archives";
+pub(crate) const BUILD_ACCESS: &str = "Build access";
 pub(crate) const RECORDS_LOADING: &str = "Loading execution records…";
 pub(crate) const RECORDS_EMPTY: &str = "No execution records found.";
 pub(crate) const RECORDS_UNAVAILABLE_PEER: &str = "Records unavailable from machine:";
 pub(crate) const RECORDS_TRUNCATED: &str = "Some remote records are not shown because the listing reached its limit.";
 pub(crate) const RECORDS_REMOTE_MACHINE: &str = "Machine:";
 pub(crate) const RECORDS_FAILED: &str = "Execution records could not be loaded.";
-pub(crate) const RECORDS_BACK: &str = "Back to project";
 pub(crate) const RECORDS_LIST: &str = "Back to records";
 pub(crate) const RECORDS_ACCEPTED: &str = "Accepted";
 pub(crate) const RECORDS_DISCARDED: &str = "Discarded";
@@ -429,6 +309,8 @@ pub(crate) const MOVE_HERE_SAVED: &str = "Project folder bound.";
 
 pub(crate) mod terrain_sharing {
     pub const TITLE: &str = "Project sharing";
+    pub const SHOW_DETAILS: &str = "Show details";
+    pub const HIDE_DETAILS: &str = "Hide details";
     pub const DISABLED: &str = "Sharing is off for this project.";
     pub const ENABLING: &str = "Project sharing is being enabled…";
     pub const ENABLE: &str = "Enable project sharing";

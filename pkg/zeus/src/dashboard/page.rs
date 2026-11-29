@@ -3,12 +3,13 @@ use std::{collections::HashMap, sync::Arc};
 use corv::DiscussSessionId;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AppContext as _, Context, Div, ElementId, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathPromptOptions, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
-    div, px,
+    Anchor, App, AppContext as _, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
+    IntoElement, KeyBinding, KeyDownEvent, NoAction, ParentElement as _, PathPromptOptions, Render,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IconName, button::ButtonVariants as _, tooltip::Tooltip,
+    ActiveTheme as _, Disableable as _, IconName, Sizable as _, button::ButtonVariants as _, popover::Popover,
+    tooltip::Tooltip,
 };
 
 use super::build_box::{BuildBox, BuildBoxEvent};
@@ -16,6 +17,8 @@ use super::ticket_rows::TicketRow;
 use crate::components::frame::cycled;
 use crate::components::marks::{MarkState, ticket_mark_state};
 use crate::components::masthead::Masthead;
+use crate::labels::reports as reports_labels;
+use crate::reports::{Report, ReportsPage};
 use crate::settings::store::{read_workshop_order, save_workshop_order};
 use crate::ticket::just_do_it::SeededCompletion;
 use crate::ticket::{ContinueIn, WorkLocation};
@@ -32,6 +35,7 @@ pub(crate) type ProjectLoadResult = Result<Vec<Project>, ()>;
 
 /// The machine-local ordered list that holds the dashboard's project tab order; a stable identity, not text.
 const PROJECT_ORDER_KEY: &str = "dashboard-projects";
+const REPORT_MENU_KEYS: &str = "YachDashboardReportsMenu";
 
 /// A project tab being dragged to a new place.
 struct ProjectDrag {
@@ -76,7 +80,6 @@ pub(crate) struct Dashboard {
     pub(crate) tickets: Option<Vec<TicketRow>>,
     pub(crate) projects: Option<ProjectLoadResult>,
     /// The project collection shown.
-    machine_kind: ProjectMachineKind,
     pub(super) landing_axis_width: f32,
     failed: bool,
     pub(crate) order: Vec<TicketId>,
@@ -90,6 +93,11 @@ pub(crate) struct Dashboard {
     /// The ticket row the keyboard selection is on.
     pub(super) selected_ticket: Option<TicketId>,
     masthead: Entity<Masthead>,
+    reports: Option<Entity<ReportsPage>>,
+    report_selection: Option<usize>,
+    reports_focus: FocusHandle,
+    page_focus: FocusHandle,
+    showing_report: bool,
     build_box: Option<Entity<BuildBox>>,
     _build_box_events: Option<Subscription>,
     build_box_project: Option<(ProjectId, String)>,
@@ -106,6 +114,13 @@ pub(crate) struct Dashboard {
 impl EventEmitter<DashboardEvent> for Dashboard {}
 
 impl Dashboard {
+    /// Lets the focused Reports menu handle these keys before dashboard navigation does.
+    pub(crate) fn bind_report_menu_keys(cx: &mut App) {
+        cx.bind_keys(
+            ["up", "down", "enter", "escape"].map(|key| KeyBinding::new(key, NoAction, Some(REPORT_MENU_KEYS))),
+        );
+    }
+
     pub(crate) fn with_domains(domains: Option<DomainServices>, cx: &mut Context<Self>) -> Self {
         let store = ProjectStore::global(cx);
         let masthead = cx.new(|_| Masthead::new(domains.clone()));
@@ -129,7 +144,6 @@ impl Dashboard {
             domains,
             tickets: None,
             projects,
-            machine_kind: ProjectMachineKind::UserRepository,
             landing_axis_width: 0.0,
             failed: false,
             order: Vec::new(),
@@ -140,6 +154,11 @@ impl Dashboard {
             project_order: Vec::new(),
             selected_ticket: None,
             masthead,
+            reports: None,
+            report_selection: None,
+            reports_focus: cx.focus_handle(),
+            page_focus: cx.focus_handle(),
+            showing_report: false,
             build_box: None,
             _build_box_events: None,
             build_box_project: None,
@@ -154,30 +173,6 @@ impl Dashboard {
         dashboard.refresh(cx);
         dashboard.load_project_order(cx);
         dashboard
-    }
-
-    /// Selects the local project collection shown by both dashboard surfaces.
-    pub(crate) fn set_machine_kind(&mut self, kind: ProjectMachineKind, cx: &mut Context<Self>) {
-        if self.machine_kind != kind {
-            self.machine_kind = kind;
-            self.reset_build_box = true;
-            if !matches!(self.projects, Some(Ok(_))) {
-                self.selected_project = None;
-                cx.emit(DashboardEvent::ProjectSelected(None));
-                self.sync_masthead(cx);
-                self.refresh_order(cx);
-            }
-            self.sync_selection(cx);
-            cx.notify();
-        }
-    }
-
-    fn shows(&self, kind: ProjectMachineKind) -> bool {
-        self.machine_kind == kind
-    }
-
-    pub(super) fn is_agent_dashboard(&self) -> bool {
-        self.shows(ProjectMachineKind::YachAgent)
     }
 
     pub(crate) fn selected_project(&self) -> Option<ProjectId> {
@@ -196,11 +191,7 @@ impl Dashboard {
             .child(
                 Button::new("selector-open-project")
                     .mt(px(8.0))
-                    .label(if self.machine_kind == ProjectMachineKind::YachAgent {
-                        labels::OPEN_AGENT
-                    } else {
-                        labels::OPEN_PROJECT
-                    })
+                    .label(labels::OPEN_PROJECT)
                     .outline()
                     .disabled(selected.is_none())
                     .on_click(cx.listener(move |_, _, _, cx| {
@@ -230,7 +221,7 @@ impl Dashboard {
                     id: project.id.clone(),
                     name: project.name.clone(),
                 };
-                let selected = self.selected_project.as_ref() == Some(&id);
+                let selected = !self.showing_report && self.selected_project.as_ref() == Some(&id);
                 let mut dots = div().flex().items_center().gap(px(5.0));
                 if let Some(tickets) = &self.tickets {
                     for row in tickets.iter().filter(|row| {
@@ -315,30 +306,167 @@ impl Dashboard {
                 projects_row = projects_row.child(tab);
             }
         }
-        if self.machine_kind == ProjectMachineKind::UserRepository {
-            // A browser-style + tab adds a project.
-            projects_row = projects_row.child(
-                div().h_full().px_2().flex().items_center().child(
-                    Button::new("selector-add-project")
-                        .ghost()
-                        .icon(IconName::Plus)
-                        .tooltip(labels::SELECTOR_ADD_PROJECT)
-                        .disabled(self.adding)
-                        .on_click(cx.listener(|this, _, _, cx| this.add_project(cx))),
-                ),
-            );
-        }
-        let mut row = div()
-            .w_full()
-            .h_full()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(projects_row);
+        // A browser-style + tab adds a project.
+        projects_row = projects_row.child(
+            div().h_full().px_2().flex().items_center().child(
+                Button::new("selector-add-project")
+                    .ghost()
+                    .icon(IconName::Plus)
+                    .tooltip(labels::SELECTOR_ADD_PROJECT)
+                    .disabled(self.adding)
+                    .on_click(cx.listener(|this, _, _, cx| this.add_project(cx))),
+            ),
+        );
+        let mut row = div().w_full().h_full().flex().items_center().gap_2().child(
+            div()
+                .id("dashboard-project-tabs")
+                .min_w_0()
+                .h_full()
+                .overflow_x_scroll()
+                .child(projects_row),
+        );
         if let Some(error) = &self.add_failed {
             row = row.child(error.clone());
         }
+        if self.domains.is_some() {
+            row = row
+                .child(div().flex_1())
+                .child(div().flex_none().child(self.reports_menu(cx)));
+        }
         row
+    }
+
+    fn reports_menu(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let dashboard = cx.weak_entity();
+        let content = dashboard.clone();
+        let selected = self.report_selection;
+        let focus = self.reports_focus.clone();
+        Popover::new("dashboard-reports")
+            .anchor(Anchor::TopRight)
+            .open(selected.is_some())
+            .track_focus(&focus)
+            .on_open_change(move |open, window, cx| {
+                let _ = dashboard.update(cx, |view, cx| {
+                    if *open {
+                        view.open_reports_menu(window, cx);
+                    } else {
+                        view.close_reports_menu(cx);
+                    }
+                });
+            })
+            .trigger(
+                Button::new("dashboard-reports-trigger")
+                    .outline()
+                    .small()
+                    .label(reports_labels::MENU)
+                    .icon(IconName::ChevronDown),
+            )
+            .overlay_closable(true)
+            .content(move |_, _, cx| {
+                let menu = cx.weak_entity();
+                let keys = content.clone();
+                let selection = cx.theme().selection;
+                div()
+                    .id("dashboard-report-list")
+                    .track_focus(&focus)
+                    .key_context(REPORT_MENU_KEYS)
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .min_w(px(160.0))
+                    .capture_key_down(move |event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.modifiers.modified() {
+                            return;
+                        }
+                        match event.keystroke.key.as_str() {
+                            "up" | "down" => {
+                                let _ = keys.update(cx, |view, cx| {
+                                    view.report_selection = view.report_selection.map(|index| {
+                                        if event.keystroke.key == "up" {
+                                            index.saturating_sub(1)
+                                        } else {
+                                            (index + 1).min(Report::ALL.len() - 1)
+                                        }
+                                    });
+                                    cx.notify();
+                                });
+                            }
+                            "enter" | "escape" => {
+                                let report = if event.keystroke.key == "enter" {
+                                    keys.read_with(cx, |view, _| view.report_selection.map(|index| Report::ALL[index]))
+                                        .ok()
+                                        .flatten()
+                                } else {
+                                    None
+                                };
+                                let _ = menu.update(cx, |state, cx| state.dismiss(window, cx));
+                                let _ = keys.update(cx, |view, cx| {
+                                    if let Some(report) = report {
+                                        view.show_report(report, window, cx);
+                                    } else if window.focused(cx).is_none() || view.reports_focus.is_focused(window) {
+                                        view.page_focus.focus(window, cx);
+                                    }
+                                });
+                            }
+                            _ => return,
+                        }
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .children(Report::ALL.into_iter().enumerate().map(|(index, report)| {
+                        let menu = cx.weak_entity();
+                        let dashboard = content.clone();
+                        div()
+                            .id(("dashboard-report", index))
+                            .px_3()
+                            .py_2()
+                            .rounded(px(2.0))
+                            .cursor_pointer()
+                            .when(selected == Some(index), |row| row.bg(selection))
+                            .hover(move |row| row.bg(selection))
+                            .child(report.label())
+                            .on_click(move |_, window, cx| {
+                                let _ = menu.update(cx, |state, cx| state.dismiss(window, cx));
+                                let _ = dashboard.update(cx, |view, cx| view.show_report(report, window, cx));
+                            })
+                    }))
+            })
+    }
+
+    pub(crate) fn open_reports_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.domains.is_none() {
+            return;
+        }
+        if self.report_selection.is_some() {
+            self.reports_focus.focus(window, cx);
+            return;
+        }
+        self.report_selection = Some(0);
+        cx.on_next_frame(window, |view, window, cx| {
+            if view.report_selection.is_some() {
+                view.reports_focus.focus(window, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    fn close_reports_menu(&mut self, cx: &mut Context<Self>) {
+        self.report_selection = None;
+        cx.notify();
+    }
+
+    fn show_report(&mut self, report: Report, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = &self.reports {
+            page.update(cx, |page, cx| page.select(report, cx));
+        } else if let Some(domains) = self.domains.clone() {
+            self.reports = Some(cx.new(|cx| ReportsPage::new(domains, report, cx)));
+        }
+        self.showing_report = self.reports.is_some();
+        if self.showing_report {
+            // The popover may have restored focus to a control in the outgoing project body.
+            self.page_focus.focus(window, cx);
+        }
+        cx.notify();
     }
 
     /// The shown collection's projects in the user's dragged order; projects never placed keep the list order after them.
@@ -348,7 +476,7 @@ impl Dashboard {
         };
         let mut shown: Vec<_> = projects
             .iter()
-            .filter(|project| self.shows(project.machine_kind))
+            .filter(|project| project.machine_kind == ProjectMachineKind::UserRepository)
             .collect();
         shown.sort_by_key(|project| {
             self.project_order
@@ -441,6 +569,7 @@ impl Dashboard {
     }
 
     fn choose_project(&mut self, id: ProjectId, cx: &mut Context<Self>) {
+        self.showing_report = false;
         if self.selected_project.as_ref() != Some(&id) {
             self.selected_project = Some(id.clone());
             self.reset_build_box = true;
@@ -458,7 +587,12 @@ impl Dashboard {
             .iter()
             .map(|project| ProjectId(project.id.clone()))
             .collect::<Vec<_>>();
-        let Some(next) = cycled(&ids, self.selected_project.as_ref(), step) else {
+        let current = if self.showing_report {
+            None
+        } else {
+            self.selected_project.as_ref()
+        };
+        let Some(next) = cycled(&ids, current, step) else {
             return;
         };
         self.choose_project(next, cx);
@@ -471,7 +605,7 @@ impl Dashboard {
             .as_ref()
             .ok()?
             .iter()
-            .find(|project| project.id == id.0 && self.shows(project.machine_kind))
+            .find(|project| project.id == id.0 && project.machine_kind == ProjectMachineKind::UserRepository)
             .cloned()
     }
 
@@ -638,9 +772,20 @@ impl Dashboard {
 
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let selector = self.selector_row(cx);
+        let page = div()
+            .size_full()
+            .track_focus(&self.page_focus)
+            .flex()
+            .flex_col()
+            .child(page_header(selector, cx).mb(px(28.0)));
+        if self.showing_report
+            && let Some(report) = &self.reports
+        {
+            return page.child(div().flex_1().min_h_0().child(report.clone()));
+        }
         self.sync_build_box(window, cx);
         self.sync_controls(window, cx);
-        let compact_empty = !self.failed && self.compact_empty_agent_groups();
         let content = div()
             .id("delivery-dashboard-content")
             .flex_1()
@@ -655,17 +800,8 @@ impl Render for Dashboard {
                 content.child(crate::labels::tickets_ui::LOAD_FAILED)
             })
             .child(self.masthead_slot(cx))
-            .child(self.ticket_groups_slot(compact_empty, cx))
-            .child(self.recently_landed_slot(compact_empty, cx));
-        let selector = self.selector_row(cx);
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(page_header(selector, cx).mb(px(28.0)))
-            .child(content)
-            .when(self.machine_kind == ProjectMachineKind::UserRepository, |page| {
-                page.child(self.build_box_slot())
-            })
+            .child(self.ticket_groups_slot(cx))
+            .child(self.recently_landed_slot(cx));
+        page.child(content).child(self.build_box_slot())
     }
 }

@@ -2,6 +2,7 @@
 //! code block's syntax highlighting. The page places it, resizes it from its left edge and remembers its width.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gpui::{
     AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
@@ -9,18 +10,15 @@ use gpui::{
     SharedString, Styled as _, Subscription, Window, div, px,
 };
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::ButtonVariants as _, text::TextView};
-use hades::documents::{DocumentId, ReadTicketDocumentVersionsInput, dispatch_read_ticket_document_versions};
-use hades::project::{ResolveWorkbooksInput, dispatch_resolve_workbooks};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::ButtonVariants as _};
+use hades::documents::DocumentId;
 use hades::ticket::TicketId;
-use hermes::Scope;
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-use crate::application::shell::services::DomainServices;
 use crate::application::theme::section_heading;
-use crate::chat::tool_rail::scroll_panel;
-use crate::chat::transcript::text_view;
-use crate::chat::view_model::code_block_markdown;
+use crate::components::markdown::{code_block_markdown, text_view};
+use crate::components::rail::scroll_panel;
 use crate::components::rail::{rail_code_box, rail_empty, rail_failure};
 use crate::components::{Button, Icon};
 use crate::labels::{chat as labels, workshop as workshop_labels};
@@ -105,18 +103,7 @@ impl FileSource {
     }
 }
 
-/// Reads a linked file only when it resolves inside `root`: a relative link is joined to it, an absolute one must
-/// already lie under it, and symlinks are followed before the check, so nothing outside the folder is read.
-async fn read_confined(root: &Path, path: &str) -> Result<String, ()> {
-    let root = tokio::fs::canonicalize(root).await.map_err(|_| ())?;
-    let target = tokio::fs::canonicalize(root.join(path))
-        .await
-        .map_err(|_| ())?;
-    if !target.starts_with(&root) {
-        return Err(());
-    }
-    tokio::fs::read_to_string(target).await.map_err(|_| ())
-}
+pub(crate) type FileLoad = Rc<dyn Fn(FileSource) -> JoinHandle<Result<String, ()>>>;
 
 /// Asks the page to close the viewer.
 pub(super) enum FileViewerEvent {
@@ -160,14 +147,14 @@ impl ViewerHost {
         page: &mut V,
         source: FileSource,
         reading: AssistantReadingSettings,
-        domains: DomainServices,
+        load: FileLoad,
         cx: &mut Context<V>,
     ) {
         if let Some(viewer) = page.viewer_host().viewer.clone() {
             viewer.update(cx, |viewer, cx| viewer.show(source, reading, cx));
             return;
         }
-        let viewer = cx.new(|cx| FileViewer::new(source, reading, domains, cx));
+        let viewer = cx.new(|cx| FileViewer::new(source, reading, load, cx));
         let events = cx.subscribe(&viewer, |page: &mut V, _, event: &FileViewerEvent, cx| match event {
             FileViewerEvent::Close => {
                 page.viewer_host().close();
@@ -253,7 +240,7 @@ pub(super) struct FileViewer {
     text: Option<Result<String, ()>>,
     /// The chat's reading settings, so Markdown reads as it does in a conversation.
     reading: AssistantReadingSettings,
-    domains: DomainServices,
+    load: FileLoad,
     generation: u64,
     focus: FocusHandle,
     /// Takes keyboard focus on the next render, so Escape closes the viewer at once.
@@ -266,14 +253,14 @@ impl FileViewer {
     pub(super) fn new(
         source: FileSource,
         reading: AssistantReadingSettings,
-        domains: DomainServices,
+        load: FileLoad,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut viewer = Self {
             source,
             text: None,
             reading,
-            domains,
+            load,
             generation: 0,
             focus: cx.focus_handle(),
             focus_pending: true,
@@ -294,71 +281,8 @@ impl FileViewer {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         self.text = None;
-        let store = self.domains.store.clone();
         let source = self.source.clone();
-        let task = self.domains.runtime.spawn(async move {
-            match source {
-                FileSource::Linked { root, path } => read_confined(&root, &path).await,
-                FileSource::Workbook {
-                    project,
-                    workbook,
-                    path,
-                } => {
-                    let key = ["workbook-text:", &workbook.to_string()].concat();
-                    let output = store
-                        .query(Scope::Project, &project, &key, |requests| {
-                            let project_id = Some(project.clone());
-                            async move {
-                                dispatch_resolve_workbooks(
-                                    &requests,
-                                    ResolveWorkbooksInput {
-                                        project_id,
-                                        workbook_ids: vec![workbook.to_string()],
-                                    },
-                                )
-                                .await
-                            }
-                        })
-                        .await
-                        .map_err(|_| ())?;
-                    output
-                        .resolved
-                        .docs
-                        .iter()
-                        .chain(output.resolved.exemplars.iter())
-                        .find(|text| text.file.path == path)
-                        .map(|text| text.text.clone())
-                        .ok_or(())
-                }
-                FileSource::Document {
-                    ticket,
-                    document,
-                    version,
-                    ..
-                } => {
-                    let key = ["document-text:", &document.0.to_string(), ":", &version.to_string()].concat();
-                    store
-                        .query(Scope::Ticket, &ticket.0, &key, |requests| {
-                            let ticket_id = ticket.clone();
-                            async move {
-                                dispatch_read_ticket_document_versions(
-                                    &requests,
-                                    ReadTicketDocumentVersionsInput {
-                                        ticket_id,
-                                        document_id: document,
-                                        version,
-                                        compare_with: None,
-                                    },
-                                )
-                                .await
-                            }
-                        })
-                        .await
-                        .map(|output| output.version.content.clone())
-                        .map_err(|_| ())
-                }
-            }
-        });
+        let task = (self.load)(source);
         cx.spawn(async move |weak, cx| {
             let text = task.await.unwrap_or(Err(()));
             let _ = weak.update(cx, |viewer, cx| {
@@ -427,7 +351,11 @@ impl Render for FileViewer {
                 if self.source.is_markdown() {
                     rail_code_box(text_view(id, text.clone(), Some(&self.reading)), cx).into_any_element()
                 } else {
-                    TextView::markdown(id, code_block_markdown(Some(self.source.language()), text)).into_any_element()
+                    text_view(
+                        id,
+                        code_block_markdown(Some(self.source.language()), text),
+                        Some(&self.reading),
+                    )
                 }
             }
         };

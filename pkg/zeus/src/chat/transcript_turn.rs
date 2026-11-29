@@ -7,26 +7,44 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, div, px,
 };
 use gpui_kit::assets::IconName;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _};
 use markdown::{ParseOptions, mdast::Node, to_mdast};
 
 use {
-    crate::application::theme::code_text, crate::chat::fullscreen::open_web_link,
-    crate::chat::transcript::LUCIDE_BOT_SVG, crate::chat::transcript::LUCIDE_WRENCH_SVG,
-    crate::chat::transcript::PHOSPHOR_BRAIN_SVG, crate::chat::transcript::PHOSPHOR_STAR_SVG,
-    crate::chat::transcript::TranscriptAction, crate::chat::transcript::TranscriptUiAction,
-    crate::chat::transcript::TranscriptView, crate::chat::transcript::display_toggle_disabled,
-    crate::chat::transcript::display_visible, crate::chat::transcript::element_key,
-    crate::chat::transcript::is_delegation, crate::chat::transcript::markdown_view,
-    crate::chat::transcript::part_hidden, crate::chat::transcript::plan_markdown,
-    crate::chat::transcript::render_image, crate::chat::transcript::text_view,
-    crate::chat::transcript_rows::ActivityKind, crate::chat::transcript_rows::Tone,
-    crate::chat::transcript_rows::status_chip, crate::chat::view_model::MessagePart, crate::chat::view_model::Speaker,
-    crate::chat::view_model::ToolIdentity, crate::chat::view_model::TranscriptProjection,
-    crate::chat::view_model::Turn, crate::chat::view_model::TurnLifecycle,
-    crate::chat::view_model::code_block_markdown, crate::chat::view_model::pretty_json,
-    crate::chat::view_model::strip_section_markers, crate::chat::view_model::table_markdown, crate::components::Button,
-    crate::components::Icon, crate::labels::chat as labels, crate::settings::store::AssistantLineBreaks,
+    crate::application::theme::code_text,
+    crate::chat::transcript::LUCIDE_BOT_SVG,
+    crate::chat::transcript::LUCIDE_WRENCH_SVG,
+    crate::chat::transcript::PHOSPHOR_BRAIN_SVG,
+    crate::chat::transcript::PHOSPHOR_STAR_SVG,
+    crate::chat::transcript::TranscriptAction,
+    crate::chat::transcript::TranscriptUiAction,
+    crate::chat::transcript::TranscriptView,
+    crate::chat::transcript::display_toggle_disabled,
+    crate::chat::transcript::display_visible,
+    crate::chat::transcript::element_key,
+    crate::chat::transcript::is_delegation,
+    crate::chat::transcript::markdown_view,
+    crate::chat::transcript::part_hidden,
+    crate::chat::transcript::plan_markdown,
+    crate::chat::transcript::render_image,
+    crate::chat::transcript_rows::ActivityKind,
+    crate::chat::transcript_rows::Tone,
+    crate::chat::transcript_rows::status_chip,
+    crate::chat::view_model::MessagePart,
+    crate::chat::view_model::Speaker,
+    crate::chat::view_model::ToolIdentity,
+    crate::chat::view_model::TranscriptProjection,
+    crate::chat::view_model::Turn,
+    crate::chat::view_model::TurnLifecycle,
+    crate::chat::view_model::pretty_json,
+    crate::chat::view_model::strip_section_markers,
+    crate::chat::view_model::table_markdown,
+    crate::components::Button,
+    crate::components::Icon,
+    crate::components::markdown::{code_block_markdown, open_web_link, text_view},
+    crate::labels::chat as labels,
+    crate::settings::store::AssistantLineBreaks,
 };
 
 impl TranscriptView<'_> {
@@ -131,10 +149,15 @@ impl TranscriptView<'_> {
                 };
                 head = head.child(
                     div()
+                        .id(element_key("turn-metrics", &turn.identity, 0))
                         .min_w_0()
                         .truncate()
                         .text_size(px(12.0))
                         .text_color(muted)
+                        .tooltip({
+                            let metrics = metrics.clone();
+                            move |window, cx| Tooltip::new(metrics.clone()).build(window, cx)
+                        })
                         .child(metrics),
                 );
             }

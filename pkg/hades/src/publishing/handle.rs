@@ -9,7 +9,7 @@ use tokio::sync::{broadcast, mpsc};
 use super::actor::{Actor, ActorParams, CoverageEvent, run_actor};
 use super::domain::{
     PublishingDomain, PublishingGeneratedHandler, PublishingServices, PublishingSharedRecordsService,
-    PublishingSharedRecordsServiceImpl, PublishingSudoService, PublishingSudoServiceImpl,
+    PublishingSharedRecordsServiceImpl,
 };
 use super::flow_nodes::PublishingNodeHandle;
 use super::messages::{PublishingBroadcast, PublishingRequest};
@@ -20,7 +20,6 @@ use crate::utils::events::YachBroadcast;
 pub(super) async fn new(
     bus: &mut EventBus<YachBroadcast>,
     config_dir: PathBuf,
-    service_publisher: ServicePublisher<dyn PublishingSudoService>,
     shared_publisher: ServicePublisher<dyn PublishingSharedRecordsService>,
     services: PublishingServices,
     registrations: NodeRegistrationSupply,
@@ -29,7 +28,6 @@ pub(super) async fn new(
     let channels = bus.register::<PublishingDomain, PublishingRequest, PublishingBroadcast>();
     let (actor_tasks, actor_tasks_rx) = mpsc::channel(DEFAULT_BUFFER_SIZE);
     let (actor_broadcast_tx, actor_broadcast_rx) = mpsc::channel(DEFAULT_BUFFER_SIZE);
-    let (service, service_rx) = PublishingSudoServiceImpl::channel(DEFAULT_BUFFER_SIZE);
     let (shared_service, shared_rx) = PublishingSharedRecordsServiceImpl::channel(DEFAULT_BUFFER_SIZE);
     let (node_tx, node_rx) = mpsc::channel(DEFAULT_BUFFER_SIZE);
     let (coverage_tx, coverage_rx) = mpsc::channel(DEFAULT_BUFFER_SIZE);
@@ -38,10 +36,6 @@ pub(super) async fn new(
     for provider in PUBLISHING_PROVIDERS {
         registrations.push(provider.registration(node_handle.clone()));
     }
-    assert!(
-        service_publisher.publish(service).is_ok(),
-        "Publishing service could not be published"
-    );
     assert!(
         shared_publisher.publish(shared_service).is_ok(),
         "Publishing service could not be published"
@@ -62,7 +56,6 @@ pub(super) async fn new(
         actor_tasks,
         channels.broadcasts_tx,
         actor_broadcast_rx,
-        service_rx,
         shared_rx,
     )
 }

@@ -7,29 +7,47 @@ use std::{
 
 use corv::{DiscussError, DiscussSessionId, DiscussSubagentRecord};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FollowMode, ImageSource, InteractiveElement as _,
-    IntoElement, ListAlignment, ListOffset, ListState, ParentElement as _, Pixels, Render, SharedUri,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Window, div, list, px,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, FollowMode, ImageSource,
+    InteractiveElement as _, IntoElement, ListAlignment, ListOffset, ListState, ParentElement as _, Pixels, Render,
+    SharedUri, StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Window, div, list, px,
 };
 use gpui_kit::base::text::TextView;
-use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::text::TableData;
+use gpui_kit::component::{
+    ActiveTheme as _, IconName, Sizable as _,
+    text::{MarkdownNode, TableData},
+};
 
 use {
-    crate::application::TypographyPairing, crate::application::theme::code_text, crate::chat::fullscreen::MessageImage,
-    crate::chat::fullscreen::SafeImagePlugin, crate::chat::fullscreen::file_link,
-    crate::chat::fullscreen::link_activates, crate::chat::fullscreen::open_web_link,
-    crate::chat::fullscreen::safe_image_source, crate::chat::page::ChatPage, crate::chat::tool_rail::scroll_link,
-    crate::chat::transcript_rows::ActivityLayer, crate::chat::transcript_rows::ActivitySlots,
-    crate::chat::transcript_turn::error_block, crate::chat::view_model::BoundaryReason,
-    crate::chat::view_model::DispatchProjection, crate::chat::view_model::MessagePart,
-    crate::chat::view_model::PlanEntry, crate::chat::view_model::Speaker, crate::chat::view_model::ToolCall,
-    crate::chat::view_model::ToolIdentity, crate::chat::view_model::TranscriptItem,
-    crate::chat::view_model::TranscriptProjection, crate::chat::view_model::Turn,
-    crate::chat::view_model::TurnIdentity, crate::chat::view_model::TurnLifecycle,
-    crate::chat::view_model::image_data_url, crate::chat::view_model::is_safe_image_source,
-    crate::chat::view_model::turn_plain_text, crate::components::Button, crate::labels::chat as labels,
-    crate::settings::store::AssistantDisplayPreference, crate::settings::store::AssistantReadingSettings,
+    crate::application::theme::{TypographyPairing, code_text},
+    crate::chat::fullscreen::MessageImage,
+    crate::chat::fullscreen::SafeImagePlugin,
+    crate::chat::fullscreen::file_link,
+    crate::chat::fullscreen::safe_image_source,
+    crate::chat::page::ChatPage,
+    crate::chat::transcript_rows::ActivityLayer,
+    crate::chat::transcript_rows::ActivitySlots,
+    crate::chat::transcript_turn::error_block,
+    crate::chat::view_model::BoundaryReason,
+    crate::chat::view_model::DispatchProjection,
+    crate::chat::view_model::MessagePart,
+    crate::chat::view_model::PlanEntry,
+    crate::chat::view_model::Speaker,
+    crate::chat::view_model::ToolCall,
+    crate::chat::view_model::ToolIdentity,
+    crate::chat::view_model::TranscriptItem,
+    crate::chat::view_model::TranscriptProjection,
+    crate::chat::view_model::Turn,
+    crate::chat::view_model::TurnIdentity,
+    crate::chat::view_model::TurnLifecycle,
+    crate::chat::view_model::image_data_url,
+    crate::chat::view_model::is_safe_image_source,
+    crate::chat::view_model::turn_plain_text,
+    crate::components::Button,
+    crate::components::markdown::{code_block_markdown, link_activates, open_web_link, styled, text_view},
+    crate::components::rail::scroll_link,
+    crate::labels::chat as labels,
+    crate::settings::store::AssistantDisplayPreference,
+    crate::settings::store::AssistantReadingSettings,
 };
 
 // Phosphor Icons 2.1.1: assets/regular/brain.svg.
@@ -1084,18 +1102,69 @@ pub(super) fn markdown_view(
                 })
         }
     });
-    style_assistant_view(view, settings)
+    styled(with_code_sample_headers(view, settings), settings)
 }
 
-pub(super) fn text_view(id: String, markdown: String, settings: Option<&AssistantReadingSettings>) -> AnyElement {
-    style_assistant_view(TextView::markdown(id, markdown).on_link_click(open_web_link), settings)
-}
-
-fn style_assistant_view(view: TextView, settings: Option<&AssistantReadingSettings>) -> AnyElement {
-    match settings {
-        Some(settings) => TypographyPairing::assistant_content(view, settings).into_any_element(),
-        None => view.into_any_element(),
-    }
+fn with_code_sample_headers(view: TextView, settings: Option<&AssistantReadingSettings>) -> TextView {
+    let settings = settings.cloned();
+    view.markdown_block_parser(|node, context| {
+        let markdown::mdast::Node::Code(code) = node else {
+            return None;
+        };
+        let data = (
+            code.lang.clone(),
+            code.value.clone(),
+            code.position.as_ref()?.start.offset,
+        );
+        Some(
+            MarkdownNode::new("chat-code-sample", data)
+                .text(code.value.clone())
+                .markdown(context.node_source(node)?.to_owned()),
+        )
+    })
+    .markdown_block_renderer("chat-code-sample", move |node, _, cx| {
+        let Some((language, code, offset)) = node.data::<(Option<String>, String, usize)>() else {
+            return div();
+        };
+        let copy = code.clone();
+        let body = TextView::markdown(
+            ("chat-code-sample-body", *offset),
+            code_block_markdown(language.as_deref(), code),
+        );
+        div()
+            .relative()
+            .w_full()
+            .min_w_0()
+            .child(TypographyPairing::assistant_code_with_header(body, settings.as_ref()))
+            .child(
+                div()
+                    .absolute()
+                    .top_2()
+                    .left_4()
+                    .right_2()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .children(language.clone()),
+                    )
+                    .child(
+                        Button::new(("chat-copy-code", *offset))
+                            .outline()
+                            .small()
+                            .icon(IconName::Copy)
+                            .tooltip(labels::COPY_CODE)
+                            .accessibility_label(labels::COPY_CODE)
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                            }),
+                    ),
+            )
+    })
 }
 
 /// A message image part (sent with a user turn or carried in a reply) as a thumbnail.
@@ -1225,7 +1294,9 @@ fn render_metadata(projection: &DispatchProjection, cx: &App) -> Option<AnyEleme
             } else {
                 for part in summary.iter().flatten() {
                     match part {
-                        MessagePart::Markdown(text) => line = line.child(text.clone()),
+                        MessagePart::Markdown(text) => {
+                            line = line.child(text_view("chat-compaction".into(), text.clone(), None))
+                        }
                         MessagePart::Code { source, .. } => line = line.child(code_text(source.clone())),
                         MessagePart::ResourceLink { name, uri } => {
                             line = line.child(name.clone()).child(code_text(uri.clone()))

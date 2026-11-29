@@ -6,22 +6,22 @@ use gpui::{
     Window, div, prelude::*, px,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, button::ButtonVariants as _, switch::Switch,
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, button::ButtonVariants as _,
 };
 
-use crate::components::project_store::{stored_linked_sets, stored_publication_pin};
-use hades::gate::GatePolicySelection;
+use crate::application::shell::services::stored_linked_sets;
 use hades::project::{ProjectDirtyCount, ReadProjectDirtyCountInput, dispatch_read_project_dirty_count};
 use hades::ticket::{
-    ChildSource, CreateTicketInput, LaunchCurrentStageInput, ProjectId, PublicationPin, SequenceDefinition,
-    StageDefinition, TicketId, dispatch_create_ticket, dispatch_launch_current_stage, publication_child,
+    CreateTicketInput, LaunchCurrentStageInput, ProjectId, SequenceDefinition, TicketId, dispatch_create_ticket,
+    dispatch_launch_current_stage,
 };
 use hades::user::WorkshopRoom;
+use hades::utils::error::YachError;
 use hades::workshop::{JUST_DO_IT_SET, LinkedStageSet};
 use {
-    crate::application::shell::services::DomainServices, crate::application::theme, crate::components::Button,
-    crate::components::Input, crate::components::InputEvent, crate::components::InputState,
-    crate::components::WindowExt as _, crate::labels::project_view as labels,
+    crate::application::shell::services::DomainServices, crate::components::Button, crate::components::Input,
+    crate::components::InputEvent, crate::components::InputState, crate::components::WindowExt as _,
+    crate::labels::project_view as labels,
 };
 use {crate::project::page::ProjectView, crate::project::page::ProjectViewEvent};
 
@@ -45,11 +45,8 @@ pub(crate) struct NewTicket {
     title: Entity<InputState>,
     /// The project's linked phase sets, without Just do it, which has its own button.
     flows: Flows,
-    /// `Err` when the publication read failed; `Ok(None)` when none is linked.
-    publication: Result<Option<PublicationPin>, ()>,
     /// The chosen set's work item; the only set is chosen without asking.
     selected: Option<String>,
-    publish: bool,
     /// Uncommitted changes in the project folder, which the ticket's phases will not see.
     dirty: Option<ProjectDirtyCount>,
     busy: bool,
@@ -58,139 +55,6 @@ pub(crate) struct NewTicket {
 }
 
 impl EventEmitter<NewTicketEvent> for NewTicket {}
-
-/// The name a stage shows: its chosen step name, else its pinned flow's name.
-pub(crate) fn stage_name(stage: &StageDefinition) -> String {
-    stage
-        .name
-        .clone()
-        .or_else(|| match &stage.child {
-            ChildSource::Pinned { definition, .. } => Some(definition.name.clone()),
-            _ => None,
-        })
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| labels::UNNAMED_FLOW.to_owned())
-}
-
-/// The gate a stage's flow is paired with, in plain words.
-pub(crate) fn gate_text(stage: &StageDefinition) -> &'static str {
-    match stage.gate {
-        GatePolicySelection::UserOpen => labels::GATE_USER_OPEN,
-        GatePolicySelection::Quorum { .. } => labels::GATE_QUORUM,
-    }
-}
-
-/// One chosen stage: its ticket stage number, name and gate, then reorder and remove controls.
-pub(crate) fn stage_row<T: 'static>(
-    index: usize,
-    number: usize,
-    count: usize,
-    stage: &StageDefinition,
-    disabled: bool,
-    on_move: impl Fn(&mut T, usize, usize, &mut Context<T>) + Clone + 'static,
-    cx: &mut Context<T>,
-) -> AnyElement {
-    let muted = cx.theme().muted_foreground;
-    let up = on_move.clone();
-    let down = on_move.clone();
-    div()
-        .flex()
-        .items_center()
-        .gap_3()
-        .py_2()
-        .border_b_1()
-        .border_color(cx.theme().border)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .child(theme::mono_text(labels::numbered_stage(number, &stage_name(stage)))),
-        )
-        .child(
-            div()
-                .text_size(px(12.0))
-                .text_color(muted)
-                .child(gate_text(stage)),
-        )
-        .child(
-            Button::new(("stage-up", index))
-                .label(labels::STAGE_MOVE_UP)
-                .ghost()
-                .small()
-                .disabled(disabled || index == 0)
-                .on_click(cx.listener(move |this, _, _, cx| up(this, index, index - 1, cx))),
-        )
-        .child(
-            Button::new(("stage-down", index))
-                .label(labels::STAGE_MOVE_DOWN)
-                .ghost()
-                .small()
-                .disabled(disabled || index + 1 >= count)
-                .on_click(cx.listener(move |this, _, _, cx| down(this, index, index + 1, cx))),
-        )
-        .child(
-            Button::new(("stage-remove", index))
-                .label(labels::STAGE_REMOVE)
-                .ghost()
-                .small()
-                .disabled(disabled)
-                .on_click(cx.listener(move |this, _, _, cx| on_move(this, index, usize::MAX, cx))),
-        )
-        .into_any_element()
-}
-
-/// One linked stage set: its name, its stages in order, and Add, which appends every stage.
-pub(crate) fn set_option<T: 'static>(
-    index: usize,
-    set: &LinkedStageSet,
-    disabled: bool,
-    on_add: impl Fn(&mut T, Vec<StageDefinition>, &mut Context<T>) + 'static,
-    cx: &mut Context<T>,
-) -> AnyElement {
-    let names: Vec<String> = set.stages.iter().map(stage_name).collect();
-    let stages = set.stages.clone();
-    div()
-        .flex()
-        .items_center()
-        .gap_3()
-        .py_1()
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .child(theme::mono_text(set.name.clone())),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(12.0))
-                .text_color(cx.theme().muted_foreground)
-                .child(labels::stage_chain(&names)),
-        )
-        .child(
-            Button::new(("stage-set-add", index))
-                .label(labels::NEW_TICKET_ADD)
-                .outline()
-                .small()
-                .disabled(disabled)
-                .on_click(cx.listener(move |this, _, _, cx| on_add(this, stages.clone(), cx))),
-        )
-        .into_any_element()
-}
-
-/// Apply a row action: `to == usize::MAX` removes, otherwise the stage moves to `to`.
-pub(crate) fn rearrange<S>(stages: &mut Vec<S>, from: usize, to: usize) {
-    if from >= stages.len() {
-        return;
-    }
-    let stage = stages.remove(from);
-    if to != usize::MAX {
-        stages.insert(to.min(stages.len()), stage);
-    }
-}
 
 /// Open the New ticket dialog over the project page; a created ticket opens its full page.
 pub(crate) fn open(project_id: ProjectId, domains: DomainServices, window: &mut Window, cx: &mut Context<ProjectView>) {
@@ -239,7 +103,8 @@ impl NewTicket {
     fn new(project_id: ProjectId, domains: DomainServices, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let title = cx.new(|cx| InputState::new(window, cx).placeholder(labels::NEW_TICKET_TITLE_HINT));
         let title_input = cx.subscribe(&title, |dialog: &mut Self, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) && dialog.error.take().is_some() {
+            if matches!(event, InputEvent::Change) {
+                dialog.error = None;
                 cx.notify();
             }
         });
@@ -248,9 +113,7 @@ impl NewTicket {
             domains,
             title,
             flows: Flows::Loading,
-            publication: Ok(None),
             selected: None,
-            publish: false,
             dirty: None,
             busy: false,
             error: None,
@@ -271,25 +134,23 @@ impl NewTicket {
                     .filter(|set| set.work_item_id != JUST_DO_IT_SET.to_string())
                     .collect::<Vec<_>>()
             });
-            let publication = stored_publication_pin(&store, &project_id).await;
             // A fresh read: uncommitted changes live on disk and are never announced.
             let dirty = dispatch_read_project_dirty_count(&requests, ReadProjectDirtyCountInput { project_id })
                 .await
                 .ok()
                 .map(|output| output.count);
-            (flows, publication, dirty)
+            (flows, dirty)
         });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |dialog, cx| {
                 match result {
-                    Ok((flows, publication, dirty)) => {
+                    Ok((flows, dirty)) => {
                         // With one set there is nothing to choose.
                         if let Ok([only]) = flows.as_deref() {
                             dialog.selected = Some(only.work_item_id.clone());
                         }
                         dialog.flows = flows.map_or(Flows::Failed, Flows::Ready);
-                        dialog.publication = publication;
                         dialog.dirty = dirty;
                     }
                     Err(_) => dialog.flows = Flows::Failed,
@@ -315,28 +176,13 @@ impl NewTicket {
             cx.notify();
             return;
         };
-        let mut entries: Vec<SequenceDefinition> = set
+        let entries: Vec<SequenceDefinition> = set
             .stages
             .iter()
             .cloned()
             .map(|stage| SequenceDefinition::Stage { stage })
+            .chain(set.publication.clone())
             .collect();
-        let mut pin = None;
-        if self.publish
-            && let Ok(Some(publication)) = &self.publication
-        {
-            match publication_child(publication) {
-                Ok(child) => {
-                    entries.push(SequenceDefinition::Publication { child, name: None });
-                    pin = Some(publication.clone());
-                }
-                Err(error) => {
-                    self.error = Some(error.to_string());
-                    cx.notify();
-                    return;
-                }
-            }
-        }
         self.busy = true;
         self.error = None;
         let requests = self.domains.requests.clone();
@@ -348,7 +194,6 @@ impl NewTicket {
                     project_id,
                     title,
                     entries,
-                    publication_pin: pin,
                     creation_key: None,
                     work_instruction: None,
                 },
@@ -369,7 +214,7 @@ impl NewTicket {
             {
                 tracing::warn!(ticket_id = %ticket.id.0, %error, "New ticket's first stage did not launch");
             }
-            Ok::<_, hades::ticket::TicketError>((ticket.id, needs_approval))
+            Ok::<_, YachError>((ticket.id, needs_approval))
         });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
@@ -490,44 +335,6 @@ impl NewTicket {
         )
     }
 
-    /// The publication toggle, shown only when the project links a publication.
-    fn publication(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let muted = cx.theme().muted_foreground;
-        match &self.publication {
-            Err(()) => Some(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(muted)
-                    .child(labels::NEW_TICKET_PUBLICATION_FAILED)
-                    .into_any_element(),
-            ),
-            Ok(None) => None,
-            Ok(Some(pin)) => Some(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        Switch::new("new-ticket-publish")
-                            .label(labels::NEW_TICKET_PUBLISH)
-                            .checked(self.publish)
-                            .disabled(self.busy)
-                            .on_change(cx.listener(|dialog, value: &bool, _, cx| {
-                                dialog.publish = *value;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(muted)
-                            .child(theme::mono_text(pin.destination.clone())),
-                    )
-                    .into_any_element(),
-            ),
-        }
-    }
-
     /// Says that uncommitted changes stay out of the ticket; quiet when the tree is clean or unreadable.
     fn dirty_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let text = match self.dirty.as_ref()? {
@@ -586,7 +393,9 @@ impl Render for NewTicket {
                 Button::new("new-ticket-create")
                     .label(labels::NEW_TICKET_CREATE)
                     .primary()
-                    .disabled(self.busy || self.selected_set().is_none())
+                    .disabled(
+                        self.busy || self.selected_set().is_none() || self.title.read(cx).value().trim().is_empty(),
+                    )
                     .on_click(cx.listener(|dialog, _, _, cx| dialog.create(cx))),
             );
         div()
@@ -598,10 +407,11 @@ impl Render for NewTicket {
             .pt_2()
             .child(field(
                 label(labels::NEW_TICKET_TITLE),
-                Input::new(&self.title).disabled(self.busy),
+                Input::new(&self.title)
+                    .aria_label(labels::NEW_TICKET_TITLE)
+                    .disabled(self.busy),
             ))
             .children(self.stages(cx))
-            .children(self.publication(cx))
             .children(self.dirty_notice(cx))
             .child(footer)
     }

@@ -108,11 +108,12 @@ impl StickyNotes {
         };
         let mut markdown_id = String::from("sticky-note-markdown-");
         markdown_id.push_str(&id.0.to_string());
-        row = row.child(
+        row = row.child(crate::components::markdown::styled(
             TextView::markdown(markdown_id, text.to_owned())
-                .on_link_click(adapters::open_web_link)
+                .on_link_click(crate::components::markdown::open_web_link)
                 .image_source(adapters::safe_image_source as fn(&SharedUri) -> ImageSource),
-        );
+            None,
+        ));
         if listed.fold_end.is_some() {
             row = row.child(
                 div().child(
@@ -147,7 +148,7 @@ impl StickyNotes {
                 .child(
                     Button::new("sticky-note-confirm-delete")
                         .label(labels::CONFIRM_DELETE_NOTE)
-                        .outline()
+                        .danger()
                         .disabled(self.write_in_flight)
                         .on_click(cx.listener(|view, _, _, cx| view.sticky_notes.confirm_delete(cx))),
                 )
@@ -191,14 +192,18 @@ fn note_actions(id: StickyNoteId, busy: bool, cx: &mut Context<MyDay>) -> AnyEle
 fn read_failure(cx: &mut Context<MyDay>) -> AnyElement {
     div()
         .flex()
-        .flex_col()
-        .items_start()
-        .gap_3()
-        .child(labels::NOTES_READ_FAILED)
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .text_color(cx.theme().danger)
+                .child(labels::NOTES_READ_FAILED),
+        )
         .child(
             Button::new("sticky-notes-retry")
                 .label(labels::RETRY)
-                .ghost()
+                .outline()
                 .on_click(cx.listener(|view, _, _, cx| view.sticky_notes.retry(cx))),
         )
         .into_any_element()

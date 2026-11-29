@@ -5,4 +5,4 @@ mod usage;
 mod velocity;
 mod velocity_model;
 
-pub use page::{ReportsPage, ReportsPageEvent};
+pub(crate) use page::{Report, ReportsPage};

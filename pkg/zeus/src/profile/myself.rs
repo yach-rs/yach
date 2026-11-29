@@ -116,7 +116,7 @@ impl MyselfPage {
             self.identity_keys = Some(super::identity::view(
                 cx,
                 &self.domains.runtime,
-                self.domains.requests.clone(),
+                self.domains.clone(),
                 super::identity::IdentityServices {
                     service,
                     project: self.domains.project.clone(),
@@ -488,7 +488,11 @@ impl MyselfPage {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(labels::MACHINES_READ_FAILED)
+                    .child(
+                        div()
+                            .text_color(cx.theme().danger)
+                            .child(labels::MACHINES_READ_FAILED),
+                    )
                     .child(
                         Button::new("myself-retry-machines")
                             .outline()
@@ -568,7 +572,11 @@ impl MyselfPage {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(labels::TRUST_BRANCH_UNAVAILABLE)
+                        .child(
+                            div()
+                                .text_color(cx.theme().danger)
+                                .child(labels::TRUST_BRANCH_UNAVAILABLE),
+                        )
                         .child(
                             Button::new("myself-retry-trust")
                                 .outline()

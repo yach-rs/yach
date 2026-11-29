@@ -228,11 +228,10 @@ impl Actor {
         let mut trial = load_trial(&tx, trial_id)
             .await?
             .ok_or(WorkshopError::NotFound)?;
-        let room = trial.payload.room();
         if !matches!(
             trial.status,
             TrialStatus::Succeeded | TrialStatus::Failed | TrialStatus::Inconclusive
-        ) || (trial.baseline.is_none() && room != WorkshopRoom::Publication)
+        ) || trial.baseline.is_none()
         {
             return Err(WorkshopError::InvalidTransition);
         }

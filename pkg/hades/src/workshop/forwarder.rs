@@ -63,12 +63,11 @@ pub(super) async fn expected_submitter(
         | WorkshopRequestPayload::ListWorkshopWork { .. }
         | WorkshopRequestPayload::ListProjectBuilds { .. }
         | WorkshopRequestPayload::SaveBuild { .. }
+        | WorkshopRequestPayload::DeleteBuild { .. }
         | WorkshopRequestPayload::ListWorkshopFinishedWork { .. }
         | WorkshopRequestPayload::ListWorkshopLinks { .. }
         // --- stages apply (subtask 08) ---
         | WorkshopRequestPayload::ListLinkedStageDefinitions { .. }
-        // --- publication apply (subtask 10) ---
-        | WorkshopRequestPayload::GetLinkedPublicationPin { .. }
         // --- terrain apply (subtask 12) ---
         | WorkshopRequestPayload::GetLinkedPlacement { .. }
         | WorkshopRequestPayload::ApplyLinkedPlacement { .. }

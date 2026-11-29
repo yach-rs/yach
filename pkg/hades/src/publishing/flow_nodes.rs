@@ -8,7 +8,6 @@ use aves::flow::{
     SideEffectDisposition, WorkspacePreparation,
 };
 use serde::de::DeserializeOwned;
-use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use super::providers::{ConfiguredPusher, PushOutcome};
@@ -71,7 +70,6 @@ pub(super) enum NodeEvent {
 pub(super) struct NodeStart {
     pub(super) correlation: LifecycleCorrelation,
     pub(super) execution_root: PathBuf,
-    pub(super) node_configuration: Value,
     pub(super) job: Arc<dyn ConfiguredPusher>,
 }
 
@@ -98,7 +96,6 @@ where
                 context: NodeStart {
                     correlation: context.correlation.clone(),
                     execution_root: context.execution_root.clone(),
-                    node_configuration: context.node.configuration.clone(),
                     job: build(config),
                 },
                 reply,

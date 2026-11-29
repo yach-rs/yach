@@ -20,7 +20,7 @@ use aves::machine::MachineDomain;
 use aves::machine::messages::machine_operation_descriptors_with_root_error;
 use aves::runtime::{ConstructionInputs, DomainDescriptor, Runtime, RuntimeOptions};
 use aves::tasks::{TasksDomain as ScriptsDomain, generated_guest_rpc_factory};
-use aves_utils::{SubscriptionDomain, subscription_operation_descriptors_with_root_error};
+use aves_utils::{SubscriptionDomain, SubscriptionSudoService, subscription_operation_descriptors_with_root_error};
 use corv::{
     DiscussBootOptions, DiscussDomain, DiscussStreamEvent, DiscussStreamingService, discuss_mcp_domains,
     discuss_operation_descriptors_with_root_error, run_mcp,
@@ -35,14 +35,14 @@ use tyto::{
 };
 
 use crate::documents::{DocumentsDomain, documents_operation_descriptors_with_root_error};
-use crate::enclave::{EnclaveCredentialService, EnclaveDomain, EnclaveManagementService, LoadRootInput};
+use crate::enclave::{EnclaveDomain, EnclaveManagementService, LoadRootInput};
 use crate::gate::{GateDomain, GateSudoService, gate_operation_descriptors_with_root_error};
 use crate::project::workspace::{WorkspaceError, YachWorkspaceHook};
 use crate::project::{
     ProjectDomain, ProjectError, ProjectSudoService, ensure_sonya_project,
     project_operation_descriptors_with_root_error,
 };
-use crate::publishing::{PublishingDomain, PublishingSudoService, publishing_operation_descriptors_with_root_error};
+use crate::publishing::{PublishingDomain, publishing_operation_descriptors_with_root_error};
 use crate::reviews::{ReviewDomain, ReviewSudoService, review_operation_descriptors_with_root_error};
 use crate::tasks::{TaskDomain, task_operation_descriptors_with_root_error};
 use crate::ticket::{ProjectId, TicketDomain, TicketSudoService, ticket_operation_descriptors_with_root_error};
@@ -603,20 +603,11 @@ impl YachBackend {
             .expect("The Gate decision service is unavailable.")
     }
 
-    /// Returns the user-only publishing grant service.
-    pub fn publishing_sudo_service(&self) -> Arc<dyn PublishingSudoService> {
+    /// Returns the user-only saved-reset service, if published.
+    pub fn subscription_sudo_service(&self) -> Option<Arc<dyn SubscriptionSudoService>> {
         self.runtime
-            .service_reader::<dyn PublishingSudoService>()
+            .service_reader::<dyn SubscriptionSudoService>()
             .get()
-            .expect("Publishing service is unavailable")
-    }
-
-    /// Returns the user-only enclave credential management service.
-    pub fn enclave_credential_service(&self) -> Arc<dyn EnclaveCredentialService> {
-        self.runtime
-            .service_reader::<dyn EnclaveCredentialService>()
-            .get()
-            .expect("Credential service is unavailable")
     }
 
     /// Returns the runtime-owned User bookkeeping service.

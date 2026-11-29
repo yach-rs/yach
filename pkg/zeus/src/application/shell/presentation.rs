@@ -191,10 +191,6 @@ impl YachUserInterface {
                     .size_full()
                     .when_some(self.workshop.clone(), |this, page| this.child(page.cached(full())))
                     .into_any_element(),
-                Workspace::Reports => div()
-                    .size_full()
-                    .when_some(self.reports.clone(), |this, page| this.child(page.cached(full())))
-                    .into_any_element(),
                 Workspace::Welcome => div().into_any_element(),
             })
             .into_any_element()

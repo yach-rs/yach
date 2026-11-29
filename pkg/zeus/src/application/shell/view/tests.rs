@@ -429,13 +429,9 @@ async fn dashboard_ticket_event_uses_retained_overlay_and_returns_to_delivery(ap
                     }
                     ProjectRequestPayload::ReadProjectChecks { project_id } => {
                         use hades::project::canvas::{
-                            ProjectCanvasAvailability as Availability, ProjectCanvasPushers, ProjectCanvasReadiness,
+                            ProjectCanvasAvailability as Availability, ProjectCanvasReadiness,
                         };
                         assert_eq!(project_id, "project-test");
-                        let pushers = ProjectCanvasPushers {
-                            status: Availability::Unavailable,
-                            profiles: vec![],
-                        };
                         ProjectResponse::ProjectChecksRead {
                             checks: hades::project::ProjectChecksRead {
                                 readiness: ProjectCanvasReadiness {
@@ -443,10 +439,7 @@ async fn dashboard_ticket_event_uses_retained_overlay_and_returns_to_delivery(ap
                                     comparison_base: Availability::NotChosen,
                                     machine: Availability::Unavailable,
                                     network: Availability::Unavailable,
-                                    pusher: Availability::Unavailable,
-                                    pushers: pushers.clone(),
                                 },
-                                pushers,
                                 branch: None,
                                 comparison_base: None,
                             },

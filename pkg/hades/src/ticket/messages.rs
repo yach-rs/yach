@@ -22,8 +22,8 @@ use super::read_model::{TicketDetail, TicketReadView};
 use super::record_levels::TicketRecordView;
 use super::session::{SessionDriver, SessionStageResolution};
 use super::types::{
-    BuildGrant, BuildResult, BuildRun, InteractiveConfig, MyWork, PublicationContext, PublicationPin,
-    SequenceDefinition, StageIdentity, StageLaunch, Ticket, TicketError, TicketId, TicketState,
+    BuildGrant, BuildResult, BuildRun, InteractiveConfig, MyWork, PublicationContext, SequenceDefinition,
+    StageIdentity, StageLaunch, Ticket, TicketError, TicketId, TicketState,
 };
 
 /// One upcoming definition and the stage identity it retains, if any.
@@ -50,8 +50,6 @@ pub enum TicketRequestPayload {
         project_id: String,
         title: String,
         entries: Vec<SequenceDefinition>,
-        #[serde(default)]
-        publication_pin: Option<PublicationPin>,
         #[serde(default)]
         creation_key: Option<String>,
         #[serde(default)]
@@ -195,15 +193,20 @@ pub enum TicketRequestPayload {
     AuthorizeRemoteBuild {
         delegation_id: Uuid,
         execution_id: FlowExecutionId,
-        build_id: Uuid,
+        build_id: Option<Uuid>,
+        build_name: Option<String>,
     },
-    /// Run an approved build in the caller's current phase.
+    /// Run an approved build in the caller's current phase. Supply exactly one of buildId or exact buildName.
     #[operation(name = "runBuild", kind = "mutation", response = BuildStartedOutput, response_variant = "BuildStarted")]
-    RunBuild { build_id: Uuid },
+    RunBuild {
+        build_id: Option<Uuid>,
+        build_name: Option<String>,
+    },
     /// An internal request bound to a verified caller.
     #[serde(skip)]
     AttributedRunBuild {
-        build_id: Uuid,
+        build_id: Option<Uuid>,
+        build_name: Option<String>,
         attribution: BuildAttribution,
     },
     /// Execute an authorized build in the verified local executor workspace.
@@ -370,7 +373,7 @@ mod responses {
     use super::{
         BTreeMap, BuildGrant, BuildResult, BuildRun, BuildStep, DiscussSessionId, FlowPermissionGrant, JoinOutcome,
         MyWork, PathBuf, PermissionSet, PublicationContext, SessionDriver, SessionStageResolution, StageLaunch, Ticket,
-        TicketDetail, TicketId, TicketLandingCapture, TicketReadView, TicketRecordView, TicketState, Value,
+        TicketDetail, TicketId, TicketLandingCapture, TicketReadView, TicketRecordView, TicketState, Uuid, Value,
     };
     use serde::{Deserialize, Serialize};
 
@@ -455,6 +458,7 @@ mod responses {
             result: BuildResult,
         },
         RemoteBuildAuthorized {
+            build_id: Uuid,
             build_name: String,
             steps: Vec<BuildStep>,
         },

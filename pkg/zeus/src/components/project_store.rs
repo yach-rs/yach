@@ -6,20 +6,13 @@
 use std::collections::HashMap;
 
 use gpui::{App, AppContext as _, Context, Entity, Global, Subscription, Task};
-use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::application::shell::services::DomainServices;
 use crate::components::masthead::Masthead;
-use hades::app::discuss_context_operation;
 use hades::project::Project;
-use hades::ticket::{PublicationPin, TicketId};
-use hades::user::WorkshopRoom;
-use hades::workshop::{
-    GetLinkedPublicationPinInput, LinkRow, LinkedStageSet, ListLinkedStageDefinitionsInput, ListWorkshopLinksInput,
-    dispatch_get_linked_publication_pin, dispatch_list_linked_stage_definitions, dispatch_list_workshop_links,
-};
-use hermes::{GlobalUnit, ProjectList, Scope, SharedProjects, StoreChange, UserUnit};
+use hades::ticket::TicketId;
+use hermes::{GlobalUnit, ProjectList, SharedProjects, StoreChange, UserUnit};
 
 /// Holds the project list and the identity blocks, and turns each store change into a notification of exactly
 /// the units it concerns. Observing the store itself follows the project list only.
@@ -305,84 +298,4 @@ impl ProjectStore {
     pub(crate) fn identity(&self, id: &str) -> Option<Entity<Masthead>> {
         self.identities.get(id).cloned()
     }
-}
-
-/// One Discuss catalog query, held by the store until a catalog or provider change.
-pub(crate) async fn stored_discuss_query(store: &SharedProjects, name: &'static str) -> Result<Value, ()> {
-    let operation = discuss_context_operation(name).ok_or(())?;
-    store
-        .query_global(GlobalUnit::DiscussCatalog, name, |requests| async move {
-            (operation.dispatch)(requests, json!({}))
-                .await
-                .map_err(|_| ())
-        })
-        .await
-        .map(|value| value.as_ref().clone())
-}
-
-/// The project's linked phase sets, as the store holds them until a Workshop or project change.
-pub(crate) async fn stored_linked_sets(store: &SharedProjects, project_id: &str) -> Result<Vec<LinkedStageSet>, ()> {
-    store
-        .query(Scope::Project, project_id, "linked-stages", |requests| {
-            let project_id = project_id.to_owned();
-            async move {
-                dispatch_list_linked_stage_definitions(&requests, ListLinkedStageDefinitionsInput { project_id }).await
-            }
-        })
-        .await
-        .map(|output| output.sets.clone())
-        .map_err(|_| ())
-}
-
-/// The project's linked publication, as the store holds it until a Workshop or project change.
-pub(crate) async fn stored_publication_pin(
-    store: &SharedProjects,
-    project_id: &str,
-) -> Result<Option<PublicationPin>, ()> {
-    store
-        .query(Scope::Project, project_id, "publication-pin", |requests| {
-            let project_id = project_id.to_owned();
-            async move { dispatch_get_linked_publication_pin(&requests, GetLinkedPublicationPinInput { project_id }).await }
-        })
-        .await
-        .map(|output| output.pin.clone())
-        .map_err(|_| ())
-}
-
-/// A Workshop room's stable name in store keys.
-pub(crate) fn room_key(room: WorkshopRoom) -> &'static str {
-    match room {
-        WorkshopRoom::Stages => "stages",
-        WorkshopRoom::Tasks => "tasks",
-        WorkshopRoom::Build => "build",
-        WorkshopRoom::Publication => "publication",
-        WorkshopRoom::Context => "context",
-        WorkshopRoom::Terrain => "terrain",
-    }
-}
-
-/// The project's Workshop links for one room, as the store holds them until a Workshop or project change.
-pub(crate) async fn stored_room_links(
-    store: &SharedProjects,
-    project_id: &str,
-    room: WorkshopRoom,
-) -> Result<Vec<LinkRow>, ()> {
-    let key = ["links:", room_key(room)].concat();
-    store
-        .query(Scope::Project, project_id, &key, |requests| {
-            let project_id = project_id.to_owned();
-            async move {
-                dispatch_list_workshop_links(
-                    &requests,
-                    ListWorkshopLinksInput {
-                        project_id: Some(project_id),
-                        room: Some(room),
-                    },
-                )
-                .await
-            }
-        })
-        .await
-        .map(|output| output.links.clone())
-        .map_err(|_| ())
 }

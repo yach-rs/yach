@@ -188,9 +188,10 @@ pub(crate) const COMMANDS_NAVIGATE: &str = "to navigate";
 pub(crate) const COMMANDS_SELECT: &str = "to select";
 pub(crate) const KEY_ENTER: &str = "↵";
 pub(crate) const COPY_MARKDOWN: &str = "Copy response as Markdown";
+pub(crate) const COPY_CODE: &str = "Copy code";
 pub(crate) const SESSION_MENU: &str = "Conversation options";
 pub(crate) const RENAME_SESSION: &str = "Rename conversation";
-pub(crate) const RESET_SESSION: &str = "Reset conversation";
+pub(crate) const RESET_SESSION: &str = "Reconnect conversation";
 pub(crate) const TURN_STOPPED_WITH_ERROR: &str =
     "This turn stopped with an error. Reset the conversation from its ⋯ menu to continue.";
 pub(crate) const REMOVE_SESSION: &str = "Remove conversation";
@@ -359,10 +360,8 @@ pub(crate) const READING_DISPLAY_DEFAULT: &str = "Default";
 pub(crate) const READING_DISPLAY_ALWAYS_SHOW: &str = "Always show";
 pub(crate) const READING_DISPLAY_ALWAYS_HIDE: &str = "Always hide";
 pub(crate) const READING_SCOPE: &str =
-    "Line breaks apply to your messages and assistant replies. Other settings apply to assistant rendering only.";
+    "Content width and line breaks apply to the whole conversation. Other settings apply to assistant replies.";
 pub(crate) const READING_TYPOGRAPHY: &str = "Typography";
-pub(crate) const READING_TYPOGRAPHY_HINT: &str = "Five approved sets.";
-pub(crate) const READING_FOOTNOTE: &str = "Applies to assistant rendering only.";
 pub(crate) const READING_COLORIZATION: &str = "Colorization";
 pub(crate) const READING_COLOR: &str = "Color";
 pub(crate) const READING_MONO: &str = "Mono";

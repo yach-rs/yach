@@ -12,10 +12,7 @@ const WORKSPACE_FLOW_ID: &str = "yach-workspace-agent";
 use super::capabilities::{CapabilityStore, CapabilitySubject};
 use super::interactive_node::INTERACTIVE_STAGE_IDENTITY_INPUT;
 use super::session_tooling::configure_agent_node;
-use super::types::{
-    AgentConfig, ChildSource, InteractiveConfig, PublicationPin, SequenceDefinition, StageIdentity, TicketError,
-    WorkshopProvenance,
-};
+use super::types::{AgentConfig, ChildSource, InteractiveConfig, SequenceDefinition, StageIdentity, TicketError};
 
 /// The Flow node kind of an interactive session.
 const INTERACTIVE_NODE_KIND: &str = "YachInteractiveSession";
@@ -96,25 +93,6 @@ pub(super) fn validate_instruction_definitions(definitions: &[SequenceDefinition
         }
     }
     Ok(())
-}
-
-/// Find a publication pin in a flow definition's graph.
-pub(super) fn graph_contains_pin(definition: &FlowDefinition, pin: &PublicationPin) -> bool {
-    let mut nodes = vec![&definition.graph.root];
-    let mut matched = false;
-    while let Some(node) = nodes.pop() {
-        match node {
-            GraphNode::Leaf { node } => {
-                matched |= node.node_kind.as_str() == pin.node_kind && node.configuration == pin.node_configuration;
-            }
-            GraphNode::AlwaysSucceed { child } => nodes.push(child),
-            GraphNode::Sequence { children }
-            | GraphNode::Selector { children }
-            | GraphNode::Fallback { children }
-            | GraphNode::Parallel { children, .. } => nodes.extend(children),
-        }
-    }
-    matched
 }
 
 fn is_agent_node(node: &FlowNode) -> bool {
@@ -282,31 +260,6 @@ async fn configure_graph_agents_with_instruction(
         }
     }
     Ok(())
-}
-
-/// A publication child that runs the project's linked publication pusher, pinned with its Workshop provenance.
-pub fn publication_child(pin: &PublicationPin) -> Result<ChildSource, TicketError> {
-    if NodeKind::parse(pin.node_kind.as_str()).is_err() {
-        return Err(TicketError::PublicationPinMismatch);
-    }
-    let definition = single_node(
-        FlowId(Uuid::new_v4()),
-        &pin.node_kind,
-        pin.node_configuration.clone(),
-        RuntimeConstraints {
-            max_ticks: None,
-            max_duration_ms: None,
-        },
-        false,
-    );
-    Ok(ChildSource::Pinned {
-        definition,
-        provenance: Some(WorkshopProvenance {
-            adoption_id: pin.adoption_id,
-            work_item_id: pin.work_item_id,
-            revision: pin.revision,
-        }),
-    })
 }
 
 /// The child flow of an interactive-session stage: one session node running the given configuration.

@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::{
     App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    PathPromptOptions, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, rems,
+    PathPromptOptions, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
 };
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::ButtonVariants as _};
 use hades::project::{
@@ -17,10 +17,10 @@ use hermes::{GlobalUnit, Scope};
 use uuid::Uuid;
 
 use crate::application::shell::services::DomainServices;
+use crate::application::shell::services::{stored_global_workbooks, stored_project_workbooks};
 use crate::application::theme::mono_text;
-use crate::chat::FileSource;
+use crate::components::file_viewer::FileSource;
 use crate::components::project_store::ProjectStore;
-use crate::components::task_workbooks::{stored_global_workbooks, stored_project_workbooks};
 use crate::components::{Button, Input, InputEvent, InputState, library};
 use crate::labels::context as labels;
 use crate::labels::workshop as workshop_labels;
@@ -46,7 +46,9 @@ pub(crate) struct WorkbookEditor {
     error: Option<String>,
     deleting: Option<(Uuid, Option<u64>)>,
     generation: u64,
-    workshop: Option<(Entity<library::OrderState>, Subscription)>,
+    /// The saved card order: the Workshop's shared one, or the project's own.
+    order: (Entity<library::OrderState>, Subscription),
+    workshop: bool,
     search: Option<(Entity<InputState>, Subscription)>,
     /// The host page's view switch, drawn under the search field.
     switch: Option<library::LibrarySwitch>,
@@ -59,17 +61,20 @@ pub(crate) struct WorkbookEditor {
 pub(crate) type OpenFile = Rc<dyn Fn(FileSource, &mut Window, &mut App)>;
 
 impl WorkbookEditor {
-    pub(crate) fn new(project_id: Option<String>, domains: DomainServices) -> Self {
+    pub(crate) fn new(project_id: Option<String>, domains: DomainServices, cx: &mut Context<Self>) -> Self {
+        let order = library::OrderState::persisted(Some(&domains), cx);
+        let watch = cx.observe(&order, |_, _, cx| cx.notify());
         Self {
             project_id,
             domains,
+            order: (order, watch),
             workbooks: None,
             selected: None,
             form: None,
             error: None,
             deleting: None,
             generation: 0,
-            workshop: None,
+            workshop: false,
             search: None,
             switch: None,
             open_file: None,
@@ -91,7 +96,8 @@ impl WorkbookEditor {
     /// Use the Workshop sidebar rather than the project editor's chrome.
     pub(crate) fn for_workshop(mut self, order: Entity<library::OrderState>, cx: &mut Context<Self>) -> Self {
         let watch = cx.observe(&order, |_, _, cx| cx.notify());
-        self.workshop = Some((order, watch));
+        self.order = (order, watch);
+        self.workshop = true;
         // The Workshop edits the global workbooks, which the store announces when they change.
         self._global_watch =
             ProjectStore::watch_global(GlobalUnit::Workbooks, cx, |editor: &mut Self, cx| editor.refresh(cx));
@@ -129,18 +135,21 @@ impl WorkbookEditor {
                     Ok(Ok(workbooks)) => Ok(workbooks),
                     _ => Err(()),
                 });
-                if view.selected.is_none() {
-                    view.selected = view
-                        .workbooks
-                        .as_ref()
-                        .and_then(|workbooks| workbooks.as_ref().ok())
-                        .and_then(|workbooks| workbooks.first())
-                        .map(|workbook| workbook.id);
-                }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Opens the workbook, unless it is already open with its edits, and puts the cursor in its name.
+    fn rename(&mut self, workbook: &Workbook, window: &mut Window, cx: &mut Context<Self>) {
+        if self.form.as_ref().and_then(|form| form.id) != Some(workbook.id) {
+            self.selected = Some(workbook.id);
+            self.edit(Some(workbook), window, cx);
+        }
+        if let Some(form) = &self.form {
+            library::focus_name(&form.name, window, cx);
+        }
     }
 
     fn edit(&mut self, workbook: Option<&Workbook>, window: &mut Window, cx: &mut Context<Self>) {
@@ -201,7 +210,10 @@ impl WorkbookEditor {
             let _ = weak.update(cx, |view, cx| {
                 match result {
                     Ok(Ok(output)) => {
-                        view.form = None;
+                        // The form stays open on what was just saved; a new workbook takes its saved id.
+                        if let Some(form) = &mut view.form {
+                            form.id = Some(output.workbook.id);
+                        }
                         view.error = None;
                         view.selected = Some(output.workbook.id);
                         view.reload(cx);
@@ -382,13 +394,20 @@ fn row(cx: &Context<WorkbookEditor>) -> Div {
 }
 
 impl WorkbookEditor {
-    fn render_rail(&self, cx: &mut Context<Self>) -> Div {
+    /// The workbook cards, and the open workbook's card actions for its header.
+    fn render_rail(&self, cx: &mut Context<Self>) -> (Div, Option<library::ItemActions>) {
         let query = self
             .search
             .as_ref()
             .map(|(input, _)| input.read(cx).value().trim().to_lowercase());
         let mut rail = div().flex().flex_col();
-        let mut cards = library::Cards::default();
+        let tab = if self.workshop {
+            "workshop-global-workbooks"
+        } else {
+            "project-workbooks"
+        };
+        let mut cards = library::Cards::new(tab, &self.order.0);
+        cards.drafting(self.form.as_ref().is_some_and(|form| form.id.is_none()));
         match &self.workbooks {
             None => rail = rail.child(library::list_note(labels::WORKBOOKS_LOADING, cx)),
             Some(Err(())) => rail = rail.child(library::list_note(labels::WORKBOOKS_FAILED, cx)),
@@ -415,47 +434,62 @@ impl WorkbookEditor {
                         continue;
                     }
                     matches += 1;
-                    let chosen = self.form.is_none() && self.selected == Some(id);
-                    let name = div()
-                        .truncate()
-                        .child(workbook.name.clone())
-                        .into_any_element();
+                    let chosen = self.form.as_ref().and_then(|form| form.id) == Some(id);
+                    let name = workbook.name.clone();
                     let meta = workshop_labels::workbook_tokens(workbook.estimated_tokens_total);
                     // The Workshop library's standard card, on the project page too.
-                    let row = library::card(
-                        gpui::ElementId::Name(id.to_string().into()),
+                    let key = gpui::ElementId::Name(id.to_string().into());
+                    let mark = (
+                        library::CardIcon::Glyph(gpui_kit::component::IconName::BookOpen),
+                        workbook.updated_at,
+                    );
+                    let row = library::workshop_card(
+                        key,
                         name,
                         meta,
                         chosen,
-                        None,
-                        (gpui_kit::component::IconName::BookOpen, None),
+                        library::pill(
+                            workshop_labels::workbook_document_count(workbook.files.len()),
+                            library::PillTone::Green,
+                            cx,
+                        ),
+                        mark,
                         cx,
                     );
-                    let row = row
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.selected = Some(id);
-                            view.form = None;
-                            view.deleting = None;
-                            view.error = None;
-                            cx.notify();
-                        }));
-                    if self.workshop.is_some() {
-                        cards.push(id.to_string(), workbook.name.clone(), row);
-                    } else {
-                        rail = rail.child(row);
-                    }
+                    let opened = workbook.clone();
+                    let open = cx.listener(move |view, _, window, cx| {
+                        view.selected = Some(id);
+                        view.edit(Some(&opened), window, cx);
+                    });
+                    let (rename_target, delete_target) = (cx.weak_entity(), cx.weak_entity());
+                    let renamed = workbook.clone();
+                    let menu = library::CardMenu::new(
+                        library::ItemAction::offered(move |window, cx| {
+                            let _ = rename_target.update(cx, |view, cx| view.rename(&renamed, window, cx));
+                        }),
+                        library::ItemAction::offered(move |_, cx| {
+                            let _ = delete_target.update(cx, |view, cx| {
+                                view.selected = Some(id);
+                                view.form = None;
+                                view.ask_delete(id, cx);
+                            });
+                        }),
+                    );
+                    cards.push(id.to_string(), workbook.name.clone(), row, open, menu);
                 }
                 if matches == 0 {
                     rail = rail.child(library::list_note(workshop_labels::LIBRARY_NO_MATCHES, cx));
                 }
             }
         }
-        if let Some((order, _)) = &self.workshop {
-            cards.render(rail, "workshop-global-workbooks", order, cx)
-        } else {
-            rail
-        }
+        let open = self
+            .form
+            .as_ref()
+            .and_then(|form| form.id)
+            .or(self.selected);
+        let actions = open.and_then(|id| cards.actions(&id.to_string()));
+        let rail = cards.render(rail, cx);
+        (rail, actions)
     }
 
     fn render_files(
@@ -483,18 +517,13 @@ impl WorkbookEditor {
                 "project-workbook-add-exemplar",
             ),
         };
-        let heading = library::heading(
-            title,
-            editing.then(|| {
-                div().child(
-                    Button::new(add_id)
-                        .label(add)
-                        .outline()
-                        .small()
-                        .on_click(cx.listener(move |view, _, _, cx| view.add_files(role, cx))),
-                )
-            }),
-        );
+        let add_button = editing.then(|| {
+            Button::new(add_id)
+                .label(add)
+                .outline()
+                .small()
+                .on_click(cx.listener(move |view, _, _, cx| view.add_files(role, cx)))
+        });
         let mut list = panel(cx);
         let files: Vec<(WorkbookFileRef, Option<FileFacts>)> = match (&self.form, workbook) {
             (Some(form), _) if editing => form
@@ -550,7 +579,9 @@ impl WorkbookEditor {
                     .text_color(cx.theme().muted_foreground)
                     .child(place)
             });
-            let opens = (!editing)
+            // A saved file opens in the shared file viewer, in the editor too; one only just added has nothing to read yet.
+            let opens = facts
+                .is_some()
                 .then(|| {
                     let open = self.open_file.clone()?;
                     let source = FileSource::Workbook {
@@ -586,14 +617,12 @@ impl WorkbookEditor {
             if editing {
                 let removed = file.clone();
                 line = line.child(
-                    Button::new((
+                    library::remove_button((
                         "project-workbook-remove",
                         index + usize::from(role == WorkbookFileRole::Exemplar) * 10_000,
                     ))
-                    .label(labels::WORKBOOK_REMOVE)
-                    .ghost()
-                    .small()
                     .on_click(cx.listener(move |view, _, _, cx| {
+                        cx.stop_propagation();
                         if let Some(form) = &mut view.form {
                             form.files.retain(|file| *file != removed);
                         }
@@ -612,16 +641,21 @@ impl WorkbookEditor {
                 line.into_any_element()
             });
         }
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(heading)
-            .child(note(hint, cx))
-            .child(list)
+        // The shared section: its heading on the rule with Add at the rule's right, then the hint and the files.
+        library::section(
+            title,
+            add_button,
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(note(hint, cx))
+                .child(list),
+            cx,
+        )
     }
 
-    fn render_detail(&self, cx: &mut Context<Self>) -> Div {
+    fn render_detail(&self, actions: Option<library::ItemActions>, cx: &mut Context<Self>) -> library::Detail {
         let workbooks = self
             .workbooks
             .as_ref()
@@ -634,82 +668,88 @@ impl WorkbookEditor {
                 .and_then(|id| workbooks.and_then(|all| all.iter().find(|w| w.id == id))),
         };
         let mut detail = library::panel();
-        if self.workshop.is_some() {
+        let mut footer = match &self.form {
+            Some(_) => library::DetailFooter::new(
+                library::cancel_button("project-workbook-cancel").on_click(cx.listener(|view, _, window, cx| {
+                    // Cancel puts back what is saved; a new, unsaved workbook is dropped.
+                    let saved = view.form.as_ref().and_then(|form| form.id).and_then(|id| {
+                        view.workbooks
+                            .as_ref()?
+                            .as_ref()
+                            .ok()?
+                            .iter()
+                            .find(|workbook| workbook.id == id)
+                            .cloned()
+                    });
+                    match saved {
+                        Some(workbook) => view.edit(Some(&workbook), window, cx),
+                        None => view.form = None,
+                    }
+                    view.error = None;
+                    cx.notify();
+                })),
+                library::save_button("project-workbook-save").on_click(cx.listener(|view, _, _, cx| view.save(cx))),
+            ),
+            None => library::DetailFooter::disabled(),
+        };
+        if self.workshop {
             detail = detail.child(note(self.note_text(), cx));
         }
         if let Some(error) = &self.error {
-            detail = detail.child(div().text_color(cx.theme().danger).child(error.clone()));
+            footer = footer.error(error.clone());
         }
-        if let Some(form) = &self.form {
-            detail = detail
-                .child(library::field(
-                    labels::WORKBOOK_NAME,
-                    div().max_w(rems(28.0)).child(Input::new(&form.name)),
+        let icon = library::CardIcon::Glyph(gpui_kit::component::IconName::BookOpen);
+        let header = match (selected, actions) {
+            (Some(workbook), Some(actions)) => library::DetailHeader::new(
+                icon,
+                workbook.name.clone(),
+                workshop_labels::workbook_tokens(workbook.estimated_tokens_total),
+            )
+            .pill(library::pill(
+                workshop_labels::workbook_document_count(workbook.files.len()),
+                library::PillTone::Green,
+                cx,
+            ))
+            .actions(actions),
+            _ if self.form.is_some() => {
+                let title = if self.project_id.is_some() {
+                    labels::WORKBOOK_NEW
+                } else {
+                    workshop_labels::WORKBOOK_GLOBAL_NEW
+                };
+                library::DetailHeader::new(icon, title, workshop_labels::LIBRARY_NOT_SAVED).pill(library::pill(
+                    workshop_labels::LIBRARY_DRAFT,
+                    library::PillTone::Yellow,
                     cx,
                 ))
+            }
+            _ => return library::empty_detail(labels::WORKBOOK_SELECT, cx),
+        };
+        if let Some(form) = &self.form {
+            let header = header.name(&form.name);
+            detail = detail
                 .child(library::field(
                     labels::WORKBOOK_DESCRIPTION,
                     Input::new(&form.description),
                     cx,
                 ))
                 .child(self.render_files(WorkbookFileRole::Doc, selected, true, cx))
-                .child(self.render_files(WorkbookFileRole::Exemplar, selected, true, cx))
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(
-                            Button::new("project-workbook-save")
-                                .label(labels::WORKBOOK_SAVE)
-                                .primary()
-                                .small()
-                                .on_click(cx.listener(|view, _, _, cx| view.save(cx))),
-                        )
-                        .child(
-                            Button::new("project-workbook-cancel")
-                                .label(labels::WORKBOOK_CANCEL)
-                                .ghost()
-                                .small()
-                                .on_click(cx.listener(|view, _, _, cx| {
-                                    view.form = None;
-                                    view.error = None;
-                                    cx.notify();
-                                })),
-                        ),
-                );
-            return detail;
+                .child(self.render_files(WorkbookFileRole::Exemplar, selected, true, cx));
+            return library::detail("project-workbooks-detail", header, detail, footer, cx);
         }
         let Some(workbook) = selected else {
-            return detail.child(note(labels::WORKBOOK_SELECT, cx));
+            return library::empty_detail(labels::WORKBOOK_SELECT, cx);
         };
         let id = workbook.id;
-        let edited = workbook.clone();
         let docs = workbook
             .files
             .iter()
             .filter(|file| file.file.role == WorkbookFileRole::Doc)
             .count();
-        let actions = div()
-            .child(
-                Button::new("project-workbook-edit")
-                    .label(labels::WORKBOOK_EDIT)
-                    .outline()
-                    .small()
-                    .on_click(cx.listener(move |view, _, window, cx| view.edit(Some(&edited), window, cx))),
-            )
-            .child(
-                Button::new("project-workbook-delete")
-                    .label(labels::WORKBOOK_DELETE)
-                    .ghost()
-                    .small()
-                    .on_click(cx.listener(move |view, _, _, cx| view.ask_delete(id, cx))),
-            );
-        detail = detail
-            .child(library::heading(workbook.name.clone(), Some(actions)))
-            .child(note(
-                labels::workbook_summary(docs, workbook.files.len() - docs, workbook.estimated_tokens_total),
-                cx,
-            ));
+        detail = detail.child(note(
+            labels::workbook_summary(docs, workbook.files.len() - docs, workbook.estimated_tokens_total),
+            cx,
+        ));
         if let Some((pending, count)) = self.deleting
             && pending == id
         {
@@ -748,9 +788,10 @@ impl WorkbookEditor {
         if !workbook.description.is_empty() {
             detail = detail.child(div().child(workbook.description.clone()));
         }
-        detail
+        let detail = detail
             .child(self.render_files(WorkbookFileRole::Doc, Some(workbook), false, cx))
-            .child(self.render_files(WorkbookFileRole::Exemplar, Some(workbook), false, cx))
+            .child(self.render_files(WorkbookFileRole::Exemplar, Some(workbook), false, cx));
+        library::detail("project-workbooks-detail", header, detail, footer, cx)
     }
 }
 
@@ -766,7 +807,7 @@ impl Render for WorkbookEditor {
             self.search = Some((input, subscription));
         }
         // Project and Workshop both draw the library sidebar: title, New and search, then the page's switch.
-        let rail = self.render_rail(cx);
+        let (rail, actions) = self.render_rail(cx);
         let rail = match &self.search {
             Some((search, _)) => {
                 let (id, action) = if self.project_id.is_some() {
@@ -785,20 +826,15 @@ impl Render for WorkbookEditor {
                     rail,
                     cx,
                 )
-                .into_any_element()
             }
-            None => library::list("project-workbooks-rail", rail, cx).into_any_element(),
+            None => return div(),
         };
-        let detail = self.render_detail(cx);
+        let detail = self.render_detail(actions, cx);
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(library::frame(
-                rail,
-                library::detail("project-workbooks-detail", detail),
-                cx,
-            ))
+            .child(library::frame(rail, detail, cx))
     }
 }

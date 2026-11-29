@@ -30,15 +30,6 @@ use super::messages::{
     SonyaPublicKeyReadOutput, UnlockFidoRootInput, UnlockRootInput,
 };
 use super::messages::{
-    CreateCredentialInput, CredentialCreatedOutput, CredentialDeletedOutput, CredentialRenamedOutput,
-    CredentialReplacedOutput, CredentialsListedOutput, DeleteCredentialInput, EnclavePrivilegedCreateCredential,
-    EnclavePrivilegedDeleteCredential, EnclavePrivilegedListCredentials, EnclavePrivilegedListPublishingCredentials,
-    EnclavePrivilegedRenameCredential, EnclavePrivilegedReplaceCredential,
-    EnclavePrivilegedResolvePublishingCredential, ListCredentialsInput, ListPublishingCredentialsInput,
-    PublishingCredentialResolvedOutput, PublishingCredentialsListedOutput, RenameCredentialInput,
-    ReplaceCredentialInput, ResolvePublishingCredentialInput,
-};
-use super::messages::{
     CreatorDescriptorStateReadOutput, EnclavePrivilegedMintPersonalDescriptor,
     EnclavePrivilegedReadCreatorDescriptorState, EnclavePrivilegedRecordObservedDescriptor,
     EnclavePrivilegedSelectPersonalCreator, MintPersonalDescriptorInput, ReadCreatorDescriptorStateInput,
@@ -87,19 +78,6 @@ aves::domain! {
         ReadRotationBundle => RotationBundleRead,
     }
 
-    pub service EnclaveCredentialService {
-        CreateCredential => CredentialCreated,
-        RenameCredential => CredentialRenamed,
-        ReplaceCredential => CredentialReplaced,
-        DeleteCredential => CredentialDeleted,
-        ListCredentials => CredentialsListed,
-    }
-
-    pub service EnclavePublishingCredentialsService {
-        ListPublishingCredentials => PublishingCredentialsListed,
-        ResolvePublishingCredential => PublishingCredentialResolved,
-    }
-
     pub service EnclaveRootSigningService {
         SignRootRecord => RootRecordSigned,
     }
@@ -118,8 +96,6 @@ where
             facade: &'facade mut ConstructionFacade<'bus, EventBus<YachBroadcast>>,
         ) -> DomainFuture<'facade> {
             let service: ServicePublisher<dyn EnclaveManagementService> = facade.publisher();
-            let credentials: ServicePublisher<dyn EnclaveCredentialService> = facade.publisher();
-            let publishing: ServicePublisher<dyn EnclavePublishingCredentialsService> = facade.publisher();
             let signing: ServicePublisher<dyn EnclaveRootSigningService> = facade.publisher();
             let context = facade.root_context().clone();
             let directories = facade
@@ -127,15 +103,7 @@ where
                 .get()
                 .expect("Config boot directories must be published");
             let keyring_service = ProfileRoots::keyring_service_for(&directories.data_dir, ROOT_SERVICE);
-            let future = handle::new(
-                facade.bus_mut(),
-                service,
-                credentials,
-                publishing,
-                signing,
-                context,
-                keyring_service,
-            );
+            let future = handle::new(facade.bus_mut(), service, signing, context, keyring_service);
             Box::pin(async move {
                 let handler = future.await;
                 tokio::spawn(async move { handler.run().await });

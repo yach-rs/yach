@@ -17,7 +17,6 @@ pub(crate) fn unlocked(number: BillNumber) -> &'static str {
         BillNumber::Bill02c => "Unlocked: Machines",
         BillNumber::Bill03Stages => "Unlocked: Workshop Phases",
         BillNumber::Bill03Routines => "Unlocked: Workshop Routines",
-        BillNumber::Bill03Publication => "Unlocked: Workshop Publication",
         BillNumber::Bill03Context => "Unlocked: Workshop Context",
         BillNumber::Bill03Terrain => "Unlocked: Workshop Machines",
     }
@@ -31,7 +30,6 @@ pub(crate) fn open(number: BillNumber) -> &'static str {
         BillNumber::Bill02c => "Open Machines",
         BillNumber::Bill03Stages => "Open Workshop Phases",
         BillNumber::Bill03Routines => "Open Workshop Routines",
-        BillNumber::Bill03Publication => "Open Workshop Publication",
         BillNumber::Bill03Context => "Open Workshop Context",
         BillNumber::Bill03Terrain => "Open Workshop Machines",
     }
@@ -45,7 +43,6 @@ pub(crate) fn bill_number(number: BillNumber) -> &'static str {
         BillNumber::Bill02c => "Bill 02c",
         BillNumber::Bill03Stages => "Bill 03 · Phases",
         BillNumber::Bill03Routines => "Bill 03 · Routines",
-        BillNumber::Bill03Publication => "Bill 03 · Publication",
         BillNumber::Bill03Context => "Bill 03 · Context",
         BillNumber::Bill03Terrain => "Bill 03 · Machines",
     }

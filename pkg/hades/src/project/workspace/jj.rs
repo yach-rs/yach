@@ -4,6 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use cap_std::{ambient_authority, fs::Dir};
 use jj_lib::backend::{BackendError, ChangeId, CommitId};
 use jj_lib::default_backend_factories::{default_backend_factories, default_working_copy_factories};
 use jj_lib::git;
@@ -228,10 +229,52 @@ fn finish_archive(archive: &Path, execution_root: &Path) -> Result<(), Workspace
 fn finish_archive_paths(archive: &Path, jj_dir: &Path) -> Result<(), WorkspaceError> {
     let destination = archive.join(".jj");
     if jj_dir.exists() && !destination.exists() {
-        std::fs::rename(jj_dir, &destination).map_err(|source| WorkspaceError::JjIo {
+        let result = match std::fs::rename(jj_dir, &destination) {
+            Err(error) if error.kind() == io::ErrorKind::CrossesDevices => copy_archive_metadata(archive, jj_dir),
+            result => result,
+        };
+        result.map_err(|source| WorkspaceError::JjIo {
             path: jj_dir.to_path_buf(),
             source,
         })?;
+    }
+    Ok(())
+}
+
+/// Stages the cross-device copy on the archive filesystem, leaving the source for normal release.
+fn copy_archive_metadata(archive: &Path, jj_dir: &Path) -> io::Result<()> {
+    let parent = jj_dir.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let parent = Dir::open_ambient_dir(parent, ambient_authority())?;
+    if !parent.symlink_metadata(".jj")?.is_dir() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let source = parent.open_dir(".jj")?;
+    let staging = tempfile::tempdir_in(archive)?;
+    let staged = staging.path().join(".jj");
+    copy_metadata_dir(&source, &staged)?;
+    std::fs::rename(staged, archive.join(".jj"))
+}
+
+fn copy_metadata_dir(source: &Dir, destination: &Path) -> io::Result<()> {
+    std::fs::create_dir(destination)?;
+    for entry in source.entries()? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let target = destination.join(&name);
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_metadata_dir(&source.open_dir(&name)?, &target)?;
+        } else if kind.is_file() {
+            let mut file = source.open(&name)?;
+            if !file.metadata()?.is_file() {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let mut output = std::fs::File::create(target)?;
+            io::copy(&mut file, &mut output)?;
+            output.sync_all()?;
+        } else {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
     }
     Ok(())
 }
@@ -429,8 +472,42 @@ mod tests {
     use jj_lib::settings::UserSettings;
     use tempfile::TempDir;
 
-    use super::{checkpoint, takeoff, takeoff_from_source};
+    use super::{checkpoint, copy_archive_metadata, finish_archive_paths, takeoff, takeoff_from_source};
     use crate::project::workspace::WorkspaceSource;
+
+    #[test]
+    fn archive_copy_keeps_source_and_recovery_reuses_published_metadata() {
+        let temp = TempDir::new().unwrap();
+        let source = temp.path().join("execution/.jj");
+        let archive = temp.path().join("archive");
+        fs::create_dir_all(source.join("repo")).unwrap();
+        fs::create_dir(&archive).unwrap();
+        fs::write(source.join("repo/store"), b"metadata").unwrap();
+
+        copy_archive_metadata(&archive, &source).unwrap();
+        assert_eq!(fs::read(archive.join(".jj/repo/store")).unwrap(), b"metadata");
+        assert_eq!(fs::read(source.join("repo/store")).unwrap(), b"metadata");
+
+        fs::write(source.join("repo/store"), b"changed source").unwrap();
+        finish_archive_paths(&archive, &source).unwrap();
+        assert_eq!(fs::read(archive.join(".jj/repo/store")).unwrap(), b"metadata");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn archive_copy_does_not_publish_incomplete_metadata() {
+        let temp = TempDir::new().unwrap();
+        let source = temp.path().join("execution/.jj");
+        let archive = temp.path().join("archive");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir(&archive).unwrap();
+        fs::write(source.join("store"), b"metadata").unwrap();
+        std::os::unix::fs::symlink("store", source.join("link")).unwrap();
+
+        assert!(copy_archive_metadata(&archive, &source).is_err());
+        assert!(!archive.join(".jj").exists());
+        assert_eq!(fs::read(source.join("store")).unwrap(), b"metadata");
+    }
 
     fn assert_landed_tree(project_root: &Path, commit_hex: &str, expected_parent: &str) {
         let repo = gix::open(project_root).unwrap();

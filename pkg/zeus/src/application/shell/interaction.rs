@@ -5,9 +5,7 @@ use super::app_row::WorkspaceChoice;
 use super::workspace::Workspace as ShellWorkspace;
 use crate::app::queue_desktop_action;
 use crate::application::shell::YachUserInterface;
-use crate::commands::{
-    COMMANDS, Command, CommandContext, CommandScope, MenuPlacement, MenuSection, MenuSubsection, install_handler,
-};
+use crate::commands::{COMMANDS, Command, CommandContext, CommandScope, MenuPlacement, MenuSection, install_handler};
 use crate::labels::profile as profile_labels;
 use crate::labels::reports as reports_labels;
 use crate::labels::switcher as switcher_labels;
@@ -93,15 +91,50 @@ static SHOW_MACHINE: &dyn Command = &ShowMachine;
 #[distributed_slice(COMMANDS)]
 static SHOW_CHAT: &dyn Command = &ShowChat;
 #[distributed_slice(COMMANDS)]
-static SHOW_AGENTS: &dyn Command = &ShowAgents;
-#[distributed_slice(COMMANDS)]
 static SHOW_TERMINAL: &dyn Command = &ShowTerminal;
 #[distributed_slice(COMMANDS)]
 static SHOW_MYSELF: &dyn Command = &ShowMyself;
 #[distributed_slice(COMMANDS)]
-static SHOW_REPORTS: &dyn Command = &ShowReports;
-#[distributed_slice(COMMANDS)]
 static SHOW_WORKSHOP: &dyn Command = &ShowWorkshop;
+
+#[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
+#[action(namespace = yach, no_json)]
+struct ToggleWorkshopChat;
+
+#[distributed_slice(COMMANDS)]
+static TOGGLE_WORKSHOP_CHAT: &dyn Command = &ToggleWorkshopChat;
+
+impl Command for ToggleWorkshopChat {
+    fn id(&self) -> &'static str {
+        "yach.workshop.toggle-chat"
+    }
+    fn label(&self) -> &'static str {
+        crate::labels::workshop::TOGGLE_CHAT
+    }
+    fn scope(&self) -> CommandScope {
+        CommandScope::Workspaces(&[Workspace::Workshop])
+    }
+    fn default_shortcut(&self) -> Option<&'static str> {
+        None
+    }
+    fn menu(&self) -> Option<MenuPlacement> {
+        None
+    }
+    fn execute(
+        &self,
+        shell: &mut YachUserInterface,
+        _: CommandContext,
+        _: &mut Window,
+        cx: &mut Context<YachUserInterface>,
+    ) {
+        if let Some(page) = &shell.workshop {
+            page.update(cx, |page, cx| page.toggle_researcher_chat(cx));
+        }
+    }
+    fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
+        install_handler::<Self>(root, cx)
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
 #[action(namespace = yach, no_json)]
@@ -165,40 +198,6 @@ impl Command for ShowChat {
         cx: &mut Context<YachUserInterface>,
     ) {
         shell.select_chat(cx);
-    }
-    fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
-        install_handler::<Self>(root, cx)
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
-#[action(namespace = yach, no_json)]
-struct ShowAgents;
-
-impl Command for ShowAgents {
-    fn id(&self) -> &'static str {
-        "yach.show-agent-projects"
-    }
-    fn label(&self) -> &'static str {
-        switcher_labels::SELECT_AGENTS
-    }
-    fn scope(&self) -> CommandScope {
-        CommandScope::Global
-    }
-    fn default_shortcut(&self) -> Option<&'static str> {
-        Some("ctrl-5")
-    }
-    fn menu(&self) -> Option<MenuPlacement> {
-        None
-    }
-    fn execute(
-        &self,
-        shell: &mut YachUserInterface,
-        _: CommandContext,
-        _: &mut Window,
-        cx: &mut Context<YachUserInterface>,
-    ) {
-        shell.select_project_collection(WorkspaceChoice::Agents, cx);
     }
     fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
         install_handler::<Self>(root, cx)
@@ -307,44 +306,6 @@ impl Command for ShowWorkshop {
         {
             shell.select_workshop(cx);
         }
-    }
-    fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
-        install_handler::<Self>(root, cx)
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
-#[action(namespace = yach, no_json)]
-struct ShowReports;
-
-impl Command for ShowReports {
-    fn id(&self) -> &'static str {
-        "yach.show-reports"
-    }
-    fn label(&self) -> &'static str {
-        reports_labels::SHOW_REPORTS_LABEL
-    }
-    fn scope(&self) -> CommandScope {
-        CommandScope::Global
-    }
-    fn default_shortcut(&self) -> Option<&'static str> {
-        Some("ctrl-6")
-    }
-    fn menu(&self) -> Option<MenuPlacement> {
-        Some(MenuPlacement {
-            section: MenuSection::View,
-            subsection: Some(MenuSubsection::Commands),
-            order: 1,
-        })
-    }
-    fn execute(
-        &self,
-        shell: &mut YachUserInterface,
-        _: CommandContext,
-        _: &mut Window,
-        cx: &mut Context<YachUserInterface>,
-    ) {
-        shell.select_reports(cx);
     }
     fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
         install_handler::<Self>(root, cx)
@@ -522,6 +483,51 @@ impl Command for BackToProject {
         if let CommandContext::Ticket { project_id, .. } = context {
             shell.back_to_project(project_id, window, cx);
         }
+    }
+
+    fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
+        install_handler::<Self>(root, cx)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
+#[action(namespace = yach, no_json)]
+struct OpenReportsMenu;
+
+#[distributed_slice(COMMANDS)]
+static OPEN_REPORTS_MENU: &dyn Command = &OpenReportsMenu;
+
+impl Command for OpenReportsMenu {
+    fn id(&self) -> &'static str {
+        "yach.dashboard.open-reports-menu"
+    }
+
+    fn label(&self) -> &'static str {
+        reports_labels::OPEN_MENU
+    }
+
+    fn scope(&self) -> CommandScope {
+        CommandScope::Workspaces(&[Workspace::Dashboard])
+    }
+
+    fn default_shortcut(&self) -> Option<&'static str> {
+        None
+    }
+
+    fn menu(&self) -> Option<MenuPlacement> {
+        None
+    }
+
+    fn execute(
+        &self,
+        shell: &mut YachUserInterface,
+        _: CommandContext,
+        window: &mut Window,
+        cx: &mut Context<YachUserInterface>,
+    ) {
+        shell
+            .dashboard
+            .update(cx, |dashboard, cx| dashboard.open_reports_menu(window, cx));
     }
 
     fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {

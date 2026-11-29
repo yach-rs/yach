@@ -127,7 +127,8 @@ impl WelcomeScreen {
         cx: &mut Context<Self>,
     ) -> Self {
         let chat = cx.new(|cx| {
-            let mut chat = ChatPage::new_embedded(bridge, domains, reading, id, false, window, cx);
+            let mut chat =
+                ChatPage::new_embedded(bridge, domains, (reading, Default::default()), id, false, window, cx);
             chat.open_with(labels::WELCOME_OPENING);
             chat
         });

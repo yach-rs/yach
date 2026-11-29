@@ -12,18 +12,11 @@ use gpui::{
 };
 use gpui_kit::component::{ActiveTheme as _, IconName, button::ButtonVariants as _, popover::Popover};
 
-use tokio::task::JoinHandle;
-
-use crate::application::shell::services::DomainServices;
 use crate::components::Button;
 use crate::components::marks::{compact_track, ticket_dot};
 use crate::ticket::ContinueIn;
-use crate::ticket::commands::{gate_controls, stage_run};
 use hades::gate::GateEvaluation;
-use hades::ticket::{
-    ApproveStageInput, CloseReason, CurrentFactKind, EntryStatus, LaunchCurrentStageInput, TicketError, TicketId,
-    TicketReadView, TicketState, dispatch_launch_current_stage,
-};
+use hades::ticket::{CloseReason, CurrentFactKind, EntryStatus, TicketReadView, TicketState};
 use {
     crate::labels::dashboard as labels, crate::labels::project_view as project_labels,
     crate::labels::ticket as ticket_labels,
@@ -44,6 +37,16 @@ pub(crate) enum RowAction {
     OpenTicket,
     OpenChat(DiscussSessionId),
     Reopen,
+    /// Relaunches a phase whose workspace setup failed; the ticket page offers it.
+    RetrySetup,
+    /// Moves the current phase to another machine before it starts; menu only, on the ticket page.
+    MoveTo,
+    /// A gate decision short of approval; menu only, on the ticket page while a gate is selected.
+    VoteNo,
+    /// Opens the selected gate whatever its review says; menu only, on the ticket page.
+    Override,
+    /// Asks for approval through a connected messaging account; menu only, on the ticket page.
+    RequestByMessage,
     /// Opens the flyover, which a row click also does: the lowest rank, a button only when nothing else applies.
     Inspect,
     /// Menu only.
@@ -63,6 +66,11 @@ impl RowAction {
             Self::OpenTicket => labels::OPEN_TICKET,
             Self::OpenChat(_) => labels::OPEN_CHAT,
             Self::Reopen => ticket_labels::REOPEN,
+            Self::RetrySetup => crate::labels::tickets_ui::RETRY_SETUP,
+            Self::MoveTo => crate::labels::tickets_commands::MOVE_TO,
+            Self::VoteNo => crate::labels::tickets_ui::VOTE_NO,
+            Self::Override => crate::labels::tickets_commands::OVERRIDE,
+            Self::RequestByMessage => crate::labels::tickets_ui::MESSAGE_REQUEST,
             Self::Archive => ticket_labels::ARCHIVE,
             Self::Cancel => ticket_labels::CANCEL_TICKET,
         }
@@ -70,6 +78,14 @@ impl RowAction {
 
     fn primary(&self) -> bool {
         matches!(self, Self::ApproveSetup | Self::Approve)
+    }
+
+    /// Actions that only ever appear in ⋯, whatever their rank.
+    fn menu_only(&self) -> bool {
+        matches!(
+            self,
+            Self::MoveTo | Self::VoteNo | Self::Override | Self::RequestByMessage | Self::Archive | Self::Cancel
+        )
     }
 }
 
@@ -127,63 +143,6 @@ pub(crate) fn ranked_actions(view: &TicketReadView) -> Vec<RowAction> {
     actions
 }
 
-/// Approves the row's current stage after a fresh read confirms it is still the shown, approvable run: an
-/// approval never rests on a held ticket.
-pub(crate) fn approve_current_stage(domains: DomainServices, view: &TicketReadView) -> JoinHandle<Result<(), ()>> {
-    let ticket = view.ticket.id.clone();
-    let project = view.ticket.project_id.clone();
-    let stage = view.ticket.current_stage;
-    let execution = view
-        .ticket
-        .entries
-        .iter()
-        .find(|entry| entry.stage_number == stage)
-        .and_then(|entry| entry.execution_id);
-    let runtime = domains.runtime.clone();
-    runtime.spawn(async move {
-        let detail = domains
-            .store
-            .fresh_ticket_detail(&ticket)
-            .await
-            .map_err(|_| ())?;
-        let controls = gate_controls(&detail);
-        let current = detail
-            .view
-            .ticket
-            .entries
-            .iter()
-            .find(|entry| entry.stage_number == stage);
-        if detail.view.ticket.project_id != project
-            || !controls.approve_enabled
-            || controls.stage_number != stage
-            || current.and_then(|entry| entry.execution_id) != execution
-        {
-            return Err(());
-        }
-        let run = stage_run(current.ok_or(())?).ok_or(())?;
-        domains
-            .ticket
-            .approve_stage(ApproveStageInput {
-                ticket_id: ticket,
-                stage_number: stage,
-                run,
-            })
-            .await
-            .map_err(|_| ())?;
-        Ok(())
-    })
-}
-
-/// Launches the row's current phase; the caller asks for setup approval on `SetupNotApproved`.
-pub(crate) fn start_current_stage(domains: DomainServices, ticket_id: TicketId) -> JoinHandle<Result<(), TicketError>> {
-    let requests = domains.requests.clone();
-    domains.runtime.spawn(async move {
-        dispatch_launch_current_stage(&requests, LaunchCurrentStageInput { ticket_id })
-            .await
-            .map(|_| ())
-    })
-}
-
 /// What a page hands the shared row beyond the ticket itself.
 pub(crate) struct RowParts {
     /// The project page's drag handle; the dashboard has none.
@@ -201,28 +160,7 @@ pub(crate) type RowHandler = Rc<dyn Fn(&RowAction, &mut Window, &mut App)>;
 pub(crate) fn ticket_row(view: &TicketReadView, parts: RowParts, on_action: RowHandler, cx: &App) -> Stateful<Div> {
     let id = view.ticket.id.0.clone();
     let child_id = |name: &'static str| ElementId::NamedChild(Arc::new(ElementId::from(id.clone())), name.into());
-    let mut actions = ranked_actions(view);
-    let menu = actions.split_off(actions.len().min(2));
-    let slot = |index: usize| {
-        let mut slot = div().w(px(SLOT_WIDTH)).flex_shrink_0().flex();
-        if let Some(action) = actions.get(index).cloned() {
-            let handler = on_action.clone();
-            let label = action.label();
-            // Both buttons fill their slot, so every row's buttons are one width.
-            let button = Button::new(child_id(if index == 0 { "row-action-0" } else { "row-action-1" }))
-                .w_full()
-                .label(label)
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    handler(&action, window, cx);
-                });
-            let primary = actions[index].primary();
-            slot = slot.child(if primary { button.primary() } else { button.outline() });
-        }
-        slot
-    };
-    let first = slot(0);
-    let second = slot(1);
+    let actions = ranked_actions(view);
     let row_handler = on_action.clone();
     let selector = id.clone();
     div()
@@ -257,16 +195,61 @@ pub(crate) fn ticket_row(view: &TicketReadView, parts: RowParts, on_action: RowH
         }))
         // The track ends flush against the action slots, so every row's final mark lines up in one column.
         .child(div().flex_none().child(compact_track(view, cx)))
-        // The two buttons and ⋯ sit one even gap apart.
+        .child(action_buttons(
+            ElementId::from(id.clone()),
+            actions,
+            parts.continue_in,
+            on_action,
+        ))
+}
+
+/// The two highest-ranked actions in fixed slots, then ⋯ holding the rest and Continue in; the ticket row and
+/// the ticket page's stage heading both end with it.
+pub(crate) fn action_buttons(
+    id: ElementId,
+    mut actions: Vec<RowAction>,
+    continue_in: Option<Entity<ContinueIn>>,
+    on_action: RowHandler,
+) -> Div {
+    let child_id = |name: &'static str| ElementId::NamedChild(Arc::new(id.clone()), name.into());
+    // Menu-only actions (the quieter gate decisions, Move to and the destructive ones) never take a slot.
+    let (mut actions, menu_only): (Vec<_>, Vec<_>) = actions.drain(..).partition(|action| !action.menu_only());
+    let mut menu = actions.split_off(actions.len().min(2));
+    menu.extend(menu_only);
+    let has_menu = !menu.is_empty() || continue_in.is_some();
+    let slot = |index: usize| {
+        let mut slot = div().w(px(SLOT_WIDTH)).flex_shrink_0().flex();
+        if let Some(action) = actions.get(index).cloned() {
+            let handler = on_action.clone();
+            let label = action.label();
+            // Both buttons fill their slot, so every row's buttons are one width.
+            let button = Button::new(child_id(if index == 0 { "row-action-0" } else { "row-action-1" }))
+                .w_full()
+                .label(label)
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    handler(&action, window, cx);
+                });
+            let primary = actions[index].primary();
+            slot = slot.child(if primary { button.primary() } else { button.outline() });
+        }
+        slot
+    };
+    // The two buttons and ⋯ sit one even gap apart.
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(ACTION_GAP))
+        // The highest-ranked action sits on the right, next to ⋯; the second one before it.
+        .child(slot(1))
+        .child(slot(0))
+        // An empty ⋯ is never offered; its place stays held so rows keep their columns.
         .child(
             div()
                 .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(ACTION_GAP))
-                .child(first)
-                .child(second)
-                .child(more_menu(child_id("row-more"), menu, parts.continue_in, on_action)),
+                .when(!has_menu, |slot| slot.invisible())
+                .child(more_menu(child_id("row-more"), menu, continue_in, on_action)),
         )
 }
 
@@ -299,7 +282,7 @@ fn more_menu(
             for (index, action) in menu.iter().cloned().enumerate() {
                 let handler = on_action.clone();
                 let popover = popover.clone();
-                let danger = action == RowAction::Cancel;
+                let danger = matches!(action, RowAction::Cancel | RowAction::Archive);
                 let mut item = crate::components::layout::menu_item(("row-more-item", index), action.label());
                 if danger {
                     item = item.text_color(cx.theme().danger);

@@ -6,20 +6,17 @@ use async_trait::async_trait;
 use aves::bus::BusRpcContext;
 use aves::flow::{FlowExecutionId, FlowExecutionSnapshot, FlowExecutionStatus, FlowId, FlowInvocationKind};
 use aves::utils::database::connect_database;
-use uuid::Uuid;
 
 use super::bill_evidence::RoomBillEvidence;
 use super::observer::{DispatchFlowCalls, FlowCalls};
 use super::records::{BusFinishedWorkSource, FinishedWorkSource, is_own_record};
 use super::types::{LaunchType, RoomPayload, WorkshopError};
 use crate::project::workspace::{WorkspaceIntent, WorkspaceOwnerKind};
-use crate::publishing::{ItemCategory, ListOutcomesInput, OperationRecord, OperationStatus, dispatch_list_outcomes};
 use crate::ticket::{ChildSource, SequenceDefinition, TicketDetail, TicketId};
 use crate::utils::database::open_local_db;
 
 // --- bill evidence (subtask 14) ---
 const REVISION: &str = include_str!("queries/bill_revision.sql");
-const PUBLICATION_REVISION: &str = include_str!("queries/bill_publication_revision.sql");
 const TASK_ANCHOR: &str = include_str!("queries/bill_task_anchor.sql");
 const TERRAIN_USES: &str = include_str!("queries/bill_terrain_uses.sql");
 
@@ -29,9 +26,6 @@ pub(super) trait EvidenceReads: Sync {
     async fn execution(&self, id: FlowExecutionId) -> Result<FlowExecutionSnapshot, WorkshopError>;
     async fn own_execution(&self, project: &str, id: FlowExecutionId) -> Result<bool, WorkshopError>;
     async fn owner(&self, flow: FlowId) -> Result<Option<WorkspaceOwnerKind>, WorkshopError>;
-    async fn publication(&self, _ticket: TicketId, _id: Uuid) -> Result<Option<OperationRecord>, WorkshopError> {
-        Err(WorkshopError::EvidenceUnavailable)
-    }
     async fn terrain_execution(
         &self,
         _project: &str,
@@ -104,13 +98,6 @@ impl EvidenceReads for BusEvidenceReads<'_> {
             && column("execution_id") == Some(id.to_string().as_str())
             && column("outcome") == Some("Succeeded"))
     }
-    async fn publication(&self, ticket: TicketId, id: Uuid) -> Result<Option<OperationRecord>, WorkshopError> {
-        let operations = dispatch_list_outcomes(self.bus, ListOutcomesInput { ticket_id: ticket })
-            .await
-            .map_err(|_| WorkshopError::EvidenceUnavailable)?
-            .operations;
-        Ok(operations.into_iter().find(|operation| operation.id == id))
-    }
     async fn ticket(&self, id: TicketId) -> Result<TicketDetail, WorkshopError> {
         BusFinishedWorkSource(self.bus).ticket_detail(id).await
     }
@@ -161,7 +148,6 @@ impl RoomEvidenceVerifier for BillVerifier {
                 task_flow_id,
                 execution_id,
             } => verify_tasks(ctx, project_id, *task_flow_id, *execution_id).await,
-            RoomBillEvidence::Publication { .. } => verify_publication(ctx, evidence).await,
             RoomBillEvidence::Terrain { .. } => verify_terrain(ctx, evidence).await,
         }
     }
@@ -269,58 +255,6 @@ pub(super) async fn verify_tasks(
     Err(WorkshopError::EvidenceUnavailable)
 }
 
-pub(super) async fn verify_publication(
-    ctx: &VerificationContext<'_>,
-    evidence: &RoomBillEvidence,
-) -> Result<(), WorkshopError> {
-    let RoomBillEvidence::Publication {
-        ticket_id,
-        operation_id,
-    } = evidence
-    else {
-        return Err(WorkshopError::EvidenceUnavailable);
-    };
-    let operation = ctx
-        .reads
-        .publication(ticket_id.clone(), *operation_id)
-        .await?
-        .ok_or(WorkshopError::EvidenceUnavailable)?;
-    let pin = operation
-        .workshop_pin_json
-        .as_ref()
-        .ok_or(WorkshopError::EvidenceUnavailable)?;
-    // Every item belongs to the operation's destination; item results have no destination field.
-    if operation.id != *operation_id
-        || operation.ticket_id.as_ref() != Some(ticket_id)
-        || operation.workshop_pin_matched != Some(true)
-        || operation.status != OperationStatus::Succeeded
-        || operation.destination != pin.destination
-        || !operation.result.as_ref().is_some_and(|result| {
-            result
-                .items
-                .iter()
-                .any(|item| item.category == ItemCategory::Applied)
-        })
-    {
-        return Err(WorkshopError::EvidenceUnavailable);
-    }
-    let db = open_local_db(ctx.config_dir).await?;
-    let connection = connect_database(&db).await?;
-    let mut rows = connection
-        .query(PUBLICATION_REVISION, (pin.work_item_id.to_string(), pin.revision))
-        .await?;
-    let row = rows
-        .next()
-        .await?
-        .ok_or(WorkshopError::EvidenceUnavailable)?;
-    let RoomPayload::Publication(payload) = RoomPayload::decode(&row.get::<String>(0)?)? else {
-        return Err(WorkshopError::EvidenceUnavailable);
-    };
-    if payload.destination != pin.destination {
-        return Err(WorkshopError::EvidenceUnavailable);
-    }
-    Ok(())
-}
 pub(super) async fn verify_terrain(
     ctx: &VerificationContext<'_>,
     evidence: &RoomBillEvidence,

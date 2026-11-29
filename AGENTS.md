@@ -19,7 +19,7 @@ Yach is the loop orchestrator for those who craft code: it helps them guide thei
 - Project workspace execution, root records, job records, and the direct Aves Flow workspace hook are governed by [workspace rules](pkg/hades/src/project/workspace/AGENTS.md). Ticket owns capabilities, session tracking, join outcomes, completion, and composition in `pkg/hades/src/ticket/`.
 - [Workshop](pkg/hades/src/workshop/AGENTS.md) — personal Work lab: trials, immutable revisions, links and room Bill evidence.
 - [Tasks](pkg/hades/src/tasks/AGENTS.md) — the domain behind user-facing Tasks: task schemas, predefined lists and stage plans; tasks communicate and never gate.
-- [Publishing](pkg/hades/src/publishing/AGENTS.md) — publication pusher nodes, the provider registry, credential grants, and durable publication outcomes.
+- [Publishing](pkg/hades/src/publishing/AGENTS.md) — the YachShare pusher node, the provider registry, and durable publication outcomes.
 - Project sharing: [architecture](docs/engineering/architecture/project-sharing.md), [coordination chains](docs/engineering/architecture/coordination-chains.md), [trust model](docs/engineering/concepts/sharing-trust-model.md). Supporting context only; the owning `AGENTS.md` files above govern.
 - [Application content](pkg/content/AGENTS.md) — personas, skills, and commands.
 - Context bundles: [documents domain](docs/engineering/architecture/documents-domain.md), [project vaults](docs/engineering/architecture/project-vaults.md), [context bundles guide](docs/engineering/guides/context-bundles.md), and [documents rules](pkg/hades/src/documents/AGENTS.md).

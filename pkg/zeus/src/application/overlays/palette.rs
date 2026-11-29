@@ -337,7 +337,7 @@ fn render_content(
     result_height: f32,
     cx: &mut Context<gpui_kit::component::popover::PopoverState>,
 ) -> impl IntoElement {
-    let muted = cx.theme().muted_foreground.opacity(0.72);
+    let muted = cx.theme().muted_foreground;
     let selected_background = cx.theme().list_active;
     let selected_border = cx.theme().list_active_border;
     let rows = if actions.is_empty() {

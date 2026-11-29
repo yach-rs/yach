@@ -1,4 +1,3 @@
-use aves::auth::MachineIssuerId;
 use aves::coordination::messages::{
     GetEffectiveRosterInput, GetMemberAuthorityInput, GetMemberPowerInput, ListShareGrantsInput,
     dispatch_get_effective_roster, dispatch_get_member_authority, dispatch_get_member_power,
@@ -10,9 +9,9 @@ use aves::coordination::{
 };
 use gpui::{
     AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    Styled as _, Window, div,
+    Styled as _, Window, div, prelude::FluentBuilder as _,
 };
-use gpui_kit::component::Disableable as _;
+use gpui_kit::component::{Disableable as _, button::ButtonVariants as _};
 
 use crate::application::shell::services::DomainServices;
 use crate::components::layout;
@@ -48,7 +47,6 @@ struct State {
     error: Option<&'static str>,
     user: Option<UserId>,
     certified_machines: Option<Vec<MachineId>>,
-    member_badges: Option<Vec<(String, bool)>>,
     validators: Option<Vec<UserId>>,
     halted: Option<bool>,
     certification: Option<MemberMachineCertificationState>,
@@ -69,7 +67,6 @@ struct CollectiveDetails {
     grants: Option<Vec<ShareGrantChanged>>,
     powers: Option<Vec<(UserId, u64)>>,
     certified_machines: Option<Vec<MachineId>>,
-    member_badges: Option<Vec<(String, bool)>>,
     validators: Option<Vec<UserId>>,
     halted: Option<bool>,
 }
@@ -103,22 +100,7 @@ async fn read_collective_details(
             .map(|validator| validator.member)
             .collect()
     });
-    let validator_machines = roster.map(|validators| {
-        validators
-            .validators
-            .into_iter()
-            .filter_map(|validator| {
-                validator
-                    .machine_key
-                    .to_string()
-                    .parse::<MachineIssuerId>()
-                    .ok()
-            })
-            .collect::<Vec<_>>()
-    });
     let mut powers = Vec::with_capacity(members.len());
-    let mut certified_machines = None;
-    let mut member_badges = Vec::new();
     for member in members
         .iter()
         .filter(|member| member.status == MemberStatus::Active)
@@ -137,49 +119,9 @@ async fn read_collective_details(
         if let Some(total) = total {
             powers.push((member.member, total));
         }
-        if let Some(authority) = dispatch_get_member_authority(
-            &requests,
-            GetMemberAuthorityInput {
-                domain,
-                member: member.member,
-            },
-        )
-        .await
-        .ok()
-        .and_then(|result| result.authority)
-        {
-            let machines = authority
-                .certified_machines
-                .into_iter()
-                .map(|certificate| {
-                    let issuer = certificate
-                        .machine_key
-                        .to_string()
-                        .parse::<MachineIssuerId>()
-                        .ok();
-                    (certificate.machine, issuer.map(|issuer| issuer.to_string()))
-                })
-                .collect::<Vec<_>>();
-            if Some(member.member) == user {
-                certified_machines = Some(machines.iter().map(|(machine, _)| *machine).collect());
-            }
-            if let Some(validator_machines) = &validator_machines {
-                member_badges.extend(machines.into_iter().filter_map(|(_, machine)| {
-                    machine.map(|machine| {
-                        let issuer = machine.parse::<MachineIssuerId>().ok();
-                        (
-                            machine,
-                            issuer.is_some_and(|issuer| validator_machines.contains(&issuer)),
-                        )
-                    })
-                }));
-            }
-        }
     }
-    if certified_machines.is_none()
-        && let Some(member) = user
-    {
-        certified_machines = dispatch_get_member_authority(&requests, GetMemberAuthorityInput { domain, member })
+    let certified_machines = if let Some(member) = user {
+        dispatch_get_member_authority(&requests, GetMemberAuthorityInput { domain, member })
             .await
             .ok()
             .and_then(|result| result.authority)
@@ -189,13 +131,14 @@ async fn read_collective_details(
                     .into_iter()
                     .map(|certificate| certificate.machine)
                     .collect()
-            });
-    }
+            })
+    } else {
+        None
+    };
     CollectiveDetails {
         grants,
         powers: Some(powers),
         certified_machines,
-        member_badges: validator_machines.map(|_| member_badges),
         validators,
         halted,
     }
@@ -269,6 +212,7 @@ pub(crate) struct View {
     invitee: Entity<InputState>,
     power: Entity<InputState>,
     split: Entity<InputState>,
+    details: bool,
 }
 
 impl View {
@@ -288,6 +232,7 @@ impl View {
             invitee,
             power,
             split,
+            details: false,
         }
     }
 
@@ -338,13 +283,11 @@ impl View {
                             view.state.grants = collective.grants;
                             view.state.powers = collective.powers;
                             view.state.certified_machines = collective.certified_machines;
-                            view.state.member_badges = collective.member_badges;
                             view.state.validators = collective.validators;
                         } else {
                             view.state.grants = None;
                             view.state.powers = None;
                             view.state.certified_machines = None;
-                            view.state.member_badges = None;
                             view.state.validators = None;
                             view.state.halted = None;
                         }
@@ -359,7 +302,6 @@ impl View {
                         view.state.grants = None;
                         view.state.powers = None;
                         view.state.certified_machines = None;
-                        view.state.member_badges = None;
                         view.state.validators = None;
                         view.state.halted = None;
                         view.state.tickets = None;
@@ -371,10 +313,6 @@ impl View {
             });
         })
         .detach();
-    }
-
-    pub(crate) fn member_machine_badges(&self) -> Vec<(String, bool)> {
-        self.state.member_badges.clone().unwrap_or_default()
     }
 
     fn split_machines(&self) -> Vec<MachineId> {
@@ -692,25 +630,27 @@ impl View {
             .items_center()
             .gap_2()
             .child(identity.clone())
-            .child(match is_validator {
-                Some(true) => labels::VALIDATOR,
-                Some(false) => labels::SHARING_ONLY,
-                None => labels::NOT_CHECKED,
+            .when(self.details, |row| {
+                row.child(match is_validator {
+                    Some(true) => labels::VALIDATOR,
+                    Some(false) => labels::SHARING_ONLY,
+                    None => labels::NOT_CHECKED,
+                })
+                .child(labels::POWER)
+                .child(
+                    self.state
+                        .powers
+                        .as_ref()
+                        .and_then(|powers| powers.iter().find(|(id, _)| *id == member_id))
+                        .map_or_else(|| labels::NOT_CHECKED.to_owned(), |(_, total)| total.to_string()),
+                )
+                .child(
+                    Button::new(ElementId::Name(["terrain-sharing-power-", &identity].concat().into()))
+                        .label(labels::SAVE_POWER)
+                        .disabled(!owner || self.state.busy)
+                        .on_click(cx.listener(move |view, _, _, cx| view.set_power(member_id, cx))),
+                )
             })
-            .child(labels::POWER)
-            .child(
-                self.state
-                    .powers
-                    .as_ref()
-                    .and_then(|powers| powers.iter().find(|(id, _)| *id == member_id))
-                    .map_or_else(|| labels::NOT_CHECKED.to_owned(), |(_, total)| total.to_string()),
-            )
-            .child(
-                Button::new(ElementId::Name(["terrain-sharing-power-", &identity].concat().into()))
-                    .label(labels::SAVE_POWER)
-                    .disabled(!owner || self.state.busy)
-                    .on_click(cx.listener(move |view, _, _, cx| view.set_power(member_id, cx))),
-            )
             .child(
                 Button::new(ElementId::Name(
                     ["terrain-sharing-project-grant-", &identity]
@@ -803,7 +743,7 @@ impl View {
             .flex_col()
             .gap_2()
             .child(labels::MEMBERS)
-            .child(labels::POWER_INSTRUCTIONS)
+            .when(self.details, |rows| rows.child(labels::POWER_INSTRUCTIONS))
             .child(Input::new(&self.power).disabled(!owner || self.state.busy));
         if self.state.tickets.is_none() {
             rows = rows.child(labels::TICKETS_NOT_CHECKED);
@@ -894,13 +834,14 @@ impl View {
                     .disabled(locked || self.state.busy)
                     .on_click(cx.listener(|view, _, _, cx| view.invite(cx))),
             )
-            .child(labels::RULES_VERSION)
-            .child(
-                Button::new("terrain-sharing-policy")
-                    .label(labels::SET_POLICY)
-                    .disabled(locked || self.state.busy)
-                    .on_click(cx.listener(|view, _, _, cx| view.set_policy(cx))),
-            );
+            .when(self.details, |controls| {
+                controls.child(labels::RULES_VERSION).child(
+                    Button::new("terrain-sharing-policy")
+                        .label(labels::SET_POLICY)
+                        .disabled(locked || self.state.busy)
+                        .on_click(cx.listener(|view, _, _, cx| view.set_policy(cx))),
+                )
+            });
         if locked {
             controls = controls.child(labels::OWNER_LOCKED);
         }
@@ -1021,8 +962,7 @@ impl Render for View {
             .id("terrain-project-sharing")
             .flex()
             .flex_col()
-            .gap_3()
-            .child(layout::section_header(labels::TITLE, cx));
+            .gap_3();
         if self.state.loading {
             body = body.child(layout::loading_line(labels::LOADING, cx));
         } else if self.state.failed {
@@ -1045,10 +985,24 @@ impl Render for View {
                 }
                 Some(ProjectSharingState::Enabling) => body = body.child(labels::ENABLING),
                 Some(ProjectSharingState::Enabled { members, .. }) => {
+                    body = body.child(
+                        Button::new("project-sharing-details")
+                            .ghost()
+                            .label(if self.details {
+                                labels::HIDE_DETAILS
+                            } else {
+                                labels::SHOW_DETAILS
+                            })
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.details = !view.details;
+                                cx.notify();
+                            })),
+                    );
                     body = body.child(self.member_rows(&members, owner, project_scope, cx));
                     body = body.child(self.owner_controls(owner, cx));
                     body = body.child(self.acceptance_rows(owner, cx));
-                    if self.state.participation.is_none()
+                    if self.details
+                        && self.state.participation.is_none()
                         && members.iter().any(|member| {
                             Some(member.member) == self.state.user && member.status == MemberStatus::Active
                         })
@@ -1063,7 +1017,9 @@ impl Render for View {
                 .participation
                 .as_ref()
                 .is_some_and(|participation| participation.halted.is_some());
-            if let Some(participation) = self.state.participation.clone() {
+            if self.details
+                && let Some(participation) = self.state.participation.clone()
+            {
                 body = body.child(self.participation_body(&participation, cx));
             }
             if self.state.halted == Some(true) || local_halted {

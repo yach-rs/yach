@@ -11,8 +11,8 @@ use gpui::{
     IntoElement, MouseButton, ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div, px, rems,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, button::ButtonVariant,
-    button::ButtonVariants as _, popover::Popover,
+    ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, button::ButtonVariant, button::ButtonVariants as _,
+    popover::Popover,
 };
 use hades::project::{
     CheckOutBranchInput, CreateBranchInput, DeleteBranchInput, ProjectDirtyCount, ProjectError, ProjectHistoryCommit,
@@ -74,7 +74,31 @@ impl ProjectView {
                     .text_color(cx.theme().muted_foreground)
                     .child(labels::change_map_following(branch, history.branches.len()))
             });
-        section = section.child(layout::section_header_with(labels::CHANGE_MAP, following, cx));
+        let move_here = self
+            .project
+            .as_ref()
+            .filter(|project| {
+                project
+                    .local_binding
+                    .as_ref()
+                    .and_then(|binding| binding.root.as_ref())
+                    .is_none()
+            })
+            .map(|_| {
+                let id = self.project_id.clone();
+                Button::new("project-move-here")
+                    .label(labels::MOVE_HERE)
+                    .outline()
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(super::ProjectViewEvent::ExecuteCommand(
+                            "yach.project.move-here",
+                            crate::commands::CommandContext::Project(id.clone()),
+                        ))
+                    }))
+            });
+        section = section
+            .child(layout::section_header_with(labels::CHANGE_MAP, following, cx))
+            .children(move_here);
         if !history.available {
             return section.child(rail_empty(labels::CHANGE_MAP_UNAVAILABLE, cx));
         }
@@ -118,12 +142,8 @@ impl ProjectView {
             .and_then(|id| commits.iter().position(|commit| &commit.id == id))
             .unwrap_or(0);
         let theme = cx.theme();
-        let (muted, accent, background, hover) = (
-            theme.muted_foreground,
-            theme.primary,
-            theme.background,
-            theme.secondary,
-        );
+        let (muted, accent, background, hover) =
+            (theme.muted_foreground, theme.primary, theme.background, theme.secondary);
         // The selected branch's commits light up: everything reachable from its tip within the map.
         let lit = self.lit_commits(&commits);
         let lanes = commit_lanes(&graph);
@@ -224,7 +244,14 @@ impl ProjectView {
                         .child(tracks)
                         .child(rows),
                 )
-                .child(self.commit_card(&graph[selected], commits[selected], cx)),
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .gap_4()
+                        .child(self.commit_card(&graph[selected], commits[selected], cx)),
+                ),
         )
     }
 
@@ -234,11 +261,18 @@ impl ProjectView {
         let (Some(context), Some(selected)) = (&self.store_context, &self.selected_branch) else {
             return lit;
         };
-        let Some(branch) = context.history.branches.iter().find(|branch| &branch.name == selected) else {
+        let Some(branch) = context
+            .history
+            .branches
+            .iter()
+            .find(|branch| &branch.name == selected)
+        else {
             return lit;
         };
-        let parents: HashMap<&str, &'a ProjectHistoryCommit> =
-            commits.iter().map(|commit| (commit.id.as_str(), *commit)).collect();
+        let parents: HashMap<&str, &'a ProjectHistoryCommit> = commits
+            .iter()
+            .map(|commit| (commit.id.as_str(), *commit))
+            .collect();
         let mut pending = vec![branch.commit_id.as_str()];
         while let Some(id) = pending.pop() {
             if let Some(commit) = parents.get(id)
@@ -254,7 +288,9 @@ impl ProjectView {
     /// action and ⋯. Selecting a row lights up its lane.
     fn branches_list(&self, cx: &mut Context<Self>) -> Div {
         let mut list = div().flex().flex_col();
-        let Some(context) = &self.store_context else { return list };
+        let Some(context) = &self.store_context else {
+            return list;
+        };
         let history = &context.history;
         if history.branches.is_empty() {
             return list;
@@ -287,7 +323,10 @@ impl ProjectView {
             let merged = !is_base && branch.ahead == Some(0);
             let selected = self.selected_branch.as_deref() == Some(branch.name.as_str());
             let state: AnyElement = if is_base {
-                div().text_color(muted).child(labels::BRANCH_BASE).into_any_element()
+                div()
+                    .text_color(muted)
+                    .child(labels::BRANCH_BASE)
+                    .into_any_element()
             } else if merged {
                 div()
                     .text_color(success)
@@ -303,7 +342,11 @@ impl ProjectView {
             };
             // One suggested action: Delete once merged, else Check out; none for the checked-out branch.
             let suggested = (!current).then(|| {
-                let action = if merged { BranchAction::Delete } else { BranchAction::CheckOut };
+                let action = if merged {
+                    BranchAction::Delete
+                } else {
+                    BranchAction::CheckOut
+                };
                 let name = name.clone();
                 Button::new(("branch-suggested", index))
                     .outline()
@@ -355,7 +398,13 @@ impl ProjectView {
                                 .child(labels::branch_dirty_line(dirty)),
                         )
                     })
-                    .child(div().flex_1().min_w_0().truncate().child(branch.tip.summary.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(branch.tip.summary.clone()),
+                    )
                     .child(
                         div()
                             .flex_none()
@@ -583,7 +632,9 @@ impl ProjectView {
     fn confirm_delete(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(context) = &self.store_context else { return };
         let history = &context.history;
-        let Some(branch) = history.branches.iter().find(|branch| branch.name == name) else { return };
+        let Some(branch) = history.branches.iter().find(|branch| branch.name == name) else {
+            return;
+        };
         if window.has_active_dialog(cx) {
             return;
         }
@@ -726,7 +777,12 @@ impl ProjectView {
             .border_color(theme.border)
             .child(canvas_labels::graph_summary(&graph.summary).to_owned())
             .child(fact(canvas_labels::GRAPH_COMMIT))
-            .child(div().min_w_0().truncate().child(mono_text(commit.id.clone())))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(mono_text(commit.id.clone())),
+            )
             .child(fact(canvas_labels::GRAPH_PARENTS))
             .child(parents)
             .when(!commit.author.is_empty(), |card| {

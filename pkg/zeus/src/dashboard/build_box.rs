@@ -22,8 +22,10 @@ use hades::ticket::{
 use hades::utils::config::{load_last_chat_provider, save_last_chat_provider};
 use hades::workshop::{JUST_DO_IT_SET, LinkedStageSet};
 use {
-    crate::application::shell::services::DomainServices, crate::components::Button, crate::components::InputEvent,
-    crate::components::project_store::stored_linked_sets, crate::labels::dashboard as labels,
+    crate::application::shell::services::{DomainServices, stored_linked_sets},
+    crate::components::Button,
+    crate::components::InputEvent,
+    crate::labels::dashboard as labels,
 };
 
 /// Requests delegated to the dashboard and shell.
@@ -347,7 +349,6 @@ fn create_failure(error: TicketError) -> LaunchResult {
             | TicketError::StageRequired
             | TicketError::TitleRequired
             | TicketError::PublicationPositionInvalid
-            | TicketError::PublicationPinMismatch
             | TicketError::NotFound
             | TicketError::ProjectNotFound
             | TicketError::StageNumberInvalid
@@ -381,8 +382,8 @@ async fn launch(
                     .stages
                     .into_iter()
                     .map(|stage| SequenceDefinition::Stage { stage })
+                    .chain(set.publication)
                     .collect(),
-                publication_pin: None,
                 work_instruction: None,
                 creation_key: Some(key),
             },
@@ -497,12 +498,7 @@ impl Render for BuildBox {
             .flex_col()
             .w_full()
             .h(px(112.0))
-            .bg(cx
-                .theme()
-                .highlight_theme
-                .style
-                .editor_background
-                .unwrap_or_else(|| cx.theme().input_background()))
+            .bg(cx.theme().input_background())
             .border_1()
             .border_color(cx.theme().border)
             .rounded(px(2.0))

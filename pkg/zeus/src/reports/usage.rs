@@ -436,6 +436,7 @@ impl UsageState {
                             AreaChart::new(points)
                                 .x(|point: &(i64, u64)| labels::day_label(point.0))
                                 .y(|point| point.1 as f64)
+                                .linear()
                                 .tooltip_title(|point| labels::usage_tooltip_date(point.0).into())
                                 .tooltip_value(|point, _, _| labels::tooltip_value(point.1).into())
                                 .x_axis(true)

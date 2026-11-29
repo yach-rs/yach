@@ -76,7 +76,7 @@ fn script_key(tab: CanvasTab, surface: ScriptSurface) -> &'static str {
 
 fn tab_label(tab: CanvasTab) -> &'static str {
     match tab {
-        CanvasTab::Now => labels::NOW,
+        CanvasTab::Now => labels::ABOUT,
     }
 }
 

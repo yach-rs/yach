@@ -1,21 +1,20 @@
 use aves::bus::BusRpcContext;
 use gpui::{
-    AnyWindowHandle, AppContext as _, Context, Div, Entity, ParentElement as _, Styled as _, Window, div, rems,
+    AnyWindowHandle, AppContext as _, Context, Div, Entity, ParentElement as _, Styled as _, Window, div, px, rems,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _,
-    button::ButtonVariants as _,
+    ActiveTheme as _, Disableable as _, Sizable as _,
     input::{Editor, EditorState},
-    text::TextView,
 };
 use serde::Deserialize;
 use serde_json::{from_value, json};
 
 use crate::workshop::WorkshopPage;
 use hades::utils::agents;
-use {crate::application::theme, crate::components::Button, crate::labels::workshop as labels};
+use {crate::components::Button, crate::components::library, crate::labels::workshop as labels};
 
 use super::library::{EntryKind, EntryOrigin, LibraryEntry};
+use super::markdown::{parse_markdown, without_frontmatter};
 use super::{TeamError, dispatch};
 
 #[derive(Default)]
@@ -349,7 +348,11 @@ fn body(entry: &LibraryEntry) -> String {
     .unwrap_or_default()
 }
 
-pub(super) fn render(page: &WorkshopPage, selected: &LibraryEntry, cx: &mut Context<WorkshopPage>) -> Div {
+pub(super) fn render(
+    page: &WorkshopPage,
+    selected: &LibraryEntry,
+    cx: &mut Context<WorkshopPage>,
+) -> (Div, library::DetailFooter) {
     let state = &page.team.builtin;
     let available = !state.loading
         && !state.saving
@@ -359,55 +362,62 @@ pub(super) fn render(page: &WorkshopPage, selected: &LibraryEntry, cx: &mut Cont
             .iter()
             .any(|(kind, id, _)| *kind == selected.kind && *id == selected.id);
     let muted = cx.theme().muted_foreground;
-    let border = cx.theme().border;
-    let header = div()
-        .flex()
-        .items_center()
-        .gap_3()
-        .border_b_1()
-        .border_color(border)
-        .pb_2()
-        .child(theme::section_heading(selected.name.clone()))
-        .child(
-            div()
-                .text_color(muted)
-                .child(theme::mono_text(selected.id.clone())),
-        )
-        .child(div().text_color(muted).child(labels::TEAM_BUILT_IN));
-    let prompt = div()
-        .flex()
-        .flex_col()
-        .min_h_0()
-        .gap_1()
-        .py_2()
-        .child(theme::ticket_heading(labels::TEAM_SYSTEM_PROMPT))
-        .child(
-            div()
-                .text_color(muted)
-                .child(labels::TEAM_SYSTEM_PROMPT_NOTE),
-        )
-        .child(div().child(TextView::markdown("team-builtin-prompt", body(selected))));
+    // A skill's frontmatter is read for its description, not rendered as prose.
+    let source = body(selected);
+    let (heading, description, shown) = match selected.kind {
+        EntryKind::Agent => (labels::TEAM_SYSTEM_PROMPT, None, source),
+        EntryKind::Skill => (
+            labels::TEAM_SKILL_FILE,
+            parse_markdown(&source)
+                .ok()
+                .map(|(_, description, _)| description),
+            without_frontmatter(&source).to_owned(),
+        ),
+    };
+    let prompt = library::section(
+        heading,
+        Some(library::muted(labels::TEAM_READ_ONLY, cx)),
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .children(description.map(|description| div().child(description)))
+            .child(crate::components::rail::rail_code_box(
+                crate::components::markdown::markdown("team-builtin-prompt", shown),
+                cx,
+            )),
+        cx,
+    );
     let mut custom = div()
         .flex()
         .flex_col()
-        .min_h_0()
-        .flex_1()
-        .gap_1()
-        .py_2()
-        .child(theme::ticket_heading(labels::TEAM_CUSTOMIZATIONS))
-        .child(
-            div()
-                .text_color(muted)
-                .child(labels::TEAM_SHARED_CUSTOMIZATIONS),
-        );
+        .gap_3()
+        .child(library::muted(labels::TEAM_SHARED_CUSTOMIZATIONS, cx));
     if state.failed {
-        custom = custom.child(labels::TEAM_BUILTIN_FAILED).child(
-            Button::new("team-builtin-retry")
-                .label(labels::TEAM_RETRY)
-                .on_click(cx.listener(|page, _, _, cx| page.refresh_builtin_providers(cx))),
+        custom = custom.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_color(cx.theme().danger)
+                        .child(labels::TEAM_BUILTIN_FAILED),
+                )
+                .child(
+                    Button::new("team-builtin-retry")
+                        .outline()
+                        .small()
+                        .label(labels::TEAM_RETRY)
+                        .on_click(cx.listener(|page, _, _, cx| page.refresh_builtin_providers(cx))),
+                ),
         );
     } else if state.write_failed {
-        custom = custom.child(labels::TEAM_BUILTIN_FAILED);
+        custom = custom.child(
+            div()
+                .text_color(cx.theme().danger)
+                .child(labels::TEAM_BUILTIN_FAILED),
+        );
     } else if !state.loading && state.provider.is_none() {
         custom = custom.child(
             div()
@@ -423,39 +433,28 @@ pub(super) fn render(page: &WorkshopPage, selected: &LibraryEntry, cx: &mut Cont
                 .child(Editor::new(input).h_full().disabled(!available)),
         );
     }
-    let footer = div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .pt_2()
-        .border_t_1()
-        .border_color(border)
-        .child(
-            Button::new("team-builtin-save")
-                .label(labels::TEAM_SAVE)
-                .primary()
-                .disabled(!available || state.input.is_none())
-                .on_click(cx.listener(|page, _, _, cx| page.save_builtin(cx))),
-        )
-        .child(
-            Button::new("team-builtin-discard")
-                .label(labels::TEAM_DISCARD)
-                .outline()
-                .disabled(!available || state.input.is_none())
-                .on_click(cx.listener(|page, _, window, cx| {
-                    page.select_builtin(window, cx);
-                    cx.notify();
-                })),
-        )
-        .child(div().flex_1())
-        .child(div().text_color(muted).child(labels::TEAM_SESSION_NOTE));
-    div()
+    let custom = library::section(
+        labels::TEAM_CUSTOMIZATIONS,
+        Some(library::muted(labels::TEAM_SESSION_NOTE, cx)),
+        custom,
+        cx,
+    );
+    let footer = library::DetailFooter::new(
+        library::cancel_button("team-builtin-discard")
+            .disabled(!available || state.input.is_none())
+            .on_click(cx.listener(|page, _, window, cx| {
+                page.select_builtin(window, cx);
+                cx.notify();
+            })),
+        library::save_button("team-builtin-save")
+            .disabled(!available || state.input.is_none())
+            .on_click(cx.listener(|page, _, _, cx| page.save_builtin(cx))),
+    );
+    let body = div()
         .flex()
         .flex_col()
-        .h_full()
-        .min_h_0()
-        .child(header)
+        .gap(px(28.0))
         .child(prompt)
-        .child(custom)
-        .child(footer)
+        .child(custom);
+    (body, footer)
 }

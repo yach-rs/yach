@@ -9,7 +9,9 @@ use crate::documents::{BundlePinState, TicketBundle};
 use crate::project::{ResolvedWorkbooks, Workbook, WorkbookLevel as ProjectWorkbookLevel};
 use crate::reviews::messages::{ReviewBroadcast, ReviewRequestPayload};
 use crate::reviews::references::ReferenceLookup;
-use crate::reviews::types::{FindingDraft, Review, ReviewActor, ReviewBinding, ReviewError, ReviewId, ReviewResult};
+use crate::reviews::types::{
+    DecisionKind, FindingDraft, Review, ReviewActor, ReviewBinding, ReviewError, ReviewId, ReviewResult,
+};
 use crate::tasks::{StageTask, StageTaskDetail, TaskId, TaskKind, TaskProgress};
 use crate::ticket::{ProjectId, Ticket, TicketId, TicketState};
 use crate::utils::migrations::apply_all_migrations;
@@ -112,6 +114,7 @@ fn insert_task(lookups: &Lookups, id: TaskId, owner: &str, title: &str, stage: u
 
 fn workbook(id: Uuid) -> Workbook {
     Workbook {
+        updated_at: None,
         id,
         level: ProjectWorkbookLevel::Global,
         project_id: None,
@@ -1215,6 +1218,10 @@ async fn archive_preserves_records_and_ticket_delete_cascades_both_parent_direct
         let mut rows = conn.query(sql, ()).await.unwrap();
         assert_eq!(rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(), expected);
     }
+    // Ticket stages are not cascade-owned by reviews and must be removed first.
+    conn.execute("DELETE FROM ticket_stages WHERE ticket_id = ?1", ("ticket",))
+        .await
+        .unwrap();
     conn.execute("DELETE FROM tickets WHERE id = ?1", ("ticket",))
         .await
         .unwrap();

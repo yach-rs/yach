@@ -442,10 +442,23 @@ impl Render for ProviderScreen {
                 return content.child(provider_labels::REGISTRY_LOADING);
             }
             (ConfiguredLoad::Failed, _) => {
-                return content.child(labels::PROVIDER_DISCOVERY_FAILED).child(
-                    Button::new("provider-discovery-retry")
-                        .label(shortcuts::RETRY)
-                        .on_click(cx.listener(|this, _, _, cx| this.discover(cx))),
+                return content.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(12.0))
+                        .child(
+                            div()
+                                .text_color(cx.theme().danger)
+                                .child(labels::PROVIDER_DISCOVERY_FAILED),
+                        )
+                        .child(
+                            Button::new("provider-discovery-retry")
+                                .outline()
+                                .label(shortcuts::RETRY)
+                                .on_click(cx.listener(|this, _, _, cx| this.discover(cx))),
+                        ),
                 );
             }
             (ConfiguredLoad::Ready(_), _) if self.saving => return content.child(labels::PROVIDER_SAVING),
@@ -553,8 +566,10 @@ impl ProviderScreen {
         let muted = cx.theme().muted_foreground;
         let head = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
+            .gap(px(12.0))
             .pb(px(12.0))
             .border_b_1()
             .border_color(cx.theme().border)
@@ -570,7 +585,12 @@ impl ProviderScreen {
                             .child(provider_labels::all_agents_count(count)),
                     ),
             )
-            .child(div().w(px(320.0)).child(Input::new(&search)));
+            .child(
+                div()
+                    .w(px(320.0))
+                    .max_w_full()
+                    .child(Input::new(&search).aria_label(provider_labels::SEARCH)),
+            );
         let body = if choices.is_empty() {
             div()
                 .text_color(muted)

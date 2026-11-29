@@ -2,12 +2,10 @@ mod builds_rail;
 mod commands;
 mod composer;
 mod embedded;
-mod file_viewer;
 mod fullscreen;
 mod page;
 mod reading;
 mod requests;
-mod reviews_rail;
 mod tasks_rail;
 mod tool_rail;
 mod transcript;
@@ -18,5 +16,4 @@ mod view_model;
 mod workbook_rail;
 
 pub(crate) use embedded::{EmbeddedAction, EmbeddedChatInputs};
-pub(crate) use file_viewer::{FileSource, HostsFileViewer, ViewerHost};
 pub(crate) use page::{ChatPage, ChatPageEvent, SessionConnection, ShownSession};

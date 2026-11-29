@@ -4,34 +4,15 @@ use aves::flow::{FlowExecutionId, FlowId};
 use aves::runtime::GeneratedCallError;
 use aves::utils::database::DatabaseError;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use thiserror::Error;
 use turso::Error as TursoError;
 use uuid::Uuid;
 
-use crate::ticket::{ProjectId, PublicationPin, TicketId};
+use crate::ticket::{ProjectId, TicketId};
 
 /// Publishing failures at the bus boundary.
 #[derive(Debug, Error, specta::Type)]
 pub enum PublishingError {
-    #[error("Publishing profile not found")]
-    ProfileNotFound,
-    #[error("Publishing profile name is already in use")]
-    ProfileNameTaken,
-    #[error("Publishing provider is unknown")]
-    ProviderUnknown,
-    #[error("Publishing settings are invalid")]
-    SettingsInvalid,
-    #[error("Publishing profile is not assigned to the project")]
-    AssignmentMissing,
-    #[error("Publishing credential grant is missing")]
-    GrantMissing,
-    #[error("Publishing credential is missing")]
-    CredentialMissing,
-    #[error("Publishing provenance was denied")]
-    ProvenanceDenied,
-    #[error("Publishing credential was refused")]
-    CredentialRefused,
     #[error("Publishing service is unavailable")]
     ServiceUnavailable,
     #[error("Publishing storage failed")]
@@ -86,15 +67,6 @@ impl rspc::Error for PublishingError {
 impl PublishingError {
     pub(crate) fn rpc_code(&self) -> &'static str {
         match self {
-            Self::ProfileNotFound => "profile_not_found",
-            Self::ProfileNameTaken => "profile_name_taken",
-            Self::ProviderUnknown => "provider_unknown",
-            Self::SettingsInvalid => "settings_invalid",
-            Self::AssignmentMissing => "assignment_missing",
-            Self::GrantMissing => "grant_missing",
-            Self::CredentialMissing => "credential_missing",
-            Self::ProvenanceDenied => "provenance_denied",
-            Self::CredentialRefused => "credential_refused",
             Self::ServiceUnavailable => "service_unavailable",
             Self::Storage(_) => "database",
             Self::Decode(_) => "publishing_decode",
@@ -211,37 +183,10 @@ pub enum ItemCategory {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ItemSummary {
-    #[serde(alias = "Publishing service is unavailable")]
     ServiceUnavailable,
-    #[serde(alias = "Publishing storage failed")]
     StorageFailed,
-    #[serde(alias = "Publishing provenance was denied")]
     ProvenanceDenied,
-    #[serde(alias = "Publishing credential grant is missing")]
-    GrantMissing,
-    #[serde(alias = "Publishing credential is missing")]
-    CredentialMissing,
-    #[serde(alias = "Publishing credential was refused")]
-    CredentialRefused,
-    #[serde(alias = "Credential custody is unavailable.")]
-    CustodyRefused,
-    #[serde(alias = "Credential origin does not match the destination.")]
-    OriginRefused,
-    #[serde(alias = "Source ref is missing or invalid.")]
-    SourceMissing,
-    #[serde(alias = "Git HTTPS push failed.")]
-    TransportFailed,
-    #[serde(alias = "Ref updated.")]
-    Applied,
-    #[serde(alias = "Ref is already current.")]
-    AlreadyCurrent,
-    #[serde(alias = "Ref update was rejected.")]
-    Rejected,
-    #[serde(alias = "Git HTTPS authentication was denied.")]
-    AuthDenied,
-    #[serde(alias = "Publishing was cancelled; remote changes may have occurred.")]
     Cancelled,
-    #[serde(alias = "The publishing outcome is uncertain.")]
     Uncertain,
 }
 
@@ -275,88 +220,4 @@ pub struct OperationRecord {
     pub result: Option<OperationResult>,
     pub started_at: i64,
     pub finished_at: Option<i64>,
-    #[serde(default)]
-    pub workshop_pin_json: Option<PublicationPin>,
-    #[serde(default)]
-    pub workshop_pin_matched: Option<bool>,
-}
-/// Stable identity used to word a provider's name at the presentation boundary.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum ProviderName {
-    GitHttpsPush,
-    YachShare,
-    Other(String),
-}
-
-impl ProviderName {
-    /// Stable, non-localized name for integrations that require a string.
-    pub fn stable_name(&self) -> &str {
-        match self {
-            Self::GitHttpsPush => "Git HTTPS Push",
-            Self::YachShare => "Yach Share",
-            Self::Other(name) => name,
-        }
-    }
-}
-
-/// Provider identity and configuration schema.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-pub struct ProviderInfo {
-    pub identity: String,
-    pub display_name: ProviderName,
-    pub schema: Value,
-}
-/// Named provider configuration and assignments.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-pub struct Profile {
-    pub id: Uuid,
-    pub name: String,
-    pub provider: String,
-    pub settings: Value,
-    pub project_ids: Vec<ProjectId>,
-}
-/// Locally known credential configuration.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-pub enum CredentialFact {
-    NotRequired,
-    Missing,
-    Present { granted: bool, origin_matches: bool },
-}
-/// Reason configuration facts cannot be determined.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-pub enum UnavailableReason {
-    SharingNotEnabled,
-}
-/// Configuration state only, never proof of network authentication.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-pub struct ConfigurationFacts {
-    pub profile_id: Uuid,
-    pub provider: String,
-    pub credential: CredentialFact,
-    pub unavailable: Option<UnavailableReason>,
-}
-/// Non-secret credential metadata.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-pub struct CredentialSummary {
-    pub id: Uuid,
-    pub name: String,
-    pub kind: String,
-    pub origin: String,
-    pub created_at: i64,
-    pub updated_at: i64,
-}
-/// A credential's project grant and current existence.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-pub struct CredentialGrant {
-    pub credential_id: Uuid,
-    pub project_id: ProjectId,
-    pub granted_at: i64,
-    pub credential_present: bool,
-}
-/// Materialized Flow node configuration.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-pub struct Materialized {
-    pub node_kind: String,
-    pub node_configuration: Value,
 }

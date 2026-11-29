@@ -30,6 +30,7 @@ pub(super) async fn forward(
             ReviewRequestPayload::ListReviews { .. }
             | ReviewRequestPayload::ListReviewSchemas
             | ReviewRequestPayload::SaveReviewSchema { .. }
+            | ReviewRequestPayload::DeleteReviewSchema { .. }
             | ReviewRequestPayload::CreateReviewAsUser { .. }
             | ReviewRequestPayload::ReadReview { .. }
             | ReviewRequestPayload::DecideFindingAsUser { .. }

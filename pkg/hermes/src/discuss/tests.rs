@@ -747,3 +747,83 @@ fn mcp_status_is_retained_for_late_views() {
         Some(DiscussMcpStatus::Fallback)
     );
 }
+#[test]
+fn bridge_clones_share_pending_turns_by_session() {
+    let bridge = DiscussBridge::new(None, None);
+    let sender = bridge.clone();
+    let session = DiscussSessionId::new();
+    let other = DiscussSessionId::new();
+
+    sender.with_turn_queue(session, |queue| queue.enqueue("wait for me".to_owned(), Vec::new()));
+
+    assert_eq!(
+        bridge.with_turn_queue(session, |queue| queue.begin()),
+        Some(("wait for me".to_owned(), 1))
+    );
+    bridge.with_turn_queue(session, |queue| queue.finish());
+    assert!(sender.with_turn_queue(session, |queue| queue.is_empty()));
+    assert!(sender.with_turn_queue(other, |queue| queue.is_empty()));
+}
+
+#[test]
+fn restored_failed_draft_does_not_create_a_second_queue_entry() {
+    let bridge = DiscussBridge::new(None, None);
+    let id = DiscussSessionId::new();
+    bridge.enqueue_turn(id, "failed batch".to_owned(), Vec::new());
+    bridge.with_turn_queue(id, |queue| {
+        assert!(queue.begin().is_some());
+        queue.mark_failed();
+    });
+    assert!(!bridge.enqueue_draft(id, "failed batch".to_owned(), Vec::new(), Some(1)));
+    assert_eq!(
+        bridge.read_turn_queue(id, |queue| queue.pending_rows()),
+        vec![(1, "failed batch".to_owned(), true)]
+    );
+}
+
+#[tokio::test]
+async fn bridge_drains_a_busy_session_queue_after_idle_without_a_composer() {
+    use super::{QueueEvent, QueueOutcome};
+
+    let bridge = DiscussBridge::new(None, None);
+    let id = DiscussSessionId::new();
+    bridge
+        .update(|state| {
+            state.broadcast(DiscussBroadcast::SessionReady { discuss_session_id: id });
+            state.broadcast(DiscussBroadcast::SessionActivity {
+                discuss_session_id: id,
+                active: true,
+            });
+        })
+        .unwrap();
+    let (_stream, stream) = mpsc::channel(8);
+    let (broadcasts, receive) = broadcast::channel(8);
+    let mut events = bridge.subscribe_queue();
+    let work = tokio::spawn({
+        let bridge = bridge.clone();
+        async move { bridge.start_discuss_bridge(stream, receive).await }
+    });
+
+    bridge.enqueue_turn(id, "queued without a tab".to_owned(), Vec::new());
+    assert!(matches!(events.recv().await.unwrap(), (_, QueueEvent::Changed)));
+    assert!(
+        timeout(Duration::from_millis(30), events.recv())
+            .await
+            .is_err()
+    );
+    broadcasts
+        .send(YachBroadcast::Discuss(DiscussBroadcast::SessionActivity {
+            discuss_session_id: id,
+            active: false,
+        }))
+        .unwrap();
+    assert!(
+        matches!(timeout(Duration::from_secs(1), events.recv()).await.unwrap().unwrap(), (session, QueueEvent::Started { .. }) if session == id)
+    );
+    // No streaming service was installed: the send was attempted and the batch remains retryable.
+    assert!(
+        matches!(timeout(Duration::from_secs(1), events.recv()).await.unwrap().unwrap(), (session, QueueEvent::Finished { outcome: QueueOutcome::Failed { count: 1, .. }, .. }) if session == id)
+    );
+    assert!(bridge.read_turn_queue(id, |queue| queue.failed()));
+    work.abort();
+}

@@ -93,6 +93,9 @@ pub use messages::StagePairingAdoptionInput;
 pub(crate) use messages::{AcknowledgeDelegatedTrialInput, ReadDelegatedTrialInput};
 pub(crate) use messages::{ApplyTaskRevisionInput, RestoreTaskRevisionInput};
 pub use messages::{ApproveWorkspaceSetupCommandInput, ListWorkspaceSetupInput, dispatch_list_workspace_setup};
+pub use messages::{
+    CheckOutBranchInput, CreateBranchInput, DeleteBranchInput, SetBuildLogDirInput, SetProjectLogoInput,
+};
 pub use messages::{CompareProjectUserCopyInput, dispatch_compare_project_user_copy};
 pub use messages::{ConfirmConnectionInput, ConnectionIntent};
 pub use messages::{
@@ -151,7 +154,6 @@ pub use messages::{ListSharingReceiptsInput, dispatch_list_sharing_receipts};
 pub use messages::{ReadProjectChecksInput, dispatch_read_project_checks};
 pub use messages::{ReadProjectDirtyCountInput, dispatch_read_project_dirty_count};
 pub use messages::{RespondToSharingInvitationInput, dispatch_respond_to_sharing_invitation};
-pub use messages::{CheckOutBranchInput, CreateBranchInput, DeleteBranchInput, SetBuildLogDirInput, SetProjectLogoInput};
 pub use types::SharingInvitationResponse;
 pub use workbooks::{
     ResolvedWorkbooks, Workbook, WorkbookFile, WorkbookFileRef, WorkbookFileRole, WorkbookLevel, WorkbookLocation,
@@ -160,7 +162,6 @@ pub use workbooks::{
 pub use workspace::{SetupFile, SetupHook, WorkspaceSetupCommand};
 // --- tasks apply (subtask 09) ---
 pub use messages::{AttachProjectTaskInput, dispatch_attach_project_routine};
-pub(crate) use messages::{ListProjectTicketsInput, dispatch_list_project_tickets};
 pub(crate) use messages::{ReadCurrentScriptsInput, ReadLandingColumnsInput};
 pub use messages::{ResolveCanvasScriptInput, dispatch_resolve_canvas_script};
 pub use scripts::{CanvasTab, ResolvedCanvasScript, ScriptSurface};

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use aves::bus::BusRpcContext;
-use aves::flow::{FlowExecutionId, FlowId, GetFlowInput, dispatch_get_flow};
+use aves::flow::{FlowExecutionId, FlowId};
 use aves::runtime::ServiceReader;
 use aves::utils::database::connect_database;
 use corv::{DiscussSessionId, DiscussStreamingService};
@@ -26,7 +26,7 @@ use crate::workshop::{
 
 use super::capabilities::CapabilityStore;
 use super::completion::SequenceEvent;
-use super::compose::{graph_contains_pin, validate_instruction_definitions};
+use super::compose::validate_instruction_definitions;
 use super::domain::TicketSudoService;
 use super::engine::{LANDING_RETRY_DELAY, SequenceResult, SequenceWork, StageRun, SudoEffects};
 use super::handle::ServiceReaders;
@@ -40,9 +40,8 @@ use super::reconcile::Services as ReconcileServices;
 use super::review::{self, MessagingRequest, RetryRequest};
 use super::session::SessionStore;
 use super::types::{
-    ChildSource, EntryStatus, FinishedStage, ProjectId, PublicationContext, PublicationPin, SequenceDefinition,
-    StageDefinition, StageIdentity, StageLaunch, Ticket, TicketEntry, TicketError, TicketId, TicketShapeError,
-    TicketState,
+    ChildSource, EntryStatus, FinishedStage, ProjectId, PublicationContext, SequenceDefinition, StageDefinition,
+    StageIdentity, StageLaunch, Ticket, TicketEntry, TicketError, TicketId, TicketShapeError, TicketState,
 };
 use super::{approve, archive, capture, engine, launch, messages, placement, reconcile, settle, shape, values};
 
@@ -122,7 +121,6 @@ pub(super) enum OperationCompletion {
 }
 
 const CREATE_TICKET: &str = include_str!("queries/create_ticket.sql");
-const PUBLICATION_PIN: &str = include_str!("queries/publication_pin.sql");
 const TICKET_BY_CREATION_KEY: &str = include_str!("queries/ticket_by_creation_key.sql");
 const INSERT_SHAPE_HISTORY: &str = include_str!("queries/insert_shape_history.sql");
 const CREATE_STAGE: &str = include_str!("queries/create_stage.sql");
@@ -352,19 +350,11 @@ impl Actor {
                     project_id,
                     title,
                     entries,
-                    publication_pin,
                     creation_key,
                     work_instruction,
                 } => {
                     let ticket = self
-                        .create_ticket(
-                            project_id,
-                            title,
-                            entries,
-                            publication_pin,
-                            creation_key,
-                            work_instruction,
-                        )
+                        .create_ticket(project_id, title, entries, creation_key, work_instruction)
                         .await?;
                     Ok(TicketResponse::TicketCreated { ticket })
                 }
@@ -376,7 +366,7 @@ impl Actor {
                     work_instruction,
                 } => {
                     let ticket = self
-                        .create_ticket_inner(project_id, title, entries, true, None, (creation_key, work_instruction))
+                        .create_ticket_inner(project_id, title, entries, true, (creation_key, work_instruction))
                         .await?;
                     Ok(TicketResponse::JustDoItCreated { ticket })
                 }
@@ -640,19 +630,11 @@ impl Actor {
         project_id: String,
         title: String,
         definitions: Vec<SequenceDefinition>,
-        publication_pin: Option<PublicationPin>,
         creation_key: Option<String>,
         work_instruction: Option<String>,
     ) -> Result<Ticket, TicketError> {
-        self.create_ticket_inner(
-            project_id,
-            title,
-            definitions,
-            false,
-            publication_pin,
-            (creation_key, work_instruction),
-        )
-        .await
+        self.create_ticket_inner(project_id, title, definitions, false, (creation_key, work_instruction))
+            .await
     }
 
     pub(super) async fn create_ticket_inner(
@@ -661,7 +643,6 @@ impl Actor {
         title: String,
         definitions: Vec<SequenceDefinition>,
         just_do_it: bool,
-        publication_pin: Option<PublicationPin>,
         (creation_key, work_instruction): (Option<String>, Option<String>),
     ) -> Result<Ticket, TicketError> {
         if title.trim().is_empty() {
@@ -677,24 +658,6 @@ impl Actor {
         }
         if work_instruction.is_some() {
             validate_instruction_definitions(&definitions)?;
-        }
-        if let Some(pin) = &publication_pin {
-            let Some(SequenceDefinition::Publication { child, .. }) = definitions.last() else {
-                return Err(TicketError::PublicationPinMismatch);
-            };
-            let definition = match child {
-                ChildSource::Pinned { definition, .. } => definition.clone(),
-                ChildSource::Referenced { flow_id } => {
-                    dispatch_get_flow(&self.bus_context, GetFlowInput { flow_id: *flow_id })
-                        .await
-                        .map_err(super::storage_error::TicketStorageError::from)?
-                        .flow
-                }
-                _ => return Err(TicketError::PublicationPinMismatch),
-            };
-            if !graph_contains_pin(&definition, pin) {
-                return Err(TicketError::PublicationPinMismatch);
-            }
         }
         shape::validate_policies(&self.bus_context, &project_id, &definitions).await?;
         let entries = definitions
@@ -739,13 +702,7 @@ impl Actor {
         .map_err(shape_error)?;
         written?;
         let result = self
-            .insert_ticket(
-                &ticket,
-                &path,
-                just_do_it,
-                creation_key.as_deref(),
-                publication_pin.as_ref(),
-            )
+            .insert_ticket(&ticket, &path, just_do_it, creation_key.as_deref())
             .await;
         if !matches!(&result, Ok(None)) {
             let _ = fs::remove_file(&path);
@@ -769,13 +726,11 @@ impl Actor {
         path: &Path,
         just_do_it: bool,
         creation_key: Option<&str>,
-        publication_pin: Option<&PublicationPin>,
     ) -> Result<Option<TicketId>, TicketError> {
         let database = open_local_db(&self.config_dir).await?;
         let mut connection = connect_database(&database).await?;
         let transaction = connection.transaction().await?;
         let state = serde_json::to_string(&ticket.state)?;
-        let publication_pin = publication_pin.map(serde_json::to_string).transpose()?;
         let path = path.to_str().ok_or(TicketError::StageNumberInvalid)?;
         let inserted = transaction
             .execute(
@@ -788,7 +743,6 @@ impl Actor {
                     i64::from(ticket.current_stage),
                     path,
                     creation_key,
-                    publication_pin,
                     ticket.work_instruction.as_deref(),
                 ),
             )
@@ -928,14 +882,7 @@ impl Actor {
         let adopted: Option<String> = row.get(2)?;
         drop(rows);
         let ticket = self.get_ticket(&ticket_id).await?;
-        let mut context =
-            Self::validate_publication_context(ticket, stage_number, flow_id, execution_id, adopted.as_deref())?;
-        let mut pins = connection
-            .query(PUBLICATION_PIN, (ticket_id.0.as_str(),))
-            .await?;
-        let pin: Option<String> = pins.next().await?.ok_or(TicketError::NotFound)?.get(0)?;
-        context.publication_pin = pin.map(|json| serde_json::from_str(&json)).transpose()?;
-        Ok(context)
+        Self::validate_publication_context(ticket, stage_number, flow_id, execution_id, adopted.as_deref())
     }
 
     /// Checks the durable ticket projection against the launch correlation.
@@ -978,7 +925,6 @@ impl Actor {
         Ok(PublicationContext {
             ticket_id: ticket.id,
             project_id: ticket.project_id,
-            publication_pin: None,
         })
     }
 

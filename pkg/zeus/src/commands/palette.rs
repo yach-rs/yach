@@ -2,6 +2,7 @@
 
 use super::keyboard::EffectiveBindingProvider;
 use crate::commands::{self, Command, CommandContext};
+use crate::labels::tickets_commands as labels;
 use crate::settings::store::Workspace;
 
 /// Retained palette state, independent of the overlay presentation.
@@ -113,10 +114,8 @@ impl PaletteModel {
             CommandContext::Ticket {
                 gate_controls: Some(controls),
                 ..
-            } => controls
-                .approve_reason
-                .or(Some(crate::labels::tickets_commands::UNAVAILABLE)),
-            _ => Some(crate::labels::tickets_commands::LOAD_FAILED),
+            } => controls.approve_reason.or(Some(labels::UNAVAILABLE)),
+            _ => Some(labels::LOAD_FAILED),
         }
     }
 

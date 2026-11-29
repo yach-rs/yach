@@ -11,8 +11,8 @@ use gpui_kit::component::{
 use serde::Deserialize;
 
 use super::{ChatPage, OptionChoice};
+use crate::application::shell::services::stored_discuss_query;
 use crate::components::frame::cycled;
-use crate::components::project_store::stored_discuss_query;
 use hades::utils::{acp_registry, agents};
 use hermes::SharedProjects;
 use {

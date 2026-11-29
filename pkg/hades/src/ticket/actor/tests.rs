@@ -1,4 +1,29 @@
 use super::TicketRequestPayload;
+
+#[test]
+fn ambiguous_build_names_include_every_candidate_in_client_errors() {
+    use crate::project::ProjectError;
+    use crate::ticket::{BuildNameMatch, TicketError};
+    use crate::utils::error::{YachError, client_error_details};
+    use uuid::Uuid;
+
+    let matches = [1, 2].map(|id| BuildNameMatch {
+        build_id: Uuid::from_u128(id),
+        name: "Quick dev build".to_owned(),
+    });
+    let candidates = serde_json::json!([
+        {"name": "Quick dev build", "buildId": "00000000-0000-0000-0000-000000000001"},
+        {"name": "Quick dev build", "buildId": "00000000-0000-0000-0000-000000000002"}
+    ]);
+    for error in [
+        YachError::from(TicketError::BuildNameAmbiguous(matches.to_vec())),
+        YachError::from(ProjectError::from(TicketError::BuildNameAmbiguous(matches.to_vec()))),
+    ] {
+        let details = client_error_details(&error);
+        assert_eq!(details["code"], "build_name_ambiguous");
+        assert_eq!(details["matches"], candidates);
+    }
+}
 use crate::app::ProfileRoots;
 use crate::tasks::StageTaskSetup;
 use crate::ticket::TicketId;
@@ -545,7 +570,7 @@ async fn ticket_creation_records_unattached_bundle_pin() {
         stage.task = StageTaskSetup::Unconfigured;
     }
     let ticket = actor
-        .create_ticket("project-1".into(), "ticket".into(), vec![stage], None, None, None)
+        .create_ticket("project-1".into(), "ticket".into(), vec![stage], None, None)
         .await
         .unwrap();
     let db = open_local_db(directory.path()).await.unwrap();
@@ -579,14 +604,7 @@ async fn affixed_creation_copies_entries_and_rejects_unattached_schema_atomicall
     seed_task_catalog(&connection, false).await;
     let actor = task_test_actor(directory.path());
     let result = actor
-        .create_ticket(
-            "project-1".into(),
-            "ticket".into(),
-            vec![task_stage("one")],
-            None,
-            None,
-            None,
-        )
+        .create_ticket("project-1".into(), "ticket".into(), vec![task_stage("one")], None, None)
         .await;
     assert!(matches!(
         result,
@@ -608,14 +626,7 @@ async fn affixed_creation_copies_entries_and_rejects_unattached_schema_atomicall
         .await
         .unwrap();
     actor
-        .create_ticket(
-            "project-1".into(),
-            "ticket".into(),
-            vec![task_stage("one")],
-            None,
-            None,
-            None,
-        )
+        .create_ticket("project-1".into(), "ticket".into(), vec![task_stage("one")], None, None)
         .await
         .unwrap();
     assert_eq!(
@@ -659,7 +670,6 @@ async fn origin_edits_preserve_move_reauthor_and_remove_tasks() {
             vec![task_stage("one"), task_stage("two")],
             None,
             None,
-            None,
         )
         .await
         .unwrap();
@@ -672,7 +682,7 @@ async fn origin_edits_preserve_move_reauthor_and_remove_tasks() {
         .unwrap();
     connection
         .execute(
-            "INSERT INTO todo_todos VALUES ('dynamic', ?1, 1, 'dynamic', 'dynamic', '{}', 'claimed', 1, 1)",
+            "INSERT INTO todo_todos (id, ticket_id, stage_number, kind, title, payload, progress, created_at, updated_at) VALUES ('dynamic', ?1, 1, 'dynamic', 'dynamic', '{}', 'claimed', 1, 1)",
             (ticket.id.0.as_str(),),
         )
         .await
@@ -804,14 +814,7 @@ async fn invalid_origins_and_stale_revisions_leave_tasks_unchanged() {
     seed_task_catalog(&connection, true).await;
     let actor = task_test_actor(directory.path());
     let ticket = actor
-        .create_ticket(
-            "project-1".into(),
-            "ticket".into(),
-            vec![task_stage("one")],
-            None,
-            None,
-            None,
-        )
+        .create_ticket("project-1".into(), "ticket".into(), vec![task_stage("one")], None, None)
         .await
         .unwrap();
     let definition = ticket.entries[0].definition.clone();
@@ -878,14 +881,7 @@ async fn launch_failed_retry_retains_task_identities() {
     seed_task_catalog(&connection, true).await;
     let actor = task_test_actor(directory.path());
     let ticket = actor
-        .create_ticket(
-            "project-1".into(),
-            "ticket".into(),
-            vec![task_stage("one")],
-            None,
-            None,
-            None,
-        )
+        .create_ticket("project-1".into(), "ticket".into(), vec![task_stage("one")], None, None)
         .await
         .unwrap();
     let plans = task_rows(&connection, "SELECT plan_id FROM todo_stage_plans").await;
@@ -930,14 +926,7 @@ async fn origin_existing_only_on_another_ticket_is_rejected_atomically() {
     seed_task_catalog(&connection, true).await;
     let actor = task_test_actor(directory.path());
     let a = actor
-        .create_ticket(
-            "project-1".into(),
-            "A".into(),
-            vec![task_stage("one")],
-            None,
-            None,
-            None,
-        )
+        .create_ticket("project-1".into(), "A".into(), vec![task_stage("one")], None, None)
         .await
         .unwrap();
     let b = actor
@@ -945,7 +934,6 @@ async fn origin_existing_only_on_another_ticket_is_rejected_atomically() {
             "project-1".into(),
             "B".into(),
             vec![task_stage("one"), task_stage("two")],
-            None,
             None,
             None,
         )
@@ -997,14 +985,7 @@ async fn adoption_reset_clears_ticket_tasks_but_preserves_catalog_and_attachment
     seed_task_catalog(&connection, true).await;
     let actor = task_test_actor(directory.path());
     actor
-        .create_ticket(
-            "project-1".into(),
-            "ticket".into(),
-            vec![task_stage("one")],
-            None,
-            None,
-            None,
-        )
+        .create_ticket("project-1".into(), "ticket".into(), vec![task_stage("one")], None, None)
         .await
         .unwrap();
     connection
@@ -1792,15 +1773,12 @@ fn stage_sessions_are_named_project_ticket_step() {
     assert_eq!(ticket.stage_session_name("yach", 2), "yach | Tidy the README | publish");
 }
 
-// Workshop publication pin coverage.
 #[tokio::test]
-async fn publication_pin_is_validated_and_returned_from_the_durable_context() {
+async fn publication_context_is_read_from_the_durable_launch() {
     use crate::gate::GatePolicySelection;
     use crate::ticket::compose::single_node;
     use crate::ticket::handle::ServiceReaders;
-    use crate::ticket::types::{
-        ChildSource, EntryStatus, FinishedStage, PublicationPin, SequenceDefinition, StageDefinition, TicketError,
-    };
+    use crate::ticket::types::{ChildSource, EntryStatus, FinishedStage, SequenceDefinition, StageDefinition};
     use aves::auth::Jwt;
     use aves::bus::BusRpcContext;
     use aves::flow::{FlowExecutionId, FlowId, RuntimeConstraints};
@@ -1830,14 +1808,6 @@ async fn publication_pin_is_validated_and_returned_from_the_durable_context() {
         crate::ticket::unavailable_test_service(),
         (sequence_sender, sequence_events),
     );
-    let pin = PublicationPin {
-        adoption_id: Uuid::new_v4(),
-        work_item_id: Uuid::new_v4(),
-        revision: 3,
-        destination: "destination".into(),
-        node_kind: "YachShare".into(),
-        node_configuration: serde_json::json!({}),
-    };
     let entries = vec![
         SequenceDefinition::Stage {
             stage: StageDefinition {
@@ -1868,23 +1838,8 @@ async fn publication_pin_is_validated_and_returned_from_the_durable_context() {
             name: None,
         },
     ];
-    let mut wrong = pin.clone();
-    wrong.node_configuration = serde_json::json!({"changed": true});
-    assert!(matches!(
-        actor
-            .create_ticket(
-                "project".into(),
-                "title".into(),
-                entries.clone(),
-                Some(wrong),
-                None,
-                None
-            )
-            .await,
-        Err(TicketError::PublicationPinMismatch)
-    ));
     let ticket = actor
-        .create_ticket("project".into(), "title".into(), entries, Some(pin.clone()), None, None)
+        .create_ticket("project".into(), "title".into(), entries, None, None)
         .await
         .unwrap();
     let database = open_local_db(directory.path()).await.unwrap();
@@ -1927,5 +1882,5 @@ async fn publication_pin_is_validated_and_returned_from_the_durable_context() {
         .read_publication_context(flow, execution)
         .await
         .unwrap();
-    assert_eq!(context.publication_pin, Some(pin));
+    assert_eq!(context.ticket_id, ticket.id);
 }

@@ -95,7 +95,6 @@ impl YachUserInterface {
     ) -> Option<LastView> {
         match (workspace, context) {
             (Workspace::Welcome, _) => None,
-            (Workspace::Reports, _) => None,
             (Workspace::Chat, _) => Some(LastView::Chat(chat_session)),
             (Workspace::Terminal, _) => Some(LastView::Terminal),
             (Workspace::Workshop, _) => Some(LastView::Workshop),

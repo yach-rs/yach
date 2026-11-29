@@ -9,10 +9,8 @@ use crate::chat::EmbeddedChatInputs;
 use crate::commands::CommandContext;
 use crate::dashboard::DashboardEvent;
 use crate::profile::{MyselfEvent, MyselfPage};
-use crate::reports::{ReportsPage, ReportsPageEvent};
 use crate::terminal::TerminalPage;
-use crate::workshop::{TeamSegment, WorkbookSegment, WorkshopDestination, WorkshopPage, WorkshopPageEvent};
-use hades::project::{EnsureMode, EnsureSonyaScopeSessionInput, SonyaScope, dispatch_ensure_sonya_scope_session};
+use crate::workshop::{WorkbookSegment, WorkshopDestination, WorkshopPage, WorkshopPageEvent};
 use hades::ticket::{ProjectId, Ticket};
 use hades::user::{UserState, WorkshopRoom};
 use hermes::Scope;
@@ -134,12 +132,14 @@ impl YachUserInterface {
 
     /// Ctrl+Tab and Ctrl+Shift+Tab: moves along the current page's own tabs; pages without tabs ignore them.
     fn cycle_page_tab(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.overlays.read(cx).has_overlay() {
+        if self.overlays.read(cx).has_overlay() || matches!(self.workspace, Workspace::Welcome | Workspace::Terminal) {
             return;
         }
+        // A tab switch can unmount the focused control. Keep the shortcut scope on the
+        // stable workspace ancestor until the destination can take focus.
+        window.focus(&self.workspace_focus_handle, cx);
         match self.workspace {
             Workspace::Chat => {
-                window.focus(&self.workspace_focus_handle, cx);
                 if let Some(chat) = &self.chat {
                     chat.update(cx, |chat, cx| {
                         if step < 0 {
@@ -171,19 +171,12 @@ impl YachUserInterface {
                     page.update(cx, |page, cx| page.cycle_room(step, cx));
                 }
             }
-            Workspace::Reports => {
-                if let Some(page) = &self.reports {
-                    page.update(cx, |page, cx| page.cycle_tab(step, cx));
-                }
-            }
             Workspace::Welcome | Workspace::Terminal => {}
         }
     }
 
     fn record_machine_page(&mut self) {
-        if self.last_collection == WorkspaceChoice::Machine
-            && matches!(self.workspace, Workspace::Project | Workspace::Ticket)
-        {
+        if matches!(self.workspace, Workspace::Project | Workspace::Ticket) {
             self.machine_place = (self.workspace, self.command_context.clone());
         }
     }
@@ -206,7 +199,7 @@ impl YachUserInterface {
         self.workspace_generation = self.workspace_generation.wrapping_add(1);
         let changed = self.workspace != workspace;
         let restore_collection = (changed && self.workspace == Workspace::Terminal && workspace != Workspace::Terminal)
-            .then_some(self.last_collection);
+            .then_some(WorkspaceChoice::Machine);
         if changed {
             if self.workspace == Workspace::Workshop
                 && let Some(page) = &self.workshop
@@ -233,9 +226,7 @@ impl YachUserInterface {
                 .map(CommandContext::Project)
                 .unwrap_or(CommandContext::None);
         }
-        if self.last_collection == WorkspaceChoice::Machine
-            && matches!(workspace, Workspace::Dashboard | Workspace::Project | Workspace::Ticket)
-        {
+        if matches!(workspace, Workspace::Dashboard | Workspace::Project | Workspace::Ticket) {
             self.machine_place = (workspace, self.command_context.clone());
         }
         let binding_workspace = workspace.binding();
@@ -264,53 +255,24 @@ impl YachUserInterface {
         if self.first_touch != FirstTouchScreen::Finished {
             return;
         }
-        let kind = match choice {
-            WorkspaceChoice::Machine => hades::project::ProjectMachineKind::UserRepository,
-            WorkspaceChoice::Agents => hades::project::ProjectMachineKind::YachAgent,
-            // These choices use their own entry points.
-            WorkspaceChoice::Chat | WorkspaceChoice::Terminal | WorkspaceChoice::Reports => {
-                return;
-            }
-            WorkspaceChoice::Workshop => {
-                self.select_workshop(cx);
-                return;
-            }
-        };
-        self.record_machine_page();
-        if choice != self.last_collection {
-            if self.last_collection == WorkspaceChoice::Machine {
-                self.machine_project_view = self.project_view.take();
-                self.machine_project_events = self.project_view_events.take();
-                self.machine_ticket_page = self.ticket_page.take();
-                self.machine_ticket_events = self.ticket_page_events.take();
-            } else {
-                self.project_view = self.machine_project_view.take();
-                self.project_view_events = self.machine_project_events.take();
-                self.ticket_page = self.machine_ticket_page.take();
-                self.ticket_page_events = self.machine_ticket_events.take();
-            }
+        if choice != WorkspaceChoice::Machine {
+            return;
         }
-        self.last_collection = choice;
-        self.dashboard
-            .update(cx, |dashboard, cx| dashboard.set_machine_kind(kind, cx));
+        self.record_machine_page();
         self.overlays
             .update(cx, |host, cx| host.set_selector_choice(choice, cx));
-        if choice == WorkspaceChoice::Machine {
-            let (workspace, mut context) = self.machine_place.clone();
-            if let CommandContext::Ticket { gate_controls, .. } = &mut context {
-                *gate_controls = None;
-            }
-            self.command_context = context;
-            self.select_workspace(workspace, cx);
-            if workspace == Workspace::Ticket {
-                self.refresh_gate_controls(cx);
-            }
-        } else {
-            self.select_workspace(Workspace::Dashboard, cx);
+        let (workspace, mut context) = self.machine_place.clone();
+        if let CommandContext::Ticket { gate_controls, .. } = &mut context {
+            *gate_controls = None;
+        }
+        self.command_context = context;
+        self.select_workspace(workspace, cx);
+        if workspace == Workspace::Ticket {
+            self.refresh_gate_controls(cx);
         }
     }
 
-    /// Opens the retained conversation, or resolves a saved chat before falling back to Sonya.
+    /// Opens the retained conversation or the most recent ordinary chat.
     pub(crate) fn select_chat(&mut self, cx: &mut Context<Self>) {
         if self.first_touch != FirstTouchScreen::Finished || self.chat.is_none() {
             return;
@@ -336,10 +298,6 @@ impl YachUserInterface {
             .as_ref()
             .map(|chat| chat.read(cx).workspace_open_generation())
             .unwrap_or_default();
-        let provider = self
-            .user_state
-            .as_ref()
-            .and_then(|state| state.first_touch.selected_provider.clone());
         let runtime = domains.runtime.clone();
         let task = runtime.spawn(async move {
             let sessions = domains
@@ -362,26 +320,20 @@ impl YachUserInterface {
                 .await
                 .map(|output| output.session_ids.clone())
                 .unwrap_or_default();
-            if let Some(session) = sessions
-                .sessions
-                .iter()
-                .find(|session| !session.is_task_session && !archived.contains(&session.discuss_session_id))
-            {
-                return Ok(session.discuss_session_id);
-            }
-            let provider = provider.ok_or_else(|| crate::labels::switcher::CHAT_PROVIDER_UNAVAILABLE.to_owned())?;
-            dispatch_ensure_sonya_scope_session(
-                &domains.requests,
-                EnsureSonyaScopeSessionInput {
-                    scope: SonyaScope::Application,
-                    mode: EnsureMode::Launch,
-                    provider,
-                    tooling: corv::SessionLaunchConfig::default(),
-                },
+            let builtin = hades::project::list_builtin_agent_sessions(domains.roots.data_dir())
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok::<_, String>(
+                sessions
+                    .sessions
+                    .iter()
+                    .find(|session| {
+                        !session.is_task_session
+                            && !archived.contains(&session.discuss_session_id)
+                            && !builtin.contains(&session.discuss_session_id)
+                    })
+                    .map(|session| session.discuss_session_id),
             )
-            .await
-            .map(|output| output.session_id)
-            .map_err(|error| error.to_string())
         });
         cx.spawn(async move |shell, cx| {
             let result = task.await.unwrap_or_else(|error| Err(error.to_string()));
@@ -396,11 +348,12 @@ impl YachUserInterface {
                     return;
                 }
                 match result {
-                    Ok(id) => {
+                    Ok(Some(id)) => {
                         shell
                             .pending_host_events
                             .push(HostEvent::OpenRecentChat(id, generation, chat_generation))
                     }
+                    Ok(None) => {}
                     Err(error) => {
                         if let Some(chat) = &shell.chat {
                             chat.update(cx, |chat, cx| chat.set_workspace_open_error(Some(error), cx));
@@ -433,38 +386,19 @@ impl YachUserInterface {
         self.select_workspace(Workspace::Terminal, cx);
     }
 
-    /// Selects the retained Reports page, creating it on first use.
-    pub(crate) fn select_reports(&mut self, cx: &mut Context<Self>) {
-        if self.first_touch != FirstTouchScreen::Finished {
-            return;
-        }
-        let Some(domains) = self.runtime_services.domains.clone() else {
-            return;
-        };
-        if self.reports.is_none() {
-            let page = cx.new(|cx| ReportsPage::new(domains, cx));
-            self.reports_page_changes = Some(cx.observe(&page, |_, _, cx| cx.notify()));
-            self.reports_events = Some(cx.subscribe(&page, |shell, _, event, cx| match event {
-                ReportsPageEvent::OpenDashboard => shell.select_project_collection(WorkspaceChoice::Machine, cx),
-            }));
-            self.reports = Some(page);
-        }
-        self.select_workspace(Workspace::Reports, cx);
-        self.overlays
-            .update(cx, |host, cx| host.set_selector_choice(WorkspaceChoice::Reports, cx));
-    }
-
     pub(crate) fn select_workshop(&mut self, cx: &mut Context<Self>) {
         let destination = self
             .workshop
             .as_ref()
-            .map_or(WorkshopDestination::Team(TeamSegment::default()), |page| {
-                page.read(cx).destination()
-            });
+            .map_or(WorkshopDestination::DEFAULT, |page| page.read(cx).destination());
         self.open_workshop(destination, cx);
     }
 
     pub(crate) fn open_workshop(&mut self, destination: WorkshopDestination, cx: &mut Context<Self>) {
+        let app_provider = self
+            .user_state
+            .as_ref()
+            .and_then(|state| state.first_touch.selected_provider.clone());
         let visible = self
             .user_state
             .as_ref()
@@ -472,12 +406,17 @@ impl YachUserInterface {
         let unlocked = workshop_rooms(self.user_state.as_ref());
         if self.workshop.is_none() {
             let domains = self.runtime_services.domains.clone();
-            let chat_inputs = self.project_chat_inputs.clone();
-            let page = cx.new(|cx| WorkshopPage::new(destination, visible, unlocked, domains, chat_inputs, cx));
+            let chat_inputs = self.workshop_chat_inputs.clone();
+            let full_chat_inputs = self.project_chat_inputs.clone();
+            let page = cx.new(|cx| {
+                let mut page = WorkshopPage::new(destination, visible, unlocked, domains, chat_inputs, cx);
+                page.set_full_chat_inputs(full_chat_inputs);
+                page.set_app_provider(app_provider);
+                page
+            });
             let events = cx.subscribe(&page, |shell, _, event, cx| match event {
                 WorkshopPageEvent::OpenDashboard => shell.select_project_collection(WorkspaceChoice::Machine, cx),
                 WorkshopPageEvent::OpenWorkshop { destination } => shell.open_workshop(*destination, cx),
-                WorkshopPageEvent::CallResearcher { room } => shell.call_workshop_researcher(*room, cx),
                 WorkshopPageEvent::SendSonyaMessage { text } => shell.workshop_sonya(Some(text.clone()), cx),
                 WorkshopPageEvent::SendResearcherMessage { room, text } => {
                     shell.workshop_researcher(*room, Some(text.clone()), cx)
@@ -500,7 +439,10 @@ impl YachUserInterface {
             self.workshop = Some(page);
             self.workshop_events = Some(events);
         } else if let Some(page) = &self.workshop {
-            page.update(cx, |page, cx| page.set_state(destination, visible, unlocked, cx));
+            page.update(cx, |page, cx| {
+                page.set_app_provider(app_provider);
+                page.set_state(destination, visible, unlocked, cx);
+            });
         }
         self.overlays
             .update(cx, |host, cx| host.set_selector_choice(WorkspaceChoice::Workshop, cx));
@@ -556,11 +498,6 @@ impl YachUserInterface {
             });
         })
         .detach();
-    }
-
-    /// Open the room's reserved researcher session in Chat.
-    fn call_workshop_researcher(&mut self, room: WorkshopRoom, cx: &mut Context<Self>) {
-        self.workshop_researcher(room, None, cx);
     }
 
     fn workshop_researcher(&mut self, room: WorkshopRoom, text: Option<String>, cx: &mut Context<Self>) {
@@ -698,7 +635,7 @@ impl YachUserInterface {
         if let Some(view) = &self.project_view
             && view.read(cx).project_id() == &project_id
         {
-            view.update(cx, |view, cx| view.open_records(cx));
+            view.update(cx, |view, cx| view.open_archives_dialog(window, cx));
         }
     }
 
@@ -773,10 +710,7 @@ impl YachUserInterface {
                         let destination = if *schemas {
                             WorkshopDestination::Workbooks(WorkbookSegment::Ticket)
                         } else {
-                            room.map_or(
-                                WorkshopDestination::Team(TeamSegment::default()),
-                                WorkshopDestination::Researcher,
-                            )
+                            room.map_or(WorkshopDestination::DEFAULT, WorkshopDestination::Researcher)
                         };
                         shell.open_workshop(destination, cx);
                         if let Some(page) = &shell.workshop {
@@ -831,6 +765,8 @@ impl YachUserInterface {
                         .push(DashboardEvent::OpenProject(id.clone()));
                     cx.notify();
                 }
+                // The full page shows documents in its own file viewer and never hands one on.
+                TicketPageEvent::OpenFile(_) => {}
             });
             self.ticket_page = Some(page);
             self.ticket_page_events = Some(subscription);

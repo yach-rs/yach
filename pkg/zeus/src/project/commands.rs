@@ -65,49 +65,6 @@ impl Command for OpenManage {
 
 #[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
 #[action(namespace = yach, no_json)]
-struct OpenTerrain;
-
-#[distributed_slice(COMMANDS)]
-static OPEN_TERRAIN: &dyn Command = &OpenTerrain;
-
-impl Command for OpenTerrain {
-    fn id(&self) -> &'static str {
-        "yach.project.open-terrain"
-    }
-    fn label(&self) -> &'static str {
-        labels::OPEN_TERRAIN_COMMAND
-    }
-    fn scope(&self) -> CommandScope {
-        CommandScope::Project
-    }
-    fn available(&self, workspace: Workspace, context: &CommandContext) -> bool {
-        matches!(workspace, Workspace::Dashboard | Workspace::Project | Workspace::Ticket)
-            && context.project_id().is_some()
-    }
-    fn default_shortcut(&self) -> Option<&'static str> {
-        None
-    }
-    fn menu(&self) -> Option<MenuPlacement> {
-        None
-    }
-    fn execute(
-        &self,
-        shell: &mut YachUserInterface,
-        context: CommandContext,
-        _window: &mut Window,
-        cx: &mut Context<YachUserInterface>,
-    ) {
-        if let Some(project_id) = context.project_id() {
-            shell.open_project_terrain(project_id.clone(), cx);
-        }
-    }
-    fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
-        install_handler::<Self>(root, cx)
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
-#[action(namespace = yach, no_json)]
 struct HandOffTask;
 
 #[distributed_slice(COMMANDS)]

@@ -1,25 +1,35 @@
 use gpui::{
-    AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, rems,
+    App, AppContext as _, Context, Div, Entity, InteractiveElement as _, ParentElement as _, Styled as _, Subscription,
+    Window, div, px,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
-    button::ButtonVariants as _,
     input::{Input, InputState, Textarea, TextareaState},
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 use uuid::Uuid;
 
 use super::stages_room::{choice_group, setting_body};
-use super::{TaskSegment, WorkshopPage, data::WorkshopData};
-use hades::project::Project;
+use super::{TaskSegment, WorkshopDestination, WorkshopPage, data::WorkshopData};
+use crate::components::project_picker::ProjectChoice;
+use hades::project::{Project, ProjectMachineKind};
 use hades::tasks::{
-    SaveTaskListInput, SaveTaskSchemaInput, StageTaskSetup, TaskEntryDependency, TaskEntryId, TaskField, TaskFieldKind,
-    TaskList, TaskListEntry, TaskListId, TaskSchema, TaskSchemaId,
+    DeleteTaskListInput, DeleteTaskSchemaInput, SaveTaskListInput, SaveTaskSchemaInput, StageTaskSetup,
+    TaskEntryDependency, TaskEntryId, TaskError, TaskField, TaskFieldKind, TaskList, TaskListEntry, TaskListId,
+    TaskSchema, TaskSchemaId, dispatch_delete_task_list, dispatch_delete_task_schema,
 };
 use hades::ticket::ProjectId;
+use hermes::GlobalUnit;
 use {crate::components::Button, crate::components::library, crate::labels::workshop as labels};
+
+/// A task list or schema the user chose to remove.
+#[derive(Clone, Copy)]
+enum RemovedTask {
+    List(TaskListId),
+    Schema(TaskSchemaId),
+}
 
 #[derive(Default)]
 pub(super) struct TasksRoom {
@@ -92,7 +102,6 @@ struct ListForm {
     schema_id: Option<TaskSchemaId>,
     entries: Vec<EntryRow>,
     dependencies: Vec<TaskEntryDependency>,
-    selected_entry: Option<TaskEntryId>,
     _subscription: Subscription,
 }
 
@@ -288,7 +297,6 @@ fn list_form(
         state
     });
     let subscription = cx.observe(&name, |_, _, cx| cx.notify());
-    let selected_entry = entries.first().map(|entry| entry.id);
     ListForm {
         name,
         schema_id,
@@ -297,7 +305,6 @@ fn list_form(
             .map(|entry| entry_row(entry, fields, window, cx))
             .collect(),
         dependencies,
-        selected_entry,
         _subscription: subscription,
     }
 }
@@ -507,6 +514,26 @@ impl WorkshopPage {
         cx.notify();
     }
 
+    /// Opens the list, unless it is already open with its edits, and puts the cursor in its name.
+    fn rename_task_list(&mut self, list: TaskList, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tasks.selected_list != Some(list.id) {
+            self.select_task_list(list, window, cx);
+        }
+        if let Some(form) = &self.tasks.list_form {
+            library::focus_name(&form.name, window, cx);
+        }
+    }
+
+    /// Opens the schema, unless it is already open with its edits, and puts the cursor in its name.
+    fn rename_task_schema(&mut self, id: TaskSchemaId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tasks.selected_schema != Some(id) {
+            self.select_task_schema(id, window, cx);
+        }
+        if let Some(form) = &self.tasks.schema_form {
+            library::focus_name(&form.name, window, cx);
+        }
+    }
+
     fn set_task_list_schema(&mut self, id: TaskSchemaId, window: &mut Window, cx: &mut Context<Self>) {
         if self.tasks.saving {
             return;
@@ -558,7 +585,6 @@ impl WorkshopPage {
         };
         let row = entry_row(entry, &fields, window, cx);
         if let Some(form) = &mut self.tasks.list_form {
-            form.selected_entry = Some(row.id);
             form.entries.push(row);
         }
         cx.notify();
@@ -593,19 +619,6 @@ impl WorkshopPage {
             form.entries.retain(|entry| entry.id != id);
             form.dependencies
                 .retain(|dep| dep.entry_id != id && dep.depends_on != id);
-            if form.selected_entry == Some(id) {
-                form.selected_entry = form.entries.first().map(|entry| entry.id);
-            }
-        }
-        cx.notify();
-    }
-
-    fn select_task_entry(&mut self, id: TaskEntryId, cx: &mut Context<Self>) {
-        if self.tasks.saving {
-            return;
-        }
-        if let Some(form) = &mut self.tasks.list_form {
-            form.selected_entry = Some(id);
         }
         cx.notify();
     }
@@ -617,6 +630,61 @@ impl WorkshopPage {
         if let Some(form) = &mut self.tasks.list_form {
             toggle_dependency(&mut form.dependencies, entry, target);
         }
+        cx.notify();
+    }
+
+    /// Removes a task list or schema. A schema a list still uses is refused, and the footer says why.
+    fn remove_task_item(&mut self, removed: RemovedTask, cx: &mut Context<Self>) {
+        if self.tasks.saving {
+            return;
+        }
+        let Some(domains) = self.data.domains.clone() else {
+            return;
+        };
+        self.tasks.saving = true;
+        self.tasks.error = None;
+        let requests = domains.requests.clone();
+        let task = domains.runtime.spawn(async move {
+            match removed {
+                RemovedTask::List(list_id) => dispatch_delete_task_list(&requests, DeleteTaskListInput { list_id })
+                    .await
+                    .map(|_| ()),
+                RemovedTask::Schema(schema_id) => {
+                    dispatch_delete_task_schema(&requests, DeleteTaskSchemaInput { schema_id })
+                        .await
+                        .map(|_| ())
+                }
+            }
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |page, cx| {
+                page.tasks.saving = false;
+                match result {
+                    Ok(Ok(())) => {
+                        match removed {
+                            RemovedTask::List(id) if page.tasks.selected_list == Some(id) => {
+                                page.tasks.selected_list = None;
+                                page.tasks.list_form = None;
+                            }
+                            RemovedTask::Schema(id) if page.tasks.selected_schema == Some(id) => {
+                                page.tasks.selected_schema = None;
+                                page.tasks.schema_form = None;
+                            }
+                            _ => {}
+                        }
+                        if let Some(domains) = &page.data.domains {
+                            domains.store.invalidate_global(GlobalUnit::TaskSchemas);
+                        }
+                        page.refresh_floor(cx);
+                    }
+                    Ok(Err(TaskError::SchemaInUse)) => page.tasks.error = Some(labels::TASK_SCHEMA_IN_USE),
+                    _ => page.tasks.error = Some(labels::TASK_REMOVE_FAILED),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -882,6 +950,23 @@ impl WorkshopPage {
 }
 
 /// The task sidebar's creation action.
+fn task_picker(segment: TaskSegment, cx: &mut Context<WorkshopPage>) -> library::LibrarySwitch {
+    let target = cx.weak_entity();
+    library::LibrarySwitch {
+        id: "workshop-task-kind",
+        segments: vec![labels::TASK_LISTS_SEGMENT, labels::TASK_SCHEMAS_SEGMENT],
+        current: usize::from(segment == TaskSegment::Schemas),
+        on_select: Rc::new(move |index, _, cx| {
+            let Some(&next) = [TaskSegment::Lists, TaskSegment::Schemas].get(index) else {
+                return;
+            };
+            if next != segment {
+                let _ = target.update(cx, |page, cx| page.select(WorkshopDestination::Tasks(next), cx));
+            }
+        }),
+    }
+}
+
 fn new_task_asset(segment: TaskSegment, page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Button {
     let button = match segment {
         TaskSegment::Lists => library::new_button("task-list-new", labels::TASK_NEW_LIST)
@@ -912,7 +997,8 @@ fn render_lists(page: &WorkshopPage, data: &WorkshopData, cx: &mut Context<Works
     let query = search.read(cx).value().trim().to_lowercase();
     let state = &page.tasks;
     let mut rail = div().flex().flex_col();
-    let mut cards = library::Cards::default();
+    let mut cards = page.library_cards();
+    cards.drafting(state.list_form.is_some() && state.selected_list.is_none());
     match &data.todo_lists {
         Ok(lists) => {
             if lists.is_empty() {
@@ -935,23 +1021,37 @@ fn render_lists(page: &WorkshopPage, data: &WorkshopData, cx: &mut Context<Works
                 }
                 matches += 1;
                 let chosen = state.selected_list == Some(list.id);
+                let (renamed, page) = (list.clone(), cx.weak_entity());
+                let (removed, list_id) = (page.clone(), list.id);
+                let menu = library::CardMenu::new(
+                    library::ItemAction::offered(move |window, cx| {
+                        let _ = page.update(cx, |page, cx| page.rename_task_list(renamed.clone(), window, cx));
+                    }),
+                    library::ItemAction::offered(move |_, cx| {
+                        let _ = removed.update(cx, |page, cx| page.remove_task_item(RemovedTask::List(list_id), cx));
+                    }),
+                );
                 cards.push(
                     key.clone(),
                     list.name.clone(),
-                    library::marked_card(
+                    library::workshop_card(
                         gpui::ElementId::Name(key.into()),
-                        div().truncate().child(list.name.clone()).into_any_element(),
-                        schema.unwrap_or_default(),
+                        list.name.clone(),
+                        schema.unwrap_or(labels::CARD_LOCAL),
                         chosen,
-                        Some(library::pill(
+                        library::pill(
                             labels::task_list_meta(list.entries.len(), None),
-                            cx.theme().muted_foreground,
+                            library::PillTone::Green,
                             cx,
-                        )),
-                        (library::yach_mark(cx.theme().green), Some(list.updated_at)),
+                        ),
+                        (
+                            library::CardIcon::Glyph(gpui_kit::component::IconName::Check),
+                            Some(list.updated_at),
+                        ),
                         cx,
-                    )
-                    .on_click(cx.listener(move |page, _, window, cx| page.select_task_list(list.clone(), window, cx))),
+                    ),
+                    cx.listener(move |page, _, window, cx| page.select_task_list(list.clone(), window, cx)),
+                    menu,
                 );
             }
             if matches == 0 && !lists.is_empty() {
@@ -960,21 +1060,21 @@ fn render_lists(page: &WorkshopPage, data: &WorkshopData, cx: &mut Context<Works
         }
         Err(error) => rail = rail.child(library::list_note(*error, cx)),
     }
-    let rail = page.render_library_cards(cards, rail, cx);
-    let mut editor = library::panel().flex_1().min_h_0().min_w_0();
-    if let Some(error) = state.error {
-        editor = editor.child(div().text_color(cx.theme().danger).child(error));
-    }
-    editor = match &state.list_form {
-        Some(form) => editor.child(render_list_editor(page, data, form, cx)),
-        None => editor.child(library::muted(labels::TASK_SELECT_LIST, cx)),
+    let actions = state
+        .selected_list
+        .and_then(|id| cards.actions(&id.0.to_string()));
+    let rail = cards.render(rail, cx);
+    let editor = match &state.list_form {
+        Some(form) => render_list_editor(page, data, form, actions, cx),
+        None => library::empty_detail(state.error.unwrap_or(labels::TASK_SELECT_LIST), cx),
     };
     library::frame(
-        library::sidebar(
+        library::sidebar_with(
             "task-lists-rail",
-            labels::TASK_LISTS,
+            labels::TASKS,
             new_task_asset(TaskSegment::Lists, page, cx),
-            search,
+            Input::new(search),
+            Some(&task_picker(TaskSegment::Lists, cx)),
             rail,
             cx,
         ),
@@ -1023,48 +1123,39 @@ fn render_list_editor(
     page: &WorkshopPage,
     data: &WorkshopData,
     form: &ListForm,
+    actions: Option<library::ItemActions>,
     cx: &mut Context<WorkshopPage>,
-) -> Div {
+) -> library::Detail {
     let saving = page.tasks.saving;
-    let mut schemas = div().flex().gap_2();
-    match &data.todo_schemas {
-        Ok(choices) => {
-            for (index, schema) in choices.iter().enumerate() {
-                let id = schema.id;
-                schemas = schemas.child(
-                    Button::new(("task-list-schema", index))
-                        .label(schema.name.clone())
-                        .outline()
-                        .selected(form.schema_id == Some(id))
-                        .disabled(saving)
-                        .on_click(cx.listener(move |page, _, window, cx| page.set_task_list_schema(id, window, cx))),
-                );
-            }
-        }
-        Err(error) => schemas = schemas.child(*error),
-    }
-    let mut entries = div()
-        .w(rems(16.0))
-        .flex_shrink_0()
-        .flex()
-        .flex_col()
-        .border_1()
-        .border_color(cx.theme().border);
-    for (index, row) in form.entries.iter().enumerate() {
-        let id = row.id;
-        let item = div()
-            .id(("task-entry", index))
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .truncate()
-            .when(form.selected_entry == Some(id), |item| item.bg(cx.theme().list_active))
-            .child(row.title.read(cx).value().to_string());
-        entries = entries.child(item.on_click(cx.listener(move |page, _, _, cx| page.select_task_entry(id, cx))));
-    }
+    // The list's schema is a setting of the list itself, so it is a header control.
+    let target = cx.weak_entity();
+    let (current, choices) = match &data.todo_schemas {
+        Ok(schemas) => (
+            schemas
+                .iter()
+                .find(|schema| form.schema_id == Some(schema.id))
+                .map_or_else(|| labels::TASK_SCHEMA.to_owned(), |schema| schema.name.clone()),
+            schemas
+                .iter()
+                .filter(|schema| form.schema_id != Some(schema.id))
+                .map(|schema| {
+                    let (id, target) = (schema.id, target.clone());
+                    let run: library::MenuRun = std::rc::Rc::new(move |window, cx| {
+                        let _ = target.update(cx, |page, cx| page.set_task_list_schema(id, window, cx));
+                    });
+                    (gpui::SharedString::from(schema.name.clone()), run)
+                })
+                .collect(),
+        ),
+        Err(error) => ((*error).to_owned(), Vec::new()),
+    };
+    let schema_picker = library::header_picker("task-list-schema", current, choices, saving);
+    let mut entries = div().flex().flex_col().gap(px(28.0));
     if form.entries.is_empty() {
-        entries = entries.child(library::list_note(labels::TASK_NO_ENTRIES, cx));
+        entries = entries.child(library::muted(labels::TASK_NO_ENTRIES, cx));
+    }
+    for row in &form.entries {
+        entries = entries.child(render_list_entry(data, form, row, saving, cx));
     }
     let add_entry = div().child(
         Button::new("task-entry-add")
@@ -1074,119 +1165,132 @@ fn render_list_editor(
             .disabled(saving || form.schema_id.is_none())
             .on_click(cx.listener(|page, _, window, cx| page.add_task_entry(window, cx))),
     );
-    let mut detail = div().flex_1().min_w_0().flex().flex_col().gap_3();
-    if let Some(row) = form
-        .entries
-        .iter()
-        .find(|row| Some(row.id) == form.selected_entry)
-    {
-        let id = row.id;
-        detail = detail.child(library::field(
-            labels::TASK_TITLE,
-            Input::new(&row.title).disabled(saving).w_full(),
-            cx,
-        ));
-        for (field_index, (name, input)) in row.values.iter().enumerate() {
-            detail = detail.child(match input {
-                FieldInput::Text(state) => {
-                    library::field(name.clone(), Input::new(state).disabled(saving).w_full(), cx)
-                }
-                FieldInput::Files(state) => {
-                    library::field(name.clone(), Textarea::new(state).disabled(saving).w_full(), cx)
-                }
-                FieldInput::Workbooks(ids) => library::field(
-                    name.clone(),
-                    entry_workbooks(data, id, field_index, ids, saving, cx),
-                    cx,
-                ),
-            });
-        }
-        let mut depends = div().flex().flex_wrap().gap_1();
-        for (index, target) in form
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, target)| target.id != id)
-        {
-            let target_id = target.id;
-            let selected = form
-                .dependencies
-                .iter()
-                .any(|dep| dep.entry_id == id && dep.depends_on == target_id);
-            depends = depends.child(
-                Button::new(("task-entry-dependency", index))
-                    .label(target.title.read(cx).value().to_string())
-                    .outline()
-                    .small()
-                    .selected(selected)
-                    .disabled(saving)
-                    .on_click(cx.listener(move |page, _, _, cx| page.toggle_task_entry_dependency(id, target_id, cx))),
-            );
-        }
-        detail = detail
-            .child(library::field(labels::TASK_DEPENDS_ON, depends, cx))
-            .child(
-                div().child(
-                    Button::new("task-entry-remove")
-                        .label(labels::TASK_REMOVE_ENTRY)
-                        .ghost()
-                        .small()
-                        .disabled(saving)
-                        .on_click(cx.listener(move |page, _, _, cx| page.remove_task_entry(id, cx))),
-                ),
-            );
-    } else if !form.entries.is_empty() {
-        detail = detail.child(library::muted(labels::TASK_SELECT_ENTRY, cx));
-    }
-    let cancel = Button::new("task-list-cancel")
+    let cancel = library::cancel_button("task-list-cancel")
         .label(labels::STAGES_CANCEL)
-        .outline()
         .disabled(saving)
         .on_click(cx.listener(|page, _, _, cx| page.cancel_task_list(cx)));
-    let save = Button::new("task-list-save")
+    let save = library::save_button("task-list-save")
         .label(labels::STAGES_SAVE)
-        .primary()
         .disabled(saving)
         .on_click(cx.listener(|page, _, window, cx| page.save_task_list_form(window, cx)));
-    let title = form.name.read(cx).value().trim().to_owned();
-    let fields = div()
-        .flex()
-        .flex_col()
-        .gap_4()
-        .child(library::heading(
-            if title.is_empty() {
-                labels::TASK_NEW_LIST.to_owned()
-            } else {
-                title
-            },
-            None,
-        ))
-        .child(library::field(
-            labels::TEAM_NAME,
-            div()
-                .max_w(rems(28.0))
-                .child(Input::new(&form.name).disabled(saving).w_full()),
+    let saved = page.tasks.selected_list.and_then(|id| {
+        data.todo_lists
+            .as_ref()
+            .ok()?
+            .iter()
+            .find(|list| list.id == id)
+            .cloned()
+    });
+    let icon = library::CardIcon::Glyph(gpui_kit::component::IconName::Check);
+    let header =
+        match (saved, actions) {
+            (Some(list), Some(actions)) => {
+                let schema = data
+                    .todo_schemas
+                    .as_ref()
+                    .ok()
+                    .and_then(|schemas| schemas.iter().find(|schema| schema.id == list.schema_id))
+                    .map(|schema| schema.name.clone());
+                library::DetailHeader::new(
+                    icon,
+                    list.name.clone(),
+                    schema.unwrap_or_else(|| labels::CARD_LOCAL.to_owned()),
+                )
+                .pill(library::pill(
+                    labels::task_list_meta(list.entries.len(), None),
+                    library::PillTone::Green,
+                    cx,
+                ))
+                .actions(actions)
+            }
+            _ => library::DetailHeader::new(icon, labels::TASK_NEW_LIST, labels::LIBRARY_NOT_SAVED)
+                .pill(library::pill(labels::LIBRARY_DRAFT, library::PillTone::Yellow, cx)),
+        }
+        .name(&form.name)
+        .control(schema_picker);
+    let fields = library::section(labels::TASK_ENTRIES, Some(add_entry), entries, cx);
+    library::detail(
+        "task-list-fields",
+        header,
+        library::panel().child(fields),
+        task_footer(library::DetailFooter::new(cancel, save), page.tasks.error, cx),
+        cx,
+    )
+}
+
+fn render_list_entry(
+    data: &WorkshopData,
+    form: &ListForm,
+    row: &EntryRow,
+    saving: bool,
+    cx: &mut Context<WorkshopPage>,
+) -> impl gpui::IntoElement + use<> {
+    let id = row.id;
+    let mut fields = div().flex().flex_col().gap_3().child(library::field(
+        labels::TASK_TITLE,
+        Input::new(&row.title).disabled(saving).w_full(),
+        cx,
+    ));
+    for (field_index, (name, input)) in row.values.iter().enumerate() {
+        let label = crate::labels::tasks::field_label(name);
+        fields = fields.child(match input {
+            FieldInput::Text(state) => library::field(label, Input::new(state).disabled(saving).w_full(), cx),
+            FieldInput::Files(state) => library::field(label, Textarea::new(state).disabled(saving).w_full(), cx),
+            FieldInput::Workbooks(ids) => {
+                library::field(label, entry_workbooks(data, id, field_index, ids, saving, cx), cx)
+            }
+        });
+    }
+    let mut depends = div().flex().flex_wrap().gap_1();
+    for (index, target) in form
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, target)| target.id != id)
+    {
+        let target_id = target.id;
+        let selected = form
+            .dependencies
+            .iter()
+            .any(|dep| dep.entry_id == id && dep.depends_on == target_id);
+        depends = depends.child(
+            Button::new(("task-entry-dependency", index))
+                .label(target.title.read(cx).value().to_string())
+                .outline()
+                .small()
+                .selected(selected)
+                .disabled(saving)
+                .on_click(cx.listener(move |page, _, _, cx| page.toggle_task_entry_dependency(id, target_id, cx))),
+        );
+    }
+    let remove = Button::new("task-entry-remove")
+        .label(labels::TASK_REMOVE_ENTRY)
+        .outline()
+        .small()
+        .disabled(saving)
+        .on_click(cx.listener(move |page, _, _, cx| page.remove_task_entry(id, cx)));
+    let title = row.title.read(cx).value().to_string();
+    let title = if title.trim().is_empty() {
+        labels::TASK_TITLE.to_owned()
+    } else {
+        title
+    };
+    div()
+        .id(gpui::SharedString::from(id.0.to_string()))
+        .child(library::section(
+            title,
+            Some(remove),
+            fields.child(library::field(labels::TASK_DEPENDS_ON, depends, cx)),
             cx,
         ))
-        .child(library::field(labels::TASK_SCHEMA, schemas, cx))
-        .child(library::section(
-            labels::TASK_ENTRIES,
-            Some(add_entry),
-            div()
-                .flex()
-                .items_start()
-                .gap_4()
-                .child(entries)
-                .child(detail),
-        ));
-    div()
-        .flex_1()
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(library::detail("task-list-fields", fields))
-        .child(library::footer(cx).child(cancel).child(save))
+}
+
+/// The Tasks views' footer, carrying the room's last error on its left.
+fn task_footer(footer: library::DetailFooter, error: Option<&'static str>, _cx: &App) -> library::DetailFooter {
+    match error {
+        Some(error) => footer.error(error),
+        None => footer,
+    }
 }
 
 fn render_schemas(page: &WorkshopPage, data: &WorkshopData, cx: &mut Context<WorkshopPage>) -> Div {
@@ -1196,7 +1300,8 @@ fn render_schemas(page: &WorkshopPage, data: &WorkshopData, cx: &mut Context<Wor
     let query = search.read(cx).value().trim().to_lowercase();
     let state = &page.tasks;
     let mut rail = div().flex().flex_col();
-    let mut cards = library::Cards::default();
+    let mut cards = page.library_cards();
+    cards.drafting(state.schema_form.is_some() && state.selected_schema.is_none());
     match &data.todo_schemas {
         Ok(schemas) => {
             if schemas.is_empty() {
@@ -1212,22 +1317,32 @@ fn render_schemas(page: &WorkshopPage, data: &WorkshopData, cx: &mut Context<Wor
                     continue;
                 }
                 matches += 1;
+                let (page, removed) = (cx.weak_entity(), cx.weak_entity());
+                let menu = library::CardMenu::new(
+                    library::ItemAction::offered(move |window, cx| {
+                        let _ = page.update(cx, |page, cx| page.rename_task_schema(id, window, cx));
+                    }),
+                    library::ItemAction::offered(move |_, cx| {
+                        let _ = removed.update(cx, |page, cx| page.remove_task_item(RemovedTask::Schema(id), cx));
+                    }),
+                );
                 cards.push(
                     key.clone(),
                     schema.name.clone(),
-                    library::marked_card(
+                    library::workshop_card(
                         gpui::ElementId::Name(key.into()),
-                        div()
-                            .truncate()
-                            .child(schema.name.clone())
-                            .into_any_element(),
-                        "",
+                        schema.name.clone(),
+                        labels::TASK_SCHEMAS,
                         state.selected_schema == Some(id),
-                        Some(library::pill(meta, cx.theme().muted_foreground, cx)),
-                        (library::yach_mark(cx.theme().green), Some(schema.updated_at)),
+                        library::pill(meta, library::PillTone::Green, cx),
+                        (
+                            library::CardIcon::Glyph(gpui_kit::component::IconName::FileText),
+                            Some(schema.updated_at),
+                        ),
                         cx,
-                    )
-                    .on_click(cx.listener(move |page, _, window, cx| page.select_task_schema(id, window, cx))),
+                    ),
+                    cx.listener(move |page, _, window, cx| page.select_task_schema(id, window, cx)),
+                    menu,
                 );
             }
             if matches == 0 && !schemas.is_empty() {
@@ -1236,21 +1351,21 @@ fn render_schemas(page: &WorkshopPage, data: &WorkshopData, cx: &mut Context<Wor
         }
         Err(error) => rail = rail.child(library::list_note(*error, cx)),
     }
-    let rail = page.render_library_cards(cards, rail, cx);
-    let mut editor = library::panel().flex_1().min_h_0().min_w_0();
-    if let Some(error) = state.error {
-        editor = editor.child(div().text_color(cx.theme().danger).child(error));
-    }
-    editor = match &state.schema_form {
-        Some(form) => editor.child(render_schema_editor(page, data, form, cx)),
-        None => editor.child(library::muted(labels::TASK_SELECT_SCHEMA, cx)),
+    let actions = state
+        .selected_schema
+        .and_then(|id| cards.actions(&id.0.to_string()));
+    let rail = cards.render(rail, cx);
+    let editor = match &state.schema_form {
+        Some(form) => render_schema_editor(page, data, form, actions, cx),
+        None => library::empty_detail(state.error.unwrap_or(labels::TASK_SELECT_SCHEMA), cx),
     };
     library::frame(
-        library::sidebar(
+        library::sidebar_with(
             "task-schemas-rail",
-            labels::TASK_SCHEMAS,
+            labels::TASKS,
             new_task_asset(TaskSegment::Schemas, page, cx),
-            search,
+            Input::new(search),
+            Some(&task_picker(TaskSegment::Schemas, cx)),
             rail,
             cx,
         ),
@@ -1263,8 +1378,9 @@ fn render_schema_editor(
     page: &WorkshopPage,
     data: &WorkshopData,
     form: &SchemaForm,
+    actions: Option<library::ItemActions>,
     cx: &mut Context<WorkshopPage>,
-) -> Div {
+) -> library::Detail {
     let saving = page.tasks.saving;
     let mut fields = div()
         .flex()
@@ -1275,55 +1391,40 @@ fn render_schema_editor(
         fields = fields.child(library::list_note(labels::TASK_NO_FIELDS, cx));
     }
     for (index, row) in form.fields.iter().enumerate() {
-        let mut types = div().flex().gap_1();
-        for (choice, kind, label) in [
-            (0, TaskFieldKind::Text, labels::TASK_TYPE_TEXT),
-            (1, TaskFieldKind::Agent, labels::TASK_TYPE_AGENT),
-            (2, TaskFieldKind::FileList, labels::TASK_TYPE_FILE_LIST),
-            (3, TaskFieldKind::Workbooks, labels::TASK_TYPE_WORKBOOKS),
-        ] {
-            types = types.child(
-                Button::new(("task-field-kind", index * 4 + choice))
-                    .label(label)
-                    .outline()
-                    .small()
-                    .selected(row.kind == kind)
-                    .disabled(saving)
-                    .on_click(cx.listener(move |page, _, _, cx| page.set_task_field_kind(index, kind, cx))),
-            );
-        }
-        let required = Button::new(("task-field-required", index))
+        let kinds = [
+            TaskFieldKind::Text,
+            TaskFieldKind::Agent,
+            TaskFieldKind::FileList,
+            TaskFieldKind::Workbooks,
+        ];
+        let kind = library::segmented(
+            ("task-field-kind", index),
+            [
+                labels::TASK_TYPE_TEXT,
+                labels::TASK_TYPE_AGENT,
+                labels::TASK_TYPE_FILE_LIST,
+                labels::TASK_TYPE_WORKBOOKS,
+            ]
+            .map(gpui::SharedString::from),
+            kinds.iter().position(|kind| *kind == row.kind),
+            saving,
+            cx.listener(move |page, chosen: &usize, _, cx| page.set_task_field_kind(index, kinds[*chosen], cx)),
+        );
+        let required = gpui_kit::component::switch::Switch::new(("task-field-required", index))
             .label(labels::TASK_REQUIRED)
-            .outline()
-            .small()
-            .selected(row.required)
+            .checked(row.required)
             .disabled(saving)
-            .on_click(cx.listener(move |page, _, _, cx| page.toggle_task_field_required(index, cx)));
-        let remove = Button::new(("task-field-remove", index))
-            .label(labels::TASK_REMOVE_FIELD)
-            .ghost()
-            .small()
+            .on_change(cx.listener(move |page, _: &bool, _, cx| page.toggle_task_field_required(index, cx)));
+        let remove = library::remove_button(("task-field-remove", index))
             .disabled(saving)
             .on_click(cx.listener(move |page, _, _, cx| page.remove_task_field(index, cx)));
-        fields = fields.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_3()
-                .py_2()
-                .border_b_1()
-                .border_color(cx.theme().border)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(Input::new(&row.name).disabled(saving).w_full()),
-                )
-                .child(types)
-                .child(required)
-                .child(remove),
-        );
+        fields = fields.child(library::field_row(
+            Input::new(&row.name).disabled(saving).w_full(),
+            kind,
+            required,
+            remove,
+            cx,
+        ));
     }
     let add_field = div().child(
         Button::new("task-field-add")
@@ -1333,56 +1434,65 @@ fn render_schema_editor(
             .disabled(saving)
             .on_click(cx.listener(|page, _, window, cx| page.add_task_field(window, cx))),
     );
-    let projects = render_schema_projects(page, data, form, cx);
-    let cancel = Button::new("task-schema-cancel")
+    let cancel = library::cancel_button("task-schema-cancel")
         .label(labels::STAGES_CANCEL)
-        .outline()
         .disabled(saving)
         .on_click(cx.listener(|page, _, _, cx| page.cancel_task_schema(cx)));
-    let save = Button::new("task-schema-save")
+    let save = library::save_button("task-schema-save")
         .label(labels::STAGES_SAVE)
-        .primary()
         .disabled(saving)
         .on_click(cx.listener(|page, _, window, cx| page.save_task_schema_form(window, cx)));
-    let title = form.name.read(cx).value().trim().to_owned();
-    let form_fields = div()
-        .flex()
-        .flex_col()
-        .gap_4()
-        .child(library::heading(
-            if title.is_empty() {
-                labels::TASK_NEW_SCHEMA.to_owned()
-            } else {
-                title
-            },
-            None,
-        ))
-        .child(library::field(
-            labels::TEAM_NAME,
-            div()
-                .max_w(rems(28.0))
-                .child(Input::new(&form.name).disabled(saving).w_full()),
+    let saved = page.tasks.selected_schema.and_then(|id| {
+        data.todo_schemas
+            .as_ref()
+            .ok()?
+            .iter()
+            .find(|schema| schema.id == id)
+            .cloned()
+    });
+    let icon = library::CardIcon::Glyph(gpui_kit::component::IconName::FileText);
+    let header = match (saved, actions) {
+        (Some(schema), Some(actions)) => library::DetailHeader::new(icon, schema.name.clone(), labels::TASK_SCHEMAS)
+            .pill(library::pill(
+                labels::task_schema_meta(schema.fields.len()),
+                library::PillTone::Green,
+                cx,
+            ))
+            .actions(actions),
+        _ => library::DetailHeader::new(icon, labels::TASK_NEW_SCHEMA, labels::LIBRARY_NOT_SAVED).pill(library::pill(
+            labels::LIBRARY_DRAFT,
+            library::PillTone::Yellow,
             cx,
-        ))
-        .child(library::section(labels::TASK_FIELDS, Some(add_field), fields))
-        .child(library::section(labels::TASK_ATTACH_TO_PROJECTS, None, projects));
-    div()
-        .flex_1()
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(library::detail("task-schema-fields", form_fields))
-        .child(library::footer(cx).child(cancel).child(save))
+        )),
+    }
+    .name(&form.name);
+    let form_fields =
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(library::section(labels::TASK_FIELDS, Some(add_field), fields, cx));
+    let footer = task_footer(library::DetailFooter::new(cancel, save), page.tasks.error, cx);
+    let footer = page.projects_footer(footer, schema_project_choices(page, data, form), saving, cx);
+    library::detail(
+        "task-schema-fields",
+        header,
+        library::panel().child(form_fields),
+        footer,
+        cx,
+    )
 }
 
-fn render_schema_projects(
-    page: &WorkshopPage,
-    data: &WorkshopData,
-    form: &SchemaForm,
-    cx: &mut Context<WorkshopPage>,
-) -> Div {
-    let mut projects = div().flex().flex_col().items_start().gap_2();
+impl WorkshopPage {
+    /// Attaches or detaches a project and saves the schema at once, a new one included.
+    pub(super) fn toggle_schema_project(&mut self, project: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_task_attachment(ProjectId(project), cx);
+        self.save_task_schema_form(window, cx);
+    }
+}
+
+/// One flyup row per project repository: attached or not, and which task lists the schema serves there.
+fn schema_project_choices(page: &WorkshopPage, data: &WorkshopData, form: &SchemaForm) -> Vec<ProjectChoice> {
     let used_by = data
         .todo_lists
         .as_ref()
@@ -1396,26 +1506,24 @@ fn render_schema_projects(
                 .join(", ")
         })
         .unwrap_or_default();
-    for (index, project) in data.projects.iter().enumerate() {
-        let id = ProjectId(project.id.clone());
-        let selected = form.attachments.contains(&id);
-        let button = Button::new(("task-schema-project", index))
-            .label(project.name.clone())
-            .outline()
-            .selected(selected)
-            .disabled(page.tasks.saving)
-            .on_click(cx.listener(move |page, _, _, cx| page.toggle_task_attachment(id.clone(), cx)));
-        projects = projects.child(button);
-        if selected && !used_by.is_empty() {
-            projects = projects.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(labels::task_schema_used_by(&used_by)),
-            );
-        }
-    }
-    projects
+    data.projects
+        .iter()
+        .filter(|project| project.machine_kind == ProjectMachineKind::UserRepository)
+        .map(|project| {
+            let on = form.attachments.contains(&ProjectId(project.id.clone()));
+            let detail = match (on, used_by.is_empty()) {
+                (true, false) => labels::task_schema_used_by(&used_by),
+                (true, true) => labels::PROJECT_ATTACHED.to_owned(),
+                (false, _) => labels::PROJECT_NOT_ATTACHED.to_owned(),
+            };
+            ProjectChoice {
+                id: project.id.clone(),
+                name: project.name.clone().into(),
+                on,
+                detail: detail.into(),
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]

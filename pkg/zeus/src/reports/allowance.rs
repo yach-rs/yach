@@ -1,20 +1,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use aves_utils::{SavedResetOutcome, UseSavedResetInput};
 use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
 use corv::{DiscussAllowanceProjection, DiscussAllowanceWindow, DiscussAllowanceWindows, DiscussError};
 use gpui::{
-    AnyElement, Context, Div, ElementId, Hsla, IntoElement, ParentElement as _, PathBuilder, Pixels, Point,
-    Styled as _, canvas, div, point, px, relative,
+    AnyElement, Context, Div, ElementId, IntoElement, ParentElement as _, PathBuilder, Pixels, Point, Styled as _,
+    Window, canvas, div, point, px, relative,
 };
-use gpui_kit::component::{
-    ActiveTheme as _, Selectable as _,
-    accordion::Accordion,
-    button::{Button, ButtonGroup},
-};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, accordion::Accordion};
+use uuid::Uuid;
 
 use hades::utils::error::YachError;
 use {
-    crate::application::shell::services::DomainServices, crate::application::theme, crate::components::ProviderIcon,
+    crate::application::shell::services::DomainServices,
+    crate::application::theme,
+    crate::components::{Button, ProviderIcon},
     crate::labels::reports as labels,
 };
 
@@ -44,7 +44,7 @@ pub(super) struct AllowanceCompletion {
 
 /// Which pace visual each allowance window shows; the user compares both.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum AllowanceChart {
+pub(super) enum AllowanceChart {
     Burn,
     Pace,
 }
@@ -65,17 +65,21 @@ impl Trend {
         ((at - self.start) as f64 / (self.reset - self.start) as f64).clamp(0.0, 1.0) as f32
     }
 
-    /// Hot when use would run out before the reset, cold when well under pace; nothing before 10% elapsed.
-    fn colour(&self, cx: &Context<ReportsPage>) -> Hsla {
+    /// Green by default, orange when projected to run out, blue when running cold; projections count after 10% elapsed.
+    #[expect(
+        clippy::disallowed_types,
+        reason = "Maps allowance pace to existing semantic chart colors for painting"
+    )]
+    fn colour(&self, cx: &Context<ReportsPage>) -> gpui::Hsla {
         let theme = cx.theme();
         if self.elapsed < 0.1 {
-            theme.blue
+            theme.success
         } else if self.projected > 100.0 {
             theme.warning
         } else if self.projected < 50.0 {
-            theme.success
-        } else {
             theme.blue
+        } else {
+            theme.success
         }
     }
 }
@@ -89,7 +93,15 @@ pub(super) struct AllowanceState {
     history: Option<AllowanceHistoryReply>,
     last_fetched: Option<DateTime<Utc>>,
     expanded_resets: BTreeSet<(String, Option<String>)>,
-    chart: AllowanceChart,
+    redemptions: BTreeMap<(String, String), Redemption>,
+}
+
+enum Redemption {
+    Pending,
+    Finished {
+        after_ms: i64,
+        outcome: Option<SavedResetOutcome>,
+    },
 }
 
 impl AllowanceState {
@@ -103,7 +115,7 @@ impl AllowanceState {
             history: None,
             last_fetched: None,
             expanded_resets: BTreeSet::new(),
-            chart: AllowanceChart::Burn,
+            redemptions: BTreeMap::new(),
         }
     }
 
@@ -184,7 +196,7 @@ impl AllowanceState {
         }
     }
 
-    pub(super) fn render_body(&self, cx: &mut Context<ReportsPage>) -> impl IntoElement {
+    pub(super) fn render_body(&self, chart: AllowanceChart, cx: &mut Context<ReportsPage>) -> impl IntoElement {
         let now = Utc::now();
         let entries = self
             .current
@@ -192,32 +204,7 @@ impl AllowanceState {
             .map(|reply| reply.entries.as_slice())
             .unwrap_or_default();
         let readings = self.recent_readings(entries, now);
-        let chart = self.chart;
-        let switcher = ButtonGroup::new("allowance-chart")
-            .child(
-                Button::new("allowance-chart-burn")
-                    .label(labels::CHART_BURN)
-                    .selected(chart == AllowanceChart::Burn),
-            )
-            .child(
-                Button::new("allowance-chart-pace")
-                    .label(labels::CHART_PACE)
-                    .selected(chart == AllowanceChart::Pace),
-            )
-            .on_click(cx.listener(|page, indices: &Vec<usize>, _, cx| {
-                page.allowance.chart = match indices.last() {
-                    Some(1) => AllowanceChart::Pace,
-                    _ => AllowanceChart::Burn,
-                };
-                cx.notify();
-            }));
-        let mut balances = div()
-            .flex()
-            .flex_col()
-            .gap(px(24.0))
-            .w_full()
-            .min_w_0()
-            .child(div().flex().justify_end().child(switcher));
+        let mut balances = div().flex().flex_col().gap(px(24.0)).w_full().min_w_0();
         if !matches!(self.current_state, SourceState::NoObservations) || readings.is_empty() {
             balances = balances.children(source_message(&self.current_state));
         }
@@ -239,7 +226,7 @@ impl AllowanceState {
         balances = balances.children(
             readings
                 .into_iter()
-                .map(|(entry, at)| self.provider(entry, at, now, cx)),
+                .map(|(entry, at)| self.provider(entry, at, now, chart, cx)),
         );
         balances
     }
@@ -291,15 +278,15 @@ impl AllowanceState {
         entry: &DiscussAllowanceProjection,
         observed_at: DateTime<Utc>,
         now: DateTime<Utc>,
+        chart: AllowanceChart,
         cx: &mut Context<ReportsPage>,
     ) -> AnyElement {
         let catalog = self.domains.store.models();
-        let name = entry
-            .api_provider
-            .as_deref()
+        let catalog_id = entry.api_provider.as_deref();
+        let name = catalog_id
             .and_then(|id| catalog.as_ref()?.provider_name(id))
             .unwrap_or(&entry.provider);
-        let logo = entry.api_provider.as_deref().and_then(|id| {
+        let logo = catalog_id.and_then(|id| {
             self.domains
                 .store
                 .model_logo(self.domains.roots.cache_dir(), id)
@@ -334,7 +321,7 @@ impl AllowanceState {
             .child(header);
         if let Some(windows) = &entry.windows {
             for (key, name, window) in window_list(windows) {
-                card = card.child(self.window_row(entry, key, name, window, cx));
+                card = card.child(self.window_row(entry, key, name, window, chart, cx));
             }
         }
         card.child(self.saved_resets_footer(entry, cx))
@@ -346,6 +333,7 @@ impl AllowanceState {
             .border_t_1()
             .border_color(cx.theme().border)
             .text_color(cx.theme().muted_foreground);
+        let actions = self.reset_actions(entry, cx);
         let credits = div()
             .flex()
             .flex_wrap()
@@ -389,7 +377,8 @@ impl AllowanceState {
                 .items_center()
                 .gap(px(24.0))
                 .child(labels::NO_SAVED_RESETS)
-                .child(credits);
+                .child(credits)
+                .children(actions);
         };
         let key = (entry.provider.clone(), entry.account.clone());
         let open = self.expanded_resets.contains(&key);
@@ -415,14 +404,17 @@ impl AllowanceState {
             .as_deref()
             .and_then(parse_time)
             .or_else(|| expiries.first().copied());
+        // One line: the count, its soonest expiry and the credits, then the reset action on the right beside the
+        // accordion's caret.
         let heading = div()
+            .w_full()
             .flex()
-            .flex_wrap()
             .items_center()
             .gap_2()
             .child(labels::saved_resets(saved.available_count))
             .children(soonest.as_ref().map(labels::expires))
-            .child(div().ml(px(16.0)).child(credits));
+            .child(div().ml(px(16.0)).min_w_0().child(credits))
+            .children(actions.map(|actions| div().ml_auto().flex_none().child(actions)));
         let page = cx.weak_entity();
         footer.px(px(20.0)).child(
             Accordion::new(id)
@@ -441,16 +433,188 @@ impl AllowanceState {
         )
     }
 
+    fn reset_actions(&self, entry: &DiscussAllowanceProjection, cx: &mut Context<ReportsPage>) -> Option<Div> {
+        let Some(account) = entry.account.as_ref() else {
+            return entry
+                .saved_resets
+                .as_ref()
+                .filter(|saved| saved.available_count > 0)
+                .map(|_| {
+                    div()
+                        .text_size(px(12.0))
+                        .child(labels::RESET_ACCOUNT_UNAVAILABLE)
+                });
+        };
+        self.domains.subscription.as_ref()?;
+        let key = (entry.provider.clone(), account.clone());
+        let reading = self.reset_reading(&key);
+        let status = self.redemptions.get(&key);
+        let (message, blocked) = match status {
+            Some(Redemption::Pending) => (Some(labels::RESET_PENDING), true),
+            Some(Redemption::Finished { after_ms, outcome }) => {
+                let message = match outcome {
+                    Some(SavedResetOutcome::Reset) => labels::RESET_USED,
+                    Some(SavedResetOutcome::NothingToReset) => labels::RESET_NOTHING,
+                    Some(SavedResetOutcome::NoCredit) => labels::RESET_NO_CREDIT,
+                    Some(SavedResetOutcome::AlreadyRedeemed) => labels::RESET_ALREADY_USED,
+                    None => labels::RESET_FAILED,
+                };
+                (Some(message), !reading.is_some_and(|(_, at)| at > *after_ms))
+            }
+            None => (None, false),
+        };
+        let kinds = reading
+            .and_then(|(entry, _)| entry.saved_resets.as_ref())
+            .filter(|saved| saved.available_count > 0)
+            .map(|saved| {
+                if saved.kinds.is_empty() {
+                    vec![None]
+                } else {
+                    saved
+                        .kinds
+                        .iter()
+                        .filter(|kind| kind.available_count > 0)
+                        .map(|kind| Some(kind.kind.clone()))
+                        .collect()
+                }
+            })
+            .unwrap_or_default();
+        if message.is_none() && kinds.is_empty() {
+            return None;
+        }
+        let id = ElementId::from((ElementId::from("allowance-reset-action"), entry.provider.clone()));
+        let id = ElementId::from((id, account.clone()));
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .children(kinds.into_iter().enumerate().map(|(index, kind)| {
+                    let key = key.clone();
+                    Button::new(ElementId::from((id.clone(), index.to_string())))
+                        .small()
+                        .outline()
+                        .label(labels::reset_action(kind.as_deref()))
+                        .disabled(blocked)
+                        .on_click(cx.listener(move |page, _, window, cx| {
+                            cx.stop_propagation();
+                            page.allowance
+                                .confirm_reset(key.clone(), kind.clone(), window, cx);
+                        }))
+                }))
+                .children(message),
+        )
+    }
+
+    fn reset_reading(&self, key: &(String, String)) -> Option<(&DiscussAllowanceProjection, i64)> {
+        if !matches!(self.current_state, SourceState::Ready) {
+            return None;
+        }
+        let entry = self.current.as_ref()?.entries.iter().find(|entry| {
+            entry.provider == key.0
+                && entry.account.as_ref() == Some(&key.1)
+                && entry.stale.is_none()
+                && entry.error.is_none()
+                && entry.error_class.is_none()
+        })?;
+        Some((entry, parse_time(entry.fetched_at.as_deref()?)?.timestamp_millis()))
+    }
+
+    fn confirm_reset(
+        &self,
+        key: (String, String),
+        kind: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<ReportsPage>,
+    ) {
+        let page = cx.weak_entity();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (page, key, kind) = (page.clone(), key.clone(), kind.clone());
+            alert
+                .title(labels::reset_action(kind.as_deref()))
+                .description(labels::confirm_saved_reset(&key.0, &key.1))
+                .confirm()
+                .ok_text(labels::USE_SAVED_RESET)
+                .cancel_text(labels::RESET_CANCEL)
+                .on_ok(move |_, _, cx| {
+                    let _ = page.update(cx, |page, cx| {
+                        page.allowance
+                            .use_saved_reset(key.clone(), kind.clone(), cx)
+                    });
+                    true
+                })
+        });
+    }
+
+    fn use_saved_reset(&mut self, key: (String, String), kind: Option<String>, cx: &mut Context<ReportsPage>) {
+        let Some((entry, at)) = self.reset_reading(&key) else {
+            return;
+        };
+        let Some(saved) = entry.saved_resets.as_ref() else {
+            return;
+        };
+        let allowed = saved.available_count > 0
+            && match &kind {
+                Some(kind) => saved
+                    .kinds
+                    .iter()
+                    .any(|item| &item.kind == kind && item.available_count > 0),
+                None => saved.kinds.is_empty(),
+            };
+        if !allowed
+            || self
+                .redemptions
+                .get(&key)
+                .is_some_and(|status| match status {
+                    Redemption::Pending => true,
+                    Redemption::Finished { after_ms, .. } => at <= *after_ms,
+                })
+        {
+            return;
+        }
+        let Some(service) = self.domains.subscription.clone() else {
+            return;
+        };
+        self.redemptions.insert(key.clone(), Redemption::Pending);
+        let input = UseSavedResetInput {
+            provider: key.0.clone(),
+            account: key.1.clone(),
+            kind,
+            request_id: Uuid::new_v4().to_string(),
+        };
+        let work = self
+            .domains
+            .runtime
+            .spawn(async move { service.use_saved_reset(input).await });
+        cx.spawn(async move |page, cx| {
+            let (after_ms, outcome) = match work.await {
+                Ok(Ok(reply)) => (reply.decided_at_ms.max(at), Some(reply.outcome)),
+                _ => (Utc::now().timestamp_millis().max(at), None),
+            };
+            let _ = page.update(cx, |page, cx| {
+                page.allowance
+                    .redemptions
+                    .insert(key, Redemption::Finished { after_ms, outcome });
+                page.allowance.fetch(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn window_row(
         &self,
         entry: &DiscussAllowanceProjection,
         key: WindowKey<'_>,
         name: String,
         window: &DiscussAllowanceWindow,
+        chart: AllowanceChart,
         cx: &mut Context<ReportsPage>,
     ) -> AnyElement {
         let trend = self.trend(entry, key, window);
-        let visual = match (self.chart, &trend) {
+        let visual = match (chart, &trend) {
             (AllowanceChart::Burn, Some(trend)) => Self::burn_chart(trend, cx),
             (AllowanceChart::Pace, Some(trend)) => Self::pace_bar(trend, cx),
             (_, None) => div().h(px(64.0)).into_any_element(),
@@ -552,7 +716,7 @@ impl AllowanceState {
                     .windows
                     .as_ref()
                     .and_then(|windows| find_window(windows, key))
-                    .filter(|window| same_window(*window))
+                    .filter(|window| same_window(window))
                     .map(|window| (sample.observed_at_ms, window.used_percent))
             })
             .filter(|(at, percent)| (start..=reset).contains(at) && percent.is_finite())

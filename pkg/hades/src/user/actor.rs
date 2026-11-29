@@ -424,7 +424,6 @@ impl Actor {
                     BillNumber::Bill02r,
                     BillNumber::Bill02c,
                     BillNumber::Bill03Stages,
-                    BillNumber::Bill03Publication,
                     BillNumber::Bill03Context,
                     BillNumber::Bill03Terrain,
                 ] {

@@ -61,6 +61,12 @@ pub struct ReviewSchema {
     pub task_schema_id: Option<TaskSchemaId>,
     #[serde(default)]
     pub allow_parent: bool,
+    /// Last saved time in Unix milliseconds, unknown for older records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<i64>,
+    /// Most recent review request using this schema, populated on catalog reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used_at: Option<i64>,
 }
 
 /// Identity of a finding.

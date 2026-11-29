@@ -1,14 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use aves::bus::BusRpcContext;
 use corv::{AgentThemeColor, DiscussConfigOption};
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, rems,
+    SharedString, Styled as _, Subscription, Window, div, px, rems,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, FocusableExt as _, Icon, Selectable as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, FocusableExt as _, Selectable as _, Sizable as _,
     button::ButtonVariants as _,
     popover::Popover,
     scroll::ScrollableElement as _,
@@ -17,12 +17,12 @@ use gpui_kit::component::{
 use serde::Deserialize;
 use serde_json::{from_value, json};
 
-use crate::workshop::WorkshopPage;
+use crate::components::Input;
+use crate::workshop::{WorkshopDestination, WorkshopPage};
+use hades::documents::estimate_tokens;
 use hades::utils::{acp_registry, agents};
 use hermes::GlobalUnit;
-use {
-    crate::application::theme, crate::components::Button, crate::components::library, crate::labels::workshop as labels,
-};
+use {crate::components::Button, crate::components::library, crate::labels::workshop as labels};
 
 use super::builtin::{self, BuiltinState};
 use super::editor::{self, EditorState};
@@ -43,6 +43,7 @@ struct TeamEntry {
     definition_available: bool,
     definition_kind: TeamDefinitionKind,
     members: Option<Vec<TeamMember>>,
+    skill_ids: Option<Vec<String>>,
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -82,8 +83,16 @@ struct TeamDraft {
     skills: BTreeSet<String>,
 }
 
+/// Installation and model picks for one team, held until Save.
+struct TeamPending {
+    leader: String,
+    provider: String,
+    overrides: MemberOverrides,
+}
+
 #[derive(Default)]
 struct TeamsState {
+    pending: Option<TeamPending>,
     entries: Vec<TeamEntry>,
     selected: Option<String>,
     draft: Option<TeamDraft>,
@@ -177,7 +186,7 @@ impl WorkshopPage {
                     if let SelectEvent::Confirm(Some(value)) = event
                         && value != &current
                     {
-                        page.save_team_installation(
+                        page.stage_team_installation(
                             provider.clone(),
                             Some((member_id.clone(), option_id.clone(), value.clone())),
                             cx,
@@ -267,6 +276,27 @@ fn team_picker(
         })
 }
 
+fn team_switch(segment: TeamSegment, cx: &Context<WorkshopPage>) -> library::LibrarySwitch {
+    let page = cx.weak_entity();
+    library::LibrarySwitch {
+        id: "workshop-team-kind",
+        segments: vec![labels::TEAM_TEAMS, labels::TEAM_AGENTS, labels::TEAM_SKILLS],
+        current: match segment {
+            TeamSegment::Agents => 1,
+            TeamSegment::Skills => 2,
+            _ => 0,
+        },
+        on_select: Rc::new(move |index, _, cx| {
+            let Some(&next) = [TeamSegment::Teams, TeamSegment::Agents, TeamSegment::Skills].get(index) else {
+                return;
+            };
+            if next != segment {
+                let _ = page.update(cx, |page, cx| page.select(WorkshopDestination::Team(next), cx));
+            }
+        }),
+    }
+}
+
 fn render_teams(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div {
     let Some(search) = page.library_search() else {
         return div();
@@ -282,100 +312,95 @@ fn render_teams(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div {
             cx.notify();
         }));
     let mut rail = div().flex().flex_col();
-    let mut cards = library::Cards::default();
+    let mut cards = page.library_cards();
+    cards.drafting(state.draft.is_some());
     let mut matches = 0;
     for team in state.visible_teams() {
         let id = team.leader_id.clone();
         let name = team.name.as_ref().unwrap_or(&id).clone();
-        let meta = team
-            .provider_name
-            .as_deref()
-            .map(labels::team_provider)
-            .unwrap_or_else(|| labels::TEAM_NOT_INSTALLED.to_owned());
+        let meta = team_contents(team);
         if !name.to_lowercase().contains(&query) && !meta.to_lowercase().contains(&query) {
             cards.hidden(id);
             continue;
         }
         matches += 1;
-        let mark = team
-            .provider_name
-            .as_deref()
-            .and_then(acp_registry::icon)
-            .map_or_else(
-                || {
-                    gpui::svg()
-                        .data(crate::components::YACH_MARK)
-                        .size(rems(1.0))
-                        .text_color(cx.theme().muted_foreground)
-                        .into_any_element()
-                },
-                |icon| crate::components::ProviderIcon::new(Some(icon)).into_any_element(),
-            );
-        let row = library::marked_card(
+        let (mark, meta, badge) = team_face(team, cx);
+        let row = library::undated_catalog_card(
             gpui::ElementId::Name(id.clone().into()),
-            div().truncate().child(name.clone()).into_any_element(),
+            name.clone(),
             meta,
             state.selected.as_ref() == Some(&id) && state.draft.is_none(),
-            None,
-            (mark, None),
+            badge,
+            mark,
             cx,
-        )
-        .on_click(cx.listener(move |page, _, _, cx| {
+        );
+        let open = cx.listener(move |page, _, _, cx| {
             if !page.team.teams.busy {
                 page.team.teams.selected = Some(id.clone());
                 page.team.teams.draft = None;
                 page.refresh_teams(cx);
             }
-        }));
+        });
+        // A team comes from the catalog; it is installed or uninstalled, never renamed or removed.
+        let mut menu = library::CardMenu::new(library::ItemAction::NotOffered, library::ItemAction::NotOffered);
         if team.provider_name.is_some() {
             let page = cx.weak_entity();
             let leader = team.leader_id.clone();
-            cards.push_with_action(team.leader_id.clone(), name, row, move || {
-                let page = page.clone();
-                let leader = leader.clone();
-                Button::new("team-uninstall")
-                    .ghost()
-                    .label(labels::TEAM_UNINSTALL)
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        let _ = page.update(cx, |page, cx| {
-                            page.team_action(Some(("uninstallTeam", json!({"leaderId":leader}))), cx);
-                        });
-                    })
-            });
-        } else {
-            cards.push(team.leader_id.clone(), name, row);
+            menu = menu.more(vec![library::MenuEntry::new(labels::TEAM_UNINSTALL, move |_, cx| {
+                let _ = page.update(cx, |page, cx| {
+                    page.team_action(Some(("uninstallTeam", json!({"leaderId":leader}))), cx);
+                });
+            })]);
         }
+        cards.push(team.leader_id.clone(), name, row, open, menu);
     }
     if matches == 0 && !query.is_empty() && !state.busy {
         rail = rail.child(library::list_note(labels::LIBRARY_NO_MATCHES, cx));
     }
-    let rail = page.render_library_cards(cards, rail, cx);
-    let mut detail = div().flex().flex_col().gap_2().p_3();
-    if state.busy {
-        detail = detail.child(labels::TEAM_LOADING);
-    }
-    if let Some(error) = state.error {
-        detail = detail
-            .child(div().text_color(cx.theme().danger).child(error))
-            .child(
-                Button::new("team-group-retry")
-                    .label(labels::TEAM_RETRY)
-                    .on_click(cx.listener(|page, _, _, cx| page.refresh_teams(cx))),
-            );
-    }
-    if !state.busy {
-        detail = detail.child(if let Some(draft) = &state.draft {
-            render_team_draft(page, draft, cx)
-        } else if let Some(team) = state
-            .visible_teams()
-            .find(|entry| Some(&entry.leader_id) == state.selected.as_ref())
-        {
-            render_team_group(page, team, cx)
-        } else {
-            div().child(labels::TEAM_SELECT)
-        });
-    }
+    let actions = state.selected.as_ref().and_then(|id| cards.actions(id));
+    let rail = cards.render(rail, cx);
+    let selected = state
+        .visible_teams()
+        .find(|entry| Some(&entry.leader_id) == state.selected.as_ref());
+    let detail = match (&state.draft, selected, actions) {
+        _ if state.busy => library::empty_detail(labels::TEAM_LOADING, cx),
+        _ if state.error.is_some() => library::empty_detail_with(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .children(
+                    state
+                        .error
+                        .map(|error| div().text_color(cx.theme().danger).child(error)),
+                )
+                .child(
+                    Button::new("team-group-retry")
+                        .outline()
+                        .small()
+                        .label(labels::TEAM_RETRY)
+                        .on_click(cx.listener(|page, _, _, cx| page.refresh_teams(cx))),
+                ),
+        ),
+        (Some(draft), _, _) => {
+            let icon = library::CardIcon::Mark(library::TEAM_GLYPH);
+            let header = library::DetailHeader::new(icon, labels::TEAM_NEW_GROUP, labels::LIBRARY_NOT_SAVED)
+                .pill(library::pill(labels::LIBRARY_DRAFT, library::PillTone::Yellow, cx));
+            let body = library::panel().child(render_team_draft(page, draft, cx));
+            library::detail("team-group-detail", header, body, team_draft_footer(page, cx), cx)
+        }
+        (None, Some(team), Some(actions)) => {
+            let (mark, meta, badge) = team_face(team, cx);
+            let name = team.name.as_ref().unwrap_or(&team.leader_id).clone();
+            let header = library::DetailHeader::new(mark, name, meta)
+                .pill(badge)
+                .control(team_provider_control(page, team, cx))
+                .actions(actions);
+            let body = library::panel().child(render_team_group(page, team, cx));
+            library::detail("team-group-detail", header, body, team_group_footer(page, cx), cx)
+        }
+        _ => library::empty_detail(labels::TEAM_SELECT, cx),
+    };
     div()
         .flex()
         .flex_col()
@@ -383,86 +408,136 @@ fn render_teams(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div {
         .min_h_0()
         .gap_3()
         .child(library::frame(
-            library::sidebar("team-groups-scroll", labels::TEAM_TEAMS, create, search, rail, cx),
-            library::detail("team-group-detail", detail),
+            library::sidebar_with(
+                "team-groups-scroll",
+                labels::TEAM_TEAMS,
+                create,
+                Input::new(search),
+                Some(&team_switch(TeamSegment::Teams, cx)),
+                rail,
+                cx,
+            ),
+            detail,
             cx,
         ))
 }
 
-fn render_team_group(page: &WorkshopPage, team: &TeamEntry, cx: &mut Context<WorkshopPage>) -> Div {
-    let mut view = div()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .child(theme::section_heading(
-            team.name.as_ref().unwrap_or(&team.leader_id).clone(),
-        ));
-    let provider = team.provider_name.as_deref();
-    let active_menu = page.team.teams.menu.as_deref();
+/// A team's subtitle: its agents and skills.
+fn team_contents(team: &TeamEntry) -> String {
+    labels::team_contents(
+        team.members.as_ref().map_or(0, Vec::len),
+        team.skill_ids.as_ref().map_or(0, Vec::len),
+    )
+}
+
+/// A team's card values, shared by its card and its detail header: its provider's mark, contents line and pill.
+fn team_face(team: &TeamEntry, cx: &mut Context<WorkshopPage>) -> (library::CardIcon, String, library::CardPill) {
+    let mark = team
+        .provider_name
+        .as_deref()
+        .and_then(acp_registry::icon)
+        .map_or_else(|| library::CardIcon::Mark(library::TEAM_GLYPH), library::CardIcon::Logo);
+    let meta = team_contents(team);
+    let badge = match (team.provider_name.is_some(), team.definition_available) {
+        (_, false) => library::pill(labels::CARD_UNAVAILABLE, library::PillTone::Orange, cx),
+        (true, true) => library::pill(labels::CARD_INSTALLED, library::PillTone::Green, cx),
+        (false, true) => library::pill(labels::CARD_NOT_INSTALLED, library::PillTone::Blue, cx),
+    };
+    (mark, meta, badge)
+}
+
+/// The team's provider choice, a picker in its detail header: which provider the team is installed for.
+fn team_provider_control(page: &WorkshopPage, team: &TeamEntry, cx: &mut Context<WorkshopPage>) -> gpui::AnyElement {
+    let provider = staged_provider(page, team).or(team.provider_name.as_deref());
     let provider_label = provider
         .map(labels::team_provider)
         .unwrap_or_else(|| labels::TEAM_NOT_INSTALLED.to_owned());
-    let mut installation = div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .child(labels::TEAM_INSTALLATION);
-    if team.definition_available {
-        let providers = page
-            .team
-            .builtin
-            .providers
-            .iter()
-            .filter(|name| provider != Some(name.as_str()))
-            .map(|name| (name.clone(), labels::team_provider(name), false))
-            .collect();
-        installation = installation.child(team_picker(
-            "team-installation-provider".to_owned(),
-            provider_label,
-            providers,
-            active_menu,
-            cx,
-            |page, provider, cx| page.save_team_installation(provider, None, cx),
-        ));
-    } else {
-        installation = installation.child(provider_label);
+    if !team.definition_available {
+        return div()
+            .text_color(cx.theme().muted_foreground)
+            .child(provider_label)
+            .into_any_element();
     }
-    view = view.child(installation);
-    for member in team.members.as_deref().unwrap_or_default() {
+    let providers = page
+        .team
+        .builtin
+        .providers
+        .iter()
+        .filter(|name| provider != Some(name.as_str()))
+        .map(|name| (name.clone(), labels::team_provider(name), false))
+        .collect();
+    team_picker(
+        "team-installation-provider".to_owned(),
+        provider_label,
+        providers,
+        page.team.teams.menu.as_deref(),
+        cx,
+        |page, provider, cx| page.stage_team_installation(provider, None, cx),
+    )
+    .into_any_element()
+}
+
+/// The provider picked for this team and not yet saved.
+fn staged_provider<'a>(page: &'a WorkshopPage, team: &TeamEntry) -> Option<&'a str> {
+    page.team
+        .teams
+        .pending
+        .as_ref()
+        .filter(|pending| pending.leader == team.leader_id)
+        .map(|pending| pending.provider.as_str())
+}
+
+/// A team's detail: its agents, each with its model, then its skills.
+fn render_team_group(page: &WorkshopPage, team: &TeamEntry, cx: &mut Context<WorkshopPage>) -> Div {
+    let staged = staged_provider(page, team);
+    let provider = staged.or(team.provider_name.as_deref());
+    // Model choices belong to the saved provider; a newly picked one offers them after Save.
+    let provider_changed = staged.is_some_and(|staged| Some(staged) != team.provider_name.as_deref());
+    let mut agents = library::list_box(cx);
+    for (index, member) in team
+        .members
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+    {
         let role = if member.agent_id == team.leader_id {
             labels::TEAM_LEADER
         } else {
             labels::TEAM_SUBAGENT
         };
-        let mut row = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .py_2()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .child(
-                div().child(member.name.clone()).child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(role),
-                ),
-            );
-        if let Some(select) = page.team.teams.model_selects.get(&member.agent_id) {
-            row = row.child(
-                div().w(rems(18.0)).child(
-                    Select::new(&select.state)
-                        .focus_ring(false)
-                        .id(SharedString::from(member.agent_id.clone()))
-                        .disabled(page.team.teams.busy),
-                ),
-            );
-        }
-        view = view.child(row);
+        let model = page
+            .team
+            .teams
+            .model_selects
+            .get(&member.agent_id)
+            .filter(|_| !provider_changed)
+            .map(|select| {
+                div()
+                    .w(rems(18.0))
+                    .child(
+                        Select::new(&select.state)
+                            .focus_ring(false)
+                            .id(SharedString::from(member.agent_id.clone()))
+                            .disabled(page.team.teams.busy),
+                    )
+                    .into_any_element()
+            });
+        agents = agents.child(library::list_row(
+            index == 0,
+            member.name.clone(),
+            Some(role.into()),
+            model,
+            cx,
+        ));
     }
+    let mut view = div()
+        .flex()
+        .flex_col()
+        .gap(px(28.0))
+        .child(library::section(labels::TEAM_AGENTS, None::<Div>, agents, cx));
     if let Some(provider) = provider
+        && !provider_changed
         && team.definition_available
         && page
             .team
@@ -472,7 +547,20 @@ fn render_team_group(page: &WorkshopPage, team: &TeamEntry, cx: &mut Context<Wor
             .and_then(Option::as_ref)
             .is_none()
     {
-        view = view.child(labels::TEAM_MODELS_UNAVAILABLE);
+        view = view.child(library::muted(labels::TEAM_MODELS_UNAVAILABLE, cx));
+    }
+    let skills = team.skill_ids.as_deref().unwrap_or_default();
+    if !skills.is_empty() {
+        let mut list = library::list_box(cx);
+        for (index, id) in skills.iter().enumerate() {
+            let skill = page.team.skills.iter().find(|skill| &skill.id == id);
+            let name = skill.map_or_else(|| id.clone(), |skill| skill.name.clone());
+            let meta = skill
+                .and_then(|skill| skill.tokens)
+                .map(|tokens| labels::workbook_tokens(tokens).into());
+            list = list.child(library::list_row(index == 0, name, meta, None, cx));
+        }
+        view = view.child(library::section(labels::TEAM_SKILLS, None::<Div>, list, cx));
     }
     view
 }
@@ -519,31 +607,101 @@ fn render_team_draft(page: &WorkshopPage, draft: &TeamDraft, cx: &mut Context<Wo
         .iter()
         .map(|skill| (skill.id.clone(), skill.name.clone(), draft.skills.contains(&skill.id)))
         .collect();
-    div().flex().flex_col().gap_3().child(theme::section_heading(labels::TEAM_NEW_GROUP))
-        .child(div().flex().gap_2().child(labels::TEAM_LEADER).child(team_picker("team-draft-leader".to_owned(),
-            leader.map_or_else(|| labels::TEAM_CHOOSE_LEADER.to_owned(), |agent| agent.name.clone()), leaders, active_menu, cx,
-            |page, id, _| if let Some(draft) = &mut page.team.teams.draft {
-                draft.followers.remove(&id);
-                draft.leader = Some(id);
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .child(labels::TEAM_LEADER)
+                .child(team_picker(
+                    "team-draft-leader".to_owned(),
+                    leader.map_or_else(|| labels::TEAM_CHOOSE_LEADER.to_owned(), |agent| agent.name.clone()),
+                    leaders,
+                    active_menu,
+                    cx,
+                    |page, id, _| {
+                        if let Some(draft) = &mut page.team.teams.draft {
+                            draft.followers.remove(&id);
+                            draft.leader = Some(id);
+                        }
+                    },
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .child(team_picker(
+                    "team-draft-followers".to_owned(),
+                    labels::team_count(labels::TEAM_SUBAGENTS, draft.followers.len()),
+                    followers,
+                    active_menu,
+                    cx,
+                    |page, id, _| {
+                        if let Some(draft) = &mut page.team.teams.draft
+                            && !draft.followers.remove(&id)
+                        {
+                            draft.followers.insert(id);
+                        }
+                    },
+                ))
+                .child(team_picker(
+                    "team-draft-skills".to_owned(),
+                    labels::team_count(labels::TEAM_SKILLS, draft.skills.len()),
+                    skills,
+                    active_menu,
+                    cx,
+                    |page, id, _| {
+                        if let Some(draft) = &mut page.team.teams.draft
+                            && !draft.skills.remove(&id)
+                        {
+                            draft.skills.insert(id);
+                        }
+                    },
+                )),
+        )
+}
+
+/// A new team's Cancel and Create team, in the standard footer.
+fn team_draft_footer(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> library::DetailFooter {
+    let ready = page
+        .team
+        .teams
+        .draft
+        .as_ref()
+        .is_some_and(|draft| draft.leader.is_some());
+    library::DetailFooter::new(
+        library::cancel_button("team-draft-cancel")
+            .on_click(cx.listener(|page, _, _, cx| { page.team.teams.draft = None; cx.notify(); })),
+        library::save_button("team-draft-save").label(labels::TEAM_CREATE_GROUP).disabled(!ready)
+            .on_click(cx.listener(|page, _, _, cx| {
+                let Some(draft) = &page.team.teams.draft else { return; };
+                let Some(leader) = page.team.agents.iter().find(|agent| Some(&agent.id) == draft.leader.as_ref()) else { return; };
+                let input = json!({"leaderId":leader.id,"displayName":leader.name,"followers":draft.followers,"skills":draft.skills});
+                page.team.teams.selected = Some(leader.id.clone());
+                page.team_action(Some(("createCustomTeam", input)), cx);
             })))
-        .child(div().flex().gap_2().child(team_picker("team-draft-followers".to_owned(),
-            labels::team_count(labels::TEAM_SUBAGENTS, draft.followers.len()), followers, active_menu, cx,
-            |page, id, _| if let Some(draft) = &mut page.team.teams.draft && !draft.followers.remove(&id) { draft.followers.insert(id); }
-            )).child(team_picker("team-draft-skills".to_owned(),
-            labels::team_count(labels::TEAM_SKILLS, draft.skills.len()), skills, active_menu, cx,
-            |page, id, _| if let Some(draft) = &mut page.team.teams.draft && !draft.skills.remove(&id) { draft.skills.insert(id);
-            })))
-        .child(div().flex().gap_2()
-            .child(Button::new("team-draft-cancel").label(labels::TEAM_CANCEL).outline()
-                .on_click(cx.listener(|page, _, _, cx| { page.team.teams.draft = None; cx.notify(); })))
-            .child(Button::new("team-draft-save").label(labels::TEAM_CREATE_GROUP).primary().disabled(leader.is_none())
-                .on_click(cx.listener(|page, _, _, cx| {
-                    let Some(draft) = &page.team.teams.draft else { return; };
-                    let Some(leader) = page.team.agents.iter().find(|agent| Some(&agent.id) == draft.leader.as_ref()) else { return; };
-                    let input = json!({"leaderId":leader.id,"displayName":leader.name,"followers":draft.followers,"skills":draft.skills});
-                    page.team.teams.selected = Some(leader.id.clone());
-                    page.team_action(Some(("createCustomTeam", input)), cx);
-                }))))
+}
+
+/// The open team's Cancel and Save, live only while an installation or model pick is held.
+fn team_group_footer(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> library::DetailFooter {
+    let state = &page.team.teams;
+    let dirty = !state.busy
+        && state
+            .pending
+            .as_ref()
+            .is_some_and(|pending| Some(&pending.leader) == state.selected.as_ref());
+    library::DetailFooter::new(
+        library::cancel_button("team-group-cancel")
+            .disabled(!dirty)
+            .on_click(cx.listener(|page, _, _, cx| page.cancel_team_installation(cx))),
+        library::save_button("team-group-save")
+            .disabled(!dirty)
+            .on_click(cx.listener(|page, _, _, cx| page.save_team_installation(cx))),
+    )
 }
 
 async fn team_models(context: BusRpcContext, provider: &str) -> Result<Option<DiscussConfigOption>, TeamError> {
@@ -654,7 +812,8 @@ impl WorkshopPage {
         cx.notify();
     }
 
-    fn save_team_installation(
+    /// Holds an installation or model pick for the open team until Save.
+    fn stage_team_installation(
         &mut self,
         provider: String,
         model: Option<(String, String, String)>,
@@ -668,8 +827,16 @@ impl WorkshopPage {
         else {
             return;
         };
-        let mut overrides = if team.provider_name.as_ref() == Some(&provider) {
-            team.member_overrides.clone().unwrap_or_default()
+        let pending = state
+            .pending
+            .as_ref()
+            .filter(|pending| pending.leader == team.leader_id);
+        let base_provider = pending.map_or(team.provider_name.as_ref(), |pending| Some(&pending.provider));
+        let mut overrides = if base_provider == Some(&provider) {
+            pending.map_or_else(
+                || team.member_overrides.clone().unwrap_or_default(),
+                |pending| pending.overrides.clone(),
+            )
         } else {
             MemberOverrides::new()
         };
@@ -682,13 +849,39 @@ impl WorkshopPage {
             }
             overrides.retain(|_, values| !values.is_empty());
         }
+        self.team.teams.pending = Some(TeamPending {
+            leader: team.leader_id.clone(),
+            provider,
+            overrides,
+        });
+        cx.notify();
+    }
+
+    /// Saves the open team's held installation and model picks.
+    fn save_team_installation(&mut self, cx: &mut Context<Self>) {
+        let state = &mut self.team.teams;
+        let Some(pending) = state.pending.take() else { return };
+        let Some(team) = state
+            .entries
+            .iter()
+            .find(|team| team.leader_id == pending.leader)
+        else {
+            return;
+        };
         let operation = if team.provider_name.is_some() {
             "editTeam"
         } else {
             "installTeam"
         };
-        let input = json!({"leaderId":team.leader_id,"providerName":provider,"memberOverrides":overrides,"themeColor":team.theme_color});
+        let input = json!({"leaderId":team.leader_id,"providerName":pending.provider,"memberOverrides":pending.overrides,"themeColor":team.theme_color});
         self.team_action(Some((operation, input)), cx);
+    }
+
+    /// Drops the held picks; the model pickers rebuild from what is saved.
+    fn cancel_team_installation(&mut self, cx: &mut Context<Self>) {
+        self.team.teams.pending = None;
+        self.team.teams.model_selects.clear();
+        cx.notify();
     }
 }
 
@@ -712,6 +905,8 @@ pub(super) struct LibraryEntry {
     pub(super) name: String,
     pub(super) job_title: Option<String>,
     pub(super) customized: bool,
+    /// A skill's estimated size across its files; agents carry none.
+    pub(super) tokens: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -756,6 +951,7 @@ impl Default for TeamState {
                 name: entry.name.to_owned(),
                 job_title: Some(entry.job_title.to_owned()),
                 customized: false,
+                tokens: None,
             })
             .collect();
         let skills = catalog
@@ -767,6 +963,13 @@ impl Default for TeamState {
                 name: entry.name.to_owned(),
                 job_title: None,
                 customized: false,
+                tokens: Some(
+                    entry
+                        .bundle
+                        .iter()
+                        .map(|file| estimate_tokens(file.contents))
+                        .sum(),
+                ),
             })
             .collect();
         Self {
@@ -796,6 +999,21 @@ struct CustomEntry {
 }
 
 #[derive(Deserialize)]
+struct CustomSkillOutput {
+    skill: CustomSkillFiles,
+}
+
+#[derive(Deserialize)]
+struct CustomSkillFiles {
+    files: Vec<CustomSkillFile>,
+}
+
+#[derive(Deserialize)]
+struct CustomSkillFile {
+    contents: String,
+}
+
+#[derive(Deserialize)]
 struct CustomEntries {
     entries: Vec<CustomEntry>,
 }
@@ -810,6 +1028,7 @@ fn custom_entries(entries: Vec<CustomEntry>, kind: EntryKind) -> Vec<LibraryEntr
             name: entry.name,
             job_title: entry.job_title,
             customized: false,
+            tokens: None,
         })
         .collect()
 }
@@ -817,14 +1036,27 @@ fn custom_entries(entries: Vec<CustomEntry>, kind: EntryKind) -> Vec<LibraryEntr
 async fn read_custom(context: BusRpcContext) -> Result<(Vec<LibraryEntry>, Vec<LibraryEntry>), TeamError> {
     let (agents, skills) = tokio::join!(
         dispatch(context.clone(), "listCustomAgents", json!({})),
-        dispatch(context, "listCustomSkills", json!({})),
+        dispatch(context.clone(), "listCustomSkills", json!({})),
     );
     let agents: CustomEntries = from_value(agents?)?;
     let skills: CustomEntries = from_value(skills?)?;
-    Ok((
-        custom_entries(agents.entries, EntryKind::Agent),
-        custom_entries(skills.entries, EntryKind::Skill),
-    ))
+    let mut skills = custom_entries(skills.entries, EntryKind::Skill);
+    // Corv lists custom skills without their files, so each one is read once for its size.
+    for skill in &mut skills {
+        let read = dispatch(context.clone(), "getCustomSkill", json!({"skillId": skill.id})).await;
+        skill.tokens = read
+            .ok()
+            .and_then(|value| from_value::<CustomSkillOutput>(value).ok())
+            .map(|output| {
+                output
+                    .skill
+                    .files
+                    .iter()
+                    .map(|file| estimate_tokens(&file.contents))
+                    .sum()
+            });
+    }
+    Ok((custom_entries(agents.entries, EntryKind::Agent), skills))
 }
 
 impl WorkshopPage {
@@ -895,14 +1127,13 @@ impl WorkshopPage {
     }
 }
 
-fn team_role_pill(leader: bool, cx: &App) -> Div {
-    let theme = cx.theme();
-    let (label, color) = if leader {
-        (labels::TEAM_LEADER, theme.primary)
+fn team_role_pill(leader: bool, cx: &App) -> library::CardPill {
+    let (label, tone) = if leader {
+        (labels::TEAM_LEADER, library::PillTone::Blue)
     } else {
-        (labels::TEAM_ROLE_FOLLOWER, theme.magenta)
+        (labels::TEAM_ROLE_FOLLOWER, library::PillTone::Grape)
     };
-    library::pill(label, color, cx)
+    library::pill(label, tone, cx)
 }
 
 fn new_asset_menu(segment: TeamSegment, open: bool, cx: &Context<WorkshopPage>) -> Popover {
@@ -1029,8 +1260,9 @@ pub(super) fn render(segment: TeamSegment, page: &WorkshopPage, cx: &mut Context
         });
     }
     let mut rail = div().flex().flex_col();
-    let mut cards = library::Cards::default();
+    let mut cards = page.library_cards();
     let mut matches = 0;
+    let mut face = None;
     for (entry, leader, member) in entries.iter().copied() {
         let chosen = page.team.selected.as_ref().is_some_and(|selected| {
             selected.kind == entry.kind && selected.origin == entry.origin && selected.id == entry.id
@@ -1045,20 +1277,7 @@ pub(super) fn render(segment: TeamSegment, page: &WorkshopPage, cx: &mut Context
             &entry.id,
         ]
         .concat();
-        let name = div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .child(div().min_w_0().truncate().child(entry.name.clone()))
-            .when(entry.customized, |name| {
-                name.child(Icon::default().data(PENCIL).small()).child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(labels::TEAM_CUSTOMIZED),
-                )
-            })
-            .into_any_element();
+        let name = entry.name.clone();
         let meta = labels::team_entry_meta(
             match entry.origin {
                 EntryOrigin::BuiltIn => labels::TEAM_BUILT_IN,
@@ -1069,44 +1288,59 @@ pub(super) fn render(segment: TeamSegment, page: &WorkshopPage, cx: &mut Context
                 .as_deref()
                 .filter(|title| !title.trim().is_empty()),
         );
-        let roles = (leader || member).then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .items_end()
-                .flex_none()
-                .gap_1()
-                .when(leader, |roles| roles.child(team_role_pill(true, cx)))
-                .when(member, |roles| roles.child(team_role_pill(false, cx)))
-        });
+        // A skill's subtitle is its size; an agent's is its origin and role. A customized built-in says so.
+        let meta = match (entry.kind, entry.tokens) {
+            (EntryKind::Skill, Some(tokens)) => labels::workbook_tokens(tokens),
+            _ => meta,
+        };
+        let meta = if entry.customized {
+            labels::team_customized(&meta)
+        } else {
+            meta
+        };
+        let badge = if leader || member {
+            team_role_pill(leader, cx)
+        } else {
+            let (label, tone) = match entry.origin {
+                EntryOrigin::BuiltIn => (labels::TEAM_BUILT_IN, library::PillTone::Green),
+                EntryOrigin::Custom => (labels::TEAM_CUSTOM, library::PillTone::Cyan),
+            };
+            library::pill(label, tone, cx)
+        };
         if !entry.name.to_lowercase().contains(&query) && !meta.to_lowercase().contains(&query) {
             cards.hidden(key);
             continue;
         }
         matches += 1;
-        let color = if entry.origin == EntryOrigin::BuiltIn {
-            cx.theme().green
-        } else if leader {
-            cx.theme().primary
-        } else if member {
-            cx.theme().magenta
+        let glyph = if entry.kind == EntryKind::Agent {
+            library::AGENT_GLYPH
         } else {
-            cx.theme().muted_foreground
+            library::SKILL_GLYPH
         };
-        let icon = gpui::svg()
-            .data(crate::components::YACH_MARK)
-            .size(rems(1.0))
-            .text_color(color);
-        let row = library::marked_card(
+        let icon = library::CardIcon::Mark(glyph);
+        if chosen {
+            // The header repeats the card: same mark, name, line and pill.
+            let pill = if leader || member {
+                team_role_pill(leader, cx)
+            } else {
+                let (label, tone) = match entry.origin {
+                    EntryOrigin::BuiltIn => (labels::TEAM_BUILT_IN, library::PillTone::Green),
+                    EntryOrigin::Custom => (labels::TEAM_CUSTOM, library::PillTone::Cyan),
+                };
+                library::pill(label, tone, cx)
+            };
+            face = Some((key.clone(), glyph, entry.name.clone(), meta.clone(), pill));
+        }
+        let row = library::undated_catalog_card(
             gpui::ElementId::Name(key.clone().into()),
             name,
             meta,
             chosen,
-            roles,
-            (icon, None),
+            badge,
+            icon,
             cx,
-        )
-        .on_click(cx.listener(move |page, _, window, cx| {
+        );
+        let open = cx.listener(move |page, _, window, cx| {
             page.team.selected = Some(selected.clone());
             if selected.origin == EntryOrigin::BuiltIn {
                 page.select_builtin(window, cx);
@@ -1114,24 +1348,25 @@ pub(super) fn render(segment: TeamSegment, page: &WorkshopPage, cx: &mut Context
                 page.select_custom(window, cx);
             }
             cx.notify();
-        }));
-        if entry.origin == EntryOrigin::Custom {
-            let target = cx.weak_entity();
-            let entry = entry.clone();
-            cards.push_with_action(key, entry.name.clone(), row, move || {
-                let target = target.clone();
-                let entry = entry.clone();
-                Button::new("team-remove-asset")
-                    .ghost()
-                    .label(labels::TEAM_REMOVE_ASSET)
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        let _ = target.update(cx, |page, cx| page.remove_custom_asset(&entry, cx));
-                    })
+        });
+        // Custom entries are the user's own: both rename and remove. A skill's rename edits its SKILL.md frontmatter
+        // name; its id and folder stay. Built-ins come from the catalog.
+        let menu = if entry.origin == EntryOrigin::Custom {
+            let (rename_target, remove_target) = (cx.weak_entity(), cx.weak_entity());
+            let (renamed, removed) = (entry.clone(), entry.clone());
+            let rename = library::ItemAction::offered(move |window, cx| {
+                let _ = rename_target.update(cx, |page, cx| page.rename_custom(renamed.clone(), window, cx));
             });
+            library::CardMenu::new(
+                rename,
+                library::ItemAction::offered(move |_, cx| {
+                    let _ = remove_target.update(cx, |page, cx| page.remove_custom_asset(&removed, cx));
+                }),
+            )
         } else {
-            cards.push(key, entry.name.clone(), row);
-        }
+            library::CardMenu::new(library::ItemAction::NotOffered, library::ItemAction::NotOffered)
+        };
+        cards.push(key, entry.name.clone(), row, open, menu);
     }
     if matches == 0 && !page.team.loading && !page.team.failed {
         let note = if query.is_empty() {
@@ -1141,16 +1376,39 @@ pub(super) fn render(segment: TeamSegment, page: &WorkshopPage, cx: &mut Context
         };
         rail = rail.child(library::list_note(note, cx));
     }
-    let rail = page.render_library_cards(cards, rail, cx);
-    let mut editor = div().flex().flex_col().flex_1().min_w_0().min_h_0().p_3();
-    if let Some(selected) = &page.team.selected {
-        editor = if selected.origin == EntryOrigin::BuiltIn {
-            editor.child(builtin::render(page, selected, cx))
+    let header = face.and_then(|(key, glyph, name, meta, pill)| {
+        let actions = cards.actions(&key)?;
+        let header = library::DetailHeader::new(library::CardIcon::Mark(glyph), name, meta)
+            .pill(pill)
+            .actions(actions);
+        let custom = page
+            .team
+            .selected
+            .as_ref()
+            .is_some_and(|entry| entry.origin == EntryOrigin::Custom);
+        Some(match page.custom_name().filter(|_| custom) {
+            Some(name) => header.name(name),
+            None => header,
+        })
+    });
+    let rail = cards.render(rail, cx);
+    let mut editor = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .px_3()
+        .py_4();
+    let mut footer = library::DetailFooter::disabled();
+    if let (Some(selected), Some(_)) = (&page.team.selected, &header) {
+        let (body, actions) = if selected.origin == EntryOrigin::BuiltIn {
+            builtin::render(page, selected, cx)
         } else {
-            editor.child(editor::render(page, selected, cx))
+            editor::render(page, selected, cx)
         };
-    } else {
-        editor = editor.child(labels::TEAM_SELECT);
+        editor = editor.child(body);
+        footer = actions;
     }
     let mut view = div().flex().flex_col().h_full().min_h_0().gap_3();
     if page.team.loading {
@@ -1171,22 +1429,30 @@ pub(super) fn render(segment: TeamSegment, page: &WorkshopPage, cx: &mut Context
         );
     }
     view.child(library::frame(
-        library::sidebar(
+        library::sidebar_with(
             "team-library-scroll",
-            if segment == TeamSegment::Agents {
-                labels::TEAM_AGENTS
-            } else {
-                labels::TEAM_SKILLS
-            },
+            labels::TEAM_TEAMS,
             create,
-            search,
+            Input::new(search),
+            Some(&team_switch(segment, cx)),
             rail,
             cx,
         ),
-        library::detail("team-library-detail", editor),
+        match header {
+            None => library::empty_detail(labels::TEAM_SELECT, cx),
+            Some(header)
+                if page
+                    .team
+                    .selected
+                    .as_ref()
+                    .is_some_and(|entry| entry.origin == EntryOrigin::Custom) =>
+            {
+                library::detail_fill(header, editor, footer, cx)
+            }
+            Some(header) => library::detail("team-library-detail", header, editor, footer, cx),
+        },
         cx,
     ))
 }
 
 // Phosphor Icons "pencil" (regular), Copyright (c) 2023 Phosphor Icons, MIT License.
-const PENCIL: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M227.3,73.4,182.6,28.7a16,16,0,0,0-22.6,0L36.7,152A15.9,15.9,0,0,0,32,163.3V208a16,16,0,0,0,16,16H92.7a15.9,15.9,0,0,0,11.3-4.7L227.3,96a16,16,0,0,0,0-22.6ZM92.7,208H48V163.3L136,75.3,180.7,120ZM192,108.7,147.3,64l24-24L216,84.7Z"/></svg>"#;

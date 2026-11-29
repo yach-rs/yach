@@ -206,7 +206,6 @@ pub enum BillNumber {
     /// Earlier saves name it after the room's former "Tasks" title.
     #[serde(alias = "bill03Tasks")]
     Bill03Routines,
-    Bill03Publication,
     Bill03Context,
     Bill03Terrain,
 }
@@ -220,7 +219,6 @@ pub enum WorkshopRoom {
     Stages,
     Tasks,
     Build,
-    Publication,
     Context,
     Terrain,
 }
@@ -231,7 +229,6 @@ impl WorkshopRoom {
         match bill {
             BillNumber::Bill03Stages => Some(Self::Stages),
             BillNumber::Bill03Routines => Some(Self::Tasks),
-            BillNumber::Bill03Publication => Some(Self::Publication),
             BillNumber::Bill03Context => Some(Self::Context),
             BillNumber::Bill03Terrain => Some(Self::Terrain),
             BillNumber::Bill01 | BillNumber::Bill02s | BillNumber::Bill02r | BillNumber::Bill02c => None,
@@ -244,7 +241,6 @@ impl WorkshopRoom {
             Self::Stages => Some(BillNumber::Bill03Stages),
             Self::Tasks => Some(BillNumber::Bill03Routines),
             Self::Build => None,
-            Self::Publication => Some(BillNumber::Bill03Publication),
             Self::Context => Some(BillNumber::Bill03Context),
             Self::Terrain => Some(BillNumber::Bill03Terrain),
         }
@@ -253,7 +249,7 @@ impl WorkshopRoom {
     /// Returns the researcher behind this room: one per Workshop tab colour.
     pub const fn researcher(self) -> Researcher {
         match self {
-            Self::Stages | Self::Tasks | Self::Build | Self::Publication => Researcher::Phases,
+            Self::Stages | Self::Tasks | Self::Build => Researcher::Phases,
             Self::Context => Researcher::Context,
             Self::Terrain => Researcher::Machines,
         }
@@ -357,7 +353,6 @@ impl BillNumber {
             Self::Bill02c => 4,
             Self::Bill03Stages => 5,
             Self::Bill03Routines => 6,
-            Self::Bill03Publication => 7,
             Self::Bill03Context => 8,
             Self::Bill03Terrain => 9,
         }
@@ -369,11 +364,7 @@ impl BillNumber {
             Self::Bill02s => BillUnlock::View(ViewKey::Context),
             Self::Bill02r => BillUnlock::View(ViewKey::River),
             Self::Bill02c => BillUnlock::View(ViewKey::Terrain),
-            Self::Bill03Stages
-            | Self::Bill03Routines
-            | Self::Bill03Publication
-            | Self::Bill03Context
-            | Self::Bill03Terrain => BillUnlock::Room,
+            Self::Bill03Stages | Self::Bill03Routines | Self::Bill03Context | Self::Bill03Terrain => BillUnlock::Room,
         }
     }
 }

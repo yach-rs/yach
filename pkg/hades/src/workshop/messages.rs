@@ -21,7 +21,6 @@ use super::types::LinkedPlacement;
 use super::types::{ProjectPatch, ProjectPatchRow, ProjectPatchStatus};
 use crate::ticket::TicketId;
 // --- publication apply (subtask 10) ---
-use crate::ticket::PublicationPin;
 
 pub struct WorkshopRequest {
     pub payload: WorkshopRequestPayload,
@@ -144,6 +143,9 @@ pub enum WorkshopRequestPayload {
         work_item_id: Option<Uuid>,
         payload: BuildPayload,
     },
+    /// Delete a build, detaching it from every project it is linked to.
+    #[operation(name = "deleteBuild", kind = "mutation", response = BuildDeletedOutput, response_variant = "BuildDeleted")]
+    DeleteBuild { work_item_id: Uuid },
     #[operation(name = "listWorkshopFinishedWork", kind = "query", response = FinishedWorkListedOutput, response_variant = "FinishedWorkListed")]
     ListWorkshopFinishedWork { project_id: Option<String> },
     #[operation(name = "listWorkshopLinks", kind = "query", response = LinksListedOutput, response_variant = "LinksListed")]
@@ -154,9 +156,6 @@ pub enum WorkshopRequestPayload {
     // --- stages apply (subtask 08) ---
     #[operation(name = "listLinkedStageDefinitions", kind = "query", response = LinkedStageDefinitionsListedOutput, response_variant = "LinkedStageDefinitionsListed")]
     ListLinkedStageDefinitions { project_id: String },
-    // --- publication apply (subtask 10) ---
-    #[operation(name = "getLinkedPublicationPin", kind = "query", response = LinkedPublicationPinFoundOutput, response_variant = "LinkedPublicationPinFound")]
-    GetLinkedPublicationPin { project_id: String },
     // --- terrain apply (subtask 12) ---
     #[operation(name = "getLinkedPlacement", kind = "query", response = LinkedPlacementFoundOutput, response_variant = "LinkedPlacementFound")]
     GetLinkedPlacement { project_id: String },
@@ -233,7 +232,6 @@ pub enum WorkshopRequestPayload {
 mod responses {
     use super::LinkedPlacement;
     use super::ProjectPatchRow;
-    use super::PublicationPin;
     use super::{
         FinishedProjectWork, LinkRow, LinkedStageSet, ProjectBuild, ReadinessReport, ResearcherRow, ResearcherSession,
         StageDraftRow, StageGateKind, SuggestionRow, TrialRow, WorkItemRow, WorkItemState,
@@ -308,6 +306,9 @@ mod responses {
             work_item_id: Uuid,
             revision: i64,
         },
+        BuildDeleted {
+            work_item_id: Uuid,
+        },
         FinishedWorkListed {
             projects: Vec<FinishedProjectWork>,
         },
@@ -319,10 +320,6 @@ mod responses {
             /// Every linked stage, flattened across sets.
             definitions: Vec<StageDefinition>,
             sets: Vec<LinkedStageSet>,
-        },
-        // --- publication apply (subtask 10) ---
-        LinkedPublicationPinFound {
-            pin: Option<PublicationPin>,
         },
         // --- terrain apply (subtask 12) ---
         LinkedPlacementFound {
@@ -367,8 +364,8 @@ mod responses {
     }
 }
 pub use responses::{
-    BuildSavedOutput, FinishedWorkListedOutput, JustDoItSetFoundOutput, LinkedPlacementAppliedOutput,
-    LinkedPlacementFoundOutput, LinkedPublicationPinFoundOutput, LinkedStageDefinitionsListedOutput, LinksListedOutput,
+    BuildDeletedOutput, BuildSavedOutput, FinishedWorkListedOutput, JustDoItSetFoundOutput,
+    LinkedPlacementAppliedOutput, LinkedPlacementFoundOutput, LinkedStageDefinitionsListedOutput, LinksListedOutput,
     ProjectBuildsListedOutput, ProjectPatchAppliedOutput, ProjectPatchDismissedOutput, ProjectPatchProposedOutput,
     ProjectPatchesListedOutput, ReadinessCheckedOutput, ResearcherSessionOpenedOutput, ResearchersListedOutput,
     RoomBillEvidenceSubmittedOutput, StageBuildingBlocksListedOutput, StageDraftDismissedOutput,

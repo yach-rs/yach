@@ -1,7 +1,7 @@
 ---
 title: Reports
 type: concept
-updated: 2026-11-19
+updated: 2026-11-28
 references:
   - pkg/zeus/src/reports/mod.rs
   - pkg/zeus/src/reports/page.rs
@@ -10,31 +10,21 @@ references:
   - pkg/zeus/src/reports/usage.rs
   - pkg/zeus/src/reports/velocity.rs
   - pkg/zeus/src/reports/velocity_model.rs
-  - pkg/zeus/src/application/shell/interaction.rs
-  - pkg/zeus/src/application/shell/navigation.rs
-  - pkg/zeus/src/application/shell/last_view.rs
-  - pkg/zeus/src/application/shell/frame.rs
-  - pkg/zeus/src/application/shell/view.rs
-  - pkg/zeus/src/application/shell/presentation.rs
-  - pkg/zeus/src/application/overlays/workspace_selector.rs
-  - pkg/zeus/src/application/commands/mod.rs
-  - pkg/zeus/src/application/labels/reports.rs
+  - pkg/zeus/src/dashboard/page.rs
+  - pkg/zeus/src/labels/reports.rs
 ---
 
 # Reports
 
-Reports is a read-only native workspace for token usage, provider allowance and ticket velocity. It is a peer UI module with no backend domain and no storage of its own: every number is read from Corv's published Discuss operations or from Ticket, Gate and Aves execution read models.
+Reports is a read-only view inside the Machine dashboard. It has no backend domain or storage of its own: every number is read from Corv's published Discuss operations or from Ticket, Gate and Aves execution read models.
 
 ## Key points
 
-- Reached by `yach.show-reports` (Ctrl+6, `shell/interaction.rs`), the command palette, the View menu, and the sixth workspace-switcher choice (`WorkspaceChoice::Reports`).
-- Never persisted: `last_view_for` returns `None` for `Workspace::Reports`, so restarting does not reopen it.
-- Three tabs — **Usage**, **Allowance**, **Velocity** — each with its own state, fetch and stamp.
-- Only `page.rs` (`ReportsPage`) is a GPUI entity; the tab states are plain structs it owns.
+- The **Reports** action at the right of the project tab bar opens **Usage**, **Allowance Burn**, **Allowance Pace**, or **Velocity**. Selecting a project returns to project work.
+- The dashboard retains the report entity after first use. Report selection is not persisted across restarts.
+- Burn and Pace show the same allowance observations in different charts and share their fetch state. **Refresh** is in the upper right for every report. Both allowance views offer **Use saved reset** when the current account observation reports an available credit, with confirmation before spending it.
 
 ## How it works
-
-Shell wiring: `shell/navigation.rs` creates the retained `ReportsPage` on first use with `DomainServices` and selects `Workspace::Reports`. The page is rendered by `shell/presentation.rs`.
 
 Completion flow: each async read ends in `ReportsPage::complete(ReportsCompletion)`, which dispatches to one tab's `apply`. Each tab records a generation and, for Usage and Velocity, a filter key; a completion whose generation or key no longer matches is discarded.
 
@@ -47,9 +37,9 @@ Fetch rules:
 
 Corv reads: `queries.rs` looks up `discuss.getTokenUsageReport`, `discuss.getAllowanceReport` and `discuss.getCurrentAllowance` by `qualified_operation` in `corv::discuss_operation_descriptors_with_root_error::<YachError>()`, because typed dispatchers are not re-exported. Request and reply structs are camelCase JSON mirrors holding only the fields Reports consumes. Token-usage and allowance-history row types are local camelCase JSON mirrors holding only the fields Reports consumes; the current-allowance and history-sample replies reuse Corv's exported `DiscussAllowanceProjection` directly, and the operation dispatch itself is not compile-time linked to Corv's typed inputs/outputs.
 
-## Tabs
+## Reports
 
-- **Allowance**: the current in-memory snapshot plus 30 days of history. No snapshot yields `AccountingUnavailable`, shown as "no observations". Provider names come from `utils/acp_registry::display_name`, because Corv's `display_provider` is an ACP id such as `claude-acp`. Unavailable entries are grouped by `error_class` in the shared `unavailable_disclosure`, also used by Usage. The reset agenda groups windows by provider and UTC minute. Refresh never forces a quota fetch.
+- **Allowance Burn** and **Allowance Pace**: the current in-memory snapshot plus 30 days of history. No snapshot yields `AccountingUnavailable`, shown as "no observations". Provider branding comes from Hermes's models.dev catalog using the observation's `apiProvider`. Refresh never forces a quota fetch.
 - **Usage**: a Kit `LineChart` of total tokens per `utc_day`, provider composition bars, and a summary column. The summary rate is Σ`throughput_output_tokens` × 1000 ÷ Σ`throughput_end_to_end_ms`. Cost is a display estimate shown with "N/M turns priced".
 - **Velocity**: one row per closed ticket (population: `Closed{Completed|Published}`), with a segment bar of flows and gate waits on a shared axis. The pure model lives in `velocity_model.rs`, with its unit tests in the same file.
 

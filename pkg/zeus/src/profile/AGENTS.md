@@ -12,7 +12,7 @@ Peer feature module for the user's own profile surfaces. It holds the Myself pag
 - **Rotation reuse.** The wrapping-decision body is the shared `application/components/rotation.rs`. Rotation calls the existing `rotate_root` only, under the existing unlocked-state guards, and keeps the restart-required treatment. Do not add a second secret-entry flow or new Enclave mechanism.
 - **Rotation visibility.** Rotation items stay `pub(super)`. Do not widen them for other modules.
 - **Myself is never persisted.** Myself is not written to `LastView`; relaunch lands on the default view.
-- **Briefing is read-only here.** My Day displays the saved `DayBriefing`. It does not generate one on open or launch. Replies continue the Sonya project's existing session through the shared bridge, and a harness-driven session is read-only.
+- **Briefing is read-only here.** My Day displays the saved `DayBriefing` without generating one on open or launch. The application Sonya conversation lives in Workshop → App, not in My Day.
 - **Local Sonya project.** Resolve it with `ensure_sonya_project`. Never use the adopted `UserState.sonya_project_id`.
 - **Bill art.** Scenes come from the stored `Bill` scene through `bill_art_path`. Do not choose scenes in the UI.
 - **Notes fold at read time.** Parse Markdown once when notes load and store the excerpt offset. Never parse or fold in `render`. See [my-profile](../../../../docs/engineering/architecture/my-profile.md#my-day-tabs).

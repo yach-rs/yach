@@ -18,10 +18,13 @@ use {
     crate::application::theme::ticket_heading, crate::components::Button, crate::labels::chat as labels,
 };
 use {
-    crate::settings::store::AssistantColorization, crate::settings::store::AssistantDisplayPreference,
-    crate::settings::store::AssistantLineBreaks, crate::settings::store::AssistantReadingSettings,
-    crate::settings::store::AssistantTextAlignment, crate::settings::store::AssistantTypography,
-    crate::settings::store::save_assistant_reading_settings,
+    crate::settings::store::AssistantColorization,
+    crate::settings::store::AssistantDisplayPreference,
+    crate::settings::store::AssistantLineBreaks,
+    crate::settings::store::AssistantReadingSettings,
+    crate::settings::store::AssistantTextAlignment,
+    crate::settings::store::AssistantTypography,
+    crate::settings::store::{ReadingScope, save_reading_settings},
 };
 
 type TypographySelect = SelectState<Vec<TypographyChoice>>;
@@ -154,6 +157,7 @@ enum SaveState {
 pub(super) struct AssistantReadingView {
     runtime: Handle,
     context: BusRpcContext,
+    scope: ReadingScope,
     settings: AssistantReadingSettings,
     persisted: AssistantReadingSettings,
     save_state: SaveState,
@@ -173,6 +177,7 @@ impl AssistantReadingView {
         runtime: Handle,
         context: BusRpcContext,
         mut settings_watch: watch::Receiver<AssistantReadingSettings>,
+        scope: ReadingScope,
         cx: &mut Context<Self>,
     ) -> Self {
         let initial = settings_watch.borrow_and_update().clone();
@@ -192,6 +197,7 @@ impl AssistantReadingView {
         Self {
             runtime,
             context,
+            scope,
             settings: initial.clone(),
             persisted: initial,
             save_state: SaveState::Idle,
@@ -308,9 +314,10 @@ impl AssistantReadingView {
         let context = self.context.clone();
         let runtime = self.runtime.clone();
         let save_snapshot = next.clone();
+        let scope = self.scope;
         let (result_tx, result_rx) = oneshot::channel();
         runtime.spawn(async move {
-            let _ = result_tx.send(save_assistant_reading_settings(&context, &save_snapshot).await);
+            let _ = result_tx.send(save_reading_settings(&context, scope, &save_snapshot).await);
         });
         cx.spawn(async move |weak, app| {
             let succeeded = matches!(result_rx.await, Ok(Ok(())));
@@ -464,7 +471,6 @@ impl Render for AssistantReadingView {
             return div().w_full();
         };
         let muted = cx.theme().muted_foreground;
-        let border = cx.theme().border;
         let colorization = self.settings.colorization;
         let alignment = self.settings.alignment;
         let line_breaks = self.settings.line_breaks;
@@ -534,23 +540,11 @@ impl Render for AssistantReadingView {
         children.push(
             self.section(
                 labels::READING_TYPOGRAPHY,
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        Select::new(&typography_select)
-                            .id("chat-reading-typography")
-                            .accessibility_label(labels::READING_TYPOGRAPHY)
-                            .disabled(self.save_state == SaveState::Saving)
-                            .w_full(),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(muted)
-                            .child(labels::READING_TYPOGRAPHY_HINT),
-                    ),
+                Select::new(&typography_select)
+                    .id("chat-reading-typography")
+                    .accessibility_label(labels::READING_TYPOGRAPHY)
+                    .disabled(self.save_state == SaveState::Saving)
+                    .w_full(),
                 cx,
             )
             .into_any_element(),
@@ -639,15 +633,6 @@ impl Render for AssistantReadingView {
         if let Some(status) = self.status(cx) {
             children.push(status.into_any_element());
         }
-        children.push(div().h(px(1.0)).w_full().bg(border).into_any_element());
-        children.push(
-            div()
-                .text_size(px(12.0))
-                .text_color(muted)
-                .child(labels::READING_FOOTNOTE)
-                .into_any_element(),
-        );
-
         div()
             // Display choices and the longest typography label fit without truncation.
             .w(px(408.0))

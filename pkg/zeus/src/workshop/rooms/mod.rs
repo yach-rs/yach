@@ -2,22 +2,19 @@ mod team;
 
 pub(crate) use team::TeamSegment;
 
-use aves::flow::{FlowExecutionStatus, FlowInvocationKind, GraphNode};
+use aves::flow::{FlowExecutionStatus, FlowInvocationKind};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Context, Div, IntoElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div, px,
-    relative,
+    Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Window, div, px, relative,
 };
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, button::ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, button::ButtonVariants as _};
 
 use hades::gate::GatePolicySelection;
-use hades::publishing::{CredentialFact, UnavailableReason};
 use hades::user::WorkshopRoom;
 use hades::workshop::{
     AcceptWorkshopTrialInput, AppliedTarget, ApproveProjectPatchInput, CheckWorkshopReadinessInput, ComparisonOutcome,
-    CopyWorkInput, DismissProjectPatchInput, LinkMode, LinkWorkInput, MissingInput, ProjectPatchStatus, RoomPayload,
-    RunTrialInput, SwitchWorkInput, TerrainScope, TrialRow, TrialStatus, UnlinkWorkInput,
-    dispatch_check_workshop_readiness, trial_supports_acceptance,
+    DismissProjectPatchInput, LinkMode, LinkWorkInput, ProjectPatchStatus, RoomPayload, RunTrialInput, SwitchWorkInput,
+    TerrainScope, TrialRow, TrialStatus, UnlinkWorkInput, dispatch_check_workshop_readiness, trial_supports_acceptance,
 };
 use {
     crate::application::theme, crate::components::Button, crate::components::library, crate::labels::workshop as labels,
@@ -39,14 +36,6 @@ fn comparison_label(outcome: ComparisonOutcome) -> &'static str {
     }
 }
 
-#[derive(Clone)]
-pub(super) struct LinkChoice {
-    item: String,
-    revision: i64,
-    copy: bool,
-    project: Option<String>,
-}
-
 pub(super) fn render(
     room: WorkshopRoom,
     page: &mut WorkshopPage,
@@ -60,164 +49,86 @@ pub(super) fn render(
             return view;
         }
         Some(Err(())) => {
-            let view = view.child(labels::FLOOR_FAILED);
-            return view;
+            return view.child(page.floor_failure(room, cx));
         }
         Some(Ok(data)) => data,
     };
-    if room == WorkshopRoom::Publication {
-        return render_publication(page, &data, cx);
-    }
     let view = render_accepted(view, room, page, &data, window.bounds().size.width.as_f32() < 900.0, cx);
-    let view = render_link_confirmation(view, page, &data, cx);
-    let view = render_patches(view, room, page, &data, cx);
-    let view = render_links(view, room, page, &data, cx);
-    render_trials(view, room, page, &data, cx)
+    let view = render_patches(view, room, page, &data, &mut None, cx);
+    let view = render_links(view, room, page, &data, &mut None, cx);
+    render_trials(view, room, page, &data, &mut None, cx)
 }
-
-/// Publication on the shared library: its publications listed on the left; the chosen one's details, then the
-/// room's proposals, links and trials, on the right.
-fn render_publication(page: &mut WorkshopPage, data: &WorkshopData, cx: &mut Context<WorkshopPage>) -> Div {
-    let Some(search) = page.library_search().cloned() else {
-        return div();
-    };
-    let query = search.read(cx).value().trim().to_lowercase();
-    let room = WorkshopRoom::Publication;
-    let items: Vec<_> = data.work.iter().filter(|item| item.room == room).collect();
-    let selected = page
-        .room_selected_item
-        .as_ref()
-        .and_then(|id| items.iter().find(|item| &item.id == id).copied())
-        .or_else(|| items.first().copied());
-    let mut rows = div().flex().flex_col();
-    let mut cards = library::Cards::default();
-    if items.is_empty() {
-        rows = rows.child(library::list_note(labels::ROOM_NO_WORK, cx));
-    }
-    let mut matches = 0;
-    for item in &items {
-        let title = current_title(item, data);
-        let meta = labels::workbook_schema_revision(item.current_revision);
-        if !title.to_lowercase().contains(&query) && !meta.to_lowercase().contains(&query) {
-            cards.hidden(item.id.clone());
-            continue;
-        }
-        matches += 1;
-        let id = item.id.clone();
-        let chosen = selected.is_some_and(|selected| selected.id == item.id);
-        cards.push(
-            id.clone(),
-            title.clone(),
-            library::card(
-                gpui::ElementId::Name(id.clone().into()),
-                div().truncate().child(title).into_any_element(),
-                meta,
-                chosen,
-                None,
-                (
-                    gpui_kit::component::IconName::FileText,
-                    item.created_at.checked_mul(1000),
-                ),
-                cx,
-            )
-            .on_click(cx.listener(move |page, _, _, cx| {
-                page.room_selected_item = Some(id.clone());
-                cx.notify();
-            })),
-        );
-    }
-    if matches == 0 && !items.is_empty() {
-        rows = rows.child(library::list_note(labels::LIBRARY_NO_MATCHES, cx));
-    }
-    let rows = page.render_library_cards(cards, rows, cx);
-    let mut detail = library::panel();
-    match selected {
-        None => {}
-        Some(selected) => {
-            let mut actions = div();
-            for copy in [false, true] {
-                let choice = LinkChoice {
-                    item: selected.id.clone(),
-                    revision: selected.current_revision,
-                    copy,
-                    project: None,
+impl WorkshopPage {
+    /// Links the room's open item to a project at its current revision, or removes the link.
+    pub(in crate::workshop) fn toggle_room_project(
+        &mut self,
+        room: WorkshopRoom,
+        project: String,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(data) = self.data.data.as_ref().and_then(|data| data.as_ref().ok()) else {
+            return;
+        };
+        let items: Vec<_> = data.work.iter().filter(|item| item.room == room).collect();
+        let Some(item) = self
+            .room_selected_item
+            .as_ref()
+            .and_then(|id| items.iter().find(|item| &item.id == id).copied())
+            .or_else(|| items.first().copied())
+        else {
+            return;
+        };
+        let link = super::active_link(data, &item.id, &project).map(|link| link.id.clone());
+        match (on, link) {
+            (false, Some(link)) => self.unlink_room_work(link, cx),
+            (true, None) => {
+                let (Ok(work_item_id), revision) = (uuid::Uuid::parse_str(&item.id), item.current_revision) else {
+                    return;
                 };
-                let id = [if copy { "copy-" } else { "link-" }, &selected.id].concat();
-                actions = actions.child(
-                    Button::new(gpui::ElementId::Name(id.into()))
-                        .label(if copy { labels::ROOM_COPY } else { labels::ROOM_LINK })
-                        .outline()
-                        .small()
-                        .on_click(cx.listener(move |page, _, _, cx| {
-                            page.room_link = Some(choice.clone());
-                            cx.notify();
-                        })),
-                );
+                let Some(domains) = self.data.domains.clone() else {
+                    return;
+                };
+                let Some(service) = domains.workshop.clone() else {
+                    self.data.failed = true;
+                    cx.notify();
+                    return;
+                };
+                self.data.busy = true;
+                let task = domains.runtime.spawn(async move {
+                    service
+                        .link_work(LinkWorkInput {
+                            work_item_id,
+                            project_id: project,
+                            revision,
+                        })
+                        .await
+                        .map(|_| ())
+                        .map_err(|_| ())
+                });
+                self.finish_room_action(task, cx);
             }
-            detail = detail.child(library::heading(current_title(selected, data), Some(actions)));
-            match selected
-                .revisions
-                .iter()
-                .find(|revision| revision.revision == selected.current_revision)
-            {
-                Some(revision) => {
-                    detail = detail.child(payload_summary(&revision.payload, data, cx));
-                    if let Some(trial_id) = &revision.trial_id {
-                        detail = detail.child(library::field(labels::ROOM_ORIGIN, div().child(trial_id.clone()), cx));
-                        if let Some(trial) = data.trials.iter().find(|trial| &trial.id == trial_id) {
-                            if let Some(evidence) = &trial.result {
-                                detail = detail.child(library::field(
-                                    labels::ROOM_EVIDENCE,
-                                    div().child(evidence.to_string()),
-                                    cx,
-                                ));
-                            }
-                            if let Some(observed) = &trial.observed {
-                                detail = detail.child(library::field(
-                                    labels::ROOM_OBSERVED,
-                                    div().child(observed.to_string()),
-                                    cx,
-                                ));
-                            }
-                            if let Some(comparison) = &trial.comparison_outcome {
-                                detail = detail.child(library::field(
-                                    labels::ROOM_COMPARISON,
-                                    div().child(comparison_label(*comparison)),
-                                    cx,
-                                ));
-                            }
-                        }
-                    }
-                }
-                None => detail = detail.child(library::muted(labels::ROOM_PAYLOAD_UNAVAILABLE, cx)),
-            }
-            detail = detail.child(library::section(
-                labels::ROOM_PUSHER_PERMISSIONS,
-                None,
-                render_publication_facts(div().flex().flex_col().gap_2(), data, &selected.id),
-            ));
+            _ => {}
         }
     }
-    let detail = render_link_confirmation(detail, page, data, cx);
-    let detail = render_patches(detail, room, page, data, cx);
-    let detail = render_links(detail, room, page, data, cx);
-    let detail = render_trials(detail, room, page, data, cx);
-    library::frame(
-        library::sidebar("publication-rail", labels::PUBLICATION, div(), &search, rows, cx),
-        library::detail("publication-detail", detail),
-        cx,
-    )
 }
 
-/// A room item's name from its current revision.
-fn current_title(item: &hades::workshop::WorkItemRow, data: &WorkshopData) -> String {
+/// Machines → Machines' rules block as one settings section: the map, the rules, then the selected rule.
+pub(super) fn terrain_section(
+    page: &mut WorkshopPage,
+    window: &mut Window,
+    cx: &mut Context<WorkshopPage>,
+) -> gpui::AnyElement {
+    let body = render(WorkshopRoom::Terrain, page, window, cx);
+    crate::components::layout::settings_section(room_heading(WorkshopRoom::Terrain), None, body, cx)
+}
+
+pub(super) fn revision_date(item: &hades::workshop::WorkItemRow) -> Option<i64> {
     item.revisions
         .iter()
         .find(|revision| revision.revision == item.current_revision)
-        .map_or_else(
-            || labels::ROOM_PAYLOAD_UNAVAILABLE.to_owned(),
-            |revision| payload_name(&revision.payload, data),
-        )
+        .map_or(item.created_at, |revision| revision.created_at)
+        .checked_mul(1000)
 }
 
 fn render_accepted(
@@ -236,13 +147,15 @@ fn render_accepted(
             .gap_2()
             .flex_1()
             .min_w_0()
-            .child(theme::section_heading(room_heading(room)))
+            .when(room != WorkshopRoom::Terrain, |empty| {
+                empty.child(theme::section_heading(room_heading(room)))
+            })
             .child(labels::ROOM_NO_WORK);
         return if room == WorkshopRoom::Terrain {
             view.child(
                 div()
                     .flex()
-                    .when(narrow, |layout| layout.flex_col())
+                    .flex_col()
                     .gap_4()
                     .child(render_terrain_map(page, cx))
                     .child(empty),
@@ -262,7 +175,9 @@ fn render_accepted(
         .gap_2()
         .min_w_0()
         .w_full()
-        .child(theme::section_heading(room_heading(room)));
+        .when(room != WorkshopRoom::Terrain, |rail| {
+            rail.child(theme::section_heading(room_heading(room)))
+        });
     for item in &items {
         let title = item
             .revisions
@@ -324,50 +239,28 @@ fn render_accepted(
     } else {
         card = card.child(labels::ROOM_PAYLOAD_UNAVAILABLE);
     }
-    let mut actions = div().flex().flex_wrap().gap_2();
-    for copy in [false, true] {
-        let choice = LinkChoice {
-            item: selected.id.clone(),
-            revision: selected.current_revision,
-            copy,
-            project: None,
-        };
-        let id = [if copy { "copy-" } else { "link-" }, &selected.id].concat();
-        actions = actions.child(
-            Button::new(gpui::ElementId::Name(id.into()))
-                .label(if copy { labels::ROOM_COPY } else { labels::ROOM_LINK })
-                .on_click(cx.listener(move |page, _, _, cx| {
-                    page.room_link = Some(choice.clone());
-                    cx.notify();
-                })),
-        );
-    }
-    let card = card.child(actions);
+    let choices = super::link_choices(data, &selected.id, |_| true);
+    let card = card.child(
+        div()
+            .flex()
+            .justify_end()
+            .children(page.projects_button(choices, page.data.busy, cx)),
+    );
     let mut layout = div()
         .flex()
         .when(narrow, |layout| layout.flex_col())
         .gap_4();
     if room == WorkshopRoom::Terrain {
         let map = render_terrain_map(page, cx);
-        layout = layout.child(map).child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .flex_1()
-                .min_w_0()
-                .when(!narrow, |panel| {
-                    panel.pl_4().border_l_1().border_color(cx.theme().border)
-                })
-                .child(rail)
-                .child(
-                    div()
-                        .border_1()
-                        .rounded(px(4.0))
-                        .border_color(cx.theme().border)
-                        .p_3()
-                        .child(card),
-                ),
+        layout = div().flex().flex_col().gap_4().child(map).child(
+            div().flex().flex_col().gap_3().min_w_0().child(rail).child(
+                div()
+                    .border_1()
+                    .rounded(px(4.0))
+                    .border_color(cx.theme().border)
+                    .p_3()
+                    .child(card),
+            ),
         );
         return view.child(layout);
     } else {
@@ -394,7 +287,6 @@ fn render_accepted(
             WorkshopRoom::Stages => labels::ROOM_GATE_POLICY,
             WorkshopRoom::Tasks => labels::ROOM_TIMER,
             WorkshopRoom::Build => labels::ROOM_TIMER,
-            WorkshopRoom::Publication => labels::ROOM_PUSHER_PERMISSIONS,
             WorkshopRoom::Terrain => labels::ROOM_YOUR_RULES,
             WorkshopRoom::Context => labels::ROOM_PROJECT_PROPOSALS,
         };
@@ -452,14 +344,13 @@ fn render_accepted(
                             TerrainScope::StagesAndTasks => labels::ROOM_SCOPE_BOTH,
                         });
                 }
-                RoomPayload::Publication(_) => projects = render_publication_facts(projects, data, &selected.id),
                 RoomPayload::Build(_) => {}
             }
         }
         for link in data
             .links
             .iter()
-            .filter(|link| room != WorkshopRoom::Publication && !link.detached && link.work_item_id == selected.id)
+            .filter(|link| !link.detached && link.work_item_id == selected.id)
         {
             let name = data
                 .projects
@@ -485,65 +376,6 @@ fn render_accepted(
         );
     }
     view.child(layout)
-}
-
-fn render_publication_facts(mut view: Div, data: &WorkshopData, item_id: &str) -> Div {
-    let links: Vec<_> = data
-        .links
-        .iter()
-        .filter(|link| !link.detached && link.work_item_id == item_id)
-        .collect();
-    if links.is_empty() {
-        return view.child(labels::ROOM_PUBLICATION_NOT_LINKED);
-    }
-    for link in links {
-        let project = data
-            .projects
-            .iter()
-            .find(|project| project.id == link.project_id)
-            .map_or(link.project_id.as_str(), |project| project.name.as_str());
-        view = view.child(project.to_owned());
-        let Some(AppliedTarget::Publication { profile_id }) = &link.target else {
-            view = view.child(labels::ROOM_PUBLICATION_NOT_APPLIED);
-            continue;
-        };
-        let Some(Ok(facts)) = data.publication_facts.get(&link.project_id) else {
-            view = view.child(labels::ROOM_PERMISSIONS_UNAVAILABLE);
-            continue;
-        };
-        let Some((name, fact)) = facts
-            .iter()
-            .find(|(_, fact)| fact.profile_id == *profile_id)
-        else {
-            view = view.child(labels::ROOM_PERMISSIONS_UNAVAILABLE);
-            continue;
-        };
-        view = view.child(name.clone()).child(fact.provider.clone());
-        view = match &fact.credential {
-            CredentialFact::NotRequired => view.child(labels::REFINED_CREDENTIAL_NOT_REQUIRED),
-            CredentialFact::Missing => view.child(labels::REFINED_CREDENTIAL_MISSING),
-            CredentialFact::Present {
-                granted,
-                origin_matches,
-            } => view
-                .child(labels::REFINED_CREDENTIAL_PRESENT)
-                .child(if *granted {
-                    labels::ROOM_PUBLICATION_GRANTED
-                } else {
-                    labels::ROOM_PUBLICATION_NOT_GRANTED
-                })
-                .child(if *origin_matches {
-                    labels::ROOM_PUBLICATION_ORIGIN_MATCH
-                } else {
-                    labels::ROOM_PUBLICATION_ORIGIN_MISMATCH
-                }),
-        };
-        if matches!(&fact.unavailable, Some(UnavailableReason::SharingNotEnabled)) {
-            view = view.child(labels::ROOM_PUBLICATION_SHARING_UNAVAILABLE);
-        }
-        view = view.child(labels::ROOM_PUBLICATION_CONFIGURATION_ONLY);
-    }
-    view
 }
 
 fn room_rule(cx: &Context<WorkshopPage>) -> Div {
@@ -637,69 +469,26 @@ fn render_terrain_map(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Di
     map
 }
 
-fn render_link_confirmation(
-    mut view: Div,
-    page: &WorkshopPage,
-    data: &WorkshopData,
-    cx: &mut Context<WorkshopPage>,
-) -> Div {
-    if let Some(choice) = &page.room_link {
-        let mut selection = div().flex().flex_col().gap_2();
-        if let Some(id) = &choice.project {
-            if let Some(project) = data.projects.iter().find(|project| &project.id == id) {
-                selection = selection
-                    .child(labels::room_confirm_link(
-                        &project.name,
-                        &choice.item,
-                        choice.revision,
-                        choice.copy,
-                    ))
-                    .child(
-                        Button::new("room-link-confirm")
-                            .label(labels::ROOM_CONFIRM)
-                            .primary()
-                            .disabled(page.data.busy)
-                            .on_click(cx.listener(|page, _, _, cx| page.confirm_room_link(cx))),
-                    );
-            }
-        } else {
-            selection = selection.child(labels::ROOM_SELECT_PROJECT);
-            for project in &data.projects {
-                let id = project.id.clone();
-                selection = selection.child(
-                    Button::new(gpui::ElementId::Name(["choose-project-", &id].concat().into()))
-                        .label(project.name.clone())
-                        .on_click(cx.listener(move |page, _, _, cx| {
-                            if let Some(choice) = &mut page.room_link {
-                                choice.project = Some(id.clone());
-                            }
-                            cx.notify();
-                        })),
-                );
-            }
+/// A room action button: in the card when the room is one column, or held for the strip above a library footer.
+fn place(card: Div, held: &mut Option<Vec<gpui::AnyElement>>, action: impl IntoElement) -> Div {
+    match held {
+        Some(held) => {
+            held.push(action.into_any_element());
+            card
         }
-        view = view.child(
-            selection.child(
-                Button::new("room-link-cancel")
-                    .label(labels::ROOM_CANCEL)
-                    .on_click(cx.listener(|page, _, _, cx| {
-                        page.room_link = None;
-                        cx.notify();
-                    })),
-            ),
-        );
+        None => card.child(action),
     }
-    view
 }
 
 fn render_trials(
-    mut view: Div,
+    view: Div,
     room: WorkshopRoom,
     page: &WorkshopPage,
     data: &WorkshopData,
+    held: &mut Option<Vec<gpui::AnyElement>>,
     cx: &mut Context<WorkshopPage>,
 ) -> Div {
-    view = view.child(theme::ticket_heading(labels::ROOM_TRIALS));
+    let mut trials = div().flex().flex_col().gap_3();
     let mut count = 0;
     for trial in data.trials.iter().filter(|trial| trial.room == room) {
         count += 1;
@@ -724,27 +513,10 @@ fn render_trials(
                 .child(labels::ROOM_COMPARISON)
                 .child(comparison_label(*value));
         }
-        if trial
-            .result
-            .as_ref()
-            .and_then(|result| result.get("intentionally_no_publish"))
-            .and_then(serde_json::Value::as_bool)
-            == Some(true)
-        {
-            card = card.child(labels::ROOM_NO_PUBLISH);
-        }
-        if let Some(baseline) = trial
-            .result
-            .as_ref()
-            .and_then(|result| result.get("baseline_missing"))
-            .filter(|value| !value.is_null())
-        {
-            let baseline = serde_json::from_value(baseline.clone())
-                .unwrap_or(hades::workshop::PublicationBaseline::NoRetainedPublications);
-            card = card.child(labels::publication_baseline(&baseline));
-        }
         let selected = trial.clone();
-        card = card.child(
+        card = place(
+            card,
+            held,
             Button::new(gpui::ElementId::Name(trial.id.clone().into()))
                 .label(labels::ROOM_CHECK_READINESS)
                 .outline()
@@ -753,7 +525,9 @@ fn render_trials(
         card = render_readiness(card, page, trial);
         if trial.status == TrialStatus::Pending {
             let id = trial.id.clone();
-            card = card.child(
+            card = place(
+                card,
+                held,
                 Button::new(gpui::ElementId::Name(["run-", &id].concat().into()))
                     .label(labels::ROOM_RUN)
                     .disabled(page.data.busy)
@@ -762,7 +536,9 @@ fn render_trials(
         }
         if trial_supports_acceptance(trial) {
             let id = trial.id.clone();
-            card = card.child(
+            card = place(
+                card,
+                held,
                 Button::new(gpui::ElementId::Name(["accept-", &id].concat().into()))
                     .label(labels::ROOM_ACCEPT_NEW)
                     .disabled(page.data.busy)
@@ -771,7 +547,9 @@ fn render_trials(
             for item in data.work.iter().filter(|item| item.room == room) {
                 let trial_id = trial.id.clone();
                 let item_id = item.id.clone();
-                card = card.child(labels::ROOM_ACCEPT_REVISION).child(
+                card = place(
+                    card.child(labels::ROOM_ACCEPT_REVISION),
+                    held,
                     Button::new(gpui::ElementId::Name(
                         ["revision-", &trial_id, "-", &item_id].concat().into(),
                     ))
@@ -783,15 +561,19 @@ fn render_trials(
                 );
             }
         }
-        view = view.child(card);
+        trials = trials.child(card);
     }
     if count == 0 {
-        view = view.child(labels::ROOM_NO_TRIALS);
+        trials = trials.child(library::muted(labels::ROOM_NO_TRIALS, cx));
     }
     if page.data.failed {
-        view = view.child(labels::ROOM_ACTION_FAILED);
+        trials = trials.child(
+            div()
+                .text_color(cx.theme().danger)
+                .child(labels::ROOM_ACTION_FAILED),
+        );
     }
-    view
+    view.child(library::section(labels::ROOM_TRIALS, None::<Div>, trials, cx))
 }
 
 fn render_readiness(mut card: Div, page: &WorkshopPage, trial: &TrialRow) -> Div {
@@ -806,9 +588,6 @@ fn render_readiness(mut card: Div, page: &WorkshopPage, trial: &TrialRow) -> Div
                 card = card.child(labels::ROOM_MISSING);
                 for missing in &report.missing {
                     card = card.child(labels::missing_input(missing));
-                    if let MissingInput::PublicationSettings { detail: Some(detail) } = missing {
-                        card = card.child(detail.clone());
-                    }
                 }
             }
         }
@@ -817,10 +596,11 @@ fn render_readiness(mut card: Div, page: &WorkshopPage, trial: &TrialRow) -> Div
 }
 
 fn render_patches(
-    mut view: Div,
+    view: Div,
     room: WorkshopRoom,
     page: &WorkshopPage,
     data: &WorkshopData,
+    held: &mut Option<Vec<gpui::AnyElement>>,
     cx: &mut Context<WorkshopPage>,
 ) -> Div {
     if room != WorkshopRoom::Context
@@ -828,13 +608,20 @@ fn render_patches(
     {
         return view;
     }
-    view = view.child(theme::section_heading(if room == WorkshopRoom::Context {
+    let heading = if room == WorkshopRoom::Context {
         labels::ROOM_PROJECT_PROPOSALS
     } else {
         labels::ROOM_PATCHES
-    }));
+    };
+    let mut items = div().flex().flex_col().gap_3();
     match &data.patches {
-        Err(()) => view = view.child(labels::ROOM_PATCHES_FAILED),
+        Err(()) => {
+            items = items.child(
+                div()
+                    .text_color(cx.theme().danger)
+                    .child(labels::ROOM_PATCHES_FAILED),
+            )
+        }
         Ok(patches) => {
             let mut count = 0;
             for patch in patches.iter().filter(|patch| {
@@ -869,30 +656,34 @@ fn render_patches(
                     let id = patch.id;
                     let busy = page.data.patch_busy.is_some();
                     if page.data.patch_confirmation == Some(id) {
-                        card = card
-                            .child(labels::room_patch_confirmation(project))
-                            .child(
-                                Button::new(gpui::ElementId::Name(
-                                    ["patch-confirm-", &id.to_string()].concat().into(),
-                                ))
-                                .label(labels::ROOM_CONFIRM)
-                                .primary()
-                                .disabled(busy)
-                                .on_click(cx.listener(move |page, _, _, cx| page.submit_project_patch(id, true, cx))),
-                            )
-                            .child(
-                                Button::new(gpui::ElementId::Name(
-                                    ["patch-cancel-", &id.to_string()].concat().into(),
-                                ))
-                                .label(labels::ROOM_CANCEL)
-                                .disabled(busy)
-                                .on_click(cx.listener(|page, _, _, cx| {
-                                    page.data.patch_confirmation = None;
-                                    cx.notify();
-                                })),
-                            );
+                        card = place(
+                            card.child(labels::room_patch_confirmation(project)),
+                            held,
+                            Button::new(gpui::ElementId::Name(
+                                ["patch-confirm-", &id.to_string()].concat().into(),
+                            ))
+                            .label(labels::ROOM_CONFIRM)
+                            .outline()
+                            .disabled(busy)
+                            .on_click(cx.listener(move |page, _, _, cx| page.submit_project_patch(id, true, cx))),
+                        );
+                        card = place(
+                            card,
+                            held,
+                            Button::new(gpui::ElementId::Name(
+                                ["patch-cancel-", &id.to_string()].concat().into(),
+                            ))
+                            .label(labels::ROOM_CANCEL)
+                            .disabled(busy)
+                            .on_click(cx.listener(|page, _, _, cx| {
+                                page.data.patch_confirmation = None;
+                                cx.notify();
+                            })),
+                        );
                     } else {
-                        card = card.child(
+                        card = place(
+                            card,
+                            held,
                             Button::new(gpui::ElementId::Name(
                                 ["patch-approve-", &id.to_string()].concat().into(),
                             ))
@@ -904,7 +695,9 @@ fn render_patches(
                             })),
                         );
                     }
-                    card = card.child(
+                    card = place(
+                        card,
+                        held,
                         Button::new(gpui::ElementId::Name(
                             ["patch-dismiss-", &id.to_string()].concat().into(),
                         ))
@@ -913,21 +706,22 @@ fn render_patches(
                         .on_click(cx.listener(move |page, _, _, cx| page.submit_project_patch(id, false, cx))),
                     );
                 }
-                view = view.child(card);
+                items = items.child(card);
             }
             if count == 0 && room == WorkshopRoom::Context {
-                view = view.child(labels::ROOM_NO_PROJECT_PROPOSALS);
+                items = items.child(library::muted(labels::ROOM_NO_PROJECT_PROPOSALS, cx));
             }
         }
     }
-    view
+    view.child(library::section(heading, None::<Div>, items, cx))
 }
 
 fn render_links(
-    mut view: Div,
+    view: Div,
     room: WorkshopRoom,
     page: &WorkshopPage,
     data: &WorkshopData,
+    held: &mut Option<Vec<gpui::AnyElement>>,
     cx: &mut Context<WorkshopPage>,
 ) -> Div {
     if !data.links.iter().any(|link| {
@@ -939,7 +733,7 @@ fn render_links(
     }) {
         return view;
     }
-    view = view.child(theme::section_heading(labels::ROOM_LINKS));
+    let mut rows = div().flex().flex_col().gap_3();
     for link in data.links.iter().filter(|link| !link.detached) {
         let Some(linked_item) = data
             .work
@@ -976,13 +770,6 @@ fn render_links(
                 row = row.child(labels::apply_failure_reason(reason).to_owned());
             }
         }
-        let id = link.id.clone();
-        row = row.child(
-            Button::new(gpui::ElementId::Name(["unlink-", &id].concat().into()))
-                .label(labels::ROOM_UNLINK)
-                .disabled(pending || page.data.busy)
-                .on_click(cx.listener(move |page, _, _, cx| page.unlink_room_work(id.clone(), cx))),
-        );
         for item in data
             .work
             .iter()
@@ -991,7 +778,9 @@ fn render_links(
             let id = link.id.clone();
             let item_id = item.id.clone();
             let revision = item.current_revision;
-            row = row.child(labels::ROOM_SWITCH).child(
+            row = place(
+                row.child(labels::ROOM_SWITCH),
+                held,
                 Button::new(gpui::ElementId::Name(["switch-", &id, "-", &item_id].concat().into()))
                     .label(labels::floor_revision(&item.id, revision))
                     .disabled(pending || page.data.busy)
@@ -1000,9 +789,9 @@ fn render_links(
                     })),
             );
         }
-        view = view.child(row);
+        rows = rows.child(row);
     }
-    view
+    view.child(library::section(labels::ROOM_LINKS, None::<Div>, rows, cx))
 }
 
 impl WorkshopPage {
@@ -1050,46 +839,6 @@ impl WorkshopPage {
         })
         .detach();
         cx.notify();
-    }
-
-    fn confirm_room_link(&mut self, cx: &mut Context<Self>) {
-        let Some(choice) = self.room_link.clone() else { return };
-        let (Ok(work_item_id), Some(project_id)) = (uuid::Uuid::parse_str(&choice.item), choice.project) else {
-            return;
-        };
-        let Some(domains) = self.data.domains.clone() else {
-            return;
-        };
-        let Some(service) = domains.workshop.clone() else {
-            self.data.failed = true;
-            cx.notify();
-            return;
-        };
-        self.data.busy = true;
-        let task = domains.runtime.spawn(async move {
-            if choice.copy {
-                service
-                    .copy_work(CopyWorkInput {
-                        work_item_id,
-                        project_id,
-                        revision: choice.revision,
-                    })
-                    .await
-                    .map(|_| ())
-                    .map_err(|_| ())
-            } else {
-                service
-                    .link_work(LinkWorkInput {
-                        work_item_id,
-                        project_id,
-                        revision: choice.revision,
-                    })
-                    .await
-                    .map(|_| ())
-                    .map_err(|_| ())
-            }
-        });
-        self.finish_room_action(task, cx);
     }
 
     fn unlink_room_work(&mut self, id: String, cx: &mut Context<Self>) {
@@ -1202,7 +951,6 @@ impl WorkshopPage {
                 page.data.busy = false;
                 page.data.failed = !ok;
                 if ok {
-                    page.room_link = None;
                     page.refresh_floor_after_write(cx);
                 }
                 cx.notify();
@@ -1248,7 +996,6 @@ fn room_heading(room: WorkshopRoom) -> &'static str {
         WorkshopRoom::Stages => labels::ROOM_YOUR_STAGES,
         WorkshopRoom::Tasks => labels::ROOM_YOUR_ROUTINES,
         WorkshopRoom::Build => labels::ROOM_YOUR_ROUTINES,
-        WorkshopRoom::Publication => labels::ROOM_YOUR_PUBLICATIONS,
         WorkshopRoom::Context => labels::ROOM_YOUR_CONTEXT,
         WorkshopRoom::Terrain => labels::ROOM_YOUR_RULES,
     }
@@ -1269,147 +1016,33 @@ fn payload_name(value: &RoomPayload, data: &WorkshopData) -> String {
         RoomPayload::Stages(payload) => payload.name.clone(),
         RoomPayload::Tasks(payload) => payload.name.clone(),
         RoomPayload::Build(payload) => payload.name.clone(),
-        RoomPayload::Publication(payload) => payload.destination.clone(),
         RoomPayload::Terrain(payload) => machine_name(&payload.machine, data),
-    }
-}
-
-fn graph_view(node: &GraphNode, cx: &mut Context<WorkshopPage>) -> Div {
-    let mut view = div().flex().flex_col().gap_2();
-    match node {
-        GraphNode::Leaf { node } => view.child(
-            div()
-                .border_1()
-                .border_color(cx.theme().border)
-                .p_2()
-                .child(node.label().to_owned())
-                .child(div().child(node.node_kind.as_str().to_owned())),
-        ),
-        GraphNode::AlwaysSucceed { child } => view
-            .child(labels::ROOM_FLOW_ALWAYS)
-            .child(graph_view(child, cx)),
-        GraphNode::Sequence { children }
-        | GraphNode::Selector { children }
-        | GraphNode::Fallback { children }
-        | GraphNode::Parallel { children, .. } => {
-            let heading = match node {
-                GraphNode::Sequence { .. } => labels::ROOM_FLOW_SEQUENCE,
-                GraphNode::Selector { .. } => labels::ROOM_FLOW_SELECTOR,
-                GraphNode::Fallback { .. } => labels::ROOM_FLOW_FALLBACK,
-                GraphNode::Parallel { .. } => labels::ROOM_FLOW_PARALLEL,
-                _ => unreachable!(),
-            };
-            view = view.child(heading);
-            for (index, child) in children.iter().enumerate() {
-                if index > 0 && matches!(node, GraphNode::Sequence { .. }) {
-                    view = view.child(
-                        div()
-                            .ml_4()
-                            .h_4()
-                            .border_l_1()
-                            .border_color(cx.theme().border),
-                    );
-                }
-                view = view.child(graph_view(child, cx));
-            }
-            view
-        }
     }
 }
 
 fn payload_summary(value: &RoomPayload, data: &WorkshopData, cx: &mut Context<WorkshopPage>) -> Div {
     let summary = div().flex().flex_col().gap_2();
     match value {
+        // Each phase on the shared stage line, its flow ending in its gate.
         RoomPayload::Stages(payload) => {
             let mut summary = summary.child(theme::section_heading(payload_name(value, data)));
-            for stage in &payload.stages {
-                summary = summary
-                    .child(graph_view(&stage.child.graph.root, cx))
-                    .child(
-                        div()
-                            .flex()
-                            .justify_center()
-                            .child(div().h_4().border_l_1().border_color(cx.theme().border)),
-                    )
-                    .child(
-                        div().flex().justify_center().child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .rounded_full()
-                                .border_1()
-                                .border_color(cx.theme().border)
-                                .px_3()
-                                .py_2()
-                                .child(
-                                    Icon::default()
-                                        .path("icons/diamond.svg")
-                                        .with_size(px(16.0))
-                                        .text_color(cx.theme().primary),
-                                )
-                                .child(match &stage.gate {
-                                    GatePolicySelection::UserOpen => labels::ROOM_GATE_USER,
-                                    GatePolicySelection::Quorum { .. } => labels::ROOM_GATE_QUORUM,
-                                }),
-                        ),
-                    );
+            for (index, stage) in payload.stages.iter().enumerate() {
+                summary = summary.child(
+                    div()
+                        .id(("payload-stage", index))
+                        .child(super::stages_room::stage_diagram(
+                            &stage.child.graph.root,
+                            &stage.gate,
+                            cx,
+                        )),
+                );
             }
             summary
         }
         RoomPayload::Tasks(payload) => summary
             .child(theme::section_heading(payload.name.clone()))
-            .child(graph_view(&payload.definition.graph.root, cx)),
+            .child(super::stages_room::stage_graph(&payload.definition.graph.root, cx)),
         RoomPayload::Build(payload) => summary.child(theme::section_heading(payload.name.clone())),
-        RoomPayload::Publication(payload) => {
-            let mut path = summary
-                .child(theme::section_heading(payload.destination.clone()))
-                .child(
-                    div()
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .p_3()
-                        .child(labels::ROOM_PROVIDER)
-                        .child(div().child(payload.provider.clone())),
-                )
-                .child(
-                    div()
-                        .ml_4()
-                        .h_4()
-                        .border_l_1()
-                        .border_color(cx.theme().border),
-                );
-            if let Some(action) = payload
-                .settings
-                .get("action")
-                .and_then(serde_json::Value::as_str)
-            {
-                path = path
-                    .child(
-                        div()
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .p_3()
-                            .child(labels::ROOM_PUBLICATION_ACTION)
-                            .child(div().child(action.to_owned())),
-                    )
-                    .child(
-                        div()
-                            .ml_4()
-                            .h_4()
-                            .border_l_1()
-                            .border_color(cx.theme().border),
-                    );
-            }
-            path.child(
-                div()
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .p_3()
-                    .child(labels::ROOM_DESTINATION)
-                    .child(div().child(payload.destination.clone())),
-            )
-        }
         RoomPayload::Terrain(payload) => summary
             .child(theme::ticket_heading(labels::ROOM_MACHINE))
             .child(

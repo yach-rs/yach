@@ -5,9 +5,10 @@ use chrono::DateTime;
 use gif::{ColorOutput, DecodeOptions};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Context, Div, IntoElement, ParentElement as _, PathPromptOptions, Render, RenderImage,
-    SharedString, Styled as _, Task, Window, div, img, px,
+    AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
+    RenderImage, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, img, px,
 };
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, button::ButtonVariants as _};
 use image::{DynamicImage, Frame, ImageDecoder as _, ImageFormat, ImageReader, Limits};
 
@@ -395,20 +396,12 @@ fn webp_u24(bytes: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from(value[0]) | (u32::from(value[1]) << 8) | (u32::from(value[2]) << 16))
 }
 
-fn check_items(readiness: &ProjectCanvasReadiness) -> [(&ProjectCanvasAvailability, &'static str); 5] {
+fn check_items(readiness: &ProjectCanvasReadiness) -> [(&ProjectCanvasAvailability, &'static str); 4] {
     [
         (&readiness.project_root, labels::CHECK_PROJECT_ROOT),
         (&readiness.comparison_base, labels::CHECK_COMPARISON_BASE),
         (&readiness.machine, labels::CHECK_MACHINE),
         (&readiness.network, labels::CHECK_NETWORK),
-        (
-            &readiness.pusher,
-            if matches!(readiness.pusher, ProjectCanvasAvailability::NotChosen) {
-                labels::CHECK_NO_PUBLISHER
-            } else {
-                labels::CHECK_PUBLISHER_UNAVAILABLE
-            },
-        ),
     ]
 }
 
@@ -428,42 +421,29 @@ fn checks_value(checks: Option<&ProjectChecksRead>, cx: &Context<Masthead>) -> D
             || labels::checks_pass(passed),
             |(_, name)| labels::checks_failing(passed, name),
         );
-    let marks = items.into_iter().fold(
-        div().flex().items_center().gap(px(4.0)).mr(px(10.0)),
-        |row, (state, _)| {
-            let mark = if matches!(state, ProjectCanvasAvailability::Available) {
-                MarkState::Landed
-            } else {
-                MarkState::Warning
+    let marks = div()
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .mr(px(10.0))
+        .children(items.into_iter().enumerate().map(|(index, (state, name))| {
+            let mark = match state {
+                ProjectCanvasAvailability::Available => MarkState::Landed,
+                ProjectCanvasAvailability::Invalid => MarkState::Warning,
+                ProjectCanvasAvailability::NotChosen | ProjectCanvasAvailability::Unavailable => MarkState::Unavailable,
             };
-            row.child(mark.mark(cx).size(px(8.0)).rounded_full())
-        },
-    );
+            let label = labels::check_status(name, state);
+            let tip = label.clone();
+            mark.mark(cx)
+                .id(("project-check", index))
+                .size(px(8.0))
+                .rounded_full()
+                .focusable()
+                .tab_stop(true)
+                .aria_label(label)
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        }));
     div().flex().items_center().child(marks).child(summary)
-}
-
-fn publishers(checks: Option<&ProjectChecksRead>, cx: &Context<Masthead>) -> Div {
-    let Some(checks) = checks else {
-        return div().child(labels::FIGURE_UNAVAILABLE);
-    };
-    if matches!(
-        checks.pushers.status,
-        ProjectCanvasAvailability::Unavailable | ProjectCanvasAvailability::Invalid
-    ) {
-        return div().child(labels::FIGURE_UNAVAILABLE);
-    }
-    if checks.pushers.profiles.is_empty() {
-        return div()
-            .text_color(cx.theme().muted_foreground)
-            .child(labels::NOWHERE_YET);
-    }
-    let names: Vec<_> = checks
-        .pushers
-        .profiles
-        .iter()
-        .map(|profile| profile.name.as_str())
-        .collect();
-    div().child(mono_text(labels::publisher_list(&names)))
 }
 
 /// The project's next scheduled routine and when it fires, as the masthead and project panel show it.
@@ -697,12 +677,6 @@ impl Render for Masthead {
                     .child(figure(
                         labels::CHECKS_ON_THIS_MACHINE,
                         checks_value(self.checks.as_ref(), cx),
-                        true,
-                        cx,
-                    ))
-                    .child(figure(
-                        labels::PUBLISHES_TO,
-                        publishers(self.checks.as_ref(), cx),
                         true,
                         cx,
                     ))

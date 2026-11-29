@@ -1,7 +1,8 @@
-use gpui::{AnyElement, App, Context, IntoElement, ParentElement as _, ScrollHandle, Styled as _, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, IntoElement, ParentElement as _, ScrollHandle, SharedString, Styled as _, div, prelude::*, px,
+};
 use gpui_kit::component::ActiveTheme as _;
 
-use crate::application::theme::mono_text;
 use crate::labels::tickets_ui as labels;
 use hades::gate::{DecisionKind, DecisionSigner, GateEvaluation, GatePolicySelection};
 use hades::project::canvas::{CanvasSelection, CanvasSelectionKind};
@@ -9,7 +10,8 @@ use hades::ticket::{EntryStatus, FinishedStage, GateReadView, SequenceDefinition
 use {
     crate::components::marks::MarkSize, crate::components::marks::MarkState, crate::components::marks::flow_mark_state,
     crate::components::marks::gate_mark, crate::components::marks::gate_mark_state,
-    crate::components::marks::stage_pill,
+    crate::components::marks::line_gate, crate::components::marks::line_join, crate::components::marks::line_mark,
+    crate::components::marks::line_point, crate::components::marks::stage_line, crate::components::marks::stage_pill,
 };
 
 use super::page::TicketPage;
@@ -124,23 +126,13 @@ fn gate_state(gate: Option<&GateReadView>, flow: &str) -> (String, MarkState) {
     let quorum = gate.is_some_and(|gate| matches!(gate.rule, GatePolicySelection::Quorum { .. }));
     let text = match gate.and_then(|gate| gate.state) {
         Some(GateEvaluation::WaitingForWork) => labels::waiting_on(flow),
-        Some(GateEvaluation::WaitingForApproval) if quorum => labels::REVIEW_BLOCKED.to_owned(),
+        Some(GateEvaluation::WaitingForApproval) if quorum => labels::WAITING_FOR_REVIEWERS.to_owned(),
         Some(GateEvaluation::WaitingForApproval) => labels::APPROVAL_DUE.to_owned(),
         Some(GateEvaluation::Blocked) => labels::REVIEW_BLOCKED.to_owned(),
         Some(GateEvaluation::Open) => labels::GATE_OPENED.to_owned(),
         None => labels::UPCOMING.to_owned(),
     };
     (text, state)
-}
-
-/// Text in the role colour of `state`.
-fn tone_text(state: MarkState, cx: &App) -> gpui::Div {
-    div().text_color(state.color(cx))
-}
-
-/// A gate whose move is yours keeps its colour on the border and caption.
-fn your_move(state: MarkState) -> bool {
-    matches!(state, MarkState::ApprovalDue | MarkState::DecisionDue)
 }
 
 /// Clicking a point selects it; clicking the selected point again returns to the whole ticket.
@@ -153,22 +145,30 @@ fn toggle(
     (selected != Some(&next)).then_some(next)
 }
 
-/// Render the durable ordered stage shape: each (flow, gate) pair in a numbered bracket, publication as an end mark.
+/// The selected stage's status word, for the stage heading's `stage N of M · passed` line.
+pub(crate) fn stage_status(detail: &TicketDetail, stage_number: u32) -> Option<&'static str> {
+    let index = detail
+        .view
+        .ticket
+        .entries
+        .iter()
+        .position(|entry| entry.stage_number == stage_number)?;
+    let entry = &detail.view.ticket.entries[index];
+    let gate = detail.view.gates.get(index).and_then(Option::as_ref);
+    Some(flow_state(&entry.status, gate).0)
+}
+
+/// The ticket's stages on one line, in the same marks the ticket rows draw: each flow pill joined to its gate
+/// diamond, publication as its end mark. Every point is selectable; the current flow says "You are here" under it,
+/// and each point's hover carries its status.
 pub(crate) fn render(
     detail: &TicketDetail,
     selected: Option<&CanvasSelection>,
     scroll: &ScrollHandle,
+    size: MarkSize,
     cx: &mut Context<TicketPage>,
 ) -> impl IntoElement + use<> {
-    let mut strip = div()
-        .id("ticket-stage-scroll")
-        .w_full()
-        .min_w_0()
-        .overflow_x_scroll()
-        .track_scroll(scroll)
-        .flex()
-        .items_center()
-        .gap_0();
+    let mut strip = stage_line("ticket-stage-scroll").track_scroll(scroll);
     let entries = &detail.view.ticket.entries;
     for (index, entry) in entries.iter().enumerate() {
         let number = entry.stage_number as usize;
@@ -176,187 +176,47 @@ pub(crate) fn render(
         let gate = detail.view.gates.get(index).and_then(Option::as_ref);
         let current = detail.view.ticket.current_stage as usize == number;
         if index > 0 {
-            let reached = !matches!(entries[index - 1].status, EntryStatus::Upcoming);
-            strip = strip.child(track(48.0, reached, cx));
+            strip = strip.child(line_join(
+                !matches!(entries[index - 1].status, EntryStatus::Upcoming),
+                size,
+                cx,
+            ));
         }
         let (status, state) = flow_state(&entry.status, gate);
         let is_selected =
             |kind| selected.is_some_and(|selection| selection.stage_number == number && selection.kind == kind);
-        let flow_selected = is_selected(CanvasSelectionKind::Flow);
-        let flow = flow_pill(
-            FlowPoint {
-                number,
-                name: name.clone(),
-                status,
-                state,
-                current,
-                is_selected: flow_selected,
-                next: toggle(selected, number, CanvasSelectionKind::Flow),
-            },
-            cx,
-        );
-        if matches!(entry.definition, SequenceDefinition::Stage { .. }) {
-            let (gate_status, gate_state) = gate_state(gate, &name);
-            let gate_pill = gate_pill(
-                number,
-                gate_status,
-                gate_state,
-                is_selected(CanvasSelectionKind::Gate),
-                selected,
-                cx,
-            );
-            let pair = div()
-                .flex()
-                .items_start()
-                .gap_0()
-                .child(flow)
-                .child(track(32.0, !matches!(entry.status, EntryStatus::Upcoming), cx))
-                .child(gate_pill);
-            strip = strip.child(bracket(number, pair, current, cx));
+        let publication = !matches!(entry.definition, SequenceDefinition::Stage { .. });
+        let pill_name = if publication {
+            labels::PUBLISH_MARK
         } else {
-            strip = strip.child(publication_mark(status, state, cx));
+            name.as_str()
+        };
+        let next = toggle(selected, number, CanvasSelectionKind::Flow);
+        let flow = line_mark(
+            ("ticket-flow", number),
+            stage_pill(pill_name, state, size, cx),
+            status,
+            is_selected(CanvasSelectionKind::Flow),
+            cx,
+        )
+        .on_click(cx.listener(move |page, _, _, cx| page.select(next.clone(), cx)));
+        let here = current.then(|| (SharedString::from(labels::YOU_ARE_HERE), state));
+        strip = strip.child(line_point(flow, here, cx));
+        if !publication {
+            let (gate_status, gate_state) = gate_state(gate, &name);
+            let next = toggle(selected, number, CanvasSelectionKind::Gate);
+            let diamond = line_mark(
+                ("ticket-gate", number),
+                line_gate(gate_state, size, cx),
+                gate_status,
+                is_selected(CanvasSelectionKind::Gate),
+                cx,
+            )
+            .on_click(cx.listener(move |page, _, _, cx| page.select(next.clone(), cx)));
+            strip = strip
+                .child(line_join(!matches!(entry.status, EntryStatus::Upcoming), size, cx))
+                .child(line_point(diamond, None, cx));
         }
     }
     strip
-}
-
-/// A numbered outline around one (flow, gate) pair; the current pair's outline takes the active colour.
-fn bracket(number: usize, pair: impl IntoElement, current: bool, cx: &App) -> impl IntoElement {
-    let theme = cx.theme();
-    let edge = if current {
-        MarkState::Running.color(cx)
-    } else {
-        theme.border
-    };
-    div()
-        .flex_shrink_0()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .px(px(12.0))
-        .pt(px(4.0))
-        .pb(px(8.0))
-        .rounded(px(6.0))
-        .border_1()
-        .border_color(edge)
-        .child(
-            div()
-                .text_size(px(12.0))
-                .text_color(theme.muted_foreground)
-                .child(number.to_string()),
-        )
-        .child(pair)
-}
-
-/// One flow's facts as the map draws them.
-struct FlowPoint {
-    number: usize,
-    name: String,
-    status: &'static str,
-    state: MarkState,
-    current: bool,
-    is_selected: bool,
-    next: Option<CanvasSelection>,
-}
-
-/// The shared full-size flow pill, selectable, with its status caption.
-fn flow_pill(point_facts: FlowPoint, cx: &mut Context<TicketPage>) -> impl IntoElement + use<> {
-    let FlowPoint {
-        number,
-        name,
-        status,
-        state,
-        current,
-        is_selected,
-        next,
-    } = point_facts;
-    let primary = cx.theme().primary;
-    let pill = stage_pill(&name, state, MarkSize::Full, cx)
-        .id(("ticket-flow", number))
-        .cursor_pointer()
-        .when(is_selected, |pill| pill.border_2().border_color(primary))
-        .on_click(cx.listener(move |page, _, _, cx| page.select(next.clone(), cx)));
-    let caption = if current {
-        labels::here(status)
-    } else {
-        status.to_owned()
-    };
-    point(
-        pill,
-        caption_text(caption, if current { state } else { MarkState::Waiting }, cx),
-    )
-}
-
-/// The shared full-size gate mark, selectable; its caption says whose move it is.
-fn gate_pill(
-    number: usize,
-    status: String,
-    state: MarkState,
-    is_selected: bool,
-    selected: Option<&CanvasSelection>,
-    cx: &mut Context<TicketPage>,
-) -> impl IntoElement + use<> {
-    let primary = cx.theme().primary;
-    let next = toggle(selected, number, CanvasSelectionKind::Gate);
-    let pill = gate_mark(state, MarkSize::Full, cx)
-        .id(("ticket-gate", number))
-        .cursor_pointer()
-        .when(is_selected, |pill| pill.border_2().border_color(primary))
-        .on_click(cx.listener(move |page, _, _, cx| page.select(next.clone(), cx)));
-    let caption_state = if your_move(state) { state } else { MarkState::Waiting };
-    point(pill, caption_text(status, caption_state, cx))
-}
-
-/// The publication: a distinct `publish ↗` end mark with an end bar, no gate after it.
-fn publication_mark(status: &'static str, state: MarkState, cx: &App) -> impl IntoElement {
-    let theme = cx.theme();
-    let mark = div()
-        .flex()
-        .items_center()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .px(px(16.0))
-                .py(px(4.0))
-                .rounded_full()
-                .border_1()
-                .border_color(state.color(cx))
-                .child(mono_text(labels::PUBLISH_MARK)),
-        )
-        .child(div().w(px(12.0)).h(px(1.0)).bg(theme.border))
-        .child(div().w(px(2.0)).h(px(20.0)).bg(theme.foreground));
-    point(mark, caption_text(status.to_owned(), state, cx))
-}
-
-/// One point on the map: its control on the track, with a caption below.
-fn point(control: impl IntoElement, caption: gpui::Div) -> gpui::Div {
-    div()
-        .flex_shrink_0()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap_1()
-        .child(control)
-        .child(caption)
-}
-
-fn caption_text(text: String, state: MarkState, cx: &App) -> gpui::Div {
-    tone_text(state, cx).text_size(px(12.0)).child(text)
-}
-
-/// The straight track joining two points, drawn in the active colour once work has reached it.
-fn track(width: f32, reached: bool, cx: &App) -> impl IntoElement {
-    let theme = cx.theme();
-    div()
-        .flex_shrink_0()
-        .mt(px(14.0))
-        .w(px(width))
-        .h(px(1.0))
-        .bg(if reached {
-            MarkState::Running.color(cx)
-        } else {
-            theme.border
-        })
 }

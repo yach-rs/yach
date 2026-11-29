@@ -4,11 +4,10 @@
 //! typed and carry no formatted detail, so no secret material can reach a message.
 
 use argon2::{Algorithm, Argon2, Params, Version};
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::fido::FidoCredentialMetadata;
@@ -22,75 +21,6 @@ const TAG_LENGTH: usize = 16;
 const ARGON2_MEMORY_COST_KIB: u32 = 19_456;
 const ARGON2_TIME_COST: u32 = 2;
 const ARGON2_PARALLELISM: u32 = 1;
-const CREDENTIAL_KEY_CONTEXT: &str = "yach enclave credential payload key v1";
-
-/// Authenticated credential ciphertext for one root generation.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct CredentialBlob {
-    pub(super) version: u8,
-    pub(super) public_key: [u8; 32],
-    pub(super) nonce: [u8; NONCE_LENGTH],
-    pub(super) ciphertext: Vec<u8>,
-}
-
-/// Encrypts arbitrary credential bytes under a root-derived key and binds identity and generation.
-pub(super) fn encrypt_credential(
-    seed: &[u8; ROOT_SEED_LENGTH],
-    id: Uuid,
-    public_key: [u8; 32],
-    plaintext: &[u8],
-) -> Result<CredentialBlob, CryptoError> {
-    let key = Zeroizing::new(blake3::derive_key(CREDENTIAL_KEY_CONTEXT, seed));
-    let cipher = ChaCha20Poly1305::new((&*key).into());
-    let mut nonce = [0; NONCE_LENGTH];
-    getrandom::fill(&mut nonce).map_err(|_| CryptoError::Entropy)?;
-    let mut aad = [0; 48];
-    aad[..16].copy_from_slice(id.as_bytes());
-    aad[16..].copy_from_slice(&public_key);
-    let ciphertext = cipher
-        .encrypt(
-            (&nonce).into(),
-            Payload {
-                msg: plaintext,
-                aad: &aad,
-            },
-        )
-        .map_err(|_| CryptoError::Encryption)?;
-    Ok(CredentialBlob {
-        version: 1,
-        public_key,
-        nonce,
-        ciphertext,
-    })
-}
-
-/// Authenticates and decrypts one credential generation into zeroizing memory.
-pub(super) fn decrypt_credential(
-    seed: &[u8; ROOT_SEED_LENGTH],
-    id: Uuid,
-    public_key: [u8; 32],
-    blob: &CredentialBlob,
-) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
-    if blob.version != 1 || blob.public_key != public_key || blob.ciphertext.len() < TAG_LENGTH {
-        return Err(CryptoError::MalformedBlob);
-    }
-    let key = Zeroizing::new(blake3::derive_key(CREDENTIAL_KEY_CONTEXT, seed));
-    let cipher = ChaCha20Poly1305::new((&*key).into());
-    let mut aad = [0; 48];
-    aad[..16].copy_from_slice(id.as_bytes());
-    aad[16..].copy_from_slice(&public_key);
-    cipher
-        .decrypt(
-            (&blob.nonce).into(),
-            Payload {
-                msg: &blob.ciphertext,
-                aad: &aad,
-            },
-        )
-        .map(Zeroizing::new)
-        .map_err(|_| CryptoError::Decryption)
-}
-
 /// Typed failure of root wrapping. Carries no secret bytes and no formatted detail.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub(super) enum CryptoError {
@@ -284,22 +214,6 @@ fn cipher_from_secret(unlock_secret: &[u8], kdf: &KeyDerivationParams) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn credential_ciphertext_binds_id_generation_and_rejects_tampering() {
-        let seed = root_seed();
-        let id = Uuid::new_v4();
-        let generation = [4; 32];
-        let mut blob = encrypt_credential(&seed, id, generation, b"credential").unwrap();
-        assert_eq!(
-            &**decrypt_credential(&seed, id, generation, &blob).unwrap(),
-            b"credential"
-        );
-        assert!(decrypt_credential(&seed, Uuid::new_v4(), generation, &blob).is_err());
-        assert!(decrypt_credential(&seed, id, [5; 32], &blob).is_err());
-        blob.ciphertext[0] ^= 1;
-        assert!(decrypt_credential(&seed, id, generation, &blob).is_err());
-    }
 
     const UNLOCK_SECRET: &[u8] = b"correct horse battery staple";
 

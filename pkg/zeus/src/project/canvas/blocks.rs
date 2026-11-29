@@ -192,7 +192,7 @@ pub(super) fn render_block(
         CanvasBlock::CommitList { commits } => {
             let mut list = div().flex().flex_col().gap_1();
             for commit in commits {
-                let mut row = div().flex().gap_2().child(commit.id);
+                let mut row = div().flex().flex_wrap().gap_2().child(mono_text(commit.id));
                 if let Some(summary) = commit.summary {
                     row = row.child(summary);
                 }

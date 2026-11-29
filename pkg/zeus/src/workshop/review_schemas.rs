@@ -1,14 +1,12 @@
 use gpui::{
-    AppContext as _, Context, Div, ElementId, Entity, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, rems,
+    App, AppContext as _, Context, Div, ElementId, Entity, IntoElement, ParentElement as _, Render, SharedString,
+    Styled as _, Subscription, Window, div,
 };
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, button::ButtonVariants as _,
-};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, switch::Switch};
 use hades::reviews::{
-    ListReviewSchemasInput, ReviewField, ReviewFieldKind, ReviewSchema, ReviewSchemaId, SaveReviewSchemaInput,
-    dispatch_list_review_schemas, dispatch_save_review_schema,
+    DeleteReviewSchemaInput, ListReviewSchemasInput, ReviewField, ReviewFieldKind, ReviewSchema, ReviewSchemaId,
+    SaveReviewSchemaInput, dispatch_delete_review_schema, dispatch_list_review_schemas, dispatch_save_review_schema,
 };
 use hades::tasks::{ListTaskSchemasInput, TaskSchema, TaskSchemaId, dispatch_list_task_schemas};
 use hermes::GlobalUnit;
@@ -107,6 +105,19 @@ impl ReviewSchemas {
         .detach();
     }
 
+    /// Opens the schema, unless it is already open with its edits, and puts the cursor in its name.
+    fn rename(&mut self, schema: ReviewSchema, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        if self.editor.as_ref().and_then(|editor| editor.id) != Some(schema.id) {
+            self.edit(Some(schema), window, cx);
+        }
+        if let Some(editor) = &self.editor {
+            library::focus_name(&editor.name, window, cx);
+        }
+    }
+
     fn edit(&mut self, schema: Option<ReviewSchema>, window: &mut Window, cx: &mut Context<Self>) {
         let allow_parent = schema.as_ref().is_some_and(|schema| schema.allow_parent);
         let (id, name, fields, task_schema) = schema
@@ -180,6 +191,38 @@ impl ReviewSchemas {
         .detach();
     }
 
+    /// Removes a schema; an open editor for it closes. Reviews already opened keep their snapshot.
+    fn remove(&mut self, schema_id: ReviewSchemaId, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        self.saving = true;
+        self.error = None;
+        cx.notify();
+        let requests = self.domains.requests.clone();
+        let task = self.domains.runtime.spawn(async move {
+            dispatch_delete_review_schema(&requests, DeleteReviewSchemaInput { schema_id }).await
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |view, cx| {
+                view.saving = false;
+                match result {
+                    Ok(Ok(_)) => {
+                        if view.editor.as_ref().and_then(|editor| editor.id) == Some(schema_id) {
+                            view.editor = None;
+                        }
+                        view.refresh(cx);
+                    }
+                    Ok(Err(error)) => view.error = Some(error.to_string()),
+                    Err(_) => view.error = Some(labels::REVIEW_SCHEMAS_FAILED.to_owned()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn fields(&self, editor: &Editor, cx: &mut Context<Self>) -> Div {
         let mut fields = div()
             .flex()
@@ -190,82 +233,59 @@ impl ReviewSchemas {
             fields = fields.child(library::list_note(labels::TASK_NO_FIELDS, cx));
         }
         for (index, (name, required, kind)) in editor.fields.iter().enumerate() {
-            let choices = [
+            let kinds = [
                 ReviewFieldKind::Text,
                 ReviewFieldKind::Severity,
                 ReviewFieldKind::Locations,
                 ReviewFieldKind::Reviewer,
-            ]
-            .into_iter()
-            .enumerate()
-            .map(|(position, choice)| {
-                Button::new(("review-field-kind", index * 4 + position))
-                    .small()
-                    .outline()
-                    .label(labels::review_field_kind(choice))
-                    .selected(*kind == choice)
-                    .disabled(self.saving)
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        if let Some((_, _, kind)) = view
-                            .editor
-                            .as_mut()
-                            .and_then(|editor| editor.fields.get_mut(index))
-                        {
-                            *kind = choice;
-                        }
-                        cx.notify();
-                    }))
-            });
-            fields = fields.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(name).disabled(self.saving).w_full()),
-                    )
-                    .child(div().flex().flex_wrap().gap_1().children(choices))
-                    .child(
-                        Button::new(("review-field-required", index))
-                            .small()
-                            .outline()
-                            .label(labels::TASK_REQUIRED)
-                            .selected(*required || *kind == ReviewFieldKind::Reviewer)
-                            .disabled(self.saving || *kind == ReviewFieldKind::Reviewer)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                if let Some((_, required, _)) = view
-                                    .editor
-                                    .as_mut()
-                                    .and_then(|editor| editor.fields.get_mut(index))
-                                {
-                                    *required = !*required;
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new(("review-field-remove", index))
-                            .small()
-                            .ghost()
-                            .label(labels::REVIEW_SCHEMA_REMOVE_FIELD)
-                            .disabled(self.saving)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                if let Some(editor) = &mut view.editor
-                                    && index < editor.fields.len()
-                                {
-                                    editor.fields.remove(index);
-                                }
-                                cx.notify();
-                            })),
-                    ),
+            ];
+            let choice = library::segmented(
+                ("review-field-kind", index),
+                kinds.map(|kind| SharedString::from(labels::review_field_kind(kind))),
+                kinds.iter().position(|choice| choice == kind),
+                self.saving,
+                cx.listener(move |view, chosen: &usize, _, cx| {
+                    if let Some((_, _, kind)) = view
+                        .editor
+                        .as_mut()
+                        .and_then(|editor| editor.fields.get_mut(index))
+                    {
+                        *kind = kinds[*chosen];
+                    }
+                    cx.notify();
+                }),
             );
+            let required = Switch::new(("review-field-required", index))
+                .label(labels::TASK_REQUIRED)
+                .checked(*required || *kind == ReviewFieldKind::Reviewer)
+                .disabled(self.saving || *kind == ReviewFieldKind::Reviewer)
+                .on_change(cx.listener(move |view, on: &bool, _, cx| {
+                    if let Some((_, required, _)) = view
+                        .editor
+                        .as_mut()
+                        .and_then(|editor| editor.fields.get_mut(index))
+                    {
+                        *required = *on;
+                    }
+                    cx.notify();
+                }));
+            let remove = library::remove_button(("review-field-remove", index))
+                .disabled(self.saving)
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    if let Some(editor) = &mut view.editor
+                        && index < editor.fields.len()
+                    {
+                        editor.fields.remove(index);
+                    }
+                    cx.notify();
+                }));
+            fields = fields.child(library::field_row(
+                Input::new(name).disabled(self.saving).w_full(),
+                choice,
+                required,
+                remove,
+                cx,
+            ));
         }
         let add = Button::new("review-field-add")
             .small()
@@ -279,74 +299,77 @@ impl ReviewSchemas {
                 }
                 cx.notify();
             }));
-        library::section(labels::TASK_FIELDS, Some(div().child(add)), fields)
+        library::section(labels::TASK_FIELDS, Some(div().child(add)), fields, cx)
     }
 
     fn remediation(&self, editor: &Editor, cx: &mut Context<Self>) -> Div {
-        let options = std::iter::once((None, labels::REVIEW_NO_TASK_SCHEMA)).chain(
+        let ids: Vec<Option<TaskSchemaId>> = std::iter::once(None)
+            .chain(self.task_schemas.iter().map(|schema| Some(schema.id)))
+            .collect();
+        let names = std::iter::once(SharedString::from(labels::REVIEW_NO_TASK_SCHEMA)).chain(
             self.task_schemas
                 .iter()
-                .map(|schema| (Some(schema.id), schema.name.as_str())),
+                .map(|schema| SharedString::from(schema.name.clone())),
         );
-        let mut choices = div().flex().flex_wrap().gap_2();
-        for (index, (id, name)) in options.enumerate() {
-            choices = choices.child(
-                Button::new(("review-task-schema", index))
-                    .small()
-                    .outline()
-                    .label(name.to_owned())
-                    .selected(editor.task_schema == id)
-                    .disabled(self.saving)
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        if let Some(editor) = &mut view.editor {
-                            editor.task_schema = id;
-                        }
-                        cx.notify();
-                    })),
-            );
-        }
-        library::section(labels::REVIEW_TASK_SCHEMA, None, choices)
+        let current = ids.iter().position(|id| *id == editor.task_schema);
+        let choice = library::segmented(
+            "review-task-schema",
+            names,
+            current,
+            self.saving,
+            cx.listener(move |view, chosen: &usize, _, cx| {
+                if let Some(editor) = &mut view.editor {
+                    editor.task_schema = ids.get(*chosen).copied().flatten();
+                }
+                cx.notify();
+            }),
+        );
+        library::section(labels::REVIEW_TASK_SCHEMA, None::<Div>, div().child(choice), cx)
     }
 
-    fn editor(&self, editor: &Editor, cx: &mut Context<Self>) -> Div {
-        let name = editor.name.read(cx).value().trim().to_owned();
-        let title = if name.is_empty() {
-            labels::NEW_REVIEW_SCHEMA.to_owned()
-        } else {
-            name
-        };
-        let fields = div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(library::heading(title, None))
-            .child(library::field(
-                labels::TEAM_NAME,
-                div()
-                    .max_w(rems(28.0))
-                    .child(Input::new(&editor.name).disabled(self.saving).w_full()),
-                cx,
-            ))
-            .child(
-                div().child(
-                    Button::new("review-schema-allow-parent")
-                        .outline()
-                        .small()
-                        .label(labels::REVIEW_SCHEMA_ALLOW_PARENT)
-                        .selected(editor.allow_parent)
-                        .disabled(self.saving)
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            if let Some(editor) = &mut view.editor {
-                                editor.allow_parent = !editor.allow_parent;
-                            }
-                            cx.notify();
-                        })),
-                ),
-            )
+    fn editor(
+        &self,
+        editor: &Editor,
+        actions: Option<library::ItemActions>,
+        cx: &mut Context<Self>,
+    ) -> library::Detail {
+        let saved = editor.id.and_then(|id| {
+            self.catalog
+                .as_ref()?
+                .iter()
+                .find(|schema| schema.id == id)
+                .cloned()
+        });
+        let icon = schema_icon();
+        let defer = Switch::new("review-schema-allow-parent")
+            .label(labels::REVIEW_SCHEMA_ALLOW_PARENT)
+            .checked(editor.allow_parent)
+            .disabled(self.saving)
+            .on_change(cx.listener(|view, on: &bool, _, cx| {
+                if let Some(editor) = &mut view.editor {
+                    editor.allow_parent = *on;
+                }
+                cx.notify();
+            }));
+        let header = match (saved, actions) {
+            (Some(schema), Some(actions)) => {
+                library::DetailHeader::new(icon, schema.name.clone(), labels::REVIEW_SCHEMAS)
+                    .pill(library::pill(
+                        labels::task_schema_meta(schema.fields.len()),
+                        library::PillTone::Grape,
+                        cx,
+                    ))
+                    .actions(actions)
+            }
+            _ => library::DetailHeader::new(icon, labels::NEW_REVIEW_SCHEMA, labels::LIBRARY_NOT_SAVED)
+                .pill(library::pill(labels::LIBRARY_DRAFT, library::PillTone::Yellow, cx)),
+        }
+        .name(&editor.name)
+        .control(defer);
+        let fields = library::panel()
             .child(self.fields(editor, cx))
             .child(self.remediation(editor, cx));
-        let cancel = Button::new("review-schema-cancel")
-            .outline()
+        let cancel = library::cancel_button("review-schema-cancel")
             .label(labels::STAGES_CANCEL)
             .disabled(self.saving)
             .on_click(cx.listener(|view, _, _, cx| {
@@ -354,20 +377,31 @@ impl ReviewSchemas {
                 view.error = None;
                 cx.notify();
             }));
-        let save = Button::new("review-schema-save")
-            .primary()
+        let save = library::save_button("review-schema-save")
             .label(labels::STAGES_SAVE)
             .disabled(self.saving)
             .on_click(cx.listener(|view, _, window, cx| view.save(window, cx)));
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(library::detail("review-schema-fields", fields))
-            .child(library::footer(cx).child(cancel).child(save))
+        library::detail(
+            "review-schema-fields",
+            header,
+            fields,
+            self.footer(library::DetailFooter::new(cancel, save), cx),
+            cx,
+        )
     }
+
+    /// The footer bar, carrying the last error on its left.
+    fn footer(&self, footer: library::DetailFooter, _cx: &App) -> library::DetailFooter {
+        match self.error.clone() {
+            Some(error) => footer.error(error),
+            None => footer,
+        }
+    }
+}
+
+/// A review schema's mark.
+fn schema_icon() -> library::CardIcon {
+    library::CardIcon::Glyph(gpui_kit::component::IconName::FileText)
 }
 
 fn input(
@@ -384,10 +418,17 @@ fn input(
 }
 
 impl ReviewSchemas {
-    fn catalog(&self, cx: &mut Context<Self>) -> Div {
+    /// The catalog's cards, and the open schema's card actions for its header.
+    fn catalog(&self, cx: &mut Context<Self>) -> (Div, Option<library::ItemActions>) {
         let query = self.search.read(cx).value().trim().to_lowercase();
         let mut rows = div().flex().flex_col();
-        let mut cards = library::Cards::default();
+        let tab = super::TABS[super::WorkshopPage::tab_of(super::WorkshopDestination::ReviewSchemas)].0;
+        let mut cards = library::Cards::new(tab, &self.order);
+        cards.drafting(
+            self.editor
+                .as_ref()
+                .is_some_and(|editor| editor.id.is_none()),
+        );
         match &self.catalog {
             Some(schemas) if schemas.is_empty() => {
                 rows = rows.child(library::list_note(labels::REVIEW_SCHEMAS_EMPTY, cx))
@@ -405,21 +446,29 @@ impl ReviewSchemas {
                     let name = schema.name.clone();
                     let selected = self.editor.as_ref().and_then(|editor| editor.id) == Some(schema.id);
                     let schema = schema.clone();
-                    let card = library::marked_card(
+                    let card = library::workshop_card(
                         ElementId::Name(key.clone().into()),
-                        div().truncate().child(name.clone()).into_any_element(),
-                        "",
+                        name.clone(),
+                        labels::REVIEW_SCHEMAS,
                         selected,
-                        Some(library::pill(meta, cx.theme().muted_foreground, cx)),
-                        (library::yach_mark(cx.theme().green), None),
+                        library::pill(meta, library::PillTone::Grape, cx),
+                        (schema_icon(), schema.updated_at.or(schema.last_used_at)),
                         cx,
-                    )
-                    .on_click(cx.listener(move |view, _, window, cx| {
+                    );
+                    let (renamed, view, removed, schema_id) =
+                        (schema.clone(), cx.weak_entity(), cx.weak_entity(), schema.id);
+                    let rename = library::ItemAction::offered(move |window, cx| {
+                        let _ = view.update(cx, |view, cx| view.rename(renamed.clone(), window, cx));
+                    });
+                    let remove = library::ItemAction::offered(move |_, cx| {
+                        let _ = removed.update(cx, |view, cx| view.remove(schema_id, cx));
+                    });
+                    let open = cx.listener(move |view, _, window, cx| {
                         if !view.saving {
                             view.edit(Some(schema.clone()), window, cx);
                         }
-                    }));
-                    cards.push(key, name, card);
+                    });
+                    cards.push(key, name, card, open, library::CardMenu::new(rename, remove));
                 }
                 if !found {
                     rows = rows.child(library::list_note(labels::LIBRARY_NO_MATCHES, cx));
@@ -436,12 +485,13 @@ impl ReviewSchemas {
                 ))
             }
         }
-        cards.render(
-            rows,
-            super::TABS[super::WorkshopPage::tab_of(super::WorkshopDestination::ReviewSchemas)].0,
-            &self.order,
-            cx,
-        )
+        let actions = self
+            .editor
+            .as_ref()
+            .and_then(|editor| editor.id)
+            .and_then(|id| cards.actions(&id.0.to_string()));
+        let rows = cards.render(rows, cx);
+        (rows, actions)
     }
 }
 
@@ -450,23 +500,24 @@ impl Render for ReviewSchemas {
         let create = library::new_button("review-schema-new", labels::NEW_REVIEW_SCHEMA)
             .disabled(self.saving || self.catalog.is_none())
             .on_click(cx.listener(|view, _, window, cx| view.edit(None, window, cx)));
+        let (rows, actions) = self.catalog(cx);
         let sidebar = library::sidebar(
             "review-schemas-rail",
             labels::REVIEW_SCHEMAS,
             create,
             &self.search,
-            self.catalog(cx),
+            rows,
             cx,
         );
-        let mut panel = library::panel().flex_1().min_h_0().min_w_0().children(
-            self.error
-                .clone()
-                .map(|error| div().text_color(cx.theme().danger).child(error)),
-        );
-        panel = match &self.editor {
-            Some(editor) => panel.child(self.editor(editor, cx)),
-            None => panel.child(library::muted(labels::REVIEW_SELECT_SCHEMA, cx)),
+        let detail = match &self.editor {
+            Some(editor) => self.editor(editor, actions, cx),
+            None => library::empty_detail(
+                self.error
+                    .clone()
+                    .unwrap_or_else(|| labels::REVIEW_SELECT_SCHEMA.to_owned()),
+                cx,
+            ),
         };
-        library::frame(sidebar, panel, cx)
+        library::frame(sidebar, detail, cx)
     }
 }

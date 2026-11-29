@@ -4,14 +4,13 @@ mod docs;
 mod search;
 
 use gpui::{
-    AnyElement, App, Context, Div, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    App, AppContext as _, Context, Div, Entity, EventEmitter, IntoElement, ParentElement as _, Render, SharedString,
+    Styled as _, Subscription, Window, div,
 };
 use gpui_kit::component::ActiveTheme as _;
 
 use crate::application::shell::services::DomainServices;
-use crate::application::theme::section_heading;
-use crate::components::{DocsBrowser, InputState};
+use crate::components::{DocsBrowser, InputEvent, InputState};
 use docs::ProjectFigures;
 use hades::project::ProjectVaultSelection;
 use kea::SearchMode;
@@ -39,19 +38,32 @@ pub(super) struct WorkshopContext {
     browser_read_generation: u64,
     browser_search_generation: u64,
     search_input: Option<Entity<InputState>>,
+    vault_filter: Option<(Entity<InputState>, Subscription)>,
+    last_opened: std::collections::BTreeMap<String, i64>,
     search_mode: SearchMode,
     search_results: Option<Vec<VaultSearchResult>>,
     search_generation: u64,
+    /// The Workshop's saved card order, which the vault cards follow.
+    order: Entity<crate::components::library::OrderState>,
+    _order_watch: Subscription,
 }
 
 pub(super) enum WorkshopContextEvent {
     AskResearcher(String),
+    VaultOpened(String),
 }
 impl EventEmitter<WorkshopContextEvent> for WorkshopContext {}
 
 impl WorkshopContext {
-    pub(super) fn new(domains: Option<DomainServices>) -> Self {
+    pub(super) fn new(
+        domains: Option<DomainServices>,
+        order: Entity<crate::components::library::OrderState>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let order_watch = cx.observe(&order, |_, _, cx| cx.notify());
         Self {
+            order,
+            _order_watch: order_watch,
             domains,
             figures: None,
             vault_count: None,
@@ -69,22 +81,19 @@ impl WorkshopContext {
             browser_read_generation: 0,
             browser_search_generation: 0,
             search_input: None,
-            search_mode: SearchMode::Similarity,
+            vault_filter: None,
+            last_opened: Default::default(),
+            search_mode: SearchMode::FullText,
             search_results: None,
             search_generation: 0,
         }
     }
-}
 
-/// A titled group in a Context view: the Workshop's Lora section heading, optional controls on its right.
-pub(super) fn group(title: impl Into<SharedString>, trailing: Option<AnyElement>) -> Div {
-    div()
-        .flex()
-        .items_end()
-        .justify_between()
-        .gap_3()
-        .child(section_heading(title))
-        .children(trailing)
+    pub(super) fn record_opened(&mut self, key: String, at: i64, cx: &mut Context<Self>) {
+        let last = self.last_opened.entry(key).or_insert(at);
+        *last = (*last).max(at);
+        cx.notify();
+    }
 }
 
 /// Quiet supporting text: notes, empty groups and waits.
@@ -104,18 +113,6 @@ pub(super) fn panel(cx: &App) -> Div {
         .border_color(cx.theme().border)
 }
 
-/// One ruled row inside a panel.
-pub(super) fn row(cx: &App) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap_3()
-        .px_3()
-        .py_2()
-        .border_b_1()
-        .border_color(cx.theme().border)
-}
-
 /// An empty panel's single line.
 pub(super) fn empty_row(text: impl Into<SharedString>, cx: &App) -> Div {
     div().px_3().py_2().child(note(text, cx))
@@ -127,34 +124,23 @@ pub(super) fn chips() -> Div {
 }
 
 impl Render for WorkshopContext {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let browsing = self.browser.is_some();
-        let mut view = div().flex().flex_col().h_full().min_h_0();
-        if !browsing {
-            view = view.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .mb_3()
-                    .child(self.render_search_toggle(cx)),
-            );
-            if self.search_input.is_some() {
-                view = view.child(self.render_search(cx));
-            }
+        if !browsing && self.vault_filter.is_none() {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::labels::workshop::LIBRARY_SEARCH));
+            let subscription = cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            });
+            self.vault_filter = Some((input, subscription));
         }
-        let body = self.render_docs(cx);
-        if browsing {
-            return view.child(body.flex().flex_col().flex_1().min_h_0().pb_2());
-        }
-        view.child(
-            div()
-                .id("workshop-context-body")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .pb_4()
-                .child(body),
-        )
+        div()
+            .flex()
+            .flex_col()
+            .h_full()
+            .min_h_0()
+            .pb_2()
+            .child(self.render_docs(cx))
     }
 }

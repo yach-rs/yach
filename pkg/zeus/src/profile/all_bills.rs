@@ -23,13 +23,12 @@ enum AlbumSlot {
     Bill04,
 }
 
-const ALBUM: [AlbumSlot; 9] = [
+const ALBUM: [AlbumSlot; 8] = [
     AlbumSlot::Bill01,
     AlbumSlot::Bill02s,
     AlbumSlot::Bill02r,
     AlbumSlot::Bill02c,
     AlbumSlot::Workshop(0),
-    AlbumSlot::Workshop(2),
     AlbumSlot::Workshop(3),
     AlbumSlot::Workshop(4),
     AlbumSlot::Bill04,
@@ -54,7 +53,6 @@ impl AlbumSlot {
             Self::Bill02r => Some(BillNumber::Bill02r),
             Self::Bill02c => Some(BillNumber::Bill02c),
             Self::Workshop(0) => Some(BillNumber::Bill03Stages),
-            Self::Workshop(2) => Some(BillNumber::Bill03Publication),
             Self::Workshop(3) => Some(BillNumber::Bill03Context),
             Self::Workshop(4) => Some(BillNumber::Bill03Terrain),
             Self::Workshop(_) | Self::Bill04 => None,
@@ -319,8 +317,8 @@ impl AllBills {
         match group {
             RowGroup::First => &ALBUM[0..1],
             RowGroup::Second => &ALBUM[1..4],
-            RowGroup::Workshop => &ALBUM[4..8],
-            RowGroup::Last => &ALBUM[8..9],
+            RowGroup::Workshop => &ALBUM[4..7],
+            RowGroup::Last => &ALBUM[7..8],
         }
     }
 }
@@ -333,21 +331,28 @@ impl Render for AllBills {
         let stamp_size = ((width - lead_size - 140.0) / 4.0).clamp(56.0, 140.0);
         let (count, body) = match &self.state {
             LoadState::Loading => (
-                labels::album_count(0),
-                div().child(labels::ALL_BILLS_LOADING).into_any_element(),
+                None,
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(labels::ALL_BILLS_LOADING)
+                    .into_any_element(),
             ),
             LoadState::Failed => (
-                labels::album_count(0),
+                None,
                 div()
                     .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap_3()
-                    .child(labels::ALL_BILLS_READ_FAILED)
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_color(cx.theme().danger)
+                            .child(labels::ALL_BILLS_READ_FAILED),
+                    )
                     .child(
                         Button::new("all-bills-retry")
                             .label(labels::RETRY)
-                            .ghost()
+                            .outline()
                             .on_click(cx.listener(|view, _, _, cx| view.retry(cx))),
                     )
                     .into_any_element(),
@@ -389,7 +394,7 @@ impl Render for AllBills {
                     })
                     .collect::<Vec<_>>();
                 (
-                    count,
+                    Some(count),
                     div()
                         .flex()
                         .flex_wrap()
@@ -424,7 +429,7 @@ impl Render for AllBills {
                     .border_color(cx.theme().border)
                     .pb_3()
                     .child(theme::page_heading(labels::ALL_BILLS_TITLE))
-                    .child(div().text_color(cx.theme().muted_foreground).child(count)),
+                    .children(count.map(|count| div().text_color(cx.theme().muted_foreground).child(count))),
             )
             .child(div().mt(px(24.0)).child(body))
     }

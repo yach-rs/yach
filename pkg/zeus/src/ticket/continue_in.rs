@@ -5,7 +5,6 @@ use gpui::{
 };
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, Sizable as _,
-    button::ButtonVariants as _,
     input::{Input, InputState},
     popover::Popover,
 };
@@ -383,15 +382,13 @@ fn menu_items(weak: WeakEntity<ContinueIn>, choosing: bool, editor: Entity<Input
         }));
     }
     let choose_weak = weak.clone();
-    menu = menu.child(
-        row("continue-choose", labels::CHOOSE).on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            let _ = choose_weak.update(cx, |view, cx| {
-                view.choosing = !view.choosing;
-                cx.notify();
-            });
-        }),
-    );
+    menu = menu.child(row("continue-choose", labels::CHOOSE).on_click(move |_, _, cx| {
+        cx.stop_propagation();
+        let _ = choose_weak.update(cx, |view, cx| {
+            view.choosing = !view.choosing;
+            cx.notify();
+        });
+    }));
     if choosing {
         menu = menu
             .child(labels::DEFAULT)

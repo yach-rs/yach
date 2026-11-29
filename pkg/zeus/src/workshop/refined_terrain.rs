@@ -7,7 +7,7 @@ use crate::components::project_store::ProjectStore;
 use crate::labels::workshop as labels;
 use hades::enclave::RootStatus;
 use hades::project::ReadDelegationForFlowInput;
-use hades::project::canvas::{ProjectCanvasContext, ProjectCanvasCredentialState};
+use hades::project::canvas::ProjectCanvasContext;
 use hades::ticket::TicketDetail;
 use hermes::{GlobalUnit, StoreChange};
 use tokio::sync::broadcast::error::RecvError;
@@ -365,7 +365,6 @@ impl Render for RefinedTerrain {
                     }
                 }
             }
-            row = row.child(labels::REFINED_CREDENTIALS_UNAVAILABLE);
             nodes = nodes.child(row);
         }
         body = body.child(nodes);
@@ -379,20 +378,7 @@ impl Render for RefinedTerrain {
                 body = body.child(execution.execution_id.to_string());
             }
         }
-        body = body
-            .child(labels::ROOM_TERRAIN_DESTINATIONS_UNAVAILABLE)
-            .child(labels::REFINED_PROJECT_CREDENTIALS);
-        for profile in &data.readiness.pushers.profiles {
-            let credential = match &profile.credential {
-                ProjectCanvasCredentialState::Present => labels::REFINED_CREDENTIAL_PRESENT,
-                ProjectCanvasCredentialState::Missing => labels::REFINED_CREDENTIAL_MISSING,
-                ProjectCanvasCredentialState::NotRequired => labels::REFINED_CREDENTIAL_NOT_REQUIRED,
-            };
-            body = body
-                .child(profile.name.clone())
-                .child(profile.provider.clone())
-                .child(credential);
-        }
+        body = body.child(labels::ROOM_TERRAIN_DESTINATIONS_UNAVAILABLE);
         body
     }
 }

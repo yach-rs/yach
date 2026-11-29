@@ -8,8 +8,10 @@ use tokio::sync::watch;
 
 use crate::application::shell::services::DomainServices;
 use crate::chat::ChatPage;
-use crate::settings::store::AssistantReadingSettings;
+use crate::settings::store::{AssistantReadingSettings, ReadingScope};
 use hermes::DiscussBridge;
+
+type EmbeddedClick = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// A host page's own action in an embedded chat's info bar, drawn like the chat's rail buttons (Manage's
 /// Workspace setup and Execution records).
@@ -17,7 +19,7 @@ use hermes::DiscussBridge;
 pub(crate) struct EmbeddedAction {
     pub(crate) id: &'static str,
     pub(crate) label: &'static str,
-    pub(crate) on_click: Rc<dyn Fn(&mut Window, &mut App)>,
+    pub(crate) on_click: EmbeddedClick,
 }
 
 /// Prepared inputs for a retained chat bound to an existing Discuss session.
@@ -25,6 +27,7 @@ pub(crate) struct EmbeddedAction {
 pub(crate) struct EmbeddedChatInputs {
     pub(crate) bridge: DiscussBridge,
     pub(crate) reading: watch::Receiver<AssistantReadingSettings>,
+    pub(crate) reading_scope: ReadingScope,
 }
 
 impl EmbeddedChatInputs {
@@ -39,7 +42,7 @@ impl EmbeddedChatInputs {
             ChatPage::new_embedded(
                 self.bridge.clone(),
                 domains,
-                self.reading.clone(),
+                (self.reading.clone(), self.reading_scope),
                 id,
                 false,
                 window,

@@ -65,7 +65,7 @@ Replacing a researcher needs a migration that removes the old `workshop_research
 
 ## 7. Permissions
 
-A researcher gets only the permission sets assigned to it. Do not grant implicit pusher or credential access. Publication and placement work reaches publishing and machines only through Workshop operations and the privileged paths they already use.
+A researcher gets only the permission sets assigned to it. Do not grant implicit credential access. Placement work reaches machines only through Workshop operations and the privileged paths they already use.
 
 ## 8. UI surfaces
 

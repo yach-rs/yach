@@ -55,75 +55,6 @@ impl fmt::Debug for SecretString {
     }
 }
 
-/// Username and token, both redacted and zeroized on drop.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct HttpsCredential {
-    pub username: SecretString,
-    pub token: SecretString,
-}
-
-/// A normalized HTTPS origin; paths and user information are not part of the binding.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HttpsOrigin {
-    scheme: String,
-    host: String,
-    port: u16,
-}
-
-impl HttpsOrigin {
-    /// Returns the normalized scheme, host, and explicit port.
-    pub fn as_origin_string(&self) -> String {
-        let mut origin = self.scheme.clone();
-        origin.push_str("://");
-        origin.push_str(&self.host);
-        origin.push(':');
-        origin.push_str(&self.port.to_string());
-        origin
-    }
-
-    pub fn parse(input: &str) -> Result<Self, EnclaveError> {
-        let url = url::Url::parse(input).map_err(|_| EnclaveError::CredentialOriginInvalid)?;
-        if url.scheme() != "https" {
-            return Err(EnclaveError::CredentialOriginInvalid);
-        }
-        Ok(Self {
-            scheme: url.scheme().to_owned(),
-            host: url
-                .host_str()
-                .ok_or(EnclaveError::CredentialOriginInvalid)?
-                .to_owned(),
-            port: url
-                .port_or_known_default()
-                .ok_or(EnclaveError::CredentialOriginInvalid)?,
-        })
-    }
-
-    pub(super) fn is_valid(&self) -> bool {
-        let mut url = String::from("https://");
-        url.push_str(&self.host);
-        url.push(':');
-        url.push_str(&self.port.to_string());
-        Self::parse(&url).is_ok_and(|parsed| parsed == *self) && self.port != 0
-    }
-}
-
-/// Non-secret information shown in the credential inventory.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CredentialMetadata {
-    pub id: Uuid,
-    pub display_name: String,
-    pub(crate) kind: CredentialKind,
-    pub origin: HttpsOrigin,
-    pub(crate) created_at: i64,
-    pub updated_at: i64,
-}
-
-/// Supported credential kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CredentialKind {
-    Https,
-}
-
 /// Explicit disposition of one existing unlock mechanism during root rotation.
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 pub struct RotationDecision {
@@ -252,33 +183,6 @@ pub enum EnclaveError {
     /// Root transitions cannot authorize signatures.
     #[error("Complete the root transition before signing records.")]
     RootSigningTransitionPending,
-    /// The root must be unlocked before credential use.
-    #[error("Unlock the root to use credentials.")]
-    CredentialLocked,
-    /// A root must exist before credential use.
-    #[error("Create a root to use credentials.")]
-    CredentialRootless,
-    /// Plaintext roots cannot protect credentials.
-    #[error("Add a wrapping to the root to use credentials.")]
-    CredentialPlaintext,
-    /// Root transitions block credential access.
-    #[error("Complete the root transition before using credentials.")]
-    CredentialTransitionPending,
-    /// No credential matches the ID.
-    #[error("The credential does not exist.")]
-    CredentialNotFound,
-    /// Inventory cannot be trusted.
-    #[error("The credential inventory is corrupt.")]
-    CredentialInventoryCorrupt,
-    /// Payload cannot be trusted.
-    #[error("The credential payload is missing or corrupt.")]
-    CredentialPayloadCorrupt,
-    /// Request does not match the bound origin.
-    #[error("The requested origin is not permitted for this credential.")]
-    CredentialOriginMismatch,
-    /// URL is not a valid HTTPS origin.
-    #[error("The credential origin must be a valid HTTPS URL.")]
-    CredentialOriginInvalid,
     /// Root creation was requested when a root already exists.
     #[error("A root already exists; creation was refused.")]
     RootAlreadyExists,
@@ -438,15 +342,6 @@ impl EnclaveError {
             Self::RootSigningLocked => "enclave_root_signing_locked",
             Self::RootSigningPlaintext => "enclave_root_signing_plaintext",
             Self::RootSigningTransitionPending => "enclave_root_signing_transition_pending",
-            Self::CredentialLocked => "enclave_credential_locked",
-            Self::CredentialRootless => "enclave_credential_rootless",
-            Self::CredentialPlaintext => "enclave_credential_plaintext",
-            Self::CredentialTransitionPending => "enclave_credential_transition_pending",
-            Self::CredentialNotFound => "enclave_credential_not_found",
-            Self::CredentialInventoryCorrupt => "enclave_credential_inventory_corrupt",
-            Self::CredentialPayloadCorrupt => "enclave_credential_payload_corrupt",
-            Self::CredentialOriginMismatch => "enclave_credential_origin_mismatch",
-            Self::CredentialOriginInvalid => "enclave_credential_origin_invalid",
             Self::RootAlreadyExists => "enclave_root_already_exists",
             Self::RootNotFound => "enclave_root_not_found",
             Self::RootNotLockable => "enclave_root_not_lockable",

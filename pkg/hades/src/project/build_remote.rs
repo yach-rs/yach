@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use aves::auth::MachineIssuerId;
+use aves::bus::RemoteOperationError;
 use aves::flow::FlowExecutionId;
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 use aves::utils::database::connect_database;
@@ -19,7 +20,7 @@ use super::messages::{
 };
 use super::types::{Project, ProjectError};
 use super::workspace::{RootStore, WorkspaceError};
-use crate::ticket::AuthorizeRemoteBuildInput;
+use crate::ticket::{AuthorizeRemoteBuildInput, BuildNameMatch, TicketError};
 use crate::utils::database::open_local_db;
 use crate::workshop::{BuildPayload, ROOM_PAYLOAD_VERSION, validate_build};
 
@@ -88,6 +89,7 @@ impl Actor {
                         delegation_id,
                         execution_id,
                         build_id,
+                        build_name,
                     } => {
                         let local = dispatch_read_machine_status(&context, ReadMachineStatusInput {})
                             .await
@@ -126,10 +128,19 @@ impl Actor {
                                     delegation_id,
                                     execution_id,
                                     build_id,
+                                    build_name,
                                 },
                             )
                             .await
-                            .map_err(|error| ProjectError::RemoteBuildTransport(Box::new(error)))?;
+                            .map_err(build_authorization_error)?;
+                        let resolved_id = match (build_id, output.build_id) {
+                            (Some(requested), Some(resolved)) if requested != resolved => {
+                                return Err(ProjectError::TaskDataInvalid);
+                            }
+                            (requested, resolved) => resolved
+                                .or(requested)
+                                .ok_or(ProjectError::TaskDataInvalid)?,
+                        };
                         validate_build(&BuildPayload {
                             payload_version: ROOM_PAYLOAD_VERSION,
                             name: output.build_name.clone(),
@@ -137,6 +148,7 @@ impl Actor {
                         })
                         .map_err(|_| ProjectError::TaskDataInvalid)?;
                         Ok(ProjectResponse::BuildAuthorizationGranted {
+                            build_id: resolved_id,
                             build_name: output.build_name,
                             steps: output.steps,
                             workspace,
@@ -148,6 +160,7 @@ impl Actor {
                         delegation_id,
                         execution_id,
                         build_id,
+                        build_name,
                     } => {
                         let local = dispatch_read_machine_status(&context, ReadMachineStatusInput {})
                             .await
@@ -169,9 +182,11 @@ impl Actor {
                                 delegation_id,
                                 execution_id,
                                 build_id,
+                                build_name,
                             })
                             .await?;
                         Ok(ProjectResponse::BuildRunAuthorized {
+                            build_id: Some(output.build_id),
                             build_name: output.build_name,
                             steps: output.steps,
                         })
@@ -183,4 +198,22 @@ impl Actor {
             let _ = request.reply_to.send(result);
         });
     }
+}
+
+fn build_authorization_error(error: DelegationClientError) -> ProjectError {
+    if let DelegationClientError::Domain(RemoteOperationError::Domain(details)) = &error {
+        match details.get("code").and_then(serde_json::Value::as_str) {
+            Some("build_name_ambiguous") => {
+                if let Some(matches) = details.get("matches")
+                    && let Ok(matches) = serde_json::from_value::<Vec<BuildNameMatch>>(matches.clone())
+                    && matches.len() > 1
+                {
+                    return TicketError::BuildNameAmbiguous(matches).into();
+                }
+            }
+            Some("build_selector_invalid") => return TicketError::BuildSelectorInvalid.into(),
+            _ => {}
+        }
+    }
+    ProjectError::RemoteBuildTransport(Box::new(error))
 }

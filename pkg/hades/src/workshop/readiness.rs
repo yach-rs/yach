@@ -7,18 +7,16 @@ use aves::flow::{
     CronTriggerConfig, FlowExecutionId, GetExecutionDetailInput, GraphNode, dispatch_get_execution_detail,
 };
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
-use serde_json::{Value, json};
+use serde_json::json;
 use uuid::Uuid;
 
 use super::actor::Actor;
 use super::types::{
     MissingInput, ReadinessCheck, ReadinessReport, RoomPayload, TrialBaseline, TrialSource, WorkshopError,
 };
-use crate::publishing::{CheckProviderSettingsInput, dispatch_check_provider_settings};
 /// Cross-domain observations used by readiness checks.
 #[async_trait]
 pub(super) trait ReadinessRuntime: Sync {
-    async fn publication(&self, provider: &str, settings: Value) -> Option<Result<(), Option<String>>>;
     async fn machine(&self, machine: &MachineIssuerId) -> bool;
     async fn baseline(&self, baseline: &TrialBaseline) -> bool;
 }
@@ -27,19 +25,6 @@ struct BusReadiness<'a>(&'a BusRpcContext);
 
 #[async_trait]
 impl ReadinessRuntime for BusReadiness<'_> {
-    async fn publication(&self, provider: &str, settings: Value) -> Option<Result<(), Option<String>>> {
-        let result = dispatch_check_provider_settings(
-            self.0,
-            CheckProviderSettingsInput {
-                provider: provider.to_owned(),
-                settings,
-            },
-        )
-        .await
-        .ok()?;
-        Some(if result.valid { Ok(()) } else { Err(result.error) })
-    }
-
     async fn machine(&self, machine: &MachineIssuerId) -> bool {
         let Ok(output) = dispatch_read_machine_status(self.0, ReadMachineStatusInput {}).await else {
             return false;
@@ -123,18 +108,6 @@ async fn evaluate(
                 report.missing.push(MissingInput::Schedule);
             }
         }
-        RoomPayload::Publication(payload) => match runtime
-            .publication(&payload.provider, payload.settings)
-            .await
-        {
-            Some(Ok(())) => report.satisfied.push(ReadinessCheck::PublicationSettings),
-            Some(Err(detail)) => report
-                .missing
-                .push(MissingInput::PublicationSettings { detail }),
-            None => report
-                .missing
-                .push(MissingInput::PublicationSettings { detail: None }),
-        },
         RoomPayload::Terrain(payload) => {
             if runtime.machine(&payload.machine).await {
                 report.satisfied.push(ReadinessCheck::Machine);

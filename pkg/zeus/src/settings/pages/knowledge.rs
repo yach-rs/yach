@@ -3,10 +3,11 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Context, ElementId, Entity, IntoElement, PathPromptOptions, Render, Subscription, Task, Window, div, px, rems,
+    AnyElement, App, Context, ElementId, Entity, IntoElement, PathPromptOptions, Render, Subscription, Task, Window,
+    div, px, rems,
 };
 use gpui_kit::component::{
-    ActiveTheme as _,
+    ActiveTheme as _, Sizable as _,
     button::ButtonVariants as _,
     input::{Input, InputEvent, InputState},
 };
@@ -24,14 +25,14 @@ use serde_json::{Map, Value};
 
 use hades::utils::{error::YachError, events::YachBroadcast};
 
+use crate::components::layout::{settings_page, settings_section};
 use {crate::components::Button, crate::labels::knowledge as labels};
 
 use super::super::edit::{
     ApplyBehavior, CommitTrigger, EditFeedback, EditSnapshot, LiveEditController, SaveFuture, read_section,
 };
-use super::types::{Area, AreaView, action};
+use super::types::{AreaView, action};
 
-pub(super) const AREA: Area = Area::Knowledge;
 const SECTION: &str = "knowledge";
 const FIELD_COUNT: usize = 4;
 
@@ -380,37 +381,37 @@ impl Render for KnowledgeArea {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match &self.load {
             LoadState::Loading => {
-                return div()
-                    .w_full()
+                let line = div()
                     .text_color(cx.theme().muted_foreground)
                     .child(labels::LOADING);
+                return settings_page([div().p(px(24.0)).child(line).into_any_element()], cx);
             }
             LoadState::Failed(error) => {
-                return div()
-                    .w_full()
+                let body = div()
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
-                    .child(labels::LOAD_FAILED)
+                    .p(px(24.0))
+                    .child(
+                        div()
+                            .text_color(cx.theme().danger)
+                            .child(labels::LOAD_FAILED),
+                    )
                     .child(error.to_string());
+                return settings_page([body.into_any_element()], cx);
             }
             LoadState::Ready => {}
         }
-        let fields = Field::ALL.map(|field| self.render_field(field, window, cx).into_any_element());
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(20.0))
-            .children(fields)
+        let fields = Field::ALL.map(|field| self.render_field(field, window, cx));
+        settings_page(fields, cx)
     }
 }
 
 impl KnowledgeArea {
-    fn render_field(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_field(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let index = as_index(field);
         let Some(input) = self.ensure_input(field, window, cx) else {
-            return div();
+            return div().into_any_element();
         };
         if matches!(field, Field::Excluded | Field::Extensions) {
             self.ensure_list_inputs(field, window, cx);
@@ -453,12 +454,13 @@ impl KnowledgeArea {
                     EditFeedback::Failed | EditFeedback::SavedButNotReapplied
                 )
         });
-        let mut row = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .child(div().child(field.label()));
+        let mut row = div().w_full().flex().flex_col().gap(px(6.0));
+        let description = match field {
+            Field::Root => Some(labels::ROOT_NO_MOVE),
+            Field::Excluded => Some(labels::EXCLUDED_PATHS_HINT),
+            Field::Extensions => Some(labels::ALLOWED_EXTENSIONS_HINT),
+            Field::Trash => None,
+        };
         if field == Field::Root {
             let hint = self
                 .data_dir
@@ -466,12 +468,6 @@ impl KnowledgeArea {
                 .to_string_lossy()
                 .into_owned();
             row = row
-                .child(
-                    div()
-                        .text_size(rems(0.875))
-                        .text_color(cx.theme().muted_foreground)
-                        .child(labels::ROOT_NO_MOVE),
-                )
                 .child(
                     div()
                         .text_size(rems(0.875))
@@ -486,6 +482,8 @@ impl KnowledgeArea {
                         .child(Input::new(&input).aria_label(labels::ROOT).w_full())
                         .child(
                             Button::new("settings-knowledge-root-picker")
+                                .outline()
+                                .small()
                                 .label(labels::CHOOSE_ROOT)
                                 .on_click(cx.listener(move |_this, _, _window, cx| {
                                     let receiver = cx.prompt_for_paths(PathPromptOptions {
@@ -518,18 +516,7 @@ impl KnowledgeArea {
                         ),
                 );
         } else if field == Field::Excluded || field == Field::Extensions {
-            let helper = if field == Field::Excluded {
-                labels::EXCLUDED_PATHS_HINT
-            } else {
-                labels::ALLOWED_EXTENSIONS_HINT
-            };
             row = row
-                .child(
-                    div()
-                        .text_size(rems(0.875))
-                        .text_color(cx.theme().muted_foreground)
-                        .child(helper),
-                )
                 .children(
                     self.list_inputs[index]
                         .iter()
@@ -542,6 +529,8 @@ impl KnowledgeArea {
                                 .child(Input::new(item).aria_label(field.label()).w_full())
                                 .child(
                                     Button::new(list_entry_id(field, entry))
+                                        .outline()
+                                        .small()
                                         .label(labels::REMOVE_ENTRY)
                                         .on_click(
                                             cx.listener(move |this, _, _, cx| this.remove_list_entry(field, entry, cx)),
@@ -556,6 +545,7 @@ impl KnowledgeArea {
                         "settings-knowledge-add-extensions"
                     })
                     .outline()
+                    .small()
                     .label(labels::ADD_ENTRY)
                     .on_click(cx.listener(move |this, _, window, cx| this.add_list_entry(field, window, cx))),
                 ));
@@ -586,11 +576,11 @@ impl KnowledgeArea {
                     })),
             ));
         }
-        row
+        settings_section(field.label(), description.map(Into::into), row, cx)
     }
 }
 
-pub(super) fn view(
+pub(crate) fn view(
     cx: &mut App,
     runtime: &Handle,
     context: BusRpcContext,

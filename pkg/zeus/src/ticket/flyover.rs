@@ -7,16 +7,17 @@ use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, button::Butt
 use tokio::sync::watch;
 
 use super::page::{TicketPage, TicketPageEvent};
+use crate::chat::ChatPageEvent;
 use crate::settings::store::AssistantReadingSettings;
 use hades::ticket::{Ticket, TicketId};
 use hermes::DiscussBridge;
 use {
-    crate::application::shell::services::DomainServices, crate::components::Button, crate::labels::tickets_ui as labels,
+    crate::application::shell::services::DomainServices, crate::application::theme::section_heading,
+    crate::components::Button, crate::components::rail::rail_header, crate::labels::tickets_ui as labels,
 };
 
 pub(crate) enum TicketFlyoverEvent {
     DismissRequested,
-    OpenTicket(Ticket),
     Page(TicketPageEvent),
 }
 
@@ -53,6 +54,7 @@ impl TicketFlyover {
                 TicketPageEvent::OpenProject(id) => TicketPageEvent::OpenProject(id.clone()),
                 TicketPageEvent::NavigateProject(id) => TicketPageEvent::NavigateProject(id.clone()),
                 TicketPageEvent::OpenSession(id) => TicketPageEvent::OpenSession(*id),
+                TicketPageEvent::OpenFile(source) => TicketPageEvent::OpenFile(source.clone()),
             };
             cx.emit(TicketFlyoverEvent::Page(event));
         });
@@ -94,49 +96,52 @@ impl TicketFlyover {
 
 impl Render for TicketFlyover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The flyover's own actions sit at the right end of the page's tab row.
-        let inset = if self.docked { 0.0 } else { 24.0 };
-        // Small controls, centred in the 32px tab row like every other page bar's actions.
+        // Docked, the host draws the shared panel header around the page.
+        if self.docked {
+            return div()
+                .id("ticket-flyover-docked")
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(self.page.clone());
+        }
+        // As an overlay, the panel heads itself; its expand control opens the ticket page.
+        let ticket = self.ticket(cx);
+        let title = ticket
+            .as_ref()
+            .map(|ticket| ticket.title.clone())
+            .unwrap_or_default();
         let actions = div()
-            .absolute()
-            .top(px(inset))
-            .right(px(inset))
-            .h(px(31.0))
             .flex()
             .items_center()
-            .gap_2()
-            .child(
-                Button::new("ticket-flyover-full-page")
-                    .label(labels::OPEN_FULL_PAGE)
-                    .outline()
+            .gap_1()
+            .children(ticket.map(|ticket| {
+                Button::new("ticket-flyover-expand")
+                    .icon(IconName::Maximize)
+                    .tooltip(labels::OPEN_FULL_PAGE)
+                    .accessibility_label(labels::OPEN_FULL_PAGE)
+                    .ghost()
                     .small()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(ticket) = this.page.read(cx).ticket() {
-                            cx.emit(TicketFlyoverEvent::OpenTicket(ticket));
-                        }
-                    })),
-            )
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(TicketFlyoverEvent::Page(TicketPageEvent::Chat(
+                            ChatPageEvent::OpenTicket(Box::new(ticket.clone())),
+                        )));
+                    }))
+            }))
             .child(
                 Button::new("ticket-flyover-close")
                     .icon(IconName::Close)
+                    .tooltip(labels::CLOSE_FLYOVER)
                     .accessibility_label(labels::CLOSE_FLYOVER)
                     .ghost()
                     .small()
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(TicketFlyoverEvent::DismissRequested))),
             );
-        if self.docked {
-            return div()
-                .id("ticket-flyover-docked")
-                .relative()
-                .w_full()
-                .flex()
-                .flex_col()
-                .child(self.page.clone())
-                .child(actions);
-        }
-        let width = (window.bounds().size.width.as_f32() * 0.4)
-            .clamp(540.0, 800.0)
-            .min(window.bounds().size.width.as_f32() * 0.92);
+        let header = rail_header(div().min_w_0().truncate().child(section_heading(title)), actions)
+            .pb_3()
+            .border_b_1()
+            .border_color(cx.theme().border);
+        let width = crate::components::layout::flyover_width(window);
         div()
             .absolute()
             .size_full()
@@ -162,8 +167,8 @@ impl Render for TicketFlyover {
                     .id("ticket-flyover-panel")
                     .debug_selector(|| "ticket-flyover-panel".to_owned())
                     .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(div().flex_1().min_h_0().child(self.page.clone()))
-                    .child(actions),
+                    .child(header)
+                    .child(div().flex_1().min_h_0().child(self.page.clone())),
             )
     }
 }

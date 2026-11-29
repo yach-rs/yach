@@ -1,12 +1,12 @@
 use std::collections::HashSet;
 
 use gpui::{
-    Anchor, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Styled as _, Subscription, Window, div, prelude::*, px, rems,
+    Anchor, AppContext as _, Context, ElementId, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, prelude::*, px, rems,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Selectable as _, Sizable as _, button::ButtonVariants as _, popover::Popover, text::TextView,
+    ActiveTheme as _, Selectable as _, Sizable as _, button::ButtonVariants as _, popover::Popover, tooltip::Tooltip,
 };
 use hades::project::{
     DocClassification, DocInspection, ProjectVaultSelection, Workbook, WorkbookFileRole, WorkbookLocation,
@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::library::{self, LibrarySwitch};
 use super::{Button, Icon, Input, InputEvent, InputState, layout};
-use crate::application::theme::{mono_text, section_heading};
+use crate::application::theme::mono_text;
 use crate::labels::context as labels;
 
 pub(crate) enum DocsLoad<T> {
@@ -540,6 +540,44 @@ impl DocsBrowser {
         tree
     }
 
+    /// The open document's own actions, held in the strip above the footer: add to workbooks, ask Sonya to
+    /// update it, and promote it.
+    fn document_actions(&self, mut footer: library::DetailFooter, cx: &mut Context<Self>) -> library::DetailFooter {
+        let Some(DocsLoad::Ready(doc)) = &self.document else {
+            return footer;
+        };
+        if let Some(control) = self.render_workbooks(cx) {
+            footer = footer.custom(control);
+        }
+        let path = doc.path.clone();
+        footer = footer.custom(
+            Button::new("context-ask-sonya")
+                .label(labels::ASK_SONYA)
+                .outline()
+                .small()
+                .on_click(
+                    cx.listener(move |_, _, _, cx| cx.emit(DocsBrowserEvent::AskSonya(labels::ask_update(&path)))),
+                ),
+        );
+        if let Some(label) = self.promote_label {
+            let path = doc.backend_id.clone();
+            let vault = self.vault;
+            footer = footer.custom(
+                Button::new("context-promote")
+                    .label(label)
+                    .outline()
+                    .small()
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(DocsBrowserEvent::Promote {
+                            vault,
+                            path: path.clone(),
+                        })
+                    })),
+            );
+        }
+        footer
+    }
+
     fn render_reader(&self, cx: &mut Context<Self>) -> gpui::Div {
         let reader = div().flex().flex_col().gap_3();
         let muted = |text: &'static str| div().text_color(cx.theme().muted_foreground).child(text);
@@ -548,50 +586,10 @@ impl DocsBrowser {
             Some(DocsLoad::Loading) => reader.child(muted(labels::LOADING)),
             Some(DocsLoad::Unavailable) => reader.child(muted(labels::UNAVAILABLE)),
             Some(DocsLoad::Failed) => reader.child(muted(labels::READ_FAILED)),
-            Some(DocsLoad::Ready(doc)) => {
-                let path = doc.path.clone();
-                let ask = Button::new("context-ask-sonya")
-                    .label(labels::ASK_SONYA)
-                    .outline()
-                    .small()
-                    .on_click(
-                        cx.listener(move |_, _, _, cx| cx.emit(DocsBrowserEvent::AskSonya(labels::ask_update(&path)))),
-                    );
-                let mut actions = div().flex().gap_2().child(ask);
-                if let Some(label) = self.promote_label {
-                    let path = doc.backend_id.clone();
-                    let vault = self.vault;
-                    actions = actions.child(
-                        Button::new("context-promote")
-                            .label(label)
-                            .outline()
-                            .small()
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(DocsBrowserEvent::Promote {
-                                    vault,
-                                    path: path.clone(),
-                                })
-                            })),
-                    );
-                }
-                reader
-                    .child(
-                        div()
-                            .flex()
-                            .items_start()
-                            .justify_between()
-                            .gap_3()
-                            .child(div().min_w_0().child(section_heading(doc.title.clone())))
-                            .child(actions.flex_none()),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(doc.path.clone()),
-                    )
-                    .child(TextView::markdown("context-doc-reader", doc.content.clone()))
-            }
+            Some(DocsLoad::Ready(doc)) => reader.child(crate::components::markdown::markdown(
+                "context-doc-reader",
+                doc.content.clone(),
+            )),
         }
     }
 
@@ -602,9 +600,6 @@ impl DocsBrowser {
             .gap_2()
             .child(group_label(labels::INSPECTOR, cx));
         let muted = cx.theme().muted_foreground;
-        if let Some(control) = self.render_workbooks(cx) {
-            inspector = inspector.child(control);
-        }
         match &self.inspection {
             None => {}
             Some(DocsLoad::Loading) => {
@@ -625,12 +620,15 @@ impl DocsBrowser {
                         DocClassification::Pullable => labels::PULLABLE,
                     }))
                     .child(div().pt_2().child(group_label(labels::REFERENCES, cx)));
-                for reference in &info.references {
+                for (index, reference) in info.references.iter().enumerate() {
+                    let path: SharedString = reference.path.to_string_lossy().into_owned().into();
                     inspector = inspector.child(
                         div()
+                            .id(ElementId::NamedInteger("vault-reference".into(), index as u64))
                             .text_xs()
                             .truncate()
-                            .child(mono_text(reference.path.to_string_lossy().into_owned())),
+                            .child(mono_text(path.clone()))
+                            .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx)),
                     );
                 }
                 if info.references_truncated {
@@ -677,24 +675,22 @@ impl Render for DocsBrowser {
             cx,
         );
         let reader = self.render_reader(cx);
-        let inspector = self.render_inspector(cx);
-        library::frame(
-            sidebar,
-            div()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .child(
-                    div()
-                        .id("context-reader")
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_y_scroll()
-                        .p_4()
-                        .child(reader),
-                )
-                .child(
+        let body = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(
+                div()
+                    .id("context-reader")
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_y_scroll()
+                    .p_4()
+                    .child(reader),
+            )
+            .when(self.inspection.is_some(), |body| {
+                body.child(
                     div()
                         .id("context-inspector")
                         .w(rems(15.0))
@@ -704,9 +700,24 @@ impl Render for DocsBrowser {
                         .border_l_1()
                         .border_color(border)
                         .p_3()
-                        .child(inspector),
+                        .child(self.render_inspector(cx)),
+                )
+            });
+        let footer = self.document_actions(library::DetailFooter::disabled(), cx);
+        // The tree's rows carry no ⋮, so the open document's header has none either.
+        let detail = match &self.document {
+            Some(DocsLoad::Ready(doc)) => library::detail_fill(
+                library::DetailHeader::new(
+                    library::CardIcon::Glyph(gpui_kit::component::IconName::File),
+                    doc.title.clone(),
+                    doc.path.clone(),
                 ),
-            cx,
-        )
+                body,
+                footer,
+                cx,
+            ),
+            _ => library::empty_detail_with(body),
+        };
+        library::frame(sidebar, detail, cx)
     }
 }

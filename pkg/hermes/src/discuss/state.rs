@@ -42,7 +42,7 @@ pub enum SessionIssue {
 }
 
 impl SessionPhase {
-    fn terminal(self) -> bool {
+    pub(super) fn terminal(self) -> bool {
         matches!(self, Self::Failed | Self::Cancelled | Self::Disposed | Self::Stopped)
     }
 }
@@ -68,6 +68,7 @@ pub struct SessionSnapshot {
     pub ready_broadcast: bool,
     /// Corv's own record of a prompt in flight; a provider's history replay never sets it.
     pub turn_active: bool,
+    pub(super) idle_revision: u64,
     last_sequence: u64,
     created_sequence: u64,
 }
@@ -126,6 +127,7 @@ impl SessionSnapshot {
             ready_broadcast: self.ready_broadcast,
             turn_active: self.turn_active,
             last_sequence: self.last_sequence,
+            idle_revision: self.idle_revision,
             created_sequence: self.created_sequence,
         }
     }
@@ -430,6 +432,7 @@ impl State {
             connection_generation: 0,
             ready_broadcast: false,
             turn_active: false,
+            idle_revision: 0,
             last_sequence: self.sequence,
             created_sequence: self.sequence,
         }))
@@ -508,6 +511,9 @@ impl State {
             } => {
                 if let Some(session) = self.session(discuss_session_id) {
                     session.turn_active = active;
+                    if !active {
+                        session.idle_revision = session.idle_revision.wrapping_add(1);
+                    }
                 }
             }
             DiscussBroadcast::SessionWarning {
@@ -669,7 +675,7 @@ impl State {
     }
 }
 
-fn session_id(event: &DiscussStreamEvent) -> DiscussSessionId {
+pub(super) fn session_id(event: &DiscussStreamEvent) -> DiscussSessionId {
     match event {
         DiscussStreamEvent::SessionFailed { discuss_session_id, .. }
         | DiscussStreamEvent::AgentMessage { discuss_session_id, .. }

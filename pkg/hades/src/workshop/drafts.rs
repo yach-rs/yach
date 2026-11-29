@@ -119,6 +119,7 @@ impl Actor {
                     review_schema_id: stage.review_schema_id,
                 })
                 .collect(),
+            publication: None,
         })
     }
     /// Create or update an open draft; a ready draft must carry complete shapes.
@@ -318,7 +319,7 @@ impl Actor {
     }
 
     /// Detach every live project link of `item`; refuses while a link is still applying a revision.
-    async fn detach_item_links(connection: &Connection, item: &str) -> Result<(), WorkshopError> {
+    pub(super) async fn detach_item_links(connection: &Connection, item: &str) -> Result<(), WorkshopError> {
         let mut rows = connection.query(LINKS_PENDING, (item,)).await?;
         let pending = match rows.next().await? {
             Some(row) => row.get::<i64>(0)?,
@@ -476,6 +477,7 @@ fn just_do_it_payload(provider: &str) -> Result<StagePayload, WorkshopError> {
             global_workbooks: Vec::new(),
             review_schema_id: None,
         }],
+        publication: None,
     })
 }
 

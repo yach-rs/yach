@@ -9,7 +9,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use gpui::prelude::*;
-use gpui::{App, Context, Div, Entity, IntoElement, Render, Window, div, px};
+use gpui::{App, Context, Div, Entity, IntoElement, Render, Subscription, Window, div, px};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, WindowExt as _,
     button::ButtonVariants as _,
@@ -18,20 +18,20 @@ use gpui_kit::component::{
 use tokio::{runtime::Handle, sync::oneshot};
 use uuid::Uuid;
 
-use aves::bus::BusRpcContext;
-
+use crate::application::shell::services::DomainServices;
 use crate::application::theme::{mono_text, ticket_heading};
+use crate::components::machine_row::{stored_certified_machines, stored_sonya_key};
+use crate::components::project_store::ProjectStore;
 use crate::labels::identity as labels;
 use crate::labels::settings as settings_labels;
 use hades::enclave::{
-    AddFidoMechanismInput, AddPasswordMechanismInput, EnclaveManagementService, LockRootInput,
-    ReadCertifiedMachinesInput, ReadRootStateInput, ReadSonyaPublicKeyInput, RemoveMechanismInput, RootMechanism,
-    RootMechanismKind, RootStatus, RotateRootInput, RotationDecision, SecretString, UnlockFidoRootInput,
-    UnlockRootInput,
+    AddFidoMechanismInput, AddPasswordMechanismInput, EnclaveManagementService, LockRootInput, ReadRootStateInput,
+    RemoveMechanismInput, RootMechanism, RootMechanismKind, RootStatus, RotateRootInput, RotationDecision,
+    SecretString, UnlockFidoRootInput, UnlockRootInput,
 };
 use hades::project::{ListRotationDeliveriesInput, ProjectSudoService};
-use hades::user::{GetUserPublicIdentityInput, UserPublicIdentity, dispatch_get_user_public_identity};
 use hades::utils::error::YachError;
+use hermes::{GlobalUnit, UserUnit};
 use {crate::components::Button, crate::components::RotationChanged, crate::components::RotationDecisions};
 
 use crate::components::layout::{action, hint};
@@ -50,10 +50,10 @@ enum Load {
     Ready(Snapshot),
 }
 
-enum PublicLoad {
+enum PublicLoad<T> {
     Loading,
     Failed,
-    Ready(Box<UserPublicIdentity>, Option<Vec<[u8; 32]>>, Option<[u8; 32]>),
+    Ready(T),
 }
 
 pub(super) struct IdentityServices {
@@ -80,10 +80,13 @@ pub(super) struct IdentityArea {
     runtime: Handle,
     service: Arc<dyn EnclaveManagementService>,
     project: Arc<dyn ProjectSudoService>,
-    context: Arc<BusRpcContext>,
+    domains: DomainServices,
     loaded: Load,
-    public: PublicLoad,
+    public: PublicLoad<Option<String>>,
+    certificates: PublicLoad<Vec<[u8; 32]>>,
+    sonya: PublicLoad<[u8; 32]>,
     public_generation: u64,
+    _public_watches: [Option<Subscription>; 2],
     busy: bool,
     restart_required: bool,
     deliveries: DeliveryLoad,
@@ -92,16 +95,23 @@ pub(super) struct IdentityArea {
 }
 
 impl IdentityArea {
-    fn new(runtime: &Handle, context: BusRpcContext, services: IdentityServices) -> Self {
+    fn new(runtime: &Handle, domains: DomainServices, services: IdentityServices, cx: &mut Context<Self>) -> Self {
         let IdentityServices { service, project } = services;
+        let watches = [
+            ProjectStore::watch_user(UserUnit::State, cx, |area: &mut Self, cx| area.refresh_public(cx)),
+            ProjectStore::watch_global(GlobalUnit::Enclave, cx, |area: &mut Self, cx| area.refresh_public(cx)),
+        ];
         Self {
             runtime: runtime.clone(),
             service,
             project,
-            context: Arc::new(context),
+            domains,
             loaded: Load::Loading,
             public: PublicLoad::Loading,
+            certificates: PublicLoad::Loading,
+            sonya: PublicLoad::Loading,
             public_generation: 0,
+            _public_watches: watches,
             busy: false,
             restart_required: false,
             deliveries: DeliveryLoad::Loading,
@@ -188,56 +198,65 @@ impl IdentityArea {
     fn refresh_public(&mut self, cx: &mut Context<Self>) {
         self.public_generation = self.public_generation.wrapping_add(1);
         let generation = self.public_generation;
-        self.public = PublicLoad::Loading;
-        let context = Arc::clone(&self.context);
-        let service = Arc::clone(&self.service);
-        let (reply, outcome) = oneshot::channel();
-        self.runtime.spawn(async move {
-            let result = match dispatch_get_user_public_identity(&context, GetUserPublicIdentityInput {}).await {
-                Ok(output) => {
-                    let identity = output.identity;
-                    let certificates = if let Some(expected_user) = identity.user_id {
-                        service
-                            .read_certified_machines(ReadCertifiedMachinesInput { expected_user })
-                            .await
-                            .ok()
-                            .map(|result| {
-                                result
-                                    .bindings
-                                    .into_iter()
-                                    .map(|binding| binding.body.machine_key.0)
-                                    .collect()
-                            })
-                    } else {
-                        None
-                    };
-                    let sonya = service
-                        .read_sonya_public_key(ReadSonyaPublicKeyInput {})
-                        .await
-                        .ok()
-                        .map(|result| result.public_key.0);
-                    Some((identity, certificates, sonya))
-                }
-                Err(_) => None,
-            };
-            let _ = reply.send(result);
-        });
+        let user = self.domains.store.user_state();
+        self.public = match &user {
+            None => PublicLoad::Loading,
+            Some(Ok(state)) => PublicLoad::Ready(state.display_name.clone()),
+            Some(Err(())) => PublicLoad::Failed,
+        };
+        let expected_user = user.and_then(Result::ok).and_then(|state| state.public_id);
+        self.certificates = if expected_user.is_some() || matches!(self.public, PublicLoad::Loading) {
+            PublicLoad::Loading
+        } else {
+            PublicLoad::Failed
+        };
+        self.sonya = PublicLoad::Loading;
+        let domains = self.domains.clone();
+        let task = self
+            .runtime
+            .spawn(async move { stored_sonya_key(&domains).await });
         cx.spawn(async move |weak, app| {
-            let result = outcome.await;
+            let result = task.await;
             let _ = weak.update(app, |this, cx| {
                 if this.public_generation != generation {
                     return;
                 }
-                this.public = match result {
-                    Ok(Some((identity, certificates, sonya))) => {
-                        PublicLoad::Ready(Box::new(identity), certificates, sonya)
-                    }
+                this.sonya = match result {
+                    Ok(Ok(key)) => PublicLoad::Ready(key),
                     _ => PublicLoad::Failed,
                 };
                 cx.notify();
             });
         })
         .detach();
+        if let Some(expected_user) = expected_user {
+            let domains = self.domains.clone();
+            let task = self.runtime.spawn(async move {
+                stored_certified_machines(&domains, expected_user)
+                    .await
+                    .map(|bindings| {
+                        bindings
+                            .into_iter()
+                            .map(|binding| binding.body.machine_key.0)
+                            .collect()
+                    })
+            });
+            cx.spawn(async move |weak, app| {
+                let result = task.await;
+                let _ = weak.update(app, |this, cx| {
+                    if this.public_generation != generation {
+                        return;
+                    }
+                    this.certificates = match result {
+                        Ok(Ok(keys)) => PublicLoad::Ready(keys),
+                        _ => PublicLoad::Failed,
+                    };
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        cx.notify();
     }
 
     pub(super) fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -403,35 +422,37 @@ impl IdentityArea {
             .flex_col()
             .gap(px(8.0))
             .child(ticket_heading(labels::PUBLIC_IDENTITY));
-        match &self.public {
+        let row = match &self.public {
             PublicLoad::Loading => row.child(hint(labels::LOADING, cx)),
             PublicLoad::Failed => row.child(labels::PUBLIC_IDENTITY_UNAVAILABLE).child(action(
                 Button::new("identity-public-retry")
                     .text()
                     .label(settings_labels::RETRY)
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh_public(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.domains.store.refresh_user(UserUnit::State);
+                        this.domains.store.invalidate_global(GlobalUnit::Enclave);
+                        this.refresh_public(cx);
+                    })),
             )),
-            PublicLoad::Ready(identity, certificates, sonya) => {
-                let mut row = row.child(
-                    identity
-                        .display_name
-                        .clone()
-                        .unwrap_or_else(|| labels::PUBLIC_NAME_MISSING.to_owned()),
-                );
-                row = match certificates {
-                    Some(keys) if keys.is_empty() => row.child(hint(labels::NO_CERTIFIED_KEYS, cx)),
-                    Some(keys) => row
-                        .child(hint(labels::CERTIFIED_KEYS, cx).mt(px(8.0)))
-                        .children(keys.iter().map(fingerprint)),
-                    None => row.child(hint(labels::CERTIFIED_KEYS_UNAVAILABLE, cx)),
-                };
-                match sonya {
-                    Some(key) => row
-                        .child(hint(labels::SONYA_KEY, cx).mt(px(8.0)))
-                        .child(fingerprint(key)),
-                    None => row.child(hint(labels::SONYA_KEY_UNAVAILABLE, cx)),
-                }
-            }
+            PublicLoad::Ready(name) => row.child(
+                name.clone()
+                    .unwrap_or_else(|| labels::PUBLIC_NAME_MISSING.to_owned()),
+            ),
+        };
+        let row = match &self.certificates {
+            PublicLoad::Loading => row.child(hint(labels::LOADING, cx)),
+            PublicLoad::Ready(keys) if keys.is_empty() => row.child(hint(labels::NO_CERTIFIED_KEYS, cx)),
+            PublicLoad::Ready(keys) => row
+                .child(hint(labels::CERTIFIED_KEYS, cx).mt(px(8.0)))
+                .children(keys.iter().map(fingerprint)),
+            PublicLoad::Failed => row.child(hint(labels::CERTIFIED_KEYS_UNAVAILABLE, cx)),
+        };
+        match &self.sonya {
+            PublicLoad::Loading => row.child(hint(labels::LOADING, cx)),
+            PublicLoad::Ready(key) => row
+                .child(hint(labels::SONYA_KEY, cx).mt(px(8.0)))
+                .child(fingerprint(key)),
+            PublicLoad::Failed => row.child(hint(labels::SONYA_KEY_UNAVAILABLE, cx)),
         }
     }
 
@@ -858,12 +879,12 @@ impl Render for IdentityArea {
 pub(super) fn view(
     cx: &mut App,
     runtime: &Handle,
-    context: BusRpcContext,
+    domains: DomainServices,
     services: IdentityServices,
 ) -> Entity<IdentityArea> {
     let runtime = runtime.clone();
     cx.new(move |cx| {
-        let mut area = IdentityArea::new(&runtime, context, services);
+        let mut area = IdentityArea::new(&runtime, domains, services, cx);
         area.refresh(cx);
         area
     })

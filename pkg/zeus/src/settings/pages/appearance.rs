@@ -23,13 +23,26 @@ use crate::labels::settings as labels;
 use crate::settings::edit::{
     ApplyBehavior, CommitTrigger, EditFeedback, EditSnapshot, LiveEditController, save_section,
 };
-use crate::settings::store::AppearanceSettings;
+use crate::settings::store::{AppearanceSettings, CustomTypography};
 
 use super::types::{Area, AreaView, hint, preference_row as aligned_row};
 
 const CONTROL_WIDTH: f32 = 360.0;
 
 type ChoiceState = SelectState<SearchableVec<&'static str>>;
+type FontState = SelectState<SearchableVec<String>>;
+
+const FONT_ROLES: [(&str, &str); 3] = [
+    ("settings-appearance-header-font", labels::TYPOGRAPHY_HEADER_FONT),
+    ("settings-appearance-body-font", labels::TYPOGRAPHY_BODY_FONT),
+    ("settings-appearance-code-font", labels::TYPOGRAPHY_CODE_FONT),
+];
+
+struct FontPicker {
+    select: Entity<FontState>,
+    displayed: String,
+    _subscription: Subscription,
+}
 
 pub(super) const AREA: Area = Area::Appearance;
 
@@ -46,6 +59,8 @@ struct AppearanceArea {
     state: watch::Receiver<EditSnapshot<AppearanceSettings>>,
     theme_select: Option<Entity<ChoiceState>>,
     typography_select: Option<Entity<ChoiceState>>,
+    displayed_typography_label: &'static str,
+    font_pickers: Option<[FontPicker; 3]>,
     _theme_subscription: Option<Subscription>,
     _typography_subscription: Option<Subscription>,
     unavailable: Option<(String, Vec<&'static str>)>,
@@ -109,6 +124,8 @@ impl AppearanceArea {
             state,
             theme_select: None,
             typography_select: None,
+            displayed_typography_label: TYPOGRAPHY_PAIRINGS[0].label,
+            font_pickers: None,
             _theme_subscription: None,
             _typography_subscription: None,
             unavailable: None,
@@ -160,7 +177,13 @@ impl AppearanceArea {
         if self.typography_select.is_none() {
             let state = cx.new(|cx| {
                 ChoiceState::new(
-                    SearchableVec::new(TYPOGRAPHY_PAIRINGS.map(|pairing| pairing.label).to_vec()),
+                    SearchableVec::new(
+                        TYPOGRAPHY_PAIRINGS
+                            .iter()
+                            .map(|pairing| pairing.label)
+                            .chain([labels::TYPOGRAPHY_CUSTOM])
+                            .collect::<Vec<_>>(),
+                    ),
                     None,
                     window,
                     cx,
@@ -168,18 +191,27 @@ impl AppearanceArea {
             });
             let requested = self.state.borrow().persisted.selected_typography.clone();
             let active = active_typography(cx);
-            if active.is_none_or(|pairing| pairing.id != requested) {
+            if active != Some(requested.as_str()) {
                 let missing = typography_pairing(&requested)
                     .map(|pairing| missing_families(pairing, &available_families(cx)))
                     .unwrap_or_default();
-                self.unavailable = Some((requested, missing));
+                self.unavailable = Some((requested.clone(), missing));
             }
-            let selected_label = active
-                .map(|pairing| pairing.label)
-                .unwrap_or(TYPOGRAPHY_PAIRINGS[0].label);
+            let selected_label = typography_label(if requested == CustomTypography::ID {
+                Some(CustomTypography::ID)
+            } else {
+                active
+            });
             state.update(cx, |state, cx| state.set_selected_value(&selected_label, window, cx));
+            self.displayed_typography_label = selected_label;
             self._typography_subscription = Some(cx.subscribe(&state, |this, _, event: &SelectEvent<_>, cx| {
                 if let SelectEvent::Confirm(Some(id)) = event {
+                    this.displayed_typography_label = *id;
+                    if *id == labels::TYPOGRAPHY_CUSTOM {
+                        this.select_custom();
+                        cx.notify();
+                        return;
+                    }
                     let Some(pairing) = TYPOGRAPHY_PAIRINGS
                         .iter()
                         .find(|pairing| pairing.label == *id)
@@ -208,6 +240,70 @@ impl AppearanceArea {
                 }
             }));
             self.typography_select = Some(state);
+        }
+    }
+
+    fn select_custom(&mut self) {
+        let snapshot = self.state.borrow().clone();
+        let mut next = snapshot.attempted.unwrap_or(snapshot.persisted);
+        if next.custom_typography.is_none() {
+            let pairing = typography_pairing(&next.selected_typography).unwrap_or(&TYPOGRAPHY_PAIRINGS[0]);
+            let [header, body, code] = pairing.families().map(str::to_owned);
+            next.custom_typography = Some(CustomTypography { header, body, code });
+        }
+        next.selected_typography = CustomTypography::ID.to_owned();
+        self.unavailable = None;
+        self.unavailable_attempted = false;
+        self.selection_recovered = false;
+        self.last_edited = EditedPreference::Typography;
+        self.edits.on_change(next);
+    }
+
+    fn sync_font_pickers(&mut self, fonts: &CustomTypography, window: &mut Window, cx: &mut Context<Self>) {
+        let values = fonts.families();
+        if let Some(pickers) = &mut self.font_pickers {
+            for (picker, value) in pickers.iter_mut().zip(values) {
+                if picker.displayed != value {
+                    picker.displayed = value.to_owned();
+                    picker
+                        .select
+                        .update(cx, |state, cx| state.set_selected_value(&picker.displayed, window, cx));
+                }
+            }
+            return;
+        }
+        let mut families = available_families(cx);
+        families.sort_unstable();
+        families.dedup();
+        self.font_pickers = Some(std::array::from_fn(|index| {
+            let displayed = values[index].to_owned();
+            let select = cx.new(|cx| FontState::new(SearchableVec::new(families.clone()), None, window, cx));
+            select.update(cx, |state, cx| state.set_selected_value(&displayed, window, cx));
+            let subscription = cx.subscribe(&select, move |this, _, event: &SelectEvent<_>, cx| {
+                if let SelectEvent::Confirm(Some(family)) = event {
+                    if let Some(pickers) = this.font_pickers.as_mut() {
+                        pickers[index].displayed.clone_from(family);
+                    }
+                    this.edit_font(index, family);
+                    cx.notify();
+                }
+            });
+            FontPicker {
+                select,
+                displayed,
+                _subscription: subscription,
+            }
+        }));
+    }
+
+    fn edit_font(&mut self, index: usize, family: &str) {
+        let snapshot = self.state.borrow().clone();
+        let mut next = snapshot.attempted.unwrap_or(snapshot.persisted);
+        if let Some(fonts) = next.custom_typography.as_mut() {
+            let field = [&mut fonts.header, &mut fonts.body, &mut fonts.code];
+            family.clone_into(field.into_iter().nth(index).expect("font role index"));
+            self.last_edited = EditedPreference::Typography;
+            self.edits.on_change(next);
         }
     }
 
@@ -287,9 +383,7 @@ impl Render for AppearanceArea {
         let displayed = snapshot.attempted.as_ref().unwrap_or(&snapshot.persisted);
         if !matches!(snapshot.feedback, EditFeedback::Pending | EditFeedback::Failed) {
             self.theme_unavailable = active_theme_choice(cx).is_none_or(|active| active.id != displayed.selected_theme);
-            if !self.unavailable_attempted
-                && active_typography(cx).is_none_or(|active| active.id != displayed.selected_typography)
-            {
+            if !self.unavailable_attempted && active_typography(cx) != Some(displayed.selected_typography.as_str()) {
                 let missing = typography_pairing(&displayed.selected_typography)
                     .map(|pairing| missing_families(pairing, &available_families(cx)))
                     .unwrap_or_default();
@@ -298,6 +392,17 @@ impl Render for AppearanceArea {
                 self.unavailable = None;
             }
         }
+        let typography = if snapshot.feedback == EditFeedback::Failed {
+            &snapshot.persisted
+        } else {
+            displayed
+        };
+        let custom = (typography.selected_typography == CustomTypography::ID)
+            .then_some(typography.custom_typography.as_ref())
+            .flatten();
+        if let Some(fonts) = custom {
+            self.sync_font_pickers(fonts, window, cx);
+        }
         let (theme_feedback, theme_retry) = self.feedback(&snapshot, EditedPreference::Theme);
         let (typography_feedback, typography_retry) = self.feedback(&snapshot, EditedPreference::Typography);
         let (Some(theme_select), Some(typography_select)) =
@@ -305,13 +410,12 @@ impl Render for AppearanceArea {
         else {
             return div().w_full();
         };
-        let typography_value = if self.unavailable.is_some() || snapshot.feedback == EditFeedback::Failed {
+        let typography_value = if typography.selected_typography == CustomTypography::ID {
+            Some(CustomTypography::ID)
+        } else if self.unavailable.is_some() {
             active_typography(cx)
-                .map(|pairing| pairing.id)
-                .unwrap_or("default")
-                .to_owned()
         } else {
-            displayed.selected_typography.clone()
+            Some(typography.selected_typography.as_str())
         };
         let recover_selection =
             snapshot.feedback == EditFeedback::Failed || self.unavailable.is_some() || self.theme_unavailable;
@@ -328,16 +432,6 @@ impl Render for AppearanceArea {
                     .unwrap_or(THEME_CHOICES[0].label)
             };
             theme_select.update(cx, |state, cx| state.set_selected_value(&theme_label, window, cx));
-            let typography_label = if self.unavailable.is_some() {
-                active_typography(cx)
-                    .map(|pairing| pairing.label)
-                    .unwrap_or(TYPOGRAPHY_PAIRINGS[0].label)
-            } else {
-                typography_pairing(&snapshot.persisted.selected_typography)
-                    .map(|pairing| pairing.label)
-                    .unwrap_or(TYPOGRAPHY_PAIRINGS[0].label)
-            };
-            typography_select.update(cx, |state, cx| state.set_selected_value(&typography_label, window, cx));
             self.selection_recovered = true;
         } else if self.selection_recovered {
             if let Some(choice) = active_theme_choice(cx)
@@ -345,14 +439,18 @@ impl Render for AppearanceArea {
             {
                 theme_select.update(cx, |state, cx| state.set_selected_value(&choice.label, window, cx));
             }
-            if let Some(pairing) = active_typography(cx)
-                && pairing.id == displayed.selected_typography
-            {
-                typography_select.update(cx, |state, cx| state.set_selected_value(&pairing.label, window, cx));
-            }
             self.selection_recovered = false;
         }
-        let preview = typography_pairing(&typography_value);
+        let typography_label = typography_label(typography_value);
+        if self.displayed_typography_label != typography_label {
+            typography_select.update(cx, |state, cx| state.set_selected_value(&typography_label, window, cx));
+            self.displayed_typography_label = typography_label;
+        }
+        let preview = custom.map(CustomTypography::families).or_else(|| {
+            typography_value
+                .and_then(typography_pairing)
+                .map(TypographyPairing::families)
+        });
 
         div()
             .w_full()
@@ -399,10 +497,34 @@ impl Render for AppearanceArea {
                     cx,
                 ),
             )
-            .when_some(preview, |area, pairing| {
+            .when_some(
+                self.font_pickers.as_ref().filter(|_| custom.is_some()),
+                |mut area, pickers| {
+                    for ((id, label), picker) in FONT_ROLES.into_iter().zip(pickers) {
+                        area = area.child(aligned_row(
+                            label,
+                            None,
+                            div().w(px(CONTROL_WIDTH)).child(
+                                Select::new(&picker.select)
+                                    .id(id)
+                                    .accessibility_label(label)
+                                    .min_h(px(32.0))
+                                    .rounded(px(2.0))
+                                    .bg(cx.theme().muted)
+                                    .border_1()
+                                    .border_color(cx.theme().border)
+                                    .w_full(),
+                            ),
+                            cx,
+                        ));
+                    }
+                    area
+                },
+            )
+            .when_some(preview, |area, families| {
                 area.child(crate::application::pairing_preview(
                     cx,
-                    pairing,
+                    families,
                     labels::TYPOGRAPHY_PREVIEW_HEADING,
                     labels::TYPOGRAPHY_PREVIEW_BODY,
                     labels::TYPOGRAPHY_PREVIEW_CODE,
@@ -427,4 +549,14 @@ pub(super) fn view(
 
 fn typography_pairing(id: &str) -> Option<&'static TypographyPairing> {
     TYPOGRAPHY_PAIRINGS.iter().find(|pairing| pairing.id == id)
+}
+
+fn typography_label(id: Option<&str>) -> &'static str {
+    if id == Some(CustomTypography::ID) {
+        labels::TYPOGRAPHY_CUSTOM
+    } else {
+        id.and_then(typography_pairing)
+            .unwrap_or(&TYPOGRAPHY_PAIRINGS[0])
+            .label
+    }
 }

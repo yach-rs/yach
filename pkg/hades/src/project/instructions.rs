@@ -25,6 +25,9 @@ pub struct InstructionEntry {
     pub kind: InstructionKind,
     pub byte_size: u64,
     pub estimated_tokens: usize,
+    /// File modification time in Unix milliseconds, when available.
+    #[serde(default)]
+    pub modified_at: Option<i64>,
 }
 
 /// Applicable files for one selected folder.
@@ -104,6 +107,10 @@ pub(super) fn inventory(root: &Path, folder: &Path) -> Result<InstructionInvento
             kind,
             byte_size: metadata.len(),
             estimated_tokens: estimate_tokens(&content.text),
+            modified_at: metadata
+                .modified()
+                .ok()
+                .map(|time| chrono::DateTime::<chrono::Utc>::from(time).timestamp_millis()),
         });
     }
     let estimated_tokens_total = files.iter().map(|entry| entry.estimated_tokens).sum();

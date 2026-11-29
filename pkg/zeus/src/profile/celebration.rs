@@ -134,7 +134,7 @@ impl Render for Celebration {
                     .child(
                         Button::new("celebration-open")
                             .label(labels::open(self.number))
-                            .ghost()
+                            .outline()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.emit(CelebrationEvent::OpenUnlockedView(this.number));
                             })),
@@ -181,6 +181,7 @@ impl Render for Celebration {
                                 .flex()
                                 .when(stacked, |body| body.flex_col())
                                 .items_start()
+                                .pt_6()
                                 .gap_6()
                                 .child(artwork)
                                 .child(details),

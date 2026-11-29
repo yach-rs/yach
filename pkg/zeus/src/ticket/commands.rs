@@ -5,6 +5,7 @@ use corv::{UnarchiveSessionInput, dispatch_unarchive_session};
 use gpui::{Context, Div, Window};
 use gpui_kit::component::{WindowExt, button::ButtonVariant};
 use linkme::distributed_slice;
+use tokio::task::JoinHandle;
 
 use crate::application::shell::{YachUserInterface, services::DomainServices};
 use crate::labels::project_view::ticket_share as share_labels;
@@ -15,10 +16,11 @@ use hades::gate::{CastUserVoteInput, OverrideGateInput, StageRunBasis, VoteDecis
 use hades::project::{ListSonyaScopeSessionsInput, SonyaScope, dispatch_list_sonya_scope_sessions};
 use hades::ticket::{
     ApprovalBehavior, ApproveStageInput, ArchiveTicketInput, CancelTicketInput, CloseReason, CurrentGateTargetInput,
-    EntryStatus, ListTicketSessionsInput, ProjectId, RequestMessagingApprovalInput, RetryReviewInput, ReviewPurpose,
-    ReviewStatus, SequenceDefinition, SetUpcomingStagesInput, TicketDetail, TicketEntry, TicketId, TicketState,
-    UpcomingStageEntry, dispatch_current_gate_target, dispatch_list_ticket_sessions,
-    dispatch_request_messaging_approval, dispatch_retry_review, dispatch_set_upcoming_stages,
+    EntryStatus, LaunchCurrentStageInput, ListTicketSessionsInput, ProjectId, RequestMessagingApprovalInput,
+    RetryReviewInput, ReviewPurpose, ReviewStatus, SequenceDefinition, SetUpcomingStagesInput, TicketDetail,
+    TicketEntry, TicketError, TicketId, TicketReadView, TicketState, UpcomingStageEntry, dispatch_current_gate_target,
+    dispatch_launch_current_stage, dispatch_list_ticket_sessions, dispatch_request_messaging_approval,
+    dispatch_retry_review, dispatch_set_upcoming_stages,
 };
 
 use hades::workshop::{GetJustDoItSetInput, dispatch_get_just_do_it_set};
@@ -38,6 +40,63 @@ pub(crate) const SHARE_ID: &str = "yach.ticket.share";
 pub(crate) const ARCHIVE_ID: &str = "yach.ticket.archive";
 pub(crate) const REOPEN_ID: &str = "yach.ticket.reopen";
 pub(crate) const CANCEL_ID: &str = "yach.ticket.cancel";
+
+/// Approves the row's current stage after a fresh read confirms it is still the shown, approvable run: an
+/// approval never rests on a held ticket.
+pub(crate) fn approve_current_stage(domains: DomainServices, view: &TicketReadView) -> JoinHandle<Result<(), ()>> {
+    let ticket = view.ticket.id.clone();
+    let project = view.ticket.project_id.clone();
+    let stage = view.ticket.current_stage;
+    let execution = view
+        .ticket
+        .entries
+        .iter()
+        .find(|entry| entry.stage_number == stage)
+        .and_then(|entry| entry.execution_id);
+    let runtime = domains.runtime.clone();
+    runtime.spawn(async move {
+        let detail = domains
+            .store
+            .fresh_ticket_detail(&ticket)
+            .await
+            .map_err(|_| ())?;
+        let controls = gate_controls(&detail);
+        let current = detail
+            .view
+            .ticket
+            .entries
+            .iter()
+            .find(|entry| entry.stage_number == stage);
+        if detail.view.ticket.project_id != project
+            || !controls.approve_enabled
+            || controls.stage_number != stage
+            || current.and_then(|entry| entry.execution_id) != execution
+        {
+            return Err(());
+        }
+        let run = stage_run(current.ok_or(())?).ok_or(())?;
+        domains
+            .ticket
+            .approve_stage(ApproveStageInput {
+                ticket_id: ticket,
+                stage_number: stage,
+                run,
+            })
+            .await
+            .map_err(|_| ())?;
+        Ok(())
+    })
+}
+
+/// Launches the row's current phase; the caller asks for setup approval on `SetupNotApproved`.
+pub(crate) fn start_current_stage(domains: DomainServices, ticket_id: TicketId) -> JoinHandle<Result<(), TicketError>> {
+    let requests = domains.requests.clone();
+    domains.runtime.spawn(async move {
+        dispatch_launch_current_stage(&requests, LaunchCurrentStageInput { ticket_id })
+            .await
+            .map(|_| ())
+    })
+}
 
 /// Prepared from an authoritative detail read, never from a rendering-time query.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -469,11 +528,7 @@ impl Command for ArchiveTicket {
         None
     }
     fn menu(&self) -> Option<MenuPlacement> {
-        Some(MenuPlacement {
-            section: MenuSection::Tools,
-            subsection: Some(MenuSubsection::Commands),
-            order: 50,
-        })
+        None
     }
     fn execute(
         &self,

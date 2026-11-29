@@ -3,24 +3,21 @@ use std::collections::HashMap;
 use aves::flow::{FlowExecutionSnapshot, ListTerminalExecutionsInput, dispatch_list_terminal_executions};
 use aves::machine::MachineStatus;
 use corv::ProviderRuntimeState;
-use gpui::{Context, Entity, Subscription, Task};
+use gpui::{Context, Task};
 use serde::Deserialize;
 use serde_json::from_value;
 
-use crate::application::shell::services::DomainServices;
-use crate::components::library::{OrderChanged, OrderState};
+use crate::application::shell::services::{DomainServices, stored_discuss_query, stored_global_workbooks};
 use crate::components::machine_row::stored_machine_status;
-use crate::components::project_store::{ProjectStore, stored_discuss_query};
-use crate::components::task_workbooks::stored_global_workbooks;
+use crate::components::project_store::ProjectStore;
 use crate::labels::workshop as labels;
-use crate::settings::store::{read_workshop_order, save_workshop_order};
+use crate::settings::store::read_workshop_order;
 use hades::documents::{
     GetWorkbookSchemaInput, ListWorkbookSchemasInput, WorkbookEntry, WorkbookSchema, dispatch_get_workbook_schema,
     dispatch_list_workbook_schemas,
 };
 use hades::gate::{ListPoliciesInput, RoleScope, dispatch_list_policies};
 use hades::project::{Project, Workbook};
-use hades::publishing::{ConfigurationFacts, ListProfilesInput, dispatch_list_profiles};
 use hades::tasks::{
     CheckTaskSetupEligibilityInput, ListTaskListsInput, ListTaskSchemasInput, SaveTaskListInput, SaveTaskSchemaInput,
     SetTaskSchemaAttachmentsInput, StageTaskSetup, TaskList, TaskSchema, TaskSchemaId, TaskSetupIssue,
@@ -43,41 +40,45 @@ use tokio::sync::broadcast::error::RecvError;
 use super::WorkshopPage;
 
 impl WorkshopPage {
-    pub(super) fn persist_library_order(
-        order: &Entity<OrderState>,
-        domains: &DomainServices,
-        cx: &mut Context<Self>,
-    ) -> Subscription {
+    /// Loads when each Workshop item was last opened. Card orders and icon colours load with the library's own
+    /// order state.
+    pub(super) fn load_library_settings(domains: &DomainServices, cx: &mut Context<Self>) {
         let bus = domains.requests.clone();
-        let (writes, mut pending) = tokio::sync::mpsc::unbounded_channel::<OrderChanged>();
-        let (results, mut updates) = tokio::sync::mpsc::unbounded_channel();
-        let load = domains.runtime.spawn({
-            let bus = bus.clone();
-            async move { read_workshop_order(&bus).await }
-        });
-        domains.runtime.spawn(async move {
-            while let Some(change) = pending.recv().await {
-                let result = save_workshop_order(&bus, change.tab, change.ids).await;
-                if results.send(result).is_err() {
-                    break;
-                }
-            }
-        });
-        let view = order.clone();
-        cx.spawn(async move |_, cx| {
-            let loaded = load.await;
-            view.update(cx, |view, cx| match loaded {
-                Ok(Ok(settings)) => view.loaded(settings.tabs, cx),
-                _ => view.report_failure(true, cx),
-            });
-            while let Some(result) = updates.recv().await {
-                view.update(cx, |view, cx| view.report_failure(result.is_err(), cx));
+        let load = domains
+            .runtime
+            .spawn(async move { read_workshop_order(&bus).await });
+        cx.spawn(async move |page, cx| {
+            if let Ok(Ok(settings)) = load.await {
+                let _ = page.update(cx, |page, cx| {
+                    for (key, at) in settings.library_last_opened {
+                        page.set_library_opened(key, at, cx);
+                    }
+                    cx.notify();
+                });
             }
         })
         .detach();
-        cx.subscribe(order, move |_, _, change: &OrderChanged, _| {
-            let _ = writes.send(change.clone());
-        })
+    }
+
+    pub(super) fn record_library_opened(&mut self, key: String, cx: &mut Context<Self>) {
+        let at = chrono::Utc::now().timestamp_millis();
+        self.set_library_opened(key.clone(), at, cx);
+        if let Some(domains) = &self.data.domains {
+            let bus = domains.requests.clone();
+            domains.runtime.spawn(async move {
+                if let Err(error) = crate::settings::store::save_workshop_library_opened(&bus, key, at).await {
+                    tracing::warn!(%error, "could not persist Workshop item last-opened time");
+                }
+            });
+        }
+    }
+
+    fn set_library_opened(&mut self, key: String, at: i64, cx: &mut Context<Self>) {
+        if key.starts_with("vault:") {
+            self.context
+                .update(cx, |view, cx| view.record_opened(key, at, cx));
+        }
+        cx.notify();
     }
 }
 
@@ -91,7 +92,6 @@ pub(super) struct WorkshopData {
     pub(super) patches: Result<Vec<ProjectPatchRow>, ()>,
     pub(super) terminal_executions: Result<Vec<FlowExecutionSnapshot>, ()>,
     pub(super) machine_status: Result<MachineStatus, ()>,
-    pub(super) publication_facts: HashMap<String, Result<Vec<(String, ConfigurationFacts)>, ()>>,
     pub(super) drafts: Result<Vec<StageDraftRow>, ()>,
     pub(super) todo_schemas: Result<Vec<TaskSchema>, &'static str>,
     pub(super) review_schemas: Result<Vec<hades::reviews::ReviewSchema>, ()>,
@@ -136,7 +136,7 @@ pub(super) async fn phase_workbook_schemas(
         .map(|loaded| loaded.as_ref().clone())
 }
 
-/// The Workshop's own lists, held by the store until a Workshop or publication broadcast names them.
+/// The Workshop's own lists, held by the store until a Workshop broadcast names them.
 #[derive(Clone)]
 struct WorkshopLists {
     trials: Vec<TrialRow>,
@@ -144,13 +144,10 @@ struct WorkshopLists {
     builds: Result<Vec<WorkItemRow>, ()>,
     links: Vec<LinkRow>,
     patches: Result<Vec<ProjectPatchRow>, ()>,
-    publication_facts: HashMap<String, Result<Vec<(String, ConfigurationFacts)>, ()>>,
     drafts: Result<Vec<StageDraftRow>, ()>,
 }
 
 async fn workshop_lists(store: &SharedProjects) -> Result<WorkshopLists, ()> {
-    use hades::workshop::AppliedTarget;
-
     let lists = store
         .query_global(GlobalUnit::Workshop, "lists", |requests| async move {
             let trials = dispatch_list_workshop_trials(&requests, ListWorkshopTrialsInput {})
@@ -180,37 +177,6 @@ async fn workshop_lists(store: &SharedProjects) -> Result<WorkshopLists, ()> {
             .await
             .map_err(|_| ())?
             .links;
-            let mut publication_facts = HashMap::new();
-            for link in links
-                .iter()
-                .filter(|link| !link.detached && matches!(&link.target, Some(AppliedTarget::Publication { .. })))
-            {
-                if publication_facts.contains_key(&link.project_id) {
-                    continue;
-                }
-                let result = dispatch_list_profiles(
-                    &requests,
-                    ListProfilesInput {
-                        project_id: Some(ProjectId(link.project_id.clone())),
-                    },
-                )
-                .await
-                .map_err(|_| ())
-                .map(|output| {
-                    output
-                        .facts
-                        .into_iter()
-                        .filter_map(|fact| {
-                            output
-                                .profiles
-                                .iter()
-                                .find(|profile| profile.id == fact.profile_id && profile.provider == fact.provider)
-                                .map(|profile| (profile.name.clone(), fact))
-                        })
-                        .collect()
-                });
-                publication_facts.insert(link.project_id.clone(), result);
-            }
             let patches = dispatch_list_workshop_project_patches(
                 &requests,
                 ListWorkshopProjectPatchesInput {
@@ -231,7 +197,6 @@ async fn workshop_lists(store: &SharedProjects) -> Result<WorkshopLists, ()> {
                 builds,
                 links,
                 patches,
-                publication_facts,
                 drafts,
             })
         })
@@ -544,7 +509,6 @@ impl WorkshopPage {
                 builds,
                 links,
                 patches,
-                publication_facts,
                 drafts,
             } = workshop_lists(&store).await?;
             let has_applied_task = links.iter().any(|link| {
@@ -622,7 +586,6 @@ impl WorkshopPage {
                 patches,
                 terminal_executions,
                 machine_status,
-                publication_facts,
                 drafts,
                 todo_schemas,
                 todo_lists,

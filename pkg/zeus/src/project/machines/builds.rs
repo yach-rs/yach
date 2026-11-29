@@ -1,17 +1,9 @@
 use aves::flow::FlowId;
-use gpui::{
-    AppContext as _, Context, Div, ElementId, Entity, IntoElement, ParentElement as _, Render, Styled as _,
-    Subscription, Task, VisualContext as _, Window, div, px,
-};
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _,
-    input::{Input, InputState},
-    switch::Switch,
-};
-use hades::project::SetBuildLogDirInput;
+use gpui::{Context, Div, ElementId, IntoElement, ParentElement as _, Render, Styled as _, Task, Window, div, px};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, switch::Switch};
 use hades::ticket::{
-    BuildGrant, ChildSource, ClearBuildGrantInput, DEFAULT_BUILD_LOG_DIR, ListBuildGrantsInput, ProjectId,
-    SetBuildGrantInput, StageDefinition, dispatch_list_build_grants,
+    BuildGrant, ChildSource, ClearBuildGrantInput, ListBuildGrantsInput, ProjectId, SetBuildGrantInput,
+    StageDefinition, dispatch_list_build_grants,
 };
 use hades::utils::events::YachBroadcast;
 use hades::workshop::{
@@ -23,8 +15,8 @@ use uuid::Uuid;
 
 use crate::application::shell::services::DomainServices;
 use crate::application::theme::mono_text;
+use crate::components::layout;
 use crate::components::rail::{rail_empty, rail_section};
-use crate::components::{Button, layout, project_store::ProjectStore};
 use crate::labels::project_view as labels;
 
 #[derive(Clone)]
@@ -43,75 +35,11 @@ pub(crate) struct View {
     failed: bool,
     busy: bool,
     error: Option<String>,
-    log_dir: Entity<InputState>,
-    log_dir_saved: Option<String>,
-    log_dir_busy: bool,
-    log_dir_error: Option<String>,
-    _project_watch: Option<Subscription>,
     _watch: Task<()>,
 }
 
 impl View {
-    pub(crate) fn new(
-        project_id: ProjectId,
-        domains: DomainServices,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let saved = domains
-            .store
-            .projects()
-            .and_then(Result::ok)
-            .and_then(|projects| {
-                projects
-                    .into_iter()
-                    .find(|project| project.id == project_id.0)
-            })
-            .map(|project| project.build_log_dir.unwrap_or_default());
-        let log_dir = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder(DEFAULT_BUILD_LOG_DIR);
-            input.set_value(saved.clone().unwrap_or_default(), window, cx);
-            input
-        });
-        let async_window = window.to_async(cx);
-        let project_watch = ProjectStore::watch_project(&project_id.0, cx, move |view: &mut Self, cx| {
-            let saved = view
-                .domains
-                .store
-                .projects()
-                .and_then(Result::ok)
-                .and_then(|projects| {
-                    projects
-                        .into_iter()
-                        .find(|project| project.id == view.project_id.0)
-                })
-                .map(|project| project.build_log_dir.unwrap_or_default());
-            if saved == view.log_dir_saved || saved.is_none() {
-                return;
-            }
-            let current = view.log_dir.read(cx).value().to_string();
-            let replace = view
-                .log_dir_saved
-                .as_ref()
-                .is_none_or(|old| current == *old);
-            view.log_dir_saved = saved.clone();
-            if replace {
-                let mut window = async_window.clone();
-                cx.spawn(async move |weak, _| {
-                    let Some(entity) = weak.upgrade() else { return };
-                    let _ = window.update_window_entity(&entity, |view, window, cx| {
-                        if view.log_dir_saved != saved || view.log_dir.read(cx).value() != current.as_str() {
-                            return;
-                        }
-                        view.log_dir
-                            .update(cx, |input, cx| input.set_value(saved.unwrap_or_default(), window, cx));
-                        cx.notify();
-                    });
-                })
-                .detach();
-            }
-            cx.notify();
-        });
+    pub(crate) fn new(project_id: ProjectId, domains: DomainServices, cx: &mut Context<Self>) -> Self {
         let mut events = domains.subscribe();
         let watch = cx.spawn(async move |weak, cx| {
             loop {
@@ -145,45 +73,8 @@ impl View {
             failed: false,
             busy: false,
             error: None,
-            log_dir,
-            log_dir_saved: saved,
-            log_dir_busy: false,
-            log_dir_error: None,
-            _project_watch: project_watch,
             _watch: watch,
         }
-    }
-
-    fn save_log_dir(&mut self, cx: &mut Context<Self>) {
-        if self.log_dir_busy || self.log_dir_saved.is_none() {
-            return;
-        }
-        let value = self.log_dir.read(cx).value().to_string();
-        let input = SetBuildLogDirInput {
-            project_id: self.project_id.0.clone(),
-            log_dir: (!value.is_empty()).then_some(value),
-        };
-        let service = self.domains.project.clone();
-        let task = self
-            .domains
-            .runtime
-            .spawn(async move { service.set_build_log_dir(input).await });
-        self.log_dir_busy = true;
-        self.log_dir_error = None;
-        cx.spawn(async move |weak, cx| {
-            let result = task.await;
-            let _ = weak.update(cx, |view, cx| {
-                view.log_dir_busy = false;
-                match result {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(error)) => view.log_dir_error = Some(error.to_string()),
-                    Err(_) => view.log_dir_error = Some(labels::BUILD_LOG_DIR_SAVE_FAILED.to_owned()),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
     }
 
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -311,11 +202,7 @@ impl View {
 impl Render for View {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let danger = cx.theme().danger;
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(layout::section_header(labels::BUILDS, cx));
+        let mut body = div().flex().flex_col().gap_3();
         if let Some(error) = &self.error {
             body = body.child(div().text_color(danger).child(error.clone()));
         }
@@ -326,41 +213,7 @@ impl Render for View {
         } else {
             body = body.child(layout::loading_line(labels::BUILDS_LOADING, cx));
         }
-        // The logs folder: one labelled field with Save beside it.
-        let disabled = self.log_dir_busy || self.log_dir_saved.is_none();
-        body.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .pt_2()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(div().flex_none().child(labels::BUILD_LOG_DIR))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(Input::new(&self.log_dir).disabled(disabled)),
-                        )
-                        .child(
-                            Button::new("build-log-dir-save")
-                                .label(labels::BUILD_LOG_DIR_SAVE)
-                                .outline()
-                                .disabled(disabled)
-                                .on_click(cx.listener(|view, _, _, cx| view.save_log_dir(cx))),
-                        ),
-                )
-                .children(self.log_dir_error.as_ref().map(|error| {
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(danger)
-                        .child(error.clone())
-                })),
-        )
+        body
     }
 }
 

@@ -1,21 +1,23 @@
-use gpui::{
-    AppContext as _, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Window, div, rems,
-};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::ButtonVariants as _};
+use gpui::{AppContext as _, Context, ParentElement as _, Styled as _, Window, div};
+use gpui_kit::component::{Sizable as _, button::ButtonVariants as _};
 use hades::project::{
     ProjectVaultSelection, PromoteVaultNoteInput, SetDocumentWorkbooksInput, dispatch_set_document_workbooks,
 };
 use kea::{GetVaultStatsInput, SearchMode, dispatch_get_vault_stats};
 use uuid::Uuid;
 
-use super::{WorkshopContext, WorkshopContextEvent, chips, group, note, panel, row};
+use super::{WorkshopContext, WorkshopContextEvent, chips, note};
+use crate::application::shell::services::{stored_global_workbooks, stored_project_workbooks};
 use crate::components::layout::loading_line;
+use crate::components::library;
 use crate::components::project_store::ProjectStore;
-use crate::components::task_workbooks::{stored_global_workbooks, stored_project_workbooks};
 use crate::components::{Button, DocsBrowser, DocsBrowserEvent, DocsLoad, WorkbookPicker};
 use crate::labels::workshop as labels;
 use crate::utils::{load_vault_tree, read_vault_document, search_vault_docs};
+
+fn vault_card_key(id: Option<&str>) -> String {
+    ["vault:", id.unwrap_or("personal")].concat()
+}
 
 /// One vault and its document count; `id` is `None` for the personal vault.
 pub(super) struct ProjectFigures {
@@ -67,24 +69,21 @@ impl WorkshopContext {
 
     /// One row per vault with its document count; each row opens that vault.
     fn render_vaults(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let count = self.vault_count.map(|count| count.to_string());
-        let heading = group(
-            labels::CONTEXT_VAULTS,
-            count.map(|count| note(labels::context_vault_total(&count), cx).into_any_element()),
-        );
-        let mut rows = panel(cx);
-        let Some(figures) = &self.figures else {
-            return div().flex().flex_col().gap_2().child(heading).child(
-                rows.child(
-                    div()
-                        .px_3()
-                        .child(loading_line(labels::CONTEXT_VAULTS_LOADING, cx)),
-                ),
-            );
+        let Some((search, _)) = &self.vault_filter else {
+            return div();
         };
-        let muted = cx.theme().muted_foreground;
-        let hover = cx.theme().secondary.opacity(0.5);
-        for (index, figure) in figures.iter().enumerate() {
+        let query = search.read(cx).value().trim().to_lowercase();
+        let mut rows = div();
+        let mut cards = library::Cards::new("workshop-vaults", &self.order);
+        if self.figures.is_none() {
+            rows = rows.child(
+                div()
+                    .px_3()
+                    .child(loading_line(labels::CONTEXT_VAULTS_LOADING, cx)),
+            );
+        }
+        let mut matches = 0;
+        for (index, figure) in self.figures.iter().flatten().enumerate() {
             let documents = figure.documents.map_or_else(
                 || labels::CONTEXT_DOCUMENTS_UNAVAILABLE.to_owned(),
                 |count| labels::context_documents(&count.to_string()),
@@ -94,40 +93,64 @@ impl WorkshopContext {
             } else {
                 labels::CONTEXT_PERSONAL_KIND
             };
+            let key = vault_card_key(figure.id.as_deref());
+            if !figure.name.to_lowercase().contains(&query) && !kind.to_lowercase().contains(&query) {
+                cards.hidden(key);
+                continue;
+            }
+            matches += 1;
             let id = figure.id.clone();
-            rows = rows.child(
-                row(cx)
-                    .id(("workshop-context-vault", index))
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(hover))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(div().truncate().child(figure.name.clone()))
-                            .child(div().text_xs().text_color(muted).child(kind)),
-                    )
-                    .child(
-                        div()
-                            .w(rems(12.0))
-                            .flex()
-                            .flex_none()
-                            .justify_end()
-                            .text_sm()
-                            .text_color(muted)
-                            .child(documents),
-                    )
-                    .on_click(cx.listener(move |view, _, window, cx| view.open_vault(id.clone(), window, cx))),
+            let card = library::workshop_card(
+                ("workshop-context-vault", index),
+                figure.name.clone(),
+                kind,
+                false,
+                library::pill(documents, library::PillTone::Green, cx),
+                (
+                    library::CardIcon::Glyph(gpui_kit::component::IconName::BookOpen),
+                    self.last_opened.get(&key).copied(),
+                ),
+                cx,
+            );
+            cards.push_leading(
+                key,
+                figure.name.clone(),
+                card,
+                cx.listener(move |view, _, window, cx| view.open_vault(id.clone(), window, cx)),
+                // A vault is a folder on disk that Yach indexes; it is renamed or removed where it lives.
+                library::CardMenu::new(library::ItemAction::NotOffered, library::ItemAction::NotOffered),
             );
         }
-        div().flex().flex_col().gap_2().child(heading).child(rows)
+        let mut rows = cards.render(rows, cx);
+        if self.figures.is_some() && matches == 0 {
+            rows = rows.child(library::list_note(labels::LIBRARY_NO_MATCHES, cx));
+        }
+        let mut detail = library::panel().child(
+            div()
+                .flex()
+                .justify_between()
+                .items_center()
+                .children(
+                    self.vault_count
+                        .map(|count| note(labels::context_vault_total(&count.to_string()), cx)),
+                )
+                .child(self.render_search_toggle(cx)),
+        );
+        if self.search_input.is_some() {
+            detail = detail.child(self.render_search(cx));
+        }
+        // The vault list leads into each vault rather than choosing one here, so this pane has no item header.
+        library::frame(
+            library::sidebar("workshop-vaults", labels::CONTEXT_VAULTS, div(), search, rows, cx),
+            library::empty_detail_with(detail),
+            cx,
+        )
     }
     pub(super) fn open_vault(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if self.domains.is_none() {
             return;
         }
+        cx.emit(WorkshopContextEvent::VaultOpened(vault_card_key(id.as_deref())));
         let project = id
             .clone()
             .or_else(|| self.projects.first().map(|(id, _)| id.clone()))
@@ -468,6 +491,8 @@ impl WorkshopContext {
         div()
             .flex()
             .flex_col()
+            .flex_1()
+            .min_h_0()
             .child(bar.child(promote))
             .child(div().flex().flex_1().min_h_0().child(browser))
     }

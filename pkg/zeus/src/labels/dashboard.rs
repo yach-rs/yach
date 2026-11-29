@@ -1,4 +1,5 @@
 use chrono::{Local, TimeZone as _};
+use hades::project::canvas::ProjectCanvasAvailability;
 
 pub(crate) const WORKSPACE_DASHBOARD: &str = "Dashboard";
 pub(crate) const ADD_PROJECT_PROMPT: &str = "Choose a project folder";
@@ -22,19 +23,14 @@ pub(crate) fn task_next_run(next: &str) -> String {
 // Project and agent selector.
 pub(crate) const SELECTOR_ADD_PROJECT: &str = "Add a project";
 pub(crate) const OPEN_PROJECT: &str = "Open project";
-pub(crate) const OPEN_AGENT: &str = "Open agent";
 
 // Masthead figures and check names.
 pub(crate) const CHECKS_ON_THIS_MACHINE: &str = "Checks on this machine";
-pub(crate) const PUBLISHES_TO: &str = "Publishes to";
 pub(crate) const NEXT_ROUTINE: &str = "Next routine";
 pub(crate) const CHECK_PROJECT_ROOT: &str = "project root";
 pub(crate) const CHECK_COMPARISON_BASE: &str = "comparison base";
 pub(crate) const CHECK_MACHINE: &str = "machine";
 pub(crate) const CHECK_NETWORK: &str = "local peer transport";
-pub(crate) const CHECK_NO_PUBLISHER: &str = "no publisher";
-pub(crate) const CHECK_PUBLISHER_UNAVAILABLE: &str = "publisher unavailable";
-pub(crate) const NOWHERE_YET: &str = "Nowhere yet";
 pub(crate) const NONE: &str = "None";
 pub(crate) const NO_BRANCH: &str = "No branch";
 pub(crate) const FIGURE_UNAVAILABLE: &str = "Unavailable";
@@ -57,19 +53,25 @@ pub(crate) fn ahead_of(base: &str) -> String {
     format!("Ahead of {base}")
 }
 
-/// Summarizes the five local project checks.
+/// Summarizes the four local project checks.
 pub(crate) fn checks_pass(count: usize) -> String {
-    format!("{count} of 5 pass")
+    format!("{count} of 4 pass")
 }
 
 /// Summarizes checks while naming a failing check.
 pub(crate) fn checks_failing(count: usize, check: &str) -> String {
-    format!("{count} of 5 · {check}")
+    format!("{count} of 4 · {check}")
 }
 
-/// Joins publisher profile names without changing their identities.
-pub(crate) fn publisher_list(names: &[&str]) -> String {
-    names.join(", ")
+/// Names a local check and its result without relying on the mark's colour.
+pub(crate) fn check_status(check: &str, state: &ProjectCanvasAvailability) -> String {
+    let status = match state {
+        ProjectCanvasAvailability::Available => "Passed",
+        ProjectCanvasAvailability::Invalid => "Invalid",
+        ProjectCanvasAvailability::NotChosen => "Not selected",
+        ProjectCanvasAvailability::Unavailable => FIGURE_UNAVAILABLE,
+    };
+    format!("{check} · {status}")
 }
 
 /// Formats the count ahead of the comparison base.
@@ -130,12 +132,12 @@ pub(crate) const ROW_MORE: &str = "More ticket actions";
 pub(crate) const TODAY: &str = "Today";
 pub(crate) const LANDING_TIME_UNAVAILABLE: &str = "Landing time unavailable";
 
-/// Formats a landing timestamp in local time.
+/// Formats a landing timestamp as a relative age.
 pub(crate) fn landing_time(epoch_ms: i64) -> String {
     Local
         .timestamp_millis_opt(epoch_ms)
         .single()
-        .map(|at| at.format("%a %-d, %H:%M").to_string())
+        .map(|at| super::chat::session_relative_time(at.timestamp_millis()))
         .unwrap_or_else(|| LANDING_TIME_UNAVAILABLE.to_owned())
 }
 

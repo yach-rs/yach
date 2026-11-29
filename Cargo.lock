@@ -1656,7 +1656,7 @@ dependencies = [
 
 [[package]]
 name = "aves"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "arc-malachitebft-app-channel",
  "arc-malachitebft-codec",
@@ -1714,7 +1714,7 @@ dependencies = [
 
 [[package]]
 name = "aves-corv"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "agent-client-protocol",
  "async-trait",
@@ -1744,7 +1744,7 @@ dependencies = [
 
 [[package]]
 name = "aves-kea"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "aves",
  "chrono",
@@ -1766,7 +1766,7 @@ dependencies = [
 
 [[package]]
 name = "aves-tyto"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "async-imap",
  "async-trait",
@@ -1796,7 +1796,7 @@ dependencies = [
 
 [[package]]
 name = "aves-utils"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "aes 0.9.4",
  "async-trait",
@@ -1818,7 +1818,7 @@ dependencies = [
 
 [[package]]
 name = "aves_macros"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4236,12 +4236,6 @@ name = "diatomic-waker"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab03c107fafeb3ee9f5925686dbb7a73bc76e3932abb0d2b365cb64b169cf04c"
-
-[[package]]
-name = "difflib"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6184e33543162437515c2e2b48714794e37845ec9851711914eec9d308f6ebe8"
 
 [[package]]
 name = "digest"
@@ -7963,48 +7957,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "grit-lib"
-version = "0.5.33"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6ba663668430bb4ac10577fb36844d94eb4c24add871e7ef6c64e0b6b30b33ca"
-dependencies = [
- "base64 0.22.1",
- "crc32fast",
- "encoding_rs",
- "filetime",
- "flate2",
- "getrandom 0.2.17",
- "hashbrown 0.15.5",
- "hex",
- "icu_normalizer",
- "libc",
- "memchr",
- "memmap2",
- "merge3",
- "nix 0.31.3",
- "regex",
- "regex-automata",
- "rustix 1.1.5",
- "serde",
- "serde_json",
- "sha1 0.11.0",
- "sha1dc",
- "sha2 0.11.1",
- "shell-words",
- "similar 3.2.1",
- "smallvec",
- "tempfile",
- "thiserror 2.0.21",
- "time",
- "toml 0.8.23",
- "tz-rs",
- "tzdb",
- "ureq",
- "url",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "group"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8072,7 +8024,6 @@ dependencies = [
  "gif 0.14.2",
  "gix",
  "gix-pack",
- "grit-lib",
  "image",
  "image-webp",
  "iroh",
@@ -8101,7 +8052,6 @@ dependencies = [
  "tray-icon",
  "turbovault-core",
  "turso",
- "url",
  "uuid",
  "yaml_serde",
  "zbus 6.5.0",
@@ -11758,16 +11708,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
-]
-
-[[package]]
-name = "merge3"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd3e8ff44de522626e1cb360cdc0b29041f3a3d2694dddb90ecfdac59245a2bd"
-dependencies = [
- "clap",
- "difflib",
 ]
 
 [[package]]
@@ -20381,32 +20321,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tz-rs"
-version = "0.7.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4fc6c929ffa10fb34f4a3c7e9a73620a83ef2e85e47f9ec3381b8289e6762f42"
-
-[[package]]
-name = "tzdb"
-version = "0.7.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "56d4e985b6dda743ae7fd4140c28105316ffd75bc58258ee6cc12934e3eb7a0c"
-dependencies = [
- "iana-time-zone",
- "tz-rs",
- "tzdb_data",
-]
-
-[[package]]
-name = "tzdb_data"
-version = "0.2.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "febaa995f6852367564e16c3369988b99d471d43ed12b1255b8d294661797f1c"
-dependencies = [
- "tz-rs",
-]
-
-[[package]]
 name = "ucd-trie"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -20657,35 +20571,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ureq"
-version = "3.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ac5cecf619ca81f66a96482db09687c9f7465af65f4300a8c30cca05bd5a59d"
-dependencies = [
- "base64 0.23.1",
- "flate2",
- "log",
- "percent-encoding",
- "rustls",
- "rustls-pki-types",
- "ureq-proto",
- "utf8-zero",
- "webpki-roots",
-]
-
-[[package]]
-name = "ureq-proto"
-version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "622dce33c252115466d83f63e9744a18f12b4406aae51a01c15ad8fcf1185eb3"
-dependencies = [
- "base64 0.23.1",
- "http",
- "httparse",
- "log",
-]
-
-[[package]]
 name = "url"
 version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -20830,12 +20715,6 @@ name = "utf8-ranges"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7fcfc827f90e53a02eaef5e535ee14266c1d569214c6aa70133a624d8a3164ba"
-
-[[package]]
-name = "utf8-zero"
-version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b8c0a043c9540bae7c578c88f91dda8bd82e59ae27c21baca69c8b191aaf5a6e"
 
 [[package]]
 name = "utf8_iter"
@@ -23575,6 +23454,7 @@ dependencies = [
  "aves-corv",
  "aves-kea",
  "aves-tyto",
+ "aves-utils",
  "base64 0.23.1",
  "chrono",
  "chrono-humanize",

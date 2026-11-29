@@ -67,6 +67,10 @@ impl ReviewsActor {
                     .await?;
                 Ok(ReviewResponse::ReviewSchemaSaved { schema })
             }
+            ReviewRequestPayload::DeleteReviewSchema { schema_id } if binding.is_none() => {
+                self.delete_schema(schema_id).await?;
+                Ok(ReviewResponse::ReviewSchemaDeleted { schema_id })
+            }
             ReviewRequestPayload::CreateReview {
                 ticket_id,
                 request,
@@ -243,6 +247,7 @@ impl ReviewsActor {
             ReviewRequestPayload::AttributedWrite { .. }
             | ReviewRequestPayload::ListReviewSchemas
             | ReviewRequestPayload::SaveReviewSchema { .. }
+            | ReviewRequestPayload::DeleteReviewSchema { .. }
             | ReviewRequestPayload::CreateReviewAsUser { .. }
             | ReviewRequestPayload::DecideFindingAsUser { .. }
             | ReviewRequestPayload::FinalizeReviewAsUser { .. }

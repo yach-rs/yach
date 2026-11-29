@@ -145,7 +145,7 @@ These are recorded decisions, not defects being fixed:
 - [Workshop Context delivery](../concepts/workshop-context-delivery.md)
 - [Adding a Workshop researcher](../guides/adding-a-workshop-researcher.md)
 - [Workshop UI rules](../../../pkg/hades/src/workshop/AGENTS.md)
-- [Publishing domain](publishing-domain.md) — publication pins and operation outcomes.
+- [Publishing domain](publishing-domain.md) — the YachShare pusher and publication outcomes.
 - [User domain](user-domain.md) — Bill awards.
 - [Tasks domain](tasks-domain.md) — stage task schemas, lists and eligibility at linking.
 - [Build management](build-management.md) — build payloads, project links and availability.

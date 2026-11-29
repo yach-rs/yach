@@ -86,11 +86,10 @@ For a stage that ran on another machine, `PrepareStageReviewWorkspace` resolves 
 
 **Load.** The masthead (`dashboard/masthead.rs`) reads the config-owned copy through `confined_logo` on refresh; it never rereads the selected source. Existing paths under the bound project root remain readable without importing or scanning them. The confined walk refuses symlinks, requires a regular file, caps bytes, and decodes one bounded frame. Missing, unsafe or undecodable images fall back to the monogram.
 
-**`readProjectChecks { project_id }`** returns `ProjectChecksRead { readiness, pushers, branch, comparison_base }`, assembled in `canvas_context.rs`. Each check is derived from its own source, not from the canvas context's hard-coded values:
+**`readProjectChecks { project_id }`** returns `ProjectChecksRead { readiness, branch, comparison_base }`, assembled in `canvas_context.rs`. Each check is derived from its own source, not from the canvas context's hard-coded values:
 
 - **Project root, comparison base, machine:** local-root validation, the persisted base, and a successful `readMachineStatus`.
 - **Network:** `Available` only when the Machine peer input exists, the native peer connectivity gate is on, and the published transport carries a gossip handle. This shows only that this machine's transport is up. It never implies peer reachability or internet access.
-- **Pusher:** from the project's linked publishing profiles. `Unavailable` when the read fails, a profile is unavailable, or its facts do not match. `NotChosen` only when the read succeeded and no profile is linked. Otherwise `Available`. This is configuration only; credentials are not checked.
 - **Branch:** `checked_out_branch`, read only when the root is available. The comparison base is returned separately and is never shown as the branch.
 
 **Handler layout.** `project/actor.rs` holds the actor loop and the request router. Operation bodies are `impl Actor` methods in sibling files, for example `local_binding.rs` (logo) and `canvas_context.rs` (read checks).

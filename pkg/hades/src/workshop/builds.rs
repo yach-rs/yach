@@ -17,6 +17,7 @@ const INSERT_ITEM: &str = include_str!("queries/accept_insert_item.sql");
 const UPDATE_ITEM: &str = include_str!("queries/accept_update_item.sql");
 const INSERT_REVISION: &str = include_str!("queries/accept_insert_revision.sql");
 const LIST_PROJECT_BUILDS: &str = include_str!("queries/list_project_builds.sql");
+const DELETE_BUILD: &str = include_str!("queries/delete_build.sql");
 
 impl Actor {
     pub(super) async fn save_build(
@@ -80,6 +81,30 @@ impl Actor {
             self.mark_links_pending(item, revision).await;
         }
         Ok((item, revision))
+    }
+
+    /// Deletes a build after detaching its project links; refused while a link is still applying a revision.
+    pub(super) async fn delete_build(&self, work_item_id: Uuid) -> Result<(), WorkshopError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let mut connection = connect_database(&database).await?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        let id = work_item_id.to_string();
+        let mut rows = transaction.query(ITEM, (id.as_str(),)).await?;
+        let row = rows.next().await?.ok_or(WorkshopError::NotFound)?;
+        if row.get::<String>(0)? != WorkshopRoom::Build.as_str() {
+            return Err(WorkshopError::InvalidInput);
+        }
+        drop(rows);
+        Self::detach_item_links(&transaction, &id).await?;
+        if transaction.execute(DELETE_BUILD, (id.as_str(),)).await? != 1 {
+            return Err(WorkshopError::NotFound);
+        }
+        transaction.commit().await?;
+        let _ = self.broadcasts.send(WorkshopResponse::WorkChanged).await;
+        let _ = self.broadcasts.send(WorkshopResponse::LinksChanged).await;
+        Ok(())
     }
 
     /// The builds linked to a project, each at the revision last applied to it.

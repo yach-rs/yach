@@ -16,6 +16,9 @@ const NAME: &str = include_str!("queries/catalog_name.sql");
 const INSERT_SCHEMA: &str = include_str!("queries/catalog_insert_schema.sql");
 const UPDATE_SCHEMA: &str = include_str!("queries/catalog_update_schema.sql");
 const INSERT_REVISION: &str = include_str!("queries/catalog_insert_revision.sql");
+const DELETE_ATTACHMENTS: &str = include_str!("queries/catalog_delete_attachments.sql");
+const DELETE_REVISIONS: &str = include_str!("queries/catalog_delete_revisions.sql");
+const DELETE_SCHEMA: &str = include_str!("queries/catalog_delete_schema.sql");
 
 /// Validate workbook schema input before opening a write transaction.
 pub(super) fn validate_schema(name: &str, entries: &[WorkbookEntry]) -> Result<(), DocumentsError> {
@@ -98,6 +101,25 @@ impl DocumentsActor {
             });
         }
         Ok((schema, revisions))
+    }
+
+    /// Removes a workbook schema with its revisions and project attachments.
+    pub(super) async fn delete_workbook_schema(&self, id: WorkbookSchemaId) -> Result<(), DocumentsError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let mut connection = connect_database(&database).await?;
+        let transaction = connection.transaction().await?;
+        let key = id.0.to_string();
+        transaction
+            .execute(DELETE_ATTACHMENTS, (key.as_str(),))
+            .await?;
+        transaction
+            .execute(DELETE_REVISIONS, (key.as_str(),))
+            .await?;
+        if transaction.execute(DELETE_SCHEMA, (key.as_str(),)).await? == 0 {
+            return Err(DocumentsError::WorkbookUnavailable);
+        }
+        transaction.commit().await?;
+        Ok(())
     }
 
     pub(super) async fn save_workbook_schema(

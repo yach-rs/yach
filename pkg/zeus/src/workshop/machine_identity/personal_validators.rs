@@ -5,7 +5,6 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{Disableable as _, Sizable as _};
 
 use crate::components::Button;
-use crate::components::layout::section_header;
 use crate::labels::profile as profile_labels;
 use crate::labels::profile::personal_validators as labels;
 use hades::enclave::certificates::CreatorDescriptorState;
@@ -328,13 +327,7 @@ impl MachineIdentity {
         );
         let chain_hosted = matches!(&state.chain, Load::Ready(PersonalChainState::Hosted { .. }));
         let can_edit = chain_hosted && root_unlocked;
-        let mut panel = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(section_header(labels::TITLE, cx))
-            .child(labels::PURPOSE);
+        let mut panel = div().w_full().flex().flex_col().gap(px(12.0));
 
         match &state.chain {
             Load::Loading => panel = panel.child(profile_labels::LOADING),
@@ -377,9 +370,8 @@ impl MachineIdentity {
                 reason: PersonalChainPendingReason::AwaitingCreatorSelection
             })
         );
-        match &state.creator {
-            Load::Ready(CreatorDescriptorState::Conflict { .. }) => panel = panel.child(labels::CONFLICT),
-            _ => {}
+        if let Load::Ready(CreatorDescriptorState::Conflict { .. }) = &state.creator {
+            panel = panel.child(labels::CONFLICT);
         }
         if selection_required {
             panel = panel.child(labels::BOOTSTRAP_REQUIRED);

@@ -16,7 +16,7 @@ use super::types::ProjectError;
 use super::workspace::{ProjectDirtyCount, WorkspaceError, checked_out_branch, read_dirty_count, supported_root};
 
 fn git_error(error: impl std::error::Error + Send + Sync + 'static) -> ProjectError {
-    WorkspaceError::Jj(Box::new(error)).into()
+    ProjectError::BranchGit(Box::new(error))
 }
 
 /// `refs/heads/<branch>`, refusing names gix would not accept.
@@ -26,10 +26,20 @@ fn branch_ref(branch: &str) -> Result<FullName, ProjectError> {
 
 impl Actor {
     /// Checks out `branch` in the project folder, only when the folder has no uncommitted or untracked changes.
-    pub(super) async fn check_out_branch(&self, project_id: String, branch: String) -> Result<ProjectResponse, ProjectError> {
-        let project = self.load_project(&project_id).await?.ok_or(ProjectError::NotFound)?;
+    pub(super) async fn check_out_branch(
+        &self,
+        project_id: String,
+        branch: String,
+    ) -> Result<ProjectResponse, ProjectError> {
+        let project = self
+            .load_project(&project_id)
+            .await?
+            .ok_or(ProjectError::NotFound)?;
         let root = project.local_root()?.to_path_buf();
-        if !matches!(read_dirty_count(root.clone()).await?, ProjectDirtyCount::Available { files: 0 }) {
+        if !matches!(
+            read_dirty_count(root.clone()).await?,
+            ProjectDirtyCount::Available { files: 0 }
+        ) {
             return Err(ProjectError::BranchDirty);
         }
         let name = branch_ref(&branch)?;
@@ -47,14 +57,22 @@ impl Actor {
         branch: String,
         from: String,
     ) -> Result<ProjectResponse, ProjectError> {
-        let project = self.load_project(&project_id).await?.ok_or(ProjectError::NotFound)?;
+        let project = self
+            .load_project(&project_id)
+            .await?
+            .ok_or(ProjectError::NotFound)?;
         let root = project.local_root()?.to_path_buf();
-        let name = FullName::try_from(["refs/heads/", branch.trim()].concat())
-            .map_err(|_| ProjectError::BranchNameInvalid)?;
+        let name =
+            FullName::try_from(["refs/heads/", branch.trim()].concat()).map_err(|_| ProjectError::BranchNameInvalid)?;
         let source = branch_ref(&from)?;
         let current = checked_out_branch(root.clone()).await?;
         let in_place = current.as_deref() == Some(source.as_bstr().to_string().as_str());
-        if !in_place && !matches!(read_dirty_count(root.clone()).await?, ProjectDirtyCount::Available { files: 0 }) {
+        if !in_place
+            && !matches!(
+                read_dirty_count(root.clone()).await?,
+                ProjectDirtyCount::Available { files: 0 }
+            )
+        {
             return Err(ProjectError::BranchDirty);
         }
         let branch = branch.trim().to_owned();
@@ -65,8 +83,15 @@ impl Actor {
     }
 
     /// Deletes the local `branch`; never the checked-out branch or the project's base.
-    pub(super) async fn delete_branch(&self, project_id: String, branch: String) -> Result<ProjectResponse, ProjectError> {
-        let project = self.load_project(&project_id).await?.ok_or(ProjectError::NotFound)?;
+    pub(super) async fn delete_branch(
+        &self,
+        project_id: String,
+        branch: String,
+    ) -> Result<ProjectResponse, ProjectError> {
+        let project = self
+            .load_project(&project_id)
+            .await?
+            .ok_or(ProjectError::NotFound)?;
         let root = project.local_root()?.to_path_buf();
         let name = branch_ref(&branch)?;
         let (base, _) = self.comparison_base(&project).await?;
@@ -184,7 +209,11 @@ fn create(root: &Path, source: FullName, name: FullName, branch: &str, in_place:
         .map_err(git_error)?
         .and_then(|reference| reference.try_id().map(|id| id.detach()))
         .ok_or(ProjectError::BranchNotFound)?;
-    if repo.try_find_reference(name.as_ref()).map_err(git_error)?.is_some() {
+    if repo
+        .try_find_reference(name.as_ref())
+        .map_err(git_error)?
+        .is_some()
+    {
         return Err(ProjectError::BranchExists);
     }
     repo.edit_reference(RefEdit {
@@ -192,7 +221,9 @@ fn create(root: &Path, source: FullName, name: FullName, branch: &str, in_place:
             log: LogChange {
                 mode: RefLog::AndReference,
                 force_create_reflog: false,
-                message: ["branch: Created from ", &source.as_bstr().to_string()].concat().into(),
+                message: ["branch: Created from ", &source.as_bstr().to_string()]
+                    .concat()
+                    .into(),
             },
             expected: PreviousValue::MustNotExist,
             new: Target::Object(tip),

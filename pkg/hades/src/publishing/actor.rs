@@ -4,7 +4,6 @@ use super::messages::{PublishingRequest, PublishingRequestPayload, PublishingRes
 use super::operations::{CommittedSharedIntent, IntentStore, SharedIntent, SharedWrapKey, reconcile_shared};
 use super::providers::{self, FrozenIntent, PushOutcome};
 use super::types::{OperationStatus, PublishingError, SharedIntentPhase};
-use crate::enclave::EnclavePublishingCredentialsService;
 use crate::project::ProjectSudoService;
 use crate::ticket::TicketSudoService;
 use aves::bus::BusRpcContext;
@@ -28,7 +27,6 @@ pub(super) struct Actor {
     pub(super) broadcasts: mpsc::Sender<PublishingResponse>,
     pub(super) ticket: ServiceReader<dyn TicketSudoService>,
     pub(super) project: ServiceReader<dyn ProjectSudoService>,
-    pub(super) credentials: ServiceReader<dyn EnclavePublishingCredentialsService>,
     pub(super) signing: ServiceReader<dyn CoordinationSigningService>,
     pub(super) bus: BusRpcContext,
     nodes: mpsc::Receiver<NodeEvent>,
@@ -75,7 +73,6 @@ impl Actor {
             bus,
             ticket,
             project,
-            credentials,
             signing,
         } = services;
         Self {
@@ -84,7 +81,6 @@ impl Actor {
             broadcasts,
             ticket,
             project,
-            credentials,
             signing,
             bus,
             nodes,
@@ -211,92 +207,8 @@ impl Actor {
         payload: PublishingRequestPayload,
     ) -> Result<PublishingResponse, PublishingError> {
         match payload {
-            PublishingRequestPayload::ListProviders => Ok(PublishingResponse::ProvidersListed {
-                providers: self.list_providers().await?,
-            }),
-            PublishingRequestPayload::CheckProviderSettings { provider, settings } => {
-                let result = providers::provider(&provider)
-                    .ok_or(PublishingError::ProviderUnknown)
-                    .and_then(|descriptor| {
-                        let settings = descriptor.validate(&settings)?;
-                        descriptor.materialize(&settings)
-                    });
-                Ok(match result {
-                    Ok(configuration) => PublishingResponse::ProviderSettingsChecked {
-                        valid: true,
-                        error: None,
-                        node_kind: Some(provider),
-                        node_configuration: Some(configuration),
-                    },
-                    Err(error) => PublishingResponse::ProviderSettingsChecked {
-                        valid: false,
-                        error: Some(error.to_string()),
-                        node_kind: None,
-                        node_configuration: None,
-                    },
-                })
-            }
-            PublishingRequestPayload::CreateProfile {
-                name,
-                provider,
-                settings,
-            } => Ok(PublishingResponse::ProfileCreated {
-                profile: self.create_profile(name, provider, settings).await?,
-            }),
-            PublishingRequestPayload::UpdateProfile { id, name, settings } => Ok(PublishingResponse::ProfileUpdated {
-                profile: self.update_profile(id, name, settings).await?,
-            }),
-            PublishingRequestPayload::DeleteProfile { id } => {
-                self.delete_profile(id).await?;
-                Ok(PublishingResponse::ProfileDeleted)
-            }
-            PublishingRequestPayload::ListProfiles { project_id } => {
-                let (profiles, facts) = self.list_profiles(project_id).await?;
-                Ok(PublishingResponse::ProfilesListed { profiles, facts })
-            }
-            PublishingRequestPayload::SetProfileProjects {
-                profile_id,
-                project_ids,
-            } => {
-                self.set_profile_projects(profile_id, project_ids).await?;
-                Ok(PublishingResponse::ProfileProjectsSet)
-            }
-            PublishingRequestPayload::ListProfileProjects { profile_id } => {
-                Ok(PublishingResponse::ProfileProjectsListed {
-                    project_ids: self.list_profile_projects(profile_id).await?,
-                })
-            }
-            PublishingRequestPayload::Materialize { profile_id, project_id } => Ok(PublishingResponse::Materialized {
-                materialized: self.materialize(profile_id, project_id).await?,
-            }),
-            PublishingRequestPayload::ListCredentialMetadata => Ok(PublishingResponse::CredentialMetadataListed {
-                credentials: self.list_credential_metadata().await?,
-            }),
             PublishingRequestPayload::ListOutcomes { ticket_id } => Ok(PublishingResponse::OutcomesListed {
                 operations: self.list_outcomes(ticket_id).await?,
-            }),
-            PublishingRequestPayload::SetCredentialGrant {
-                credential_id,
-                project_id,
-            } => {
-                self.set_credential_grant(credential_id, project_id).await?;
-                Ok(PublishingResponse::CredentialGrantSet)
-            }
-            PublishingRequestPayload::RemoveCredentialGrant {
-                credential_id,
-                project_id,
-            } => {
-                self.remove_credential_grant(credential_id, project_id)
-                    .await?;
-                Ok(PublishingResponse::CredentialGrantRemoved)
-            }
-            PublishingRequestPayload::ListCredentialGrants {
-                credential_id,
-                project_id,
-            } => Ok(PublishingResponse::CredentialGrantsListed {
-                grants: self
-                    .list_credential_grants(credential_id, project_id)
-                    .await?,
             }),
             PublishingRequestPayload::ReadSharedEnvelope {
                 key,

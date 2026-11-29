@@ -6,7 +6,10 @@ mod discuss;
 mod errors;
 mod projects;
 
-pub use discuss::{DiscussBridge, SessionIssue, SessionPhase, SessionRevision, SessionSnapshot, SnapshotRef};
+pub use discuss::{
+    DiscussBridge, PendingTurnQueue, QueueEvent, QueueOutcome, QueuedAttachment, SessionIssue, SessionPhase,
+    SessionRevision, SessionSnapshot, SnapshotRef,
+};
 pub use errors::BridgeError;
 pub use projects::{
     Avatar, BuildLogs, BuildRunFeed, CanvasContext, FLOWS_KEY, GlobalUnit, Landings, ModelCatalog, ProjectFacts,

@@ -44,6 +44,10 @@ use super::messages::{
     WorkspaceIntentSavedOutput, WorkspaceSetupApprovedOutput,
 };
 use super::messages::{
+    BranchChangedOutput, CheckOutBranchInput, CreateBranchInput, DeleteBranchInput, ProjectPrivilegedCheckOutBranch,
+    ProjectPrivilegedCreateBranch, ProjectPrivilegedDeleteBranch,
+};
+use super::messages::{
     BuildAuthorizationGrantedOutput, ExecutorDelegationsListedOutput, ListExecutorDelegationsInput,
     ProjectPrivilegedListExecutorDelegations, ProjectPrivilegedRequestBuildAuthorization,
     RequestBuildAuthorizationInput,
@@ -66,10 +70,6 @@ use super::messages::{
 };
 use super::messages::{ProjectPrivilegedSetProjectVaultRoot, ProjectVaultRootSetOutput, SetProjectVaultRootInput};
 use super::messages::{ProjectPrivilegedStartRuntime, RuntimeStartedOutput, StartRuntimeInput};
-use super::messages::{
-    BranchChangedOutput, CheckOutBranchInput, CreateBranchInput, DeleteBranchInput, ProjectPrivilegedCheckOutBranch,
-    ProjectPrivilegedCreateBranch, ProjectPrivilegedDeleteBranch,
-};
 use super::types::ProjectError;
 
 /// Marker for Yach's project and handed-over repository domain.

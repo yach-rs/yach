@@ -9,6 +9,7 @@ pub(crate) fn current_fact(text: hades::ticket::CurrentFactText, uncertain: bool
         CurrentFactText::Settling => FACT_SETTLING,
         CurrentFactText::ReviewBlocked => FACT_REVIEW_BLOCKED,
         CurrentFactText::Approval => FACT_APPROVAL,
+        CurrentFactText::WaitingForReviewers => FACT_WAITING_FOR_REVIEWERS,
         CurrentFactText::Working => FACT_WORKING,
         CurrentFactText::Waiting => FACT_WAITING,
         CurrentFactText::LandingLost => FACT_LANDING_LOST,
@@ -45,19 +46,6 @@ pub(crate) fn landing_note(note: &hades::ticket::LandingNote) -> String {
     }
 }
 
-pub(crate) fn record_note(note: hades::ticket::RecordNote) -> &'static str {
-    use hades::ticket::RecordNote;
-    match note {
-        RecordNote::LandingMissing => RECORD_LANDING_MISSING,
-        RecordNote::LandingUnreadable => RECORD_LANDING_UNREADABLE,
-        RecordNote::RootUnavailable => RECORD_ROOT_UNAVAILABLE,
-        RecordNote::ObjectUnavailable => RECORD_OBJECT_UNAVAILABLE,
-        RecordNote::ChainUnavailable => RECORD_CHAIN_UNAVAILABLE,
-        RecordNote::ShapeUnavailable => RECORD_SHAPE_UNAVAILABLE,
-        RecordNote::Older => RECORD_OLDER,
-        RecordNote::CaptureAbsent => RECORD_CAPTURE_ABSENT,
-    }
-}
 pub(crate) const ARCHIVE_TICKET: &str = "Archive ticket";
 pub(crate) const ARCHIVE: &str = "Archive";
 pub(crate) const REOPEN: &str = "Reopen";
@@ -78,6 +66,7 @@ pub(crate) const REFRESH_BASE_FAILED: &str =
     "The base could not be refreshed. Check the remote placement and try again.";
 pub(crate) const REFRESH_BASE_SAVED: &str = "Base refreshed.";
 pub(crate) const FACT_APPROVAL: &str = "The completed work is waiting for your approval.";
+pub(crate) const FACT_WAITING_FOR_REVIEWERS: &str = "The completed work is waiting for its reviewers' votes.";
 pub(crate) const FACT_REVIEW_BLOCKED: &str = "Review is blocked; your decision is needed.";
 pub(crate) const FACT_CLOSED: &str = "The ticket is closed.";
 pub(crate) const FACT_LANDING_LOST: &str =
@@ -104,50 +93,61 @@ pub(crate) const PERMISSION_DESTRUCTIVE_GIT: &str = "Destructive Git";
 pub(crate) const PERMISSION_FORGE_WRITE: &str = "Forge write";
 pub(crate) const PERMISSION_READ_ONLY: &str = "Read only";
 pub(crate) const PERMISSION_REGISTRY_PUBLISH: &str = "Registry publish";
-pub(crate) const RECORD_CAPTURE_ABSENT: &str = "The landing did not capture canvas scripts or slot data.";
-pub(crate) const RECORD_CHAIN_UNAVAILABLE: &str =
-    "The recorded workspace chain does not connect to the previous landing.";
 pub(crate) const RECORD_COLUMN_UNSUPPORTED: &str = "This column cannot be displayed with the current Arrow renderer.";
 pub(crate) fn record_column_error(error: &hades::project::RecordColumnError) -> &'static str {
     match error {
         hades::project::RecordColumnError::Unsupported => RECORD_COLUMN_UNSUPPORTED,
     }
 }
-pub(crate) const RECORD_LANDING_MISSING: &str = "A landing record is missing.";
-pub(crate) const RECORD_LANDING_UNREADABLE: &str = "A landing record is unreadable.";
-pub(crate) const RECORD_OBJECT_UNAVAILABLE: &str = "A recorded Git commit or its root tree is unavailable.";
-pub(crate) const RECORD_OLDER: &str = "Older record: its schema is not understood.";
-pub(crate) const RECORD_ROOT_UNAVAILABLE: &str =
-    "The recorded workspace root is unavailable or does not belong to this project.";
-pub(crate) const RECORD_SHAPE_UNAVAILABLE: &str = "The ticket shape file is missing or unreadable.";
 
 pub(crate) const ARCHIVED_RECORD: &str = "Archived execution · read only";
 
 pub(crate) const BUNDLE_LOADING: &str = "Loading the workbook…";
 pub(crate) const BUNDLE_FAILED: &str = "The workbook could not be read.";
-pub(crate) const BUNDLE_UNATTACHED: &str = "This ticket's phases use no workbook";
-pub(crate) const BUNDLE_SCHEMA_POINTER: &str = "Phases choose a workbook in Workshop → Phases.";
+pub(crate) const BUNDLE_UNATTACHED: &str = "This ticket's flows use no workbook";
+pub(crate) const BUNDLE_SCHEMA_POINTER: &str = "Assign a workbook in Workshop → Phases.";
 pub(crate) const BUNDLE_UNAVAILABLE: &str = "This ticket's workbook is unavailable.";
 pub(crate) const BUNDLE_TITLE: &str = "Workbook";
 pub(crate) const BUNDLE_OTHER: &str = "Other";
-pub(crate) fn bundle_estimate(size: i64) -> String {
-    format!("~{size} tokens (estimate)")
-}
-pub(crate) fn bundle_version(version: i64) -> String {
-    format!("v{version}")
-}
-pub(crate) fn bundle_filing(agent: &str, provider: &str, time: i64) -> String {
-    format!("Filed by {agent} ({provider}) · {time}")
-}
-pub(crate) const BUNDLE_BACK: &str = "← Workbook";
+pub(crate) const BUNDLE_SEARCH: &str = "Search";
+pub(crate) const BUNDLE_NO_MATCH: &str = "No documents match.";
+pub(crate) const DOCUMENT_CHOOSE: &str = "Select a document to read it.";
 pub(crate) const DOCUMENT_LOADING: &str = "Loading document…";
 pub(crate) const DOCUMENT_FAILED: &str = "The document could not be read.";
-pub(crate) const DOCUMENT_COMPARE: &str = "Compare";
-pub(crate) const DOCUMENT_ASK_SONYA: &str = "Ask Sonya";
-pub(crate) const DOCUMENT_READ_PAGE: &str = "Read on the ticket page ›";
-pub(crate) fn document_ask(title: &str) -> String {
-    format!("Please help me with the ticket document ‘{title}’.")
+pub(crate) const DOCUMENT_COMPARE: &str = "Compare versions";
+pub(crate) const DOCUMENT_STOP_COMPARE: &str = "Stop comparing";
+
+/// When something was filed, from its millisecond timestamp, as "3 days ago".
+fn filed_ago(at_ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(at_ms)
+        .map(|at| chrono_humanize::HumanTime::from(at - chrono::Utc::now()).to_string())
+        .unwrap_or_default()
 }
-pub(crate) fn document_breakdown(kind: &str, title: &str, size: i64) -> String {
-    format!("{kind} · {title} · ~{size} tokens (estimate)")
+
+/// A workbook's total size as the agent sees it, e.g. "~10k tokens".
+pub(crate) fn bundle_total(size: i64) -> String {
+    crate::labels::workshop::workbook_tokens(usize::try_from(size).unwrap_or_default())
+}
+
+/// A document's rail line: "v2 · Planner · 3 days ago · ~616 tokens".
+pub(crate) fn document_card_meta(version: i64, agent: &str, at_ms: i64, size: i64) -> String {
+    format!("v{version} · {agent} · {} · {}", filed_ago(at_ms), bundle_total(size))
+}
+
+/// The open document's line: "context · v2 · filed by Planner (opencode) · 3 days ago".
+pub(crate) fn document_meta(kind: &str, version: i64, agent: &str, provider: &str, at_ms: i64) -> String {
+    format!(
+        "{kind} · v{version} · filed by {agent} ({provider}) · {}",
+        filed_ago(at_ms)
+    )
+}
+
+/// A version's heading while two versions are compared.
+pub(crate) fn document_version(version: i64) -> String {
+    format!("v{version}")
+}
+
+/// The sidebar's Workbook label with its size.
+pub(crate) fn bundle_heading(size: i64) -> String {
+    format!("{BUNDLE_TITLE} · {}", bundle_total(size))
 }

@@ -45,7 +45,7 @@ pub use capabilities::{CAPABILITIES_SECTION, CapabilitySettings, CapabilityStore
 pub(crate) use compose::configure_graph_agents;
 #[cfg(feature = "qa")]
 pub use compose::single_node as qa_single_node;
-pub use compose::{InstructionEligibility, instruction_eligibility, interactive_child, publication_child};
+pub use compose::{InstructionEligibility, instruction_eligibility, interactive_child};
 pub use messages::AuthorizeRemoteBuildInput;
 pub use messages::{
     BuildGrantsListedOutput, ClearBuildGrantInput, ListBuildGrantsInput, SetBuildGrantInput, dispatch_list_build_grants,
@@ -60,6 +60,7 @@ pub(crate) use read_model::StageReceipts;
 pub use read_model::{TicketCanvasScripts, archived_detail};
 pub(crate) use session_tooling::compose_project_chat_tooling;
 pub use types::BuildGrant;
+pub(crate) use types::BuildNameMatch;
 pub use types::{BuildFailure, BuildRun, BuildRunState, DEFAULT_BUILD_LOG_DIR, build_log_paths};
 pub use types::{
     CloseReason, CurrentFactText, LandingNote, LaunchFailure, PlatformPermission, RecordNote, ReopenReason,
@@ -94,7 +95,7 @@ pub use storage_error::TicketStorageError;
 pub use types::TicketEntry;
 pub use types::{
     ApprovalBehavior, ChildSource, EntryStatus, FinishedStage, InteractiveConfig, InteractiveSessionState, ProjectId,
-    PublicationPin, SequenceDefinition, StageDefinition, StageWorkspace, Ticket, TicketError, TicketId, TicketState,
+    SequenceDefinition, StageDefinition, StageWorkspace, Ticket, TicketError, TicketId, TicketState,
     WorkshopProvenance,
 };
 

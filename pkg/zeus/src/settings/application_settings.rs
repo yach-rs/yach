@@ -46,10 +46,10 @@ impl Command for OpenMachinesSettings {
         &self,
         shell: &mut YachUserInterface,
         _: CommandContext,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<YachUserInterface>,
     ) {
-        shell.open_machines_settings(window, cx);
+        shell.open_machines_settings(cx);
     }
 }
 

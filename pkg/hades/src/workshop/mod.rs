@@ -9,7 +9,6 @@ mod accept;
 // --- links (subtask 07) ---
 mod apply;
 mod apply_builds;
-mod apply_publication;
 mod apply_stages;
 mod apply_tasks;
 mod builds;
@@ -31,7 +30,6 @@ mod trials;
 mod types;
 // --- context trial (subtask 06) ---
 mod observer;
-mod trials_publication;
 mod trials_terrain;
 
 pub use apply_builds::BuildValidationError;
@@ -46,17 +44,17 @@ pub use messages::{
 };
 pub use messages::{CopyWorkInput, LinkWorkInput, ListWorkshopLinksInput, dispatch_list_workshop_links};
 pub use messages::{
+    DeleteBuildInput, ListProjectBuildsInput, SaveBuildInput, dispatch_delete_build, dispatch_list_project_builds,
+    dispatch_save_build,
+};
+pub use messages::{
     DismissStageDraftInput, ListStageDraftsInput, SaveStageSetInput, dispatch_list_stage_drafts,
     dispatch_save_stage_set,
 };
 pub use messages::{
     GetJustDoItSetInput, SetJustDoItProviderInput, dispatch_get_just_do_it_set, dispatch_set_just_do_it_provider,
 };
-pub use messages::{
-    GetLinkedPublicationPinInput, ListLinkedStageDefinitionsInput, dispatch_get_linked_publication_pin,
-    dispatch_list_linked_stage_definitions,
-};
-pub use messages::{ListProjectBuildsInput, SaveBuildInput, dispatch_list_project_builds, dispatch_save_build};
+pub use messages::{ListLinkedStageDefinitionsInput, dispatch_list_linked_stage_definitions};
 pub use messages::{
     ListWorkshopFinishedWorkInput, ListWorkshopResearchersInput, ListWorkshopSuggestionsInput, ListWorkshopTrialsInput,
     ListWorkshopWorkInput, dispatch_list_workshop_finished_work, dispatch_list_workshop_researchers,
@@ -76,7 +74,7 @@ pub use trials::trial_supports_acceptance;
 pub(crate) use types::StageNodeKinds;
 pub use types::{
     AppliedTarget, ApplyFailureReason, BuildPayload, BuildStep, ComparisonOutcome, LinkMode, LinkRow, LinkedStageSet,
-    MissingInput, ProjectBuild, ProjectPatch, ProjectPatchRow, ProjectPatchStatus, PublicationBaseline,
+    MissingInput, ProjectBuild, ProjectPatch, ProjectPatchRow, ProjectPatchStatus, PublicationStep,
     ROOM_PAYLOAD_VERSION, ReadinessCheck, ReadinessReport, RoomPayload, SetPayload, StageDraftRow, StagePayload,
     StageStep, SuggestionKind, SuggestionRow, SuggestionState, TerrainScope, TrialRow, TrialSource, TrialStatus,
     WorkItemRow, WorkItemState, WorkshopError,
@@ -153,6 +151,7 @@ pub async fn write_qa_workshop(config_dir: &Path) -> Result<(), WorkshopError> {
             )?,
             qa_stage("Document", &[("AgentNode", "Write docs")])?,
         ],
+        publication: None,
     };
     let second = StagePayload {
         payload_version: ROOM_PAYLOAD_VERSION,
@@ -161,6 +160,7 @@ pub async fn write_qa_workshop(config_dir: &Path) -> Result<(), WorkshopError> {
             qa_stage("Plan", &[("YachInteractiveSession", "Plan session")])?,
             qa_stage("Build", &[("AgentNode", "Engineer")])?,
         ],
+        publication: None,
     };
     for (id, payload) in [(accepted_trial.clone(), &first), (Uuid::new_v4().to_string(), &second)] {
         let payload_json = serde_json::to_string(&RoomPayload::Stages(payload.clone()))?;
@@ -213,6 +213,7 @@ pub async fn write_qa_workshop(config_dir: &Path) -> Result<(), WorkshopError> {
             qa_stage("Prepare release", &[("AgentNode", "Prepare release")])?,
             qa_stage("Release", &[("ShellNode", "Release")])?,
         ],
+        publication: None,
     };
     transaction
         .execute(

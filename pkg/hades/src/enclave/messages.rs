@@ -1,5 +1,3 @@
-use std::fmt::{self, Debug, Formatter};
-
 use aves::bus::BusRpcContext;
 use aves::coordination::{
     ChainPolicyChanged, DomainId, GenesisDescriptor, Invitation, MachineBound, MachineId, MachineUnbound,
@@ -11,7 +9,7 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::certificates::{Anchor, RotationLink};
-use super::types::{EnclaveError, HttpsCredential, HttpsOrigin, RotationDecision, SecretString};
+use super::types::{EnclaveError, RotationDecision, SecretString};
 
 /// Fixed root-authorized coordination records. Personal records use the anchor domain.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -170,51 +168,6 @@ pub enum EnclaveRequestPayload {
         bindings: Vec<SignedBody<MachineBound>>,
         unbindings: Vec<SignedBody<MachineUnbound>>,
     },
-    #[privileged(reason = "Only native settings may create credentials")]
-    #[serde(skip)]
-    CreateCredential {
-        display_name: String,
-        origin: HttpsOrigin,
-        credential: HttpsCredential,
-    },
-    #[privileged(reason = "Only native settings may rename credentials")]
-    #[serde(skip)]
-    RenameCredential { id: Uuid, display_name: String },
-    #[privileged(reason = "Only native settings may replace credentials")]
-    #[serde(skip)]
-    ReplaceCredential {
-        id: Uuid,
-        origin: Option<HttpsOrigin>,
-        credential: Option<HttpsCredential>,
-    },
-    #[privileged(reason = "Only native settings may delete credentials")]
-    #[serde(skip)]
-    DeleteCredential { id: Uuid },
-    #[privileged(reason = "Only native settings may list credentials")]
-    #[serde(skip)]
-    ListCredentials,
-    #[privileged(reason = "Only publishing may list publishing credentials")]
-    #[serde(skip)]
-    ListPublishingCredentials,
-    #[privileged(reason = "Only publishing may resolve an origin-bound credential")]
-    #[serde(skip)]
-    ResolvePublishingCredential { id: Uuid, requested_url: String },
-}
-
-impl Debug for CreateCredentialInput {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CreateCredentialInput")
-            .field("credential", &self.credential)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Debug for ReplaceCredentialInput {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ReplaceCredentialInput")
-            .field("credential", &self.credential)
-            .finish_non_exhaustive()
-    }
 }
 
 #[expect(
@@ -222,9 +175,7 @@ impl Debug for ReplaceCredentialInput {
     reason = "Aves-generated protocol diagnostics use format!"
 )]
 mod responses {
-    use std::fmt::{self, Debug, Formatter};
-
-    use super::super::types::{CredentialMetadata, HttpsCredential, RootMechanism, RootStatus};
+    use super::super::types::{RootMechanism, RootStatus};
     use crate::enclave::certificates::{CreatorDescriptorState, PairingBundle, RotationBundle};
     use aves::coordination::{DomainId, MachineBound, MachineUnbound, PublicKey, SignedBody};
     use serde::{Deserialize, Serialize};
@@ -293,50 +244,14 @@ mod responses {
             bundle: Option<RotationBundle>,
         },
         RotationAccepted,
-        #[serde(skip)]
-        CredentialCreated {
-            metadata: CredentialMetadata,
-        },
-        #[serde(skip)]
-        CredentialRenamed {
-            metadata: CredentialMetadata,
-        },
-        #[serde(skip)]
-        CredentialReplaced {
-            metadata: CredentialMetadata,
-        },
-        #[serde(skip)]
-        CredentialDeleted,
-        #[serde(skip)]
-        CredentialsListed {
-            credentials: Vec<CredentialMetadata>,
-        },
-        #[serde(skip)]
-        PublishingCredentialsListed {
-            credentials: Vec<CredentialMetadata>,
-        },
-        #[serde(skip)]
-        PublishingCredentialResolved {
-            credential: HttpsCredential,
-        },
-    }
-
-    impl Debug for PublishingCredentialResolvedOutput {
-        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-            f.debug_struct("PublishingCredentialResolvedOutput")
-                .field("credential", &self.credential)
-                .finish()
-        }
     }
 }
 
 pub use responses::{
     CertificateAnchorAdoptedOutput, CertificateAnchorReadOutput, CertificateHistoryReadOutput,
-    CertifiedMachinesReadOutput, CreatorDescriptorStateReadOutput, CredentialCreatedOutput, CredentialDeletedOutput,
-    CredentialRenamedOutput, CredentialReplacedOutput, CredentialsListedOutput, EnclaveResponse,
-    MachineBindingReadOutput, MachineBindingSignedOutput, MachineCertificatesImportedOutput,
-    MachineUnbindingSignedOutput, MechanismAddedOutput, MechanismRemovedOutput, PublishingCredentialResolvedOutput,
-    PublishingCredentialsListedOutput, RootCreatedOutput, RootLoadedOutput, RootLockedOutput, RootRecordSignedOutput,
+    CertifiedMachinesReadOutput, CreatorDescriptorStateReadOutput, EnclaveResponse, MachineBindingReadOutput,
+    MachineBindingSignedOutput, MachineCertificatesImportedOutput, MachineUnbindingSignedOutput, MechanismAddedOutput,
+    MechanismRemovedOutput, RootCreatedOutput, RootLoadedOutput, RootLockedOutput, RootRecordSignedOutput,
     RootRotatedOutput, RootStateReadOutput, RootUnlockedOutput, RotationAcceptedOutput, RotationBundleReadOutput,
     SonyaPublicKeyReadOutput,
 };

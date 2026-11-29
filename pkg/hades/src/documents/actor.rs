@@ -98,6 +98,14 @@ impl DocumentsActor {
                     .await;
                 Ok(DocumentsResponse::WorkbookSchemaSaved { schema })
             }
+            DocumentsRequestPayload::DeleteWorkbookSchema { schema_id } => {
+                self.delete_workbook_schema(schema_id).await?;
+                let _ = self
+                    .broadcasts
+                    .send(DocumentsBroadcast::WorkbookCatalogChanged)
+                    .await;
+                Ok(DocumentsResponse::WorkbookSchemaDeleted { schema_id })
+            }
             DocumentsRequestPayload::ResolveTicketWorkbook {
                 ticket_id,
                 workbook_ids,

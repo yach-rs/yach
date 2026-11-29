@@ -10,14 +10,14 @@ use tokio::sync::{Mutex as AsyncMutex, broadcast, broadcast::error::RecvError, m
 use tokio::time::timeout;
 
 use corv::{
-    AnswerElicitationInput, AnswerPermissionInput, CancelElicitationInput, CancelSessionInput, CancelTurnInput,
-    ConfigOptionsOutput, DiscussBroadcast, DiscussConfigOption, DiscussElicitationAnswer, DiscussError,
-    DiscussImageAttachment, DiscussResourceLink, DiscussSessionId, DiscussSessionInfo, DiscussSessionModes,
-    DiscussSettings, DiscussStreamEvent, DiscussStreamingService, DisposeInspectorInput, GetConfigOptionsInput,
-    GetSessionModesInput, InspectorBinding, InstallTeamInput, ListProvidersInput, NewSessionInput,
-    ProviderRuntimeState, ReserveInspectorInput, SendUserTurnInput, SessionLaunchConfig, StartInspectorInput,
-    dispatch_get_config_options, dispatch_get_session_modes, dispatch_install_team, dispatch_list_providers,
-    send_new_session,
+    AcpAgentMessagePayload, AnswerElicitationInput, AnswerPermissionInput, CancelElicitationInput, CancelSessionInput,
+    CancelTurnInput, ConfigOptionsOutput, DiscussBroadcast, DiscussConfigOption, DiscussElicitationAnswer,
+    DiscussError, DiscussImageAttachment, DiscussResourceLink, DiscussSessionId, DiscussSessionInfo,
+    DiscussSessionModes, DiscussSettings, DiscussStreamEvent, DiscussStreamingService, DisposeInspectorInput,
+    GetConfigOptionsInput, GetSessionModesInput, InspectorBinding, InstallTeamInput, ListProvidersInput,
+    NewSessionInput, ProviderRuntimeState, ReserveInspectorInput, SendUserTurnInput, SessionLaunchConfig,
+    StartInspectorInput, dispatch_get_config_options, dispatch_get_session_modes, dispatch_install_team,
+    dispatch_list_providers, send_new_session,
 };
 
 use hades::project::{
@@ -32,15 +32,19 @@ use hades::ticket::{
 use hades::utils::events::YachBroadcast;
 
 use super::super::BridgeError;
+use super::queue::{PendingTurnQueue, QueueEvent, Work};
 
 /// Discuss's configuration section, also the default name of its shared agents workspace under the config dir.
 const DISCUSS_SECTION: &str = "discuss";
-use super::state::{SessionIssue, SessionRevision, SessionSnapshot, Snapshot, SnapshotRef, State};
+use super::state::{SessionIssue, SessionRevision, SessionSnapshot, Snapshot, SnapshotRef, State, session_id};
 
 #[derive(Clone)]
 pub struct DiscussBridge {
     state: Arc<Mutex<State>>,
     send_locks: Arc<Mutex<HashMap<DiscussSessionId, Arc<AsyncMutex<()>>>>>,
+    turn_queues: Arc<Mutex<HashMap<DiscussSessionId, Arc<Mutex<PendingTurnQueue>>>>>,
+    queue_events: broadcast::Sender<(DiscussSessionId, QueueEvent)>,
+    queue_wake: watch::Sender<()>,
     service: Option<Arc<dyn DiscussStreamingService>>,
     bus_requests: Option<BusRpcContext>,
     ticket_service: Option<Arc<dyn TicketSudoService>>,
@@ -219,6 +223,9 @@ impl DiscussBridge {
         Self {
             state: Arc::new(Mutex::new(State::default())),
             send_locks: Arc::new(Mutex::new(HashMap::new())),
+            turn_queues: Arc::new(Mutex::new(HashMap::new())),
+            queue_events: broadcast::channel(128).0,
+            queue_wake: watch::channel(()).0,
             changed,
             notices,
             service,
@@ -325,11 +332,18 @@ impl DiscussBridge {
     ) {
         let mut stream_open = true;
         let mut broadcasts_open = true;
+        let mut queue_changes = self.queue_wake.subscribe();
+        let mut queue_jobs = tokio::task::JoinSet::new();
         self.list_providers().await;
+        self.pump_queues(&mut queue_jobs);
         while stream_open || broadcasts_open {
             tokio::select! {
                 changed = shutdown.changed() => {
                     if changed.is_err() || *shutdown.borrow() { break; }
+                },
+                Ok(()) = queue_changes.changed() => self.pump_queues(&mut queue_jobs),
+                Some(result) = queue_jobs.join_next(), if !queue_jobs.is_empty() => {
+                    if let Err(error) = result { tracing::error!(%error, "Discuss queue job failed"); }
                 },
                 event = stream.recv(), if stream_open => match event {
                     Some(event) => {
@@ -340,11 +354,19 @@ impl DiscussBridge {
                         if matches!(event, DiscussStreamEvent::PermissionRequested { .. } | DiscussStreamEvent::ElicitationRequested { .. } | DiscussStreamEvent::SessionFailed { .. }) {
                             let _ = self.notices.send(Arc::new(event.clone()));
                         }
-                        let overflow = match self.state.lock() {
-                            Ok(mut state) => state.stream(event),
+                        let (overflow, wake_queue) = match self.state.lock() {
+                            Ok(mut state) => {
+                                let id = session_id(&event);
+                                let ready = state.admits_turn(id, state.session_ref(id).map_or(0, |session| session.connection_generation));
+                                let terminal = matches!(&event, DiscussStreamEvent::SessionFailed { .. } | DiscussStreamEvent::AgentMessage { payload: AcpAgentMessagePayload::StopReason { .. }, .. });
+                                let overflow = state.stream(event);
+                                let newly_ready = !ready && state.session_ref(id).is_some_and(|session| state.admits_turn(id, session.connection_generation));
+                                (overflow, terminal || newly_ready)
+                            }
                             Err(_) => { tracing::error!("Discuss view state is unavailable"); break; }
                         };
                         self.changed.send_modify(|generation| *generation = generation.wrapping_add(1));
+                        if wake_queue { self.queue_wake.send_replace(()); }
                         if let Some(failure) = failure { self.relay_session_failure(failure).await; }
                         if let Some(id) = overflow && self.cancel_session(id).await.is_err() {
                             tracing::error!("Could not cancel Discuss session after pending-request overflow");
@@ -370,6 +392,7 @@ impl DiscussBridge {
                 }
             }
         }
+        queue_jobs.shutdown().await;
         stream.close();
         while let Some(event) = stream.recv().await {
             let failure = match &event {
@@ -536,7 +559,7 @@ impl DiscussBridge {
     }
 
     /// Send only if the same reconciled connection is still ready at dispatch.
-    pub async fn send_admitted_turn(
+    pub(super) async fn send_admitted_turn(
         &self,
         id: DiscussSessionId,
         text: String,
@@ -551,6 +574,204 @@ impl DiscussBridge {
     fn send_lock(&self, id: DiscussSessionId) -> Result<Arc<AsyncMutex<()>>, BridgeError> {
         let mut locks = self.send_locks.lock()?;
         Ok(locks.entry(id).or_default().clone())
+    }
+
+    /// Updates the shared in-memory queue for this session.
+    pub(super) fn with_turn_queue<R>(
+        &self,
+        id: DiscussSessionId,
+        update: impl FnOnce(&mut PendingTurnQueue) -> R,
+    ) -> R {
+        let queue = self.turn_queue(id);
+        let mut queue = queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        update(&mut queue)
+    }
+
+    pub fn read_turn_queue<R>(&self, id: DiscussSessionId, read: impl FnOnce(&PendingTurnQueue) -> R) -> R {
+        let queue = self
+            .turn_queues
+            .lock()
+            .ok()
+            .and_then(|queues| queues.get(&id).cloned());
+        match queue {
+            Some(queue) => read(
+                &queue
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            ),
+            None => read(&PendingTurnQueue::default()),
+        }
+    }
+
+    pub fn subscribe_queue(&self) -> broadcast::Receiver<(DiscussSessionId, QueueEvent)> {
+        self.queue_events.subscribe()
+    }
+
+    pub(super) fn publish_queue_event(&self, session: DiscussSessionId, event: QueueEvent) {
+        let _ = self.queue_events.send((session, event));
+        self.notify_queue_change();
+    }
+
+    fn notify_queue_change(&self) {
+        self.changed
+            .send_modify(|revision| *revision = revision.wrapping_add(1));
+        self.queue_wake.send_replace(());
+    }
+
+    pub fn enqueue_turn(&self, id: DiscussSessionId, text: String, attachments: Vec<super::QueuedAttachment>) {
+        self.with_turn_queue(id, |queue| queue.enqueue(text, attachments));
+        self.publish_queue_event(id, QueueEvent::Changed);
+    }
+
+    /// Add attachments to the retained batch instead of duplicating a restored draft.
+    pub fn enqueue_draft(
+        &self,
+        id: DiscussSessionId,
+        text: String,
+        attachments: Vec<super::QueuedAttachment>,
+        restored_count: Option<usize>,
+    ) -> bool {
+        let enqueued = self.with_turn_queue(id, |queue| {
+            if let Some(count) = restored_count
+                && queue.failed()
+                && queue.matches_batch(&text, count)
+            {
+                queue.bind_restored_attachments(count, attachments);
+                false
+            } else {
+                queue.enqueue(text, attachments);
+                true
+            }
+        });
+        self.publish_queue_event(id, QueueEvent::Changed);
+        enqueued
+    }
+
+    pub fn retry_queue(&self, id: DiscussSessionId) {
+        self.with_turn_queue(id, PendingTurnQueue::retry);
+        self.notify_queue_change();
+    }
+
+    pub fn edit_queued_turn(&self, session: DiscussSessionId, id: u64, text: String) -> bool {
+        let edited = self.with_turn_queue(session, |queue| queue.edit(id, text));
+        if edited {
+            self.publish_queue_event(session, QueueEvent::Changed);
+        }
+        edited
+    }
+
+    pub fn delete_queued_turn(&self, session: DiscussSessionId, id: u64) -> bool {
+        let deleted = self.with_turn_queue(session, |queue| queue.delete(id));
+        if deleted {
+            self.publish_queue_event(session, QueueEvent::Changed);
+        }
+        deleted
+    }
+
+    /// Cancel the current turn, optionally prioritizing a queued entry after it ends.
+    pub fn steer_queue(&self, id: DiscussSessionId, entry: Option<u64>) {
+        if let Ok(state) = self.state.lock()
+            && let Some(session) = state.session_ref(id)
+            && state.admits_turn(id, session.connection_generation)
+        {
+            self.with_turn_queue(id, |queue| queue.steer(entry, session));
+            self.publish_queue_event(id, QueueEvent::Changed);
+        }
+    }
+
+    fn pump_queues(&self, jobs: &mut tokio::task::JoinSet<()>) {
+        let pending: Vec<_> = {
+            let Ok(queues) = self.turn_queues.lock() else {
+                return;
+            };
+            queues
+                .iter()
+                .filter(|(_, queue)| queue.lock().is_ok_and(|queue| queue.has_work()))
+                .map(|(&id, queue)| (id, queue.clone()))
+                .collect()
+        };
+        for (id, queue) in pending {
+            let (work, changed) = {
+                let Ok(state) = self.state.lock() else {
+                    return;
+                };
+                let Some(session) = state.session_ref(id) else {
+                    continue;
+                };
+                let Ok(mut queue) = queue.lock() else {
+                    continue;
+                };
+                let before = (
+                    queue.awaiting_turn(),
+                    queue.failed(),
+                    queue.cancel_failed(),
+                    queue.dispatching(),
+                );
+                let work = queue.next_work(session, state.admits_turn(id, session.connection_generation));
+                (
+                    work,
+                    before
+                        != (
+                            queue.awaiting_turn(),
+                            queue.failed(),
+                            queue.cancel_failed(),
+                            queue.dispatching(),
+                        ),
+                )
+            };
+            if changed {
+                self.notify_queue_change();
+            }
+            let Some(work) = work else {
+                continue;
+            };
+            let bridge = self.clone();
+            jobs.spawn(async move {
+                match work {
+                    Work::Send(send) => send.deliver(&bridge, id).await,
+                    Work::Cancel { generation } => {
+                        let result = bridge.cancel_queued_turn(id, generation).await;
+                        bridge.with_turn_queue(id, |queue| queue.cancel_completed(generation, result));
+                        bridge.notify_queue_change();
+                    }
+                }
+            });
+        }
+    }
+
+    async fn cancel_queued_turn(&self, id: DiscussSessionId, generation: u64) -> Result<(), BridgeError> {
+        let lock = self.send_lock(id)?;
+        let _guard = lock.lock().await;
+        if !self.turn_admitted(id, Some(generation))? {
+            return Err(BridgeError::StateUnavailable);
+        }
+        let still_current = self
+            .read_session(id, |session| {
+                self.with_turn_queue(id, |queue| queue.should_cancel(session, generation))
+            })?
+            .unwrap_or(false);
+        if still_current {
+            let service = self
+                .service
+                .as_ref()
+                .ok_or(BridgeError::ServiceUnavailable)?;
+            timeout(
+                Duration::from_secs(15),
+                service.cancel_turn(CancelTurnInput { discuss_session_id: id }),
+            )
+            .await??;
+        }
+        Ok(())
+    }
+
+    fn turn_queue(&self, id: DiscussSessionId) -> Arc<Mutex<PendingTurnQueue>> {
+        let mut queues = self
+            .turn_queues
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        queues.entry(id).or_default().clone()
     }
 
     pub fn set_agent_admission(&self, id: DiscussSessionId, generation: Option<u64>) -> Result<(), BridgeError> {
@@ -591,7 +812,8 @@ impl DiscussBridge {
             self.require_active_ticket_session(bus, id).await?;
         }
         // A live session was placed at its scope root when it was opened or its project was bound.
-        if !self.session_live(id)
+        if generation.is_none()
+            && !self.session_live(id)
             && let Some(bus) = &self.bus_requests
             && let Err(error) = self.ensure_sonya_session(bus, id, None).await
         {
@@ -607,19 +829,33 @@ impl DiscussBridge {
         if !self.turn_admitted(id, generation)? {
             return Ok(None);
         }
-        self.call(id, |service| async move {
-            service
-                .send_user_turn(SendUserTurnInput {
-                    discuss_session_id: id,
-                    text,
-                    images,
-                    resource_links,
-                })
-                .await
-                .map(|_| ())
-        })
-        .await
-        .map(Some)
+        let input = SendUserTurnInput {
+            discuss_session_id: id,
+            text,
+            images,
+            resource_links,
+        };
+        if generation.is_some() {
+            if self
+                .read_session(id, |session| session.turn_active)?
+                .unwrap_or(false)
+            {
+                return Ok(None);
+            }
+            let service = self
+                .service
+                .as_ref()
+                .ok_or(BridgeError::ServiceUnavailable)?;
+            timeout(Duration::from_secs(15), service.send_user_turn(input)).await??;
+            Ok(Some(()))
+        } else {
+            self.call(
+                id,
+                |service| async move { service.send_user_turn(input).await.map(|_| ()) },
+            )
+            .await
+            .map(Some)
+        }
     }
 
     pub fn turn_admitted(&self, id: DiscussSessionId, generation: Option<u64>) -> Result<bool, BridgeError> {
@@ -636,8 +872,7 @@ impl DiscussBridge {
             let mut state = self.state.lock()?;
             operation(&mut state);
         }
-        self.changed
-            .send_modify(|generation| *generation = generation.wrapping_add(1));
+        self.notify_queue_change();
         Ok(())
     }
 

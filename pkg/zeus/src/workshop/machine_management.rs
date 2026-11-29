@@ -20,8 +20,8 @@ use aves::messages::{CreateInvitationInput, FirstContactInput, ListPairingCandid
 use hermes::GlobalUnit;
 
 use crate::application::shell::services::DomainServices;
-use crate::application::theme::{mono_text, ticket_heading};
-use crate::components::layout::{action, hint};
+use crate::application::theme::mono_text;
+use crate::components::layout::{action, hint, settings_section};
 use crate::components::{machine_row::stored_machine_status, project_store::ProjectStore};
 use crate::labels::identity as identity_labels;
 use hades::enclave::{EnclaveManagementService, ReadRootStateInput, RootStatus};
@@ -440,12 +440,7 @@ impl MachinesView {
 
     fn render_peers(&mut self, status: &MachineStatus, cx: &mut Context<Self>) -> gpui::Div {
         let peers = &status.peers.admitted_remote_machines;
-        let mut list = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .child(labels::admitted_count(peers.len()));
+        let mut list = div().w_full().flex().flex_col().gap(px(8.0));
         if peers.is_empty() {
             list = list.child(hint(labels::NO_PEERS, cx));
         } else {
@@ -535,7 +530,6 @@ impl MachinesView {
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .child(hint(labels::SAME_USER_PAIRING_INTENT, cx))
             .child(hint(labels::PLAINTEXT_ROOT_GUIDANCE, cx))
             .when(!self.invite_allowed, |panel| {
                 panel
@@ -659,22 +653,30 @@ impl Render for MachinesView {
                 ),
             StatusState::Ready(status) => {
                 let status = status.clone();
-                div()
+                let count = labels::admitted_count(status.peers.admitted_remote_machines.len());
+                let peers = self.render_peers(&status, cx);
+                let pairing = self.render_pairing(window, cx);
+                return div()
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(px(24.0))
-                    .child(self.render_peers(&status, cx))
-                    .child(self.render_pairing(window, cx))
+                    .child(settings_section(labels::ADMITTED_PEERS, Some(count.into()), peers, cx))
+                    .child(
+                        div()
+                            .w_full()
+                            .border_t_1()
+                            .border_color(cx.theme().border)
+                            .child(settings_section(
+                                labels::PAIR,
+                                Some(labels::SAME_USER_PAIRING_INTENT.into()),
+                                pairing,
+                                cx,
+                            )),
+                    );
             }
         };
-
         div()
             .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(16.0))
-            .child(ticket_heading(labels::TITLE))
-            .child(body)
+            .child(settings_section(labels::TITLE, None, body, cx))
     }
 }

@@ -17,7 +17,7 @@ use crate::project::{ListExecutorDelegationsInput, ProjectSudoService, RequestBu
 use crate::utils::database::open_local_db;
 
 use super::actor::{Actor, OperationCompletion};
-use super::build_grants::grant_for;
+use super::build_grants::resolve_build;
 use super::build_runs::{BuildAdmission, BuildRunRequest};
 use super::messages::{TicketRequest, TicketRequestPayload};
 use super::my_work::attribute;
@@ -233,7 +233,7 @@ pub(super) async fn forward(
     while let Some((request, projection)) = requests.recv().await {
         let TicketRequest { payload, reply_to } = request;
         match payload {
-            TicketRequestPayload::RunBuild { build_id } => {
+            TicketRequestPayload::RunBuild { build_id, build_name } => {
                 let identity = identity.clone();
                 let project = project.clone();
                 let actor = actor.clone();
@@ -280,11 +280,22 @@ pub(super) async fn forward(
                                     delegation_id,
                                     execution_id,
                                     build_id,
+                                    build_name,
                                 })
                                 .await
-                                .map_err(|_| TicketError::BuildAttributionDenied)?;
+                                .map_err(|error| match error {
+                                    crate::project::ProjectError::Ticket(error)
+                                        if matches!(
+                                            error.as_ref(),
+                                            TicketError::BuildNameAmbiguous(_) | TicketError::BuildSelectorInvalid
+                                        ) =>
+                                    {
+                                        *error
+                                    }
+                                    _ => TicketError::BuildAttributionDenied,
+                                })?;
                             return Ok::<_, TicketError>(TicketRequestPayload::ExecutorRunBuild {
-                                build_id,
+                                build_id: authorization.build_id,
                                 build_name: authorization.build_name,
                                 steps: authorization.steps,
                                 workspace: authorization.workspace,
@@ -293,6 +304,7 @@ pub(super) async fn forward(
                         }
                         Ok::<_, TicketError>(TicketRequestPayload::AttributedRunBuild {
                             build_id,
+                            build_name,
                             attribution: BuildAttribution {
                                 discuss_session_id: resolved.discuss_session_id,
                                 node_execution_id: resolved.node_execution_id,
@@ -381,7 +393,12 @@ impl Actor {
         request: TicketRequest,
         operations: &mut JoinSet<OperationCompletion>,
     ) {
-        let TicketRequestPayload::AttributedRunBuild { build_id, attribution } = request.payload else {
+        let TicketRequestPayload::AttributedRunBuild {
+            build_id,
+            build_name,
+            attribution,
+        } = request.payload
+        else {
             unreachable!()
         };
         let evidence = async {
@@ -466,7 +483,8 @@ impl Actor {
         let broadcasts = self.broadcasts.clone();
         operations.spawn(async move {
             let result = async {
-                grant_for(&config, &context, &project_id, &child, build_id).await?;
+                let build_id =
+                    resolve_build(&config, &context, &project_id, &child, build_id, build_name.as_deref()).await?;
                 let input = BuildRunRequest {
                     ticket_id,
                     build_id,

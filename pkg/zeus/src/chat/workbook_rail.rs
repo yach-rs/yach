@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 use crate::application::shell::services::DomainServices;
 use crate::application::theme::mono_text;
-use crate::chat::file_viewer::FileSource;
+use crate::components::file_viewer::FileSource;
 use crate::components::marks::MarkState;
 use crate::components::project_store::ProjectStore;
 use crate::components::rail::{RailRow, rail_empty, rail_failure, rail_section};

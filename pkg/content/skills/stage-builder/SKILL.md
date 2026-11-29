@@ -9,7 +9,7 @@ description: Use when designing or revising Yach ticket stages, choosing Flow no
 
 ## Design the stage set
 
-- A stage pairs one Flow with one gate after it. Put work inside the Flow; put the decision to advance the ticket in the gate. A `PermissionNode`, if listed, requests a decision inside a Flow through messaging; it does not replace the stage gate. Publication, if needed, is separate from the stage set.
+- A stage pairs one Flow with one gate after it. Put work inside the Flow; put the decision to advance the ticket in the gate. A `PermissionNode`, if listed, requests a decision inside a Flow through messaging; it does not replace the stage gate. Publication, if needed, is the set's optional `publication`: one gateless flow after the last gate.
 - Use `userOpen` for a manually opened gate. For `quorum`, use Gate `listPolicies` in the relevant global or project scope and use a real `policyId`. Never invent a policy or assume flow success opens the gate.
 - Keep simple flows as a single leaf. Use `Sequence` for ordered work, `Selector` or `Fallback` for alternatives, `AlwaysSucceed` when a child's failure intentionally must not stop the sequence, and `Parallel` only for independent work. The catalog lists executable leaves, not graph controls.
 - Use explicit blackboard bindings to pass JSON values between nodes (`name` is the node's field; `key` is the blackboard key). Keep files in the execution workspace, not in the blackboard. Verify node configuration against an existing valid example or tool contract before using it; the catalog gives kind names, not configurations.

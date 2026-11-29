@@ -156,10 +156,10 @@ impl NotificationsArea {
     }
 
     fn filters(&self, shown: usize, cx: &mut Context<Self>) -> AnyElement {
-        let mut controls = div().flex_1().min_w_0().flex().items_center().gap(px(12.0));
+        let mut controls = div().flex_1().min_w_0().flex().flex_col().gap(px(8.0));
         if let Some(search) = &self.search {
             controls = controls.child(
-                div().flex_1().min_w_0().child(
+                div().w_full().child(
                     Input::new(search)
                         .aria_label(labels::SETTINGS_SEARCH)
                         .rounded(px(2.0))
@@ -168,8 +168,9 @@ impl NotificationsArea {
                 ),
             );
         }
+        let mut options = div().flex().items_center().flex_wrap().gap(px(12.0));
         if let Some(category) = &self.category {
-            controls = controls.child(
+            options = options.child(
                 div().w(px(CATEGORY_WIDTH)).flex_shrink_0().child(
                     Select::new(category)
                         .id("settings-notifications-category")
@@ -183,7 +184,7 @@ impl NotificationsArea {
                 ),
             );
         }
-        controls = controls
+        options = options
             .child(
                 Switch::new("settings-notifications-enabled-only")
                     .checked(self.enabled_only)
@@ -201,7 +202,12 @@ impl NotificationsArea {
                     .text_color(cx.theme().muted_foreground)
                     .child(labels::settings_count(shown, NOTIFICATION_ROUTES.len())),
             );
-        labeled_row(labels::SETTINGS_FILTERS, labels::SETTINGS_FILTERS_HINT, controls, cx)
+        labeled_row(
+            labels::SETTINGS_FILTERS,
+            labels::SETTINGS_FILTERS_HINT,
+            controls.child(options),
+            cx,
+        )
     }
 
     fn group_row(

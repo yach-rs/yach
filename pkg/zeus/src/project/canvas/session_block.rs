@@ -283,7 +283,7 @@ impl SessionBlock {
             ChatPage::new_embedded(
                 owner.bridge.clone(),
                 &owner.domains,
-                owner.reading.clone(),
+                (owner.reading.clone(), Default::default()),
                 id,
                 !owner.ticket_active || driver == SessionDriver::Harness,
                 window,

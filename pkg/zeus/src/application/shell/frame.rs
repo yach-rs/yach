@@ -216,12 +216,6 @@ impl YachUserInterface {
                     }
                 }
                 HostEvent::ArchiveTicket(id) => crate::ticket::commands::confirm_archive(self, id, None, window, cx),
-                HostEvent::OpenProjectTerrain(id) => {
-                    self.open_project(id, window, cx);
-                    if let Some(project) = &self.project_view {
-                        project.update(cx, |project, cx| project.open_tab(ProjectTab::Machines, cx));
-                    }
-                }
                 HostEvent::OpenSession(id) => {
                     self.open_session_in_chat(id, window, cx);
                 }
@@ -258,7 +252,7 @@ impl YachUserInterface {
                             project.update(cx, |project, cx| project.open_tab(ProjectTab::Manage, cx));
                         }
                     } else {
-                        self.select_workspace(Workspace::Chat, cx);
+                        self.open_workshop(crate::workshop::WorkshopDestination::App, cx);
                     }
                 }
             }
@@ -364,12 +358,6 @@ impl YachUserInterface {
                         self.pending_command_context = None;
                     }
                 }
-                ChatPageEvent::OpenProjectManage(id) => {
-                    self.open_project(id, window, cx);
-                    if let Some(project) = &self.project_view {
-                        project.update(cx, |project, cx| project.open_tab(ProjectTab::Manage, cx));
-                    }
-                }
                 ChatPageEvent::NewTicket(id) => {
                     self.open_project(id, window, cx);
                     if let Some(project) = &self.project_view {
@@ -399,10 +387,9 @@ fn bill_tab(number: BillNumber) -> Option<ProjectTab> {
     match number {
         BillNumber::Bill01 | BillNumber::Bill02r => Some(ProjectTab::Changes),
         BillNumber::Bill02s => Some(ProjectTab::Context),
-        BillNumber::Bill02c => Some(ProjectTab::Machines),
+        BillNumber::Bill02c => Some(ProjectTab::Manage),
         BillNumber::Bill03Stages
         | BillNumber::Bill03Routines
-        | BillNumber::Bill03Publication
         | BillNumber::Bill03Context
         | BillNumber::Bill03Terrain => None,
     }

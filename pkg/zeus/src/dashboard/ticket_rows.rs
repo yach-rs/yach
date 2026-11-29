@@ -5,8 +5,9 @@ use gpui_kit::component::ActiveTheme as _;
 
 use super::page::{Dashboard, DashboardEvent};
 use crate::components::frame::cycled;
-use crate::components::ticket_row::{RowAction, RowParts, approve_current_stage, start_current_stage, ticket_row};
+use crate::components::ticket_row::{RowAction, RowParts, ticket_row};
 use crate::project::workspace_setup;
+use crate::ticket::commands::{approve_current_stage, start_current_stage};
 use crate::ticket::{ContinueIn, WorkLocation};
 use hades::ticket::{CurrentFactKind, ProjectId, TicketError, TicketId, TicketReadView, TicketState};
 use hermes::merge_ticket_order;
@@ -43,7 +44,7 @@ impl Dashboard {
         }
     }
 
-    pub(super) fn ticket_groups_slot(&self, compact_empty: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn ticket_groups_slot(&self, cx: &mut Context<Self>) -> Div {
         let mut groups = div().flex().flex_col();
         if self.tickets.is_none() || self.selected_project.is_none() || !matches!(self.projects, Some(Ok(_))) {
             return groups;
@@ -60,15 +61,6 @@ impl Dashboard {
             (true, labels::NEEDS_YOU, labels::NEEDS_YOU_EMPTY),
             (false, labels::IN_FLIGHT, labels::IN_FLIGHT_EMPTY),
         ] {
-            if compact_empty && !needs_you {
-                groups = groups.child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(cx.theme().muted_foreground)
-                        .child(empty),
-                );
-                continue;
-            }
             groups = groups.child(div().mt(px(24.0)).child(section_header(title, cx)));
             let ids = self.group_order(needs_you);
             if ids.is_empty() {
@@ -229,9 +221,14 @@ impl Dashboard {
                 }
             }
             RowAction::Approve => self.approve_row(view, cx),
-            RowAction::GiveDirection | RowAction::Inspect => {
-                cx.emit(DashboardEvent::OpenTicket(id))
-            }
+            // Retry setup and Move to belong to the ticket page; a row never offers them.
+            RowAction::GiveDirection
+            | RowAction::Inspect
+            | RowAction::RetrySetup
+            | RowAction::MoveTo
+            | RowAction::VoteNo
+            | RowAction::Override
+            | RowAction::RequestByMessage => cx.emit(DashboardEvent::OpenTicket(id)),
             RowAction::Start => self.start_row(id, project, window, cx),
             RowAction::OpenTicket => cx.emit(DashboardEvent::OpenTicketPage(id)),
             RowAction::OpenChat(session) => cx.emit(DashboardEvent::OpenSession(*session)),

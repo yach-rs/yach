@@ -5,7 +5,6 @@ use gpui::{Context, Div, div, px};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
 
 use crate::components::Button;
-use crate::components::layout::section_header;
 use crate::components::machine_row::stored_anchor;
 use crate::labels::profile::sharing_notices as labels;
 use crate::labels::project_view;
@@ -219,22 +218,21 @@ impl MachineIdentity {
     }
 
     pub(super) fn render_sharing_notices(&mut self, cx: &mut Context<Self>) -> Div {
-        let mut panel = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(section_header(labels::TITLE, cx))
-            .child(labels::PURPOSE);
+        let mut panel = div().w_full().flex().flex_col().gap(px(12.0));
         match &self.sharing_notices.notices {
             Load::Loading => panel = panel.child(labels::LOADING),
             Load::Failed => {
                 panel = panel.child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .gap_2()
-                        .child(labels::UNAVAILABLE)
+                        .child(
+                            div()
+                                .text_color(cx.theme().danger)
+                                .child(labels::UNAVAILABLE),
+                        )
                         .child(
                             Button::new("workshop-sharing-notices-retry")
                                 .outline()

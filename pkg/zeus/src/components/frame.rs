@@ -6,9 +6,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 
 use crate::components::layout::page_header;
 use crate::components::masthead::Masthead;
-use {
-    crate::components::Destination, crate::components::nav_button, crate::labels::tickets_ui as labels,
-};
+use {crate::components::Destination, crate::components::nav_button, crate::labels::tickets_ui as labels};
 use {crate::ticket::page::TicketPage, crate::ticket::page::TicketPageEvent};
 
 /// Gives each full-page toolbar the shared page header's height, rule and spacing.

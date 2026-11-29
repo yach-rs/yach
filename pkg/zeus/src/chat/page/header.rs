@@ -307,6 +307,33 @@ fn menu_item(id: &'static str, label: &'static str, icon: Option<IconName>, cx: 
 }
 
 impl ChatPage {
+    pub(super) fn follow_reading(
+        mut receiver: tokio::sync::watch::Receiver<super::AssistantReadingSettings>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<()> {
+        cx.spawn(async move |weak, app| {
+            while receiver.changed().await.is_ok() {
+                let settings = receiver.borrow_and_update().clone();
+                if weak
+                    .update(app, |page, cx| page.apply_reading(settings, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+    }
+
+    fn apply_reading(&mut self, settings: super::AssistantReadingSettings, cx: &mut Context<Self>) {
+        self.surface.assistant_reading = settings.clone();
+        for composer in self.composers.values() {
+            composer
+                .view
+                .update(cx, |view, cx| view.update_settings(settings.clone(), cx));
+        }
+        cx.notify();
+    }
+
     /// The page title; clicking a session's title edits its name in place (Enter saves, Escape cancels).
     pub(super) fn render_title(
         &mut self,
@@ -464,26 +491,7 @@ impl ChatPage {
     pub(super) fn render_info_bar(&mut self, id: DiscussSessionId, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let parts = self.session_parts(id, window, cx);
         let links = self.render_link_buttons(id, cx);
-        let limitations = self.render_launch_limitations(id, cx);
         let border = cx.theme().border;
-        let menu_trigger = Button::new("chat-session-more")
-            .outline()
-            .icon(IconName::Ellipsis)
-            .accessibility_label(labels::SESSION_MENU)
-            .tooltip(labels::SESSION_MENU);
-        let status = div()
-            .id("chat-info-status")
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_2()
-            .tooltip({
-                let tip = parts.tooltip.clone();
-                move |window, cx| Tooltip::new(tip.clone()).build(window, cx)
-            })
-            .child(parts.dot)
-            .child(parts.text)
-            .children(parts.mark);
         div()
             .w_full()
             .h_full()
@@ -513,12 +521,89 @@ impl ChatPage {
                     .on_click(move |_, window, cx| on_click(window, cx))
             }))
             .child(div().flex_1().min_w_0())
+            .child(self.session_controls(id, parts, cx))
+    }
+
+    pub(crate) fn use_hosted_info_bar(&mut self) {
+        self.hosted_info_bar = true;
+    }
+
+    pub(crate) fn set_hosted_reading(
+        &mut self,
+        receiver: tokio::sync::watch::Receiver<super::AssistantReadingSettings>,
+        scope: super::ReadingScope,
+        cx: &mut Context<Self>,
+    ) {
+        if self.surface.reading_scope == scope {
+            return;
+        }
+        let view = if let Some((cached_scope, view)) = self.surface.alternate_reading_view.take()
+            && cached_scope == scope
+        {
+            view
+        } else {
+            let runtime = self.runtime.clone();
+            let bus = self.bus.clone();
+            let watch = receiver.clone();
+            cx.new(|cx| super::AssistantReadingView::new(runtime, bus, watch, scope, cx))
+        };
+        let previous = std::mem::replace(&mut self.surface.reading_view, view);
+        self.surface.alternate_reading_view = Some((self.surface.reading_scope, previous));
+        self.surface.reading_open = false;
+        self.surface.reading_scope = scope;
+        self.surface.reading_receiver = receiver.clone();
+        self.apply_reading(receiver.borrow().clone(), cx);
+        self.surface._assistant_reading_watch = Self::follow_reading(receiver, cx);
+    }
+
+    /// Reuses Chat's controls when a host already supplies the bar or rail header.
+    pub(crate) fn hosted_session_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        let id = self.embedded_session?;
+        if self.session_id != Some(id) {
+            return None;
+        }
+        let parts = self.session_parts(id, window, cx);
+        Some(self.session_controls(id, parts, cx))
+    }
+
+    pub(crate) fn hosted_reading_toggle(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        (self.embedded_session.is_some() && self.session_id == self.embedded_session)
+            .then(|| self.render_reading_toggle(cx))
+    }
+
+    fn session_controls(&mut self, id: DiscussSessionId, parts: SessionParts, cx: &mut Context<Self>) -> Div {
+        let limitations = self.render_launch_limitations(id, cx);
+        let menu_trigger = Button::new("chat-session-more")
+            .outline()
+            .icon(IconName::Ellipsis)
+            .accessibility_label(labels::SESSION_MENU)
+            .tooltip(labels::SESSION_MENU);
+        let status = div()
+            .id("chat-info-status")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .tooltip({
+                let tip = parts.tooltip.clone();
+                move |window, cx| Tooltip::new(tip.clone()).build(window, cx)
+            })
+            .child(parts.dot)
+            .child(parts.text)
+            .children(parts.mark);
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_3()
             .children(limitations)
             .child(status)
             .children(parts.context)
             .children(parts.reconnect)
-            .child(self.render_conversation_menu(id, parts.details, menu_trigger, false, cx))
-            .when(self.embedded_session.is_some(), |bar| {
+            .when(!self.hosted_info_bar, |bar| {
+                bar.child(self.render_conversation_menu(id, parts.details, menu_trigger, false, cx))
+            })
+            .when(self.embedded_session.is_some() && !self.hosted_info_bar, |bar| {
                 bar.child(self.render_reading_toggle(cx))
             })
     }

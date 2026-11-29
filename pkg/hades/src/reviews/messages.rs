@@ -34,6 +34,10 @@ pub enum ReviewRequestPayload {
         #[serde(default)]
         allow_parent: bool,
     },
+    /// Remove a reusable review schema. Reviews keep their own snapshot of it, and a phase that named it as its
+    /// default opens new reviews without a schema.
+    #[operation(name = "deleteReviewSchema", kind = "mutation", response = ReviewSchemaDeletedOutput, response_variant = "ReviewSchemaDeleted")]
+    DeleteReviewSchema { schema_id: ReviewSchemaId },
     /// Create a review in the caller's phase, using its default schema unless one is selected.
     #[operation(name = "createReview", kind = "mutation", response = ReviewCreatedOutput, response_variant = "ReviewCreated")]
     CreateReview {
@@ -148,7 +152,7 @@ pub enum ReviewRequestPayload {
     reason = "Aves-generated protocol diagnostics use format!"
 )]
 mod responses {
-    use super::{Finding, Review, ReviewDetail, ReviewSchema, ReviewSummary};
+    use super::{Finding, Review, ReviewDetail, ReviewSchema, ReviewSchemaId, ReviewSummary};
     use serde::{Deserialize, Serialize};
 
     /// Responses to review requests.
@@ -157,6 +161,7 @@ mod responses {
     pub enum ReviewResponse {
         ReviewSchemasListed { schemas: Vec<ReviewSchema> },
         ReviewSchemaSaved { schema: ReviewSchema },
+        ReviewSchemaDeleted { schema_id: ReviewSchemaId },
         ReviewCreated { review: Review },
         ReviewUpdated { review: Review },
         FindingsAdded { findings: Vec<Finding> },
@@ -171,8 +176,8 @@ mod responses {
 
 pub use responses::{
     FindingDecidedOutput, FindingRevisedOutput, FindingsAddedOutput, RemediationTaskLinkedOutput, ReviewCreatedOutput,
-    ReviewFinalizedOutput, ReviewReadOutput, ReviewResponse, ReviewSchemaSavedOutput, ReviewSchemasListedOutput,
-    ReviewUpdatedOutput, ReviewsListedOutput,
+    ReviewFinalizedOutput, ReviewReadOutput, ReviewResponse, ReviewSchemaDeletedOutput, ReviewSchemaSavedOutput,
+    ReviewSchemasListedOutput, ReviewUpdatedOutput, ReviewsListedOutput,
 };
 
 /// Ticket review changes.

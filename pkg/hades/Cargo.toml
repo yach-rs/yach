@@ -14,6 +14,10 @@ test-support = []
 [lints]
 workspace = true
 
+[dev-dependencies]
+yaml_serde = { workspace = true }
+aves = { workspace = true, features = ["test-support"] }
+
 [dependencies]
 aves = { workspace = true }
 corv = { workspace = true }
@@ -38,7 +42,6 @@ getrandom = { workspace = true }
 arrow = { workspace = true }
 gix = { workspace = true }
 gix-pack = { workspace = true }
-grit-lib = { workspace = true }
 image = { workspace = true }
 image-webp = { workspace = true }
 iroh = { workspace = true }
@@ -47,7 +50,6 @@ jj-lib = { workspace = true }
 keyring = { workspace = true }
 keyring-core = { workspace = true }
 linkme = { workspace = true }
-url = { workspace = true }
 semver = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -73,7 +75,3 @@ zeroize = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { workspace = true }
-
-[dev-dependencies]
-yaml_serde = { workspace = true }
-aves = { workspace = true, features = ["test-support"] }

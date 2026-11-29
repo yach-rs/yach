@@ -1,3 +1,4 @@
+use std::error::Error as StdError;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -17,7 +18,7 @@ use serde_json::Value;
 use thiserror::Error;
 use uuid::Uuid;
 
-use super::canvas::{CanvasErrorReason, ProjectCanvasPushers, ProjectCanvasReadiness};
+use super::canvas::{CanvasErrorReason, ProjectCanvasReadiness};
 use super::delegation::{DelegationError, client::DelegationClientError, launch::ReceiverPreparationError};
 use crate::enclave::EnclaveError;
 use crate::labels::builds as labels;
@@ -154,11 +155,10 @@ pub struct SharingReceipt {
     pub owner_decision: Option<SharingDecision>,
 }
 
-/// Local checks and publishing configuration for a project's dashboard.
+/// Local checks for a project's dashboard.
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 pub struct ProjectChecksRead {
     pub readiness: ProjectCanvasReadiness,
-    pub pushers: ProjectCanvasPushers,
     pub branch: Option<String>,
     /// Feeds only the "Ahead of <base>" label; never the displayed branch.
     pub comparison_base: Option<String>,
@@ -612,6 +612,10 @@ pub enum ProjectError {
     /// A new branch's name is not a valid Git branch name.
     #[error("{}", labels::BRANCH_NAME_INVALID)]
     BranchNameInvalid,
+    /// A Git operation for a user-initiated branch action failed.
+    #[error("{}", labels::BRANCH_OPERATION_FAILED)]
+    #[specta(skip)]
+    BranchGit(#[source] Box<dyn StdError + Send + Sync>),
     /// Remote task handoff failed.
     #[error("Delegation transport or authentication is unavailable")]
     #[specta(skip)]
@@ -894,6 +898,8 @@ impl ProjectError {
             Self::BranchNotFound => "project_branch_not_found",
             Self::BranchExists => "project_branch_exists",
             Self::BranchNameInvalid => "project_branch_name_invalid",
+            // Preserve the historical RPC identity for branch Git failures.
+            Self::BranchGit(_) => "jj",
             Self::DuplicateTicketOrder => "project_duplicate_ticket_order",
             Self::RootDivergent => "project_root_divergent",
             Self::NothingToCheckOut => "nothing_to_check_out",

@@ -28,7 +28,6 @@ Owns the delivery dashboard: a project-led page over the Ticket and Project read
 
 - The logo tile loads through `confined_logo` in `masthead.rs`: imported images are read from the configuration directory, and existing project-local images remain confined to the project root. A missing, refused, or undecodable image shows the monogram.
 - The choice is stored through the privileged `setProjectLogo` operation.
-- Pusher "no publisher" appears only when no publishing profile is linked. A failed publishing read renders the unavailable label.
 
 ## Build box and work instruction
 

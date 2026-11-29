@@ -1,11 +1,8 @@
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AppContext as _, Context, Div, Entity, IntoElement as _, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div,
+    AppContext as _, Context, Div, Entity, ParentElement as _, Styled as _, Subscription, Window, div, px, rems,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _,
-    button::ButtonVariants as _,
+    Disableable as _,
     input::{Editor, EditorState, Input, InputState},
 };
 use uuid::Uuid;
@@ -17,9 +14,7 @@ use hades::user::{
     dispatch_update_saved_response,
 };
 use hermes::UserUnit;
-use {
-    crate::application::theme, crate::components::Button, crate::components::library, crate::labels::workshop as labels,
-};
+use {crate::components::library, crate::labels::workshop as labels};
 
 #[derive(Default)]
 pub(super) struct ResponseState {
@@ -281,7 +276,8 @@ pub(super) fn render(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div
     let query = search.read(cx).value().trim().to_lowercase();
     let state = &page.team.responses;
     let mut rail = div().flex().flex_col();
-    let mut cards = library::Cards::default();
+    let mut cards = page.library_cards();
+    cards.drafting(state.form.is_some() && state.selected.is_none());
     let mut matches = 0;
     for entry in &state.entries {
         let id = entry.id;
@@ -295,34 +291,56 @@ pub(super) fn render(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div
             continue;
         }
         matches += 1;
-        let target = cx.weak_entity();
-        let mark = gpui::svg()
-            .data(crate::components::YACH_MARK)
-            .size(gpui::rems(1.0))
-            .text_color(cx.theme().green);
-        cards.push_with_action(
+        let (rename_target, delete_target) = (cx.weak_entity(), cx.weak_entity());
+        let menu = library::CardMenu::new(
+            library::ItemAction::offered(move |window, cx| {
+                let _ = rename_target.update(cx, |page, cx| {
+                    if page.team.responses.selected != Some(id) {
+                        page.select_team_response(id, window, cx);
+                    }
+                    if let Some(form) = &page.team.responses.form {
+                        library::focus_name(&form.name, window, cx);
+                    }
+                });
+            }),
+            library::ItemAction::offered(move |_, cx| {
+                let _ = delete_target.update(cx, |page, cx| page.delete_team_response(id, cx));
+            }),
+        );
+        cards.push(
             id.to_string(),
             entry.name.clone(),
-            library::marked_card(
+            library::workshop_card(
                 gpui::ElementId::Name(id.to_string().into()),
-                div().child(entry.name.clone()).into_any_element(),
-                meta,
+                entry.name.clone(),
+                entry
+                    .description
+                    .as_deref()
+                    .filter(|description| !description.trim().is_empty())
+                    .unwrap_or(meta)
+                    .to_owned(),
                 state.selected == Some(id),
-                None,
-                (mark, entry.updated_at.checked_mul(1000)),
+                library::pill(
+                    if entry.source_session.is_some() {
+                        labels::CARD_FROM_CHAT
+                    } else {
+                        labels::CARD_LOCAL
+                    },
+                    if entry.source_session.is_some() {
+                        library::PillTone::Cyan
+                    } else {
+                        library::PillTone::Green
+                    },
+                    cx,
+                ),
+                (
+                    library::CardIcon::Glyph(gpui_kit::component::IconName::SquareTerminal),
+                    entry.updated_at.checked_mul(1000),
+                ),
                 cx,
-            )
-            .on_click(cx.listener(move |page, _, window, cx| page.select_team_response(id, window, cx))),
-            move || {
-                let target = target.clone();
-                Button::new("team-response-delete")
-                    .ghost()
-                    .label(labels::TEAM_RESPONSE_DELETE)
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        let _ = target.update(cx, |page, cx| page.delete_team_response(id, cx));
-                    })
-            },
+            ),
+            cx.listener(move |page, _, window, cx| page.select_team_response(id, window, cx)),
+            menu,
         );
     }
     if matches == 0 && !state.loading && state.error.is_none() {
@@ -333,131 +351,128 @@ pub(super) fn render(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div
         };
         rail = rail.child(library::list_note(note, cx));
     }
-    let rail = page.render_library_cards(cards, rail, cx);
-    let mut editor = div().flex_1().min_w_0().min_h_0().flex().flex_col().p_3();
-    if state.loading {
-        editor = editor.child(labels::TEAM_LOADING);
-    }
-    if let Some(error) = state.error {
-        editor = editor.child(error);
-    }
-    if let Some(form) = &state.form {
-        let entry = state
-            .selected
-            .and_then(|id| state.entries.iter().find(|entry| entry.id == id));
-        let title = entry
-            .map(|entry| entry.name.clone())
-            .unwrap_or_else(|| labels::TEAM_RESPONSE_NEW.to_owned());
-        let unchanged = entry.is_some_and(|entry| {
-            form.name.read(cx).value().as_ref() == entry.name.as_str()
-                && form.description.read(cx).value().trim() == entry.description.as_deref().unwrap_or_default()
-                && form.message.read(cx).value().as_ref() == entry.message.as_str()
-        });
-        let muted = cx.theme().muted_foreground;
-        editor = editor.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .p_3()
-                .border_b_1()
-                .border_color(cx.theme().border)
-                .child(theme::section_heading(title))
-                .when(unchanged && !state.saving, |row| {
-                    row.child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(labels::TEAM_RESPONSE_SAVED),
-                    )
-                }),
-        );
-        let mut fields = div()
-            .flex_1()
-            .min_h_0()
-            .p_3()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(div().text_xs().text_color(muted).child(labels::TEAM_NAME))
-            .child(Input::new(&form.name).disabled(state.saving).w_full())
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(labels::TEAM_RESPONSE_DESCRIPTION),
-            )
-            .child(
-                Input::new(&form.description)
-                    .disabled(state.saving)
-                    .w_full(),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(labels::TEAM_RESPONSE_MESSAGE),
-            )
-            .child(
-                div().h(gpui::rems(20.0)).flex_none().child(
-                    Editor::new(&form.message)
-                        .disabled(state.saving)
-                        .w_full()
-                        .h_full(),
-                ),
-            );
-        if let Some(source) = entry.and_then(|entry| entry.source_session.as_ref()) {
-            fields = fields.child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(labels::team_response_source(&source.title)),
-            );
-        }
-        let footer = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .p_3()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .child(
-                Button::new("team-response-save")
-                    .label(labels::TEAM_SAVE)
-                    .primary()
-                    .disabled(state.saving)
-                    .on_click(cx.listener(|page, _, _, cx| page.write_team_response(cx))),
-            )
-            .child(
-                Button::new("team-response-discard")
-                    .label(labels::TEAM_RESPONSE_DISCARD)
-                    .outline()
-                    .disabled(state.saving)
-                    .on_click(cx.listener(|page, _, window, cx| {
-                        if let Some(id) = page.team.responses.selected {
-                            page.select_team_response(id, window, cx);
-                        } else {
-                            page.new_team_response(window, cx);
-                        }
-                    })),
-            )
-            .child(div().flex_1());
-        editor = editor.child(fields).child(footer);
-    } else {
-        editor = editor.child(labels::TEAM_SELECT);
-    }
+    let actions = state.selected.and_then(|id| cards.actions(&id.to_string()));
+    let rail = cards.render(rail, cx);
     let create = library::new_button("team-response-new", labels::TEAM_RESPONSE_NEW)
         .on_click(cx.listener(|page, _, window, cx| page.new_team_response(window, cx)));
-    library::frame(
-        library::sidebar(
-            "team-responses-scroll",
-            labels::TEAM_RESPONSES,
-            create,
-            search,
-            rail,
-            cx,
-        ),
-        library::detail("team-responses-detail", editor),
+    let sidebar = library::sidebar(
+        "team-responses-scroll",
+        labels::TEAM_RESPONSES,
+        create,
+        search,
+        rail,
         cx,
-    )
+    );
+    let Some(form) = &state.form else {
+        let detail = match state.error {
+            Some(error) => library::empty_detail(error, cx),
+            None if state.loading => library::empty_detail(labels::TEAM_LOADING, cx),
+            None => library::empty_detail(labels::TEAM_SELECT, cx),
+        };
+        return library::frame(sidebar, detail, cx);
+    };
+    let entry = state
+        .selected
+        .and_then(|id| state.entries.iter().find(|entry| entry.id == id));
+    let unchanged = entry.is_some_and(|entry| {
+        form.name.read(cx).value().as_ref() == entry.name.as_str()
+            && form.description.read(cx).value().trim() == entry.description.as_deref().unwrap_or_default()
+            && form.message.read(cx).value().as_ref() == entry.message.as_str()
+    });
+    let icon = library::CardIcon::Glyph(gpui_kit::component::IconName::SquareTerminal);
+    let header = match (entry, actions) {
+        (Some(entry), Some(actions)) => {
+            let meta = if entry.source_session.is_some() {
+                labels::TEAM_RESPONSE_SAVED_FROM_CHAT
+            } else {
+                labels::TEAM_RESPONSE_YOURS
+            };
+            let subtitle = entry
+                .description
+                .as_deref()
+                .filter(|description| !description.trim().is_empty())
+                .unwrap_or(meta)
+                .to_owned();
+            let pill = if entry.source_session.is_some() {
+                labels::CARD_FROM_CHAT
+            } else {
+                labels::CARD_LOCAL
+            };
+            library::DetailHeader::new(icon, entry.name.clone(), subtitle)
+                .pill(library::pill(
+                    pill,
+                    if entry.source_session.is_some() {
+                        library::PillTone::Cyan
+                    } else {
+                        library::PillTone::Green
+                    },
+                    cx,
+                ))
+                .actions(actions)
+        }
+        _ => library::DetailHeader::new(icon, labels::TEAM_RESPONSE_NEW, labels::LIBRARY_NOT_SAVED)
+            .pill(library::pill(labels::LIBRARY_DRAFT, library::PillTone::Yellow, cx)),
+    }
+    .name(&form.name);
+    // The chat a command was saved from rests on the Message rule's right.
+    let source = entry
+        .and_then(|entry| entry.source_session.as_ref())
+        .map(|source| library::muted(labels::team_response_source(&source.title), cx));
+    let message = div().flex_1().min_h(rems(16.0)).min_w_0().child(
+        Editor::new(&form.message)
+            .disabled(state.saving)
+            .w_full()
+            .h_full(),
+    );
+    let fields = div()
+        .flex_1()
+        .min_h_0()
+        .px_3()
+        .py_4()
+        .flex()
+        .flex_col()
+        .gap(px(28.0))
+        .child(library::field(
+            labels::TEAM_RESPONSE_DESCRIPTION,
+            Input::new(&form.description)
+                .disabled(state.saving)
+                .w_full(),
+            cx,
+        ))
+        .child(
+            library::section(
+                labels::TEAM_RESPONSE_MESSAGE,
+                source,
+                div().flex().flex_col().flex_1().min_h_0().child(message),
+                cx,
+            )
+            .flex_1()
+            .min_h_0(),
+        );
+    // An unchanged command has nothing to save, so both buttons rest disabled.
+    let mut footer = library::DetailFooter::new(
+        library::cancel_button("team-response-discard")
+            .disabled(state.saving || unchanged)
+            .on_click(cx.listener(|page, _, window, cx| {
+                if let Some(id) = page.team.responses.selected {
+                    page.select_team_response(id, window, cx);
+                } else {
+                    page.new_team_response(window, cx);
+                }
+            })),
+        library::save_button("team-response-save")
+            .disabled(state.saving || unchanged)
+            .on_click(cx.listener(|page, _, _, cx| page.write_team_response(cx))),
+    );
+    if let Some(error) = state.error {
+        footer = footer.error(error);
+    }
+    let body = div()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .child(fields);
+    library::frame(sidebar, library::detail_fill(header, body, footer, cx), cx)
 }

@@ -4,7 +4,6 @@ use async_trait::async_trait;
 use aves::bus::BusRpcContext;
 use aves::runtime::ServiceReader;
 use aves::utils::database::connect_database;
-use serde_json::Value;
 use uuid::Uuid;
 
 use super::actor::Actor;
@@ -14,7 +13,6 @@ use super::types::{
 use crate::project::{
     HandOffProjectTaskInput, ListProjectTasksInput, ProjectSudoService, dispatch_list_project_routines,
 };
-use crate::publishing::{ListProfilesInput, UpdateProfileInput, dispatch_list_profiles, dispatch_update_profile};
 use crate::ticket::{
     EntryStatus, GetTicketDetailInput, SetStagePlacementInput, TicketId, dispatch_get_ticket_detail,
     dispatch_set_stage_placement,
@@ -30,7 +28,6 @@ const DISMISS: &str = include_str!("queries/dismiss_project_patch.sql");
 
 #[derive(Clone)]
 pub(super) enum Current {
-    Profile { name: String, settings: Value },
     Placement { machine: Option<String> },
 }
 
@@ -50,23 +47,6 @@ impl PatchOwner for BusOwner<'_> {
     async fn current(&self, patch: &ProjectPatch) -> Result<Current, WorkshopError> {
         match patch {
             ProjectPatch::Task { .. } => Err(WorkshopError::InvalidInput),
-            ProjectPatch::Profile {
-                project_id, profile_id, ..
-            } => {
-                let profiles = dispatch_list_profiles(self.context, ListProfilesInput { project_id: None })
-                    .await?
-                    .profiles;
-                let profile = profiles
-                    .into_iter()
-                    .find(|profile| {
-                        profile.id == *profile_id && profile.project_ids.iter().any(|id| id.0 == *project_id)
-                    })
-                    .ok_or(WorkshopError::InvalidInput)?;
-                Ok(Current::Profile {
-                    name: profile.name,
-                    settings: profile.settings,
-                })
-            }
             ProjectPatch::Placement {
                 project_id,
                 target: PlacementTarget::Task { task_flow_id },
@@ -125,22 +105,6 @@ impl PatchOwner for BusOwner<'_> {
     async fn apply(&self, patch: &ProjectPatch, current: Current) -> Result<(), WorkshopError> {
         match (patch, current) {
             (
-                ProjectPatch::Profile {
-                    profile_id, settings, ..
-                },
-                Current::Profile { name, .. },
-            ) => {
-                dispatch_update_profile(
-                    self.context,
-                    UpdateProfileInput {
-                        id: *profile_id,
-                        name,
-                        settings: settings.clone(),
-                    },
-                )
-                .await?;
-            }
-            (
                 ProjectPatch::Placement {
                     project_id,
                     target: PlacementTarget::Task { task_flow_id },
@@ -186,9 +150,7 @@ impl PatchOwner for BusOwner<'_> {
 
 fn project_id(patch: &ProjectPatch) -> &str {
     match patch {
-        ProjectPatch::Task { project_id, .. }
-        | ProjectPatch::Profile { project_id, .. }
-        | ProjectPatch::Placement { project_id, .. } => project_id,
+        ProjectPatch::Task { project_id, .. } | ProjectPatch::Placement { project_id, .. } => project_id,
     }
 }
 
@@ -205,9 +167,6 @@ async fn apply_patch(owner: &dyn PatchOwner, patch: &ProjectPatch) -> Result<(),
     }
     let current = owner.current(patch).await?;
     let stale = match (patch, &current) {
-        (ProjectPatch::Profile { expected_settings, .. }, Current::Profile { settings, .. }) => {
-            expected_settings != settings
-        }
         (ProjectPatch::Placement { expected_machine, .. }, Current::Placement { machine }) => {
             expected_machine.as_ref().map(ToString::to_string) != *machine
         }
@@ -334,7 +293,6 @@ mod tests {
     use aves::flow::FlowId;
     use aves::runtime::ServiceReader;
     use aves::utils::database::connect_database;
-    use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::mpsc;
     use uuid::Uuid;
@@ -382,22 +340,6 @@ mod tests {
         let machine = aves::auth::MachineIssuerId::from(iroh::SecretKey::from_bytes(&[1; 32]).public());
         vec![
             (
-                ProjectPatch::Profile {
-                    project_id: "p".into(),
-                    profile_id: Uuid::from_u128(3),
-                    expected_settings: json!({"a":1}),
-                    settings: json!({"a":2}),
-                },
-                Current::Profile {
-                    name: "name".into(),
-                    settings: json!({"a":1}),
-                },
-                Current::Profile {
-                    name: "name".into(),
-                    settings: json!({"a":3}),
-                },
-            ),
-            (
                 ProjectPatch::Placement {
                     project_id: "p".into(),
                     target: PlacementTarget::Task { task_flow_id: flow_id },
@@ -430,7 +372,7 @@ mod tests {
     async fn propose(actor: &Actor, patch: ProjectPatch) -> Uuid {
         actor
             .propose_project_patch(
-                WorkshopRoom::Publication,
+                WorkshopRoom::Terrain,
                 patch,
                 "reason".into(),
                 Attribution {
@@ -498,7 +440,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unassigned_profile_is_rejected() {
+    async fn rejected_target_is_not_applied() {
         let dir = tempfile::tempdir().unwrap();
         apply_all_migrations(dir.path()).await.unwrap();
         let (patch, current, _) = patches().remove(0);

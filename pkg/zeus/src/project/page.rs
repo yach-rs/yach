@@ -1,18 +1,20 @@
 use std::{collections::HashMap, rc::Rc, sync::Arc};
 
-use aves::machine::MachineStatus;
 use corv::SessionLaunchConfig;
 use gpui::{
     AnyElement, AsyncWindowContext, Context, ElementId, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollHandle, Styled as _, Subscription, Window, div,
-    prelude::*, px,
+    IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollHandle, Styled as _, Subscription, WeakEntity, Window,
+    div, prelude::*, px,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, IconName, Disableable as _, Selectable as _, Sizable as _, button::ButtonVariants as _,
+    ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _, WindowExt as _,
+    button::ButtonVariants as _,
 };
 
+use crate::application::shell::services::file_loader;
+use crate::chat::EmbeddedAction;
 use crate::chat::{ChatPage, ChatPageEvent};
-use crate::chat::{EmbeddedAction, FileSource, HostsFileViewer, ViewerHost};
+use crate::components::file_viewer::{FileSource, HostsFileViewer, ViewerHost};
 use crate::components::layout;
 use crate::components::project_store::ProjectStore;
 use crate::components::sonya_bar::SonyaBar;
@@ -21,7 +23,6 @@ use crate::components::workbook_editor::WorkbookEditor;
 use crate::project::context::{Instructions, ProjectDocs, ProjectDocsEvent, Section};
 use crate::settings::store::{AssistantReadingSettings, Workspace, save_assistant_reading_settings};
 use crate::ticket::page::Tab as TicketTab;
-use hades::enclave::RootStatus;
 use hades::project::canvas::{
     CanvasSelection, CanvasSelectionKind, CanvasSession, CanvasSurface, ProjectCanvasContext,
 };
@@ -41,13 +42,11 @@ use {
 };
 use {crate::components::frame, crate::ticket::ContinueIn, crate::ticket::WorkLocation};
 use {
-    crate::components::machine_row::RepoFacts,
-    crate::components::machine_row::{self},
-};
-use {
-    crate::components::marks::grip_dots, crate::components::ticket_row::RowAction,
-    crate::components::ticket_row::RowParts, crate::components::ticket_row::approve_current_stage,
-    crate::components::ticket_row::start_current_stage, crate::components::ticket_row::ticket_row,
+    crate::components::marks::grip_dots,
+    crate::components::ticket_row::RowAction,
+    crate::components::ticket_row::RowParts,
+    crate::components::ticket_row::ticket_row,
+    crate::ticket::commands::{approve_current_stage, start_current_stage},
 };
 use {crate::project::canvas::CanvasHost, crate::project::canvas::CanvasView};
 use {
@@ -120,15 +119,13 @@ pub(crate) enum ProjectTab {
     /// Tickets and tasks, then the change map.
     Changes,
     Context,
-    Machines,
     Manage,
 }
 
-const ALL_TABS: [ProjectTab; 5] = [
+const ALL_TABS: [ProjectTab; 4] = [
+    ProjectTab::Now,
     ProjectTab::Changes,
     ProjectTab::Context,
-    ProjectTab::Machines,
-    ProjectTab::Now,
     ProjectTab::Manage,
 ];
 
@@ -138,7 +135,6 @@ impl ProjectTab {
         match self {
             Self::Now => Some(ViewKey::Now),
             Self::Context => Some(ViewKey::Context),
-            Self::Machines => Some(ViewKey::Terrain),
             Self::Changes | Self::Manage => None,
         }
     }
@@ -147,7 +143,6 @@ impl ProjectTab {
 pub(crate) struct ProjectRow {
     pub(crate) view: TicketReadView,
     pub(crate) location: Option<WorkLocation>,
-    pub(crate) detail: Option<TicketDetail>,
 }
 
 struct TicketDrag {
@@ -176,12 +171,6 @@ pub(crate) struct ProjectView {
     shared_stories: shared_stories::State,
     pub(crate) sharing: Entity<crate::project::machines::sharing::View>,
     pub(crate) builds: Entity<crate::project::machines::builds::View>,
-    pub(crate) machine: Option<MachineStatus>,
-    pub(crate) root: Option<RootStatus>,
-    pub(crate) certification: machine_row::CertificationFacts,
-    pub(crate) repo: Option<RepoFacts>,
-    pub(crate) terrain_details: bool,
-    manage_details: bool,
     filter: FlowsFilter,
     /// The ticket row the keyboard selection is on.
     selected_ticket: Option<TicketId>,
@@ -203,7 +192,6 @@ pub(crate) struct ProjectView {
     /// Whether Work's docked routines are unfolded.
     routines_open: bool,
     pub(crate) focus: HashMap<TicketId, FocusHandle>,
-    pub(crate) generation: u64,
     pub(crate) failed: bool,
     /// False while the shell keeps this page for a later visit; a kept page reads nothing.
     pub(crate) shown: bool,
@@ -261,10 +249,6 @@ impl ProjectView {
         self.sharing.update(cx, |sharing, cx| sharing.refresh(cx));
     }
 
-    pub(crate) fn member_machine_badges(&self, cx: &mut Context<Self>) -> Vec<(String, bool)> {
-        self.sharing.read(cx).member_machine_badges()
-    }
-
     pub(crate) fn new(
         project_id: ProjectId,
         domains: DomainServices,
@@ -314,7 +298,8 @@ impl ProjectView {
             let _ = page.update(cx, |view, cx| view.open_file(source, cx));
         });
         let context_workbooks = cx.new(|cx| {
-            let mut view = WorkbookEditor::new(Some(project_id.0.clone()), domains.clone()).with_file_viewer(open_file);
+            let mut view =
+                WorkbookEditor::new(Some(project_id.0.clone()), domains.clone(), cx).with_file_viewer(open_file);
             view.refresh(cx);
             view
         });
@@ -331,8 +316,7 @@ impl ProjectView {
         });
         let sharing =
             cx.new(|cx| crate::project::machines::sharing::View::new(project_id.clone(), domains.clone(), window, cx));
-        let builds =
-            cx.new(|cx| crate::project::machines::builds::View::new(project_id.clone(), domains.clone(), window, cx));
+        let builds = cx.new(|cx| crate::project::machines::builds::View::new(project_id.clone(), domains.clone(), cx));
         let mut view = Self {
             project_id,
             domains,
@@ -348,12 +332,6 @@ impl ProjectView {
             shared_stories: shared_stories::State::default(),
             sharing,
             builds,
-            machine: None,
-            root: None,
-            certification: machine_row::CertificationFacts::default(),
-            repo: None,
-            terrain_details: false,
-            manage_details: false,
             filter: FlowsFilter::All,
             selected_ticket: None,
             order: Vec::new(),
@@ -367,7 +345,6 @@ impl ProjectView {
             routines_open: false,
             work_scroll: ScrollHandle::new(),
             focus: HashMap::new(),
-            generation: 0,
             failed: false,
             shown: true,
             stale: false,
@@ -848,15 +825,9 @@ impl ProjectView {
     fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mut tabs = frame::tab_group(cx);
         for (index, (id, label, tab, icon)) in [
+            ("now", labels::ABOUT, ProjectTab::Now, frame::TabIcon::Now),
             ("changes", labels::CHANGES, ProjectTab::Changes, frame::TabIcon::Changes),
             ("context", labels::CONTEXT, ProjectTab::Context, frame::TabIcon::Context),
-            (
-                "machines",
-                labels::MACHINES,
-                ProjectTab::Machines,
-                frame::TabIcon::Machines,
-            ),
-            ("now", labels::NOW, ProjectTab::Now, frame::TabIcon::Now),
             ("manage", labels::MANAGE, ProjectTab::Manage, frame::TabIcon::Manage),
         ]
         .into_iter()
@@ -1155,9 +1126,14 @@ impl ProjectView {
                 })
                 .detach();
             }
-            RowAction::GiveDirection | RowAction::Inspect => {
-                cx.emit(ProjectViewEvent::OpenTicket(id))
-            }
+            // Retry setup and Move to belong to the ticket page; a row never offers them.
+            RowAction::GiveDirection
+            | RowAction::Inspect
+            | RowAction::RetrySetup
+            | RowAction::MoveTo
+            | RowAction::VoteNo
+            | RowAction::Override
+            | RowAction::RequestByMessage => cx.emit(ProjectViewEvent::OpenTicket(id)),
             RowAction::OpenTicket => cx.emit(ProjectViewEvent::OpenTicketPage(id)),
             RowAction::OpenChat(session) => cx.emit(ProjectViewEvent::OpenSession(*session)),
             RowAction::Reopen => cx.emit(ProjectViewEvent::ReopenTicket(id)),
@@ -1174,8 +1150,7 @@ impl ProjectView {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap_3()
-            .child(theme::ticket_heading(labels::RECORDS_TITLE));
+            .gap_3();
         let Some(state) = &self.records else {
             return body.into_any_element();
         };
@@ -1282,26 +1257,23 @@ impl ProjectView {
             state,
             RecordsView::Opening(_) | RecordsView::Open(_, _, _) | RecordsView::OpenFailed(_, _)
         );
-        body = body.child(
-            if in_record {
-                nav_button("records-back", Destination::Previous, labels::RECORDS_LIST)
-            } else {
-                nav_button("records-back", Destination::Project, labels::RECORDS_BACK)
-            }
-            .on_click(cx.listener(|view, _, _, cx| {
-                view.records_generation = view.records_generation.wrapping_add(1);
-                view.records = match view.records.take() {
-                    Some(
-                        RecordsView::Opening(records)
-                        | RecordsView::Open(records, _, _)
-                        | RecordsView::OpenFailed(records, _),
-                    ) => Some(RecordsView::List(records)),
-                    _ => None,
-                };
-                view.back_to_shared_stories();
-                cx.notify();
-            })),
-        );
+        body = body.children(in_record.then(|| {
+            nav_button("records-back", Destination::Previous, labels::RECORDS_LIST).on_click(cx.listener(
+                |view, _, _, cx| {
+                    view.records_generation = view.records_generation.wrapping_add(1);
+                    view.records = match view.records.take() {
+                        Some(
+                            RecordsView::Opening(records)
+                            | RecordsView::Open(records, _, _)
+                            | RecordsView::OpenFailed(records, _),
+                        ) => Some(RecordsView::List(records)),
+                        _ => None,
+                    };
+                    view.back_to_shared_stories();
+                    cx.notify();
+                },
+            ))
+        }));
         body.into_any_element()
     }
 
@@ -1372,43 +1344,112 @@ impl ProjectView {
             .map(|inputs| inputs.reading.borrow().clone())
             .unwrap_or_default();
         let domains = self.domains.clone();
-        ViewerHost::open(self, source, reading, domains, cx);
+        ViewerHost::open(self, source, reading, file_loader(domains), cx);
     }
 }
 
 impl ProjectView {
-    /// Manage's project actions, in its chat's info bar: Workspace setup and Execution records.
+    /// Manage actions open modals without replacing Sonya's chat.
     fn manage_actions(&self, cx: &mut Context<Self>) -> Vec<EmbeddedAction> {
+        #[derive(Clone, Copy)]
+        enum Action {
+            Setup,
+            Builds,
+            Sharing,
+            Archives,
+        }
         [
+            ("manage-workspace-setup", labels::SETUP_COMMAND, Action::Setup),
+            ("manage-build-access", labels::BUILD_ACCESS, Action::Builds),
             (
-                "manage-workspace-setup",
-                labels::SETUP_COMMAND,
-                "yach.project.workspace-setup",
+                "manage-project-sharing",
+                labels::terrain_sharing::TITLE,
+                Action::Sharing,
             ),
-            (
-                "manage-execution-records",
-                labels::RECORDS_COMMAND,
-                "yach.project.open-execution-records",
-            ),
+            ("manage-execution-records", labels::RECORDS_COMMAND, Action::Archives),
         ]
         .into_iter()
-        .map(|(id, label, command)| {
+        .map(|(id, label, action)| {
             let page = cx.weak_entity();
-            let project = self.project_id.clone();
             EmbeddedAction {
                 id,
                 label,
-                on_click: Rc::new(move |_, cx| {
-                    let _ = page.update(cx, |_, cx| {
-                        cx.emit(ProjectViewEvent::ExecuteCommand(
-                            command,
-                            CommandContext::Project(project.clone()),
-                        ))
+                on_click: Rc::new(move |window, cx| {
+                    let _ = page.update(cx, |view, cx| match action {
+                        Action::Setup => view.edit_setup(window, cx),
+                        Action::Builds => {
+                            view.builds.update(cx, |builds, cx| builds.refresh(cx));
+                            view.open_manage_dialog(label, view.builds.clone(), window, cx);
+                        }
+                        Action::Sharing => {
+                            view.refresh_sharing(cx);
+                            view.open_manage_dialog(label, view.sharing.clone(), window, cx);
+                        }
+                        Action::Archives => view.open_archives_dialog(window, cx),
                     });
                 }),
             }
         })
         .collect()
+    }
+
+    fn open_manage_dialog<V: Render>(
+        &self,
+        title: &'static str,
+        view: Entity<V>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        window.open_dialog(cx, move |dialog, window, _| {
+            let viewport = window.viewport_size();
+            let height = (viewport.height * 0.65).min(px(640.0));
+            let width = (viewport.width - px(48.0)).min(px(960.0));
+            dialog.title(title).w(width).child(
+                div()
+                    .id("project-manage-dialog-content")
+                    .h(height)
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .child(view.clone()),
+            )
+        });
+    }
+
+    pub(crate) fn open_archives_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        self.open_records(cx);
+        let project = cx.entity();
+        let body = cx.new(|cx| ArchiveDialog {
+            project: project.downgrade(),
+            _project_changes: cx.observe(&project, |_, _, cx| cx.notify()),
+        });
+        self.open_manage_dialog(labels::RECORDS_COMMAND, body, window, cx);
+    }
+}
+
+struct ArchiveDialog {
+    project: WeakEntity<ProjectView>,
+    _project_changes: Subscription,
+}
+
+impl Render for ArchiveDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.project
+            .update(cx, |project, cx| {
+                if let Some(RecordsView::Open(_, _, Some(archived))) = &project.records {
+                    project.archived_frame(archived, cx)
+                } else {
+                    project.records_body(cx)
+                }
+            })
+            .unwrap_or_else(|_| div().into_any_element())
     }
 }
 
@@ -1456,17 +1497,6 @@ impl Render for ProjectView {
             self.context_instructions
                 .update(cx, |view, cx| view.set_project_root(root, cx));
         }
-        if let Some(RecordsView::Open(_, _, Some(archived))) = &self.records {
-            return self.archived_frame(archived, cx);
-        }
-        if matches!(self.records.as_ref(), Some(RecordsView::Open(_, _, None))) {
-            return div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .child(self.records_body(cx))
-                .into_any_element();
-        }
         let toolbar = self.toolbar(cx);
         let toolbar = frame::toolbar_row(toolbar, cx);
         let body = self.tickets_body(cx).into_any_element();
@@ -1476,7 +1506,11 @@ impl Render for ProjectView {
             .flex()
             .flex_col()
             // Manage's chat bar sits directly under the project bar, as Chat's does under its tabs.
-            .gap(if self.tab == ProjectTab::Manage { px(0.0) } else { px(28.0) })
+            .gap(if self.tab == ProjectTab::Manage {
+                px(0.0)
+            } else {
+                px(28.0)
+            })
             .child(toolbar)
             .child(selected);
         ViewerHost::overlay(self, page, window, cx).into_any_element()

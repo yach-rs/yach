@@ -1354,6 +1354,12 @@ fn fact(ticket: &Ticket, gates: &[Option<GateReadView>]) -> CurrentFact {
             (CurrentFactKind::Waiting, CurrentFactText::Settling)
         } else if gate.is_some_and(|gate| gate.state == Some(GateEvaluation::Blocked)) {
             (CurrentFactKind::DecisionDue, CurrentFactText::ReviewBlocked)
+        } else if gate.is_some_and(|gate| {
+            gate.state == Some(GateEvaluation::WaitingForApproval)
+                && matches!(gate.rule, GatePolicySelection::Quorum { .. })
+        }) {
+            // A quorum that can still pass waits on its reviewers, not on the user.
+            (CurrentFactKind::Waiting, CurrentFactText::WaitingForReviewers)
         } else if gate.is_some_and(|gate| gate.state == Some(GateEvaluation::WaitingForApproval)) {
             (CurrentFactKind::DecisionDue, CurrentFactText::Approval)
         } else if entry.status == EntryStatus::Running && !gate.is_some_and(|gate| gate.flow_completed) {

@@ -25,11 +25,8 @@ use super::types::{
     ItemCategory, ItemResult, ItemSummary, OperationRecord, OperationResult, OperationStatus, PublishingError,
     SharedIntentPhase,
 };
-use crate::enclave::{EnclavePublishingCredentialsService, ListPublishingCredentialsInput};
 use crate::project::{ProjectSudoService, ReadPublicationContextInput as ProjectContextInput};
-use crate::ticket::{
-    ProjectId, PublicationPin, ReadPublicationContextInput as TicketContextInput, TicketId, TicketSudoService,
-};
+use crate::ticket::{ProjectId, ReadPublicationContextInput as TicketContextInput, TicketId, TicketSudoService};
 use crate::utils::database::open_local_db;
 use aves::coordination::{CoordinationEventId, DomainId, MachineId, ScopedPublicationKey};
 
@@ -40,8 +37,6 @@ const FINISH_OPERATION_SQL: &str = include_str!("queries/finish_operation.sql");
 const CANCEL_OPERATION_SQL: &str = include_str!("queries/cancel_operation.sql");
 const LOAD_OPERATION_SQL: &str = include_str!("queries/load_operation.sql");
 const LIST_OUTCOMES_SQL: &str = include_str!("queries/list_outcomes.sql");
-const FIND_GRANT_SQL: &str = include_str!("queries/list_credential_grants.sql");
-const RECORD_WORKSHOP_PIN_SQL: &str = include_str!("queries/record_workshop_pin.sql");
 const INSERT_SHARED_INTENT_SQL: &str = include_str!("queries/insert_shared_intent.sql");
 const LOAD_SHARED_INTENT_SQL: &str = include_str!("queries/load_shared_intent.sql");
 const ADVANCE_SHARED_INTENT_SQL: &str = include_str!("queries/advance_shared_intent.sql");
@@ -499,11 +494,10 @@ impl Actor {
             while let Some(row) = rows.next().await? {
                 let id: String = row.get(0)?;
                 let provider: String = row.get(1)?;
-                let project_id = row.get::<Option<String>>(2)?.map(ProjectId);
-                interrupted.push((NodeExecutionId(Uuid::parse_str(&id)?), provider, project_id));
+                interrupted.push((NodeExecutionId(Uuid::parse_str(&id)?), provider));
             }
             drop(rows);
-            for (operation_id, identity, project_id) in interrupted {
+            for (operation_id, identity) in interrupted {
                 let shared = self.load_shared_intent(&operation_id.to_string()).await?;
                 let status = if matches!(
                     shared.as_ref().map(|intent| intent.phase),
@@ -525,10 +519,7 @@ impl Actor {
                                         .as_ref()
                                         .map(|intent| FrozenIntent(intent.frozen.clone())),
                                     chain_event_id: shared.as_ref().and_then(|intent| intent.event_id),
-                                    query: QueryContext {
-                                        project_id,
-                                        bus: self.bus.clone(),
-                                    },
+                                    query: QueryContext { bus: self.bus.clone() },
                                 })
                                 .await
                         }
@@ -586,7 +577,6 @@ impl Actor {
             bus: self.bus.clone(),
             ticket: self.ticket.clone(),
             project: self.project.clone(),
-            credentials: self.credentials.clone(),
             signing: self.signing.clone(),
             sender: self.node_sender.clone(),
             start,
@@ -939,10 +929,7 @@ async fn reconcile_shared_with<'a>(
                             intent: IntentStore::new(id, config_dir).await?,
                             frozen_intent: Some(FrozenIntent(entry.intent.frozen)),
                             chain_event_id: entry.intent.event_id,
-                            query: QueryContext {
-                                project_id: operation.project_id,
-                                bus: bus.clone(),
-                            },
+                            query: QueryContext { bus: bus.clone() },
                         })
                         .await
                 }
@@ -1017,7 +1004,6 @@ struct Worker {
     bus: BusRpcContext,
     ticket: ServiceReader<dyn TicketSudoService>,
     project: ServiceReader<dyn ProjectSudoService>,
-    credentials: ServiceReader<dyn EnclavePublishingCredentialsService>,
     signing: ServiceReader<dyn CoordinationSigningService>,
     sender: mpsc::Sender<NodeEvent>,
     start: NodeStart,
@@ -1045,7 +1031,6 @@ impl Worker {
         let denied = (ItemCategory::Denied, ItemSummary::ProvenanceDenied);
         let ticket = self.ticket.get().ok_or(unavailable)?;
         let project = self.project.get().ok_or(unavailable)?;
-        let credentials = self.credentials.get().ok_or(unavailable)?;
         let correlation = &self.start.correlation;
         let context = ticket
             .read_publication_context(TicketContextInput {
@@ -1055,10 +1040,7 @@ impl Worker {
             .await
             .map_err(|_| denied)?
             .context;
-        record_workshop_pin(&self.config_dir, &self.start, context.publication_pin.as_ref())
-            .await
-            .map_err(|_| (ItemCategory::Denied, ItemSummary::StorageFailed))?;
-        let project_context = project
+        project
             .read_publication_context(ProjectContextInput {
                 flow_id: correlation.flow_id,
                 execution_id: correlation.flow_execution_id,
@@ -1066,8 +1048,7 @@ impl Worker {
                 project_id: context.project_id.clone(),
             })
             .await
-            .map_err(|_| denied)?
-            .context;
+            .map_err(|_| denied)?;
         Actor::associate_operation(
             &self.config_dir,
             correlation.node_execution_id,
@@ -1076,9 +1057,6 @@ impl Worker {
         )
         .await
         .map_err(|_| (ItemCategory::Denied, ItemSummary::StorageFailed))?;
-        if let Some((id, _)) = self.start.job.credential() {
-            authorize_credential(&self.config_dir, credentials.as_ref(), id, &context.project_id).await?;
-        }
         Ok(self
             .start
             .job
@@ -1092,88 +1070,16 @@ impl Worker {
                     execution_root: self.start.execution_root.clone(),
                 },
                 project: project.clone(),
-                query: QueryContext {
-                    project_id: Some(context.project_id.clone()),
-                    bus: self.bus.clone(),
-                },
+                query: QueryContext { bus: self.bus.clone() },
                 intent: IntentStore::new(correlation.node_execution_id, &self.config_dir)
                     .await
                     .map_err(|_| (ItemCategory::Denied, ItemSummary::StorageFailed))?,
-                repository_path: project_context.repository_path,
-                credentials,
                 cancel: self.cancel.clone(),
                 signing: Some(self.signing.clone()),
             })
             .await)
     }
 }
-
-/// Record only evidence supplied by the trusted Ticket context and Flow node envelope.
-pub(super) async fn record_workshop_pin(
-    config_dir: &Path,
-    start: &NodeStart,
-    pin: Option<&PublicationPin>,
-) -> Result<(), PublishingError> {
-    let Some(pin) = pin else { return Ok(()) };
-    let matched = start.correlation.node_kind.as_str() == pin.node_kind
-        && start.job.destination() == pin.destination
-        && start.node_configuration == pin.node_configuration;
-    let database = open_local_db(config_dir).await?;
-    connect_database(&database)
-        .await?
-        .execute(
-            RECORD_WORKSHOP_PIN_SQL,
-            (
-                serde_json::to_string(pin)?,
-                i64::from(matched),
-                start.correlation.node_execution_id.to_string(),
-            ),
-        )
-        .await?;
-    Ok(())
-}
-
-async fn authorize_credential(
-    config_dir: &Path,
-    credentials: &dyn EnclavePublishingCredentialsService,
-    credential_id: Uuid,
-    project_id: &ProjectId,
-) -> Result<(), (ItemCategory, ItemSummary)> {
-    let database = open_local_db(config_dir)
-        .await
-        .map_err(|_| (ItemCategory::Denied, ItemSummary::StorageFailed))?;
-    let connection = connect_database(&database)
-        .await
-        .map_err(|_| (ItemCategory::Denied, ItemSummary::StorageFailed))?;
-    let mut rows = connection
-        .query(
-            FIND_GRANT_SQL,
-            (Some(credential_id.to_string()), Some(project_id.0.as_str())),
-        )
-        .await
-        .map_err(|_| (ItemCategory::Denied, ItemSummary::StorageFailed))?;
-    if rows
-        .next()
-        .await
-        .map_err(|_| (ItemCategory::Denied, ItemSummary::StorageFailed))?
-        .is_none()
-    {
-        return Err((ItemCategory::Denied, ItemSummary::GrantMissing));
-    }
-    let listed = credentials
-        .list_publishing_credentials(ListPublishingCredentialsInput {})
-        .await
-        .map_err(|_| (ItemCategory::Denied, ItemSummary::CredentialRefused))?;
-    if !listed
-        .credentials
-        .iter()
-        .any(|credential| credential.id == credential_id)
-    {
-        return Err((ItemCategory::Denied, ItemSummary::CredentialMissing));
-    }
-    Ok(())
-}
-
 fn failure(job: &dyn ConfiguredPusher, category: ItemCategory, message: ItemSummary) -> PushOutcome {
     PushOutcome {
         status: OperationStatus::Failed,
@@ -1229,27 +1135,15 @@ fn read_operation(row: &Row) -> Result<OperationRecord, PublishingError> {
             .transpose()?,
         started_at: row.get(10)?,
         finished_at: row.get(11)?,
-        workshop_pin_json: row
-            .get::<Option<String>>(12)?
-            .map(|value| serde_json::from_str(&value))
-            .transpose()?,
-        workshop_pin_matched: row.get::<Option<i64>>(13)?.map(|value| value == 1),
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use aves::utils::database::connect_database;
     use uuid::Uuid;
 
-    use crate::enclave::{CredentialKind, CredentialMetadata, HttpsOrigin, publishing_credentials_test_service};
-    use crate::publishing::types::{ItemCategory, ItemSummary};
-    use crate::ticket::ProjectId;
     use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
-
-    use super::authorize_credential;
 
     struct PendingThenCommitted(std::sync::atomic::AtomicUsize);
 
@@ -1257,29 +1151,6 @@ mod tests {
     impl crate::publishing::providers::PublishingProvider for PendingThenCommitted {
         fn identity(&self) -> &'static str {
             "YachShare"
-        }
-        fn display_name(&self) -> crate::publishing::ProviderName {
-            crate::publishing::ProviderName::Other("test".to_owned())
-        }
-        fn schema(&self) -> serde_json::Value {
-            serde_json::json!({})
-        }
-        fn validate(&self, settings: &serde_json::Value) -> Result<serde_json::Value, super::PublishingError> {
-            Ok(settings.clone())
-        }
-        fn materialize(&self, settings: &serde_json::Value) -> Result<serde_json::Value, super::PublishingError> {
-            Ok(settings.clone())
-        }
-        async fn facts(
-            &self,
-            _: &serde_json::Value,
-            _: &crate::publishing::providers::FactInputs,
-            _: &crate::publishing::providers::QueryContext,
-        ) -> (
-            crate::publishing::types::CredentialFact,
-            Option<crate::publishing::types::UnavailableReason>,
-        ) {
-            unreachable!()
         }
         fn registration(
             &self,
@@ -1424,78 +1295,5 @@ mod tests {
                 .unwrap(),
             "succeeded"
         );
-    }
-
-    async fn setup(path: &Path) {
-        apply_all_migrations(path).await.unwrap();
-        let database = open_local_db(path).await.unwrap();
-        let connection = connect_database(&database).await.unwrap();
-        connection
-            .execute(
-                "INSERT INTO projects (id, name, created_at) VALUES ('project', 'project', 0)",
-                (),
-            )
-            .await
-            .unwrap();
-    }
-
-    async fn grant(path: &Path, credential_id: Uuid) {
-        let database = open_local_db(path).await.unwrap();
-        let connection = connect_database(&database).await.unwrap();
-        connection.execute("INSERT INTO publishing_credential_projects (credential_id, project_id, granted_at) VALUES (?1, 'project', 0)", (credential_id.to_string(),)).await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn missing_grant_is_denied() {
-        let directory = tempfile::tempdir().unwrap();
-        setup(directory.path()).await;
-        let result = authorize_credential(
-            directory.path(),
-            publishing_credentials_test_service(vec![]).as_ref(),
-            Uuid::new_v4(),
-            &ProjectId("project".into()),
-        )
-        .await;
-        assert_eq!(result, Err((ItemCategory::Denied, ItemSummary::GrantMissing)));
-    }
-
-    #[tokio::test]
-    async fn granted_but_missing_credential_is_denied() {
-        let directory = tempfile::tempdir().unwrap();
-        setup(directory.path()).await;
-        let id = Uuid::new_v4();
-        grant(directory.path(), id).await;
-        let result = authorize_credential(
-            directory.path(),
-            publishing_credentials_test_service(vec![]).as_ref(),
-            id,
-            &ProjectId("project".into()),
-        )
-        .await;
-        assert_eq!(result, Err((ItemCategory::Denied, ItemSummary::CredentialMissing)));
-    }
-
-    #[tokio::test]
-    async fn granted_and_present_credential_is_authorized() {
-        let directory = tempfile::tempdir().unwrap();
-        setup(directory.path()).await;
-        let id = Uuid::new_v4();
-        grant(directory.path(), id).await;
-        let credential = CredentialMetadata {
-            id,
-            display_name: "credential".into(),
-            kind: CredentialKind::Https,
-            origin: HttpsOrigin::parse("https://example.com").unwrap(),
-            created_at: 1,
-            updated_at: 2,
-        };
-        let result = authorize_credential(
-            directory.path(),
-            publishing_credentials_test_service(vec![credential]).as_ref(),
-            id,
-            &ProjectId("project".into()),
-        )
-        .await;
-        assert_eq!(result, Ok(()));
     }
 }

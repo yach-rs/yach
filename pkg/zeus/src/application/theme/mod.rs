@@ -5,8 +5,8 @@ mod themes;
 
 pub(crate) use apply::{boot, init};
 pub(crate) use fonts::{
-    PAIRINGS as TYPOGRAPHY_PAIRINGS, TypographyPairing, active_pairing as active_typography, ansi_log_text,
-    available_families, bundled_font_data, code_text, missing_families, mono_text, page_heading, pairing_preview,
+    PAIRINGS as TYPOGRAPHY_PAIRINGS, TypographyPairing, active_typography, ansi_log_text, available_families,
+    bundled_font_data, code_text, install_reading_settings, missing_families, mono_text, page_heading, pairing_preview,
     section_heading, ticket_heading,
 };
 pub(crate) use terminal::{TerminalStyle, terminal_font, terminal_font_override, terminal_paint, terminal_style};

@@ -5,8 +5,8 @@ use crate::labels::tickets_ui as labels;
 use crate::project::canvas::CanvasView;
 use crate::settings::store::Workspace;
 use hades::project::canvas::{
-    CanvasBlock, CanvasBuiltins, CanvasCommit, CanvasGateState, CanvasLanding, CanvasSelection, CanvasSelectionKind,
-    CanvasStage, CanvasStageStatus, CanvasSurface, CommitItem, StatusKind,
+    CanvasBlock, CanvasBuiltins, CanvasCommit, CanvasSelection, CanvasSelectionKind, CanvasStage, CanvasStageStatus,
+    CanvasSurface, CommitItem, StatusKind,
 };
 use hades::ticket::{SequenceDefinition, TicketDetail, TicketState};
 
@@ -28,13 +28,7 @@ pub(crate) fn show<T>(
     });
     let builtins = detail.canvas_builtins(surface, width, selected.clone());
     if tab == Tab::Flows {
-        let mut blocks = changes_blocks(detail, &builtins);
-        if matches!(context, CommandContext::Ticket { .. })
-            && editable_stage_heading(detail, selected.as_ref(), surface).is_some()
-            && matches!(blocks.first(), Some(CanvasBlock::SectionHeading { .. }))
-        {
-            blocks.remove(0);
-        }
+        let blocks = work_blocks(detail, &builtins, matches!(context, CommandContext::Ticket { .. }));
         canvas.update(cx, |canvas, cx| {
             canvas.set_native(blocks, builtins, Workspace::Ticket, context, cx)
         });
@@ -44,6 +38,28 @@ pub(crate) fn show<T>(
         canvas.update(None, builtins, Workspace::Ticket, context, cx)
     });
     false
+}
+
+/// The Work body's blocks. On a ticket page the page draws the stage's own heading and state above the canvas,
+/// and the stage line marks every stage's state, so the body leaves its heading and its status lines out.
+fn work_blocks(detail: &TicketDetail, builtins: &CanvasBuiltins, ticket_page: bool) -> Vec<CanvasBlock> {
+    let mut blocks = changes_blocks(detail, builtins);
+    if ticket_page {
+        if matches!(blocks.first(), Some(CanvasBlock::SectionHeading { .. })) {
+            blocks.remove(0);
+        }
+        blocks.retain(|block| !matches!(block, CanvasBlock::StatusLine { .. }));
+    }
+    blocks
+}
+
+/// Whether the ticket page's Work body has nothing to show, so the page leaves its slot (and its gap) out.
+pub(crate) fn work_body_empty(
+    detail: &TicketDetail,
+    selected: Option<CanvasSelection>,
+    (surface, width): (CanvasSurface, f64),
+) -> bool {
+    work_blocks(detail, &detail.canvas_builtins(surface, width, selected), true).is_empty()
 }
 
 /// The full live page owns the editable heading; other surfaces keep the canvas heading.
@@ -132,28 +148,18 @@ fn stage_blocks(stage: &CanvasStage) -> Vec<CanvasBlock> {
             reason: text.to_owned(),
         },
     ];
-    let mut facts = Vec::new();
+    // Who acts is the one fact the marks don't carry. The gate's state is its diamond, and whether a stage has
+    // landed only matters when it went wrong, which the blocked reason below says.
     if let Some(actor) = stage
         .actor
         .as_ref()
         .filter(|actor| !actor.trim().is_empty())
     {
-        facts.push((labels::CHANGES_ACTING, actor.clone()));
+        blocks.push(CanvasBlock::LabelValue {
+            label: labels::CHANGES_ACTING.to_owned(),
+            value: actor.clone(),
+        });
     }
-    if let Some(state) = stage.gate.as_ref().and_then(|gate| gate.state.as_ref()) {
-        facts.push((labels::CHANGES_GATE, gate_state(state).to_owned()));
-    }
-    if let Some(landing) = &stage.landing {
-        facts.push((labels::CHANGES_LANDING, landing_state(landing).to_owned()));
-    }
-    blocks.extend(
-        facts
-            .into_iter()
-            .map(|(label, value)| CanvasBlock::LabelValue {
-                label: label.to_owned(),
-                value,
-            }),
-    );
     if let Some(reason) = &stage.blocked_reason {
         blocks.push(CanvasBlock::Text {
             text: crate::labels::ticket::landing_note(reason),
@@ -177,26 +183,6 @@ fn stage_status(status: &CanvasStageStatus) -> (StatusKind, &'static str) {
         CanvasStageStatus::Finished => (StatusKind::Passed, labels::CHANGES_FINISHED),
         CanvasStageStatus::Waiting => (StatusKind::Waiting, labels::CHANGES_WAITING),
         CanvasStageStatus::Failed => (StatusKind::Failed, labels::CHANGES_FAILED),
-    }
-}
-
-fn gate_state(state: &CanvasGateState) -> &'static str {
-    match state {
-        CanvasGateState::WaitingForWork => labels::GATE_WAITING_FOR_WORK,
-        CanvasGateState::WaitingForApproval => labels::GATE_WAITING_FOR_APPROVAL,
-        CanvasGateState::Blocked => labels::GATE_BLOCKED,
-        CanvasGateState::Open => labels::GATE_OPEN,
-        CanvasGateState::Overridden => labels::GATE_OVERRIDDEN,
-        CanvasGateState::Declined => labels::GATE_DECLINED,
-    }
-}
-
-fn landing_state(landing: &CanvasLanding) -> &'static str {
-    match landing {
-        CanvasLanding::Landed => labels::LANDING_LANDED,
-        CanvasLanding::LandedWithoutWork => labels::LANDING_NO_WORK,
-        CanvasLanding::NotLanded => labels::LANDING_NOT_LANDED,
-        CanvasLanding::Unavailable => labels::LANDING_UNAVAILABLE,
     }
 }
 

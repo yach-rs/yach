@@ -27,7 +27,6 @@ use super::{
     turn_metrics::{TimingProbe, TimingResult, TimingStart},
     view_model::{
         AcknowledgedUserTurn, AdvertisedCommand, DispatchProjection, MessagePart, Speaker, TurnIdentity, decode_event,
-        turn_ended_after_dispatch,
     },
 };
 
@@ -42,7 +41,7 @@ use attachments::ComposerImage;
 use commands::slash_completion_query;
 use inspector::InspectorSurface;
 pub(super) use inspector::InspectorView;
-use queue::{PendingTextQueue, QueuePresentation, SteerBoundary};
+use queue::QueuePresentation;
 
 #[derive(Clone, Debug)]
 pub(super) enum ComposerEvent {
@@ -80,15 +79,9 @@ pub(super) struct Composer {
     live_subagents: HashSet<String>,
     parent_session_id: Option<DiscussSessionId>,
     queue: QueuePresentation,
-    pending_text: PendingTextQueue,
     queue_editor: Option<(u64, Entity<TextareaState>)>,
-    steer_boundary: Option<SteerBoundary>,
     restored_failed_text: Option<String>,
     restored_failed_count: Option<usize>,
-    awaiting_turn: bool,
-    awaiting_stream_baseline: Option<Arc<DiscussStreamEvent>>,
-    awaiting_generation: u64,
-    next_acknowledgement: u64,
     timing: Option<ActiveTiming>,
     settings: AssistantReadingSettings,
     inspector: Option<InspectorSurface>,
@@ -116,8 +109,8 @@ pub(super) struct Composer {
     /// Last processed revision of this composer's session.
     bridge_revision: Option<SessionRevision>,
     /// Corv's activity flag at the last processed revision; a fall to idle ends the turn.
-    last_turn_active: bool,
     _bridge_watch: Task<()>,
+    _queue_watch: Task<()>,
 }
 
 struct ActiveTiming {
@@ -172,9 +165,6 @@ impl Composer {
             .as_ref()
             .map(|session| session.utilities.clone())
             .unwrap_or_default();
-        let awaiting_generation = initial
-            .as_ref()
-            .map_or(0, |session| session.connection_generation);
         let search_subscription = cx.subscribe_in(&command_search, window, |this, state, event, window, cx| {
             this.handle_command_search_event(state, event, window, cx);
         });
@@ -182,6 +172,24 @@ impl Composer {
             this.handle_message_input_event(state, event, window, cx);
         });
         let bridge_watch = watch_bridge_with(&bridge, cx, |this, cx| this.bridge_changed(cx));
+        let mut queue_events = bridge.subscribe_queue();
+        let queue = QueuePresentation::read(&bridge, session_id);
+        let queue_watch = cx.spawn(async move |weak, cx| {
+            loop {
+                match queue_events.recv().await {
+                    Ok((id, event)) if id == session_id => {
+                        if weak
+                            .update(cx, |view, cx| view.queue_event(event, cx))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
         Self {
             session_id,
             read_only: false,
@@ -198,16 +206,10 @@ impl Composer {
             live_subagents,
             parent_session_id: Some(session_id),
             settings,
-            queue: QueuePresentation::default(),
-            pending_text: PendingTextQueue::default(),
+            queue,
             queue_editor: None,
-            steer_boundary: None,
             restored_failed_text: None,
             restored_failed_count: None,
-            awaiting_turn: false,
-            awaiting_stream_baseline: None,
-            awaiting_generation,
-            next_acknowledgement: 0,
             timing: None,
             inspector: None,
             inspector_generation: 0,
@@ -228,8 +230,8 @@ impl Composer {
             _input_subscription: input_subscription,
             _search_subscription: search_subscription,
             bridge_revision: None,
-            last_turn_active: false,
             _bridge_watch: bridge_watch,
+            _queue_watch: queue_watch,
         }
     }
 
@@ -317,6 +319,7 @@ impl Composer {
     }
 
     fn bridge_changed(&mut self, cx: &mut Context<Self>) {
+        self.refresh_queue(cx);
         // Another session's chunk leaves this one unchanged; skip copying it.
         let revision = self.bridge.session_revision(self.session_id).ok().flatten();
         if revision.is_none() || revision == self.bridge_revision {
@@ -392,51 +395,7 @@ impl Composer {
             }
             self.refresh_inspector_subagent(cx);
         }
-        // Corv reports idle whenever a turn ends, including turns it dropped without a stop
-        // reason; nothing more will arrive for the turn this composer is waiting on.
-        let turn_ended = self.last_turn_active && !session.turn_active;
-        self.last_turn_active = session.turn_active;
-        if turn_ended {
-            self.awaiting_turn = false;
-            self.awaiting_stream_baseline = None;
-            if self.steer_boundary.take().is_some() {
-                self.queue.cancel_failed = false;
-            }
-        }
-        if self.awaiting_generation != session.connection_generation {
-            self.awaiting_turn = false;
-            self.awaiting_stream_baseline = None;
-            self.awaiting_generation = session.connection_generation;
-        } else if self.awaiting_turn
-            && turn_ended_after_dispatch(
-                self.awaiting_generation,
-                self.awaiting_stream_baseline.as_ref(),
-                &session.events,
-                session.connection_generation,
-                session
-                    .epoch_start_offset
-                    .saturating_sub(session.truncated_events)
-                    .min(session.events.len() as u64) as usize,
-            )
-        {
-            self.awaiting_turn = false;
-            self.awaiting_stream_baseline = None;
-        }
-        let had_steer_boundary = self.steer_boundary.is_some();
-        self.resume_steer(cx);
-        let queue = QueuePresentation {
-            busy: self.awaiting_turn || session.turn_active,
-            dispatching: self.pending_text.dispatching,
-            queued: !self.pending_text.messages.is_empty(),
-            failed: self.pending_text.failed,
-            cancel_failed: self.queue.cancel_failed,
-        };
-        let queue_changed = self.queue != queue;
-        self.queue = queue;
-        if self.steer_boundary.is_none() && !queue.busy && queue.queued {
-            self.drain_queued_text(cx);
-        }
-        if utilities_changed || queue_changed || had_steer_boundary != self.steer_boundary.is_some() {
+        if utilities_changed {
             cx.notify();
         }
     }
@@ -474,7 +433,6 @@ impl Composer {
             return;
         }
         self.agent_admission = Some(Some(generation));
-        self.drain_queued_text(cx);
         cx.notify();
     }
 
@@ -506,7 +464,7 @@ impl Composer {
     }
 
     pub(super) fn resume_queued(&mut self, cx: &mut Context<Self>) {
-        self.drain_queued_text(cx);
+        self.refresh_queue(cx);
     }
 
     /// Every subagent this session has reported, live or retained.
@@ -788,7 +746,7 @@ mod tests {
     use super::inspector::inspector_request_is_current;
     use corv::DiscussError;
 
-    use super::queue::{FooterActions, can_restore_failed_text, is_restored_queue_duplicate};
+    use super::queue::{FooterActions, can_restore_failed_text};
     use super::*;
     use hermes::BridgeError;
 
@@ -908,23 +866,24 @@ mod tests {
 
     #[test]
     fn dispatch_in_flight_appends_and_success_removes_only_its_batch() {
-        let mut queue = PendingTextQueue::default();
-        queue.enqueue("first".to_owned());
+        let mut queue = hermes::PendingTurnQueue::default();
+        queue.enqueue("first".to_owned(), Vec::new());
         let (batch, count) = queue.begin().expect("first batch should start");
         assert_eq!(batch, "first");
 
-        queue.enqueue("second".to_owned());
+        queue.enqueue("second".to_owned(), Vec::new());
         assert!(queue.begin().is_none());
-        queue.finish(count);
-        assert_eq!(queue.messages.len(), 1);
-        assert_eq!(queue.messages.front().map(|entry| entry.text()), Some("second"));
+        queue.finish();
+        assert_eq!(count, 1);
+        assert_eq!(queue.pending_rows(), vec![(2, "second".to_owned(), false)]);
 
         let (batch, count) = queue
             .begin()
             .expect("appended text should remain drainable");
         assert_eq!(batch, "second");
-        queue.finish(count);
-        assert!(queue.messages.is_empty());
+        assert_eq!(count, 1);
+        queue.finish();
+        assert!(queue.is_empty());
     }
 
     #[test]
@@ -956,9 +915,9 @@ mod tests {
     #[test]
     fn queued_batch_acknowledges_the_same_joined_text_dispatched_to_its_session() {
         let session = DiscussSessionId::new();
-        let mut queue = PendingTextQueue::default();
-        queue.enqueue("first".to_owned());
-        queue.enqueue("second".to_owned());
+        let mut queue = hermes::PendingTurnQueue::default();
+        queue.enqueue("first".to_owned(), Vec::new());
+        queue.enqueue("second".to_owned(), Vec::new());
         let (batch, count) = queue.begin().expect("queued batch should dispatch");
         assert_eq!(batch, "first\n\nsecond");
         let accepted_result: Result<(), BridgeError> = Ok(());
@@ -966,37 +925,39 @@ mod tests {
             .expect("successful batch should be acknowledged");
         assert_eq!(accepted.session, session);
         assert_eq!(accepted.text, batch);
-        queue.finish(count);
-        assert!(queue.messages.is_empty());
+        assert_eq!(count, 2);
+        queue.finish();
+        assert!(queue.is_empty());
     }
 
     #[test]
     fn failed_batch_is_preserved_until_retry_succeeds() {
-        let mut queue = PendingTextQueue::default();
-        queue.enqueue("retry me".to_owned());
+        let mut queue = hermes::PendingTurnQueue::default();
+        queue.enqueue("retry me".to_owned(), Vec::new());
         let (batch, _) = queue.begin().expect("batch should start");
         assert_eq!(batch, "retry me");
         queue.mark_failed();
 
-        assert!(queue.failed);
-        assert_eq!(queue.messages.front().map(|entry| entry.text()), Some("retry me"));
+        assert!(queue.failed());
+        assert_eq!(queue.pending_rows(), vec![(1, "retry me".to_owned(), true)]);
         assert!(queue.begin().is_none());
 
         queue.retry();
         let (_, count) = queue.begin().expect("retry should restart retained batch");
-        queue.finish(count);
-        assert!(queue.messages.is_empty());
-        assert!(!queue.failed);
+        assert_eq!(count, 1);
+        queue.finish();
+        assert!(queue.is_empty());
+        assert!(!queue.failed());
     }
 
     #[test]
     fn busy_rejection_defers_the_same_batch_without_marking_failure() {
-        let mut queue = PendingTextQueue::default();
-        queue.enqueue("wait for turn".to_owned());
+        let mut queue = hermes::PendingTurnQueue::default();
+        queue.enqueue("wait for turn".to_owned(), Vec::new());
         let (first_attempt, _) = queue.begin().expect("first attempt should start");
         queue.defer_for_busy_turn();
 
-        assert!(!queue.failed);
+        assert!(!queue.failed());
         let (retry, _) = queue
             .begin()
             .expect("idle pump should retry the retained batch");
@@ -1008,24 +969,5 @@ mod tests {
         assert!(can_restore_failed_text("", None));
         assert!(can_restore_failed_text("failed text", Some("failed text")));
         assert!(!can_restore_failed_text("new draft", None));
-    }
-
-    #[test]
-    fn restored_failed_text_is_not_enqueued_twice_while_retry_is_pending() {
-        let mut queue = PendingTextQueue::default();
-        queue.enqueue("failed batch".to_owned());
-        queue.enqueue("later text".to_owned());
-        assert!(is_restored_queue_duplicate(
-            "failed batch",
-            Some("failed batch"),
-            Some(1),
-            &queue
-        ));
-        assert!(!is_restored_queue_duplicate(
-            "edited batch",
-            Some("failed batch"),
-            Some(1),
-            &queue
-        ));
     }
 }

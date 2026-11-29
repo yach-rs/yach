@@ -26,7 +26,7 @@ Owns the retained chat page, persistent conversation tabs, per-session composers
 - Switching conversations reuses retained history, composers and option controls. Keep in-flight loads owned by their session when hidden; navigation alone must not reconnect or replay agent restoration. Invalidate restore evidence on a real connection change or explicit retry.
 - **Close tab** hides the tab and saves settings. It never cancels or deletes a session.
 - **Remove** is destructive. Dispatch the typed Corv removal first. Dismiss local bridge state and clear per-session settings only after that succeeds. Show cleanup failures as visible errors.
-- The built-in Sonya and Workshop researcher conversations cannot be removed from Chat. Both removal entry points use the persisted session IDs, not names or agent labels.
+- The application Sonya and Workshop researcher conversations are shown in Workshop only. Chat uses persisted session IDs, not names or agent labels, to exclude and protect them. Project conversations remain available in Chat.
 - Ctrl+Tab and Ctrl+Shift+Tab act only in the Chat workspace with no overlay open. After switching, restore focus to the selected composer only when it is attached and writable.
 
 ## Agent memory and admission

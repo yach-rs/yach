@@ -1,22 +1,163 @@
 //! The parts every supplemental rail is built from: section labels, rows with their state mark, the segmented
-//! switch, and the empty and failure lines. The panel frame, its header and its scrolling stay in
-//! `chat/tool_rail.rs`; these parts only fill its body.
+//! switch, scrolling, and the empty and failure lines. The panel frame stays in `chat/tool_rail.rs`.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Stateful, Styled as _, Window, div, px,
+    AnyElement, App, ClickEvent, Context, Div, ElementId, FocusHandle, InteractiveElement as _, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement as _, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, px,
 };
 use gpui_kit::assets::IconName;
+use gpui_kit::base::Link;
 use gpui_kit::component::{
     ActiveTheme as _, Selectable as _, Sizable as _,
     button::{ButtonGroup, ButtonVariants as _},
+    scroll::{Scrollbar, ScrollbarMode},
     spinner::Spinner,
 };
 
 use crate::components::marks::MarkState;
 use crate::components::{Button, Icon};
 use crate::labels::chat as labels;
+
+pub(crate) fn scroll_link(id: &'static str, label: &'static str, cx: &App) -> Link {
+    Link::new(id)
+        .accessibility_label(label)
+        .text_size(px(12.0))
+        .text_color(cx.theme().link)
+        .cursor_pointer()
+        .hover(|style| style.underline())
+        .focus_visible(|style| style.underline())
+        .child(label)
+}
+
+/// A panel body's own scroll position and keyboard focus, kept across renders.
+struct PanelScroll {
+    handle: ScrollHandle,
+    focus: FocusHandle,
+}
+
+/// Page Up/Down and Ctrl+Home/End over a panel body; reports whether the key scrolled it.
+fn scroll_by_key(handle: &ScrollHandle, event: &KeyDownEvent, cx: &App) -> bool {
+    let mut offset = handle.offset();
+    let max = handle.max_offset().y;
+    let page = handle.bounds().size.height * 0.9;
+    let secondary = event.keystroke.modifiers.secondary(cx);
+    offset.y = match event.keystroke.key.as_str() {
+        "pagedown" => offset.y - page,
+        "pageup" => offset.y + page,
+        "end" if secondary => -max,
+        "home" if secondary => px(0.0),
+        _ => return false,
+    }
+    .max(-max)
+    .min(px(0.0));
+    handle.set_offset(offset);
+    true
+}
+
+/// Owns scrolling for supplemental content, including panels that supply their own header.
+pub(crate) fn scroll_panel(id: &'static str, body: AnyElement, window: &mut Window, cx: &mut App) -> AnyElement {
+    let scroll = window.use_keyed_state(ElementId::Name(id.into()), cx, |_, cx| PanelScroll {
+        handle: ScrollHandle::new(),
+        focus: cx.focus_handle().tab_stop(true),
+    });
+    let scroll = scroll.read(cx);
+    let (handle, focus) = (scroll.handle.clone(), scroll.focus.clone());
+    let click_focus = focus.clone();
+    let keys = handle.clone();
+    div()
+        .id(id)
+        .track_focus(&focus)
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .on_key_down(move |event, window, cx| {
+            if scroll_by_key(&keys, event, cx) {
+                window.refresh();
+                cx.stop_propagation();
+            }
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .relative()
+                .child(
+                    div()
+                        .id("chat-panel-viewport")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&handle)
+                        .pr(Scrollbar::width())
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            if !click_focus.contains_focused(window, cx) {
+                                window.focus(&click_focus, cx);
+                            }
+                        })
+                        .child(body),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(Scrollbar::vertical(&handle).mode(ScrollbarMode::Always)),
+                ),
+        )
+        .child(panel_scroll_footer(handle, focus, cx))
+        .into_any_element()
+}
+
+fn scroll_edges(handle: &ScrollHandle) -> (bool, bool) {
+    let max = handle.max_offset().y;
+    let position = (-handle.offset().y).clamp(px(0.0), max);
+    (position > px(0.0), position < max)
+}
+
+fn panel_scroll_footer(handle: ScrollHandle, focus: FocusHandle, cx: &App) -> impl IntoElement {
+    let edges = scroll_edges(&handle);
+    let measured = handle.clone();
+    let measure = canvas(
+        move |_, window, cx| {
+            if scroll_edges(&measured) != edges {
+                let view = window.current_view();
+                cx.defer(move |cx| cx.notify(view));
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .w_0()
+    .h_0();
+
+    let mut footer = div()
+        .relative()
+        .flex()
+        .flex_shrink_0()
+        .h(px(22.0))
+        .items_end()
+        .justify_end()
+        .gap_3()
+        .child(measure);
+    for (visible, bottom, id, label) in [
+        (edges.0, false, "rail-scroll-top", labels::SCROLL_TO_TOP),
+        (edges.1, true, "rail-scroll-bottom", labels::SCROLL_TO_BOTTOM),
+    ] {
+        if visible {
+            let handle = handle.clone();
+            let focus = focus.clone();
+            footer = footer.child(scroll_link(id, label, cx).on_activate(move |_, window, cx| {
+                let mut offset = handle.offset();
+                offset.y = if bottom { -handle.max_offset().y } else { px(0.0) };
+                handle.set_offset(offset);
+                window.focus(&focus, cx);
+                window.refresh();
+            }));
+        }
+    }
+    footer
+}
 
 /// A rail that lists items and shows one of them as a detail; the panel header carries the back arrow.
 pub(crate) trait RailDetail: Sized {
@@ -28,6 +169,17 @@ pub(crate) trait RailDetail: Sized {
 
 /// The width of the leading mark column every rail row keeps, marked or not.
 const MARK_COLUMN: f32 = 16.0;
+
+/// The subject and trailing controls of a sidebar or flyover, on one line.
+pub(crate) fn rail_header(lead: impl IntoElement, actions: Div) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(lead)
+        .child(actions.flex_none())
+}
 
 /// A rail row's state mark from the shared stage classifier: a check when landed, a cross when failed, a triangle
 /// for a warning, a solid point while running or when a decision or approval is due, otherwise a hollow point. Only

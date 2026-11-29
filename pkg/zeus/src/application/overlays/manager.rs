@@ -21,7 +21,6 @@ use crate::settings::application_settings::ApplicationSettingsOverlay;
 use crate::settings::keyboard_shortcuts::KeyboardShortcutsOverlay;
 use crate::settings::store::AssistantReadingSettings;
 use crate::settings::store::Workspace as BindingWorkspace;
-use hades::app::ProfileRoots;
 use hades::ticket::{ProjectId, Ticket, TicketId};
 use hades::user::{Bill, BillNumber};
 use hermes::DiscussBridge;
@@ -44,7 +43,6 @@ pub(crate) enum HostEvent {
     OpenTicket(Ticket),
     OpenProjectFlyover(ProjectId),
     OpenProjectManage(ProjectId),
-    OpenProjectTerrain(ProjectId),
     OpenProjectRecords(ProjectId),
     OpenIdentityKeys,
     /// Archive a ticket from a list, staying on the current page.
@@ -63,7 +61,6 @@ pub(crate) struct OverlayManager {
     workspace: BindingWorkspace,
     context: CommandContext,
     settings: ApplicationSettingsOverlay,
-    settings_machines_pending: bool,
     shortcuts: KeyboardShortcutsOverlay,
     palette: Option<Entity<CommandPaletteOverlay>>,
     menu: Option<Entity<MenubarOverlay>>,
@@ -85,7 +82,6 @@ pub(crate) struct OverlayManager {
     celebration_presented: bool,
     selected_ticket: Option<TicketId>,
     ticket_inputs: Option<(DomainServices, DiscussBridge, watch::Receiver<AssistantReadingSettings>)>,
-    ticket_roots: Option<ProfileRoots>,
     pending_ticket_event: Option<HostEvent>,
     palette_events: Option<Subscription>,
     menu_events: Option<Subscription>,
@@ -104,11 +100,6 @@ pub(crate) struct OverlayManager {
 impl EventEmitter<HostEvent> for OverlayManager {}
 
 impl OverlayManager {
-    pub(crate) fn show_machines_in_settings(&mut self, cx: &mut Context<Self>) {
-        self.settings_machines_pending = true;
-        cx.notify();
-    }
-
     pub(crate) fn new(
         surfaces: std::rc::Rc<dyn UserInterfaceSurfaces>,
         workspace: BindingWorkspace,
@@ -125,7 +116,6 @@ impl OverlayManager {
             workspace,
             context: CommandContext::None,
             settings: ApplicationSettingsOverlay::default(),
-            settings_machines_pending: false,
             shortcuts: KeyboardShortcutsOverlay::default(),
             palette: None,
             menu: None,
@@ -146,7 +136,6 @@ impl OverlayManager {
             celebration_presented: false,
             selected_ticket: None,
             ticket_inputs: None,
-            ticket_roots: None,
             pending_ticket_event: None,
             palette_events: None,
             menu_events: None,
@@ -229,7 +218,7 @@ impl OverlayManager {
     fn inputs_available(&self, overlay: Overlay) -> bool {
         match overlay {
             Overlay::TopbarMenu => self.menu_allowed,
-            Overlay::MyDay => self.my_day_allowed && self.ticket_inputs.is_some() && self.ticket_roots.is_some(),
+            Overlay::MyDay => self.my_day_allowed && self.ticket_inputs.is_some(),
             Overlay::Myself => self.myself.is_some(),
             _ => true,
         }
@@ -237,10 +226,6 @@ impl OverlayManager {
 
     pub(crate) fn dismiss(&mut self) {
         self.request_dismiss();
-    }
-
-    pub(crate) fn set_ticket_roots(&mut self, roots: ProfileRoots) {
-        self.ticket_roots = Some(roots);
     }
 
     pub(crate) fn set_ticket_inputs(
@@ -467,10 +452,6 @@ impl OverlayManager {
             Overlay::ApplicationSettings => {
                 let factory = self.surfaces.clone();
                 let surface = self.settings.surface(|| factory.settings(cx, close));
-                if self.settings_machines_pending {
-                    self.settings_machines_pending = false;
-                    surface.update(cx, |settings, cx| settings.show_machines(window, cx));
-                }
                 div()
                     .size_full()
                     .debug_selector(|| "settings-sheet".to_owned())
@@ -552,8 +533,11 @@ impl OverlayManager {
                                 host.request_dismiss();
                             }
                             TicketFlyoverEvent::DismissRequested => host.request_dismiss(),
-                            TicketFlyoverEvent::OpenTicket(ticket) => {
-                                host.pending_ticket_event = Some(HostEvent::OpenTicket(ticket.clone()));
+                            // The overlay has no file viewer of its own: a document opens on the ticket's page.
+                            TicketFlyoverEvent::Page(TicketPageEvent::OpenFile(_)) => {
+                                if let Some(ticket) = surface.read(cx).ticket(cx) {
+                                    host.pending_ticket_event = Some(HostEvent::OpenTicket(ticket));
+                                }
                                 host.request_dismiss();
                             }
                             TicketFlyoverEvent::Page(TicketPageEvent::ExecuteCommand(id, context)) => {
@@ -592,9 +576,7 @@ impl OverlayManager {
                 }
                 let surface = self
                     .project_flyover
-                    .get_or_insert_with(|| {
-                        cx.new(|cx| ProjectFlyover::new(project, domains, cx))
-                    })
+                    .get_or_insert_with(|| cx.new(|cx| ProjectFlyover::new(project, domains, cx)))
                     .clone();
                 if self.project_flyover_events.is_none() {
                     self.project_flyover_events = Some(cx.subscribe(&surface, |host, _, event, cx| {
@@ -621,12 +603,12 @@ impl OverlayManager {
                 surface.into_any_element()
             }
             Overlay::MyDay => {
-                let (domains, bridge, _) = self.ticket_inputs.clone()?;
-                let roots = self.ticket_roots.clone()?;
+                let (domains, _, _) = self.ticket_inputs.as_ref()?;
+                let domains = domains.clone();
                 let created = self.my_day.is_none();
                 let surface = self
                     .my_day
-                    .get_or_insert_with(|| cx.new(|cx| MyDay::new(domains, bridge, roots, window, cx)))
+                    .get_or_insert_with(|| cx.new(|cx| MyDay::new(domains, cx)))
                     .clone();
                 if self.my_day_events.is_none() {
                     self.my_day_events = Some(cx.subscribe(&surface, |host, _, event, cx| {

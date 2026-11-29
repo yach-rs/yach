@@ -810,14 +810,9 @@ async fn public_unlocks_grant_active_room_bills_but_not_the_retired_routines_bil
         panic!("unexpected response")
     };
     assert!(
-        [
-            WorkshopRoom::Stages,
-            WorkshopRoom::Publication,
-            WorkshopRoom::Context,
-            WorkshopRoom::Terrain,
-        ]
-        .into_iter()
-        .all(|room| state.room_unlocked(room))
+        [WorkshopRoom::Stages, WorkshopRoom::Context, WorkshopRoom::Terrain]
+            .into_iter()
+            .all(|room| state.room_unlocked(room))
     );
     assert!(!state.room_unlocked(WorkshopRoom::Tasks));
     assert!(

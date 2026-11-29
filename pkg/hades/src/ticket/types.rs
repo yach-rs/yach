@@ -53,6 +53,8 @@ pub enum CurrentFactText {
     Settling,
     ReviewBlocked,
     Approval,
+    /// A reviewer quorum is still collecting votes; nothing is due from the user.
+    WaitingForReviewers,
     Working,
     Waiting,
     LandingLost,
@@ -254,15 +256,12 @@ pub struct BuildGrant {
     pub created_at: i64,
 }
 
-/// Workshop publication configuration captured at ticket creation.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-pub struct PublicationPin {
-    pub adoption_id: Uuid,
-    pub work_item_id: Uuid,
-    pub revision: i64,
-    pub destination: String,
-    pub node_kind: String,
-    pub node_configuration: serde_json::Value,
+/// A build the current phase is allowed to run.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildNameMatch {
+    pub build_id: Uuid,
+    pub name: String,
 }
 
 /// The ticket and project authorized for a publication execution.
@@ -270,8 +269,6 @@ pub struct PublicationPin {
 pub struct PublicationContext {
     pub ticket_id: TicketId,
     pub project_id: ProjectId,
-    #[serde(default)]
-    pub publication_pin: Option<PublicationPin>,
 }
 
 /// Configuration for the existing non-interactive agent actor.
@@ -776,6 +773,12 @@ pub enum TicketError {
     /// Caller identity or current phase evidence could not be verified.
     #[error("{}", labels::ATTRIBUTION_DENIED)]
     BuildAttributionDenied,
+    /// A build run must identify exactly one selector.
+    #[error("{}", crate::labels::builds::BUILD_SELECTOR_INVALID)]
+    BuildSelectorInvalid,
+    /// More than one granted build has the requested name.
+    #[error("{}", crate::labels::builds::BUILD_NAME_AMBIGUOUS)]
+    BuildNameAmbiguous(Vec<BuildNameMatch>),
     /// No current running phase can receive a build.
     #[error("{}", labels::NO_RUN_CONTEXT)]
     BuildNoRunContext,
@@ -858,9 +861,6 @@ pub enum TicketError {
     StageRequired,
     #[error("Publication may appear only once, after all phases.")]
     PublicationPositionInvalid,
-    /// The publication child does not match the pin.
-    #[error("The publication does not match its pinned configuration.")]
-    PublicationPinMismatch,
     /// A stage cannot safely receive the supplied work instruction.
     #[error("This phase cannot receive the work instruction.")]
     InstructionIneligible,
@@ -989,6 +989,8 @@ impl TicketError {
             Self::InvalidTag => "invalid_tag",
             Self::TooManyTags => "too_many_tags",
             Self::BuildAttributionDenied => "build_attribution_denied",
+            Self::BuildSelectorInvalid => "build_selector_invalid",
+            Self::BuildNameAmbiguous(_) => "build_name_ambiguous",
             Self::BuildNoRunContext => "build_no_run_context",
             Self::BuildWorkspaceUnreachable => "build_workspace_unreachable",
             Self::BuildPhaseRemote => "build_phase_remote",
@@ -1012,7 +1014,6 @@ impl TicketError {
             }
             Self::StageRequired => "stage_required",
             Self::PublicationPositionInvalid => "publication_position_invalid",
-            Self::PublicationPinMismatch => "publication_pin_mismatch",
             Self::InstructionIneligible => "instruction_ineligible",
             Self::InstructionIneligibleAtComposition => "instruction_ineligible_at_composition",
             Self::InteractiveInstructionLocalOnly => "interactive_instruction_local_only",

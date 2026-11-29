@@ -298,6 +298,9 @@ pub enum TaskError {
     /// The requested dependency is not permitted.
     #[error("This task dependency is not allowed.")]
     DependencyNotAllowed,
+    /// A task list still uses the schema being removed.
+    #[error("A task list still uses this schema. Remove or change that list first.")]
+    SchemaInUse,
     /// Storage failed; the source is retained for diagnostics.
     #[error("Could not read or write task storage.")]
     #[specta(skip)]
@@ -365,6 +368,7 @@ impl TaskError {
             Self::SchemaValidation { .. } => "schema_validation",
             Self::SetupRejected { .. } => "setup_rejected",
             Self::DependencyNotAllowed => "dependency_not_allowed",
+            Self::SchemaInUse => "schema_in_use",
             Self::Storage(_) => "database",
             Self::Serialization(_) => "serialization",
             Self::Auth(_) | Self::DispatchContext(_) | Self::ChannelSend | Self::ChannelReceive => "infrastructure",

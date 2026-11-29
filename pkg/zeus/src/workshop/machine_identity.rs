@@ -3,14 +3,17 @@ mod sharing_notices;
 
 use aves::coordination::{MachineBound, SignedBody};
 use gpui::{Context, EventEmitter, ParentElement as _, Render, Styled as _, Subscription, Window, div};
+use gpui_kit::component::ActiveTheme as _;
 use hades::enclave::RootStatus;
 use hades::ticket::ProjectId;
 use hermes::{GlobalUnit, UserUnit};
 
 use crate::application::shell::services::DomainServices;
+use crate::components::layout::settings_section;
 use crate::components::machine_row::{stored_certified_machines, stored_root_state};
 use crate::components::project_store::ProjectStore;
 use crate::labels::profile::full_hex;
+use crate::labels::profile::{personal_validators as validator_labels, sharing_notices as notice_labels};
 
 use personal_validators::PersonalValidatorsState;
 use sharing_notices::SharingNoticesState;
@@ -117,11 +120,29 @@ impl MachineIdentity {
 
 impl Render for MachineIdentity {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+        let validators = self.render_personal_validators(cx);
+        let notices = self.render_sharing_notices(cx);
         div()
+            .w_full()
             .flex()
             .flex_col()
-            .gap_6()
-            .child(self.render_personal_validators(cx))
-            .child(self.render_sharing_notices(cx))
+            .child(settings_section(
+                validator_labels::TITLE,
+                Some(validator_labels::PURPOSE.into()),
+                validators,
+                cx,
+            ))
+            .child(
+                div()
+                    .w_full()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(settings_section(
+                        notice_labels::TITLE,
+                        Some(notice_labels::PURPOSE.into()),
+                        notices,
+                        cx,
+                    )),
+            )
     }
 }

@@ -1,21 +1,24 @@
 use std::path::{Component, Path};
 
 use aves::bus::BusRpcContext;
-use gpui::{AppContext as _, Context, Div, Entity, ParentElement as _, Styled as _, Window, div};
+use gpui::{
+    AppContext as _, Context, Div, Entity, ParentElement as _, SharedString, Styled as _, Window, div, px, rems,
+};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _,
-    button::ButtonVariants as _,
+    ActiveTheme as _, Disableable as _, Sizable as _,
     input::{Editor, EditorState as CodeState, Input, InputState},
 };
 use serde::Deserialize;
 use serde_json::{from_value, json, to_value};
 
 use crate::workshop::WorkshopPage;
-use {crate::application::theme, crate::components::Button, crate::labels::workshop as labels};
+use {
+    crate::components::Button, crate::components::layout, crate::components::library, crate::labels::workshop as labels,
+};
 
 use super::intake::{AgentInput, SkillFile, SkillInput};
 use super::library::{EntryKind, EntryOrigin, LibraryEntry};
-use super::markdown::parse_markdown;
+use super::markdown::{parse_markdown, split_frontmatter, with_frontmatter};
 use super::{TeamError, dispatch};
 
 #[derive(Default)]
@@ -27,10 +30,15 @@ pub(super) struct EditorState {
     error: Option<String>,
     failure: Option<TeamError>,
     form: Option<AssetForm>,
+    /// Rename was chosen before the agent loaded; its name takes the cursor once it has.
+    rename_on_load: bool,
 }
 
 struct AssetForm {
     name: Entity<InputState>,
+    /// A skill's SKILL.md frontmatter, apart from the name and description shown in their own fields; Save
+    /// writes all three back above the Markdown.
+    frontmatter: String,
     description: Entity<InputState>,
     job_title: Entity<InputState>,
     path: Entity<InputState>,
@@ -106,8 +114,18 @@ fn input(value: String, window: &mut Window, cx: &mut Context<WorkshopPage>) -> 
 }
 
 fn file(path: String, contents: String, window: &mut Window, cx: &mut Context<WorkshopPage>) -> EditorFile {
+    let markdown = path.is_empty()
+        || Path::new(&path)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown")
+            });
     let input = cx.new(|cx| {
         let mut state = CodeState::new(window, cx);
+        if markdown {
+            state = state.language("markdown");
+        }
         state.set_value(contents, window, cx);
         state
     });
@@ -115,7 +133,7 @@ fn file(path: String, contents: String, window: &mut Window, cx: &mut Context<Wo
 }
 
 fn form(loaded: Loaded, window: &mut Window, cx: &mut Context<WorkshopPage>) -> AssetForm {
-    let (name, description, job_title, mut files) = match loaded {
+    let (name, description, job_title, files) = match loaded {
         Loaded::Agent(agent) => (
             agent.metadata.name,
             agent.metadata.description,
@@ -125,12 +143,43 @@ fn form(loaded: Loaded, window: &mut Window, cx: &mut Context<WorkshopPage>) -> 
                 contents: agent.body,
             }],
         ),
-        Loaded::Skill(skill) => (String::new(), String::new(), String::new(), skill.files),
+        Loaded::Skill(mut skill) => {
+            // SKILL.md opens as its Markdown only: the name goes to the header, the description to its own field,
+            // and the rest of the frontmatter is kept to write back on Save.
+            let (mut name, mut description, mut frontmatter) = (String::new(), String::new(), String::new());
+            if let Some(file) = skill
+                .files
+                .iter_mut()
+                .find(|file| file.relative_path == "SKILL.md")
+                && let Some((yaml, body)) =
+                    split_frontmatter(&file.contents).map(|(yaml, body)| (yaml.to_owned(), body.to_owned()))
+            {
+                if let Ok((parsed_name, parsed_description, _)) = parse_markdown(&file.contents) {
+                    (name, description) = (parsed_name, parsed_description);
+                }
+                frontmatter = yaml;
+                file.contents = body;
+            }
+            return finish(name, description, String::new(), frontmatter, skill.files, window, cx);
+        }
     };
+    finish(name, description, job_title, String::new(), files, window, cx)
+}
+
+fn finish(
+    name: String,
+    description: String,
+    job_title: String,
+    frontmatter: String,
+    mut files: Vec<BundleFile>,
+    window: &mut Window,
+    cx: &mut Context<WorkshopPage>,
+) -> AssetForm {
     files.sort_by(|a, b| {
         (a.relative_path != "SKILL.md", &a.relative_path).cmp(&(b.relative_path != "SKILL.md", &b.relative_path))
     });
     AssetForm {
+        frontmatter,
         name: input(name, window, cx),
         description: input(description, window, cx),
         job_title: input(job_title, window, cx),
@@ -152,6 +201,7 @@ impl WorkshopPage {
         self.team.editor.generation = self.team.editor.generation.wrapping_add(1);
         let generation = self.team.editor.generation;
         self.team.editor.form = None;
+        self.team.editor.rename_on_load = false;
         self.team.editor.error = None;
         self.team.editor.failure = None;
         self.team.editor.failed = false;
@@ -183,7 +233,13 @@ impl WorkshopPage {
                     }
                     page.team.editor.loading = false;
                     match result {
-                        Ok(loaded) => page.team.editor.form = Some(form(loaded, window, cx)),
+                        Ok(loaded) => {
+                            let form = form(loaded, window, cx);
+                            if std::mem::take(&mut page.team.editor.rename_on_load) {
+                                library::focus_name(&form.name, window, cx);
+                            }
+                            page.team.editor.form = Some(form);
+                        }
                         Err(error) => {
                             page.team.editor.failed = true;
                             page.team.editor.failure = Some(error);
@@ -195,6 +251,25 @@ impl WorkshopPage {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Opens the custom agent or skill, unless it is already open with its edits, and puts the cursor in its name.
+    pub(super) fn rename_custom(&mut self, entry: LibraryEntry, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.team.selected.as_ref().is_some_and(|selected| {
+            selected.kind == entry.kind && selected.origin == entry.origin && selected.id == entry.id
+        });
+        if open && let Some(form) = &self.team.editor.form {
+            library::focus_name(&form.name, window, cx);
+            return;
+        }
+        self.team.selected = Some(entry);
+        self.select_custom(window, cx);
+        self.team.editor.rename_on_load = true;
+    }
+
+    /// The open custom agent's or skill's name, for its header; a skill's is its SKILL.md frontmatter name.
+    pub(super) fn custom_name(&self) -> Option<&Entity<InputState>> {
+        self.team.editor.form.as_ref().map(|form| &form.name)
     }
 
     fn add_custom_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -223,7 +298,7 @@ impl WorkshopPage {
         cx.notify();
     }
 
-    fn save_custom(&mut self, cx: &mut Context<Self>) {
+    fn save_custom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.team.editor.loading || self.team.editor.saving {
             return;
         }
@@ -260,9 +335,11 @@ impl WorkshopPage {
                     cx.notify();
                     return;
                 };
-                let source = skill.input.read(cx).value().to_string();
-                let (name, description, _) = match parse_markdown(&source) {
-                    Ok(value) => value,
+                let name = form.name.read(cx).value().to_string();
+                let description = form.description.read(cx).value().to_string();
+                let body = skill.input.read(cx).value().to_string();
+                let source = match with_frontmatter(&form.frontmatter, &name, &description, &body) {
+                    Ok(source) => source,
                     Err(error) => {
                         self.team.editor.error = Some(error.to_string());
                         cx.notify();
@@ -274,7 +351,11 @@ impl WorkshopPage {
                     .iter()
                     .map(|file| SkillFile {
                         relative_path: file.path.clone(),
-                        contents: file.input.read(cx).value().to_string(),
+                        contents: if file.path == "SKILL.md" {
+                            source.clone()
+                        } else {
+                            file.input.read(cx).value().to_string()
+                        },
                     })
                     .collect();
                 (
@@ -298,6 +379,7 @@ impl WorkshopPage {
         self.team.editor.error = None;
         self.team.editor.failure = None;
         let generation = self.team.editor.generation;
+        let handle = window.window_handle();
         let task = domains
             .runtime
             .spawn(async move { dispatch(domains.requests, payload.0, payload.1?).await });
@@ -306,19 +388,25 @@ impl WorkshopPage {
                 .await
                 .map_err(TeamError::from)
                 .and_then(|result| result);
-            let _ = weak.update(cx, |page, cx| {
-                if page.team.editor.generation != generation {
-                    return;
-                }
-                page.team.editor.saving = false;
-                match result {
-                    Ok(_) => page.refresh_team(cx),
-                    Err(error) => {
-                        page.team.editor.failed = true;
-                        page.team.editor.failure = Some(error);
+            let _ = cx.update_window(handle, |_, window, cx| {
+                let _ = weak.update(cx, |page, cx| {
+                    if page.team.editor.generation != generation {
+                        return;
                     }
-                }
-                cx.notify();
+                    page.team.editor.saving = false;
+                    match result {
+                        // Reloading shows the saved files, including a renamed skill's rewritten frontmatter.
+                        Ok(_) => {
+                            page.refresh_team(cx);
+                            page.select_custom(window, cx);
+                        }
+                        Err(error) => {
+                            page.team.editor.failed = true;
+                            page.team.editor.failure = Some(error);
+                        }
+                    }
+                    cx.notify();
+                });
             });
         })
         .detach();
@@ -326,160 +414,159 @@ impl WorkshopPage {
     }
 }
 
-pub(super) fn render(page: &WorkshopPage, selected: &LibraryEntry, cx: &mut Context<WorkshopPage>) -> Div {
+pub(super) fn render(
+    page: &WorkshopPage,
+    selected: &LibraryEntry,
+    cx: &mut Context<WorkshopPage>,
+) -> (Div, library::DetailFooter) {
     let state = &page.team.editor;
-    let mut view = div().flex().flex_col().size_full().min_h_0().child(
-        div()
-            .flex()
-            .items_center()
-            .gap_3()
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(theme::section_heading(selected.name.clone()))
-            .child(theme::mono_text(selected.id.clone()))
-            .child(
-                div()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(labels::TEAM_CUSTOM),
-            ),
-    );
+    let mut view = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .w_full()
+        .min_h_0()
+        .gap(px(28.0));
     if state.loading {
-        return view.child(labels::TEAM_LOADING);
+        return (
+            view.child(layout::loading_line(labels::TEAM_LOADING, cx)),
+            library::DetailFooter::disabled(),
+        );
     }
     let Some(form) = &state.form else {
-        return view.child(
-            div().p_3().child(labels::TEAM_EDITOR_FAILED).child(
+        let failure = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .text_color(cx.theme().danger)
+                    .child(labels::TEAM_EDITOR_FAILED),
+            )
+            .child(
                 Button::new("team-custom-retry")
+                    .outline()
+                    .small()
                     .label(labels::TEAM_RETRY)
                     .on_click(cx.listener(|page, _, window, cx| page.select_custom(window, cx))),
-            ),
-        );
+            );
+        return (view.child(failure), library::DetailFooter::disabled());
     };
+    let editor = form.files.get(form.active).map(|file| {
+        div().flex_1().min_h(rems(16.0)).min_w_0().child(
+            Editor::new(&file.input)
+                .h_full()
+                .w_full()
+                .disabled(state.saving),
+        )
+    });
     if selected.kind == EntryKind::Agent {
-        view = view.child(
-            div()
-                .flex()
-                .gap_3()
-                .p_3()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(labels::TEAM_NAME)
-                        .child(Input::new(&form.name)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(labels::TEAM_DESCRIPTION)
-                        .child(Input::new(&form.description)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(labels::TEAM_JOB_TITLE)
-                        .child(Input::new(&form.job_title)),
-                ),
-        );
-    } else {
-        let mut tabs = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .border_b_1()
-            .border_color(cx.theme().border);
-        for (index, file) in form.files.iter().enumerate() {
-            let button = Button::new(("team-file", index))
-                .label(file.path.clone())
-                .ghost();
-            let button = if index == form.active { button.outline() } else { button };
-            tabs = tabs.child(button.on_click(cx.listener(move |page, _, _, cx| {
-                if let Some(form) = page.team.editor.form.as_mut() {
-                    form.active = index;
-                    cx.notify();
-                }
-            })));
-        }
-        tabs = tabs.child(
-            Button::new("team-file-add")
-                .label(labels::TEAM_ADD_FILE)
-                .ghost()
-                .on_click(cx.listener(|page, _, _, cx| {
-                    if let Some(form) = page.team.editor.form.as_mut() {
-                        form.adding = true;
-                        cx.notify();
-                    }
-                })),
-        );
-        view = view.child(tabs);
-        if form.adding {
-            view = view.child(
+        view = view
+            .child(
                 div()
                     .flex()
-                    .items_center()
+                    .gap_3()
+                    .child(div().flex_1().min_w_0().child(library::field(
+                        labels::TEAM_JOB_TITLE,
+                        Input::new(&form.job_title),
+                        cx,
+                    )))
+                    .child(div().flex_1().min_w_0().child(library::field(
+                        labels::TEAM_DESCRIPTION,
+                        Input::new(&form.description),
+                        cx,
+                    ))),
+            )
+            .child(
+                library::section(
+                    labels::TEAM_SYSTEM_PROMPT,
+                    None::<Div>,
+                    div().flex().flex_col().children(editor),
+                    cx,
+                )
+                .flex_1()
+                .min_h_0(),
+            );
+    } else {
+        // The skill's frontmatter description, edited apart from SKILL.md's Markdown.
+        view = view.child(library::field(
+            labels::TEAM_DESCRIPTION,
+            Input::new(&form.description),
+            cx,
+        ));
+        let files = library::segmented(
+            "team-file",
+            form.files
+                .iter()
+                .map(|file| SharedString::from(file.path.clone())),
+            Some(form.active),
+            state.saving,
+            cx.listener(|page, chosen: &usize, _, cx| {
+                if let Some(form) = page.team.editor.form.as_mut() {
+                    form.active = *chosen;
+                    cx.notify();
+                }
+            }),
+        );
+        let add = Button::new("team-file-add")
+            .outline()
+            .small()
+            .label(labels::TEAM_ADD_FILE)
+            .disabled(state.saving)
+            .on_click(cx.listener(|page, _, _, cx| {
+                if let Some(form) = page.team.editor.form.as_mut() {
+                    form.adding = true;
+                    cx.notify();
+                }
+            }));
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .flex_1()
+            .min_h_0()
+            .child(div().child(files));
+        if form.adding {
+            body = body.child(
+                div()
+                    .flex()
+                    .items_end()
                     .gap_2()
-                    .px_3()
-                    .py_2()
-                    .child(labels::TEAM_FILE_PATH)
-                    .child(div().flex_1().child(Input::new(&form.path)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(library::field(labels::TEAM_FILE_PATH, Input::new(&form.path), cx)),
+                    )
                     .child(
                         Button::new("team-file-confirm")
+                            .outline()
+                            .small()
                             .label(labels::TEAM_ADD_FILE)
                             .on_click(cx.listener(|page, _, window, cx| page.add_custom_file(window, cx))),
                     ),
             );
         }
-    }
-    if let Some(file) = form.files.get(form.active) {
         view = view.child(
-            div().h(gpui::rems(24.0)).flex_none().child(
-                Editor::new(&file.input)
-                    .h_full()
-                    .w_full()
-                    .bordered(false)
-                    .disabled(state.saving),
-            ),
-        );
-    }
-    let mut footer = div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .px_3()
-        .py_2()
-        .border_t_1()
-        .border_color(cx.theme().border)
-        .child(
-            Button::new("team-custom-save")
-                .label(labels::TEAM_SAVE)
-                .primary()
-                .disabled(state.saving)
-                .on_click(cx.listener(|page, _, _, cx| page.save_custom(cx))),
-        )
-        .child(
-            Button::new("team-custom-discard")
-                .label(labels::TEAM_DISCARD)
-                .outline()
-                .disabled(state.saving)
-                .on_click(cx.listener(|page, _, window, cx| page.select_custom(window, cx))),
-        );
-    if state.failed || state.error.is_some() {
-        footer = footer.child(
-            div()
+            library::section(labels::TEAM_SKILL_FILES, Some(add), body.children(editor), cx)
                 .flex_1()
-                .text_right()
-                .text_color(cx.theme().danger)
-                .child(
-                    state
-                        .error
-                        .clone()
-                        .unwrap_or_else(|| labels::TEAM_EDITOR_FAILED.to_owned()),
-                ),
+                .min_h_0(),
         );
     }
-    view.child(footer)
+    let mut footer = library::DetailFooter::new(
+        library::cancel_button("team-custom-discard")
+            .disabled(state.saving)
+            .on_click(cx.listener(|page, _, window, cx| page.select_custom(window, cx))),
+        library::save_button("team-custom-save")
+            .disabled(state.saving)
+            .on_click(cx.listener(|page, _, window, cx| page.save_custom(window, cx))),
+    );
+    if state.failed || state.error.is_some() {
+        footer = footer.error(
+            state
+                .error
+                .clone()
+                .unwrap_or_else(|| labels::TEAM_EDITOR_FAILED.to_owned()),
+        );
+    }
+    (view, footer)
 }

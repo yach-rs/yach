@@ -46,13 +46,6 @@ pub(super) enum ApplyFailure {
     InvalidTerrain,
     #[error("Machine is not admitted or is unavailable")]
     MachineNotAdmitted,
-    // --- publication apply (subtask 10) ---
-    #[error("Workshop input is invalid")]
-    InvalidPublication,
-    #[error("A publication profile with this name already exists")]
-    PublicationNameTaken,
-    #[error("The publication profile could not be applied")]
-    PublicationUnavailable,
     // --- tasks apply (subtask 09) ---
     #[error("Workshop input is invalid")]
     InvalidTask,
@@ -81,7 +74,6 @@ pub(super) fn applier(room: WorkshopRoom) -> &'static dyn RoomApplier {
         WorkshopRoom::Stages => &super::apply_stages::StagesApplier,
         WorkshopRoom::Tasks => &super::apply_tasks::TasksApplier,
         WorkshopRoom::Build => &super::apply_builds::BuildApplier,
-        WorkshopRoom::Publication => &super::apply_publication::PublicationApplier,
         WorkshopRoom::Context => &NoLibraryApplier,
         WorkshopRoom::Terrain => &super::apply_terrain::TerrainApplier,
     }

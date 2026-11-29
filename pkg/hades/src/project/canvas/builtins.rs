@@ -73,38 +73,6 @@ pub enum ProjectCanvasAvailability {
     Unavailable,
 }
 
-/// Publishing configuration facts, not proof of network authentication.
-#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-pub struct ProjectCanvasPusher {
-    pub name: String,
-    pub provider: String,
-    pub credential: ProjectCanvasCredentialState,
-    pub granted: Option<bool>,
-    pub origin_matches: Option<bool>,
-    pub unavailable: Option<ProjectCanvasPusherUnavailable>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ProjectCanvasCredentialState {
-    NotRequired,
-    Missing,
-    Present,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ProjectCanvasPusherUnavailable {
-    SharingNotEnabled,
-}
-
-/// A failed or inconsistent Publishing read is distinct from an empty inventory.
-#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-pub struct ProjectCanvasPushers {
-    pub status: ProjectCanvasAvailability,
-    pub profiles: Vec<ProjectCanvasPusher>,
-}
-
 /// Project checks on this machine; publishing is not required for local work.
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 pub struct ProjectCanvasReadiness {
@@ -112,8 +80,6 @@ pub struct ProjectCanvasReadiness {
     pub comparison_base: ProjectCanvasAvailability,
     pub machine: ProjectCanvasAvailability,
     pub network: ProjectCanvasAvailability,
-    pub pusher: ProjectCanvasAvailability,
-    pub pushers: ProjectCanvasPushers,
 }
 
 /// A controlled identity; absent user data is not fabricated.
@@ -121,8 +87,6 @@ pub struct ProjectCanvasReadiness {
 pub struct ProjectCanvasActors {
     pub user: Option<ProjectCanvasUser>,
     pub sonya: Option<ProjectCanvasAgent>,
-    pub pushers: ProjectCanvasAvailability,
-    pub pusher_profiles: ProjectCanvasPushers,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
@@ -167,7 +131,6 @@ pub struct ProjectCanvasStagePlacement {
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 pub struct ProjectCanvasDelivery {
     pub network: ProjectCanvasAvailability,
-    pub pusher: ProjectCanvasAvailability,
 }
 
 /// Project facts assembled outside the Project actor for one canvas evaluation.
@@ -849,42 +812,17 @@ mod tests {
             "knowledge": {"documents": [], "possibly_truncated": false},
             "ownership": [], "ownership_status": "missing",
             "readiness": {"project_root": "available", "comparison_base": "not_chosen",
-                "machine": "available", "network": "unavailable", "pusher": "not_chosen",
-                "pushers": {"status": "unavailable", "profiles": []}},
+                "machine": "available", "network": "unavailable"},
             "machine_status": null, "root_status": {"state": "rootless"},
             "peers": [{"machine_key": "peer", "liveness": "unavailable"}],
             "stage_placements": [{"ticket_id": "t", "stage_number": 1,
                 "machine_key": null, "known_base_commit": null}],
-            "delivery": {"network": "unavailable", "pusher": "not_chosen"},
+            "delivery": {"network": "unavailable"},
             "known_user_key": null,
-            "actors": {"user": null, "sonya": null, "pushers": "unavailable",
-                "pusher_profiles": {"status": "unavailable", "profiles": []}},
+            "actors": {"user": null, "sonya": null},
             "ticket_refs": [], "ticket_refs_truncated": false
         }))
         .unwrap()
-    }
-
-    #[test]
-    fn project_rhai_exposes_pusher_facts_and_unavailable_marker() {
-        let mut project = project_fixture();
-        project.readiness.pushers = serde_json::from_value(serde_json::json!({
-            "status": "available", "profiles": [{
-                "name": "Release", "provider": "git", "credential": "present",
-                "granted": true, "origin_matches": false, "unavailable": null
-            }]
-        }))
-        .unwrap();
-        let map = project.to_rhai().unwrap().cast::<rhai::Map>();
-        let readiness = map["readiness"].clone().cast::<rhai::Map>();
-        let pushers = readiness["pushers"].clone().cast::<rhai::Map>();
-        let profiles = pushers["profiles"].clone().cast::<rhai::Array>();
-        let profile = profiles[0].clone().cast::<rhai::Map>();
-        assert_eq!(profile["credential"].clone().cast::<String>(), "present");
-        assert!(profile["granted"].clone().cast::<bool>());
-        assert!(!profile["origin_matches"].clone().cast::<bool>());
-        let actors = map["actors"].clone().cast::<rhai::Map>();
-        let unavailable = actors["pusher_profiles"].clone().cast::<rhai::Map>();
-        assert_eq!(unavailable["status"].clone().cast::<String>(), "unavailable");
     }
 
     #[test]

@@ -1,9 +1,11 @@
 use chrono::{DateTime, FixedOffset, Utc};
 use chrono_humanize::HumanTime;
 
-pub const SHOW_REPORTS_LABEL: &str = "Show Reports";
+pub(crate) const MENU: &str = "Reports";
+pub(crate) const OPEN_MENU: &str = "Open Reports Menu";
 pub const TAB_USAGE: &str = "Usage";
-pub const TAB_ALLOWANCE: &str = "Allowance";
+pub(crate) const ALLOWANCE_BURN: &str = "Allowance Burn";
+pub(crate) const ALLOWANCE_PACE: &str = "Allowance Pace";
 pub const TAB_VELOCITY: &str = "Velocity";
 pub const REFRESH: &str = "Refresh";
 pub const NEVER_FETCHED: &str = "Never fetched";
@@ -21,8 +23,26 @@ pub const LIMIT_REACHED: &str = "Limit reached";
 pub const STALE: &str = "Stale observation";
 pub const NO_OBSERVATIONS: &str = "No allowance observations recorded.";
 pub const NO_SAVED_RESETS: &str = "No saved resets";
-pub const CHART_BURN: &str = "Burn chart";
-pub const CHART_PACE: &str = "Pace bar";
+pub(crate) const USE_SAVED_RESET: &str = "Use saved reset";
+pub(crate) const RESET_ACCOUNT_UNAVAILABLE: &str = "Reset unavailable: account not identified";
+pub(crate) const RESET_PENDING: &str = "Using saved reset…";
+pub(crate) const RESET_USED: &str = "Saved reset used.";
+pub(crate) const RESET_NOTHING: &str = "No eligible usage to reset.";
+pub(crate) const RESET_NO_CREDIT: &str = "No saved reset available.";
+pub(crate) const RESET_ALREADY_USED: &str = "This reset was already redeemed.";
+pub(crate) const RESET_FAILED: &str = "Could not confirm the reset. Refresh before trying again.";
+pub(crate) const RESET_CANCEL: &str = "Cancel";
+
+pub(crate) fn reset_action(kind: Option<&str>) -> String {
+    match kind {
+        Some(kind) => format!("{USE_SAVED_RESET}: {}", kind.replace('_', " ")),
+        None => USE_SAVED_RESET.to_owned(),
+    }
+}
+
+pub(crate) fn confirm_saved_reset(provider: &str, account: &str) -> String {
+    format!("Spend one saved reset for {provider} ({account})? This cannot be undone.")
+}
 pub const USED: &str = "used";
 pub const PACE: &str = "pace";
 pub const RESET_EXPIRY_UNAVAILABLE: &str = "Expiry unavailable";
@@ -283,4 +303,3 @@ pub fn excluded_missing_finish(count: usize) -> String {
     let noun = if count == 1 { "ticket" } else { "tickets" };
     format!("{count} {noun} excluded: finish date unavailable.")
 }
-pub(crate) const DASHBOARD: &str = "Dashboard";

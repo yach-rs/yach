@@ -25,6 +25,36 @@ const KEYBINDING_OVERRIDES_VERSION: u32 = 1;
 const SECTION: &str = "desktop";
 const APPEARANCE_SECTION: &str = "appearance";
 const ASSISTANT_READING_SECTION: &str = "assistant_reading";
+
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub(crate) enum ReadingScope {
+    #[default]
+    Primary,
+    Sidebar,
+}
+
+impl ReadingScope {
+    fn section(self) -> &'static str {
+        match self {
+            Self::Primary => ASSISTANT_READING_SECTION,
+            // Retain the saved section for the Workshop's formerly shared chat style.
+            Self::Sidebar => "workshop_assistant_reading",
+        }
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(transparent)]
+struct SidebarReadingSettings(AssistantReadingSettings);
+
+impl Default for SidebarReadingSettings {
+    fn default() -> Self {
+        Self(AssistantReadingSettings {
+            content_width: 0.95,
+            ..AssistantReadingSettings::default()
+        })
+    }
+}
 const KEYBINDING_OVERRIDES_SECTION: &str = "keybinding_overrides";
 const SHELL_STATE_SECTION: &str = "shell_state";
 const WORKSHOP_ORDER_SECTION: &str = "workshop_order";
@@ -39,6 +69,10 @@ static WORKSHOP_ORDER_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_
 pub(crate) struct WorkshopOrderSettings {
     #[serde(default)]
     pub(crate) tabs: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub(crate) icon_tones: BTreeMap<String, crate::components::library::IconTone>,
+    #[serde(default)]
+    pub(crate) library_last_opened: BTreeMap<String, i64>,
 }
 
 pub(crate) async fn read_workshop_order(bus: &BusRpcContext) -> Result<WorkshopOrderSettings, ConfigError> {
@@ -56,6 +90,22 @@ pub(crate) async fn save_workshop_order(bus: &BusRpcContext, tab: &str, ids: Vec
     let _guard = WORKSHOP_ORDER_WRITE.lock().await;
     let mut settings = read_workshop_order(bus).await?;
     settings.tabs.insert(tab.to_owned(), ids);
+    save_workshop_library(bus, &settings).await
+}
+
+/// Saves the colour the user picked for one library item's icon, keyed `<list>/<item id>`.
+pub(crate) async fn save_library_icon_tone(
+    bus: &BusRpcContext,
+    key: String,
+    tone: crate::components::library::IconTone,
+) -> Result<(), ConfigError> {
+    let _guard = WORKSHOP_ORDER_WRITE.lock().await;
+    let mut settings = read_workshop_order(bus).await?;
+    settings.icon_tones.insert(key, tone);
+    save_workshop_library(bus, &settings).await
+}
+
+async fn save_workshop_library(bus: &BusRpcContext, settings: &WorkshopOrderSettings) -> Result<(), ConfigError> {
     dispatch_save_config_section(
         bus,
         SaveConfigSectionInput {
@@ -65,6 +115,14 @@ pub(crate) async fn save_workshop_order(bus: &BusRpcContext, tab: &str, ids: Vec
     )
     .await?;
     Ok(())
+}
+
+pub(crate) async fn save_workshop_library_opened(bus: &BusRpcContext, key: String, at: i64) -> Result<(), ConfigError> {
+    let _guard = WORKSHOP_ORDER_WRITE.lock().await;
+    let mut settings = read_workshop_order(bus).await?;
+    let last = settings.library_last_opened.entry(key).or_insert(at);
+    *last = (*last).max(at);
+    save_workshop_library(bus, &settings).await
 }
 use hades::utils::config::{
     CHAT_PROVIDER_SECTION, CONTINUE_IN_SECTION, ChatProviderSettings, ContinueSettings, EXECUTION_WORKSPACE_SECTION,
@@ -138,6 +196,22 @@ pub struct NotificationRouteSettings {
 pub(crate) struct AppearanceSettings {
     pub(crate) selected_theme: String,
     pub(crate) selected_typography: String,
+    pub(crate) custom_typography: Option<CustomTypography>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct CustomTypography {
+    pub(crate) header: String,
+    pub(crate) body: String,
+    pub(crate) code: String,
+}
+
+impl CustomTypography {
+    pub(crate) const ID: &str = "custom";
+
+    pub(crate) fn families(&self) -> [&str; 3] {
+        [&self.header, &self.body, &self.code]
+    }
 }
 
 impl Default for AppearanceSettings {
@@ -145,6 +219,7 @@ impl Default for AppearanceSettings {
         Self {
             selected_theme: "kit_dark".to_owned(),
             selected_typography: "readable".to_owned(),
+            custom_typography: None,
         }
     }
 }
@@ -354,6 +429,7 @@ pub struct ConfigWatches {
     pub(crate) terminal: watch::Receiver<Option<TerminalSettings>>,
     pub(crate) appearance: watch::Receiver<AppearanceSettings>,
     pub(crate) assistant_reading: watch::Receiver<AssistantReadingSettings>,
+    pub(crate) workshop_reading: watch::Receiver<AssistantReadingSettings>,
     pub peer_connectivity: watch::Receiver<bool>,
     pub(crate) _keybinding_overrides: watch::Receiver<KeybindingOverridesSettings>,
     pub(crate) _shell_state: watch::Receiver<ShellStateSettings>,
@@ -361,6 +437,7 @@ pub struct ConfigWatches {
     notification_routes_sender: watch::Sender<NotificationRouteSettings>,
     appearance_sender: watch::Sender<AppearanceSettings>,
     assistant_reading_sender: watch::Sender<AssistantReadingSettings>,
+    workshop_reading_sender: watch::Sender<AssistantReadingSettings>,
     keybinding_sender: watch::Sender<KeybindingOverridesSettings>,
     shell_state_sender: watch::Sender<ShellStateSettings>,
     peer_connectivity_sender: watch::Sender<bool>,
@@ -446,10 +523,23 @@ pub async fn register(
         .await?;
     let (appearance_sender, appearance) = watch::channel(AppearanceSettings::default());
     let (assistant_reading_sender, assistant_reading) = watch::channel(AssistantReadingSettings::default());
+    let (workshop_reading_sender, workshop_reading) = watch::channel(SidebarReadingSettings::default().0);
     let (keybinding_sender, keybinding_overrides) = watch::channel(KeybindingOverridesSettings::current());
     let (shell_state_sender, shell_state) = watch::channel(ShellStateSettings::default());
     register_appearance_section(app, appearance_sender.clone()).await?;
     register_section::<AssistantReadingSettings>(app, ASSISTANT_READING_SECTION, assistant_reading_sender.clone())
+        .await?;
+    let sender = workshop_reading_sender.clone();
+    let registration = SectionRegistration::new::<SidebarReadingSettings>(ReadingScope::Sidebar.section())?
+        .on_change::<SidebarReadingSettings, _, _>(move |_, after| {
+        let sender = sender.clone();
+        async move {
+            sender.send_replace(after.0);
+            Ok(())
+        }
+    });
+    service
+        .register_section(RegisterSectionInput { registration })
         .await?;
     register_keybinding_section(app, keybinding_sender.clone()).await?;
     register_section::<ShellStateSettings>(app, SHELL_STATE_SECTION, shell_state_sender.clone()).await?;
@@ -462,11 +552,13 @@ pub async fn register(
         terminal,
         appearance,
         assistant_reading,
+        workshop_reading,
         peer_connectivity: peer_connectivity_receiver,
         _keybinding_overrides: keybinding_overrides,
         _shell_state: shell_state,
         appearance_sender,
         assistant_reading_sender,
+        workshop_reading_sender,
         keybinding_sender,
         shell_state_sender,
         peer_connectivity_sender: peer_connectivity,
@@ -503,9 +595,14 @@ pub async fn load_config(
     watches
         .appearance_sender
         .send_replace(load_appearance_section(app).await?);
-    watches
-        .assistant_reading_sender
-        .send_replace(load_assistant_reading_section(&app.harness_connection().bus_requests).await?);
+    watches.assistant_reading_sender.send_replace(
+        load_assistant_reading_section(&app.harness_connection().bus_requests, ReadingScope::Primary).await?,
+    );
+    watches.workshop_reading_sender.send_replace(
+        load_section::<SidebarReadingSettings>(app, ReadingScope::Sidebar.section())
+            .await?
+            .0,
+    );
     watches
         .keybinding_sender
         .send_replace(load_keybinding_section(app).await?);
@@ -547,12 +644,15 @@ async fn load_appearance_section(app: &YachBackend) -> Result<AppearanceSettings
     Ok(serde_json::from_value(result.value)?)
 }
 
-async fn load_assistant_reading_section(context: &BusRpcContext) -> Result<AssistantReadingSettings, ConfigError> {
+async fn load_assistant_reading_section(
+    context: &BusRpcContext,
+    scope: ReadingScope,
+) -> Result<AssistantReadingSettings, ConfigError> {
     load_assistant_reading_with(|| async {
         Ok(dispatch_get_config_section(
             context,
             GetConfigSectionInput {
-                section: ASSISTANT_READING_SECTION.to_owned(),
+                section: scope.section().to_owned(),
             },
         )
         .await?
@@ -566,11 +666,19 @@ pub(crate) async fn save_assistant_reading_settings(
     context: &BusRpcContext,
     settings: &AssistantReadingSettings,
 ) -> Result<(), ConfigError> {
+    save_reading_settings(context, ReadingScope::Primary, settings).await
+}
+
+pub(crate) async fn save_reading_settings(
+    context: &BusRpcContext,
+    scope: ReadingScope,
+    settings: &AssistantReadingSettings,
+) -> Result<(), ConfigError> {
     save_assistant_reading_with(settings, |value| async {
         dispatch_save_config_section(
             context,
             SaveConfigSectionInput {
-                section: ASSISTANT_READING_SECTION.to_owned(),
+                section: scope.section().to_owned(),
                 value,
             },
         )

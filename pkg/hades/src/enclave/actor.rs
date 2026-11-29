@@ -27,8 +27,6 @@ use super::types::{
     RootInconsistency, RootMechanism, RootMechanismKind, RootMetadata, RootStatus, RotationAction, RotationDecision,
     SecretString,
 };
-#[path = "credentials.rs"]
-mod credentials;
 
 const DEFAULT_PASSPHRASE_MECHANISM: &str = "Passphrase";
 
@@ -167,36 +165,6 @@ impl Actor {
             EnclaveRequestPayload::SignRootRecord { domain, record } => Ok(EnclaveResponse::RootRecordSigned {
                 signed_bytes: self.sign_root_record(domain, record)?,
             }),
-            EnclaveRequestPayload::CreateCredential {
-                display_name,
-                origin,
-                credential,
-            } => Ok(EnclaveResponse::CredentialCreated {
-                metadata: self.create_credential(display_name, origin, credential)?,
-            }),
-            EnclaveRequestPayload::RenameCredential { id, display_name } => Ok(EnclaveResponse::CredentialRenamed {
-                metadata: self.rename_credential(id, display_name)?,
-            }),
-            EnclaveRequestPayload::ReplaceCredential { id, origin, credential } => {
-                Ok(EnclaveResponse::CredentialReplaced {
-                    metadata: self.replace_credential(id, origin, credential)?,
-                })
-            }
-            EnclaveRequestPayload::DeleteCredential { id } => {
-                self.delete_credential(id)?;
-                Ok(EnclaveResponse::CredentialDeleted)
-            }
-            EnclaveRequestPayload::ListCredentials => Ok(EnclaveResponse::CredentialsListed {
-                credentials: self.list_credentials()?,
-            }),
-            EnclaveRequestPayload::ListPublishingCredentials => Ok(EnclaveResponse::PublishingCredentialsListed {
-                credentials: self.list_credentials()?,
-            }),
-            EnclaveRequestPayload::ResolvePublishingCredential { id, requested_url } => {
-                Ok(EnclaveResponse::PublishingCredentialResolved {
-                    credential: self.resolve_credential(id, &requested_url)?,
-                })
-            }
             EnclaveRequestPayload::LoadRoot => {
                 if let Err(error) = self.reconcile_rotation() {
                     self.state = RootState::Rootless;
@@ -796,7 +764,6 @@ impl Actor {
     /// Builds replacement wraps before committing the recoverable rotation intent.
     async fn rotate_root(&mut self, decisions: Vec<RotationDecision>) -> Result<RootStatus, EnclaveError> {
         let old_key = self.unlocked_signing_key()?.clone();
-        let old_seed = Zeroizing::new(old_key.to_bytes());
         let old_public_key = old_key.verifying_key().to_bytes();
         let old = self.keyring.read_mechanisms()?;
         let mut seen = std::collections::HashSet::new();
@@ -904,8 +871,6 @@ impl Actor {
             for (id, blob) in &blobs {
                 self.keyring.write_wrapped_seed(*id, blob)?;
             }
-            self.keyring
-                .stage_credentials(&old_seed, old_public_key, &seed, new_public_key)?;
             let anchor = self
                 .keyring
                 .certificate_anchor()?
@@ -945,9 +910,7 @@ impl Actor {
 
     fn finish_rotation(&self, old_ids: &[Uuid], mechanisms: &[RootMechanism]) -> Result<(), EnclaveError> {
         self.validate_non_last_recovery(mechanisms)?;
-        let metadata = self.read_metadata()?.ok_or_else(pending_refusal)?;
-        self.keyring
-            .retain_credential_generation(metadata.public_key)?;
+        self.read_metadata()?.ok_or_else(pending_refusal)?;
         for id in old_ids {
             self.keyring.delete_wrapped_seed(*id)?;
         }
@@ -972,8 +935,6 @@ impl Actor {
                 }
                 if metadata.public_key == old_public_key {
                     self.validate_non_last_recovery(&state.mechanisms)?;
-                    self.keyring
-                        .retain_credential_generation(metadata.public_key)?;
                     let anchor = self
                         .keyring
                         .certificate_anchor()?

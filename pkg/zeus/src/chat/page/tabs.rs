@@ -63,10 +63,13 @@ impl ChatPage {
                         this.tabs.loaded = true;
                         this.tabs.error = None;
                         this.tabs.task_failed = false;
-                        if let Some(id) = this.tabs.pending_open.take() {
+                        if let Some(id) = this.tabs.pending_open.take()
+                            && !this.workshop_owns_session(id)
+                        {
                             this.tabs.settings.open_tab(id);
                             this.persist_tabs(cx);
                         }
+                        this.hide_workshop_tabs(cx);
                         this.restore_selected_tab(cx);
                     }
                     Ok(Err(error)) => this.tabs.error = Some(Arc::new(error.into())),
@@ -90,6 +93,22 @@ impl ChatPage {
             && let Some(session) = self.session_info(id).cloned()
         {
             self.select_session(session, cx);
+        }
+    }
+
+    pub(super) fn hide_workshop_tabs(&mut self, cx: &mut Context<Self>) {
+        if self.embedded_session.is_some() {
+            return;
+        }
+        let Some(ids) = &self.builtin_sessions else {
+            return;
+        };
+        let active_hidden = self.session_id.is_some_and(|id| ids.contains(&id));
+        for id in ids {
+            self.tabs.settings.close_tab(id);
+        }
+        if active_hidden {
+            self.sync_tab_selection(cx);
         }
     }
 
@@ -254,7 +273,14 @@ impl ChatPage {
     }
 
     fn cycle_tab(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let tabs = &self.tabs.settings.open_tabs;
+        let tabs = self
+            .tabs
+            .settings
+            .open_tabs
+            .iter()
+            .copied()
+            .filter(|id| !self.workshop_owns_session(*id))
+            .collect::<Vec<_>>();
         if tabs.is_empty() {
             return;
         }
@@ -291,6 +317,9 @@ impl ChatPage {
             .flex_1()
             .overflow_x_scroll();
         for (index, id) in self.tabs.settings.open_tabs.clone().into_iter().enumerate() {
+            if self.workshop_owns_session(id) {
+                continue;
+            }
             let session = self.session_info(id);
             let title = self
                 .session_info(id)

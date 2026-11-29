@@ -3,48 +3,29 @@ mod sticky_notes;
 use std::collections::HashMap;
 
 use aves::flow::FlowExecutionId;
-use corv::{DiscussSessionId, LoadSessionInput, SessionLaunchConfig, dispatch_load_session};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Task, VisualContext as _,
-    Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, Context, ElementId, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
 };
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, button::ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, IconName, button::ButtonVariants as _};
 
 use self::sticky_notes::StickyNotes;
 
-use crate::utils::bus_watch::watch_bridge_with;
-use hades::app::ProfileRoots;
 use hades::gate::StageRunBasis;
-use hades::project::{
-    EnsureMode, EnsureSonyaScopeSessionInput, SonyaScope, dispatch_ensure_sonya_scope_session, ensure_sonya_project,
-    project_sonya_provider,
-};
 use hades::ticket::{ApproveStageInput, ProjectId, Ticket};
 use hades::user::{DayBriefing, DayBriefingAction, DayBriefingMoved, DayBriefingWaiting};
-use hermes::{DiscussBridge, SessionPhase, SessionSnapshot, UserUnit};
+use hermes::UserUnit;
 use {
     crate::application::shell::services::DomainServices, crate::application::theme, crate::components::Button,
-    crate::components::Input, crate::components::InputEvent, crate::components::InputState,
-    crate::components::project_store::ProjectStore, crate::labels::my_day as labels,
-    crate::ticket::commands::gate_controls, crate::ticket::commands::stage_run,
+    crate::components::markdown::markdown, crate::components::project_store::ProjectStore,
+    crate::labels::my_day as labels, crate::ticket::commands::gate_controls, crate::ticket::commands::stage_run,
 };
 
 pub(crate) enum MyDayEvent {
     DismissRequested,
     OpenTicket(Ticket),
     OpenProjectFlyover(ProjectId),
-}
-
-enum ReplyIssue {
-    NoProvider,
-    AttachFailed(String),
-    SendFailed(String),
-}
-
-enum ReplyAttachFailure {
-    NoProvider,
-    Failed(String),
 }
 
 #[derive(Clone)]
@@ -82,11 +63,9 @@ enum ApprovalFailure {
     Failed,
 }
 
-/// Retained global My Day surface with a reply into Sonya's application conversation.
+/// Retained My Day briefing and sticky notes.
 pub(crate) struct MyDay {
     domains: DomainServices,
-    bridge: DiscussBridge,
-    roots: ProfileRoots,
     state: State,
     tab: Tab,
     sticky_notes: StickyNotes,
@@ -95,48 +74,21 @@ pub(crate) struct MyDay {
     focus: FocusHandle,
     _user_watches: [Option<Subscription>; 2],
     _project_subscription: Option<Subscription>,
-    reply_input: Entity<InputState>,
-    _reply_subscription: Subscription,
-    reply_session: Option<DiscussSessionId>,
-    reply_generation: u64,
-    reply_issue: Option<ReplyIssue>,
-    reply_read_only: bool,
-    _reply_watch: Task<()>,
 }
 
 impl EventEmitter<MyDayEvent> for MyDay {}
 
 impl MyDay {
-    pub(crate) fn new(
-        domains: DomainServices,
-        bridge: DiscussBridge,
-        roots: ProfileRoots,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub(crate) fn new(domains: DomainServices, cx: &mut Context<Self>) -> Self {
         let user_watches = [
             ProjectStore::watch_user(UserUnit::State, cx, |view: &mut Self, cx| view.refresh(cx)),
             ProjectStore::watch_user(UserUnit::StickyNotes, cx, |view: &mut Self, cx| {
                 view.sticky_notes.sync(cx)
             }),
         ];
-        let reply_input = cx.new(|cx| InputState::new(_window, cx).placeholder(labels::REPLY_PLACEHOLDER));
-        let reply_subscription =
-            cx.subscribe_in(&reply_input, _window, |view, _state, event, window, cx| match event {
-                InputEvent::Change => {
-                    if matches!(view.reply_issue.as_ref(), Some(ReplyIssue::SendFailed(_))) {
-                        view.reply_issue = None;
-                    }
-                    cx.notify();
-                }
-                InputEvent::PressEnter { .. } => view.send_reply(window, cx),
-                _ => {}
-            });
         let mut view = Self {
             sticky_notes: StickyNotes::new(domains.clone(), cx),
             domains,
-            bridge: bridge.clone(),
-            roots,
             state: State::Loading,
             tab: Tab::Briefing,
             generation: 0,
@@ -145,28 +97,12 @@ impl MyDay {
             _user_watches: user_watches,
             _project_subscription: ProjectStore::global(cx)
                 .map(|store| cx.observe(&store, |view: &mut Self, _, cx| view.refresh(cx))),
-            reply_input,
-            _reply_subscription: reply_subscription,
-            reply_session: None,
-            reply_generation: 0,
-            reply_issue: None,
-            reply_read_only: false,
-            _reply_watch: watch_bridge_with(&bridge, cx, |view, cx| view.bridge_changed(cx)),
         };
         view.refresh(cx);
         view
     }
 
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.reply_session.is_none()
-            || self.bound_snapshot().is_none()
-            || matches!(
-                self.reply_issue.as_ref(),
-                Some(ReplyIssue::NoProvider | ReplyIssue::AttachFailed(_))
-            )
-        {
-            self.attach_reply(cx);
-        }
         self.generation = self.generation.wrapping_add(1);
         let projects = ProjectStore::global(cx).and_then(|store| store.read(cx).projects().cloned());
         self.state = match (self.domains.store.user_state(), projects) {
@@ -329,250 +265,6 @@ impl MyDay {
         })
         .detach();
     }
-
-    fn render_reply_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let session = self.bound_snapshot();
-        let ready = session.as_ref().is_some_and(|session| session.is_ready());
-        let busy = session.as_ref().is_some_and(|session| session.turn_active);
-        let attach_issue = matches!(
-            self.reply_issue.as_ref(),
-            Some(ReplyIssue::NoProvider | ReplyIssue::AttachFailed(_))
-        );
-        let notice = if self.reply_read_only {
-            Some(labels::HARNESS_READ_ONLY)
-        } else if matches!(self.reply_issue.as_ref(), Some(ReplyIssue::NoProvider)) {
-            Some(labels::NO_PROVIDER)
-        } else if matches!(self.reply_issue.as_ref(), Some(ReplyIssue::AttachFailed(_))) {
-            Some(labels::ATTACH_FAILED)
-        } else if matches!(self.reply_issue.as_ref(), Some(ReplyIssue::SendFailed(_))) {
-            Some(labels::SEND_FAILED)
-        } else if session
-            .as_ref()
-            .is_some_and(|session| session.command_error.is_some() || session.phase == SessionPhase::Failed)
-        {
-            Some(labels::ATTACH_FAILED)
-        } else if busy {
-            Some(labels::TURN_RUNNING)
-        } else if !ready {
-            Some(labels::ATTACHING)
-        } else {
-            None
-        };
-        div()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .pt_3()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Input::new(&self.reply_input)
-                            .focus_bordered(false)
-                            .aria_label(labels::REPLY_PLACEHOLDER)
-                            .disabled(!ready || self.reply_read_only || attach_issue)
-                            .w_full(),
-                    )
-                    .child(
-                        Button::new("my-day-send")
-                            .icon(IconName::ArrowUp)
-                            .accessibility_label(labels::SEND_ACCESSIBLE_NAME)
-                            .primary()
-                            .disabled(!ready || busy || self.reply_read_only || attach_issue)
-                            .on_click(cx.listener(|view, _, window, cx| view.send_reply(window, cx))),
-                    ),
-            )
-            .children(notice.map(|message| {
-                div()
-                    .text_size(px(12.0))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(message)
-            }))
-            .children(
-                self.reply_issue
-                    .as_ref()
-                    .and_then(|issue| match issue {
-                        ReplyIssue::AttachFailed(error) | ReplyIssue::SendFailed(error) => Some(error),
-                        ReplyIssue::NoProvider => None,
-                    })
-                    .map(|error| {
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(error.clone())
-                    }),
-            )
-            .children(
-                session
-                    .as_ref()
-                    .and_then(|session| session.command_error.as_ref())
-                    .map(|error| {
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(error.clone())
-                    }),
-            )
-            .children(attach_issue.then(|| {
-                div().flex().items_start().child(
-                    Button::new("my-day-reply-retry")
-                        .label(labels::RETRY)
-                        .ghost()
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.reply_issue = None;
-                            view.attach_reply(cx);
-                        })),
-                )
-            }))
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(labels::REPLY_CAPTION),
-            )
-    }
-
-    fn bound_snapshot(&self) -> Option<SessionSnapshot> {
-        let id = self.reply_session?;
-        self.bridge
-            .snapshot()
-            .ok()?
-            .sessions
-            .into_iter()
-            .find(|session| session.id == id && !session.is_inspector)
-    }
-
-    fn bridge_changed(&mut self, cx: &mut Context<Self>) {
-        cx.notify();
-    }
-
-    fn attach_reply(&mut self, cx: &mut Context<Self>) {
-        self.reply_generation = self.reply_generation.wrapping_add(1);
-        let generation = self.reply_generation;
-        let roots = self.roots.clone();
-        let requests = self.domains.requests.clone();
-        let bridge = self.bridge.clone();
-        let first_touch_provider = self
-            .domains
-            .store
-            .user_state()
-            .and_then(Result::ok)
-            .and_then(|state| state.first_touch.selected_provider.clone());
-        let task = self.domains.runtime.spawn(async move {
-            let project = ensure_sonya_project(&roots)
-                .await
-                .map_err(|error| ReplyAttachFailure::Failed(error.to_string()))?;
-            let provider = match project_sonya_provider(roots.data_dir(), &project.id)
-                .await
-                .map_err(|error| ReplyAttachFailure::Failed(error.to_string()))?
-            {
-                Some(provider) => provider,
-                None => first_touch_provider.ok_or(ReplyAttachFailure::NoProvider)?,
-            };
-            let id = dispatch_ensure_sonya_scope_session(
-                &requests,
-                EnsureSonyaScopeSessionInput {
-                    scope: SonyaScope::Application,
-                    mode: EnsureMode::Launch,
-                    provider,
-                    tooling: SessionLaunchConfig::default(),
-                },
-            )
-            .await
-            .map_err(|error| ReplyAttachFailure::Failed(error.to_string()))?
-            .session_id;
-            let loaded = dispatch_load_session(
-                &requests,
-                LoadSessionInput {
-                    discuss_session_id: id,
-                    page: None,
-                },
-            )
-            .await
-            .map_err(|error| ReplyAttachFailure::Failed(error.to_string()))?;
-            if bridge.is_harness_driven(id).await {
-                return Ok((id, true));
-            }
-            let (_, error) = bridge
-                .reconnect_saved_session(&requests, id, &loaded.session)
-                .await;
-            if let Some(error) = error {
-                return Err(ReplyAttachFailure::Failed(error.to_string()));
-            }
-            Ok((id, false))
-        });
-        cx.spawn(async move |weak, cx| {
-            let result = task.await;
-            let _ = weak.update(cx, |view, cx| {
-                if view.reply_generation != generation {
-                    return;
-                }
-                match result {
-                    Ok(Ok((id, read_only))) => {
-                        view.reply_session = Some(id);
-                        view.reply_read_only = read_only;
-                        view.reply_issue = None;
-                    }
-                    Ok(Err(ReplyAttachFailure::NoProvider)) => view.reply_issue = Some(ReplyIssue::NoProvider),
-                    Ok(Err(ReplyAttachFailure::Failed(error))) => {
-                        view.reply_issue = Some(ReplyIssue::AttachFailed(error))
-                    }
-                    Err(error) => view.reply_issue = Some(ReplyIssue::AttachFailed(error.to_string())),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn send_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.reply_session else {
-            return;
-        };
-        let Some(_) = self
-            .bound_snapshot()
-            .filter(|session| session.is_ready() && !session.turn_active)
-        else {
-            return;
-        };
-        if self.reply_read_only {
-            return;
-        }
-        let text = self.reply_input.read(cx).value().trim().to_owned();
-        if text.is_empty() {
-            return;
-        }
-        self.reply_issue = None;
-        cx.notify();
-        let bridge = self.bridge.clone();
-        let input = self.reply_input.clone();
-        let mut async_window = window.to_async(cx);
-        let task = self
-            .domains
-            .runtime
-            .spawn(async move { bridge.send_user_turn(id, text).await });
-        cx.spawn(async move |weak, cx| {
-            let result = task.await;
-            if matches!(&result, Ok(Ok(()))) {
-                let _ = async_window
-                    .update_window_entity(&input, |state, window, cx| state.set_value(String::new(), window, cx));
-            }
-            let _ = weak.update(cx, |view, cx| {
-                match result {
-                    Ok(Ok(())) => view.reply_issue = None,
-                    Ok(Err(error)) => {
-                        view.reply_issue = Some(ReplyIssue::SendFailed(error.to_string()));
-                    }
-                    Err(error) => {
-                        view.reply_issue = Some(ReplyIssue::SendFailed(error.to_string()));
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
 }
 
 impl Render for MyDay {
@@ -585,18 +277,25 @@ impl Render for MyDay {
                 State::Loading => div().child(labels::LOADING).into_any_element(),
                 State::Failed => div()
                     .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap_3()
-                    .child(labels::BRIEFING_READ_FAILED)
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_color(cx.theme().danger)
+                            .child(labels::BRIEFING_READ_FAILED),
+                    )
                     .child(
                         Button::new("my-day-retry")
                             .label(labels::RETRY)
-                            .ghost()
+                            .outline()
                             .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
                     )
                     .into_any_element(),
-                State::NoBriefing => div().child(labels::NO_BRIEFING).into_any_element(),
+                State::NoBriefing => div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(labels::NO_BRIEFING)
+                    .into_any_element(),
                 State::Ready { briefing, projects } => self.ready_body(&briefing, &projects, cx).into_any_element(),
             }
         };
@@ -648,12 +347,6 @@ impl Render for MyDay {
                             )
                             .child(div().flex_1())
                             .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(labels::SHORTCUT_HINT),
-                            )
-                            .child(
                                 Button::new("my-day-close")
                                     .icon(IconName::Close)
                                     .accessibility_label(labels::CLOSE)
@@ -670,8 +363,7 @@ impl Render for MyDay {
                             .overflow_y_scroll()
                             .py_4()
                             .child(body),
-                    )
-                    .children((self.tab == Tab::Briefing).then(|| self.render_reply_bar(cx))),
+                    ),
             )
     }
 }
@@ -716,11 +408,10 @@ impl MyDay {
                             ),
                     ),
             )
-            .child(div().child(briefing.greeting.clone()));
+            // Sonya writes the briefing in Markdown; it reads as Chat reads her.
+            .child(markdown("my-day-greeting", briefing.greeting.clone()));
         let waiting = if briefing.waiting.is_empty() {
-            div()
-                .child(briefing.waiting_note.clone())
-                .into_any_element()
+            markdown("my-day-waiting-note", briefing.waiting_note.clone())
         } else {
             div()
                 .flex()
@@ -763,7 +454,7 @@ impl MyDay {
                     .flex_col()
                     .gap_2()
                     .child(section_heading(labels::HANDLED, cx))
-                    .child(briefing.handled.clone()),
+                    .child(markdown("my-day-handled", briefing.handled.clone())),
             );
         body
     }
@@ -777,7 +468,10 @@ impl MyDay {
             .py_3()
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(div().flex_1().child(row.summary.clone()));
+            .child(div().flex_1().child(markdown(
+                ElementId::NamedInteger("my-day-waiting".into(), index as u64),
+                row.summary.clone(),
+            )));
         match self.rows.get(&key) {
             Some(RowState::Acted) => {
                 item = item.child(
@@ -862,7 +556,10 @@ impl MyDay {
                             cx.emit(MyDayEvent::DismissRequested);
                         })),
                 )
-                .child(div().flex_1().child(item.summary.clone()))
+                .child(div().flex_1().child(markdown(
+                    ElementId::NamedInteger("my-day-moved".into(), index as u64),
+                    item.summary.clone(),
+                )))
                 .into_any_element(),
             None => div()
                 .flex()

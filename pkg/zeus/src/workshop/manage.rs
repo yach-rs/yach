@@ -1,37 +1,28 @@
-//! The Workshop's Manage tab: one researcher's conversation at a time, its suggestions in the strip above it.
+//! The Workshop's retained conversations and researcher suggestion strip.
 
 use corv::DiscussSessionId;
 use gpui::{
-    Context, Div, Entity, InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, px,
+    Context, Div, Entity, InteractiveElement as _, ParentElement as _, Styled as _, Subscription, Window, div, px,
 };
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, button::ButtonVariants as _};
 
+use super::{Lens, WorkshopPage, WorkshopPageEvent, room_index};
 use crate::application::shell::services::DomainServices;
 use crate::chat::EmbeddedChatInputs;
 use crate::chat::{ChatPage, ChatPageEvent};
 use crate::components::layout;
 use crate::components::project_store::ProjectStore;
-use hades::user::{Researcher, WorkshopRoom};
+use hades::project::{EnsureMode, EnsureSonyaScopeSessionInput, SonyaScope, dispatch_ensure_sonya_scope_session};
+use hades::user::WorkshopRoom;
 use hades::workshop::{
     ListWorkshopSuggestionsInput, OpenResearcherSessionInput, SuggestionKind, SuggestionRow, SuggestionState,
     dispatch_list_workshop_suggestions, dispatch_open_researcher_session,
 };
 use hermes::GlobalUnit;
 use {crate::components::Button, crate::labels::workshop as labels};
-use {
-    crate::components::frame::TabIcon, crate::components::frame::icon_segment, crate::components::frame::tab_group,
-    crate::components::frame::tab_segment,
-};
 
-use super::{WorkshopPage, WorkshopPageEvent, lock_icon, room_index};
-
-/// The researchers Manage switches between, one per Workshop colour, in tab order.
-const RESEARCHERS: [(Researcher, &str); 3] = [
-    (Researcher::Phases, "workshop-manage-phases"),
-    (Researcher::Context, "workshop-manage-context"),
-    (Researcher::Machines, "workshop-manage-machines"),
-];
+// No researcher uses the Tasks slot: Tasks belongs to the Work researcher.
+const APP_CHAT: usize = 1;
 
 /// The slot a room's researcher keeps its session, chat and error in: its home room's index.
 fn researcher_index(room: WorkshopRoom) -> usize {
@@ -43,12 +34,14 @@ struct Bound {
     id: DiscussSessionId,
     chat: Entity<ChatPage>,
     _events: Subscription,
+    _controls: Subscription,
 }
 
 pub(super) struct Manage {
     domains: Option<DomainServices>,
     chat_inputs: Option<EmbeddedChatInputs>,
-    /// The researcher shown; follows the last room the user was in.
+    full_chat_inputs: Option<EmbeddedChatInputs>,
+    /// The researcher shown in the open rail.
     pub(super) room: WorkshopRoom,
     sessions: [Option<DiscussSessionId>; 5],
     chats: [Option<Bound>; 5],
@@ -80,6 +73,7 @@ impl Manage {
         Self {
             domains,
             chat_inputs,
+            full_chat_inputs: None,
             room: WorkshopRoom::Stages,
             sessions: Default::default(),
             chats: Default::default(),
@@ -95,41 +89,9 @@ impl Manage {
     }
 }
 
-fn researcher_label(researcher: Researcher) -> &'static str {
-    match researcher {
-        Researcher::Phases => labels::PHASES,
-        Researcher::Context => labels::CONTEXT,
-        Researcher::Machines => labels::MACHINES,
-    }
-}
-
-fn researcher_role(researcher: Researcher) -> TabIcon {
-    match researcher {
-        Researcher::Phases => TabIcon::Changes,
-        Researcher::Context => TabIcon::Context,
-        Researcher::Machines => TabIcon::Machines,
-    }
-}
-
 impl WorkshopPage {
-    /// A researcher is open once any room it serves is unlocked.
-    fn researcher_unlocked(&self, researcher: Researcher) -> bool {
-        [
-            WorkshopRoom::Stages,
-            WorkshopRoom::Publication,
-            WorkshopRoom::Context,
-            WorkshopRoom::Terrain,
-        ]
-        .into_iter()
-        .any(|room| room.researcher() == researcher && self.unlocked_rooms[room_index(room)])
-    }
-
-    /// Shows Manage on `room`'s researcher, opening its reserved session if it is not bound yet.
-    pub(super) fn open_manage(&mut self, room: WorkshopRoom, cx: &mut Context<Self>) {
-        self.manage.room = room;
-        self.select(super::WorkshopDestination::Manage, cx);
-        self.ensure_researcher(room, cx);
-        self.refresh_suggestions(cx);
+    pub(crate) fn set_full_chat_inputs(&mut self, inputs: Option<EmbeddedChatInputs>) {
+        self.manage.full_chat_inputs = inputs;
     }
 
     /// Opens the room's reserved researcher session once; the chat binds on the next render.
@@ -138,11 +100,7 @@ impl WorkshopPage {
         let researcher = room.researcher();
         let room = researcher.home_room();
         let index = room_index(room);
-        if self.manage.sessions[index].is_some()
-            || self.manage.opening[index]
-            || self.manage.errors[index].is_some()
-            || !self.researcher_unlocked(researcher)
-        {
+        if self.manage.sessions[index].is_some() || self.manage.opening[index] || self.manage.errors[index].is_some() {
             return;
         }
         let Some(domains) = self.manage.domains.clone() else {
@@ -178,7 +136,7 @@ impl WorkshopPage {
     }
 
     pub(super) fn refresh_suggestions(&mut self, cx: &mut Context<Self>) {
-        if !self.active || self.selection != super::WorkshopDestination::Manage {
+        if !self.active || !self.researcher_open || self.selection.lens() == Lens::App {
             return;
         }
         if self.manage.loading {
@@ -259,16 +217,30 @@ impl WorkshopPage {
     }
 
     /// Binds the selected researcher's chat when its session is known and nothing, or another session, is bound.
-    fn bind_researcher_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<ChatPage>> {
-        let index = researcher_index(self.manage.room);
+    fn bind_researcher_chat(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<ChatPage>> {
         let id = self.manage.sessions[index]?;
+        let inputs = if index == APP_CHAT || self.researcher_full {
+            self.manage.full_chat_inputs.as_ref()
+        } else {
+            self.manage.chat_inputs.as_ref()
+        }?;
         if let Some(bound) = &self.manage.chats[index]
             && bound.id == id
         {
-            return Some(bound.chat.clone());
+            let chat = bound.chat.clone();
+            let (reading, scope) = (inputs.reading.clone(), inputs.reading_scope);
+            chat.update(cx, |chat, cx| chat.set_hosted_reading(reading, scope, cx));
+            return Some(chat);
         }
-        let (inputs, domains) = (self.manage.chat_inputs.clone()?, self.manage.domains.clone()?);
+        let domains = self.manage.domains.clone()?;
         let chat = inputs.bind(id, &domains, window, cx);
+        chat.update(cx, |chat, _| chat.use_hosted_info_bar());
+        let controls = cx.observe(&chat, |_, _, cx| cx.notify());
         let events = cx.subscribe(&chat, |_, _, event: &ChatPageEvent, cx| {
             cx.emit(WorkshopPageEvent::Chat(event.clone()));
         });
@@ -276,50 +248,45 @@ impl WorkshopPage {
             id,
             chat: chat.clone(),
             _events: events,
+            _controls: controls,
         });
         Some(chat)
     }
 
+    pub(super) fn chat_controls(&self, lens: Lens, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        let index = if lens == Lens::App {
+            APP_CHAT
+        } else {
+            researcher_index(lens.researcher())
+        };
+        self.manage.chats[index]
+            .as_ref()?
+            .chat
+            .update(cx, |chat, cx| chat.hosted_session_controls(window, cx))
+    }
+
+    pub(super) fn chat_reading_toggle(&self, lens: Lens, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let index = if lens == Lens::App {
+            APP_CHAT
+        } else {
+            researcher_index(lens.researcher())
+        };
+        self.manage.chats[index]
+            .as_ref()?
+            .chat
+            .update(cx, |chat, cx| chat.hosted_reading_toggle(cx))
+    }
+
     pub(super) fn render_manage(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let room = self.manage.room;
-        let researcher = room.researcher();
         let index = researcher_index(room);
         self.ensure_researcher(room, cx);
         if self.manage.suggestions.is_none() && !self.manage.loading {
             self.refresh_suggestions(cx);
         }
-        let mut researchers = tab_group(cx);
-        for (position, (candidate, id)) in RESEARCHERS.into_iter().enumerate() {
-            let enabled = self.researcher_unlocked(candidate);
-            let label = researcher_label(candidate);
-            let selected = candidate == researcher;
-            let segment = if enabled {
-                tab_segment(id, label, researcher_role(candidate), true, selected, position == 0, cx).on_click(
-                    cx.listener(move |page, _, _, cx| {
-                        if page.manage.room.researcher() != candidate {
-                            page.open_manage(candidate.home_room(), cx);
-                        }
-                    }),
-                )
-            } else {
-                icon_segment(
-                    id,
-                    label,
-                    lock_icon(),
-                    researcher_role(candidate),
-                    false,
-                    false,
-                    position == 0,
-                    cx,
-                )
-            };
-            researchers = researchers.child(segment);
-        }
         let strip = self.suggestion_strip(room, cx);
-        let chat = self.bind_researcher_chat(window, cx);
-        let body = if !self.researcher_unlocked(researcher) {
-            div().child(labels::ROOM_LOCKED)
-        } else if let Some(chat) = chat {
+        let chat = self.bind_researcher_chat(index, window, cx);
+        let body = if let Some(chat) = chat {
             div().flex_1().min_h_0().child(chat)
         } else if let Some(error) = self.manage.errors[index].clone() {
             div()
@@ -344,9 +311,70 @@ impl WorkshopPage {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(div().h(px(32.0)).flex().mb_3().child(researchers))
             .child(strip)
             .child(body)
+    }
+
+    pub(super) fn render_app_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        if self.manage.domains.is_none() || self.manage.chat_inputs.is_none() {
+            return div().child(labels::FLYOVER_SEND_UNAVAILABLE);
+        }
+        if let Some(chat) = self.bind_researcher_chat(APP_CHAT, window, cx) {
+            return div().flex().flex_col().flex_1().min_h_0().child(chat);
+        }
+        if let Some(error) = self.manage.errors[APP_CHAT].clone() {
+            return div().child(error).child(
+                Button::new("workshop-app-chat-retry")
+                    .ghost()
+                    .label(labels::MANAGE_RETRY)
+                    .on_click(cx.listener(|page, _, _, cx| {
+                        page.manage.errors[APP_CHAT] = None;
+                        cx.notify();
+                    })),
+            );
+        }
+        if !self.manage.opening[APP_CHAT]
+            && self.manage.sessions[APP_CHAT].is_none()
+            && let Some(domains) = self.manage.domains.clone()
+        {
+            self.manage.opening[APP_CHAT] = true;
+            let provider = self.app_provider.clone();
+            let task = domains.runtime.clone().spawn(async move {
+                let project = hades::project::ensure_sonya_project(&domains.roots)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let provider = hades::project::project_sonya_provider(domains.roots.data_dir(), &project.id)
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .or(provider)
+                    .ok_or_else(|| labels::FLYOVER_SEND_UNAVAILABLE.to_owned())?;
+                dispatch_ensure_sonya_scope_session(
+                    &domains.requests,
+                    EnsureSonyaScopeSessionInput {
+                        scope: SonyaScope::Application,
+                        mode: EnsureMode::Launch,
+                        provider,
+                        tooling: Default::default(),
+                    },
+                )
+                .await
+                .map(|output| output.session_id)
+                .map_err(|error| error.to_string())
+            });
+            cx.spawn(async move |weak, cx| {
+                let result = task.await.unwrap_or_else(|error| Err(error.to_string()));
+                let _ = weak.update(cx, |page, cx| {
+                    page.manage.opening[APP_CHAT] = false;
+                    match result {
+                        Ok(id) => page.manage.sessions[APP_CHAT] = Some(id),
+                        Err(error) => page.manage.errors[APP_CHAT] = Some(error),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        div().child(layout::loading_line(labels::APP_CHAT_OPENING, cx))
     }
 
     /// The researcher's open suggestions, in the strip where project Manage keeps its project values.
@@ -376,12 +404,7 @@ impl WorkshopPage {
                 .collect(),
         };
         if rows.is_empty() {
-            return strip.child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(labels::FLYOVER_NONE),
-            );
+            return div();
         }
         let mut strip = strip;
         for (position, row) in rows.into_iter().enumerate() {

@@ -1,59 +1,33 @@
 pub(crate) const DASHBOARD: &str = "Dashboard";
 pub(crate) const PROJECT_PAGE: &str = "Project";
 pub(crate) const RENAME_TICKET: &str = "Rename ticket";
-pub(crate) const RENAME_STAGE: &str = "Rename phase";
-pub(crate) const STAGE_RENAME_FAILED: &str = "Could not rename the phase. Try again.";
+pub(crate) const RENAME_STAGE: &str = "Rename flow";
+pub(crate) const STAGE_RENAME_FAILED: &str = "Could not rename the flow. Try again.";
 pub(crate) const CHANGES: &str = "Work";
-pub(crate) const CHANGES_NO_STAGES: &str = "This ticket has no phases yet.";
+pub(crate) const CHANGES_NO_STAGES: &str = "This ticket has no flows yet.";
 pub(crate) const CHANGES_COMMITS: &str = "Commits";
 pub(crate) const CHANGES_ACTING: &str = "Acting";
 pub(crate) const CHANGES_GATE: &str = "Gate";
-pub(crate) const CHANGES_LANDING: &str = "Landing";
 pub(crate) const CHANGES_UPCOMING: &str = "Not started";
 pub(crate) const CHANGES_RUNNING: &str = "Running";
 pub(crate) const CHANGES_FINISHED: &str = "Finished";
 pub(crate) const CHANGES_WAITING: &str = "Waiting";
 pub(crate) const CHANGES_FAILED: &str = "Failed";
-pub(crate) const GATE_WAITING_FOR_WORK: &str = "Waiting for the flow to finish";
-pub(crate) const GATE_WAITING_FOR_APPROVAL: &str = "Waiting for approval";
-pub(crate) const GATE_BLOCKED: &str = "Held: its quorum can no longer be reached";
-pub(crate) const GATE_OPEN: &str = "Open";
-pub(crate) const GATE_OVERRIDDEN: &str = "Opened by your override";
-pub(crate) const GATE_DECLINED: &str = "Declined";
-pub(crate) const LANDING_LANDED: &str = "Landed";
-pub(crate) const LANDING_NO_WORK: &str = "Landed with no changes";
-pub(crate) const LANDING_NOT_LANDED: &str = "Not landed";
-pub(crate) const LANDING_UNAVAILABLE: &str = "Landing unavailable";
 /// A stage with no flow name, by its number.
 pub(crate) fn changes_stage(number: u32) -> String {
-    format!("Phase {number}")
+    format!("Flow {number}")
 }
 /// One stage's summary line when no stage is selected.
 pub(crate) fn changes_stage_line(name: &str, status: &str) -> String {
     format!("{name} · {status}")
 }
 pub(crate) const CONTEXT: &str = "Context";
-pub(crate) const UPCOMING_STAGES: &str = "Upcoming phases";
-pub(crate) const UPCOMING_NONE: &str = "No phases after the current one.";
-pub(crate) const UPCOMING_ADD: &str = "Add a phase";
-pub(crate) const UPCOMING_SAVE: &str = "Save phases";
-pub(crate) const UPCOMING_DISCARD: &str = "Discard changes";
-pub(crate) const UPCOMING_SAVING: &str = "Saving the phases…";
-pub(crate) const UPCOMING_FAILED: &str = "Could not save the phases. Try again.";
-pub(crate) const UPCOMING_PUBLICATION: &str = "Publication, no gate";
-pub(crate) const OPEN_CHAT: &str = "Open chat";
-pub(crate) const PHASE_ACTIONS: &str = "Phase Actions";
-pub(crate) const TICKET_ACTIONS: &str = "Ticket Actions";
 pub(crate) const RETRY_SETUP: &str = "Retry Setup";
 pub(crate) const SETUP_FAILED: &str = "Workspace setup failed. Check the project's workspace setup before retrying.";
 pub(crate) const LOADING: &str = "Loading ticket…";
 pub(crate) const LOAD_FAILED: &str = "Ticket could not be loaded.";
 pub(crate) const NO_TICKET: &str = "Open a ticket to see its work.";
 pub(crate) const PUBLICATION: &str = "Publication";
-pub(crate) const OLDER_RECORD: &str = "Older record";
-pub(crate) const GIT_ONLY: &str = "Git only, record not loaded";
-pub(crate) const FULL_RECORD_UNAVAILABLE: &str = "Full ticket record unavailable";
-pub(crate) const SHOWING_GIT_ONLY: &str = "Showing Git information only.";
 pub(crate) const CAPTURE_UNAVAILABLE: &str = "This record's captured layout is unavailable.";
 pub(crate) const ACTIVE: &str = "● Working";
 pub(crate) const WAITING: &str = "○ Waiting";
@@ -71,14 +45,15 @@ pub(crate) const PUBLISH_MARK: &str = "publish ↗";
 pub(crate) const GLYPH_PASSED: &str = "✓";
 pub(crate) const GLYPH_FAILED: &str = "×";
 pub(crate) const APPROVAL_DUE: &str = "approval due";
+pub(crate) const WAITING_FOR_REVIEWERS: &str = "waiting for reviewers";
 pub(crate) const GATE_OPENED: &str = "opened";
-pub(crate) const CLICK_FOR_DETAILS: &str = "click a step for details";
+pub(crate) const YOU_ARE_HERE: &str = "You are here";
 pub(crate) const MEASURING: &str = "Preparing layout…";
 pub(crate) const OPEN_FULL_PAGE: &str = "Open ticket";
 pub(crate) const VOTE_NO: &str = "Vote no";
 pub(crate) const CLOSE_FLYOVER: &str = "Close ticket";
-pub(crate) const SCROLL_LEFT: &str = "‹";
-pub(crate) const SCROLL_RIGHT: &str = "›";
+pub(crate) const BACK_TO_TASKS: &str = "← Tasks";
+pub(crate) const BACK_TO_REVIEWS: &str = "← Reviews";
 pub(crate) const REVIEW_BLOCKED: &str = "◇ Review blocked — your decision";
 pub(crate) const UNATTAINABLE: &str = "Unattainable";
 pub(crate) const YOU: &str = "You";
@@ -115,18 +90,36 @@ pub(crate) fn waiting_on(flow: &str) -> String {
     format!("waiting on {flow} · not on you")
 }
 
-/// The current step's caption.
-pub(crate) fn here(status: &str) -> String {
-    format!("{status} · You are here")
+/// The selected stage's place in the ticket, beside its name.
+pub(crate) fn stage_of(number: u32, total: usize, status: &str) -> String {
+    format!("stage {number} of {total} · {status}")
 }
 
-/// The quiet link up to the ticket's project, named after it.
-pub(crate) fn up_to(project: &str) -> String {
-    format!("↑ {project}")
+/// A quorum rule's progress, under its role's name.
+pub(crate) fn review_rule(yes: u64, required: u64, eligible: u64, remaining: u64) -> String {
+    format!("{yes} of {required} needed · {eligible} eligible · {remaining} possible")
 }
 
-pub(crate) fn review_rule(role: &str, yes: u64, required: u64, eligible: u64, remaining: u64) -> String {
-    format!("{role} · {yes} of {required} needed · {eligible} eligible · {remaining} possible")
+/// A rule's progress once its quorum can no longer be reached.
+pub(crate) fn review_rule_unattainable(progress: &str) -> String {
+    format!("{progress} · {UNATTAINABLE}")
+}
+
+/// A vote's line under its reviewer: the vote, any reason, then when.
+pub(crate) fn vote_meta(vote: &str, reason: Option<&str>, when: &str) -> String {
+    match reason {
+        Some(reason) => format!("{vote} · {reason} · {when}"),
+        None => format!("{vote} · {when}"),
+    }
+}
+
+/// A review session's line under its reviewer: its state, and whether it is the human review.
+pub(crate) fn review_session_meta(status: &str, human: bool) -> String {
+    if human {
+        format!("{status} · {HUMAN_REVIEW}")
+    } else {
+        status.to_owned()
+    }
 }
 
 pub(crate) fn review_identity(provider: &str, agent: &str) -> String {

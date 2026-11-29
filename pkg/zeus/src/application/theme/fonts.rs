@@ -18,7 +18,9 @@ use gpui_kit::component::{
 };
 use ratatui_core::style::{Color, Modifier};
 use rio_vt::config::colors::ColorRgb;
+use tokio::sync::watch;
 
+use crate::settings::store::CustomTypography;
 use {crate::settings::store::AssistantColorization, crate::settings::store::AssistantReadingSettings};
 
 use crate::labels::settings;
@@ -129,6 +131,12 @@ pub(crate) struct TypographyPairing {
     pub(crate) reading_family: &'static str,
     pub(crate) interface_family: &'static str,
     pub(crate) code_family: &'static str,
+}
+
+impl TypographyPairing {
+    pub(crate) fn families(&self) -> [&'static str; 3] {
+        [self.heading_family, self.interface_family, self.code_family]
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -301,7 +309,10 @@ impl RenderOnce for HeadingText {
         reason = "Heading family selection belongs to the appearance owner"
     )]
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let family = active_pairing(cx).map_or(DEFAULT_HEADING_FAMILY, |pairing| pairing.heading_family);
+        let family = cx
+            .try_global::<ActiveTypography>()
+            .and_then(|typography| typography.families.as_ref())
+            .map_or_else(|| DEFAULT_HEADING_FAMILY.into(), |families| families[0].clone());
         let heading = div().font_family(family);
         match self.size {
             HeadingSize::Page => heading.text_size(px(26.0)).child(self.text),
@@ -313,7 +324,8 @@ impl RenderOnce for HeadingText {
 
 #[derive(Default)]
 struct ActiveTypography {
-    pairing: Option<&'static TypographyPairing>,
+    id: Option<&'static str>,
+    families: Option<[SharedString; 3]>,
 }
 
 impl Global for ActiveTypography {}
@@ -371,8 +383,8 @@ pub(super) fn register(cx: &mut App) {
 }
 
 /// Returns the active role mapping, if an available pairing has been applied.
-pub(crate) fn active_pairing(cx: &App) -> Option<&'static TypographyPairing> {
-    cx.try_global::<ActiveTypography>()?.pairing
+pub(crate) fn active_typography(cx: &App) -> Option<&'static str> {
+    cx.try_global::<ActiveTypography>()?.id
 }
 
 /// Renders a pairing sample using the font families owned by this appearance module.
@@ -382,7 +394,7 @@ pub(crate) fn active_pairing(cx: &App) -> Option<&'static TypographyPairing> {
 )]
 pub(crate) fn pairing_preview(
     cx: &App,
-    pairing: &TypographyPairing,
+    [header_font, body_font, code_font]: [&str; 3],
     heading: &'static str,
     body: &'static str,
     code: &'static str,
@@ -398,30 +410,57 @@ pub(crate) fn pairing_preview(
         .border_color(cx.theme().border)
         .child(
             div()
-                .font_family(pairing.heading_family)
+                .font_family(header_font.to_owned())
                 .text_size(px(21.0))
                 .child(heading),
         )
         .child(
             div()
-                .font_family(pairing.interface_family)
+                .font_family(body_font.to_owned())
                 .text_size(px(13.0))
                 .child(body),
         )
         .child(
             div()
-                .font_family(pairing.code_family)
+                .font_family(code_font.to_owned())
                 .text_size(px(13.0))
                 .child(code),
         )
 }
 
+/// The user's reading settings as every Markdown text follows them, kept current by Config.
+struct ReadingSettings(watch::Receiver<AssistantReadingSettings>);
+
+impl Global for ReadingSettings {}
+
+/// Makes the user's reading settings available to every Markdown text; set once before any window opens.
+pub(crate) fn install_reading_settings(settings: watch::Receiver<AssistantReadingSettings>, cx: &mut App) {
+    cx.set_global(ReadingSettings(settings));
+}
+
 impl TypographyPairing {
-    /// Applies assistant-only typography and reading preferences to a rich-text view.
-    pub(crate) fn assistant_content(view: BaseTextView, settings: &AssistantReadingSettings) -> impl IntoElement {
+    /// Applies the reading typography, its colours and the reading preferences to a rich-text view: `settings`
+    /// when the caller follows its own copy, otherwise the user's current ones.
+    pub(crate) fn assistant_content(
+        view: BaseTextView,
+        settings: Option<&AssistantReadingSettings>,
+    ) -> impl IntoElement {
         AssistantContentView {
             view,
-            settings: settings.clone(),
+            settings: settings.cloned(),
+            code_header: false,
+        }
+    }
+
+    /// Styles a native code block with space inside its top edge for a header.
+    pub(crate) fn assistant_code_with_header(
+        view: BaseTextView,
+        settings: Option<&AssistantReadingSettings>,
+    ) -> impl IntoElement {
+        AssistantContentView {
+            view: view.code_block_actions(|_, _, _| div()),
+            settings: settings.cloned(),
+            code_header: true,
         }
     }
 }
@@ -429,7 +468,8 @@ impl TypographyPairing {
 #[derive(IntoElement)]
 struct AssistantContentView {
     view: BaseTextView,
-    settings: AssistantReadingSettings,
+    settings: Option<AssistantReadingSettings>,
+    code_header: bool,
 }
 
 impl RenderOnce for AssistantContentView {
@@ -438,25 +478,40 @@ impl RenderOnce for AssistantContentView {
         reason = "Assistant-content appearance belongs to the typography owner"
     )]
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Some(pairing) = assistant_pairing(&self.settings) else {
-            return div().w_full().child(self.view);
+        let settings = self
+            .settings
+            .or_else(|| {
+                cx.try_global::<ReadingSettings>()
+                    .map(|settings| settings.0.borrow().clone())
+            })
+            .unwrap_or_default();
+        let Some(pairing) = assistant_pairing(&settings) else {
+            let mut view = self.view;
+            if self.code_header {
+                view = view.style(BaseTextViewStyle::default().with_code_block(StyleRefinement::default().pt_10()));
+            }
+            return div().w_full().child(view);
         };
-        let style = assistant_text_view_style(&self.settings, pairing, cx.theme());
+        let mut style = assistant_text_view_style(&settings, pairing, cx.theme());
+        if self.code_header {
+            let code_block = style.code_block().clone().pt_10();
+            style = style.with_code_block(code_block);
+        }
         let view = self
             .view
             .plugin(StrongPlugin {
-                mono: self.settings.colorization == AssistantColorization::Mono,
+                mono: settings.colorization == AssistantColorization::Mono,
             })
             .style(style)
             .font_family(pairing.reading_family)
-            .text_size(rems(self.settings.text_scale))
-            .line_height(relative(self.settings.line_height));
-        let view = match self.settings.alignment {
+            .text_size(rems(settings.text_scale))
+            .line_height(relative(settings.line_height));
+        let view = match settings.alignment {
             crate::settings::store::AssistantTextAlignment::Left => view.text_align(TextAlign::Left),
             // The pinned GPUI text-layout API has no justification alignment.
             crate::settings::store::AssistantTextAlignment::Justified => view,
         };
-        let view = if self.settings.colorization == AssistantColorization::Mono {
+        let view = if settings.colorization == AssistantColorization::Mono {
             // A stable callback avoids invalidating retained TextView highlights on each redraw.
             view.shared_code_block_highlighter(MONOCHROME_HIGHLIGHTER.clone())
         } else {
@@ -785,29 +840,59 @@ mod assistant_content_style_tests {
 }
 
 /// Applies an available pairing to Kit's interface role and Yach's text roles.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "The appearance owner updates Kit typography and refreshes affected windows"
-)]
-pub(crate) fn apply(cx: &mut App, id: &str) -> Result<&'static TypographyPairing, TypographyApplyError> {
+pub(super) fn apply(cx: &mut App, id: &str, custom: Option<&CustomTypography>) -> Result<(), TypographyApplyError> {
+    if id == CustomTypography::ID {
+        let families = custom
+            .ok_or(TypographyApplyError::UnknownPairing)?
+            .families();
+        let available = available_families(cx);
+        let missing: Vec<_> = families
+            .into_iter()
+            .filter(|family| {
+                !available
+                    .iter()
+                    .any(|available| available.as_str() == *family)
+            })
+            .map(str::to_owned)
+            .collect();
+        if !missing.is_empty() {
+            return Err(TypographyApplyError::UnavailableFamilies(missing));
+        }
+        set_typography(cx, CustomTypography::ID, families);
+        return Ok(());
+    }
     let pairing = PAIRINGS
         .iter()
         .find(|pairing| pairing.id == id)
         .ok_or(TypographyApplyError::UnknownPairing)?;
     let missing = missing_families(pairing, &available_families(cx));
     if !missing.is_empty() {
-        return Err(TypographyApplyError::UnavailableFamilies(missing));
+        return Err(TypographyApplyError::UnavailableFamilies(
+            missing.into_iter().map(str::to_owned).collect(),
+        ));
     }
-    if active_pairing(cx).is_some_and(|active| active.id == pairing.id) {
-        return Ok(pairing);
-    }
+    set_typography(cx, pairing.id, pairing.families());
+    Ok(())
+}
 
-    cx.set_global(ActiveTypography { pairing: Some(pairing) });
-    Theme::update(cx, |theme| {
-        theme.font_family = pairing.interface_family.into();
-        theme.mono_font_family = pairing.code_family.into();
+#[expect(clippy::disallowed_methods, reason = "The appearance owner updates Kit typography")]
+fn set_typography(cx: &mut App, id: &'static str, families: [&str; 3]) {
+    let families = families.map(|family| SharedString::from(family.to_owned()));
+    if cx
+        .try_global::<ActiveTypography>()
+        .is_some_and(|active| active.id == Some(id) && active.families.as_ref() == Some(&families))
+    {
+        return;
+    }
+    let [_, body, code] = families.clone();
+    cx.set_global(ActiveTypography {
+        id: Some(id),
+        families: Some(families),
     });
-    Ok(pairing)
+    Theme::update(cx, |theme| {
+        theme.font_family = body;
+        theme.mono_font_family = code;
+    });
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 title: Workshop Room Bills
 description: How each Workshop room is unlocked by its Bill 03, and what evidence the Workshop verifies before the Bill is awarded.
 type: concept
-updated: 2026-11-19
+updated: 2026-11-29
 references:
   - pkg/hades/src/user/types.rs
   - pkg/hades/src/user/actor.rs
@@ -24,7 +24,6 @@ Each Workshop room unlocks with its own Bill 03. The Bill is earned when the Wor
 |---|---|
 | Stages | `Bill03Stages` |
 | Tasks | `Bill03Tasks` |
-| Publication | `Bill03Publication` |
 | Context | `Bill03Context` |
 | Terrain | `Bill03Terrain` |
 
@@ -42,7 +41,6 @@ Locked rooms never block work; the Bill only controls navigation.
 
 - **Stages**: the ticket stage's pinned child definition equals the accepted revision's child; the execution succeeded on a `TicketStage` owner; the execution belongs to this project.
 - **Tasks**: a succeeded scheduled execution whose `TaskFiring` anchor names the task flow and its revision.
-- **Publication**: the operation is linked to the ticket by its pin (`workshop_pin_matched`), succeeded, has an `Applied` item, and its destination equals the revision's destination. Verification checks destination, not each item.
 - **Context**: a Session launch use, not a trial, recorded before the first turn of a Discuss session, and a completed assistant turn after the recorded time.
 - **Terrain**: a stage launch placed on the machine, with a complete execution on that machine that this project owns.
 

@@ -28,8 +28,20 @@ pub(crate) fn payload_text(value: &Value) -> String {
     }
 }
 
-/// The legend's name for an upcoming task still waiting on unfinished dependencies.
-pub(crate) const BLOCKED: &str = "Blocked";
+/// A task field's name as a reader sees it: `done_when` reads "Done when".
+pub(crate) fn field_label(name: &str) -> String {
+    let spaced = name.replace(['_', '-'], " ");
+    let mut chars = spaced.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+/// The sidebar's Tasks label with its progress.
+pub(crate) fn tasks_heading(summary: &str) -> String {
+    format!("Tasks · {summary}")
+}
 
 /// A pending task still waiting on unfinished dependencies, naming the first two.
 pub(crate) fn waits_on(names: &[String]) -> String {
@@ -59,7 +71,6 @@ pub(crate) const TASKS: &str = "Tasks";
 pub(crate) const NO_DEPENDENCIES: &str = "No dependencies";
 pub(crate) const NO_PROJECT_WORKBOOKS: &str = "No workbooks to choose from yet.";
 pub(crate) const TICKET_WORKBOOK: &str = "Ticket workbook";
-pub(crate) const OPEN_TASKS_ON_TICKET: &str = "Open on the ticket page";
 
 pub(crate) fn rail_subtitle(stage: &str, summary: &str) -> String {
     format!("{stage} · {summary}")

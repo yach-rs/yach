@@ -69,6 +69,10 @@ pub enum DocumentsRequestPayload {
         name: String,
         entries: Vec<WorkbookEntry>,
     },
+    /// Remove a workbook schema and its revisions. Tickets keep the entries they pinned; a phase that still names
+    /// it gives new tickets an unavailable workbook.
+    #[operation(name = "deleteWorkbookSchema", kind = "mutation", response = WorkbookSchemaDeletedOutput, response_variant = "WorkbookSchemaDeleted")]
+    DeleteWorkbookSchema { schema_id: WorkbookSchemaId },
     /// Return the current text of every document filed in a ticket's workbook when the ticket's workbook id is
     /// among the given ids; otherwise nothing.
     #[operation(name = "resolveTicketWorkbook", kind = "query", response = TicketWorkbookResolvedOutput, response_variant = "TicketWorkbookResolved")]
@@ -85,7 +89,7 @@ pub enum DocumentsRequestPayload {
 mod responses {
     use super::{
         DocumentId, DocumentSnapshot, FiledDocumentText, TicketBundle, TicketDocument, WorkbookSchema,
-        WorkbookSchemaRevision, WorkbookSchemaTemplate,
+        WorkbookSchemaId, WorkbookSchemaRevision, WorkbookSchemaTemplate,
     };
     use serde::{Deserialize, Serialize};
 
@@ -120,6 +124,9 @@ mod responses {
         WorkbookSchemaSaved {
             schema: WorkbookSchema,
         },
+        WorkbookSchemaDeleted {
+            schema_id: WorkbookSchemaId,
+        },
         TicketWorkbookResolved {
             documents: Vec<FiledDocumentText>,
         },
@@ -128,8 +135,9 @@ mod responses {
 
 pub use responses::{
     DocumentsResponse, TicketBundleRetrievedOutput, TicketDocumentFiledOutput, TicketDocumentRetrievedOutput,
-    TicketDocumentVersionsReadOutput, TicketWorkbookResolvedOutput, WorkbookSchemaRetrievedOutput,
-    WorkbookSchemaSavedOutput, WorkbookSchemaTemplatesListedOutput, WorkbookSchemasListedOutput,
+    TicketDocumentVersionsReadOutput, TicketWorkbookResolvedOutput, WorkbookSchemaDeletedOutput,
+    WorkbookSchemaRetrievedOutput, WorkbookSchemaSavedOutput, WorkbookSchemaTemplatesListedOutput,
+    WorkbookSchemasListedOutput,
 };
 
 /// Outbound bundle changes.

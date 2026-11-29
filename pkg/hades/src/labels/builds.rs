@@ -27,3 +27,7 @@ pub(crate) const BRANCH_PROTECTED: &str = "The checked-out branch and the base b
 pub(crate) const BRANCH_NOT_FOUND: &str = "That branch no longer exists in the project folder.";
 pub(crate) const BRANCH_EXISTS: &str = "A branch with that name already exists.";
 pub(crate) const BRANCH_NAME_INVALID: &str = "That isn't a valid branch name.";
+pub(crate) const BRANCH_OPERATION_FAILED: &str = "The branch action couldn't be completed.";
+pub(crate) const BUILD_SELECTOR_INVALID: &str = "Provide exactly one of buildId or buildName.";
+pub(crate) const BUILD_NAME_AMBIGUOUS: &str =
+    "More than one authorized build has that name. Choose a buildId from the matches.";

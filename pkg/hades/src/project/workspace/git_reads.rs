@@ -429,7 +429,10 @@ fn reachable(repo: &gix::Repository, tip: gix::ObjectId) -> Result<Option<HashSe
         .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
     let mut ids = HashSet::new();
     for item in walk.take(GRAPH_LIMIT + 1) {
-        ids.insert(item.map_err(|error| WorkspaceError::Jj(Box::new(error)))?.id);
+        ids.insert(
+            item.map_err(|error| WorkspaceError::Jj(Box::new(error)))?
+                .id,
+        );
         if ids.len() > GRAPH_LIMIT {
             return Ok(None);
         }

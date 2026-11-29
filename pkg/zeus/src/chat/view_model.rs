@@ -21,6 +21,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use super::turn_metrics::{TimingResult, TimingStart, TurnUsage, UsageStore};
+use crate::components::markdown::code_block_markdown;
 use crate::labels::chat as labels;
 
 const TRANSCRIPT_LIMIT: usize = 256;
@@ -403,44 +404,6 @@ pub(crate) fn decode_event(event: &DiscussStreamEvent) -> Option<DispatchProject
         }
         AcpAgentMessagePayload::Dispatch { dispatch, .. } => decode_dispatch(dispatch),
     })
-}
-
-pub(super) fn turn_ended_after_dispatch(
-    awaiting_generation: u64,
-    baseline: Option<&Arc<DiscussStreamEvent>>,
-    events: &VecDeque<Arc<DiscussStreamEvent>>,
-    generation: u64,
-    epoch_start: usize,
-) -> bool {
-    if generation != awaiting_generation {
-        return false;
-    }
-    let epoch_start = epoch_start.min(events.len());
-    let start = baseline
-        .and_then(|baseline| events.iter().position(|event| Arc::ptr_eq(event, baseline)))
-        .filter(|index| *index >= epoch_start)
-        .map_or(epoch_start, |index| index + 1);
-    events
-        .iter()
-        .skip(start)
-        .rev()
-        .find_map(|event| match event.as_ref() {
-            DiscussStreamEvent::SessionFailed { .. }
-            | DiscussStreamEvent::AgentMessage {
-                payload: AcpAgentMessagePayload::StopReason { .. },
-                ..
-            } => Some(true),
-            DiscussStreamEvent::AgentMessage { .. } => match decode_event(event) {
-                Some(DispatchProjection::Parts { speaker, parts })
-                    if speaker != Speaker::Metadata && !parts.is_empty() =>
-                {
-                    Some(false)
-                }
-                _ => None,
-            },
-            _ => None,
-        })
-        == Some(true)
 }
 
 fn decode_dispatch(dispatch: &AcpDispatchPayload) -> DispatchProjection {
@@ -1780,36 +1743,6 @@ pub(crate) fn table_markdown(headers: &[String], rows: &[Vec<String>]) -> String
         row(values, &mut markdown);
     }
     markdown
-}
-
-pub(crate) fn code_block_markdown(language: Option<&str>, source: &str) -> String {
-    let backticks = longest_run(source, '`');
-    let tildes = longest_run(source, '~');
-    let marker = if backticks <= tildes { '`' } else { '~' };
-    let longest = if marker == '`' { backticks } else { tildes };
-    let fence_len = longest.saturating_add(1).max(3);
-    let fence = std::iter::repeat_n(marker, fence_len).collect::<String>();
-    let mut markdown = fence.clone();
-    if let Some(language) = language {
-        markdown.extend(
-            language
-                .chars()
-                .filter(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '+')),
-        );
-    }
-    markdown.push('\n');
-    markdown.push_str(source);
-    markdown.push('\n');
-    markdown.push_str(&fence);
-    markdown
-}
-
-fn longest_run(source: &str, marker: char) -> usize {
-    source
-        .split(|character| character != marker)
-        .map(str::len)
-        .max()
-        .unwrap_or_default()
 }
 
 fn parse_persisted_parts(value: &Value) -> Vec<MessagePart> {

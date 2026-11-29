@@ -41,6 +41,13 @@ pub enum TaskRequestPayload {
         entries: Vec<TaskListEntry>,
         dependencies: Vec<TaskEntryDependency>,
     },
+    /// Remove a task schema with its revisions and project attachments; refused while a task list uses it.
+    /// Stage plans keep their own pinned copy, so running tickets are unaffected.
+    #[operation(name = "deleteTaskSchema", kind = "mutation", response = TaskSchemaDeletedOutput, response_variant = "TaskSchemaDeleted")]
+    DeleteTaskSchema { schema_id: TaskSchemaId },
+    /// Remove a predefined task list with its revisions. Stage plans keep their own pinned copy.
+    #[operation(name = "deleteTaskList", kind = "mutation", response = TaskListDeletedOutput, response_variant = "TaskListDeleted")]
+    DeleteTaskList { list_id: TaskListId },
     /// Replace the projects attached to a task schema.
     #[operation(name = "setTaskSchemaAttachments", kind = "mutation", response = TaskSchemaAttachmentsSetOutput, response_variant = "TaskSchemaAttachmentsSet")]
     SetTaskSchemaAttachments {
@@ -107,7 +114,9 @@ pub enum TaskRequestPayload {
     reason = "Aves-generated protocol diagnostics use format!"
 )]
 mod responses {
-    use super::{StageTask, StageTaskDetail, StageTasks, TaskList, TaskSchema, TaskSetupIssue};
+    use super::{
+        StageTask, StageTaskDetail, StageTasks, TaskList, TaskListId, TaskSchema, TaskSchemaId, TaskSetupIssue,
+    };
     use serde::{Deserialize, Serialize};
 
     /// Responses to Task actor requests.
@@ -117,6 +126,8 @@ mod responses {
         TaskSchemaSaved { schema: TaskSchema },
         TaskListSaved { list: TaskList },
         TaskSchemaAttachmentsSet { schema: TaskSchema },
+        TaskSchemaDeleted { schema_id: TaskSchemaId },
+        TaskListDeleted { list_id: TaskListId },
         TaskSchemasListed { schemas: Vec<TaskSchema> },
         TaskListsListed { lists: Vec<TaskList> },
         TaskSetupEligibilityChecked { issues: Vec<TaskSetupIssue> },
@@ -131,9 +142,10 @@ mod responses {
 }
 
 pub use responses::{
-    StageTaskAddedOutput, StageTaskReadOutput, StageTasksListedOutput, TaskEditedOutput, TaskListSavedOutput,
-    TaskListsListedOutput, TaskPayloadSetOutput, TaskProgressSetOutput, TaskResponse, TaskSchemaAttachmentsSetOutput,
-    TaskSchemaSavedOutput, TaskSchemasListedOutput, TaskSetupEligibilityCheckedOutput, WorkbookReferencesCountedOutput,
+    StageTaskAddedOutput, StageTaskReadOutput, StageTasksListedOutput, TaskEditedOutput, TaskListDeletedOutput,
+    TaskListSavedOutput, TaskListsListedOutput, TaskPayloadSetOutput, TaskProgressSetOutput, TaskResponse,
+    TaskSchemaAttachmentsSetOutput, TaskSchemaDeletedOutput, TaskSchemaSavedOutput, TaskSchemasListedOutput,
+    TaskSetupEligibilityCheckedOutput, WorkbookReferencesCountedOutput,
 };
 
 /// Outbound task changes.

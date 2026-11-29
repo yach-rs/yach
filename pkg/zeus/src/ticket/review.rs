@@ -1,25 +1,114 @@
+use std::rc::Rc;
+
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, IntoElement as _, ParentElement as _, Render, SharedString,
     Styled as _, Subscription, Window, div,
 };
 use gpui_kit::component::{
-    Disableable as _,
-    button::ButtonVariants as _,
+    Sizable as _,
     select::{Select, SelectEvent, SelectItem, SelectState},
 };
 use tyto::{ConnectionRecord, ListConnectionsInput, ListenerType, dispatch_list_connections};
 
+use crate::application::shell::services::DomainServices;
+use crate::components::reviews_rail::{ReviewCallbacks, ReviewsRail};
+use crate::utils::reviews as review_store;
 use hades::gate::{DecisionKind, DecisionSigner, GateIdentity, VoteDecision};
-use hades::ticket::{GateReadView, ReconciliationStatus, ReviewPurpose, ReviewStatus};
+use hades::reviews::{ListReviewSchemasInput, dispatch_list_review_schemas};
+use hades::ticket::{GateReadView, ReconciliationStatus, ReviewPurpose, ReviewStatus, TicketId};
+use hermes::GlobalUnit;
 use {
-    crate::application::shell::YachUserInterface, crate::application::theme, crate::commands::CommandContext,
-    crate::components::Button, crate::components::Input, crate::components::InputState,
-    crate::components::WindowExt as _, crate::labels::tickets_ui as labels,
+    crate::application::shell::YachUserInterface, crate::commands::CommandContext, crate::components::Button,
+    crate::components::Input, crate::components::InputState, crate::components::WindowExt as _,
+    crate::components::marks::MarkState, crate::components::rail::RailRow, crate::labels::tickets_ui as labels,
     crate::ticket::commands::MessagingReviewArguments, crate::ticket::commands::RequestMessagingCommand,
     crate::ticket::commands::RetryReviewArguments, crate::ticket::commands::RetryReviewCommand,
 };
 
 use super::page::{TicketPage, TicketPageEvent};
+
+/// Constructs the shared reviews rail with its ticket-owned operations.
+pub(crate) fn reviews_rail(
+    ticket: TicketId,
+    stage: u32,
+    domains: DomainServices,
+    cx: &mut Context<ReviewsRail>,
+) -> ReviewsRail {
+    let refresh_domains = domains.clone();
+    let refresh_ticket = ticket.clone();
+    let schemas_domains = domains.clone();
+    let create_domains = domains.clone();
+    let decide_domains = domains.clone();
+    let decide_ticket = ticket.clone();
+    let finalize_ticket = ticket.clone();
+    let callbacks = ReviewCallbacks {
+        refresh: Rc::new(move |selected| {
+            let store = refresh_domains.store.clone();
+            let ticket = refresh_ticket.clone();
+            refresh_domains.runtime.spawn(async move {
+                let list = review_store::list(&store, &ticket).await.map_err(|_| ());
+                let detail = match selected {
+                    Some(id) => Some(
+                        review_store::detail(&store, &ticket, id)
+                            .await
+                            .map_err(|_| ()),
+                    ),
+                    None => None,
+                };
+                let archived = store
+                    .ticket_detail(&ticket)
+                    .await
+                    .map(|ticket| ticket.archived)
+                    .map_err(|_| ());
+                (list, detail, archived)
+            })
+        }),
+        schemas: Rc::new(move || {
+            let store = schemas_domains.store.clone();
+            schemas_domains.runtime.spawn(async move {
+                store
+                    .query_global(GlobalUnit::ReviewSchemas, "schemas", |requests| async move {
+                        dispatch_list_review_schemas(&requests, ListReviewSchemasInput {}).await
+                    })
+                    .await
+                    .map(|output| output.schemas.clone())
+                    .map_err(|_| ())
+            })
+        }),
+        create: Rc::new(move |input| {
+            let service = create_domains.reviews.clone();
+            create_domains.runtime.spawn(async move {
+                service
+                    .create_review_as_user(input)
+                    .await
+                    .map(|output| output.review.id)
+                    .map_err(|error| error.to_string())
+            })
+        }),
+        decide: Rc::new(move |id, decision, reason| {
+            let domains = decide_domains.clone();
+            let ticket = decide_ticket.clone();
+            decide_domains.runtime.spawn(async move {
+                review_store::decide(&domains, &ticket, id, decision, reason)
+                    .await
+                    .map(|_| ())
+                    .map_err(|_| ())
+            })
+        }),
+        finalize: Rc::new(move |id| {
+            let domains = domains.clone();
+            let ticket = finalize_ticket.clone();
+            let runtime = domains.runtime.clone();
+            runtime.spawn(async move {
+                review_store::finalize(&domains, &ticket, id)
+                    .await
+                    .map(|_| ())
+                    .map_err(|_| ())
+            })
+        }),
+    };
+    ReviewsRail::new(ticket, stage, callbacks, cx)
+}
 
 fn identity(identity: &GateIdentity) -> String {
     match identity {
@@ -43,7 +132,9 @@ fn status(status: ReviewStatus) -> &'static str {
     }
 }
 
-/// Render the selected gate's recorded review evidence independently of its controls.
+/// The selected gate's review as shared rail rows: each quorum rule with its progress, each vote, each review
+/// session (Retry beside a failed one), any reconciliation brief, and any override. The decisions themselves are
+/// the stage heading's actions; this only shows the evidence.
 pub(crate) fn render(
     gate: &GateReadView,
     stage_number: u32,
@@ -51,142 +142,140 @@ pub(crate) fn render(
     cx: &mut Context<TicketPage>,
 ) -> Option<AnyElement> {
     let progress = gate.progress.as_ref()?;
-    let mut section = div().flex().flex_col().gap_2();
-    for rule in &progress.rules {
+    let mut section = div().flex().flex_col();
+    for (index, rule) in progress.rules.iter().enumerate() {
         let reach = gate
             .rule_progress
             .iter()
             .find(|reach| reach.role_id == rule.role_id);
-        let mut row = div().flex().gap_2().child(labels::review_rule(
-            &rule.role_id,
+        let required = u64::from(rule.required_approvals);
+        let unattainable = reach.is_some_and(|reach| reach.unattainable);
+        let mark = if rule.yes >= required {
+            MarkState::Landed
+        } else if unattainable {
+            MarkState::Failed
+        } else {
+            MarkState::Waiting
+        };
+        let mut meta = labels::review_rule(
             rule.yes,
-            u64::from(rule.required_approvals),
+            required,
             rule.eligible,
             reach.map_or(0, |reach| reach.remaining_possible),
-        ));
-        if reach.is_some_and(|reach| reach.unattainable) {
-            row = row.child(labels::UNATTAINABLE);
+        );
+        if unattainable {
+            meta = labels::review_rule_unattainable(&meta);
         }
-        section = section.child(row);
+        section = section.child(
+            RailRow::new(("gate-rule", index), rule.role_id.clone())
+                .mark(mark)
+                .meta(meta)
+                .render(cx),
+        );
     }
-    for vote in &progress.votes {
-        let mut row = div()
-            .flex()
-            .gap_2()
-            .child(identity(&vote.identity))
-            .child(match vote.decision {
-                VoteDecision::Yes => labels::YES,
-                VoteDecision::No => labels::NO,
-            });
-        if let Some(reason) = &vote.reason {
-            row = row.child(reason.clone());
-        }
-        if let Some(session) = &vote.discuss_session_id {
-            row = row.child(theme::code_text(session.clone()));
-        }
-        row = row.child(vote.recorded_at.to_string());
-        section = section.child(row);
+    for (index, vote) in progress.votes.iter().enumerate() {
+        let (mark, answer) = match vote.decision {
+            VoteDecision::Yes => (MarkState::Landed, labels::YES),
+            VoteDecision::No => (MarkState::Failed, labels::NO),
+        };
+        let when = crate::labels::reviews::decided_at(vote.recorded_at);
+        section = section.child(
+            RailRow::new(("gate-vote", index), identity(&vote.identity))
+                .mark(mark)
+                .meta(labels::vote_meta(answer, vote.reason.as_deref(), &when))
+                .render(cx),
+        );
     }
     let current = matches!(&context, CommandContext::Ticket { gate_controls: Some(controls), .. } if controls.override_enabled && controls.stage_number == stage_number);
     for (index, review) in gate.reviews.iter().enumerate() {
-        let mut row = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(identity(&review.identity))
-            .child(status(review.status));
-        if matches!(review.purpose, ReviewPurpose::Human) {
-            row = row.child(labels::HUMAN_REVIEW);
-        }
-        if matches!(review.status, ReviewStatus::Failed | ReviewStatus::CompletedWithoutVote) {
-            match review.purpose {
-                ReviewPurpose::Human => {
-                    let request_context = context.clone();
-                    row = row.child(
-                        Button::new(("review-retry", index))
-                            .label(labels::MESSAGE_REQUEST)
-                            .ghost()
-                            .disabled(!current)
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(TicketPageEvent::ExecuteCommand(
-                                    "ticket.review.request_messaging",
-                                    request_context.clone(),
-                                ))
-                            })),
+        let failed = matches!(review.status, ReviewStatus::Failed | ReviewStatus::CompletedWithoutVote);
+        let mark = match review.status {
+            ReviewStatus::Answered | ReviewStatus::Closed => MarkState::Landed,
+            ReviewStatus::Failed | ReviewStatus::CompletedWithoutVote => MarkState::Failed,
+            ReviewStatus::Launched | ReviewStatus::Quiescing => MarkState::Running,
+            _ => MarkState::Waiting,
+        };
+        let human = matches!(review.purpose, ReviewPurpose::Human);
+        let mut row = RailRow::new(("gate-review", index), identity(&review.identity))
+            .mark(mark)
+            .meta(labels::review_session_meta(status(review.status), human));
+        if failed && current {
+            let retry = Button::new(("review-retry", index))
+                .outline()
+                .xsmall()
+                .label(labels::RETRY);
+            if human {
+                let request_context = context.clone();
+                row = row.trailing(retry.on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(TicketPageEvent::ExecuteCommand(
+                        "ticket.review.request_messaging",
+                        request_context.clone(),
+                    ))
+                })));
+            } else if let Some(execution_id) = progress.execution_id() {
+                let input = RetryReviewArguments {
+                    stage_number,
+                    execution_id,
+                    member_key: review.member_key.clone(),
+                };
+                row = row.trailing(retry.on_click(move |_, window, cx| {
+                    window.dispatch_action(
+                        Box::new(RetryReviewCommand {
+                            input: Some(input.clone()),
+                        }),
+                        cx,
                     );
-                }
-                ReviewPurpose::Agent => {
-                    let Some(execution_id) = progress.execution_id() else {
-                        section = section.child(row);
-                        continue;
-                    };
-                    let input = RetryReviewArguments {
-                        stage_number,
-                        execution_id,
-                        member_key: review.member_key.clone(),
-                    };
-                    row = row.child(
-                        Button::new(("review-retry", index))
-                            .label(labels::RETRY)
-                            .ghost()
-                            .disabled(!current)
-                            .on_click(move |_, window, cx| {
-                                window.dispatch_action(
-                                    Box::new(RetryReviewCommand {
-                                        input: Some(input.clone()),
-                                    }),
-                                    cx,
-                                );
-                            }),
-                    );
-                }
+                }));
             }
         }
-        section = section.child(row);
+        section = section.child(row.render(cx));
     }
-    let request_context = context.clone();
-    section = section.child(
-        Button::new("review-request-message")
-            .label(labels::MESSAGE_REQUEST)
-            .ghost()
-            .disabled(!current)
-            .on_click(cx.listener(move |_, _, _, cx| {
-                cx.emit(TicketPageEvent::ExecuteCommand(
-                    "ticket.review.request_messaging",
-                    request_context.clone(),
-                ))
-            })),
-    );
     if let Some(reconciliation) = &gate.reconciliation {
         let label = match reconciliation.status {
             ReconciliationStatus::Ready => labels::RECONCILIATION_READY,
             ReconciliationStatus::Claimed => labels::RECONCILIATION_CLAIMED,
             ReconciliationStatus::Sent => labels::RECONCILIATION_SENT,
         };
-        section = section.child(
-            div().flex().items_center().gap_2().child(label).child(
+        let mut row = RailRow::new("gate-reconciliation", label).mark(MarkState::DecisionDue);
+        if current {
+            row = row.trailing(
                 Button::new("open-reconciliation")
+                    .outline()
+                    .xsmall()
                     .label(labels::OPEN_RECONCILIATION)
-                    .ghost()
-                    .disabled(!current)
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(TicketPageEvent::ExecuteCommand(
                             "ticket.review.open_reconciliation",
                             context.clone(),
                         ))
                     })),
-            ),
-        );
+            );
+        }
+        section = section.child(row.render(cx));
     }
-    for decision in &gate.history {
+    for (index, decision) in gate.history.iter().enumerate() {
         if decision.kind == DecisionKind::Override {
-            section = section.child(match decision.signer {
+            let signer = match decision.signer {
                 DecisionSigner::User => labels::REVIEW_OVERRIDE_USER,
                 DecisionSigner::Agent => labels::OVERRIDE_AGENT,
-            });
+            };
+            section = section.child(
+                RailRow::new(("gate-override", index), signer)
+                    .mark(MarkState::Landed)
+                    .render(cx),
+            );
         }
     }
-    Some(section.into_any_element())
+    // A gate with nothing recorded yet has no section at all.
+    let empty = progress.rules.is_empty()
+        && progress.votes.is_empty()
+        && gate.reviews.is_empty()
+        && gate.reconciliation.is_none()
+        && !gate
+            .history
+            .iter()
+            .any(|decision| decision.kind == DecisionKind::Override);
+    (!empty).then(|| section.into_any_element())
 }
 
 #[derive(Clone)]

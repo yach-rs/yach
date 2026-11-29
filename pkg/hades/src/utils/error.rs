@@ -214,6 +214,21 @@ pub(crate) fn client_error_details(error: &YachError) -> Value {
     #[error("{0} operation failed")]
     struct OperationFailed(&'static str);
     let mut details = json!({"domain": domain, "code": code, "message": OperationFailed(domain).to_string()});
+    let build_error = match error {
+        YachError::Ticket(error) => Some(error),
+        YachError::Project(ProjectError::Ticket(error)) => Some(error.as_ref()),
+        _ => None,
+    };
+    match build_error {
+        Some(TicketError::BuildNameAmbiguous(matches)) => {
+            details["message"] = json!(crate::labels::builds::BUILD_NAME_AMBIGUOUS);
+            details["matches"] = json!(matches);
+        }
+        Some(TicketError::BuildSelectorInvalid) => {
+            details["message"] = json!(crate::labels::builds::BUILD_SELECTOR_INVALID);
+        }
+        _ => {}
+    }
     if let Some(issues) = task_issues::project(error) {
         details["issues"] = json!(issues);
     }

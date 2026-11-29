@@ -1,26 +1,35 @@
-use std::sync::Arc;
+use std::{path::Path, rc::Rc, sync::Arc};
 
 use aves::bus::BusRpcContext;
+use aves_utils::SubscriptionSudoService;
 use corv::DiscussStreamingService;
 use gpui::{App, AppContext as _, Context, Entity, Task, Window};
+use serde_json::{Value, json};
 use tokio::{
     runtime::Handle,
     sync::{broadcast, watch},
 };
 
+use crate::components::file_viewer::{FileLoad, FileSource};
 use crate::settings::{ApplicationSettings, KeyboardShortcuts};
-use hades::app::{ProfileRoots, YachBackend};
-use hades::enclave::{EnclaveCredentialService, EnclaveManagementService};
+use hades::app::{ProfileRoots, YachBackend, discuss_context_operation};
+use hades::documents::{ReadTicketDocumentVersionsInput, dispatch_read_ticket_document_versions};
+use hades::enclave::EnclaveManagementService;
 use hades::gate::GateSudoService;
-use hades::project::ProjectSudoService;
-use hades::publishing::PublishingSudoService;
+use hades::project::{
+    ListWorkbooksInput, ProjectSudoService, ResolveWorkbooksInput, Workbook, WorkbookLevel, dispatch_list_workbooks,
+    dispatch_resolve_workbooks,
+};
 use hades::reviews::ReviewSudoService;
 use hades::ticket::TicketSudoService;
-use hades::user::UserSudoService;
+use hades::user::{UserSudoService, WorkshopRoom};
 use hades::utils::credentials::{CredentialOwner, CredentialSupplyState};
 use hades::utils::events::YachBroadcast;
-use hades::workshop::WorkshopSudoService;
-use hermes::{DiscussBridge, SharedProjects};
+use hades::workshop::{
+    LinkRow, LinkedStageSet, ListLinkedStageDefinitionsInput, ListWorkshopLinksInput, WorkshopSudoService,
+    dispatch_list_linked_stage_definitions, dispatch_list_workshop_links,
+};
+use hermes::{DiscussBridge, GlobalUnit, Scope, SharedProjects};
 use {
     crate::settings::store::AppearanceSettings, crate::settings::store::AssistantReadingSettings,
     crate::settings::store::ConfigWatches, crate::settings::store::KeybindingOverridesSettings,
@@ -35,6 +44,192 @@ use super::view::YachUserInterface;
 
 pub(crate) type SettingsSurfaceClose = Box<dyn Fn(&mut Window, &mut App)>;
 
+/// Reads a linked file only when it resolves inside `root`: a relative link is joined to it, an absolute one must
+/// already lie under it, and symlinks are followed before the check, so nothing outside the folder is read.
+async fn read_confined(root: &Path, path: &str) -> Result<String, ()> {
+    let root = tokio::fs::canonicalize(root).await.map_err(|_| ())?;
+    let target = tokio::fs::canonicalize(root.join(path))
+        .await
+        .map_err(|_| ())?;
+    if !target.starts_with(&root) {
+        return Err(());
+    }
+    tokio::fs::read_to_string(target).await.map_err(|_| ())
+}
+
+/// Supplies the file viewer's existing store and confined-file reads on the backend runtime.
+pub(crate) fn file_loader(domains: DomainServices) -> FileLoad {
+    Rc::new(move |source| {
+        let store = domains.store.clone();
+        domains.runtime.spawn(async move {
+            match source {
+                FileSource::Linked { root, path } => read_confined(&root, &path).await,
+                FileSource::Workbook {
+                    project,
+                    workbook,
+                    path,
+                } => {
+                    let key = ["workbook-text:", &workbook.to_string()].concat();
+                    let output = store
+                        .query(Scope::Project, &project, &key, |requests| {
+                            let project_id = Some(project.clone());
+                            async move {
+                                dispatch_resolve_workbooks(
+                                    &requests,
+                                    ResolveWorkbooksInput {
+                                        project_id,
+                                        workbook_ids: vec![workbook.to_string()],
+                                    },
+                                )
+                                .await
+                            }
+                        })
+                        .await
+                        .map_err(|_| ())?;
+                    output
+                        .resolved
+                        .docs
+                        .iter()
+                        .chain(output.resolved.exemplars.iter())
+                        .find(|text| text.file.path == path)
+                        .map(|text| text.text.clone())
+                        .ok_or(())
+                }
+                FileSource::Document {
+                    ticket,
+                    document,
+                    version,
+                    ..
+                } => {
+                    let key = ["document-text:", &document.0.to_string(), ":", &version.to_string()].concat();
+                    store
+                        .query(Scope::Ticket, &ticket.0, &key, |requests| {
+                            let ticket_id = ticket.clone();
+                            async move {
+                                dispatch_read_ticket_document_versions(
+                                    &requests,
+                                    ReadTicketDocumentVersionsInput {
+                                        ticket_id,
+                                        document_id: document,
+                                        version,
+                                        compare_with: None,
+                                    },
+                                )
+                                .await
+                            }
+                        })
+                        .await
+                        .map(|output| output.version.content.clone())
+                        .map_err(|_| ())
+                }
+            }
+        })
+    })
+}
+
+/// One Discuss catalog query, held by the store until a catalog or provider change.
+pub(crate) async fn stored_discuss_query(store: &SharedProjects, name: &'static str) -> Result<Value, ()> {
+    let operation = discuss_context_operation(name).ok_or(())?;
+    store
+        .query_global(GlobalUnit::DiscussCatalog, name, |requests| async move {
+            (operation.dispatch)(requests, json!({}))
+                .await
+                .map_err(|_| ())
+        })
+        .await
+        .map(|value| value.as_ref().clone())
+}
+
+/// The project's linked phase sets, as the store holds them until a Workshop or project change.
+pub(crate) async fn stored_linked_sets(store: &SharedProjects, project_id: &str) -> Result<Vec<LinkedStageSet>, ()> {
+    store
+        .query(Scope::Project, project_id, "linked-stages", |requests| {
+            let project_id = project_id.to_owned();
+            async move {
+                dispatch_list_linked_stage_definitions(&requests, ListLinkedStageDefinitionsInput { project_id }).await
+            }
+        })
+        .await
+        .map(|output| output.sets.clone())
+        .map_err(|_| ())
+}
+
+/// A Workshop room's stable name in store keys.
+fn room_key(room: WorkshopRoom) -> &'static str {
+    match room {
+        WorkshopRoom::Stages => "stages",
+        WorkshopRoom::Tasks => "tasks",
+        WorkshopRoom::Build => "build",
+        WorkshopRoom::Context => "context",
+        WorkshopRoom::Terrain => "terrain",
+    }
+}
+
+/// The project's Workshop links for one room, as the store holds them until a Workshop or project change.
+pub(crate) async fn stored_room_links(
+    store: &SharedProjects,
+    project_id: &str,
+    room: WorkshopRoom,
+) -> Result<Vec<LinkRow>, ()> {
+    let key = ["links:", room_key(room)].concat();
+    store
+        .query(Scope::Project, project_id, &key, |requests| {
+            let project_id = project_id.to_owned();
+            async move {
+                dispatch_list_workshop_links(
+                    &requests,
+                    ListWorkshopLinksInput {
+                        project_id: Some(project_id),
+                        room: Some(room),
+                    },
+                )
+                .await
+            }
+        })
+        .await
+        .map(|output| output.links.clone())
+        .map_err(|_| ())
+}
+
+/// One project's own workbooks, held by the store until that project changes.
+pub(crate) async fn stored_project_workbooks(store: &SharedProjects, project_id: &str) -> Result<Vec<Workbook>, ()> {
+    store
+        .query(Scope::Project, project_id, "own", |requests| {
+            let project_id = Some(project_id.to_owned());
+            async move {
+                dispatch_list_workbooks(
+                    &requests,
+                    ListWorkbooksInput {
+                        level: Some(WorkbookLevel::Project),
+                        project_id,
+                    },
+                )
+                .await
+            }
+        })
+        .await
+        .map(|output| output.workbooks.clone())
+        .map_err(|_| ())
+}
+
+/// The global workbooks, held once by the store until a change to what every project shares.
+pub(crate) async fn stored_global_workbooks(store: &SharedProjects) -> Result<Vec<Workbook>, ()> {
+    store
+        .query_global(GlobalUnit::Workbooks, "", |requests| async move {
+            dispatch_list_workbooks(
+                &requests,
+                ListWorkbooksInput {
+                    level: Some(WorkbookLevel::Global),
+                    project_id: None,
+                },
+            )
+            .await
+        })
+        .await
+        .map(|output| output.workbooks.clone())
+        .map_err(|_| ())
+}
+
 /// In-process domain authorities and executor for retained UI surfaces.
 #[derive(Clone)]
 pub(crate) struct DomainServices {
@@ -43,14 +238,13 @@ pub(crate) struct DomainServices {
     pub(crate) project: Arc<dyn ProjectSudoService>,
     pub(crate) ticket: Arc<dyn TicketSudoService>,
     pub(crate) gate: Arc<dyn GateSudoService>,
+    pub(crate) subscription: Option<Arc<dyn SubscriptionSudoService>>,
     pub(crate) reviews: Arc<dyn ReviewSudoService>,
     pub(crate) user: Arc<dyn UserSudoService>,
     pub(crate) discuss: Option<Arc<dyn DiscussStreamingService>>,
     pub(crate) workshop: Option<Arc<dyn WorkshopSudoService>>,
     /// Root custody service; absent when custody is unavailable.
     pub(crate) enclave: Option<Arc<dyn EnclaveManagementService>>,
-    pub(crate) enclave_credentials: Option<Arc<dyn EnclaveCredentialService>>,
-    pub(crate) publishing: Option<Arc<dyn PublishingSudoService>>,
     pub(crate) runtime: Handle,
     pub(crate) roots: ProfileRoots,
     pub(crate) terminal_settings: watch::Receiver<Option<TerminalSettings>>,
@@ -74,13 +268,12 @@ impl DomainServices {
             project: hades::project::unavailable_test_service(),
             ticket: hades::ticket::unavailable_test_service(),
             gate: hades::gate::unavailable_test_service(),
+            subscription: None,
             reviews: Arc::new(test_reviews::Unavailable),
             user: hades::user::unavailable_test_service(),
             discuss: None,
             workshop: None,
             enclave: Some(hades::enclave::rootless_test_service(&runtime)),
-            enclave_credentials: None,
-            publishing: None,
             store: SharedProjects::start(requests.clone(), runtime.clone(), broadcasts.subscribe()),
             requests,
             runtime,
@@ -104,6 +297,7 @@ pub struct UserInterfaceInputs {
     pub(crate) notification_routes: watch::Receiver<NotificationRouteSettings>,
     pub(crate) appearance: watch::Receiver<AppearanceSettings>,
     pub(crate) assistant_reading: watch::Receiver<AssistantReadingSettings>,
+    pub(crate) workshop_reading: watch::Receiver<AssistantReadingSettings>,
     pub(crate) keybinding_overrides: watch::Receiver<KeybindingOverridesSettings>,
     pub(crate) credential_owner: Arc<CredentialOwner>,
     pub(crate) credential_supply: CredentialSupplyState,
@@ -128,6 +322,7 @@ impl UserInterfaceInputs {
         let ConfigWatches {
             appearance,
             assistant_reading,
+            workshop_reading,
             terminal,
             _keybinding_overrides: keybinding_overrides,
             _shell_state: shell_state,
@@ -143,13 +338,12 @@ impl UserInterfaceInputs {
             project: application.project_sudo_service(),
             ticket: application.ticket_sudo_service(),
             gate: application.gate_sudo_service(),
+            subscription: application.subscription_sudo_service(),
             reviews: application.reviews_sudo_service(),
             user: application.user_sudo_service(),
             discuss: Some(application.discuss_streaming_service()),
             workshop: Some(application.workshop_sudo_service()),
             enclave: Some(application.enclave_management_service()),
-            enclave_credentials: Some(application.enclave_credential_service()),
-            publishing: Some(application.publishing_sudo_service()),
             runtime: runtime.clone(),
             roots: roots.clone(),
             terminal_settings: terminal,
@@ -169,6 +363,7 @@ impl UserInterfaceInputs {
             notification_routes,
             appearance,
             assistant_reading,
+            workshop_reading,
             keybinding_overrides,
             credential_owner,
             credential_supply,
@@ -269,26 +464,14 @@ impl UserInterfaceSurfaces for LiveSettingsSurfaceFactory {
         crate::settings::build_application_settings(
             cx,
             crate::settings::SettingsInputs {
-                domains: self.domains.clone(),
                 runtime: self.runtime.clone(),
                 application: Arc::clone(&self.application),
                 notifications: self.notifications.clone(),
                 notification_routes: self.notification_routes.clone(),
                 appearance: self.appearance.clone(),
                 data_dir: self.roots.data_dir().to_path_buf(),
-                broadcasts: self.application.subscribe_broadcasts(),
                 credential_owner: Arc::clone(&self.credential_owner),
                 credential_service: self.application.messaging_runtime_service(),
-                enclave_credentials: self
-                    .domains
-                    .enclave_credentials
-                    .clone()
-                    .unwrap_or_else(|| self.application.enclave_credential_service()),
-                publishing: self
-                    .domains
-                    .publishing
-                    .clone()
-                    .unwrap_or_else(|| self.application.publishing_sudo_service()),
                 credential_supply: self.credential_supply.clone(),
                 close,
             },

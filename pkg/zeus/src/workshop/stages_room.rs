@@ -9,36 +9,39 @@ use aves::flow::{FlowNodeId, GraphNode};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
     button::ButtonVariants as _,
-    input::{Input, InputState},
+    input::{Input, InputEvent, InputState},
     popover::Popover,
+    scroll::ScrollableElement as _,
 };
 
 use super::data::{SessionAgent, WorkshopData};
 use super::{WorkshopPage, WorkshopPageEvent};
+use crate::components::project_picker::ProjectChoice;
 use hades::gate::GatePolicySelection;
-use hades::project::ProjectMachineKind;
 use hades::tasks::StageTaskSetup;
 use hades::ticket::{CapabilitySubject, InteractiveConfig, ProjectId, StageWorkspace};
 use hades::user::WorkshopRoom;
 use hades::workshop::{
-    ArchiveStageSetInput, DismissStageDraftInput, LinkWorkInput, MoveStageSetToDraftsInput, ROOM_PAYLOAD_VERSION,
-    RestoreStageSetInput, RoomPayload, SaveStageSetInput, SetPayload, StageDraftRow, StagePayload, StageStep,
-    TrialStatus, WorkItemRow, WorkItemState, WorkshopError, dispatch_archive_stage_set,
-    dispatch_move_stage_set_to_drafts, dispatch_restore_stage_set, dispatch_save_stage_set, trial_supports_acceptance,
+    ArchiveStageSetInput, DismissStageDraftInput, LinkWorkInput, MoveStageSetToDraftsInput, PublicationStep,
+    ROOM_PAYLOAD_VERSION, RestoreStageSetInput, RoomPayload, SaveStageSetInput, SetPayload, StageDraftRow,
+    StagePayload, StageStep, TrialStatus, UnlinkWorkInput, WorkItemRow, WorkItemState, WorkshopError,
+    dispatch_archive_stage_set, dispatch_move_stage_set_to_drafts, dispatch_restore_stage_set, dispatch_save_stage_set,
+    trial_supports_acceptance,
 };
 use uuid::Uuid;
 use {
     crate::application::theme, crate::components::Button, crate::components::Icon, crate::labels::workshop as labels,
 };
 use {
-    crate::components::marks::MarkSize, crate::components::marks::MarkState, crate::components::marks::gate_mark,
-    crate::components::marks::stage_pill,
+    crate::components::marks::MarkSize, crate::components::marks::MarkState, crate::components::marks::line_gate,
+    crate::components::marks::line_join, crate::components::marks::line_mark, crate::components::marks::line_point,
+    crate::components::marks::stage_line, crate::components::marks::stage_pill,
 };
 
 /// Which library entry is open below the library.
@@ -176,9 +179,6 @@ fn session_agent_label(config: Option<&InteractiveConfig>, choices: &[SessionAge
         })
 }
 
-/// An upward notch tying the phase card to the selected phase.
-const NOTCH_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 12" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M0 12 L12 1 L24 12"/></svg>"##;
-
 /// One stage being edited, including its task setup in `step` and a remembered quorum policy.
 #[derive(Clone)]
 pub(super) struct EditStage {
@@ -193,6 +193,8 @@ struct Edit {
     /// Draft `updated_at` or set revision the copy was taken from.
     stamp: i64,
     shapes: Vec<(String, Vec<EditStage>)>,
+    /// Each shape's closing publication, carried through unchanged when the set is saved.
+    publications: Vec<Option<PublicationStep>>,
     shape: usize,
     stage: usize,
     dirty: bool,
@@ -201,15 +203,15 @@ struct Edit {
 #[derive(Default)]
 pub(super) struct StagesRoom {
     filter: Option<WorkItemState>,
-    filter_open: bool,
     examined: Option<Examined>,
     edit: Option<Edit>,
-    link_menu_open: bool,
     /// The interactive step whose agent menu is open, by position in the selected phase.
     agent_menu_open: Option<usize>,
     /// The open setting row in the phase card; `None` leaves every row closed.
     open_setting: Option<PhaseSetting>,
     input: Option<Entity<InputState>>,
+    /// The examined set's name, edited in place in its header; it writes into the working copy.
+    name: Option<(Entity<InputState>, Subscription)>,
     clear_input: bool,
     sending: bool,
     send_error: Option<String>,
@@ -267,6 +269,45 @@ pub(super) fn phase_set_count(data: &WorkshopData) -> usize {
     stage_sets(data).len() + drafts(data).len()
 }
 
+/// A phase card's menu item: open the set and change its state.
+fn set_menu_item(
+    label: &'static str,
+    disabled: bool,
+    target: &gpui::WeakEntity<WorkshopPage>,
+    examined: &Examined,
+    action: SetAction,
+) -> library::MenuEntry {
+    let (target, examined) = (target.clone(), examined.clone());
+    library::MenuEntry::new(label, move |_, cx| {
+        let _ = target.update(cx, |page, cx| {
+            page.examine(examined.clone(), cx);
+            page.change_examined_set(action, cx);
+        });
+    })
+    .disabled(disabled)
+}
+
+/// A draft's Remove: dismisses it, unless a write is already running.
+fn draft_remove(target: &gpui::WeakEntity<WorkshopPage>, examined: &Examined) -> library::ItemAction {
+    let (target, examined) = (target.clone(), examined.clone());
+    library::ItemAction::offered(move |_, cx| {
+        let _ = target.update(cx, |page, cx| {
+            if !page.stages.busy {
+                page.examine(examined.clone(), cx);
+                page.dismiss_examined_draft(cx);
+            }
+        });
+    })
+}
+
+/// A set's or draft's Rename: opens it with the cursor in its name.
+fn set_rename(target: &gpui::WeakEntity<WorkshopPage>, examined: &Examined) -> library::ItemAction {
+    let (target, examined) = (target.clone(), examined.clone());
+    library::ItemAction::offered(move |window, cx| {
+        let _ = target.update(cx, |page, cx| page.rename_stage_set(examined.clone(), window, cx));
+    })
+}
+
 fn drafts(data: &WorkshopData) -> Vec<&StageDraftRow> {
     data.drafts
         .as_deref()
@@ -299,81 +340,51 @@ fn workspace_label(workspace: StageWorkspace) -> &'static str {
     }
 }
 
-fn stage_track(width: f32, cx: &Context<WorkshopPage>) -> Div {
-    div()
-        .flex_shrink_0()
-        .mt(px(14.0))
-        .w(px(width))
-        .h(px(1.0))
-        .bg(cx.theme().border)
+/// The phase's flow ending in its gate, on the shared stage line: each step a flow pill with its kind under it.
+pub(super) fn stage_diagram(node: &GraphNode, gate: &GatePolicySelection, cx: &Context<WorkshopPage>) -> Stateful<Div> {
+    let size = MarkSize::Large;
+    let caption = gate_label(gate);
+    let mark = line_mark(
+        "stage-diagram-gate",
+        line_gate(MarkState::Waiting, size, cx),
+        caption,
+        false,
+        cx,
+    );
+    stage_line("stages-diagram-scroll")
+        .child(stage_graph(node, cx))
+        .child(line_join(false, size, cx))
+        .child(line_point(mark, Some((caption.into(), MarkState::Waiting)), cx))
 }
 
-/// The ticket's gate pill closing a flow diagram, how it opens beneath it.
-fn diagram_gate(gate: &GatePolicySelection, cx: &Context<WorkshopPage>) -> Div {
-    let pill = gate_mark(MarkState::Waiting, MarkSize::Full, cx);
-    div()
-        .flex_shrink_0()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap_1()
-        .child(pill)
-        .child(
-            div()
-                .text_size(px(12.0))
-                .text_color(cx.theme().muted_foreground)
-                .child(gate_label(gate)),
-        )
-}
-
-fn graph_connector(cx: &Context<WorkshopPage>) -> Div {
-    div()
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .child(div().w(px(28.0)).h(px(1.0)).bg(cx.theme().border))
-        .child(
-            div()
-                .text_color(cx.theme().muted_foreground)
-                .child(labels::STAGES_ARROW),
-        )
-}
-
-fn stage_graph(node: &GraphNode, cx: &Context<WorkshopPage>) -> Div {
+pub(super) fn stage_graph(node: &GraphNode, cx: &Context<WorkshopPage>) -> Div {
+    let size = MarkSize::Large;
+    let muted = cx.theme().muted_foreground;
     match node {
-        GraphNode::Leaf { node } => div()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .px_3()
-            .py_2()
-            .rounded(px(2.0))
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().secondary)
-            .child(theme::mono_text(node.label().to_owned()))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(labels::node_kind_name(node.node_kind.as_str())),
-            ),
+        GraphNode::Leaf { node } => line_point(
+            stage_pill(node.label(), MarkState::Waiting, size, cx),
+            Some((
+                labels::node_kind_name(node.node_kind.as_str()).into(),
+                MarkState::Waiting,
+            )),
+            cx,
+        ),
         GraphNode::AlwaysSucceed { child } => div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_1()
             .child(
                 div()
                     .text_xs()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(muted)
                     .child(labels::STAGES_CONTINUES),
             )
             .child(stage_graph(child, cx)),
         GraphNode::Sequence { children } => {
-            let mut row = div().flex().items_center();
+            let mut row = div().flex().items_start();
             for (index, child) in children.iter().enumerate() {
                 if index > 0 {
-                    row = row.child(graph_connector(cx));
+                    row = row.child(line_join(false, size, cx));
                 }
                 row = row.child(stage_graph(child, cx));
             }
@@ -385,12 +396,11 @@ fn stage_graph(node: &GraphNode, cx: &Context<WorkshopPage>) -> Div {
                 GraphNode::Fallback { .. } => labels::ROOM_FLOW_FALLBACK,
                 _ => labels::ROOM_FLOW_PARALLEL,
             };
-            let mut branches = div().flex().flex_col().gap_2().child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(caption),
-            );
+            let mut branches = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(div().text_xs().text_color(muted).child(caption));
             for child in children {
                 branches = branches.child(stage_graph(child, cx));
             }
@@ -399,28 +409,15 @@ fn stage_graph(node: &GraphNode, cx: &Context<WorkshopPage>) -> Div {
     }
 }
 
-/// Names of the user projects a set is linked to.
-fn linked_projects(data: &WorkshopData, item: &str) -> Vec<String> {
-    data.links
-        .iter()
-        .filter(|link| !link.detached && link.work_item_id == item)
-        .filter_map(|link| {
-            data.projects
-                .iter()
-                .find(|project| project.id == link.project_id)
-        })
-        .map(|project| project.name.clone())
-        .collect()
-}
-
 impl WorkshopPage {
     pub(super) fn render_stages_room(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let data = match self.data.data.clone() {
             None => return div().child(layout::loading_line(labels::FLOOR_LOADING, cx)),
-            Some(Err(())) => return div().child(labels::FLOOR_FAILED),
+            Some(Err(())) => return self.floor_failure(WorkshopRoom::Stages, cx),
             Some(Ok(data)) => data,
         };
         self.sync_stages_edit(&data);
+        self.sync_stages_name(window, cx);
         let input = self
             .stages
             .input
@@ -443,17 +440,61 @@ impl WorkshopPage {
                     ),
             );
         }
+        let Some((sidebar, actions)) = self.stages_library(&data, cx) else {
+            return div();
+        };
         div()
             .h_full()
             .min_h_0()
             .w_full()
             .flex()
             .flex_col()
-            .child(library::frame(
-                self.stages_library(&data, cx),
-                self.stages_examined(&data, cx),
-                cx,
-            ))
+            .child(library::frame(sidebar, self.stages_examined(&data, actions, cx), cx))
+    }
+
+    /// The header's name field follows the working copy's name, and typing in it renames the copy.
+    fn sync_stages_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = match &self.stages.name {
+            Some((name, _)) => name.clone(),
+            None => {
+                let name = cx.new(|cx| InputState::new(window, cx));
+                let events = cx.subscribe(&name, |page: &mut Self, state, event: &InputEvent, cx| {
+                    if !matches!(event, InputEvent::Change) {
+                        return;
+                    }
+                    let value = state.read(cx).value().to_string();
+                    if let Some(edit) = &mut page.stages.edit
+                        && let Some((name, _)) = edit.shapes.get_mut(edit.shape)
+                        && *name != value
+                    {
+                        *name = value;
+                        edit.dirty = true;
+                        cx.notify();
+                    }
+                });
+                self.stages.name = Some((name.clone(), events));
+                name
+            }
+        };
+        let current = self
+            .stages
+            .edit
+            .as_ref()
+            .and_then(|edit| edit.shapes.get(edit.shape))
+            .map(|(name, _)| name.clone());
+        if let Some(current) = current
+            && name.read(cx).value().as_ref() != current
+        {
+            name.update(cx, |name, cx| name.set_value(current, window, cx));
+        }
+    }
+
+    /// Opens the set and puts the cursor in its name.
+    fn rename_stage_set(&mut self, examined: Examined, window: &mut Window, cx: &mut Context<Self>) {
+        self.examine(examined, cx);
+        if let Some((name, _)) = &self.stages.name {
+            library::focus_name(name, window, cx);
+        }
     }
 
     /// Pick something to examine and keep the working copy in step with what is stored.
@@ -476,7 +517,7 @@ impl WorkshopPage {
             self.stages.edit = None;
             return;
         };
-        let (stamp, shapes) = match &examined {
+        let (stamp, payloads): (i64, Vec<&StagePayload>) = match &examined {
             Examined::Draft(id) => {
                 let Some(draft) = drafts(data).into_iter().find(|draft| &draft.id == id) else {
                     return;
@@ -487,18 +528,26 @@ impl WorkshopPage {
                         .shapes
                         .iter()
                         .map(|shape| match shape {
-                            SetPayload::Stages(payload) => edit_stages(payload),
+                            SetPayload::Stages(payload) => payload,
                         })
-                        .collect::<Vec<_>>(),
+                        .collect(),
                 )
             }
             Examined::Set(id) => {
                 let Some((item, payload)) = sets.iter().find(|(item, _)| &item.id == id) else {
                     return;
                 };
-                (item.current_revision, vec![edit_stages(payload)])
+                (item.current_revision, vec![*payload])
             }
         };
+        let shapes: Vec<_> = payloads
+            .iter()
+            .map(|payload| edit_stages(payload))
+            .collect();
+        let publications: Vec<_> = payloads
+            .iter()
+            .map(|payload| payload.publication.clone())
+            .collect();
         let keep = self
             .stages
             .edit
@@ -515,6 +564,7 @@ impl WorkshopPage {
                 source: examined,
                 stamp,
                 shapes,
+                publications,
                 shape,
                 stage: 0,
                 dirty: false,
@@ -526,7 +576,7 @@ impl WorkshopPage {
         if self.stages.examined.as_ref() != Some(&examined) {
             self.stages.examined = Some(examined);
             self.stages.edit = None;
-            self.stages.open_setting = Some(PhaseSetting::Tasks);
+            self.stages.open_setting = None;
             self.stages.error = None;
             self.refresh_floor(cx);
         }
@@ -534,30 +584,28 @@ impl WorkshopPage {
     }
 
     /// Every phase set in one list: saved ones, then drafts, then archived ones, each with its state as a pill.
-    fn stages_library(&self, data: &WorkshopData, cx: &mut Context<Self>) -> Div {
-        let Some(search) = self.library_search() else {
-            return div();
-        };
+    /// The Phases sidebar, and the examined set's card actions for its header.
+    fn stages_library(
+        &self,
+        data: &WorkshopData,
+        cx: &mut Context<Self>,
+    ) -> Option<(library::Sidebar, Option<library::ItemActions>)> {
+        let search = self.library_search()?;
         let query = search.read(cx).value().trim().to_lowercase();
         let mut matches = 0;
         let mut rows = div().flex().flex_col();
-        let mut cards = library::Cards::default();
-        let (live, drafted, drafting, archived) = {
-            let colors = cx.theme();
-            (colors.primary, colors.yellow, colors.cyan, colors.muted_foreground)
-        };
+        let mut cards = self.library_cards();
         let filter = self.stages.filter;
+        let busy = self.stages.busy;
         let add_set = |cards: &mut library::Cards,
                        item: &WorkItemRow,
                        payload: &StagePayload,
-                       pill: Div,
+                       pill: library::CardPill,
                        cx: &mut Context<Self>| {
             let examined = Examined::Set(item.id.clone());
             let selected = self.stages.examined.as_ref() == Some(&examined);
-            let name = div()
-                .child(theme::mono_text(payload.name.clone()))
-                .into_any_element();
-            let meta = labels::stage_set_summary(payload.stages.len(), &linked_projects(data, &item.id));
+            let name = payload.name.clone();
+            let meta = labels::stage_shape(payload.stages.len());
             let key = ["set-", &item.id].concat();
             if filter.is_some_and(|state| state != item.state)
                 || (!payload.name.to_lowercase().contains(&query) && !meta.to_lowercase().contains(&query))
@@ -565,31 +613,47 @@ impl WorkshopPage {
                 cards.hidden(key);
                 return false;
             }
+            let actions: &'static [(&'static str, SetAction)] = match item.state {
+                WorkItemState::Archived => &[
+                    (labels::STAGES_RESTORE, SetAction::Restore),
+                    (labels::STAGES_MOVE_TO_DRAFTS, SetAction::MoveToDrafts),
+                ],
+                _ => &[
+                    (labels::STAGES_MOVE_TO_DRAFTS, SetAction::MoveToDrafts),
+                    (labels::STAGES_ARCHIVE, SetAction::Archive),
+                ],
+            };
+            // A set with unsaved edits keeps its state until they are saved or cancelled.
+            let locked = busy || (selected && self.stages.edit.as_ref().is_some_and(|edit| edit.dirty));
+            let target = cx.weak_entity();
+            let open = examined.clone();
+            // A saved set is archived rather than removed, so Archive stands in its menu instead of Remove.
+            let menu = library::CardMenu::new(set_rename(&target, &examined), library::ItemAction::NotOffered).more(
+                actions
+                    .iter()
+                    .map(|&(label, action)| set_menu_item(label, locked, &target, &examined, action))
+                    .collect(),
+            );
             cards.push(
                 key.clone(),
                 payload.name.clone(),
-                library::marked_card(
+                library::workshop_card(
                     gpui::ElementId::Name(key.into()),
                     name,
                     meta,
                     selected,
-                    Some(pill),
-                    (
-                        library::yach_mark(if item.state == WorkItemState::Archived {
-                            archived
-                        } else {
-                            live
-                        }),
-                        item.created_at.checked_mul(1000),
-                    ),
+                    pill,
+                    // The pill says Live or Archived, so the mark stays uncoloured.
+                    (library::CardIcon::yach(), super::rooms::revision_date(item)),
                     cx,
-                )
-                .on_click(cx.listener(move |page, _, _, cx| page.examine(examined.clone(), cx))),
+                ),
+                cx.listener(move |page, _, _, cx| page.examine(open.clone(), cx)),
+                menu,
             );
             true
         };
         for (item, payload) in sets_in(data, WorkItemState::Active) {
-            let pill = library::pill(labels::STAGES_STATE_LIVE, live, cx);
+            let pill = library::pill(labels::STAGES_STATE_LIVE, library::PillTone::Blue, cx);
             if add_set(&mut cards, item, payload, pill, cx) {
                 matches += 1;
             }
@@ -606,12 +670,12 @@ impl WorkshopPage {
             let (meta, pill) = if draft.ready {
                 (
                     labels::STAGES_DRAFT_READY,
-                    library::pill(labels::STAGES_STATE_DRAFT, drafted, cx),
+                    library::pill(labels::STAGES_STATE_DRAFT, library::PillTone::Yellow, cx),
                 )
             } else {
                 (
                     labels::STAGES_DRAFTING,
-                    library::pill(labels::STAGES_STATE_DRAFTING, drafting, cx),
+                    library::pill(labels::STAGES_STATE_DRAFTING, library::PillTone::Cyan, cx),
                 )
             };
             let key = ["draft-", &draft.id].concat();
@@ -623,33 +687,26 @@ impl WorkshopPage {
             }
             matches += 1;
             let title = name.clone();
-            let name = div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(theme::mono_text(name))
-                .when(!draft.ready, |row| row.child(layout::loading_line("", cx)))
-                .into_any_element();
+            let target = cx.weak_entity();
+            let open = examined.clone();
             cards.push(
                 key.clone(),
                 title,
-                library::marked_card(
+                library::workshop_card(
                     gpui::ElementId::Name(key.into()),
                     name,
                     meta,
                     selected,
-                    Some(pill),
-                    (
-                        library::yach_mark(if draft.ready { drafted } else { drafting }),
-                        draft.updated_at.checked_mul(1000),
-                    ),
+                    pill,
+                    (library::CardIcon::yach(), draft.updated_at.checked_mul(1000)),
                     cx,
-                )
-                .on_click(cx.listener(move |page, _, _, cx| page.examine(examined.clone(), cx))),
+                ),
+                cx.listener(move |page, _, _, cx| page.examine(open.clone(), cx)),
+                library::CardMenu::new(set_rename(&target, &examined), draft_remove(&target, &examined)),
             );
         }
         for (item, payload) in sets_in(data, WorkItemState::Archived) {
-            let pill = library::pill(labels::STAGES_STATE_ARCHIVED, archived, cx);
+            let pill = library::pill(labels::STAGES_STATE_ARCHIVED, library::PillTone::Orange, cx);
             if add_set(&mut cards, item, payload, pill, cx) {
                 matches += 1;
             }
@@ -659,67 +716,50 @@ impl WorkshopPage {
         } else if matches == 0 {
             rows = rows.child(library::list_note(labels::LIBRARY_NO_MATCHES, cx));
         }
-        library::sidebar(
+        let actions = self.stages.examined.as_ref().and_then(|examined| {
+            let key = match examined {
+                Examined::Set(id) => ["set-", id].concat(),
+                Examined::Draft(id) => ["draft-", id].concat(),
+            };
+            cards.actions(&key)
+        });
+        let rows = cards.render(rows, cx);
+        let sidebar = library::sidebar_with(
             "stages-library-scroll",
             labels::PHASES,
-            self.stages_filter(cx),
-            search,
-            self.render_library_cards(cards, rows, cx),
+            // Phase sets are drafted with Vera, so New only points to her chat.
+            library::new_button_elsewhere("stages-new", labels::STAGES_NEW_ACTION, labels::STAGES_NEW_WITH_VERA),
+            Input::new(search),
+            Some(&self.stages_filter(cx)),
+            rows,
             cx,
-        )
+        );
+        Some((sidebar, actions))
     }
 
-    fn stages_filter(&self, cx: &mut Context<Self>) -> Popover {
+    fn stages_filter(&self, cx: &mut Context<Self>) -> library::LibrarySwitch {
         let options = [
             (None, labels::PHASES_FILTER_ALL),
             (Some(WorkItemState::Drafted), labels::STAGES_STATE_DRAFT),
             (Some(WorkItemState::Active), labels::STAGES_STATE_LIVE),
             (Some(WorkItemState::Archived), labels::STAGES_STATE_ARCHIVED),
         ];
-        let selected = self.stages.filter;
-        let label = options
-            .iter()
-            .find(|(state, _)| *state == selected)
-            .map_or(labels::PHASES_FILTER_ALL, |(_, label)| *label);
         let target = cx.weak_entity();
-        let toggle = target.clone();
-        Popover::new("stages-state-filter")
-            .anchor(Anchor::TopRight)
-            .open(self.stages.filter_open)
-            .on_open_change(move |open, _, cx| {
-                let _ = toggle.update(cx, |page, cx| {
-                    page.stages.filter_open = *open;
+        library::LibrarySwitch {
+            id: "stages-state-filter",
+            segments: options.iter().map(|(_, label)| *label).collect(),
+            current: options
+                .iter()
+                .position(|(state, _)| *state == self.stages.filter)
+                .unwrap_or_default(),
+            on_select: std::rc::Rc::new(move |index, _, cx| {
+                let Some(&(state, _)) = options.get(index) else { return };
+                let _ = target.update(cx, |page, cx| {
+                    page.stages.filter = state;
                     cx.notify();
                 });
-            })
-            .trigger(
-                Button::new("stages-filter")
-                    .outline()
-                    .small()
-                    .label(label)
-                    .accessibility_label(labels::PHASES_FILTER),
-            )
-            .content(move |_, _, _| {
-                div().flex().flex_col().children(
-                    options
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, (state, label))| {
-                            let target = target.clone();
-                            Button::new(("stages-state", index))
-                                .ghost()
-                                .label(label)
-                                .selected(selected == state)
-                                .on_click(move |_, _, cx| {
-                                    let _ = target.update(cx, |page, cx| {
-                                        page.stages.filter = state;
-                                        page.stages.filter_open = false;
-                                        cx.notify();
-                                    });
-                                })
-                        }),
-                )
-            })
+            }),
+        }
     }
 
     fn stages_bring_box(&self, input: &Entity<InputState>, cx: &mut Context<Self>) -> Div {
@@ -810,32 +850,24 @@ impl WorkshopPage {
         }
     }
 
-    fn stages_examined(&mut self, data: &WorkshopData, cx: &mut Context<Self>) -> Div {
+    fn stages_examined(
+        &mut self,
+        data: &WorkshopData,
+        actions: Option<library::ItemActions>,
+        cx: &mut Context<Self>,
+    ) -> library::Detail {
         let mut pane = library::panel().flex_1().min_w_0().min_h_0();
-        let Some(edit) = &self.stages.edit else {
-            return pane.child(library::muted(labels::STAGES_SELECT, cx));
+        let (Some(edit), Some(actions)) = (&self.stages.edit, actions) else {
+            return library::empty_detail(labels::STAGES_SELECT, cx);
         };
         let Some((name, stages)) = edit.shapes.get(edit.shape) else {
-            return pane.child(layout::loading_line(labels::STAGES_DRAFTING, cx));
+            return library::empty_detail_with(layout::loading_line(labels::STAGES_DRAFTING, cx));
         };
-        let (meta, drafting) = match &edit.source {
-            Examined::Draft(id) => {
-                let ready = drafts(data)
-                    .iter()
-                    .any(|draft| &draft.id == id && draft.ready);
-                (
-                    if ready {
-                        labels::STAGES_DRAFT_READY.to_owned()
-                    } else {
-                        labels::STAGES_DRAFTING_NOTE.to_owned()
-                    },
-                    !ready,
-                )
-            }
-            Examined::Set(id) => (
-                labels::stage_set_revision(edit.stamp, &linked_projects(data, id)),
-                false,
-            ),
+        let drafting = match &edit.source {
+            Examined::Draft(id) => !drafts(data)
+                .iter()
+                .any(|draft| &draft.id == id && draft.ready),
+            Examined::Set(_) => false,
         };
         let mut shapes = div().flex().items_center().gap_2();
         if edit.shapes.len() > 1 {
@@ -860,96 +892,82 @@ impl WorkshopPage {
                 );
             }
         }
-        let header = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(library::heading(
-                name.clone(),
-                Some(
-                    div()
-                        .child(shapes)
-                        .children(self.stages_trial_action(data, edit, cx)),
-                ),
-            ))
-            .child(library::muted(meta, cx));
-        let stages_section = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(theme::ticket_heading(labels::STAGES))
-            .child(
-                div()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(labels::STAGES_EXPLAIN),
-            )
-            .child(self.stages_map(stages, edit.stage, drafting, cx));
-        // The selected phase's card: its title and order controls, its flow ending in its gate, then its settings.
+        let trial = self.stages_trial_action(data, edit, cx);
+        // The header repeats the set's card: its uncoloured mark, name, phase count and state pill.
+        let pill = match &edit.source {
+            Examined::Draft(_) if drafting => library::pill(labels::STAGES_STATE_DRAFTING, library::PillTone::Cyan, cx),
+            Examined::Draft(_) => library::pill(labels::STAGES_STATE_DRAFT, library::PillTone::Yellow, cx),
+            Examined::Set(id)
+                if data
+                    .work
+                    .iter()
+                    .any(|item| &item.id == id && item.state == WorkItemState::Archived) =>
+            {
+                library::pill(labels::STAGES_STATE_ARCHIVED, library::PillTone::Orange, cx)
+            }
+            Examined::Set(_) => library::pill(labels::STAGES_STATE_LIVE, library::PillTone::Blue, cx),
+        };
+        let header = library::DetailHeader::new(
+            library::CardIcon::yach(),
+            name.clone(),
+            labels::stage_shape(stages.len()),
+        )
+        .pill(pill)
+        .control(shapes)
+        .actions(actions);
+        let header = match &self.stages.name {
+            Some((name, _)) => header.name(name),
+            None => header,
+        };
+        // Flat sections on rules: the phase track, the chosen phase's steps with its order controls, its settings.
+        let stages_section = library::section(
+            labels::STAGES,
+            None::<Div>,
+            self.stages_map(
+                stages,
+                edit.publications.get(edit.shape).and_then(Option::as_ref),
+                edit.stage,
+                drafting,
+                cx,
+            ),
+            cx,
+        );
         let mut card = div()
             .id("stages-phase-scroll")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll();
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(28.0));
         if let Some(stage) = stages.get(edit.stage) {
-            let title = div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .pb_2()
-                .border_b_1()
-                .border_color(cx.theme().border)
-                .child(theme::ticket_heading(labels::stage_card_title(
-                    edit.stage + 1,
-                    &step_name(&stage.step),
-                )))
-                .child(div().flex_1())
-                .child(self.stages_controls(edit.stage, stages.len(), cx));
-            let diagram = div()
-                .id("stages-diagram-scroll")
-                .min_w_0()
-                .overflow_x_scroll()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .child(stage_graph(&stage.step.child.graph.root, cx))
-                        .child(graph_connector(cx))
-                        .child(diagram_gate(&stage.step.gate, cx)),
-                );
-            card = card.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .p_3()
-                    .rounded(px(2.0))
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .child(title)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .pb_3()
-                            .border_b_1()
-                            .border_color(cx.theme().border)
-                            .child(
-                                div()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(labels::STAGES_FLOW_NOTE),
-                            )
-                            .child(diagram),
-                    )
-                    .child(self.stages_settings(data, stage, edit.stage, cx)),
-            );
+            let diagram = stage_diagram(&stage.step.child.graph.root, &stage.step.gate, cx);
+            card = card
+                .child(library::section(
+                    labels::stage_card_title(edit.stage + 1, &step_name(&stage.step)),
+                    Some(self.stages_controls(edit.stage, stages.len(), cx)),
+                    diagram,
+                    cx,
+                ))
+                .child(self.stages_settings(data, stage, edit.stage, cx));
+        } else if let Some(publication) = edit.publications.get(edit.shape).and_then(Option::as_ref) {
+            let title = publication
+                .name
+                .clone()
+                .unwrap_or_else(|| labels::PUBLICATION.to_owned());
+            card = card.child(library::section(
+                title,
+                None::<Div>,
+                stage_line("stages-publication-scroll").child(stage_graph(&publication.child.graph.root, cx)),
+                cx,
+            ));
         }
-        pane = pane
-            .child(header)
-            .child(stages_section)
-            .child(card)
-            .child(self.stages_footer(data, cx));
-        pane
+        pane = pane.child(stages_section).child(card);
+        let mut footer = self.stages_footer(data, cx);
+        if let Some(trial) = trial {
+            footer = footer.custom(trial);
+        }
+        library::detail_fill(header, pane, footer, cx)
     }
 
     fn stages_trial_action(&self, data: &WorkshopData, edit: &Edit, cx: &mut Context<Self>) -> Option<Button> {
@@ -982,7 +1000,7 @@ impl WorkshopPage {
                 } else {
                     labels::STAGES_RUN
                 })
-                .primary()
+                .outline()
                 .disabled(self.data.busy)
                 .on_click(cx.listener(move |page, _, _, cx| {
                     if accept {
@@ -994,165 +1012,137 @@ impl WorkshopPage {
         )
     }
 
-    fn stages_link_menu(
+    /// The Projects flyup rows for the examined set: its links, plus every project its tasks can run in.
+    fn phase_project_choices(
         &mut self,
         data: &WorkshopData,
         edit: &Edit,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let complete = edit
-            .shapes
-            .get(edit.shape)
-            .is_some_and(|(name, stages)| !name.trim().is_empty() && !stages.is_empty());
-        let linked = match &edit.source {
-            Examined::Set(id) => linked_projects(data, id),
-            _ => Vec::new(),
-        };
+    ) -> Vec<ProjectChoice> {
         let setups = edit
             .shapes
             .get(edit.shape)
             .map(|(_, stages)| stages.iter().map(|stage| stage.step.task.clone()).collect())
             .unwrap_or_default();
-        let key = (
-            match &edit.source {
-                Examined::Draft(id) | Examined::Set(id) => id.clone(),
-            },
-            edit.stamp,
-            edit.shape,
-        );
-        let eligible = self.task_eligible_projects(key, setups, &data.projects, cx);
-        let projects: Vec<_> = data
-            .projects
-            .iter()
-            .filter(|project| {
-                project.machine_kind == ProjectMachineKind::UserRepository
-                    && !linked.contains(&project.name)
-                    && eligible
-                        .as_ref()
-                        .is_some_and(|ids| ids.contains(&ProjectId(project.id.clone())))
-            })
-            .map(|project| (project.id.clone(), project.name.clone()))
-            .collect();
-        let disabled = self.stages.busy
-            || !complete
-            || projects.is_empty()
-            || matches!(&edit.source, Examined::Set(_) if edit.dirty);
-        let source = edit.source.clone();
-        let revision = edit.stamp;
-        let target = cx.weak_entity();
-        let open_target = target.clone();
-        Popover::new("stages-link-menu")
-            .anchor(Anchor::TopRight)
-            .open(self.stages.link_menu_open)
-            .on_open_change(move |open, _, cx| {
-                let _ = open_target.update(cx, |page, cx| {
-                    page.stages.link_menu_open = *open;
-                    if !open {
-                        page.clear_task_eligibility();
-                    }
-                    cx.notify();
-                });
-            })
-            .trigger(
-                Button::new("stages-link-project")
-                    .label(labels::ROOM_LINK)
-                    .outline()
-                    .disabled(disabled),
-            )
-            .overlay_closable(true)
-            .content(move |_, _, cx| {
-                let mut menu = div()
-                    .flex()
-                    .flex_col()
-                    .bg(cx.theme().popover)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .rounded(px(4.0));
-                for (index, (project_id, name)) in projects.iter().enumerate() {
-                    let project_id = project_id.clone();
-                    let source = source.clone();
-                    let target = target.clone();
-                    menu = menu.child(
-                        Button::new(("stages-project", index))
-                            .label(name.clone())
-                            .ghost()
-                            .small()
-                            .on_click(move |_, _, cx| {
-                                let _ = target.update(cx, |page, cx| {
-                                    page.stages.link_menu_open = false;
-                                    match &source {
-                                        Examined::Draft(_) => page.save_examined_set(Some(project_id.clone()), cx),
-                                        Examined::Set(item) => {
-                                            page.link_examined_set(item.clone(), project_id.clone(), revision, cx)
-                                        }
-                                    }
-                                });
-                            }),
-                    );
-                }
-                menu.into_any_element()
-            })
+        let item = match &edit.source {
+            Examined::Draft(id) | Examined::Set(id) => id.clone(),
+        };
+        let eligible = self.task_eligible_projects((item.clone(), edit.stamp, edit.shape), setups, &data.projects, cx);
+        super::link_choices(data, &item, |project| {
+            eligible
+                .as_ref()
+                .is_some_and(|ids| ids.contains(&ProjectId(project.id.clone())))
+        })
     }
 
-    fn stages_map(&self, stages: &[EditStage], selected: usize, drafting: bool, cx: &mut Context<Self>) -> Div {
-        let mut strip = div().flex().items_start();
+    /// Applies the examined set to a project, or removes it; a draft is saved and linked in one step.
+    pub(super) fn toggle_phase_project(&mut self, project: String, on: bool, cx: &mut Context<Self>) {
+        let Some(edit) = self.stages.edit.clone() else {
+            return;
+        };
+        match (&edit.source, on) {
+            (Examined::Draft(_), true) => self.save_examined_set(Some(project), cx),
+            (Examined::Set(item), true) => self.link_examined_set(item.clone(), project, edit.stamp, cx),
+            (Examined::Set(item), false) => {
+                let Some(link_id) = self
+                    .data
+                    .data
+                    .as_ref()
+                    .and_then(|data| data.as_ref().ok())
+                    .and_then(|data| super::active_link(data, item, &project))
+                    .and_then(|link| uuid::Uuid::parse_str(&link.id).ok())
+                else {
+                    return;
+                };
+                self.run_stages_action(cx, move |service| {
+                    Box::pin(async move {
+                        service
+                            .unlink_work(UnlinkWorkInput { link_id })
+                            .await
+                            .map(|_| None)
+                    })
+                });
+            }
+            (Examined::Draft(_), false) => {}
+        }
+    }
+
+    /// The set's phases on the shared stage line: each phase's flow joined to its gate, the open phase ringed.
+    fn stages_map(
+        &self,
+        stages: &[EditStage],
+        publication: Option<&PublicationStep>,
+        selected: usize,
+        drafting: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let size = MarkSize::Large;
+        let mut strip = stage_line("stages-strip-scroll");
         for (index, stage) in stages.iter().enumerate() {
             if index > 0 {
-                strip = strip.child(stage_track(48.0, cx));
+                strip = strip.child(line_join(false, size, cx));
             }
-            let primary = cx.theme().primary;
-            let pill = stage_pill(&step_name(&stage.step), MarkState::Waiting, MarkSize::Full, cx)
-                .id(("stage-box", index))
-                .cursor_pointer()
-                .when(index == selected, |pill| pill.border_2().border_color(primary))
-                .on_click(cx.listener(move |page, _, _, cx| {
-                    if let Some(edit) = &mut page.stages.edit {
-                        edit.stage = index;
-                    }
-                    cx.notify();
-                }));
-            // The selected phase's notch points down at the card below, which holds its details.
-            let notch = div()
-                .h(px(10.0))
-                .flex()
-                .items_end()
-                .when(index == selected, |notch| {
-                    notch.child(
-                        Icon::default()
-                            .data(NOTCH_SVG)
-                            .size(px(14.0))
-                            .text_color(cx.theme().border),
-                    )
-                });
-            strip = strip.child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_1()
-                    .child(pill)
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(labels::stage_number(index + 1, gate_label(&stage.step.gate))),
-                    )
-                    .child(notch),
+            let flow = line_mark(
+                ("stage-box", index),
+                stage_pill(&step_name(&stage.step), MarkState::Waiting, size, cx),
+                labels::stage_number(index + 1, gate_label(&stage.step.gate)),
+                index == selected,
+                cx,
+            )
+            .on_click(cx.listener(move |page, _, _, cx| {
+                if let Some(edit) = &mut page.stages.edit
+                    && edit.stage != index
+                {
+                    edit.stage = index;
+                    page.stages.open_setting = None;
+                }
+                cx.notify();
+            }));
+            let gate = line_mark(
+                ("stage-gate", index),
+                line_gate(MarkState::Waiting, size, cx),
+                gate_label(&stage.step.gate),
+                false,
+                cx,
             );
+            strip = strip
+                .child(line_point(flow, None, cx))
+                .child(line_join(false, size, cx))
+                .child(line_point(gate, None, cx));
+        }
+        if let Some(publication) = publication {
+            // The set's end mark: the publication flow, with no gate after it; selecting it shows its steps.
+            let index = stages.len();
+            let name = publication
+                .name
+                .clone()
+                .unwrap_or_else(|| crate::labels::tickets_ui::PUBLISH_MARK.to_owned());
+            let mark = line_mark(
+                "stage-publication",
+                stage_pill(&name, MarkState::Waiting, size, cx),
+                labels::PUBLICATION,
+                selected == index,
+                cx,
+            )
+            .on_click(cx.listener(move |page, _, _, cx| {
+                if let Some(edit) = &mut page.stages.edit {
+                    edit.stage = index;
+                    page.stages.open_setting = None;
+                }
+                cx.notify();
+            }));
+            strip = strip
+                .child(line_join(false, size, cx))
+                .child(line_point(mark, None, cx));
         }
         if drafting {
             strip = strip
-                .child(stage_track(48.0, cx))
+                .child(line_join(false, size, cx))
                 .child(layout::loading_line(labels::STAGES_DRAFTING, cx));
         }
-        div().flex().flex_col().child(
-            div()
-                .id("stages-strip-scroll")
-                .min_w_0()
-                .overflow_x_scroll()
-                .child(strip),
-        )
+        div()
+            .min_w_0()
+            .child(strip.pb(px(12.0)).overflow_x_scrollbar())
     }
 
     /// Move left, Move right and Remove for the selected phase, at the right of its card's title.
@@ -1166,6 +1156,7 @@ impl WorkshopPage {
                 Button::new("stage-left")
                     .label(labels::STAGES_MOVE_LEFT)
                     .outline()
+                    .small()
                     .disabled(self.stages.busy || index == 0)
                     .on_click(cx.listener(move |page, _, _, cx| page.move_stage(index, index - 1, cx))),
             )
@@ -1173,6 +1164,7 @@ impl WorkshopPage {
                 Button::new("stage-right")
                     .label(labels::STAGES_MOVE_RIGHT)
                     .outline()
+                    .small()
                     .disabled(self.stages.busy || index + 1 >= count)
                     .on_click(cx.listener(move |page, _, _, cx| page.move_stage(index, index + 1, cx))),
             )
@@ -1180,6 +1172,7 @@ impl WorkshopPage {
                 Button::new("stage-remove")
                     .label(labels::STAGES_REMOVE)
                     .outline()
+                    .small()
                     .disabled(self.stages.busy)
                     .on_click(cx.listener(move |page, _, _, cx| page.move_stage(index, usize::MAX, cx))),
             )
@@ -1390,13 +1383,7 @@ impl WorkshopPage {
                 );
             }
         }
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .pt_3()
-            .child(theme::ticket_heading(labels::STAGES_CONFIGURE))
-            .child(list)
+        library::section(labels::STAGES_CONFIGURE, None::<Div>, list, cx)
     }
 
     fn stages_review_schema(
@@ -1529,93 +1516,34 @@ impl WorkshopPage {
         cx.notify();
     }
 
-    fn stages_footer(&mut self, data: &WorkshopData, cx: &mut Context<Self>) -> Div {
+    fn stages_footer(&mut self, data: &WorkshopData, cx: &mut Context<Self>) -> library::DetailFooter {
         let Some(edit) = self.stages.edit.clone() else {
-            return div();
+            return library::DetailFooter::disabled();
         };
         let Some((name, stages)) = edit.shapes.get(edit.shape) else {
-            return div();
+            return library::DetailFooter::disabled();
         };
         let complete = !name.trim().is_empty() && !stages.is_empty();
         let can_save = complete && !self.stages.busy && (edit.dirty || matches!(edit.source, Examined::Draft(_)));
-        let mut footer = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .pt_2()
-            .border_t_1()
-            .border_color(cx.theme().border);
-        if matches!(edit.source, Examined::Draft(_)) {
-            footer = footer.child(
-                Button::new("stages-dismiss")
-                    .label(labels::STAGES_DISMISS)
-                    .outline()
-                    .disabled(self.stages.busy)
-                    .on_click(cx.listener(|page, _, _, cx| page.dismiss_examined_draft(cx))),
-            );
+        let mut footer = library::DetailFooter::new(
+            library::cancel_button("stages-cancel")
+                .disabled(self.stages.busy || !edit.dirty)
+                .on_click(cx.listener(|page, _, _, cx| {
+                    // Dropping the working copy rebuilds it from what is stored on the next render.
+                    page.stages.edit = None;
+                    page.stages.error = None;
+                    cx.notify();
+                })),
+            library::save_button("stages-save")
+                .disabled(!can_save)
+                .on_click(cx.listener(|page, _, _, cx| page.save_examined_set(None, cx))),
+        );
+        if let Some(error) = self.stages.error.clone().filter(|_| !self.stages.busy) {
+            footer = footer.error(error);
         }
-        if let Examined::Set(id) = &edit.source
-            && let Some(state) = data
-                .work
-                .iter()
-                .find(|item| &item.id == id)
-                .map(|item| item.state)
-        {
-            let actions: &[(&'static str, &'static str, SetAction)] = match state {
-                WorkItemState::Archived => &[
-                    ("stages-restore", labels::STAGES_RESTORE, SetAction::Restore),
-                    (
-                        "stages-move-to-drafts",
-                        labels::STAGES_MOVE_TO_DRAFTS,
-                        SetAction::MoveToDrafts,
-                    ),
-                ],
-                _ => &[
-                    (
-                        "stages-move-to-drafts",
-                        labels::STAGES_MOVE_TO_DRAFTS,
-                        SetAction::MoveToDrafts,
-                    ),
-                    ("stages-archive", labels::STAGES_ARCHIVE, SetAction::Archive),
-                ],
-            };
-            for &(id, label, action) in actions {
-                footer = footer.child(
-                    Button::new(id)
-                        .label(label)
-                        .outline()
-                        .disabled(self.stages.busy || edit.dirty)
-                        .on_click(cx.listener(move |page, _, _, cx| page.change_examined_set(action, cx))),
-                );
-            }
-        }
-        footer = footer.child(div().flex_1());
-        if self.stages.busy {
-            footer = footer.child(layout::loading_line(labels::STAGES_SAVING, cx));
-        } else if let Some(error) = &self.stages.error {
-            footer = footer.child(div().text_color(cx.theme().danger).child(error.clone()));
-        }
-        footer
-            .child(self.stages_link_menu(data, &edit, cx))
-            .child(
-                Button::new("stages-cancel")
-                    .label(labels::STAGES_CANCEL)
-                    .outline()
-                    .disabled(self.stages.busy || !edit.dirty)
-                    .on_click(cx.listener(|page, _, _, cx| {
-                        // Dropping the working copy rebuilds it from what is stored on the next render.
-                        page.stages.edit = None;
-                        page.stages.error = None;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new("stages-save")
-                    .label(labels::STAGES_SAVE)
-                    .primary()
-                    .disabled(!can_save)
-                    .on_click(cx.listener(|page, _, _, cx| page.save_examined_set(None, cx))),
-            )
+        let busy = self.stages.busy || !complete || matches!(&edit.source, Examined::Set(_) if edit.dirty);
+        let choices = self.phase_project_choices(data, &edit, cx);
+        self.projects_footer(footer, choices, busy, cx)
     }
 
     fn examined_payload(&self) -> Option<StagePayload> {
@@ -1625,6 +1553,7 @@ impl WorkshopPage {
             payload_version: ROOM_PAYLOAD_VERSION,
             name: name.clone(),
             stages: stages.iter().map(|stage| stage.step.clone()).collect(),
+            publication: edit.publications.get(edit.shape).cloned().flatten(),
         })
     }
 

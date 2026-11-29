@@ -131,6 +131,16 @@ impl TaskActor {
                 self.schemas_changed().await;
                 Ok(TaskResponse::TaskListSaved { list })
             }
+            TaskRequestPayload::DeleteTaskSchema { schema_id } => {
+                self.delete_task_schema(schema_id).await?;
+                self.schemas_changed().await;
+                Ok(TaskResponse::TaskSchemaDeleted { schema_id })
+            }
+            TaskRequestPayload::DeleteTaskList { list_id } => {
+                self.delete_task_list(list_id).await?;
+                self.schemas_changed().await;
+                Ok(TaskResponse::TaskListDeleted { list_id })
+            }
             TaskRequestPayload::SetTaskSchemaAttachments { schema_id, project_ids } => {
                 let schema = self
                     .set_task_schema_attachments(SetTaskSchemaAttachmentsInput { schema_id, project_ids })

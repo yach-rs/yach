@@ -17,8 +17,8 @@ use hades::ticket::TicketId;
 use hermes::{FLOWS_KEY, Scope};
 use {crate::components::Button, crate::labels::project_view as labels};
 use {
-    crate::components::machine_row, crate::project::page::ProjectTab, crate::project::page::ProjectView,
-    crate::project::page::ProjectViewEvent, crate::project::page::WORK_CHUNK,
+    crate::project::page::ProjectTab, crate::project::page::ProjectView, crate::project::page::ProjectViewEvent,
+    crate::project::page::WORK_CHUNK,
 };
 
 /// Work paints its next chunk once the user scrolls within this distance of the bottom.
@@ -269,9 +269,6 @@ impl ProjectView {
     }
 
     pub(super) fn selected_body(&self, body: AnyElement, cx: &mut Context<Self>) -> AnyElement {
-        if self.records.is_some() {
-            return self.records_body(cx);
-        }
         let scroll = |id: &'static str| {
             div()
                 .id(id)
@@ -320,11 +317,6 @@ impl ProjectView {
                     .child(self.routines_body(cx))
                     .into_any_element()
             }
-            // Machines is native, not a canvas: it never reads or renders a canvas body.
-            ProjectTab::Machines => scroll("project-refined-terrain")
-                .child(self.terrain_body(cx))
-                .child(self.sharing.clone())
-                .into_any_element(),
             ProjectTab::Context => {
                 if self.failed && self.project.is_none() {
                     return div().child(labels::FAILED).into_any_element();
@@ -383,7 +375,22 @@ impl ProjectView {
             }
             ProjectTab::Manage => {
                 // Manage is a focused chat: its project actions sit in the chat's own info bar.
-                let panel = div().flex_1().min_h_0().flex().flex_col();
+                let panel =
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .when(self.manage_chat.is_none(), |panel| {
+                            panel.child(div().flex().flex_wrap().gap_2().children(
+                                self.manage_actions(cx).into_iter().map(|action| {
+                                    Button::new(action.id)
+                                        .outline()
+                                        .label(action.label)
+                                        .on_click(move |_, window, cx| (action.on_click)(window, cx))
+                                }),
+                            ))
+                        });
                 let panel = if let Some(chat) = &self.manage_chat {
                     panel.child(div().flex_1().min_h_0().child(chat.clone()))
                 } else if self.manage_loading {
@@ -417,24 +424,6 @@ impl ProjectView {
                                                 }
                                             })),
                                     ),
-                            )
-                            .child(machine_row::repo_summary(self.repo.as_ref(), cx))
-                            .child(
-                                Button::new("manage-project-details")
-                                    .label(if self.manage_details {
-                                        labels::MANAGE_HIDE_DETAILS
-                                    } else {
-                                        labels::MANAGE_SHOW_DETAILS
-                                    })
-                                    .ghost()
-                                    .on_click(cx.listener(|view, _, _, cx| {
-                                        view.manage_details = !view.manage_details;
-                                        cx.notify();
-                                    })),
-                            )
-                            .children(
-                                self.manage_details
-                                    .then(|| machine_row::repo_rows(self.repo.as_ref())),
                             ),
                     )
                 } else {

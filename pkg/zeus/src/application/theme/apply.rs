@@ -22,7 +22,7 @@ pub(crate) fn boot(cx: &mut App) {
     Theme::change(ThemeMode::Dark, None, cx);
 
     let default_typography = AppearanceSettings::default().selected_typography;
-    if let Err(error) = super::fonts::apply(cx, &default_typography) {
+    if let Err(error) = super::fonts::apply(cx, &default_typography, None) {
         tracing::warn!(?error, "The default typography pairing is unavailable");
     }
 }
@@ -50,7 +50,7 @@ fn apply_theme_and_typography(cx: &mut App, settings: &AppearanceSettings) {
     let typography_id = pairing_for(settings)
         .map(|pairing| pairing.id)
         .unwrap_or(&settings.selected_typography);
-    if let Err(error) = super::fonts::apply(cx, typography_id) {
+    if let Err(error) = super::fonts::apply(cx, typography_id, settings.custom_typography.as_ref()) {
         tracing::warn!(typography_id = %settings.selected_typography, ?error, "Saved typography pairing could not be applied");
     }
 }
@@ -100,5 +100,5 @@ pub(crate) enum TypographyApplyError {
     /// The stable pairing ID is not in Yach's approved catalog.
     UnknownPairing,
     /// At least one family required by the pairing is unavailable to GPUI.
-    UnavailableFamilies(Vec<&'static str>),
+    UnavailableFamilies(Vec<String>),
 }

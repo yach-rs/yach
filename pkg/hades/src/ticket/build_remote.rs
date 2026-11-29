@@ -13,7 +13,7 @@ use crate::utils::database::open_local_db;
 use crate::workshop::BuildStep;
 
 use super::actor::{Actor, OperationCompletion};
-use super::build_grants::grant_for;
+use super::build_grants::resolve_build;
 use super::build_runs::{BuildExecution, PreparedBuild, available};
 use super::build_store;
 use super::messages::{TicketRequest, TicketRequestPayload, TicketResponse};
@@ -28,6 +28,7 @@ impl Actor {
             delegation_id,
             execution_id,
             build_id,
+            build_name,
         } = request.payload
         else {
             unreachable!()
@@ -35,7 +36,15 @@ impl Actor {
         let config = self.config_dir.clone();
         let context = self.bus_context.clone();
         operations.spawn(async move {
-            let result = Self::authorize_executor_build(&config, &context, delegation_id, execution_id, build_id).await;
+            let result = Self::authorize_executor_build(
+                &config,
+                &context,
+                delegation_id,
+                execution_id,
+                build_id,
+                build_name.as_deref(),
+            )
+            .await;
             let _ = request.reply_to.send(result);
             OperationCompletion::Complete
         });
@@ -93,7 +102,8 @@ impl Actor {
         context: &BusRpcContext,
         delegation_id: Uuid,
         execution_id: FlowExecutionId,
-        build_id: Uuid,
+        build_id: Option<Uuid>,
+        build_name: Option<&str>,
     ) -> Result<TicketResponse, TicketError> {
         let ticket_id = current_ticket(config, delegation_id, execution_id).await?;
         let ticket = shape::read_ticket(config, &ticket_id, &HashSet::new()).await?;
@@ -105,9 +115,10 @@ impl Actor {
         let SequenceDefinition::Stage { stage } = &entry.definition else {
             return Err(TicketError::BuildAttributionDenied);
         };
-        grant_for(config, context, &ticket.project_id, &stage.child, build_id).await?;
+        let build_id = resolve_build(config, context, &ticket.project_id, &stage.child, build_id, build_name).await?;
         let build = available(context, &ticket, build_id).await?;
         Ok(TicketResponse::RemoteBuildAuthorized {
+            build_id,
             build_name: build.name,
             steps: build.steps,
         })

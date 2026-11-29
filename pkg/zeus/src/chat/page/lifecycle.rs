@@ -15,7 +15,7 @@ use gpui::{AppContext as _, Context, VisualContext as _, Window};
 use tokio::{runtime::Handle, sync::watch};
 
 use crate::chat::EmbeddedAction;
-use crate::chat::file_viewer::ViewerHost;
+use crate::components::file_viewer::ViewerHost;
 use crate::utils::bus_watch::watch_bridge_with;
 use hades::project::{ListSonyaScopeSessionsInput, SonyaScope, dispatch_list_sonya_scope_sessions};
 use hades::ticket::{ListArchivedTicketSessionsInput, dispatch_list_archived_ticket_sessions};
@@ -31,10 +31,13 @@ use hades::{
 };
 use hermes::{BridgeError, DiscussBridge, GlobalUnit, Scope};
 use {
-    crate::application::shell::services::DomainServices, crate::chat::transcript::EarlierHistory,
-    crate::chat::transcript::HistoryLoad, crate::chat::view_model::decode_persisted,
-    crate::components::project_store::ProjectStore, crate::labels::chat as labels,
-    crate::settings::store::AssistantReadingSettings,
+    crate::application::shell::services::DomainServices,
+    crate::chat::transcript::EarlierHistory,
+    crate::chat::transcript::HistoryLoad,
+    crate::chat::view_model::decode_persisted,
+    crate::components::project_store::ProjectStore,
+    crate::labels::chat as labels,
+    crate::settings::store::{AssistantReadingSettings, ReadingScope},
 };
 
 /// Attempts to select a Yach team leader after writing its files, while the provider picks them up.
@@ -105,6 +108,24 @@ impl ChatPage {
         domains: &DomainServices,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::new_scoped(
+            bridge,
+            runtime,
+            bus,
+            (assistant_reading, ReadingScope::Primary),
+            domains,
+            cx,
+        )
+    }
+
+    fn new_scoped(
+        bridge: DiscussBridge,
+        runtime: Handle,
+        bus: BusRpcContext,
+        reading: (watch::Receiver<AssistantReadingSettings>, ReadingScope),
+        domains: &DomainServices,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let bridge_watch = watch_bridge_with(&bridge, cx, |page, cx| {
             page.bridge_changed(cx);
             page.advance_moment(cx);
@@ -122,7 +143,7 @@ impl ChatPage {
         let catalog_unit = ProjectStore::watch_global(GlobalUnit::DiscussCatalog, cx, |page: &mut Self, cx| {
             page.read_sessions(cx)
         });
-        let surface = SessionSurface::new(bridge.clone(), runtime.clone(), bus.clone(), assistant_reading, cx);
+        let surface = SessionSurface::new(bridge.clone(), runtime.clone(), bus.clone(), reading.0, reading.1, cx);
         let mut page = Self {
             bridge,
             runtime,
@@ -152,6 +173,7 @@ impl ChatPage {
             requested_session_missing: false,
             embedded_session: None,
             embedded_read_only: false,
+            hosted_info_bar: false,
             embedded_actions: Vec::new(),
             composer_window: None,
             histories: HashMap::new(),
@@ -235,17 +257,17 @@ impl ChatPage {
     pub(crate) fn new_embedded(
         bridge: DiscussBridge,
         domains: &DomainServices,
-        assistant_reading: watch::Receiver<AssistantReadingSettings>,
+        reading: (watch::Receiver<AssistantReadingSettings>, ReadingScope),
         session_id: DiscussSessionId,
         read_only: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut page = Self::new(
+        let mut page = Self::new_scoped(
             bridge,
             domains.runtime.clone(),
             domains.requests.clone(),
-            assistant_reading,
+            reading,
             domains,
             cx,
         );
@@ -377,11 +399,22 @@ impl ChatPage {
         .detach();
     }
 
-    /// The sessions the conversations list shows: everything except archived tickets' chats.
+    /// Built-in conversations belong to Workshop, not the standalone Chat workspace.
+    pub(super) fn workshop_owns_session(&self, id: DiscussSessionId) -> bool {
+        self.embedded_session != Some(id)
+            && self
+                .builtin_sessions
+                .as_ref()
+                .is_some_and(|sessions| sessions.contains(&id))
+    }
+
     fn listed(&self, sessions: Vec<DiscussSessionInfo>) -> Vec<DiscussSessionInfo> {
         sessions
             .into_iter()
-            .filter(|session| !self.archived_sessions.contains(&session.discuss_session_id))
+            .filter(|session| {
+                let id = session.discuss_session_id;
+                !self.archived_sessions.contains(&id) && !self.workshop_owns_session(id)
+            })
             .collect()
     }
 
@@ -472,7 +505,9 @@ impl ChatPage {
                     if let Some(archived) = archived {
                         this.archived_sessions = archived;
                     }
-                    this.builtin_sessions = builtin;
+                    if builtin.is_some() {
+                        this.builtin_sessions = builtin;
+                    }
                     if let Some(leaders) = leaders {
                         this.team_leaders = leaders;
                     }
@@ -495,9 +530,12 @@ impl ChatPage {
                         Ok(output) => SessionListLoad::Ready(this.listed(output.sessions.clone())),
                         Err(error) => SessionListLoad::Failed(Arc::new(error)),
                     };
+                    this.hide_workshop_tabs(cx);
                     this.restore_selected_tab(cx);
                     this.advance_moment(cx);
-                    if let Some(id) = this.requested_session.take() {
+                    if let Some(id) = this.requested_session.take()
+                        && !this.workshop_owns_session(id)
+                    {
                         if let Some(session) = this.session_info(id).cloned() {
                             this.select_session(session, cx);
                         } else {
@@ -519,6 +557,9 @@ impl ChatPage {
 
     /// Navigate to an existing provider session without creating a new one.
     pub(crate) fn open_existing_session(&mut self, id: DiscussSessionId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workshop_owns_session(id) {
+            return;
+        }
         self.workspace_open_error = None;
         self.requested_session_missing = false;
         self.ensure_composer(id, window, cx);
@@ -1624,6 +1665,9 @@ impl ChatPage {
     }
 
     pub(super) fn rename_session(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
+        if self.hosted_info_bar {
+            return;
+        }
         let display_title = self.rename_draft.trim().to_owned();
         if display_title.is_empty() || self.rename_in_flight {
             return;

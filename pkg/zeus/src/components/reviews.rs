@@ -164,41 +164,6 @@ pub(crate) fn effective_state(effective: EffectiveState) -> (MarkState, &'static
         EffectiveState::Reject => (MarkState::Landed, labels::REJECTED),
     }
 }
-
-/// Render the outcome with a distinct form and the shared semantic role.
-pub(crate) fn result_mark(result: ReviewResult, cx: &App) -> Div {
-    let (state, label) = result_state(result);
-    let glyph = match result {
-        ReviewResult::Pending => "○",
-        ReviewResult::DeferredToParent => "↳",
-        ReviewResult::Pass => "✓",
-        ReviewResult::Fail => "✗",
-    };
-    mark(state, glyph, label, cx)
-}
-
-/// Render a finding's current disposition.
-pub(crate) fn effective_mark(effective: EffectiveState, cx: &App) -> Div {
-    let (state, label) = effective_state(effective);
-    let glyph = match effective {
-        EffectiveState::Undecided => "○",
-        EffectiveState::Outstanding => "●",
-        EffectiveState::Fix => "✗",
-        EffectiveState::NoFix | EffectiveState::Reject => "✓",
-    };
-    mark(state, glyph, label, cx)
-}
-
-fn mark(state: MarkState, glyph: &'static str, label: &'static str, cx: &App) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap_1()
-        .text_color(state.color(cx))
-        .child(glyph)
-        .child(label)
-}
-
 /// Check that an asynchronous answer still belongs to the latest request.
 pub(crate) fn is_current(current: u64, requested: u64) -> bool {
     current == requested

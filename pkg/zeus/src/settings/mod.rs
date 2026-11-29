@@ -8,6 +8,19 @@ mod shortcuts;
 pub mod store;
 
 pub(crate) use pages::{ApplicationSettings, SettingsInputs, build_application_settings};
+
+pub(crate) fn vault_preferences(
+    cx: &mut gpui::App,
+    domains: &crate::application::shell::services::DomainServices,
+) -> gpui::AnyView {
+    pages::build_vault_preferences(
+        cx,
+        &domains.runtime,
+        domains.requests.clone(),
+        domains.roots.data_dir().to_path_buf(),
+        domains.subscribe(),
+    )
+}
 pub(crate) use pages::{ProviderEditEvent, ProviderEditor, build_provider_editor};
 pub(crate) use pages::{ProviderFailure, configured_providers, persist_discovered_providers};
 pub(crate) use shortcuts::KeyboardShortcuts;

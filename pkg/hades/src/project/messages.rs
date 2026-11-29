@@ -319,7 +319,11 @@ pub enum ProjectRequestPayload {
     CheckOutBranch { project_id: String, branch: String },
     #[privileged(reason = "Only the user may create and check out a branch in the project folder")]
     #[serde(skip)]
-    CreateBranch { project_id: String, branch: String, from: String },
+    CreateBranch {
+        project_id: String,
+        branch: String,
+        from: String,
+    },
     #[privileged(reason = "Only the user may delete a branch in the project folder")]
     #[serde(skip)]
     DeleteBranch { project_id: String, branch: String },
@@ -457,7 +461,8 @@ pub enum ProjectRequestPayload {
         requester: MachineIssuerId,
         delegation_id: Uuid,
         execution_id: FlowExecutionId,
-        build_id: Uuid,
+        build_id: Option<Uuid>,
+        build_name: Option<String>,
     },
     #[privileged(reason = "Ticket correlates callers to this executor's active delegations")]
     #[serde(skip)]
@@ -467,7 +472,8 @@ pub enum ProjectRequestPayload {
     RequestBuildAuthorization {
         delegation_id: Uuid,
         execution_id: FlowExecutionId,
-        build_id: Uuid,
+        build_id: Option<Uuid>,
+        build_name: Option<String>,
     },
     /// Publishes a pack only for the requester and roots in the frozen delegation grant.
     #[operation(name = "fetchRepositoryPack", kind = "mutation", response = RepositoryPackPublishedOutput, response_variant = "RepositoryPackPublished")]
@@ -1013,12 +1019,14 @@ mod responses {
             delegations: Vec<ExecutorDelegation>,
         },
         BuildAuthorizationGranted {
+            build_id: Uuid,
             build_name: String,
             steps: Vec<BuildStep>,
             workspace: PathBuf,
             log_dir: Option<String>,
         },
         BuildRunAuthorized {
+            build_id: Option<Uuid>,
             build_name: String,
             steps: Vec<BuildStep>,
         },

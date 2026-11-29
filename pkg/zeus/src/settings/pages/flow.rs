@@ -2,20 +2,25 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::prelude::*;
-use gpui::{App, Context, Entity, IntoElement, PathPromptOptions, Render, Subscription, Window, div, px, rems};
+use gpui::{Anchor, App, Context, Entity, IntoElement, PathPromptOptions, Render, Subscription, Window, div, px, rems};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _,
     button::ButtonVariants as _,
     input::{Input, InputEvent, InputState},
+    popover::Popover,
 };
 use tokio::{
     runtime::Handle,
     sync::{oneshot, watch},
 };
 
+use crate::components::{layout, project_store::ProjectStore};
 use aves::bus::BusRpcContext;
 use aves::config::{ConfigError, SaveConfigSectionInput, dispatch_save_config_section};
 use aves::flow::FlowSettings;
+use hades::app::YachBackend;
+use hades::project::{ProjectSudoService, SetBuildLogDirInput};
+use hades::ticket::DEFAULT_BUILD_LOG_DIR;
 
 use crate::settings::edit::{
     ApplyBehavior, CommitTrigger, EditFeedback, EditSnapshot, LiveEditController, SaveFuture, read_section,
@@ -608,10 +613,17 @@ struct FlowArea {
     completed: Entity<RetentionField>,
     discarded: Entity<RetentionField>,
     folder: Entity<ExecutionFolderField>,
+    logs: Entity<BuildLogField>,
 }
 
 impl FlowArea {
-    fn new(runtime: &Handle, context: BusRpcContext, data_dir: &Path, cx: &mut Context<Self>) -> Self {
+    fn new(
+        runtime: &Handle,
+        context: BusRpcContext,
+        data_dir: &Path,
+        application: &YachBackend,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let context = Arc::new(context);
         let completed = cx.new(|cx| RetentionField::new(Retention::Completed, runtime, Arc::clone(&context), cx));
         let discarded = cx.new(|cx| RetentionField::new(Retention::Discarded, runtime, Arc::clone(&context), cx));
@@ -620,6 +632,15 @@ impl FlowArea {
             completed,
             discarded,
             folder,
+            logs: cx.new(|cx| BuildLogField {
+                runtime: runtime.clone(),
+                service: application.project_sudo_service(),
+                project: None,
+                input: None,
+                saving: false,
+                feedback: None,
+                _projects: ProjectStore::global(cx).map(|store| cx.observe(&store, |_, _, cx| cx.notify())),
+            }),
         }
     }
 }
@@ -632,13 +653,200 @@ impl Render for FlowArea {
             .flex_col()
             .gap(px(24.0))
             .child(self.folder.clone())
+            .child(self.logs.clone())
             .child(self.completed.clone())
             .child(self.discarded.clone())
     }
 }
 
 /// Creates a Tickets area that reads and saves the owners' typed Config sections.
-pub(super) fn view(cx: &mut App, runtime: &Handle, context: BusRpcContext, data_dir: &Path) -> AreaView {
-    cx.new(|cx| FlowArea::new(runtime, context, data_dir, cx))
+pub(super) fn view(
+    cx: &mut App,
+    runtime: &Handle,
+    context: BusRpcContext,
+    data_dir: &Path,
+    application: &YachBackend,
+) -> AreaView {
+    cx.new(|cx| FlowArea::new(runtime, context, data_dir, application, cx))
         .into()
+}
+
+struct BuildLogField {
+    runtime: Handle,
+    service: Arc<dyn ProjectSudoService>,
+    project: Option<String>,
+    input: Option<Entity<InputState>>,
+    saving: bool,
+    feedback: Option<&'static str>,
+    _projects: Option<Subscription>,
+}
+
+impl BuildLogField {
+    fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.input.clone() else {
+            return;
+        };
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(labels::EXECUTION_FOLDER_CHOOSE.into()),
+        });
+        cx.spawn_in(window, async move |view, window| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = view.update_in(window, |view, window, cx| {
+                if view.saving || view.input.as_ref() != Some(&input) {
+                    return;
+                }
+                input.update(cx, |input, cx| {
+                    input.set_value(path.to_string_lossy().into_owned(), window, cx)
+                });
+                view.save(false, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn save(&mut self, clear: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(project_id), Some(input)) = (&self.project, &self.input) else {
+            return;
+        };
+        if self.saving {
+            return;
+        }
+        let value = if clear {
+            String::new()
+        } else {
+            input.read(cx).value().trim().to_owned()
+        };
+        let request = SetBuildLogDirInput {
+            project_id: project_id.clone(),
+            log_dir: (!value.is_empty()).then(|| value.clone()),
+        };
+        let service = self.service.clone();
+        let save = self
+            .runtime
+            .spawn(async move { service.set_build_log_dir(request).await });
+        self.saving = true;
+        self.feedback = None;
+        cx.spawn_in(window, async move |view, window| {
+            let saved = save.await.is_ok_and(|result| result.is_ok());
+            let _ = view.update_in(window, |view, window, cx| {
+                view.saving = false;
+                view.feedback = Some(if saved {
+                    labels::BUILD_LOG_SAVED
+                } else {
+                    labels::BUILD_LOG_SAVE_FAILED
+                });
+                if saved
+                    && clear
+                    && let Some(input) = &view.input
+                {
+                    input.update(cx, |input, cx| input.set_value(value, window, cx));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+impl Render for BuildLogField {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let projects = ProjectStore::global(cx)
+            .and_then(|store| store.read(cx).projects().cloned())
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        let selected = projects
+            .iter()
+            .find(|project| Some(&project.id) == self.project.as_ref());
+        let view = cx.weak_entity();
+        let picker = Popover::new("settings-build-log-project")
+            .anchor(Anchor::TopLeft)
+            .trigger(
+                Button::new("settings-build-log-choose")
+                    .outline()
+                    .disabled(self.saving || projects.is_empty())
+                    .label(
+                        selected
+                            .map_or(labels::BUILD_LOG_PROJECT, |project| project.name.as_str())
+                            .to_owned(),
+                    ),
+            )
+            .content(move |_, _, cx| {
+                let popup = cx.weak_entity();
+                div()
+                    .flex()
+                    .flex_col()
+                    .children(projects.iter().enumerate().map(|(index, project)| {
+                        let (id, path) = (project.id.clone(), project.build_log_dir.clone().unwrap_or_default());
+                        let (view, popup) = (view.clone(), popup.clone());
+                        layout::menu_item(("settings-build-log-project-item", index), project.name.clone()).on_click(
+                            move |_, window, cx| {
+                                let _ = popup.update(cx, |state, cx| state.dismiss(window, cx));
+                                let _ = view.update(cx, |view, cx| {
+                                    view.project = Some(id.clone());
+                                    view.feedback = None;
+                                    view.input = Some(cx.new(|cx| {
+                                        let mut state = InputState::new(window, cx).placeholder(DEFAULT_BUILD_LOG_DIR);
+                                        state.set_value(path.clone(), window, cx);
+                                        state
+                                    }));
+                                    cx.notify();
+                                });
+                            },
+                        )
+                    }))
+            });
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(labels::BUILD_LOG_FOLDER)
+            .child(hint(labels::BUILD_LOG_HINT, cx))
+            .child(div().flex().child(picker))
+            .children(
+                self.input
+                    .as_ref()
+                    .filter(|_| self.project.is_some())
+                    .map(|input| {
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(Input::new(input).disabled(self.saving)),
+                            )
+                            .child(
+                                Button::new("settings-build-log-choose-folder")
+                                    .label(labels::EXECUTION_FOLDER_CHOOSE)
+                                    .outline()
+                                    .disabled(self.saving)
+                                    .on_click(cx.listener(|view, _, window, cx| view.choose_folder(window, cx))),
+                            )
+                            .child(
+                                Button::new("settings-build-log-save")
+                                    .label(labels::BUILD_LOG_SAVE)
+                                    .outline()
+                                    .disabled(self.saving)
+                                    .on_click(cx.listener(|view, _, window, cx| view.save(false, window, cx))),
+                            )
+                            .child(
+                                Button::new("settings-build-log-default")
+                                    .label(labels::EXECUTION_FOLDER_DEFAULT)
+                                    .outline()
+                                    .disabled(self.saving)
+                                    .on_click(cx.listener(|view, _, window, cx| view.save(true, window, cx))),
+                            )
+                    }),
+            )
+            .children(self.feedback.map(|message| hint(message, cx)))
+    }
 }

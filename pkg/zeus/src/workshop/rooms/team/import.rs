@@ -149,6 +149,7 @@ pub(super) fn open(page: &mut WorkshopPage, window: &mut Window, cx: &mut Contex
                 name: id.clone(),
                 job_title: None,
                 customized: false,
+                tokens: None,
             });
             let segment = match kind {
                 EntryKind::Agent => TeamSegment::Agents,
@@ -334,6 +335,7 @@ impl IntakeDialog {
                             name: id.clone(),
                             job_title: None,
                             customized: false,
+                            tokens: None,
                         });
                     }
                     dialog.written = Some(Written {

@@ -35,10 +35,6 @@ pub enum RoomBillEvidence {
         #[schemars(with = "String")]
         execution_id: FlowExecutionId,
     },
-    Publication {
-        ticket_id: TicketId,
-        operation_id: Uuid,
-    },
     Terrain {
         project_id: String,
         ticket_id: TicketId,
@@ -52,7 +48,6 @@ impl RoomBillEvidence {
         match self {
             Self::Stages { .. } => WorkshopRoom::Stages,
             Self::Tasks { .. } => WorkshopRoom::Tasks,
-            Self::Publication { .. } => WorkshopRoom::Publication,
             Self::Terrain { .. } => WorkshopRoom::Terrain,
         }
     }

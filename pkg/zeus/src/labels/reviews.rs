@@ -3,14 +3,11 @@
 use chrono::{DateTime, Utc};
 use chrono_humanize::HumanTime;
 
-pub(crate) const TAB_TITLE: &str = "Reviews";
 pub(crate) const RAIL_TITLE: &str = "Reviews";
 pub(crate) const RAIL_BUTTON: &str = "Reviews";
 pub(crate) const REVIEWS: &str = "Reviews";
 pub(crate) const META_SEPARATOR: &str = " · ";
-pub(crate) const NO_REVIEWS: &str = "No reviews on this ticket.";
-pub(crate) const NO_PHASE_REVIEWS: &str = "No reviews in this phase.";
-pub(crate) const TICKET_HISTORY: &str = "Ticket-wide history";
+pub(crate) const NO_PHASE_REVIEWS: &str = "No reviews for this flow.";
 pub(crate) const PROPOSED_TASKS: &str = "Proposed tasks";
 pub(crate) const RESOLVED: &str = "Resolved";
 pub(crate) const VERIFIED: &str = "Verified";
@@ -32,11 +29,7 @@ pub(crate) const PHASE_DEFAULT_SCHEMA: &str = "Use phase default";
 pub(crate) const REVIEW_SCHEMAS_FAILED: &str = "Review schemas could not be loaded.";
 pub(crate) const REVIEW_CREATE_FAILED: &str = "The review could not be created.";
 
-pub(crate) fn phase_group(number: u32) -> String {
-    format!("Phase {number}")
-}
 pub(crate) const NO_FINDINGS_YET: &str = "No findings yet.";
-pub(crate) const NO_FINDINGS: &str = "No findings";
 pub(crate) const FINDINGS: &str = "Findings";
 
 pub(crate) const FIX: &str = "Fix";
@@ -105,7 +98,6 @@ pub(crate) const FULL_REQUEST: &str = "Full request";
 pub(crate) const TASKS: &str = "Tasks";
 pub(crate) const WORKBOOKS: &str = "Workbooks";
 pub(crate) const CHILD_REVIEWS: &str = "Child reviews";
-pub(crate) const SOURCE_REVIEWS: &str = "Source reviews";
 pub(crate) const GLOBAL_WORKBOOK: &str = "Global";
 pub(crate) const PROJECT_WORKBOOK: &str = "Project";
 pub(crate) const TICKET_WORKBOOK: &str = "Ticket";

@@ -116,6 +116,7 @@ impl EffectiveBindingProvider {
 
 /// Installs command actions and refreshes bindings when typed Config changes.
 pub(crate) fn init(cx: &mut App, mut updates: watch::Receiver<KeybindingOverridesSettings>) {
+    crate::dashboard::Dashboard::bind_report_menu_keys(cx);
     let mut current = EffectiveBindingProvider::from_settings(&updates.borrow_and_update());
     install_bindings(cx, &current);
     cx.set_global(current.clone());

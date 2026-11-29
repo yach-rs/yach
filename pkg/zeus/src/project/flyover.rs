@@ -1,15 +1,13 @@
 //! The project panel: what needs you in one project, at a glance. It lists the tickets that need you and the
-//! ones in flight, the project folder's checked-out branch and this machine, and the next routine, then offers
+//! ones in flight, the project folder's checked-out branch, and the next routine, then offers
 //! Open project and New ticket. Everything else is one click away on the project page.
 
-use aves::machine::MachineStatus;
 use gpui::{
-    App, Context, Div, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    App, Context, Div, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, button::ButtonVariants as _};
 
-use crate::components::machine_row;
 use crate::components::marks::ticket_mark_state;
 use crate::components::masthead::next_task;
 use crate::components::rail::{RailRow, rail_empty, rail_section};
@@ -39,9 +37,6 @@ pub(crate) enum ProjectFlyoverEvent {
 pub(crate) struct ProjectFlyover {
     project_id: ProjectId,
     domains: DomainServices,
-    /// This machine, from the last successful read; absence shows nothing rather than offline.
-    machine: Option<MachineStatus>,
-    generation: u64,
     /// Rendered inside a page's sidebar, whose header carries the title and close.
     docked: bool,
     focus: FocusHandle,
@@ -54,17 +49,13 @@ impl ProjectFlyover {
     pub(crate) fn new(project_id: ProjectId, domains: DomainServices, cx: &mut Context<Self>) -> Self {
         // The panel follows its own project's unit of the store: tickets, order and context.
         let watch = ProjectStore::watch_project(&project_id.0, cx, |_: &mut Self, cx| cx.notify());
-        let mut view = Self {
+        Self {
             project_id,
             domains,
-            machine: None,
-            generation: 0,
             docked: false,
             focus: cx.focus_handle(),
             _watch: watch,
-        };
-        view.refresh(cx);
-        view
+        }
     }
 
     pub(crate) fn project_id(&self) -> &ProjectId {
@@ -91,27 +82,6 @@ impl ProjectFlyover {
     pub(crate) fn dock(&mut self, cx: &mut Context<Self>) {
         self.docked = true;
         cx.notify();
-    }
-
-    /// Reads this machine's status; everything else comes from the store as it changes.
-    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.generation = self.generation.wrapping_add(1);
-        let generation = self.generation;
-        let domains = self.domains.clone();
-        let task = self
-            .domains
-            .runtime
-            .spawn(async move { machine_row::read_machine_facts(&domains).await.0 });
-        cx.spawn(async move |weak, cx| {
-            let machine = task.await.ok().flatten();
-            let _ = weak.update(cx, |view, cx| {
-                if view.generation == generation {
-                    view.machine = machine;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
     }
 
     /// The project's active tickets in its saved order.
@@ -164,8 +134,16 @@ impl ProjectFlyover {
             .partition(|view| matches!(view.current_fact.kind, CurrentFactKind::DecisionDue));
         let mut index = 0;
         for (title, empty, views) in [
-            (dashboard_labels::NEEDS_YOU, dashboard_labels::NEEDS_YOU_EMPTY, needs_you),
-            (dashboard_labels::IN_FLIGHT, dashboard_labels::IN_FLIGHT_EMPTY, in_flight),
+            (
+                dashboard_labels::NEEDS_YOU,
+                dashboard_labels::NEEDS_YOU_EMPTY,
+                needs_you,
+            ),
+            (
+                dashboard_labels::IN_FLIGHT,
+                dashboard_labels::IN_FLIGHT_EMPTY,
+                in_flight,
+            ),
         ] {
             body = body.child(rail_section(title, cx));
             if views.is_empty() {
@@ -179,7 +157,7 @@ impl ProjectFlyover {
         body
     }
 
-    /// The project folder: its checked-out branch with any uncommitted changes, then this machine.
+    /// The project folder: its checked-out branch with any uncommitted changes.
     fn folder(&self, cx: &mut Context<Self>) -> Div {
         let mut body = div()
             .flex()
@@ -210,21 +188,6 @@ impl ProjectFlyover {
                 );
             }
         }
-        if let Some(status) = &self.machine {
-            body = body.child(
-                RailRow::new("project-panel-machine", status.inventory.local.name.clone())
-                    .mark(machine_row::reachability_mark(status))
-                    .meta(
-                        [
-                            project_view::HERE,
-                            " · ",
-                            machine_row::reachability(status),
-                        ]
-                        .concat(),
-                    )
-                    .render(cx),
-            );
-        }
         body
     }
 
@@ -236,7 +199,12 @@ impl ProjectFlyover {
             .child(rail_section(dashboard_labels::NEXT_ROUTINE, cx));
         match self.domains.store.canvas_context(&self.project_id.0) {
             Some(Ok(context)) if context.tasks.is_empty() => body.child(rail_empty(project_view::NO_ROUTINES, cx)),
-            Some(Ok(context)) => body.child(div().py_2().text_size(px(13.0)).child(next_task(Some(context.tasks.as_slice()), cx))),
+            Some(Ok(context)) => body.child(
+                div()
+                    .py_2()
+                    .text_size(px(13.0))
+                    .child(next_task(Some(context.tasks.as_slice()), cx)),
+            ),
             _ => body.child(rail_empty(project_view::LOADING_ROUTINES, cx)),
         }
     }
@@ -286,9 +254,7 @@ impl Render for ProjectFlyover {
                 .child(body)
                 .child(self.actions(cx));
         }
-        let width = (window.bounds().size.width.as_f32() * 0.4)
-            .clamp(480.0, 640.0)
-            .min(window.bounds().size.width.as_f32() * 0.92);
+        let width = crate::components::layout::flyover_width(window);
         div()
             .absolute()
             .size_full()
@@ -323,7 +289,13 @@ impl Render for ProjectFlyover {
                             .pb_3()
                             .border_b_1()
                             .border_color(cx.theme().border)
-                            .child(div().flex_1().min_w_0().truncate().child(theme::section_heading(self.title())))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(theme::section_heading(self.title())),
+                            )
                             .child(
                                 Button::new("project-flyover-close")
                                     .icon(IconName::Close)

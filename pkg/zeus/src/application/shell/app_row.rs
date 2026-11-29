@@ -19,10 +19,8 @@ pub(crate) const APP_ROW_HEIGHT: f32 = 35.0;
 const MONITOR_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg>"#;
 // Lucide message-circle, supplied by gpui-kit-assets but not in its default icon set.
 const CHAT_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719"/></svg>"#;
-const BOT_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>"#;
 const TERMINAL_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/></svg>"#;
 const WRENCH_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>"#;
-const REPORTS_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3v17h17"/><path d="M8 16v-4M12 16V7M16 16v-6M20 16V5"/></svg>"#;
 // Lucide search: the command palette.
 const COMMAND_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></svg>"#;
 // Lucide keyboard.
@@ -35,31 +33,20 @@ const SETTINGS_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox
 pub(crate) enum WorkspaceChoice {
     Machine,
     Chat,
-    Agents,
     Terminal,
     Workshop,
-    Reports,
 }
 
 impl WorkspaceChoice {
     /// The switcher's buttons, in order.
-    const SWITCHER: [Self; 6] = [
-        Self::Machine,
-        Self::Chat,
-        Self::Terminal,
-        Self::Workshop,
-        Self::Agents,
-        Self::Reports,
-    ];
+    const SWITCHER: [Self; 4] = [Self::Machine, Self::Chat, Self::Terminal, Self::Workshop];
 
     fn id(self) -> &'static str {
         match self {
             Self::Machine => "workspace-machine",
             Self::Chat => "workspace-chat",
-            Self::Agents => "workspace-agents",
             Self::Terminal => "workspace-terminal",
             Self::Workshop => "workspace-workshop",
-            Self::Reports => "workspace-reports",
         }
     }
 
@@ -67,10 +54,8 @@ impl WorkspaceChoice {
         match self {
             Self::Machine => labels::MACHINE,
             Self::Chat => labels::CHAT,
-            Self::Agents => labels::AGENTS,
             Self::Terminal => labels::TERMINAL,
             Self::Workshop => labels::WORKSHOP,
-            Self::Reports => labels::REPORTS,
         }
     }
 
@@ -78,10 +63,8 @@ impl WorkspaceChoice {
         match self {
             Self::Machine => labels::SELECT_MACHINE,
             Self::Chat => labels::SELECT_CHAT,
-            Self::Agents => labels::SELECT_AGENTS,
             Self::Terminal => labels::SELECT_TERMINAL,
             Self::Workshop => labels::SELECT_WORKSHOP,
-            Self::Reports => labels::SELECT_REPORTS,
         }
     }
 
@@ -89,10 +72,8 @@ impl WorkspaceChoice {
         let data = match self {
             Self::Machine => MONITOR_ICON,
             Self::Chat => CHAT_ICON,
-            Self::Agents => BOT_ICON,
             Self::Terminal => TERMINAL_ICON,
             Self::Workshop => WRENCH_ICON,
-            Self::Reports => REPORTS_ICON,
         };
         Icon::default().data(data)
     }
@@ -106,10 +87,9 @@ impl YachUserInterface {
     /// Switches to a workspace from the app row.
     pub(crate) fn select_workspace_choice(&mut self, choice: WorkspaceChoice, cx: &mut Context<Self>) {
         match choice {
-            WorkspaceChoice::Machine | WorkspaceChoice::Agents => self.select_project_collection(choice, cx),
+            WorkspaceChoice::Machine => self.select_project_collection(choice, cx),
             WorkspaceChoice::Chat => self.select_chat(cx),
             WorkspaceChoice::Terminal => self.select_terminal(cx),
-            WorkspaceChoice::Reports => self.select_reports(cx),
             WorkspaceChoice::Workshop => self.select_workshop(cx),
         }
         cx.notify();

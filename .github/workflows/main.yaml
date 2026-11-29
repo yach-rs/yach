@@ -21,7 +21,7 @@ jobs:
       - name: Install native dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes libfontconfig1-dev libxkbcommon-x11-dev
+          sudo apt-get install --yes libfontconfig1-dev libxkbcommon-x11-dev libudev-dev
 
       - name: Setup Rust
         uses: actions-rust-lang/setup-rust-toolchain@v1

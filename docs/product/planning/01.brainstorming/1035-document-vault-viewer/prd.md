@@ -1,5 +1,5 @@
 ---
-title: 1033 Document and Vault Viewer
+title: 1035 Document and Vault Viewer
 description: Improve the experience of viewing documents and vaults in Yach.
 updated: 2026-11-28
 ---

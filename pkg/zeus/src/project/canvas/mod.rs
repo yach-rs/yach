@@ -4,7 +4,6 @@ mod blocks;
 mod diagram;
 mod errors;
 pub(crate) mod host;
-mod markdown;
 mod render;
 mod session_block;
 

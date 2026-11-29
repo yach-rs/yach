@@ -9,7 +9,8 @@ use corv::{DiscussError, DiscussSessionId, DiscussSubagentRecord};
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, FollowMode, ImageSource,
     InteractiveElement as _, IntoElement, ListAlignment, ListOffset, ListState, ParentElement as _, Pixels, Render,
-    SharedUri, StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Window, div, list, px,
+    RenderImage, SharedUri, StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Window, div, list,
+    px,
 };
 use gpui_kit::base::text::TextView;
 use gpui_kit::component::{
@@ -43,12 +44,15 @@ use {
     crate::chat::view_model::is_safe_image_source,
     crate::chat::view_model::turn_plain_text,
     crate::components::Button,
-    crate::components::markdown::{code_block_markdown, link_activates, open_web_link, styled, text_view},
+    crate::components::markdown::{
+        MarkdownState, code_block_markdown, link_activates, open_web_link, styled_with_diagram_expansion, text_view,
+    },
     crate::components::rail::scroll_link,
     crate::labels::chat as labels,
     crate::settings::store::AssistantDisplayPreference,
     crate::settings::store::AssistantReadingSettings,
 };
+
 
 // Phosphor Icons 2.1.1: assets/regular/brain.svg.
 pub(super) const PHOSPHOR_BRAIN_SVG: &[u8] = br##"<!--
@@ -153,6 +157,10 @@ pub(crate) enum TranscriptExpansion {
         session: DiscussSessionId,
         source: String,
         alt: String,
+    },
+    Diagram {
+        session: DiscussSessionId,
+        image: Arc<RenderImage>,
     },
 }
 
@@ -1101,7 +1109,22 @@ pub(super) fn markdown_view(
                 })
         }
     });
-    styled(with_code_sample_headers(view, settings), settings)
+    let on_diagram = Arc::clone(on_action);
+    styled_with_diagram_expansion(
+        with_code_sample_headers(view, settings),
+        settings,
+        Some(Arc::new(move |image, cx| {
+            on_diagram(TranscriptUiAction::Expand(TranscriptExpansion::Diagram { session, image }), cx);
+        })),
+        markdown_state(&turn.lifecycle),
+    )
+}
+
+fn markdown_state(lifecycle: &TurnLifecycle) -> MarkdownState {
+    match lifecycle {
+        TurnLifecycle::Streaming => MarkdownState::Streaming,
+        TurnLifecycle::Complete | TurnLifecycle::Stopped(_) | TurnLifecycle::Failed(_) => MarkdownState::Complete,
+    }
 }
 
 fn with_code_sample_headers(view: TextView, settings: Option<&AssistantReadingSettings>) -> TextView {
@@ -1110,6 +1133,9 @@ fn with_code_sample_headers(view: TextView, settings: Option<&AssistantReadingSe
         let markdown::mdast::Node::Code(code) = node else {
             return None;
         };
+        if code.lang.as_deref() == Some("mermaid") {
+            return None;
+        }
         let data = (
             code.lang.clone(),
             code.value.clone(),
@@ -1357,6 +1383,14 @@ pub(super) fn element_key(prefix: &str, turn: &TurnIdentity, part_index: usize) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markdown_streaming_ends_on_every_terminal_turn_lifecycle() {
+        assert_eq!(markdown_state(&TurnLifecycle::Streaming), MarkdownState::Streaming);
+        assert_eq!(markdown_state(&TurnLifecycle::Complete), MarkdownState::Complete);
+        assert_eq!(markdown_state(&TurnLifecycle::Stopped("cancelled".into())), MarkdownState::Complete);
+        assert_eq!(markdown_state(&TurnLifecycle::Failed("disconnected".into())), MarkdownState::Complete);
+    }
 
     fn turn(session: DiscussSessionId, offset: u64) -> TurnIdentity {
         TurnIdentity::Live {

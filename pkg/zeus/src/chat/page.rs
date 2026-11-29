@@ -283,7 +283,9 @@ impl SessionSurface {
         cx: &mut Context<ChatPage>,
     ) {
         let owner = match &expansion {
-            TranscriptExpansion::Table { session, .. } | TranscriptExpansion::Image { session, .. } => *session,
+            TranscriptExpansion::Table { session, .. }
+            | TranscriptExpansion::Image { session, .. }
+            | TranscriptExpansion::Diagram { session, .. } => *session,
         };
         if owner != session {
             return;
@@ -291,6 +293,7 @@ impl SessionSurface {
         let content = match expansion {
             TranscriptExpansion::Table { data, .. } => FullscreenContent::Table(data),
             TranscriptExpansion::Image { source, .. } => FullscreenContent::Image(SharedUri::from(source)),
+            TranscriptExpansion::Diagram { image, .. } => FullscreenContent::Diagram(image),
         };
         self.open_fullscreen(content, cx);
     }
@@ -1524,7 +1527,9 @@ impl ChatPage {
         let subscription = cx.subscribe(&view, move |this, _, event: &ComposerEvent, cx| match event {
             ComposerEvent::Expand(expansion) => {
                 let owner = match expansion {
-                    TranscriptExpansion::Table { session, .. } | TranscriptExpansion::Image { session, .. } => *session,
+                    TranscriptExpansion::Table { session, .. }
+                    | TranscriptExpansion::Image { session, .. }
+                    | TranscriptExpansion::Diagram { session, .. } => *session,
                 };
                 this.surface.content_expansion(owner, expansion.clone(), cx);
             }

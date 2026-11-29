@@ -1,7 +1,7 @@
 ---
 title: Chat Conversations Guide
 type: guide
-updated: 2026-11-23
+updated: 2026-11-29
 references:
   - pkg/zeus/src/chat/page/tabs.rs
   - pkg/zeus/src/chat/page/header.rs
@@ -10,6 +10,8 @@ references:
   - pkg/zeus/src/chat/composer/queue.rs
   - pkg/zeus/src/chat/composer/queue_view.rs
   - pkg/zeus/src/chat/composer/responses.rs
+  - pkg/zeus/src/chat/composer/commands.rs
+  - pkg/hades/src/utils/response_template.rs
   - pkg/zeus/src/chat/transcript.rs
   - pkg/zeus/src/chat/page/input_area.rs
   - pkg/zeus/src/settings.rs
@@ -74,8 +76,34 @@ Use close to clear your tab bar. Use remove only when you want the record gone. 
 
 - **Attach** adds images. Pasting an image also attaches it.
 - **Command** opens the command picker. Enter chooses the highlighted command.
-- **Respond** opens saved responses. Enter inserts one at the caret. The platform primary modifier with Enter sends it immediately without touching your draft.
+- **Respond** opens saved responses in the Command flyover. Enter on a response inserts it: at the caret, or in place of a typed `/query`. A response never sends by itself; press **Send** or Enter in the composer afterwards.
 - To save a message as a response, click the star on one of your own messages. It opens a save dialog.
+
+### Placeholders in responses
+
+A response can contain `{{ ticket.* }}` and `{{ project.* }}` fields. Yach fills them in from the conversation it is inserted into, at insert time. The saved response is never changed.
+
+```text
+Follow up on {{ ticket.name }} ({{ ticket.id }}) in {{ project.name }}.
+```
+
+| Field | Value |
+|---|---|
+| `ticket.id`, `ticket.name`, `ticket.projectId` | The ticket's id, stored title and project id |
+| `ticket.tags` | Tags, comma and space separated, in the order assigned |
+| `ticket.state` | `active`, `closed` or `cancelling` |
+| `ticket.currentStage` | Stage number, decimal |
+| `ticket.closedAt` | Close time as decimal Unix seconds; stays as written while the ticket is open |
+| `project.id`, `project.name` | The project's id and name |
+| `project.createdAt` | Creation time as decimal Unix seconds |
+| `project.machineKind` | `UserRepository` or `YachAgent` |
+| `project.buildLogDir` | Build log directory; stays as written when none is recorded |
+
+- A conversation linked to a ticket can resolve both `ticket.*` and `project.*`; a value the store does not hold stays as written. A project-only conversation resolves `project.*` and leaves `ticket.*` as written. A conversation with neither leaves every field as written.
+- Unknown fields, unavailable values and unterminated `{{` spans stay exactly as typed.
+- The instruction you type is never expanded, only the saved response.
+
+To set a response for a Workshop stage, open **Workshop → Phases**, open the phase set, and in an interactive step choose a saved response by name or **None**, then **Save**. The stage's first turn uses that response when it launches. There is no response picker at launch. Workshop owns the setting; see [Workshop rules](../../../pkg/zeus/src/workshop/AGENTS.md).
 
 ## Subagents and stage tasks
 

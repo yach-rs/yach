@@ -66,6 +66,9 @@ Stage tasks open from the Tasks action after Approve in the supplemental rail (`
 
 - Saved responses share the Command flyover with provider commands: commands first, then responses, one search and one selection. The flyover opens from the Command button or a leading `/`, and responses reload on each open. Enter on a response inserts its message; after a typed `/query` it replaces that text.
 - The save star appears only on user turns. Save as response emits `TranscriptUiAction::SaveResponse` and goes to the User domain's public `createSavedResponse` operation. Chat does not write the store directly.
+- Keyboard choice goes through `choose_command`, and click calls `apply_response` directly; both reach one insertion funnel, `apply_response` in `composer/responses.rs`. It renders `{{ ticket.* }}` / `{{ project.* }}` through `hades` `response_template` before inserting into the draft. Do not add a second insertion path.
+- Each composer's ticket and project context is per session: `page.rs` sets it through `set_response_context` when the composer is created and again in `refresh_composer_contexts` after `sync_ticket_links`. Never substitute another session's ticket. Context is read from the store.
+- Expansion is local to the draft. Never write an expanded response back to the saved response; the flyover keeps listing the original.
 
 ## Related
 

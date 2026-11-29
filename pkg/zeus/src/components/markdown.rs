@@ -1,7 +1,9 @@
 //! The one Markdown renderer. Every Markdown text in Yach renders as Chat renders a reply: the reading typography,
 //! its colours and the user's reading settings, so bold, links, headings and code read the same everywhere.
 
-use gpui::{AnyElement, App, ClickEvent, ElementId, IntoElement, MouseButton, SharedString, Window};
+use std::sync::Arc;
+
+use gpui::{AnyElement, App, ClickEvent, ElementId, IntoElement, MouseButton, RenderImage, SharedString, Window};
 use gpui_kit::base::text::TextView;
 use url::Url;
 
@@ -50,6 +52,29 @@ fn longest_run(source: &str, marker: char) -> usize {
 /// A Markdown view the caller has configured (its own links, images or blocks) in the shared styling: `settings`
 /// when the surface keeps its own copy of the reading settings, otherwise the user's current ones.
 pub(crate) fn styled(view: TextView, settings: Option<&AssistantReadingSettings>) -> AnyElement {
+    styled_with_diagram_expansion(view, settings, None, MarkdownState::Complete)
+}
+
+pub(crate) type DiagramExpansion = Arc<dyn Fn(Arc<RenderImage>, &mut App) + Send + Sync>;
+
+/// Whether the caller can still append content to this Markdown document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MarkdownState {
+    Streaming,
+    Complete,
+}
+
+/// Applies shared Markdown rendering and lets the host open a diagram in its fullscreen surface.
+pub(crate) fn styled_with_diagram_expansion(
+    view: TextView,
+    settings: Option<&AssistantReadingSettings>,
+    expand: Option<DiagramExpansion>,
+    state: MarkdownState,
+) -> AnyElement {
+    styled_source(super::mermaid::with_diagrams(view, settings, expand, state), settings)
+}
+
+pub(super) fn styled_source(view: TextView, settings: Option<&AssistantReadingSettings>) -> AnyElement {
     TypographyPairing::assistant_content(view, settings).into_any_element()
 }
 

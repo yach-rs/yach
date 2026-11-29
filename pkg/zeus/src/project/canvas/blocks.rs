@@ -1,9 +1,10 @@
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
 use gpui::{
-    AnyElement, App, Context, IntoElement as _, ParentElement as _, PathBuilder, Styled as _, Window, canvas, div,
-    point, prelude::FluentBuilder as _, px, relative, rems, svg,
+    AnyElement, App, Context, ImageSource, IntoElement as _, ParentElement as _, PathBuilder, Styled as _, Window,
+    canvas, div, point, prelude::FluentBuilder as _, px, relative, rems, svg,
 };
+use gpui_kit::base::text::TextView;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, accordion::Accordion};
 
@@ -16,7 +17,7 @@ use {
 };
 
 use super::{
-    diagram, markdown,
+    diagram,
     render::{CanvasEvent, CanvasHost, CanvasView},
 };
 
@@ -46,7 +47,6 @@ pub(super) struct RenderState<'a> {
     pub(super) read_only: bool,
     pub(super) accordion_state: &'a Rc<RefCell<HashMap<String, usize>>>,
     pub(super) graph_selection: &'a Rc<RefCell<HashMap<String, String>>>,
-    pub(super) mermaid: &'a super::render::SharedMermaidCache,
 }
 
 /// Render only the validated tree; interaction is forwarded to the owning shell.
@@ -67,7 +67,12 @@ pub(super) fn render_block(
             .child(section_header(text, cx))
             .into_any_element(),
         CanvasBlock::Text { text } => div().child(text).into_any_element(),
-        CanvasBlock::Markdown { text } => markdown::render_markdown(text, path, state, window, cx),
+        CanvasBlock::Markdown { text } => crate::components::markdown::styled(
+            TextView::markdown(["canvas-markdown-", &path].concat(), text)
+                .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
+                .link(|_, _| None),
+            None,
+        ),
         CanvasBlock::Graph {
             direction,
             nodes,

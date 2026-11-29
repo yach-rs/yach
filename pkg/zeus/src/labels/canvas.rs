@@ -44,42 +44,17 @@ pub(crate) const GRAPH_ROOT: &str = "Root commit";
 pub(crate) const GRAPH_BOUNDARY: &str = "Some parent commits are outside this history window.";
 
 pub(crate) const MERMAID_PENDING: &str = "Rendering diagram…";
-
-pub(crate) fn mermaid_configuration_rejected(path: &str) -> String {
-    format!("Diagram at {path}: author directives and frontmatter configuration are not supported.")
-}
-
-pub(crate) fn mermaid_parse_error(path: &str) -> String {
-    format!("Diagram at {path}: Mermaid could not be parsed.")
-}
-
-pub(crate) fn mermaid_diagram_type_rejected(path: &str) -> String {
-    format!("Diagram at {path}: only flowchart and graph diagrams are supported.")
-}
-
-pub(crate) fn mermaid_construct_rejected(path: &str) -> String {
-    format!("Diagram at {path}: author styling, clicks and external resources are not supported.")
-}
-
-pub(crate) fn mermaid_bound_exceeded(path: &str) -> String {
-    format!("Diagram at {path}: the limit is 256 nodes and 512 edges.")
-}
-
-pub(crate) fn mermaid_svg_rejected(path: &str) -> String {
-    format!("Diagram at {path}: SVG is malformed or contains an image, foreign object or external reference.")
-}
-
-pub(crate) fn mermaid_rasterization_failed(path: &str) -> String {
-    format!("Diagram at {path}: rasterization failed.")
-}
-
-pub(crate) fn mermaid_raster_oversize(path: &str) -> String {
-    format!("Diagram at {path}: the raster is too large.")
-}
-
-pub(crate) fn mermaid_raster_budget_exceeded(path: &str) -> String {
-    format!("Diagram at {path}: the retained raster budget is exhausted.")
-}
+pub(crate) const MERMAID_CONFIGURATION_REJECTED: &str = "Diagram configuration is not supported.";
+pub(crate) const MERMAID_PARSE_ERROR: &str = "Could not parse the Mermaid diagram.";
+pub(crate) const MERMAID_DIAGRAM_TYPE_REJECTED: &str = "Only flowchart and graph diagrams are supported.";
+pub(crate) const MERMAID_CONSTRUCT_REJECTED: &str = "Diagram styling, clicks and external resources are not supported.";
+pub(crate) const MERMAID_BOUND_EXCEEDED: &str = "The diagram exceeds the limit of 256 nodes or 512 edges.";
+pub(crate) const MERMAID_SVG_REJECTED: &str = "The generated diagram is malformed or contains unsupported content.";
+pub(crate) const MERMAID_RASTERIZATION_FAILED: &str = "Could not render the diagram.";
+pub(crate) const MERMAID_RASTER_OVERSIZE: &str = "The rendered diagram is too large.";
+pub(crate) const MERMAID_RASTER_BUDGET_EXCEEDED: &str = "The diagram cache is temporarily full. Showing source.";
+pub(crate) const MERMAID_RENDER_BUSY: &str = "The diagram renderer is busy. Showing source.";
+pub(crate) const MERMAID_SOURCE_TOO_LARGE: &str = "The diagram source is too large to render.";
 
 pub(crate) fn graph_node_placement(path: &str, node: &str) -> String {
     format!("Graph at {path}: node {node} does not have exactly one placement.")

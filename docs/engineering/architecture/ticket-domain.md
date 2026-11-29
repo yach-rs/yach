@@ -2,7 +2,7 @@
 title: Ticket Domain
 description: Bus domain owning the durable ordered ticket sequence, its per-run child Flow identity, stage launch, gate review dispatch, and the settle/landing chain that hands finished work to Project.
 type: architecture
-updated: 2026-11-26
+updated: 2026-11-29
 references:
   - pkg/hades/src/ticket/domain.rs
   - pkg/hades/src/ticket/handle.rs
@@ -33,6 +33,15 @@ references:
   - pkg/migrations/0073_ticket_arrangement.sql
   - pkg/migrations/0074_ticket_work_instruction.sql
   - pkg/migrations/0075_interactive_instruction_state.sql
+  - pkg/migrations/0120_interactive_initial_prompt.sql
+  - pkg/migrations/0121_delegated_instruction_state.sql
+  - pkg/hades/src/utils/response_template.rs
+  - pkg/hades/src/project/delegation/mod.rs
+  - pkg/hades/src/workshop/drafts.rs
+  - pkg/hades/src/ticket/queries/claim_stage_launch.sql
+  - pkg/hades/src/ticket/queries/set_stage_placement.sql
+  - pkg/hades/src/ticket/queries/claim_interactive_instruction.sql
+  - pkg/hades/src/ticket/queries/delegated_claim_instruction.sql
   - pkg/migrations/0086_ticket_reconciliation_briefs.sql
   - pkg/hades/src/tasks/seam.rs
   - pkg/hades/src/tasks/messages.rs
@@ -53,7 +62,7 @@ Ticket is the Yach bus domain that owns a **durable ordered sequence of stages**
 
 ## Sequence shape
 
-`SequenceDefinition` is `Stage { stage: StageDefinition }` or `Publication { child: ChildSource }`. Publications have no gate and must be the final entry. A stage's gate is a **policy selection**, `GatePolicySelection::{UserOpen, Quorum { policy_id }}` — not a node kind and not a two-value rule. `ChildSource` is `Referenced { flow_id }` | `Agent { config }` | `Interactive { config }` | `Pinned { definition, provenance }` | `Conversation { config }` (a ticket-owned Sonya conversation that never launches a child Flow; `pkg/hades/src/ticket/types.rs`). `Pinned` is how a Workshop stage link supplies its child: `compose_child` copies the pinned definition to a fresh child FlowId at revision 1 with `automatic_enabled = false` (`pkg/hades/src/ticket/compose.rs`). See [Workshop links and adoption](../concepts/workshop-links-and-adoption.md). A publication's Workshop pin is stored in `tickets.publication_pin_json` (migration `0071_publication_pins.sql`).
+`SequenceDefinition` is `Stage { stage: StageDefinition }` or `Publication { child: ChildSource }`. Publications have no gate and must be the final entry. A stage's gate is a **policy selection**, `GatePolicySelection::{UserOpen, Quorum { policy_id }}` — not a node kind and not a two-value rule. `ChildSource` is `Referenced { flow_id }` | `Pinned { definition, provenance }` | `Agent { config }` | `Interactive { config }` (`pkg/hades/src/ticket/types.rs`). `Pinned` is how a Workshop stage link supplies its child: `compose_child` copies the pinned definition to a fresh child FlowId at revision 1 with `automatic_enabled = false` (`pkg/hades/src/ticket/compose.rs`). See [Workshop links and adoption](../concepts/workshop-links-and-adoption.md). A publication's Workshop pin is stored in `tickets.publication_pin_json` (migration `0071_publication_pins.sql`).
 
 `Ticket` is a plain struct with `id`, `project_id`, `title`, `state` (Active | Cancelling { request_id } | Closed), `current_stage` cursor, ordered `Vec<TicketEntry>`, and optional `work_instruction`. Each entry carries `stage_number`, `definition`, `status: EntryStatus` (Upcoming | Running | LaunchFailed | Finished { outcome } | NeverStartedDeclined | NeverStartedCancelled), optional `child_flow_id` and `execution_id`, optional `session_id` and `session_state`, optional `launch_failure`, optional `sequence_state`, optional `reopen_reason`.
 
@@ -148,24 +157,39 @@ Readers merge on read: stored ids first in stored position, then group members a
 
 - `tickets.work_instruction` (nullable, migration `0074`) is the durable fact. `Ticket.work_instruction` is `#[serde(default)]`, so older shape snapshots decode unchanged. The shape file is never the storage.
 - `CreateTicket` and `CreateJustDoIt` carry the instruction. `CreateTicket` also honours `creation_key` dedupe. An empty instruction never launches.
-- **Eligibility** (`instruction_eligibility` in `compose.rs`) applies to configured-flow children only. Eligible shapes: a root `AgentNode`, or a root `Sequence` whose first entered child, descending through nested `Sequence`s, is an `AgentNode`. Every other shape is `Ineligible`. `Interactive` and `Conversation` children are excluded by construction and receive their instruction through the delivery paths below.
+- **Eligibility** (`instruction_eligibility` in `compose.rs`) applies to configured-flow children only. Eligible shapes: a root `AgentNode`, or a root `Sequence` whose first entered child, descending through nested `Sequence`s, is an `AgentNode`. Every other shape is `Ineligible`. `Interactive` children are excluded by construction and receive their first turn through the delivery paths below.
 - Refusals are typed: `InstructionIneligible` at create and launch, and `InstructionIneligibleAtComposition` when a mutable `Referenced` child fails the re-check.
 - **Compose injection**: `compose_child` writes the instruction into the composed child's blackboard and its `AgentNode` input binding. The authored source flow is never mutated.
 
 **Known gap (review-01 F1, declined by the user):** `SetUpcomingStages` replacements are not re-validated for instruction eligibility. `shape::replace` checks policies only, so an ineligible replacement can run on an instructed ticket. No fix is scheduled.
 
-## Conversation stages
+## Response first turn and instruction delivery
 
-`ChildSource::Conversation { config }` is a stage whose child is the ticket's Sonya conversation: a gate with no Flow, takeoff or landing. Its gate runs with `StageRunBasis::Conversation`, which carries no execution id. A conversation gate cannot use a quorum policy (`ConversationQuorum`). Conversation stages refuse remote placement (`ConversationPlacementLocalOnly`). `settle.rs` handles a running conversation entry directly. Cancelling a ticket with a running conversation stage calls `cancel_conversation`, which finishes that stage. Reconcile (`reconcile.rs`) re-drives a conversation stage only when the current stage is Running, or is an Upcoming stage after stage 1. It never auto-launches stage 1.
+For interactive stages, the first user turn is composed from an optional saved Response and the ticket's `work_instruction`. Only the Response **ID** is persisted on the stage. Local delivery stores the composed text with the session claim; delegated delivery stores it in the manifest before the executor can claim it.
 
-## Instruction delivery
+- `compose_first_turn` (`pkg/hades/src/utils/response_template.rs`, `pub(crate)`) joins the rendered Response, exactly two newlines and the verbatim instruction. A blank input does not participate; with neither, no turn is delivered. The instruction is never template-expanded.
+- `interactive_prompt` and `response_message` in `ticket/launch.rs` are the single composition and the single Response lookup, shared by local and delegated launch. The lookup reads the User domain's `listSavedResponses` and filters by ID. A missing, deleted or failed read yields no Response, so the instruction stands alone and launch is never blocked.
+- `InteractiveConfig.response_id: Option<Uuid>` is skipped when `None`, so a stage without a Response serializes exactly as legacy JSON. The stage claim (`claim_stage_launch.sql`), the remote claim (`claim_remote_stage_launch.sql`) and placement (`set_stage_placement.sql`) compare the exact serialized definition string, so existing rows keep matching.
 
-Neither child kind puts the instruction into a graph; both send it as a user turn.
+**Local interactive stages** (`start_interactive_session`, local branch):
 
-- **Interactive child** (`ChildSource::Interactive`, `deliver_interactive_instruction` in `interactive_node.rs`): the state lives in `ticket_interactive_sessions.instruction_state` (migration `0075`). The claim moves the state to `claimed`, and only the claim winner sends, once, then records `sent`. It is never resent. An uncertain send leaves the state `claimed`. `reconcile_interactive_instruction` reads the session: a complete transcript whose first user turn matches the instruction records `sent`; otherwise it records `unknown`, which needs manual recovery.
-- **Conversation child** (`ChildSource::Conversation`, the Just do it path; conversation delivery in `interactive_node.rs` around line 885): the state lives in `sonya_scope_sessions` (migration `0085`: `instruction_state`, `instruction_claim_baseline`, `instruction_claimed_text`). The claim records the last user turn position as a baseline, plus the text. While `claimed`, the text is sent again if no user turn after the baseline matches it and the transcript is complete. The conversation is therefore resent until a matching turn is seen, unlike an Interactive child. A failed send is logged and leaves the state `claimed`.
-- Just do it creates one `ChildSource::Conversation` stage (the ticket's Sonya conversation) with one `UserOpen` gate. It has no Flow, takeoff, checkpoint or landing (`create_just_do_it`).
-- **Locality**: an instruction-bearing interactive stage refuses remote placement in `setStagePlacement` and remote or delegated launch before any side effect, with `InteractiveInstructionLocalOnly`. Delegated behaviour for other tickets is unchanged. A conversation stage refuses remote placement with `ConversationPlacementLocalOnly`.
+- Each start attempt composes the turn from the current Response and instruction. `claim_interactive_instruction.sql` then stores that text in `ticket_interactive_sessions.initial_prompt` and moves `instruction_state` to `claimed`. Once the claim wins, the stored text is the frozen first turn. With no composed turn there is no claim.
+- Only the claim winner sends, after `send_new_session`. A repeated start claims nothing. An uncertain send leaves `claimed`; nothing resends.
+- `reconcile_interactive_instruction` runs on the tick. If the transcript read fails, it leaves `claimed` for a later check. Otherwise it records `sent` only when the transcript starts at position 0 and its earliest user turn equals the expected text exactly; any other result records `unknown`. The expected text is the stored `initial_prompt`, or `work_instruction` when the stored value is NULL (rows claimed before migration `0120`). Reconcile never sends.
+
+**Delegated interactive stages**:
+
+- The composed prompt is frozen into `DelegationManifest.interactive_initial_prompt` (`Option<String>`, `#[serde(default)]`) when `launch_remote` first creates the delegation record. A retry that finds the record reuses the frozen value (`select_prompt`), including a frozen absence. Before a record exists nothing is frozen, so a later Response edit or deletion cannot change a frozen payload. The field takes part in `PartialEq`, and `validate_manifest` refuses a prompt on a `WorkshopTrial` manifest.
+- The executor composes and renders nothing. It claims `delegated_sessions.instruction_state` with `delegated_claim_instruction.sql` (state only, from NULL or `ready`), then sends the frozen text. A restart that re-runs the branch claims nothing.
+- `reconcile_delegated_instruction` runs from the delegated branch of `tick_interactive_session`. It applies the same rule against the frozen text: a failed transcript read leaves `claimed`; otherwise `sent` requires a transcript whose first recorded position is 0 and whose earliest user turn exactly matches the frozen text. The first user turn need not itself be at position 0. Anything else records `unknown`. It never resends.
+- Delivery is at most once from the claim winner, but a crash or an uncertain send can leave a stage `claimed` or `unknown`. This section does not promise a complete transcript or exactly-once delivery under failures.
+- Migrations: `0120` adds nullable `ticket_interactive_sessions.initial_prompt`; `0121` adds nullable `delegated_sessions.instruction_state` (`ready`, `claimed`, `sent`, `unknown`).
+
+**Locality**: a user-workspace stage refuses remote placement and remote launch with `UserWorkspaceLocalOnly`. Instruction text causes no refusal.
+
+**Just do it** is a built-in Workshop stage set (`just_do_it_payload` in `pkg/hades/src/workshop/drafts.rs`): one interactive step on the default agent with `response_id: None` and a `UserOpen` gate. It is an ordinary stage, not a conversation child.
+
+Workshop steps set the Response; see the [Workshop rules](../../../pkg/zeus/src/workshop/AGENTS.md).
 
 ## Persistence summary
 

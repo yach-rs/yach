@@ -12,6 +12,7 @@ pub(crate) mod layout;
 pub(crate) mod library;
 pub(crate) mod machine_row;
 pub(crate) mod markdown;
+mod mermaid;
 pub(crate) mod marks;
 pub(crate) mod masthead;
 pub(crate) mod moment;

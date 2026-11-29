@@ -286,6 +286,18 @@ pub(crate) const INVALID_IMAGE_DATA: &str = "Image data is invalid or unavailabl
 pub(crate) const DISPATCH_PENDING: &str = "Sending message…";
 pub(crate) const NO_PICKER_MATCHES: &str = "No commands or responses match this search.";
 pub(crate) const CLOSE_FULLSCREEN: &str = "Close full-screen view";
+pub(crate) const DIAGRAM_ZOOM_OUT: &str = "Zoom out";
+pub(crate) const DIAGRAM_ZOOM_IN: &str = "Zoom in";
+pub(crate) const DIAGRAM_FIT: &str = "Fit / reset";
+pub(crate) const DIAGRAM_ZOOM_OUT_HINT: &str = "Zoom out (−)";
+pub(crate) const DIAGRAM_ZOOM_IN_HINT: &str = "Zoom in (+)";
+pub(crate) const DIAGRAM_FIT_HINT: &str = "Fit diagram and reset pan (0)";
+pub(crate) const DIAGRAM_PAN_HINT: &str = "Drag or scroll to pan; arrow keys pan, + and − zoom, 0 resets. Nodes are fixed in this raster view.";
+
+/// Zoom relative to the viewer's fit-to-window scale.
+pub(crate) fn diagram_zoom(zoom: f32) -> String {
+    format!("{:.0}% of fit", zoom * 100.0)
+}
 pub(crate) const UNAVAILABLE_IMAGE: &str = "This image source is unsupported or unavailable.";
 pub(crate) const IMAGE_LOADING: &str = "Loading image…";
 pub(crate) const TURN_WORKING: &str = "Working";

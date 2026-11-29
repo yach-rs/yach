@@ -10,14 +10,15 @@ use corv::DiscussSessionId;
 use data_url::{DataUrl, DataUrlError, forgiving_base64::InvalidBase64};
 use gif::{ColorOutput, DecodeOptions as GifDecodeOptions, DecodingError as GifDecodingError};
 use gpui::{
-    AnyElement, App, Asset, Context, Div, EventEmitter, FocusHandle, ImageCacheError, ImageSource, Img,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, RenderImage, SharedString,
-    SharedUri, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, img, px,
+    AnyElement, App, Asset, Bounds, Context, Div, EventEmitter, FocusHandle, ImageCacheError, ImageSource, Img,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement as _, Pixels, Point, Render, RenderImage, ScrollEvent, SharedString, SharedUri, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, img, point, px, size,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::text::{TableData, TextView};
 use gpui_kit::component::text::{InlineElement, MarkdownNode, MarkdownParseContext, MarkdownPlugin, markdown_ast};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, button::ButtonVariants as _};
 use image::{
     AnimationDecoder, DynamicImage, Frame, Frames, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits, Rgba,
     codecs::{gif::GifDecoder, webp::WebPDecoder},
@@ -38,6 +39,7 @@ use {
 pub(super) enum FullscreenContent {
     Table(TableData),
     Image(SharedUri),
+    Diagram(Arc<RenderImage>),
 }
 
 #[derive(Clone)]
@@ -797,12 +799,67 @@ pub(super) enum FullscreenEvent {
     Close,
 }
 
+const MIN_DIAGRAM_ZOOM: f32 = 0.25;
+const MAX_DIAGRAM_ZOOM: f32 = 8.0;
+const DIAGRAM_ZOOM_STEP: f32 = 1.25;
+
+/// Instance-local camera over the already-screened raster, never over Markdown source.
+struct DiagramViewport {
+    zoom: f32,
+    pan: Point<Pixels>,
+    drag: Option<Point<Pixels>>,
+}
+
+impl Default for DiagramViewport {
+    fn default() -> Self {
+        Self {
+            zoom: 1.0,
+            pan: point(px(0.0), px(0.0)),
+            drag: None,
+        }
+    }
+}
+
+impl DiagramViewport {
+    fn zoom_by(&mut self, factor: f32) {
+        let zoom = (self.zoom * factor).clamp(MIN_DIAGRAM_ZOOM, MAX_DIAGRAM_ZOOM);
+        self.pan = self.pan * (zoom / self.zoom);
+        self.pan_by(point(px(0.0), px(0.0)));
+        self.zoom = zoom;
+        self.drag = None;
+    }
+
+    fn pan_by(&mut self, delta: Point<Pixels>) {
+        // Camera limits do not affect the raster allocation or trigger another layout.
+        self.pan.x = px(f32::from(self.pan.x + delta.x).clamp(-32_768.0, 32_768.0));
+        self.pan.y = px(f32::from(self.pan.y + delta.y).clamp(-32_768.0, 32_768.0));
+    }
+
+    fn image_bounds(&self, viewport: Bounds<Pixels>, image: &RenderImage) -> Bounds<Pixels> {
+        let natural = image.size(0);
+        let width = (natural.width.0 as f32).max(1.0);
+        let height = (natural.height.0 as f32).max(1.0);
+        let fit = (f32::from(viewport.size.width) / width).min(f32::from(viewport.size.height) / height);
+        let scaled = size(px(width * fit * self.zoom), px(height * fit * self.zoom));
+        Bounds::new(
+            viewport.origin
+                + point(
+                    (viewport.size.width - scaled.width) / 2.0,
+                    (viewport.size.height - scaled.height) / 2.0,
+                )
+                + self.pan,
+            scaled,
+        )
+    }
+}
+
 /// Retained full-window presentation; closing requests return to the owner,
 /// which retains and restores the chat page and its focus target.
 pub(super) struct FullscreenView {
     content: FullscreenContent,
     focus_handle: FocusHandle,
     focus_on_first_render: bool,
+    diagram: DiagramViewport,
 }
 
 impl FullscreenView {
@@ -811,6 +868,7 @@ impl FullscreenView {
             content,
             focus_handle: cx.focus_handle(),
             focus_on_first_render: true,
+            diagram: DiagramViewport::default(),
         }
     }
 
@@ -818,10 +876,130 @@ impl FullscreenView {
         cx.emit(FullscreenEvent::Close);
     }
 
-    fn render_content(&self) -> AnyElement {
+    /// Keyboard camera controls stay inside this viewer and leave Tab to native Kit controls.
+    fn diagram_key(&mut self, key: &str) -> bool {
+        if !matches!(self.content, FullscreenContent::Diagram(_)) {
+            return false;
+        }
+        match key {
+            "+" | "=" => self.diagram.zoom_by(DIAGRAM_ZOOM_STEP),
+            "-" => self.diagram.zoom_by(1.0 / DIAGRAM_ZOOM_STEP),
+            "0" => self.diagram = DiagramViewport::default(),
+            "left" => self.diagram.pan_by(point(px(-40.0), px(0.0))),
+            "right" => self.diagram.pan_by(point(px(40.0), px(0.0))),
+            "up" => self.diagram.pan_by(point(px(0.0), px(-40.0))),
+            "down" => self.diagram.pan_by(point(px(0.0), px(40.0))),
+            _ => return false,
+        }
+        true
+    }
+
+    fn diagram_controls(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                Button::new("chat-diagram-zoom-out")
+                    .label(labels::DIAGRAM_ZOOM_OUT)
+                    .tooltip(labels::DIAGRAM_ZOOM_OUT_HINT)
+                    .disabled(self.diagram.zoom <= MIN_DIAGRAM_ZOOM)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.diagram.zoom_by(1.0 / DIAGRAM_ZOOM_STEP);
+                        cx.notify();
+                    })),
+            )
+            .child(labels::diagram_zoom(self.diagram.zoom))
+            .child(
+                Button::new("chat-diagram-zoom-in")
+                    .label(labels::DIAGRAM_ZOOM_IN)
+                    .tooltip(labels::DIAGRAM_ZOOM_IN_HINT)
+                    .disabled(self.diagram.zoom >= MAX_DIAGRAM_ZOOM)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.diagram.zoom_by(DIAGRAM_ZOOM_STEP);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("chat-diagram-fit")
+                    .label(labels::DIAGRAM_FIT)
+                    .tooltip(labels::DIAGRAM_FIT_HINT)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.diagram = DiagramViewport::default();
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn render_diagram(&self, image: Arc<RenderImage>, cx: &mut Context<Self>) -> AnyElement {
+        let zoom = self.diagram.zoom;
+        let pan = self.diagram.pan;
+        let paint_image = Arc::clone(&image);
+        let drawing = canvas(
+            move |bounds, _, _| DiagramViewport { zoom, pan, drag: None }.image_bounds(bounds, &image),
+            move |bounds, image_bounds, window, _| {
+                if let Err(error) = window.paint_image(
+                    bounds, image_bounds, Default::default(), Arc::clone(&paint_image), 0, false,
+                ) {
+                    tracing::debug!(%error, "Could not paint fullscreen diagram");
+                }
+            },
+        )
+        .size_full();
+        div()
+            .id("chat-diagram-viewport")
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .cursor_grab()
+            .aria_label(labels::DIAGRAM_PAN_HINT)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.focus_handle.focus(window, cx);
+                    this.diagram.drag = Some(event.position);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if !event.dragging() {
+                    this.diagram.drag = None;
+                    return;
+                }
+                if let Some(previous) = this.diagram.drag {
+                    this.diagram.drag = Some(event.position);
+                    this.diagram.pan_by(event.position - previous);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| this.diagram.drag = None),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| this.diagram.drag = None),
+            )
+            .on_scroll_wheel(cx.listener(|this, event: &ScrollEvent, window, cx| {
+                let vertical = event.delta.pixel_delta(window.line_height()).y;
+                if vertical == px(0.0) {
+                    return;
+                }
+                let steps = (f32::from(vertical) / f32::from(window.line_height())).clamp(-3.0, 3.0);
+                this.diagram.zoom_by(DIAGRAM_ZOOM_STEP.powf(steps));
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .child(drawing)
+            .into_any_element()
+    }
+
+    fn render_content(&self, cx: &mut Context<Self>) -> AnyElement {
         match &self.content {
             FullscreenContent::Table(table) => render_table(table),
             FullscreenContent::Image(uri) => safe_image_asset(uri.clone()).into_any_element(),
+            FullscreenContent::Diagram(image) => self.render_diagram(Arc::clone(image), cx),
         }
     }
 }
@@ -845,14 +1023,29 @@ impl Render for FullscreenView {
                 if event.keystroke.key == "escape" {
                     this.close(cx);
                     cx.stop_propagation();
+                } else if !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.alt
+                    && !event.keystroke.modifiers.platform
+                    && this.diagram_key(&event.keystroke.key)
+                {
+                    cx.notify();
+                    cx.stop_propagation();
                 }
             }))
             .child(
-                div().w_full().flex().justify_end().child(
-                    Button::new("chat-fullscreen-close")
-                        .label(labels::CLOSE_FULLSCREEN)
-                        .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
-                ),
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .children(matches!(self.content, FullscreenContent::Diagram(_)).then(|| self.diagram_controls(cx)))
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("chat-fullscreen-close")
+                            .label(labels::CLOSE_FULLSCREEN)
+                            .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+                    ),
             )
             .child(
                 div()
@@ -860,8 +1053,14 @@ impl Render for FullscreenView {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .child(self.render_content()),
+                    .child(self.render_content(cx)),
             )
+            .children(matches!(self.content, FullscreenContent::Diagram(_)).then(|| {
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(labels::DIAGRAM_PAN_HINT)
+            }))
     }
 }
 

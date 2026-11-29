@@ -256,7 +256,19 @@ impl SessionSurface {
             let bridge = self.bridge.clone();
             let runtime = self.runtime.clone();
             let view = cx.new(|cx| RequestsView::new(bridge, runtime, Some(id), &pending, window, cx));
-            self._requests_events = Some(cx.subscribe(&view, |_, _, RequestsEvent::Acknowledged, cx| cx.notify()));
+            self._requests_events = Some(cx.subscribe_in(
+                &view,
+                window,
+                |page, _, RequestsEvent::Acknowledged { session_id, focus }, window, cx| {
+                    if page.session_id == Some(*session_id)
+                        && !page.panel_full
+                        && (focus.contains_focused(window, cx) || window.focused(cx).is_none())
+                    {
+                        page.focus_selected_composer(window, cx);
+                    }
+                    cx.notify();
+                },
+            ));
             view
         };
         self.requests = Some(view.clone());

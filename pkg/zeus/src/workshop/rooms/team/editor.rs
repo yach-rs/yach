@@ -481,7 +481,7 @@ pub(super) fn render(
                 library::section(
                     labels::TEAM_SYSTEM_PROMPT,
                     None::<Div>,
-                    div().flex().flex_col().children(editor),
+                    div().flex().flex_col().flex_1().min_h_0().children(editor),
                     cx,
                 )
                 .flex_1()

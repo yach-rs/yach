@@ -181,8 +181,7 @@ impl CommandPaletteOverlay {
 
     fn move_selection(&mut self, direction: i8, cx: &mut Context<Self>) {
         self.model.move_selection(direction);
-        self.scroll_handle
-            .scroll_to_top_of_item(self.model.selected_index());
+        self.scroll_handle.scroll_to_item(self.model.selected_index());
         cx.notify();
     }
 }
@@ -340,17 +339,22 @@ fn render_content(
     let muted = cx.theme().muted_foreground;
     let selected_background = cx.theme().list_active;
     let selected_border = cx.theme().list_active_border;
-    let rows = if actions.is_empty() {
-        div()
-            .p_3()
-            .text_sm()
-            .text_color(muted)
-            .child(labels::NO_MATCHING_COMMANDS)
+    // The scroll handle indexes immediate children, so each command is a viewport child.
+    let results = div()
+        .max_h(px(result_height))
+        .id("yach-command-palette-results")
+        .flex()
+        .flex_col()
+        .gap_1()
+        .overflow_y_scroll()
+        .track_scroll(scroll_handle)
+        .vertical_scrollbar(scroll_handle);
+    let results = if actions.is_empty() {
+        results.child(
+            div().p_3().text_sm().text_color(muted).child(labels::NO_MATCHING_COMMANDS),
+        )
     } else {
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
+        results
             .children(
                 actions
                     .iter()
@@ -388,6 +392,7 @@ fn render_content(
                             .rounded(px(2.0))
                             .shadow_none()
                             .role(Role::MenuItem)
+                            .flex_shrink_0()
                             .w_full()
                             .border_1()
                             .selected(Some(index) == selected_index)
@@ -400,13 +405,6 @@ fn render_content(
                     }),
             )
     };
-    let results = div()
-        .max_h(px(result_height))
-        .id("yach-command-palette-results")
-        .overflow_y_scroll()
-        .track_scroll(scroll_handle)
-        .vertical_scrollbar(scroll_handle)
-        .child(rows);
     div()
         .flex()
         .flex_col()

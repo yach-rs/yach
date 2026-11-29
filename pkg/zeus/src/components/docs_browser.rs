@@ -95,7 +95,7 @@ pub(crate) struct DocsBrowser {
     project_scoped: bool,
     title: &'static str,
     /// The tree's folded folders, by path.
-    collapsed: HashSet<String>,
+    expanded: HashSet<String>,
     _search_events: Subscription,
 }
 
@@ -129,7 +129,7 @@ impl DocsBrowser {
             switch: None,
             project_scoped: false,
             title: labels::VAULTS,
-            collapsed: HashSet::new(),
+            expanded: HashSet::new(),
             _search_events: search_events,
         }
     }
@@ -268,6 +268,7 @@ impl DocsBrowser {
 
     pub(crate) fn reset(&mut self, cx: &mut Context<Self>) {
         self.tree = DocsLoad::Loading;
+        self.expanded.clear();
         self.selected = None;
         self.document = None;
         self.inspection = None;
@@ -348,13 +349,8 @@ impl DocsBrowser {
                     .on_click(cx.listener(move |view, _, _, cx| {
                         if view.vault != choice {
                             view.vault = choice;
-                            view.tree = DocsLoad::Loading;
-                            view.document = None;
-                            view.inspection = None;
-                            view.selected = None;
-                            view.results = None;
+                            view.reset(cx);
                             cx.emit(DocsBrowserEvent::VaultSelected(choice));
-                            cx.notify();
                         }
                     })),
             );
@@ -476,15 +472,12 @@ impl DocsBrowser {
                 for entry in entries {
                     // A folded folder hides everything beneath it; search results are flat and never fold.
                     if !flat
-                        && self
-                            .collapsed
-                            .iter()
-                            .any(|folder| entry.path.starts_with(&[folder.as_str(), "/"].concat()))
+                        && entry.path.match_indices('/').any(|(index, _)| !self.expanded.contains(&entry.path[..index]))
                     {
                         continue;
                     }
                     if entry.kind == VaultKnowledgeTreeEntryKind::Directory {
-                        let folded = self.collapsed.contains(&entry.path);
+                        let folded = !self.expanded.contains(&entry.path);
                         let folder = entry.path.clone();
                         let id = gpui::ElementId::Name(["context-dir-", &entry.path].concat().into());
                         let hover = cx.theme().secondary.opacity(0.5);
@@ -503,8 +496,8 @@ impl DocsBrowser {
                                     row.cursor_pointer()
                                         .hover(move |style| style.bg(hover))
                                         .on_click(cx.listener(move |view, _, _, cx| {
-                                            if !view.collapsed.remove(&folder) {
-                                                view.collapsed.insert(folder.clone());
+                                            if !view.expanded.remove(&folder) {
+                                                view.expanded.insert(folder.clone());
                                             }
                                             cx.notify();
                                         }))

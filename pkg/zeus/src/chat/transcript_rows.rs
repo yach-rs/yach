@@ -1,16 +1,21 @@
-//! Tool and subagent rows, their status chips, and the activity layer that animates running
-//! marks without re-rendering the transcript beneath them.
+//! Tool and subagent rows, their status chips, and the transcript activity overlay.
 
-use std::{cell::RefCell, rc::Rc, sync::Arc, time::Instant};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use agent_client_protocol::v1::schema::{ToolCallStatus, ToolKind};
 use gpui::{
-    AnyElement, App, AppContext as _, AvailableSpace, Bounds, ContentMask, Context, Div, Element, ElementId, Entity,
-    GlobalElementId, InspectorElementId, InteractiveElement as _, IntoElement, LayoutId, ParentElement as _, Pixels,
-    Render, StyleRefinement, Styled as _, Window, div, prelude::FluentBuilder as _, px, size,
+    Animation, AnimationExt as _, AnyElement, App, AppContext as _, AvailableSpace, Bounds, ContentMask, Context, Div,
+    Element, ElementId, Entity, GlobalElementId, InspectorElementId, IntoElement, LayoutId, ParentElement as _, Pixels,
+    Render, StyleRefinement, Styled as _, TimedTransformation, Transformation, Window, div, prelude::FluentBuilder as _,
+    px, size, svg,
 };
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::ButtonVariants as _, spinner::Spinner};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::ButtonVariants as _};
 
 use {
     crate::application::theme::code_text, crate::chat::transcript::LUCIDE_BOT_SVG,
@@ -50,19 +55,40 @@ impl ActivityKind {
     fn render(self, id: ElementId, cx: &App) -> AnyElement {
         let theme = cx.theme();
         match self {
-            Self::Spinner => div()
-                .id(id)
-                .size(px(14.0))
-                .child(Spinner::new().color(theme.cyan))
-                .into_any_element(),
-            Self::Elapsed(start) => div()
-                .text_size(px(12.0))
-                .text_color(theme.muted_foreground)
-                .whitespace_nowrap()
-                .child(labels::reply_live_elapsed(start.map(|start| start.elapsed())))
-                .into_any_element(),
+            Self::Spinner => running_indicator(cx),
+            Self::Elapsed(start) => {
+                let clock = div()
+                    .text_size(px(12.0))
+                    .text_color(theme.muted_foreground)
+                    .whitespace_nowrap()
+                    .child(labels::reply_live_elapsed(start.map(|start| start.elapsed())));
+                if start.is_some() {
+                    clock
+                        .with_animation(
+                            id,
+                            Animation::new(Duration::from_secs(1)).repeat().with_max_fps(1.0),
+                            |clock, _| clock,
+                        )
+                        .into_any_element()
+                } else {
+                    clock.into_any_element()
+                }
+            }
         }
     }
+}
+
+/// GPUI animates this retained SVG without invalidating its view on each tick.
+fn running_indicator(cx: &App) -> AnyElement {
+    svg()
+        .path(IconName::Loader.path())
+        .size(px(14.0))
+        .text_color(cx.theme().cyan)
+        .with_timed_transformation(TimedTransformation::rotation(
+            Duration::from_millis(800),
+            Transformation::default(),
+        ))
+        .into_any_element()
 }
 
 #[derive(Clone)]
@@ -159,7 +185,7 @@ impl Element for SlotElement {
     }
 }
 
-/// Draws a transcript's running marks over its cached body; the only view their animation dirties.
+/// Draws a transcript's running marks and elapsed clock over its cached body.
 pub(super) struct ActivityLayer {
     slots: ActivitySlots,
 }
@@ -248,13 +274,12 @@ impl Element for ActivityOverlay {
     }
 }
 
-/// Keeps animation invalidation inside a fixed-size cached view; used where no activity layer
-/// draws the transcript's running marks.
+/// Draws a running mark where there is no transcript activity layer.
 struct ActivitySpinner;
 
 impl Render for ActivitySpinner {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        Spinner::new().color(cx.theme().cyan)
+        running_indicator(cx)
     }
 }
 

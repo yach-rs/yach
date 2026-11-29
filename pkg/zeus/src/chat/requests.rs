@@ -206,7 +206,10 @@ impl RequestKey {
 #[derive(Clone, Debug)]
 pub(super) enum RequestsEvent {
     /// The bridge acknowledged an explicit response and removed this canonical pending ID.
-    Acknowledged,
+    Acknowledged {
+        session_id: DiscussSessionId,
+        focus: FocusHandle,
+    },
 }
 
 enum FieldControl {
@@ -698,8 +701,9 @@ impl RequestsView {
             .map(PendingRequestCard::key)
             .collect::<HashSet<_>>();
         if let Some(session_id) = session_id {
+            // Hermes can remove the pending entry before the response task delivers its acknowledgement.
             self.cards
-                .retain(|key, _| key.session_id() != session_id || pending_keys.contains(key));
+                .retain(|key, card| key.session_id() != session_id || pending_keys.contains(key) || card.busy());
         }
         let mut order = Vec::with_capacity(pending_cards.len());
         for card in pending_cards {
@@ -984,9 +988,14 @@ impl RequestsView {
     fn finish_request(&mut self, key: RequestKey, result: Result<(), RequestFailure>, cx: &mut Context<Self>) {
         match result {
             Ok(()) => {
-                self.cards.remove(&key);
+                let card = self.cards.remove(&key);
                 self.order.retain(|candidate| candidate != &key);
-                cx.emit(RequestsEvent::Acknowledged);
+                if let Some(card) = card {
+                    cx.emit(RequestsEvent::Acknowledged {
+                        session_id: key.session_id(),
+                        focus: card.focus,
+                    });
+                }
             }
             Err(error) => {
                 if let Some(card) = self.cards.get_mut(&key) {

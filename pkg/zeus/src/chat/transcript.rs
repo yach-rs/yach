@@ -462,8 +462,7 @@ fn follows_user_text(item: &TranscriptItem, prior_user_text: bool) -> bool {
     }
 }
 
-/// One session's transcript: a cached body with an activity layer drawn over it. Running marks
-/// animate in the layer, so their per-frame redraws never re-render the transcript itself.
+/// One session's transcript: a cached body with an activity layer for running marks and the elapsed clock.
 pub(crate) struct TranscriptPane {
     body: Entity<TranscriptBody>,
     activity: Entity<ActivityLayer>,

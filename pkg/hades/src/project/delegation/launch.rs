@@ -96,6 +96,7 @@ pub(crate) async fn validate_manifest(
     if matches!(manifest.purpose, DelegationPurpose::WorkshopTrial { .. })
         && (manifest.interactive_launch.is_some()
             || manifest.interactive_subject.is_some()
+            || manifest.interactive_initial_prompt.is_some()
             || manifest.session_name.is_some())
     {
         return Err(ReceiverPreparationError::Invalid);
@@ -638,6 +639,7 @@ mod tests {
                 },
                 interactive_launch: None,
                 interactive_subject: None,
+                interactive_initial_prompt: None,
                 session_name: None,
                 transfer_grants: vec![TransferGrant {
                     transfer_id: Uuid::from_u128(3),
@@ -647,6 +649,26 @@ mod tests {
             },
             ContentPeer(controller),
         )
+    }
+
+    #[test]
+    fn manifest_prompt_round_trips_and_is_launch_identity() {
+        let (mut manifest, _) = fixture();
+        let mut legacy = serde_json::to_value(&manifest).unwrap();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("interactive_initial_prompt");
+        let decoded: DelegationManifest = serde_json::from_value(legacy).unwrap();
+        assert_eq!(decoded.interactive_initial_prompt, None);
+        assert_eq!(decoded, manifest);
+
+        manifest.interactive_initial_prompt = Some("first turn".into());
+        assert_ne!(decoded, manifest);
+        let encoded = serde_json::to_value(&manifest).unwrap();
+        assert_eq!(encoded["interactive_initial_prompt"], "first turn");
+        let round_trip: DelegationManifest = serde_json::from_value(encoded).unwrap();
+        assert_eq!(round_trip, manifest);
     }
 
     #[test]

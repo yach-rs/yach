@@ -1492,6 +1492,25 @@ impl ChatPage {
         cx.notify();
     }
 
+    fn response_context(&self, id: DiscussSessionId) -> (Option<TicketId>, Option<ProjectId>) {
+        let ticket = self.session_links.get(&id).map(|link| link.ticket());
+        let project = ticket.map(|ticket| ticket.project_id.clone()).or_else(|| {
+            self.project_links
+                .get(&id)
+                .map(|(project, _)| project.clone())
+        });
+        (ticket.map(|ticket| ticket.id.clone()), project)
+    }
+
+    fn refresh_composer_contexts(&self, cx: &mut Context<Self>) {
+        for (id, entry) in &self.composers {
+            let (ticket, project) = self.response_context(*id);
+            entry
+                .view
+                .update(cx, |composer, _| composer.set_response_context(ticket, project));
+        }
+    }
+
     fn ensure_composer(
         &mut self,
         id: DiscussSessionId,
@@ -1508,6 +1527,7 @@ impl ChatPage {
         let model_menu: AnyView = self.model_menu.clone().into();
         let agent_menu: AnyView = self.agent_menu.clone().into();
         let workshop_domains = self.workshop_domains.clone();
+        let (ticket, project) = self.response_context(id);
         let restoring_agent = self
             .pending_session_agent
             .as_ref()
@@ -1521,6 +1541,7 @@ impl ChatPage {
                 composer.admit_agent_generation(generation, cx);
             }
             composer.set_domains(workshop_domains, cx);
+            composer.set_response_context(ticket, project);
             composer.set_leading(vec![agent_menu, model_menu]);
             composer
         });

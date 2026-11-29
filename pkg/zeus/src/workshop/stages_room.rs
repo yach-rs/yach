@@ -63,6 +63,7 @@ enum SetAction {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PhaseSetting {
     Agent,
+    Response,
     Workspace,
     Tasks,
     ReviewSchema,
@@ -162,6 +163,33 @@ fn set_session_agent(node: &mut GraphNode, id: FlowNodeId, choice: &SessionAgent
     }
 }
 
+/// Set or clear the saved response on an interactive step.
+fn set_session_response(node: &mut GraphNode, id: FlowNodeId, response_id: Option<Uuid>) -> bool {
+    match node {
+        GraphNode::Leaf { node } if node.id() == id => {
+            let Ok(mut config) = serde_json::from_value::<InteractiveConfig>(node.configuration.clone()) else {
+                return false;
+            };
+            config.response_id = response_id;
+            match serde_json::to_value(config) {
+                Ok(value) => {
+                    node.configuration = value;
+                    true
+                }
+                Err(_) => false,
+            }
+        }
+        GraphNode::Leaf { .. } => false,
+        GraphNode::AlwaysSucceed { child } => set_session_response(child, id, response_id),
+        GraphNode::Sequence { children }
+        | GraphNode::Selector { children }
+        | GraphNode::Fallback { children }
+        | GraphNode::Parallel { children, .. } => children
+            .iter_mut()
+            .any(|child| set_session_response(child, id, response_id)),
+    }
+}
+
 /// The choice a step currently makes, named as the picker names it.
 fn session_agent_label(config: Option<&InteractiveConfig>, choices: &[SessionAgent]) -> String {
     let Some(config) = config else {
@@ -207,6 +235,7 @@ pub(super) struct StagesRoom {
     edit: Option<Edit>,
     /// The interactive step whose agent menu is open, by position in the selected phase.
     agent_menu_open: Option<usize>,
+    response_menu_open: Option<usize>,
     /// The open setting row in the phase card; `None` leaves every row closed.
     open_setting: Option<PhaseSetting>,
     input: Option<Entity<InputState>>,
@@ -1253,6 +1282,99 @@ impl WorkshopPage {
         setting_body(labels::STAGES_AGENT_NOTE, groups, cx)
     }
 
+    /// One saved-response picker for each interactive step.
+    fn stages_response(
+        &self,
+        steps: &[(FlowNodeId, String, Option<InteractiveConfig>)],
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let responses = self
+            .data
+            .domains
+            .as_ref()
+            .and_then(|domains| domains.store.saved_responses());
+        let responses = match responses {
+            Some(Ok(responses)) => responses,
+            state => {
+                let text = if state.is_none() {
+                    labels::STAGES_RESPONSE_LOADING
+                } else {
+                    labels::STAGES_RESPONSE_UNAVAILABLE
+                };
+                return setting_body(labels::STAGES_RESPONSE_NOTE, [div().child(text)], cx);
+            }
+        };
+        let options: Vec<_> = std::iter::once((None, labels::STAGES_RESPONSE_NONE.to_owned()))
+            .chain(
+                responses
+                    .iter()
+                    .map(|response| (Some(response.id), response.name.clone())),
+            )
+            .collect();
+        let mut groups = Vec::new();
+        for (position, (node_id, name, config)) in steps.iter().enumerate() {
+            let selected = config.as_ref().and_then(|config| config.response_id);
+            let current = options
+                .iter()
+                .find(|(id, _)| *id == selected)
+                .map_or(labels::STAGES_RESPONSE_MISSING, |(_, name)| name.as_str())
+                .to_owned();
+            let options = options.clone();
+            let node_id = *node_id;
+            let target = cx.weak_entity();
+            let open_target = target.clone();
+            let menu = Popover::new(("stage-response-menu", position))
+                .anchor(Anchor::TopLeft)
+                .open(self.stages.response_menu_open == Some(position))
+                .on_open_change(move |open, _, cx| {
+                    let _ = open_target.update(cx, |page, cx| {
+                        page.stages.response_menu_open = open.then_some(position);
+                        cx.notify();
+                    });
+                })
+                .trigger(
+                    Button::new(("stage-response", position))
+                        .label(current)
+                        .outline()
+                        .disabled(self.stages.busy || config.is_none()),
+                )
+                .overlay_closable(true)
+                .content(move |_, _, cx| {
+                    let mut menu = div()
+                        .flex()
+                        .flex_col()
+                        .bg(cx.theme().popover)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .rounded(px(4.0));
+                    for (option, (id, name)) in options.iter().enumerate() {
+                        let id = *id;
+                        let target = target.clone();
+                        menu = menu.child(
+                            Button::new(("stage-response-option", option))
+                                .label(name.clone())
+                                .ghost()
+                                .small()
+                                .selected(id == selected)
+                                .on_click(move |_, _, cx| {
+                                    let _ = target.update(cx, |page, cx| {
+                                        page.stages.response_menu_open = None;
+                                        page.edit_stage(index, cx, |stage| {
+                                            set_session_response(&mut stage.step.child.graph.root, node_id, id);
+                                        });
+                                    });
+                                }),
+                        );
+                    }
+                    menu.into_any_element()
+                });
+            let caption = (steps.len() > 1).then(|| SharedString::from(name.clone()));
+            groups.push(choice_group(caption, div().child(menu), None, cx));
+        }
+        setting_body(labels::STAGES_RESPONSE_NOTE, groups, cx)
+    }
+
     /// The selected phase's settings, one row open at a time; each closed row keeps a one-line summary.
     fn stages_settings(&self, data: &WorkshopData, stage: &EditStage, index: usize, cx: &mut Context<Self>) -> Div {
         let mut steps = Vec::new();
@@ -1266,6 +1388,32 @@ impl WorkshopPage {
                 .collect::<Vec<_>>()
                 .join(labels::LIST_SEPARATOR);
             rows.push((PhaseSetting::Agent, labels::STAGES_AGENT, summary));
+            let responses = self
+                .data
+                .domains
+                .as_ref()
+                .and_then(|domains| domains.store.saved_responses());
+            let summary = steps
+                .iter()
+                .map(|(_, _, config)| {
+                    let Some(id) = config.as_ref().and_then(|config| config.response_id) else {
+                        return labels::STAGES_RESPONSE_NONE.to_owned();
+                    };
+                    match &responses {
+                        None => labels::STAGES_RESPONSE_LOADING.to_owned(),
+                        Some(Err(())) => labels::STAGES_RESPONSE_UNAVAILABLE.to_owned(),
+                        Some(Ok(responses)) => responses
+                            .iter()
+                            .find(|response| response.id == id)
+                            .map_or_else(
+                                || labels::STAGES_RESPONSE_MISSING.to_owned(),
+                                |response| response.name.clone(),
+                            ),
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(labels::LIST_SEPARATOR);
+            rows.push((PhaseSetting::Response, labels::STAGES_RESPONSE, summary));
         }
         rows.push((
             PhaseSetting::Workspace,
@@ -1361,6 +1509,7 @@ impl WorkshopPage {
             if open {
                 let body = match setting {
                     PhaseSetting::Agent => self.stages_agent(data, &steps, index, cx),
+                    PhaseSetting::Response => self.stages_response(&steps, index, cx),
                     PhaseSetting::Workspace => self.stages_workspace(stage, index, cx),
                     PhaseSetting::Tasks => self.render_phase_tasks(index, &stage.step.task, cx),
                     PhaseSetting::ReviewSchema => self.stages_review_schema(data, stage, index, cx),

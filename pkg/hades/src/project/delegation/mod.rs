@@ -56,6 +56,9 @@ pub struct DelegationManifest {
     pub interactive_launch: Option<corv::SessionLaunchConfig>,
     #[serde(default)]
     pub interactive_subject: Option<crate::ticket::CapabilitySubject>,
+    /// Frozen first turn for a delegated interactive session.
+    #[serde(default)]
+    pub interactive_initial_prompt: Option<String>,
     /// Display name for the executor's interactive session; not part of the launch identity.
     #[serde(default)]
     pub session_name: Option<String>,
@@ -72,6 +75,7 @@ impl PartialEq for DelegationManifest {
             && self.base_commit == other.base_commit
             && self.definition == other.definition
             && self.interactive_subject == other.interactive_subject
+            && self.interactive_initial_prompt == other.interactive_initial_prompt
             && serde_json::to_value(&self.interactive_launch).ok()
                 == serde_json::to_value(&other.interactive_launch).ok()
             && self.transfer_grants == other.transfer_grants

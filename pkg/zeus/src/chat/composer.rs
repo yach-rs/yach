@@ -14,6 +14,7 @@ use gpui_kit::component::{
     input::{InputEvent, InputState, MoveDown, MoveUp, Textarea, TextareaState},
     popover::Popover,
 };
+use hades::ticket::{ProjectId, TicketId};
 use tokio::runtime::Handle;
 
 use crate::utils::bus_watch::watch_bridge_with;
@@ -65,6 +66,8 @@ const COMPACT_BELOW: Pixels = px(640.0);
 /// Retained composer controls over the page's session-owned message input.
 pub(super) struct Composer {
     session_id: DiscussSessionId,
+    ticket_id: Option<TicketId>,
+    project_id: Option<ProjectId>,
     read_only: bool,
     agent_admission: Option<Option<u64>>,
     disconnected: bool,
@@ -192,6 +195,8 @@ impl Composer {
         });
         Self {
             session_id,
+            ticket_id: None,
+            project_id: None,
             read_only: false,
             agent_admission: None,
             disconnected: false,
@@ -233,6 +238,12 @@ impl Composer {
             _bridge_watch: bridge_watch,
             _queue_watch: queue_watch,
         }
+    }
+
+    /// Updates the context belonging to this composer's conversation.
+    pub(super) fn set_response_context(&mut self, ticket_id: Option<TicketId>, project_id: Option<ProjectId>) {
+        self.ticket_id = ticket_id;
+        self.project_id = project_id;
     }
 
     /// Applies a provider-command delivery; selection resets only when its advertised list changes.

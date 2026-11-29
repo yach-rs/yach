@@ -505,6 +505,7 @@ pub enum ProjectRequestPayload {
         delegation_id: Uuid,
         interactive_launch: Option<corv::SessionLaunchConfig>,
         interactive_subject: Option<crate::ticket::CapabilitySubject>,
+        interactive_initial_prompt: Option<String>,
         /// `project | ticket | step` name for the executor's interactive session.
         session_name: Option<String>,
     },

@@ -7,6 +7,7 @@ use super::Composer;
 use crate::application::shell::services::DomainServices;
 use crate::components::project_store::ProjectStore;
 use hades::user::SavedResponse;
+use hades::utils::response_template::{ResponseContext, expand};
 
 #[derive(Default)]
 pub(super) struct ResponsesList {
@@ -73,6 +74,22 @@ impl Composer {
 
     /// Puts a response into the draft: it replaces a typed `/query`, otherwise it goes in at the cursor.
     pub(super) fn apply_response(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
+        let store = self.responses.user.as_ref();
+        let ticket = self.ticket_id.as_ref().and_then(|id| store?.ticket(id));
+        let projects = store
+            .and_then(|store| store.projects())
+            .and_then(Result::ok);
+        let project = self
+            .project_id
+            .as_ref()
+            .and_then(|id| projects.as_ref()?.iter().find(|project| project.id == id.0));
+        let message = expand(
+            &message,
+            &ResponseContext {
+                ticket: ticket.as_ref().map(|ticket| &ticket.view.ticket),
+                project,
+            },
+        );
         let replace = !self.commands_open;
         self.input.update(cx, |state, cx| {
             if replace {

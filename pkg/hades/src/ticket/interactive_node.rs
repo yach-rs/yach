@@ -30,7 +30,7 @@ use crate::project::{
     dispatch_list_sonya_scope_sessions, ensure_sonya_project,
 };
 
-use crate::user::{GetUserStateInput, dispatch_get_user_state};
+use crate::user::{GetUserStateInput, ListSavedResponsesInput, dispatch_get_user_state, dispatch_list_saved_responses};
 use crate::utils::database::open_local_db;
 use crate::utils::error::YachError;
 
@@ -38,6 +38,7 @@ use super::actor::{Actor, OperationCompletion, shape_error};
 use super::capabilities::{CapabilityStore, CapabilitySubject};
 use super::domain::TicketSudoService;
 use super::engine::StageRun;
+use super::launch::{interactive_prompt, response_message};
 use super::messages::{
     CancelInteractiveSessionInput, GetTicketInput, StartInteractiveSessionInput, TickInteractiveSessionInput,
     TicketBroadcast, TicketRequest, TicketRequestPayload, TicketResponse, dispatch_get_ticket,
@@ -71,6 +72,9 @@ const DELEGATED_SESSION_FAILURE: &str = include_str!("queries/delegated_session_
 const CLAIM_INTERACTIVE_INSTRUCTION: &str = include_str!("queries/claim_interactive_instruction.sql");
 const UPDATE_INTERACTIVE_INSTRUCTION: &str = include_str!("queries/update_interactive_instruction.sql");
 const GET_INTERACTIVE_INSTRUCTION: &str = include_str!("queries/get_interactive_instruction.sql");
+const CLAIM_DELEGATED_INSTRUCTION: &str = include_str!("queries/delegated_claim_instruction.sql");
+const UPDATE_DELEGATED_INSTRUCTION: &str = include_str!("queries/delegated_update_instruction.sql");
+const GET_DELEGATED_INSTRUCTION: &str = include_str!("queries/delegated_get_instruction.sql");
 
 /// Owner-visible blackboard binding for a ticket stage identity.
 pub(super) const INTERACTIVE_STAGE_IDENTITY_INPUT: &str = "stage_identity";
@@ -757,6 +761,7 @@ impl InteractiveServices {
                     .await?;
             let jwt = self.bus_context.jwt()?;
             let sender = self.bus_context.bus_sender()?;
+            let prompt = record.manifest.interactive_initial_prompt.clone();
             send_new_session(
                 jwt,
                 &sender,
@@ -764,6 +769,10 @@ impl InteractiveServices {
             )
             .await
             .map_err(shape_error)?;
+            if let Some(prompt) = prompt.as_deref() {
+                self.deliver_delegated_instruction(delegation_id, session_id, prompt)
+                    .await?;
+            }
             return Ok(session_id);
         }
         let ticket = dispatch_get_ticket(
@@ -808,6 +817,15 @@ impl InteractiveServices {
             .await?
             .ok_or(TicketError::NotFound)?;
         let project = session_project(&self.bus_context, &ticket.project_id.0).await?;
+        let response = if let Some(id) = config.response_id {
+            dispatch_list_saved_responses(&self.bus_context, ListSavedResponsesInput {})
+                .await
+                .ok()
+                .and_then(|output| response_message(id, output.responses))
+        } else {
+            None
+        };
+        let first_turn = interactive_prompt(response.as_deref(), &ticket, &project);
         let requires_mcp_isolation = entry.definition.user_workspace()
             && project.machine_kind == ProjectMachineKind::UserRepository
             && project.local_root().is_ok();
@@ -832,7 +850,7 @@ impl InteractiveServices {
         .await
         .map_err(shape_error)?;
         let session_ms = began.elapsed().as_millis() as u64;
-        if let Some(instruction) = &ticket.work_instruction {
+        if let Some(instruction) = &first_turn {
             self.deliver_interactive_instruction(session_id, instruction)
                 .await?;
         }
@@ -889,7 +907,7 @@ impl InteractiveServices {
         let database = open_local_db(&self.config_dir).await?;
         let connection = connect_database(&database).await?;
         if connection
-            .execute(CLAIM_INTERACTIVE_INSTRUCTION, (session_id.to_string(),))
+            .execute(CLAIM_INTERACTIVE_INSTRUCTION, (session_id.to_string(), instruction))
             .await?
             != 1
         {
@@ -920,6 +938,88 @@ impl InteractiveServices {
         Ok(())
     }
 
+    async fn deliver_delegated_instruction(
+        &self,
+        delegation_id: Uuid,
+        session_id: DiscussSessionId,
+        prompt: &str,
+    ) -> Result<(), TicketError> {
+        let _guard = self.instruction_delivery.lock().await;
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        if !claim_delegated_instruction(&connection, delegation_id).await? {
+            return Ok(());
+        }
+        let Some(discuss) = self.discuss.get() else {
+            return Ok(());
+        };
+        match discuss
+            .send_user_turn(SendUserTurnInput {
+                discuss_session_id: session_id,
+                text: prompt.to_owned(),
+                images: Vec::new(),
+                resource_links: Vec::new(),
+            })
+            .await
+        {
+            Ok(_) => {
+                connection
+                    .execute(
+                        UPDATE_DELEGATED_INSTRUCTION,
+                        (delegation_id.to_string(), InstructionState::Sent.database_key()),
+                    )
+                    .await?;
+            }
+            Err(_) => tracing::warn!("Delegated interactive instruction delivery uncertain"),
+        }
+        Ok(())
+    }
+
+    async fn reconcile_delegated_instruction(
+        &self,
+        delegation_id: Uuid,
+        session_id: DiscussSessionId,
+        prompt: Option<&str>,
+    ) -> Result<(), TicketError> {
+        let _guard = self.instruction_delivery.lock().await;
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let mut rows = connection
+            .query(GET_DELEGATED_INSTRUCTION, (delegation_id.to_string(),))
+            .await?;
+        let Some(row) = rows.next().await? else { return Ok(()) };
+        let state: Option<String> = row.get(0)?;
+        drop(rows);
+        if state.as_deref() != Some("claimed") {
+            return Ok(());
+        }
+        let Ok(output) = dispatch_load_session(
+            &self.bus_context,
+            LoadSessionInput {
+                discuss_session_id: session_id,
+                page: None,
+            },
+        )
+        .await
+        else {
+            return Ok(());
+        };
+        let state = initial_prompt_state(
+            output
+                .turns
+                .iter()
+                .map(|turn| (turn.position, turn.role.as_str(), turn.content_json.as_str())),
+            prompt,
+        );
+        connection
+            .execute(
+                UPDATE_DELEGATED_INSTRUCTION,
+                (delegation_id.to_string(), state.database_key()),
+            )
+            .await?;
+        Ok(())
+    }
+
     async fn reconcile_interactive_instruction(
         &self,
         ticket_id: &str,
@@ -929,17 +1029,28 @@ impl InteractiveServices {
         if interactive_instruction_state(&self.config_dir, session_id).await? != Some(InstructionState::Claimed) {
             return Ok(());
         }
-        let ticket = dispatch_get_ticket(
-            &self.bus_context,
-            GetTicketInput {
-                ticket_id: TicketId(ticket_id.to_owned()),
-            },
-        )
-        .await?
-        .ticket;
-        let Some(instruction) = ticket.work_instruction else {
-            return Ok(());
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let mut rows = connection
+            .query(GET_INTERACTIVE_INSTRUCTION, (session_id.to_string(),))
+            .await?;
+        let Some(row) = rows.next().await? else { return Ok(()) };
+        let stored: Option<String> = row.get(1)?;
+        drop(rows);
+        let legacy_instruction = if stored.is_none() {
+            dispatch_get_ticket(
+                &self.bus_context,
+                GetTicketInput {
+                    ticket_id: TicketId(ticket_id.to_owned()),
+                },
+            )
+            .await?
+            .ticket
+            .work_instruction
+        } else {
+            None
         };
+        let instruction = expected_initial_prompt(stored.as_deref(), legacy_instruction.as_deref());
         let Ok(output) = dispatch_load_session(
             &self.bus_context,
             LoadSessionInput {
@@ -965,14 +1076,12 @@ impl InteractiveServices {
                     .and_then(serde_json::Value::as_str)
                     .map(str::to_owned)
             })
-            .is_some_and(|text| text == instruction);
+            .is_some_and(|text| Some(text.as_str()) == instruction);
         let state = if matches {
             InstructionState::Sent
         } else {
             InstructionState::Unknown
         };
-        let database = open_local_db(&self.config_dir).await?;
-        let connection = connect_database(&database).await?;
         connection
             .execute(
                 UPDATE_INTERACTIVE_INSTRUCTION,
@@ -1041,7 +1150,10 @@ impl InteractiveServices {
             {
                 return Err(TicketError::LaunchAmbiguous);
             }
-            return delegated_tick(&self.config_dir, id, flow_id, execution_id).await;
+            let (session_id, _, _) = read_delegated_session(&self.config_dir, id, flow_id, execution_id).await?;
+            self.reconcile_delegated_instruction(id, session_id, record.manifest.interactive_initial_prompt.as_deref())
+                .await?;
+            return Ok(None);
         }
         // A recorded session failure leaves the phase running: the session can be reconnected, and the
         // ticket shows it as disconnected until it is.
@@ -1117,6 +1229,46 @@ impl InteractiveServices {
         } else {
             tracing::warn!(%session_id, "Interactive session cancellation service unavailable");
         }
+    }
+}
+
+fn expected_initial_prompt<'a>(stored: Option<&'a str>, legacy: Option<&'a str>) -> Option<&'a str> {
+    stored.or(legacy)
+}
+
+async fn claim_delegated_instruction(connection: &turso::Connection, id: Uuid) -> Result<bool, TicketError> {
+    Ok(connection
+        .execute(CLAIM_DELEGATED_INSTRUCTION, (id.to_string(),))
+        .await?
+        == 1)
+}
+
+fn initial_prompt_state<'a>(
+    turns: impl Iterator<Item = (i64, &'a str, &'a str)>,
+    prompt: Option<&str>,
+) -> InstructionState {
+    let mut first_position = None;
+    let mut first_user = None;
+    for (position, role, content) in turns {
+        first_position = Some(first_position.map_or(position, |first: i64| first.min(position)));
+        if role == "user" && first_user.is_none_or(|(first, _)| position < first) {
+            first_user = Some((position, content));
+        }
+    }
+    let matches = first_position == Some(0)
+        && first_user
+            .and_then(|(_, content)| serde_json::from_str::<serde_json::Value>(content).ok())
+            .and_then(|value| {
+                value
+                    .get("text")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            })
+            .is_some_and(|text| Some(text.as_str()) == prompt);
+    if matches {
+        InstructionState::Sent
+    } else {
+        InstructionState::Unknown
     }
 }
 
@@ -1255,29 +1407,107 @@ async fn read_delegated_session(
     Ok((session, root, failure))
 }
 
-async fn delegated_tick(
-    config_dir: &Path,
-    id: Uuid,
-    flow: FlowId,
-    execution: FlowExecutionId,
-) -> Result<Option<DecisionKind>, TicketError> {
-    // As for local sessions, a failed delegated session waits to be reconnected rather than failing the phase.
-    read_delegated_session(config_dir, id, flow, execution).await?;
-    Ok(None)
-}
-
 #[cfg(test)]
 mod tests {
     use aves::flow::{FlowExecutionId, FlowId};
+    use aves::utils::database::connect_database;
     use uuid::Uuid;
 
-    use super::{
-        delegated_session_input, delegated_tick, read_delegated_session, reserve_delegated_session, session_setup,
-    };
+    use super::{delegated_session_input, read_delegated_session, reserve_delegated_session, session_setup};
     use crate::project::delegation::DelegationManifest;
     use crate::ticket::CapabilitySubject;
+    use crate::utils::database::open_local_db;
     use crate::utils::migrations::apply_all_migrations;
     use corv::DiscussSessionSetup;
+
+    #[test]
+    fn reconcile_prefers_frozen_prompt_and_falls_back_only_for_null() {
+        assert_eq!(
+            super::expected_initial_prompt(Some("original response\n\ninstruction"), Some("changed")),
+            Some("original response\n\ninstruction")
+        );
+        assert_eq!(
+            super::expected_initial_prompt(Some("original response\n\ninstruction"), None),
+            Some("original response\n\ninstruction")
+        );
+        assert_eq!(
+            super::expected_initial_prompt(None, Some("legacy instruction")),
+            Some("legacy instruction")
+        );
+        assert_eq!(
+            super::expected_initial_prompt(Some(""), Some("legacy instruction")),
+            Some("")
+        );
+        assert_eq!(super::expected_initial_prompt(None, None), None);
+    }
+
+    #[tokio::test]
+    async fn interactive_claim_persists_first_turn_and_refuses_a_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        apply_all_migrations(dir.path()).await.unwrap();
+        let database = open_local_db(dir.path()).await.unwrap();
+        let connection = connect_database(&database).await.unwrap();
+        connection
+            .execute(
+                "INSERT INTO tickets (id, project_id, title, state, current_stage, shape_path) VALUES ('ticket', 'project', 'ticket', '\"active\"', 1, '')",
+                (),
+            )
+            .await
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO ticket_stages (ticket_id, stage_number, definition, status) VALUES ('ticket', 1, '{}', '\"upcoming\"')",
+                (),
+            )
+            .await
+            .unwrap();
+        connection
+            .execute(
+                super::INSERT_INTERACTIVE_SESSION,
+                ("ticket", 1_i64, "session", "execution", "/workspace"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            connection
+                .execute(
+                    super::CLAIM_INTERACTIVE_INSTRUCTION,
+                    ("session", "response\n\ninstruction")
+                )
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            connection
+                .execute(super::CLAIM_INTERACTIVE_INSTRUCTION, ("session", "changed"))
+                .await
+                .unwrap(),
+            0
+        );
+        let mut rows = connection
+            .query(super::GET_INTERACTIVE_INSTRUCTION, ("session",))
+            .await
+            .unwrap();
+        let row = rows.next().await.unwrap().unwrap();
+        assert_eq!(row.get::<Option<String>>(0).unwrap().as_deref(), Some("claimed"));
+        assert_eq!(
+            row.get::<Option<String>>(1).unwrap().as_deref(),
+            Some("response\n\ninstruction")
+        );
+        drop(rows);
+        connection
+            .execute(super::UPDATE_INTERACTIVE_INSTRUCTION, ("session", "sent"))
+            .await
+            .unwrap();
+        assert_eq!(
+            connection
+                .execute(super::CLAIM_INTERACTIVE_INSTRUCTION, ("session", "changed"))
+                .await
+                .unwrap(),
+            0
+        );
+    }
 
     #[test]
     fn the_subject_chooses_how_the_session_launches() {
@@ -1317,15 +1547,137 @@ mod tests {
         assert_eq!(first.0, retry.0);
         assert_eq!(retry.1, dir.path());
         assert!(
-            delegated_tick(dir.path(), id, flow, execution)
-                .await
-                .unwrap()
-                .is_none()
-        );
-        assert!(
             read_delegated_session(dir.path(), id, flow, FlowExecutionId(Uuid::new_v4()))
                 .await
                 .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn delegated_claim_survives_session_reservation_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        apply_all_migrations(dir.path()).await.unwrap();
+        let id = Uuid::new_v4();
+        let flow = FlowId(Uuid::new_v4());
+        let execution = FlowExecutionId(Uuid::new_v4());
+        let first = reserve_delegated_session(dir.path(), id, flow, execution, dir.path())
+            .await
+            .unwrap();
+        let database = open_local_db(dir.path()).await.unwrap();
+        let connection = connect_database(&database).await.unwrap();
+        let mut sends = 0;
+        if super::claim_delegated_instruction(&connection, id)
+            .await
+            .unwrap()
+        {
+            sends += 1;
+        }
+        let retry = reserve_delegated_session(dir.path(), id, flow, execution, dir.path())
+            .await
+            .unwrap();
+        assert_eq!(first.0, retry.0);
+        if super::claim_delegated_instruction(&connection, id)
+            .await
+            .unwrap()
+        {
+            sends += 1;
+        }
+        assert_eq!(sends, 1);
+        assert_eq!(
+            connection
+                .execute(super::UPDATE_DELEGATED_INSTRUCTION, (id.to_string(), "sent"))
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(
+            !super::claim_delegated_instruction(&connection, id)
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn delegated_claim_reconciles_to_sent_or_unknown_without_reclaiming() {
+        let dir = tempfile::tempdir().unwrap();
+        apply_all_migrations(dir.path()).await.unwrap();
+        let database = open_local_db(dir.path()).await.unwrap();
+        let connection = connect_database(&database).await.unwrap();
+        for (content, expected) in [(r#"{"text":"frozen"}"#, "sent"), (r#"{"text":"edited"}"#, "unknown")] {
+            let id = Uuid::new_v4();
+            reserve_delegated_session(
+                dir.path(),
+                id,
+                FlowId(Uuid::new_v4()),
+                FlowExecutionId(Uuid::new_v4()),
+                dir.path(),
+            )
+            .await
+            .unwrap();
+            assert!(
+                super::claim_delegated_instruction(&connection, id)
+                    .await
+                    .unwrap()
+            );
+            let state = super::initial_prompt_state([(0, "user", content)].into_iter(), Some("frozen"));
+            assert_eq!(
+                connection
+                    .execute(
+                        super::UPDATE_DELEGATED_INSTRUCTION,
+                        (id.to_string(), state.database_key())
+                    )
+                    .await
+                    .unwrap(),
+                1
+            );
+            let mut rows = connection
+                .query(super::GET_DELEGATED_INSTRUCTION, (id.to_string(),))
+                .await
+                .unwrap();
+            assert_eq!(
+                rows.next()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .get::<Option<String>>(0)
+                    .unwrap()
+                    .as_deref(),
+                Some(expected)
+            );
+            drop(rows);
+            assert!(
+                !super::claim_delegated_instruction(&connection, id)
+                    .await
+                    .unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn delegated_reconcile_requires_the_frozen_first_user_turn() {
+        use crate::ticket::types::InstructionState;
+        for prompt in ["response", "instruction", "response\n\ninstruction"] {
+            let content = serde_json::json!({"text": prompt}).to_string();
+            assert_eq!(
+                super::initial_prompt_state([(0, "user", content.as_str())].into_iter(), Some(prompt)),
+                InstructionState::Sent
+            );
+            assert_eq!(
+                super::initial_prompt_state([(0, "user", content.as_str())].into_iter(), Some("edited")),
+                InstructionState::Unknown
+            );
+            assert_eq!(
+                super::initial_prompt_state([(1, "user", content.as_str())].into_iter(), Some(prompt)),
+                InstructionState::Unknown
+            );
+        }
+        assert_eq!(
+            super::initial_prompt_state([(0, "user", "invalid")].into_iter(), Some("prompt")),
+            InstructionState::Unknown
+        );
+        assert_eq!(
+            super::initial_prompt_state(std::iter::empty(), None),
+            InstructionState::Unknown
         );
     }
 

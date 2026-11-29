@@ -112,6 +112,7 @@ async fn landing_worker_startup_covers_authorized_controller_with_machine() {
         },
         interactive_launch: None,
         interactive_subject: None,
+        interactive_initial_prompt: None,
         session_name: None,
         transfer_grants: Vec::new(),
     };
@@ -1906,6 +1907,7 @@ async fn delegated_release_waits_for_ack_then_unpins_once() {
         },
         interactive_launch: None,
         interactive_subject: None,
+        interactive_initial_prompt: None,
         session_name: None,
         transfer_grants: Vec::new(),
     };

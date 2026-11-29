@@ -3577,6 +3577,7 @@ async fn pack_request_checks_grant_and_wants_before_project_binding() {
         definition,
         interactive_launch: None,
         interactive_subject: None,
+        interactive_initial_prompt: None,
         session_name: None,
         transfer_grants: vec![TransferGrant {
             transfer_id,

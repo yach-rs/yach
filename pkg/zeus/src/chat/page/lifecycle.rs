@@ -424,13 +424,14 @@ impl ChatPage {
     }
 
     /// Takes each phase session's ticket from the store.
-    fn sync_ticket_links(&mut self, _: &mut Context<Self>) {
+    fn sync_ticket_links(&mut self, cx: &mut Context<Self>) {
         let tickets = self
             .workshop_domains
             .as_ref()
             .and_then(|domains| domains.store.tickets());
         if let Some(Ok(tickets)) = tickets {
             self.session_links = super::header::session_links(tickets.into_iter().map(|ticket| ticket.view).collect());
+            self.refresh_composer_contexts(cx);
         }
     }
 
@@ -525,6 +526,7 @@ impl ChatPage {
                                 SonyaScope::Application => None,
                             })
                             .collect();
+                        this.refresh_composer_contexts(cx);
                     }
                     this.sessions = match result {
                         Ok(output) => SessionListLoad::Ready(this.listed(output.sessions.clone())),

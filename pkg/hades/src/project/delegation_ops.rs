@@ -632,6 +632,7 @@ impl Actor {
                     delegation_id,
                     interactive_launch,
                     interactive_subject,
+                    interactive_initial_prompt,
                     session_name,
                     purpose,
                 ) = match request.payload {
@@ -644,6 +645,7 @@ impl Actor {
                         delegation_id,
                         interactive_launch,
                         interactive_subject,
+                        interactive_initial_prompt,
                         session_name,
                         ..
                     } => (
@@ -655,6 +657,7 @@ impl Actor {
                         delegation_id,
                         interactive_launch,
                         interactive_subject,
+                        interactive_initial_prompt,
                         session_name,
                         super::delegation::DelegationPurpose::Stage,
                     ),
@@ -673,6 +676,7 @@ impl Actor {
                         definition,
                         base_commit,
                         delegation_id,
+                        None,
                         None,
                         None,
                         None,
@@ -710,6 +714,7 @@ impl Actor {
                     definition,
                     interactive_launch,
                     interactive_subject,
+                    interactive_initial_prompt,
                     session_name,
                     transfer_grants: vec![super::delegation::TransferGrant {
                         transfer_id,

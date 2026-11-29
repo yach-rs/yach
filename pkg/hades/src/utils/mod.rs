@@ -9,3 +9,4 @@ pub mod database;
 pub mod error;
 pub mod events;
 pub mod pair;
+pub mod response_template;

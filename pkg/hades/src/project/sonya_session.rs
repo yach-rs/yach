@@ -345,6 +345,7 @@ pub async fn bootstrap_nudges(
                 provider: provider.to_owned(),
                 subject: Some(CapabilitySubject::Agent(LEADER.to_owned())),
                 tooling: SessionLaunchConfig::default(),
+                response_id: None,
             },
         },
         gate: GatePolicySelection::UserOpen,

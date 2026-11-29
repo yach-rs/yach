@@ -431,6 +431,12 @@ pub(crate) fn stage_card_title(number: usize, name: &str) -> String {
 }
 pub(crate) const STAGES_CONFIGURE: &str = "Configure this phase";
 pub(crate) const STAGES_AGENT: &str = "Agent";
+pub(crate) const STAGES_RESPONSE: &str = "Response";
+pub(crate) const STAGES_RESPONSE_NONE: &str = "None";
+pub(crate) const STAGES_RESPONSE_NOTE: &str = "The initial response for this interactive session.";
+pub(crate) const STAGES_RESPONSE_UNAVAILABLE: &str = "Responses could not be loaded.";
+pub(crate) const STAGES_RESPONSE_LOADING: &str = "Loading responses…";
+pub(crate) const STAGES_RESPONSE_MISSING: &str = "Response unavailable";
 pub(crate) const LIST_SEPARATOR: &str = ", ";
 pub(crate) const STAGES_AGENT_NOTE: &str = "Who this phase's interactive session runs as by default.";
 pub(crate) const STAGES_AGENTS_UNAVAILABLE: &str = "Installed providers and agents could not be read.";

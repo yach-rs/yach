@@ -11,7 +11,7 @@ use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_stat
 use aves::utils::database::connect_database;
 
 use super::messages::{GetTicketInput, dispatch_get_ticket};
-use super::types::{ChildSource, EntryStatus, ProjectId, SequenceDefinition, TicketError, TicketId, TicketState};
+use super::types::{EntryStatus, ProjectId, SequenceDefinition, TicketError, TicketId, TicketState};
 use crate::project::{GetProjectInput, dispatch_get_project};
 use crate::utils::database::open_local_db;
 
@@ -69,15 +69,7 @@ pub(super) async fn set(
             Some(machine)
         }
     };
-    if target.is_some() && entry.definition.user_workspace() {
-        return Err(TicketError::UserWorkspaceLocalOnly);
-    }
-    if target.is_some()
-        && ticket.work_instruction.is_some()
-        && matches!(&entry.definition, SequenceDefinition::Stage { stage } if matches!(stage.child, ChildSource::Interactive { .. }))
-    {
-        return Err(TicketError::InteractiveInstructionLocalOnly);
-    }
+    validate_workspace(&entry.definition, target.is_some())?;
     let known_base = match &target {
         None => None,
         Some(_) => Some(committed_base(context, &ticket.project_id).await?),
@@ -92,6 +84,14 @@ pub(super) async fn set(
         input.expected_machine.map(|machine| machine.to_string()),
     )
     .await
+}
+
+/// User-workspace stages must remain on the machine that owns the project folder.
+fn validate_workspace(definition: &SequenceDefinition, remote: bool) -> Result<(), TicketError> {
+    if remote && definition.user_workspace() {
+        return Err(TicketError::UserWorkspaceLocalOnly);
+    }
+    Ok(())
 }
 
 /// The project's committed HEAD object, read through gix and never the working checkout.
@@ -202,16 +202,110 @@ pub(super) async fn read_placement(
 mod tests {
     use aves::auth::MachineIssuerId;
     use aves::utils::database::connect_database;
+    use serde::Serialize;
     use tempfile::tempdir;
     use uuid::Uuid;
 
-    use super::{read_placement, write_placement};
+    use super::{read_placement, validate_workspace, write_placement};
+    use crate::gate::GatePolicySelection;
+    use crate::tasks::StageTaskSetup;
+    use crate::ticket::capabilities::CapabilitySubject;
     use crate::ticket::settle::record_cancel_request;
-    use crate::ticket::types::{TicketError, TicketId};
+    use crate::ticket::types::{
+        ChildSource, InteractiveConfig, SequenceDefinition, StageDefinition, StageWorkspace, TicketError, TicketId,
+    };
     use crate::utils::database::open_local_db;
     use crate::utils::migrations::apply_all_migrations;
 
     const CLAIM: &str = include_str!("queries/claim_stage_launch.sql");
+
+    #[tokio::test]
+    async fn instruction_bearing_interactive_stage_accepts_remote_placement() {
+        let directory = tempdir().unwrap();
+        apply_all_migrations(directory.path()).await.unwrap();
+        let database = open_local_db(directory.path()).await.unwrap();
+        let connection = connect_database(&database).await.unwrap();
+        let mut definition = SequenceDefinition::Stage {
+            stage: StageDefinition {
+                name: None,
+                child: ChildSource::Interactive {
+                    config: InteractiveConfig {
+                        provider: "provider".into(),
+                        subject: None,
+                        tooling: Default::default(),
+                        response_id: None,
+                    },
+                },
+                gate: GatePolicySelection::UserOpen,
+                task: StageTaskSetup::Unconfigured,
+                permission_set_ids: Vec::new(),
+                workspace: StageWorkspace::Agent,
+                workbook: None,
+                global_workbooks: Vec::new(),
+                review_schema_id: None,
+            },
+        };
+        let json = serde_json::to_string(&definition).unwrap();
+        connection.execute("INSERT INTO tickets (id, project_id, title, state, current_stage, shape_path, work_instruction) VALUES ('interactive', 'p', 't', '\"active\"', 1, '', 'do the work')", ()).await.unwrap();
+        connection.execute("INSERT INTO ticket_stages (ticket_id, stage_number, definition, status) VALUES ('interactive', 1, ?1, '\"upcoming\"')", (json.as_str(),)).await.unwrap();
+        validate_workspace(&definition, true).unwrap();
+        let machine = MachineIssuerId::from(iroh::SecretKey::generate().public());
+        let ticket = TicketId("interactive".into());
+        write_placement(
+            directory.path(),
+            &ticket,
+            1,
+            Some(machine.to_string()),
+            Some("base".into()),
+            &json,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            read_placement(directory.path(), &ticket, 1).await.unwrap(),
+            (Some(machine), Some("base".into()))
+        );
+        if let SequenceDefinition::Stage { stage } = &mut definition {
+            stage.workspace = StageWorkspace::User;
+        }
+        assert!(matches!(
+            validate_workspace(&definition, true),
+            Err(TicketError::UserWorkspaceLocalOnly)
+        ));
+    }
+
+    #[test]
+    fn interactive_config_preserves_legacy_json_without_response() {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct LegacyConfig {
+            provider: String,
+            subject: Option<CapabilitySubject>,
+            tooling: corv::SessionLaunchConfig,
+        }
+
+        let legacy = LegacyConfig {
+            provider: "provider".into(),
+            subject: None,
+            tooling: Default::default(),
+        };
+        let json = serde_json::to_string(&legacy).unwrap();
+        let mut config: InteractiveConfig = serde_json::from_str(&json).unwrap();
+        assert!(config.response_id.is_none());
+        assert_eq!(serde_json::to_string(&config).unwrap(), json);
+
+        let id = Uuid::from_u128(1);
+        config.response_id = Some(id);
+        let value = serde_json::to_value(&config).unwrap();
+        assert_eq!(value["responseId"], id.to_string());
+        assert_eq!(
+            serde_json::from_value::<InteractiveConfig>(value)
+                .unwrap()
+                .response_id,
+            Some(id)
+        );
+    }
 
     #[tokio::test]
     async fn remote_claim_persists_delegation_before_retry() {

@@ -461,6 +461,7 @@ fn just_do_it_payload(provider: &str) -> Result<StagePayload, WorkshopError> {
         provider: provider.to_owned(),
         subject: None,
         tooling: Default::default(),
+        response_id: None,
     };
     let child = interactive_child(JUST_DO_IT_NAME, &config).map_err(|_| WorkshopError::InvalidInput)?;
     Ok(StagePayload {

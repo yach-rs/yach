@@ -297,6 +297,9 @@ pub struct InteractiveConfig {
     /// Explicit session tooling, including independent native rule sources.
     #[serde(default)]
     pub tooling: corv::SessionLaunchConfig,
+    /// Saved response to use as the initial prompt, if available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_id: Option<Uuid>,
 }
 
 /// The accepted Workshop revision from which a child was captured.
@@ -867,9 +870,6 @@ pub enum TicketError {
     /// A referenced stage became ineligible before composition.
     #[error("The referenced flow can no longer receive the work instruction.")]
     InstructionIneligibleAtComposition,
-    /// An instruction-bearing interactive stage cannot run on another machine.
-    #[error("An interactive phase with a work instruction must run on this machine.")]
-    InteractiveInstructionLocalOnly,
     /// The built-in Just do it phase set could not be read.
     #[error("The Just do it phase set could not be read.")]
     JustDoItSetUnavailable,
@@ -1016,7 +1016,6 @@ impl TicketError {
             Self::PublicationPositionInvalid => "publication_position_invalid",
             Self::InstructionIneligible => "instruction_ineligible",
             Self::InstructionIneligibleAtComposition => "instruction_ineligible_at_composition",
-            Self::InteractiveInstructionLocalOnly => "interactive_instruction_local_only",
             Self::JustDoItSetUnavailable => "just_do_it_set_unavailable",
             Self::UserWorkspaceLocalOnly => "user_workspace_local_only",
             Self::SetupNotApproved => "setup_not_approved",

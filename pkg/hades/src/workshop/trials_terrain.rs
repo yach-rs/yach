@@ -162,6 +162,7 @@ mod tests {
                     definition: input.definition,
                     interactive_launch: None,
                     interactive_subject: None,
+                    interactive_initial_prompt: None,
                     session_name: None,
                     transfer_grants: vec![],
                 },

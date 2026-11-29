@@ -23,11 +23,13 @@ use crate::project::workspace::{
     WorkspaceOwnerKind,
 };
 use crate::project::{
-    GetProjectInput, LaunchDelegatedStageInput, ListWorkspaceSetupInput, ProjectError, ProjectLandingState,
+    GetProjectInput, LaunchDelegatedStageInput, ListWorkspaceSetupInput, Project, ProjectError, ProjectLandingState,
     ProjectSudoService, ProjectWorkspaceIntent, ReadStageLandingInput, SaveWorkspaceIntentInput, WorkspaceError,
     dispatch_get_project, dispatch_list_workspace_setup,
 };
+use crate::user::{ListSavedResponsesInput, SavedResponse, dispatch_list_saved_responses};
 use crate::utils::database::open_local_db;
+use crate::utils::response_template::{ResponseContext, compose_first_turn, expand};
 
 use super::capabilities::{CapabilityStore, CapabilitySubject};
 use super::compose::{ChildNames, compose_child_with_instruction};
@@ -561,11 +563,6 @@ async fn launch_remote(
     if entry.definition.user_workspace() {
         return Err(TicketError::UserWorkspaceLocalOnly);
     }
-    if ticket.work_instruction.is_some()
-        && matches!(&entry.definition, SequenceDefinition::Stage { stage } if matches!(stage.child, ChildSource::Interactive { .. }))
-    {
-        return Err(TicketError::InteractiveInstructionLocalOnly);
-    }
     let stage = StageIdentity {
         ticket_id: ticket.id.clone(),
         stage_number: entry.stage_number,
@@ -613,8 +610,16 @@ async fn launch_remote(
             SequenceDefinition::Stage { stage } => (&stage.child, stage.permission_set_ids.clone()),
             SequenceDefinition::Publication { child, .. } => (child, Vec::new()),
         };
-        let session_name =
-            ticket.stage_session_name(&project_name(context, &ticket.project_id.0).await?, entry.stage_number);
+        let project = dispatch_get_project(
+            context,
+            GetProjectInput {
+                project_id: ticket.project_id.0.clone(),
+            },
+        )
+        .await
+        .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
+        .project;
+        let session_name = ticket.stage_session_name(&project.name, entry.stage_number);
         let flow = match dispatch_get_flow(context, GetFlowInput { flow_id }).await {
             Ok(output) => output.flow,
             Err(FlowError::DefinitionNotFound) => {
@@ -685,9 +690,22 @@ async fn launch_remote(
         let prior = delegation::read(config_dir, delegation_id)
             .await
             .map_err(|_| TicketError::LaunchAmbiguous)?;
-        let (interactive_launch, interactive_subject) = if let Some(record) = prior {
-            (record.manifest.interactive_launch, record.manifest.interactive_subject)
+        let (interactive_launch, interactive_subject, interactive_initial_prompt) = if let Some(record) = prior {
+            (
+                record.manifest.interactive_launch,
+                record.manifest.interactive_subject,
+                select_prompt(Some(record.manifest.interactive_initial_prompt), || None),
+            )
         } else if let Some(config) = delegated_interactive_config(&flow)? {
+            let response = if let Some(id) = config.response_id {
+                dispatch_list_saved_responses(context, ListSavedResponsesInput {})
+                    .await
+                    .ok()
+                    .and_then(|output| response_message(id, output.responses))
+            } else {
+                None
+            };
+            let prompt = select_prompt(None, || interactive_prompt(response.as_deref(), ticket, &project));
             let store = CapabilityStore {
                 config_dir: config_dir.to_owned(),
                 bus_requests: context.clone(),
@@ -702,9 +720,10 @@ async fn launch_remote(
                 )
                 .await?,
                 config.subject.clone(),
+                prompt,
             )
         } else {
-            (None, None)
+            (None, None, None)
         };
         ensure_remote_workspace_intent(project_service, ticket, entry, flow_id, &base_commit).await?;
         let record = project_service
@@ -719,6 +738,7 @@ async fn launch_remote(
                 delegation_id,
                 interactive_launch,
                 interactive_subject,
+                interactive_initial_prompt,
                 session_name: Some(session_name),
             })
             .await
@@ -729,6 +749,33 @@ async fn launch_remote(
             .ok_or_else(|| TicketError::ProjectValidation(Box::new(ProjectError::RemoteUnavailable)))?;
         Ok((stage, flow_id, execution_id))
     }
+}
+
+/// Find the selected saved response, if it still exists.
+pub(super) fn response_message(id: Uuid, responses: Vec<SavedResponse>) -> Option<String> {
+    responses
+        .into_iter()
+        .find(|response| response.id == id)
+        .map(|response| response.message)
+}
+
+/// A previously frozen prompt, including an absent prompt, always wins on retry.
+fn select_prompt(frozen: Option<Option<String>>, fresh: impl FnOnce() -> Option<String>) -> Option<String> {
+    frozen.unwrap_or_else(fresh)
+}
+
+/// Render the controller's saved response and preserve the ticket instruction verbatim.
+pub(super) fn interactive_prompt(response: Option<&str>, ticket: &Ticket, project: &Project) -> Option<String> {
+    let rendered = response.map(|message| {
+        expand(
+            message,
+            &ResponseContext {
+                ticket: Some(ticket),
+                project: Some(project),
+            },
+        )
+    });
+    compose_first_turn(rendered.as_deref(), ticket.work_instruction.as_deref())
 }
 
 /// Prepare and start the current stage outside the Ticket actor mailbox.
@@ -954,4 +1001,167 @@ fn delegated_interactive_config(
         }
     }
     Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::project::{Project, ProjectMachineKind};
+    use crate::ticket::{ProjectId, Ticket, TicketId, TicketState};
+    use crate::user::SavedResponse;
+
+    use uuid::Uuid;
+
+    use super::{interactive_prompt, response_message, select_prompt};
+
+    fn ticket(instruction: Option<&str>) -> Ticket {
+        Ticket {
+            id: TicketId("ticket-1".into()),
+            project_id: ProjectId("project-1".into()),
+            title: "Ticket title".into(),
+            work_instruction: instruction.map(str::to_owned),
+            tags: vec![],
+            state: TicketState::Active,
+            current_stage: 1,
+            entries: vec![],
+            closed_at: None,
+        }
+    }
+
+    fn project() -> Project {
+        Project {
+            id: "project-1".into(),
+            name: "Project name".into(),
+            local_binding: None,
+            created_at: 123,
+            machine_kind: ProjectMachineKind::UserRepository,
+            build_log_dir: None,
+        }
+    }
+
+    fn response(id: Uuid, message: &str) -> SavedResponse {
+        SavedResponse {
+            id,
+            name: "name".into(),
+            message: message.into(),
+            description: None,
+            source_session: None,
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    #[test]
+    fn local_first_turn_covers_response_instruction_and_missing_response() {
+        use crate::project::{Project, ProjectMachineKind};
+        use crate::ticket::{ProjectId, Ticket, TicketId, TicketState};
+
+        let project = Project {
+            id: "p".into(),
+            name: "Project".into(),
+            local_binding: None,
+            created_at: 1,
+            machine_kind: ProjectMachineKind::UserRepository,
+            build_log_dir: None,
+        };
+        let mut ticket = Ticket {
+            id: TicketId("t".into()),
+            project_id: ProjectId("p".into()),
+            title: "Ticket".into(),
+            work_instruction: Some("  {{ticket.name}}  ".into()),
+            tags: vec![],
+            state: TicketState::Active,
+            current_stage: 0,
+            entries: vec![],
+            closed_at: None,
+        };
+        assert_eq!(
+            super::interactive_prompt(Some("Hi {{project.name}}"), &ticket, &project).as_deref(),
+            Some("Hi Project\n\n  {{ticket.name}}  ")
+        );
+        assert_eq!(
+            super::interactive_prompt(None, &ticket, &project).as_deref(),
+            Some("  {{ticket.name}}  ")
+        );
+        ticket.work_instruction = None;
+        assert_eq!(
+            super::interactive_prompt(Some("Hi {{ticket.name}}"), &ticket, &project).as_deref(),
+            Some("Hi Ticket")
+        );
+        assert_eq!(super::interactive_prompt(None, &ticket, &project), None);
+        ticket.work_instruction = Some(" \n".into());
+        assert_eq!(super::interactive_prompt(Some("\t"), &ticket, &project), None);
+    }
+
+    #[test]
+    fn missing_or_deleted_response_is_not_selected() {
+        let id = Uuid::new_v4();
+        let response = SavedResponse {
+            id,
+            name: "name".into(),
+            message: "message".into(),
+            description: None,
+            source_session: None,
+            created_at: 0,
+            updated_at: 0,
+        };
+        assert_eq!(
+            super::response_message(id, vec![response.clone()]).as_deref(),
+            Some("message")
+        );
+        assert_eq!(super::response_message(Uuid::new_v4(), vec![response]), None);
+        assert_eq!(super::response_message(id, vec![]), None);
+    }
+
+    #[test]
+    fn remote_prompt_composes_response_and_verbatim_instruction() {
+        let project = project();
+        assert_eq!(
+            interactive_prompt(Some("Hello {{project.name}}"), &ticket(None), &project).as_deref(),
+            Some("Hello Project name")
+        );
+        assert_eq!(
+            interactive_prompt(None, &ticket(Some("  {{ticket.name}}  ")), &project).as_deref(),
+            Some("  {{ticket.name}}  ")
+        );
+        assert_eq!(
+            interactive_prompt(Some("Hello {{ticket.name}}"), &ticket(Some(" instruction ")), &project).as_deref(),
+            Some("Hello Ticket title\n\n instruction ")
+        );
+        assert_eq!(interactive_prompt(None, &ticket(Some(" \n")), &project), None);
+    }
+
+    #[test]
+    fn missing_or_deleted_response_leaves_instruction_alone() {
+        let id = Uuid::from_u128(1);
+        let other = Uuid::from_u128(2);
+        for responses in [vec![], vec![response(other, "different response")]] {
+            let response = response_message(id, responses);
+            assert_eq!(response, None);
+            assert_eq!(
+                interactive_prompt(response.as_deref(), &ticket(Some("instruction")), &project()).as_deref(),
+                Some("instruction")
+            );
+        }
+    }
+
+    #[test]
+    fn retry_reuses_frozen_prompt_even_after_response_changes() {
+        use std::cell::Cell;
+
+        let id = Uuid::from_u128(1);
+        let initial = response_message(id, vec![response(id, "original")]);
+        let frozen = select_prompt(None, || {
+            interactive_prompt(initial.as_deref(), &ticket(Some("work")), &project())
+        });
+        assert_eq!(frozen.as_deref(), Some("original\n\nwork"));
+        let edited = response_message(id, vec![response(id, "edited")]);
+        let recomputed = Cell::new(false);
+        let retry = select_prompt(Some(frozen), || {
+            recomputed.set(true);
+            interactive_prompt(edited.as_deref(), &ticket(Some("work")), &project())
+        });
+        assert_eq!(retry.as_deref(), Some("original\n\nwork"));
+        assert!(!recomputed.get());
+        assert_eq!(select_prompt(Some(None), || Some("changed".into())), None);
+    }
 }

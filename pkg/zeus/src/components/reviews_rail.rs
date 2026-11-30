@@ -56,6 +56,7 @@ pub(crate) struct ReviewsRail {
     ticket: TicketId,
     stage: u32,
     callbacks: ReviewCallbacks,
+    gallery: Option<crate::components::workbook_gallery::GalleryReader>,
     reviews: Option<Vec<ReviewSummary>>,
     expanded_branch: Option<ReviewId>,
     open_location: Option<Rc<OpenLocation>>,
@@ -85,6 +86,7 @@ impl ReviewsRail {
             ticket,
             stage,
             callbacks,
+            gallery: None,
             reviews: None,
             expanded_branch: None,
             open_location: None,
@@ -106,6 +108,11 @@ impl ReviewsRail {
         };
         rail.refresh(cx);
         rail
+    }
+
+    pub(crate) fn with_gallery(mut self, gallery: Option<crate::components::workbook_gallery::GalleryReader>) -> Self {
+        self.gallery = gallery;
+        self
     }
 
     /// Drops the list's own Reviews label, for a page that heads the section itself.
@@ -723,6 +730,13 @@ impl ReviewsRail {
 
     fn finding_value(&self, item: &FindingDetail, name: &str, index: usize, value: String) -> AnyElement {
         let field_id = ElementId::NamedInteger("finding-field".into(), index as u64);
+        if let Some(ReviewFieldValue::GalleryImages(ids)) = item.finding.fields.get(name) {
+            return div().id(field_id).flex().flex_col().gap_2()
+                .children(self.gallery.iter().flat_map(|gallery| ids.iter().map(|id| {
+                    gallery.image(&self.ticket, *id).max_w_full()
+                })))
+                .into_any_element();
+        }
         let Some(open) = &self.open_location else {
             return compact_markdown(field_id, value);
         };

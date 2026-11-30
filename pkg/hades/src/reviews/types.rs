@@ -43,6 +43,7 @@ pub struct ReviewField {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ReviewFieldKind {
+    GalleryImages,
     #[default]
     Text,
     Severity,
@@ -249,6 +250,7 @@ pub type FindingFields = BTreeMap<String, ReviewFieldValue>;
 pub enum ReviewFieldValue {
     Text(String),
     Locations(Vec<ReviewLocation>),
+    GalleryImages(Vec<Uuid>),
 }
 
 /// An inert repository-relative source reference; it is never opened by the Reviews domain.

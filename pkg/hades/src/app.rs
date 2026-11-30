@@ -660,6 +660,12 @@ impl YachBackend {
             .expect("Review sudo service must be published")
     }
 
+    /// Returns the native ticket workbook image service.
+    pub fn documents_sudo_service(&self) -> Arc<dyn crate::documents::DocumentsSudoService> {
+        self.runtime.service_reader::<dyn crate::documents::DocumentsSudoService>()
+            .get().expect("Documents sudo service must be published")
+    }
+
     /// Returns the runtime-owned enclave root-custody management service.
     pub fn enclave_management_service(&self) -> Arc<dyn EnclaveManagementService> {
         self.runtime

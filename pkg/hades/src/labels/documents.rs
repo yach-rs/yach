@@ -25,3 +25,7 @@ pub(crate) const STORAGE: &str = "Could not read or write document storage.";
 pub(crate) const REQUEST: &str = "Could not deliver the documents request.";
 pub(crate) const RESPONSE: &str = "Could not receive the documents response.";
 pub(crate) const DOCUMENT_NOT_FOUND: &str = "The document was not found.";
+pub(crate) const GALLERY_UNAVAILABLE: &str = "The gallery is not available to this phase.";
+pub(crate) const GALLERY_FULL: &str = "The ticket workbook gallery already holds 15 images.";
+pub(crate) const GALLERY_INVALID_IMAGE: &str = "Choose a supported image inside the phase workspace and give it a label.";
+pub(crate) const GALLERY_DUPLICATE_LABEL: &str = "An image already uses that label in this gallery.";

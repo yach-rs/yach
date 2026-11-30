@@ -39,6 +39,7 @@ struct EntryForm {
 struct Form {
     id: Option<WorkbookSchemaId>,
     name: Entity<InputState>,
+    has_gallery: bool,
     entries: Vec<EntryForm>,
     _subscription: Subscription,
 }
@@ -127,7 +128,7 @@ impl WorkbooksRoom {
 
     /// Opens an empty workbook schema.
     fn new_schema(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.edit(None, String::new(), Vec::new(), window, cx);
+        self.edit(None, String::new(), (Vec::new(), false), window, cx);
     }
 
     /// Opens a new workbook schema from a built-in template.
@@ -138,7 +139,7 @@ impl WorkbooksRoom {
             .find(|template| template.name == name)
             .cloned()
         {
-            self.edit(None, template.name, template.entries, window, cx);
+            self.edit(None, template.name, (template.entries, false), window, cx);
         }
     }
 
@@ -205,7 +206,7 @@ impl WorkbooksRoom {
         &mut self,
         id: Option<WorkbookSchemaId>,
         name: String,
-        entries: Vec<WorkbookEntry>,
+        (entries, has_gallery): (Vec<WorkbookEntry>, bool),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -218,6 +219,7 @@ impl WorkbooksRoom {
         self.form = Some(Form {
             id,
             name,
+            has_gallery,
             entries: entries
                 .into_iter()
                 .map(|entry| Self::entry_form(entry, window, cx))
@@ -234,6 +236,7 @@ impl WorkbooksRoom {
         let input = SaveWorkbookSchemaInput {
             id: form.id,
             name: form.name.read(cx).value().to_string(),
+            has_gallery: Some(form.has_gallery),
             entries: form
                 .entries
                 .iter()
@@ -413,16 +416,19 @@ impl WorkshopPage {
         let empty = schemas.is_empty().then(|| labels::CONTEXT_NONE.to_owned());
         let mut groups = vec![choice_group(None, choices, empty, cx)];
         if let Some(setup) = setup
-            && let Some((_, entries)) = schemas
+            && let Some((schema, entries)) = schemas
                 .iter()
                 .find(|(schema, _)| schema.id == setup.schema_id)
         {
             // Each entry is a standard list row: its name over its description, its access on the right.
             let mut list = library::list_box(cx);
             let accesses = [Access::Write, Access::Read, Access::Hidden];
-            for (number, entry) in entries.iter().filter(|entry| entry.enabled).enumerate() {
-                let current = access_of(setup, &entry.kind);
-                let nexts = accesses.map(|access| with_access(setup, &entry.kind, access));
+            let rows = entries.iter().filter(|entry| entry.enabled).map(|entry| {
+                (entry.kind.as_str(), crate::labels::tasks::field_label(&entry.kind), Some(entry.description.clone().into()))
+            }).chain(schema.has_gallery.then(|| (hades::documents::GALLERY_ACCESS, labels::WORKBOOK_GALLERY.to_owned(), None)));
+            for (number, (kind, title, description)) in rows.enumerate() {
+                let current = access_of(setup, kind);
+                let nexts = accesses.map(|access| with_access(setup, kind, access));
                 let access = library::segmented(
                     ("phase-workbook-access", number),
                     [labels::WORKBOOK_WRITES, labels::WORKBOOK_READS, labels::WORKBOOK_HIDDEN].map(SharedString::from),
@@ -435,13 +441,13 @@ impl WorkshopPage {
                 );
                 list = list.child(library::list_row(
                     number == 0,
-                    crate::labels::tasks::field_label(&entry.kind),
-                    Some(entry.description.clone().into()),
+                    title,
+                    description,
                     Some(access.into_any_element()),
                     cx,
                 ));
             }
-            if entries.iter().all(|entry| !entry.enabled) {
+            if !schema.has_gallery && entries.iter().all(|entry| !entry.enabled) {
                 list = list.child(empty_row(labels::CONTEXT_NONE, cx));
             }
             groups.push(choice_group(
@@ -515,6 +521,7 @@ impl WorkbooksRoom {
         cards.drafting(self.form.as_ref().is_some_and(|form| form.id.is_none()));
         for (schema, entries) in schemas {
             let id = schema.id;
+            let has_gallery = schema.has_gallery;
             let key = id.0.to_string();
             let meta = labels::workbook_schema_revision(schema.current_revision);
             if !schema.name.to_lowercase().contains(query) && !meta.to_lowercase().contains(query) {
@@ -534,7 +541,7 @@ impl WorkbooksRoom {
             let rename = library::ItemAction::offered(move |window, cx| {
                 let _ = view.update(cx, |view, cx| {
                     if view.form.as_ref().and_then(|form| form.id) != Some(id) {
-                        view.edit(Some(id), renamed.0.clone(), renamed.1.clone(), window, cx);
+                        view.edit(Some(id), renamed.0.clone(), (renamed.1.clone(), has_gallery), window, cx);
                     }
                     if let Some(form) = &view.form {
                         library::focus_name(&form.name, window, cx);
@@ -561,7 +568,7 @@ impl WorkbooksRoom {
                     cx,
                 ),
                 cx.listener(move |view, _, window, cx| {
-                    view.edit(Some(id), name.clone(), saved.clone(), window, cx);
+                    view.edit(Some(id), name.clone(), (saved.clone(), has_gallery), window, cx);
                 }),
                 library::CardMenu::new(rename, remove),
             );
@@ -647,7 +654,17 @@ impl WorkbooksRoom {
                 }
                 cx.notify();
             }));
-        library::section(labels::WORKBOOK_ENTRIES, Some(add), entries, cx)
+        div().flex().flex_col().gap_3()
+            .child(Switch::new("workbook-has-gallery")
+                .label(labels::WORKBOOK_HAS_GALLERY)
+                .checked(form.has_gallery)
+                .on_change(cx.listener(|view, on: &bool, _, cx| {
+                    if let Some(form) = &mut view.form {
+                        form.has_gallery = *on;
+                    }
+                    cx.notify();
+                })))
+            .child(library::section(labels::WORKBOOK_ENTRIES, Some(add), entries, cx))
     }
 
     fn render_schemas(&self, cx: &mut Context<Self>) -> Div {
@@ -665,7 +682,7 @@ impl WorkbooksRoom {
                             .cloned()
                     });
                     match saved {
-                        Some((schema, entries)) => view.edit(Some(schema.id), schema.name, entries, window, cx),
+                        Some((schema, entries)) => view.edit(Some(schema.id), schema.name, (entries, schema.has_gallery), window, cx),
                         None => view.form = None,
                     }
                     cx.notify();

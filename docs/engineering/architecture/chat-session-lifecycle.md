@@ -52,7 +52,7 @@ Verification: established by source reading only. No build, test or native QA wa
 ## Ownership and boundaries
 
 - `chat/` owns the page, tabs, per-session composers, mention picker, transcript projection, reading view, tool rail and fullscreen. Local rules: [chat UI owner](../../../pkg/zeus/src/chat/AGENTS.md).
-- Hermes (`pkg/hermes/src/discuss/`) owns each session's send queue (`PendingTurnQueue`, `discuss/queue.rs`), admission state and the messaging enqueue seam. Zeus holds presentation and controls only.
+- Hermes (`pkg/hermes/src/discuss/`) owns each session's authoritative send queue (`PendingTurnQueue`, `discuss/queue.rs`), admission state and the messaging enqueue seam. Zeus holds an in-memory projection of that queue, refreshed from the bridge, plus controls; it is never a second queue.
 - `bridges/discuss/` holds the `Mutex<State>` snapshot and exposes typed controls; it is runtime-owned and its stream outlives windows. Local rules: [bridge rules](../../../pkg/poseidon/src/desktop/bridges/AGENTS.md).
 - The page calls Corv dispatch directly for list, load, save, rename and remove. The bridge owns live turn, decision and inspector controls.
 - Permission and elicitation requests stay in the bridge's `pending` vector and surface through `RequestsView`; the composer never swallows them, and messaging exposes neither.
@@ -84,7 +84,7 @@ Verification: established by source reading only. No build, test or native QA wa
 
 ## Queue and cancel
 
-- **Hermes owns the queue.** Each session has one `PendingTurnQueue` in Hermes, reached through `DiscussBridge::with_turn_queue`. `composer/queue.rs` and `queue_view.rs` present and control it; they hold no queue state of their own.
+- **Hermes owns the authoritative queue.** Each session has one `PendingTurnQueue`, reached through `DiscussBridge::with_turn_queue`. `composer/queue.rs` builds an in-memory projection (`read_turn_queue`) for `queue_view.rs`; it is a display snapshot, never a second queue.
 - Busy turns defer; the batch stays claimed and its content is kept.
 - Claimed rows are immutable: `edit` and `delete` refuse them. Unclaimed rows offer **Send now**, **Edit** and **Delete**.
 - **Send now** claims one row and starts a cancel boundary. Dispatch resumes only after the old generation shows a terminal `StopReason`. A cancel call that returns is not evidence of a stop. A cancel error, including the 15-second call timeout (`DiscussBridge::call`), sets `cancel_failed` and the queue keeps waiting.
@@ -106,7 +106,7 @@ Agents message other live sessions through one generated Project operation, `que
 | Ticket | Project Sonya | Same-project current stage of another ticket (own ticket: `SelfTarget`) | `DestinationNotAllowed` |
 | Project Sonya | `DestinationNotAllowed` | Same-project current stage | Every eligible current stage in the project |
 
-- **Refusals.** `WrongProject` for a ticket outside the caller's project. `TargetUnavailable` for no session or no eligible target. `ResolverFailed` for identity, stage or scope read failures. `SenderUnresolved` for an unattributed request, a flow node or application Sonya.
+- **Refusals.** `WrongProject` for a ticket outside the caller's project. `TargetUnavailable` for no session or no eligible target. `ResolverFailed` for stage, ticket or scope read failures. `SenderUnresolved` for an unattributed request, identity failure, a flow node or application Sonya.
 - **Seam** (`utils/session_enqueue.rs`). The eligibility, refusal and trait types and a late-bound handle live in Hades, which never imports Hermes. `Bridges::new` binds the single `DiscussBridge` right after construction; startup and shutdown order is unchanged.
 - **Hermes enqueue.** Awaited prechecks run on the caller's task: ticket active (else `TicketInactive`), not harness-driven (else `HarnessDriven`). Then one bridge-state lock with no await: ready and admitted at the current `connection_generation` (else `NotReady` or `NotAdmitted`), then a text-only entry joins that session's queue. After release, `QueueEvent::Changed` wakes the existing drain. Only an accepted entry publishes. The seam never dispatches to Project, ensures Sonya, reconnects or starts a session.
 - **Session pin.** The entry stays on the resolved session. A later ticket advance or disconnect does not reroute it; the existing queue rules govern. There is no fallback session.
@@ -114,7 +114,7 @@ Agents message other live sessions through one generated Project operation, `que
 - **Response.** One `SessionMessageResult { result }`, where `result` is `Direct { outcome }` (`Queued` or `Refused { reason }`) or `Broadcast { outcomes }`. A direct send folds any seam refusal into `TargetUnavailable`; the four `EnqueueRefusal` variants stay internal. No outcome carries a session id. `Queued` means the queue accepted the entry. It does not promise delivery or a reply.
 - **Frozen broadcast.** `ProjectTicketSessions` first resolves every project ticket and keeps eligible, non-self targets. Only then does it enqueue, once each, to the original session. A refusal at insertion reports `queued: false`. Tickets with no eligible target at resolution are omitted. No targets return an empty `Broadcast`.
 - **Recipient list** (`projects/recipients.rs`). `SharedProjects::messageable_recipients(session)` reads an in-memory, advisory cache for the `@` picker. A requester qualifies only as the exact current-stage session, or as a Sonya session with a durable association, and only while eligible; its own entry is excluded. Each recompute dispatches `ListSonyaScopeSessions`; a failed read yields empty suggestions, not stale ones. Recomputes run on store refresh and on `DiscussBridge::subscribe_recipient_eligibility()`, whose counter moves only when a (ready, admitted, busy) tuple changes. A changed cache emits `StoreChange::Sessions`. Driver and ticket prechecks run at enqueue, not in the picker.
-- **Known difference.** Project refuses a stage placed on a machine other than the local issuer. The recipient list drops any stage with an explicit placement (`StagePlacementView.machine` is `Some`), including one that names this machine. Such a stage is accepted by Project but never offered by the picker.
+- **Placement.** `ticket/placement.rs::set` stores `None` when the selected machine is this machine's transport identity, so a stored explicit placement names an admitted remote machine. Project's local check and the recipient list's placement check both exclude such stages.
 
 ## Inspectors, providers and session start
 

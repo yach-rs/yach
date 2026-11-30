@@ -228,6 +228,16 @@ impl WorkbookRail {
         }
         let mut group = div().flex().flex_col().child(rail_section(title, cx));
         for (index, kind) in kinds.iter().enumerate() {
+            if kind == hades::documents::GALLERY_ACCESS {
+                if let Some(bundle) = loaded.bundle.as_ref().filter(|bundle| bundle.has_gallery)
+                    && let Some(service) = self.domains.documents.clone()
+                {
+                    group = group.child(crate::components::workbook_gallery::GalleryReader::new(
+                        service, self.domains.runtime.clone(),
+                    ).list(&self.ticket, &bundle.gallery, cx));
+                }
+                continue;
+            }
             let description = loaded
                 .entries
                 .iter()

@@ -34,6 +34,7 @@ pub(crate) async fn pin_ticket_bundle(
                 None::<i64>,
                 now,
                 None::<String>,
+                0_i64,
             ),
         )
         .await?;
@@ -41,10 +42,14 @@ pub(crate) async fn pin_ticket_bundle(
     };
     let mut entries: Vec<WorkbookEntry> = Vec::new();
     let mut available = true;
+    let mut has_gallery = false;
     for id in &unique {
         let mut rows = tx.query(WORKBOOK_ENTRIES, (id.0.to_string(),)).await?;
         let parsed = match rows.next().await? {
-            Some(row) => serde_json::from_str::<Vec<WorkbookEntry>>(&row.get::<String>(0)?).ok(),
+            Some(row) => {
+                has_gallery |= row.get::<i64>(1)? != 0;
+                serde_json::from_str::<Vec<WorkbookEntry>>(&row.get::<String>(0)?).ok()
+            }
             None => None,
         };
         drop(rows);
@@ -68,6 +73,7 @@ pub(crate) async fn pin_ticket_bundle(
             None::<i64>,
             now,
             Some(Uuid::new_v4().to_string()),
+            i64::from(available && has_gallery),
         ),
     )
     .await?;

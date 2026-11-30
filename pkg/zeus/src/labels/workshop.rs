@@ -31,6 +31,8 @@ pub(crate) const WORKBOOK_NOTE: &str =
 pub(crate) const WORKBOOK_ADD_ENTRY: &str = "+ Add entry";
 pub(crate) const WORKBOOK_KIND: &str = "Kind";
 pub(crate) const WORKBOOK_ENABLED: &str = "Enabled";
+pub(crate) const WORKBOOK_HAS_GALLERY: &str = "Has gallery";
+pub(crate) const WORKBOOK_GALLERY: &str = "Gallery";
 pub(crate) const WORKBOOK_REPEATS: &str = "Repeats";
 pub(crate) const WORKBOOK_DESCRIPTION: &str = "Description";
 pub(crate) const CONTEXT_PROMOTE: &str = "Promote to…";
@@ -679,6 +681,7 @@ pub(crate) fn review_field_kind(kind: hades::reviews::ReviewFieldKind) -> &'stat
         ReviewFieldKind::Severity => "Severity",
         ReviewFieldKind::Locations => "Locations",
         ReviewFieldKind::Reviewer => "Reviewer",
+        ReviewFieldKind::GalleryImages => "Gallery images",
     }
 }
 pub(crate) const STAGES_NO_REVIEW_SCHEMA: &str = "No default review schema";

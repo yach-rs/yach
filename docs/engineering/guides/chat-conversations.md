@@ -37,12 +37,11 @@ How to use the chat controls that exist today. Source-backed; the latest restore
 
 | Action | Effect |
 |---|---|
-| Pin icon | Moves the tab into the pinned group, left of the divider |
-| Drag a tab onto another in the same group | Reorders it |
+| Drag a tab onto another | Moves it before that tab |
 | **Ctrl+Tab** / **Ctrl+Shift+Tab** | Next / previous open tab, then focus returns to the input |
 | **×** (Close tab) | Hides the tab. Nothing is cancelled or deleted |
 
-Tabs and pins persist across restarts.
+Open tabs and their order persist across restarts.
 
 ## Close vs remove
 
@@ -57,7 +56,7 @@ Use close to clear your tab bar. Use remove only when you want the record gone. 
 
 ## Find a conversation
 
-- **Recent** lists conversations by last activity; **Pinned** lists pinned ones first.
+- **Recent** lists conversations by last activity.
 - Search matches titles and project names.
 - Recent order uses the activity time loaded with the list. Ordinary turn activity does not refresh it until the list reloads (accepted limitation F7).
 
@@ -69,7 +68,7 @@ Use close to clear your tab bar. Use remove only when you want the record gone. 
 
 ## Send, queue and cancel
 
-- **Enter** sends. **Shift+Enter** adds a line. The input grows to seven lines.
+- **Enter** sends, unless the `@` picker is open. **Shift+Enter** adds a line. The input grows to seven lines.
 - While a turn runs, Enter queues the message. Each queued row offers **Send now**, **Edit** and **Delete**.
 - A row already being sent cannot be edited or deleted.
 - **Send now** cancels the running turn. The queued message is dispatched only after the old turn reports a real stop. A cancel call that returns is not treated as a stop.
@@ -111,9 +110,9 @@ To set a response for a Workshop stage, open **Workshop → Phases**, open the p
 
 ## Mention another session
 
-- Type **@** anywhere in the draft, for example `@PRD1028`. The picker lists project Sonya and the ready current-stage sessions of this project's tickets. Matching ignores spaces, so `PRD1028` finds **PRD 1028**.
-- **Enter** or a click inserts the mention and sends nothing. While the picker is open, Enter never submits the draft.
-- A ticket inserts its exact id; Sonya inserts her address:
+- Type **@** at the start of a word or after a space, for example `@PRD1028`. Fuzzy matching can skip spaces, so `PRD1028` finds **PRD 1028**. Only ready sessions in your project are listed, a busy one marked; your own session never is. A ticket session sees project Sonya and other tickets' current stages. Sonya sees the project's tickets.
+- With the picker open, **Enter** inserts the highlighted suggestion, and a click inserts it too. Neither sends. Enter sends only when no picker intercepts it.
+- A ticket inserts its exact id. Sonya inserts her address:
 
 ```text
 Coordinate with @PRD 1028 [ticketId=<ticket-id>] before you merge.
@@ -122,7 +121,7 @@ Coordinate with @PRD 1028 [ticketId=<ticket-id>] before you merge.
 
 - The receiving agent sends with `queueSessionMessage` using that address. Yach resolves the live session at call time; the mention holds no session id.
 - Suggestions are not permission. A recipient that stops being eligible before the call is refused.
-- **Queued is not delivered.** It means the recipient's queue accepted the message, which then runs when that session drains its queue. No reply is promised.
+- **Queued is not delivered.** It means the recipient's queue accepted the message. The queue then delivers it under its existing rules; nothing reconnects or retries for it, and no reply is promised.
 - Your own session never appears, and a session without a project offers no recipients.
 
 ## Subagents and stage tasks

@@ -515,6 +515,13 @@ impl Render for ContextWall {
             .text_color(cx.theme().muted_foreground)
             .child(labels::bundle_total(bundle.estimated_total));
         let (cards, actions) = self.render_cards(&bundle, cx);
+        let cards = if bundle.has_gallery && let Some(service) = self.domains.documents.clone() {
+            cards.child(crate::components::workbook_gallery::GalleryReader::new(
+                service, self.domains.runtime.clone(),
+            ).list(&self.ticket_id, &bundle.gallery, cx))
+        } else {
+            cards
+        };
         let sidebar = library::sidebar_with(
             "ticket-workbook-list",
             labels::BUNDLE_TITLE,

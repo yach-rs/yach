@@ -1,12 +1,13 @@
 use std::path::PathBuf;
 
 use aves::bus::BusRpcContext;
+use aves::runtime::ServiceReader;
 use tokio::sync::mpsc;
 
 use super::messages::{DocumentsBroadcast, DocumentsRequest, DocumentsRequestPayload, DocumentsResponse};
 use super::templates::templates;
 use super::types::{DocumentsError, UnresolvedSessionClass};
-use crate::ticket::TicketId;
+use crate::ticket::{TicketId, TicketSudoService};
 
 /// Sequential owner of document requests.
 #[derive(Clone)]
@@ -14,6 +15,7 @@ pub(super) struct DocumentsActor {
     pub(super) config_dir: PathBuf,
     broadcasts: mpsc::Sender<DocumentsBroadcast>,
     pub(super) context: Option<BusRpcContext>,
+    pub(super) ticket_service: Option<ServiceReader<dyn TicketSudoService>>,
 }
 
 impl DocumentsActor {
@@ -22,6 +24,7 @@ impl DocumentsActor {
             config_dir,
             broadcasts,
             context: None,
+            ticket_service: None,
         }
     }
 
@@ -56,6 +59,9 @@ impl DocumentsActor {
             DocumentsRequestPayload::GetTicketBundle { ticket_id } => Ok(DocumentsResponse::TicketBundleRetrieved {
                 bundle: self.get_ticket_bundle(ticket_id).await?,
             }),
+            DocumentsRequestPayload::OpenTicketGalleryImage { ticket_id, image_id } => {
+                Ok(DocumentsResponse::TicketGalleryImageOpened { png: self.gallery_png(&ticket_id, image_id).await? })
+            }
             DocumentsRequestPayload::GetTicketDocument { ticket_id, document_id } => {
                 Ok(DocumentsResponse::TicketDocumentRetrieved {
                     document: self.get_ticket_document(ticket_id, document_id).await?,
@@ -72,12 +78,22 @@ impl DocumentsActor {
                     .await?;
                 Ok(DocumentsResponse::TicketDocumentVersionsRead { version, compare_with })
             }
-            DocumentsRequestPayload::FileTicketDocument { .. } => {
+            DocumentsRequestPayload::FileTicketDocument { .. }
+            | DocumentsRequestPayload::AddTicketGalleryImage { .. }
+            | DocumentsRequestPayload::ReadTicketGalleryImage { .. } => {
                 Err(DocumentsError::StageUnresolved(UnresolvedSessionClass::Unrecorded))
             }
             DocumentsRequestPayload::AttributedFiling { payload, attribution } => {
                 let ticket_id = attribution.ticket_id.clone();
-                let result = self.file_document(*payload, attribution).await;
+                let result = match *payload {
+                    DocumentsRequestPayload::AddTicketGalleryImage { path, label, caption } => self
+                        .add_gallery_image(attribution, path, label, caption).await
+                        .map(|entry| DocumentsResponse::TicketGalleryImageAdded { entry }),
+                    DocumentsRequestPayload::ReadTicketGalleryImage { image_id } => return self
+                        .read_gallery_image(attribution, image_id).await
+                        .map(|image| DocumentsResponse::TicketGalleryImageRead { image, content: None, data: None }),
+                    payload => self.file_document(payload, attribution).await,
+                };
                 self.finish_filing(ticket_id, result).await
             }
             DocumentsRequestPayload::ListWorkbookSchemas {} => Ok(DocumentsResponse::WorkbookSchemasListed {
@@ -90,8 +106,8 @@ impl DocumentsActor {
             DocumentsRequestPayload::ListWorkbookSchemaTemplates {} => {
                 Ok(DocumentsResponse::WorkbookSchemaTemplatesListed { templates: templates() })
             }
-            DocumentsRequestPayload::SaveWorkbookSchema { id, name, entries } => {
-                let schema = self.save_workbook_schema(id, name, entries).await?;
+            DocumentsRequestPayload::SaveWorkbookSchema { id, name, entries, has_gallery } => {
+                let schema = self.save_workbook_schema(id, name, entries, has_gallery).await?;
                 let _ = self
                     .broadcasts
                     .send(DocumentsBroadcast::WorkbookCatalogChanged)
@@ -109,11 +125,10 @@ impl DocumentsActor {
             DocumentsRequestPayload::ResolveTicketWorkbook {
                 ticket_id,
                 workbook_ids,
-            } => Ok(DocumentsResponse::TicketWorkbookResolved {
-                documents: self
-                    .resolve_ticket_workbook(ticket_id, workbook_ids)
-                    .await?,
-            }),
+            } => {
+                let (documents, gallery) = self.resolve_ticket_workbook(ticket_id, workbook_ids).await?;
+                Ok(DocumentsResponse::TicketWorkbookResolved { documents, gallery })
+            }
         }
     }
 

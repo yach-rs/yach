@@ -55,6 +55,7 @@ fn schema_from_row(row: &Row) -> Result<WorkbookSchema, DocumentsError> {
         current_revision: row.get(2)?,
         created_at: row.get(3)?,
         updated_at: row.get(4)?,
+        has_gallery: row.get::<i64>(5)? != 0,
     })
 }
 
@@ -98,6 +99,7 @@ impl DocumentsActor {
                 revision: row.get(0)?,
                 entries: serde_json::from_str(&row.get::<String>(1)?)?,
                 created_at: row.get(2)?,
+                has_gallery: row.get::<i64>(3)? != 0,
             });
         }
         Ok((schema, revisions))
@@ -127,6 +129,7 @@ impl DocumentsActor {
         id: Option<WorkbookSchemaId>,
         name: String,
         entries: Vec<WorkbookEntry>,
+        has_gallery: Option<bool>,
     ) -> Result<WorkbookSchema, DocumentsError> {
         validate_schema(&name, &entries)?;
         let database = open_local_db(&self.config_dir).await?;
@@ -157,7 +160,7 @@ impl DocumentsActor {
         transaction
             .execute(
                 INSERT_REVISION,
-                (key.0.to_string(), revision, serde_json::to_string(&entries)?, now),
+                (key.0.to_string(), revision, serde_json::to_string(&entries)?, now, has_gallery.map(i64::from)),
             )
             .await?;
         let schema = Self::read_schema(&transaction, key)

@@ -89,15 +89,13 @@ async fn pinned_slots_are_ordered_and_immutable_after_catalog_changes() {
     second.enabled = false;
     second.description = "Plan details".into();
     second.repeats = true;
-    let schema = actor
-        .save_workbook_schema(None, "Original".into(), vec![slot("requirements"), second])
+    let schema = actor.save_workbook_schema(None, "Original".into(), vec![slot("requirements"), second], None)
         .await
         .unwrap();
     let mut conn = connection(&actor).await;
     seed_ticket(&conn).await;
     pin(&mut conn, &[schema.id]).await;
-    actor
-        .save_workbook_schema(Some(schema.id), "Original".into(), vec![slot("changed")])
+    actor.save_workbook_schema(Some(schema.id), "Original".into(), vec![slot("changed")], None)
         .await
         .unwrap();
     assert_eq!(
@@ -130,8 +128,7 @@ async fn missing_schema_is_unavailable() {
 #[tokio::test]
 async fn malformed_slots_are_unavailable() {
     let (_directory, actor) = setup().await;
-    let schema = actor
-        .save_workbook_schema(None, "Schema".into(), vec![slot("plan")])
+    let schema = actor.save_workbook_schema(None, "Schema".into(), vec![slot("plan")], None)
         .await
         .unwrap();
     let mut conn = connection(&actor).await;
@@ -190,12 +187,10 @@ async fn legacy_ticket_is_not_retroactively_pinned() {
 #[tokio::test]
 async fn revisions_are_append_only() {
     let (_directory, actor) = setup().await;
-    let first = actor
-        .save_workbook_schema(None, "Planning".into(), vec![slot("requirements")])
+    let first = actor.save_workbook_schema(None, "Planning".into(), vec![slot("requirements")], None)
         .await
         .unwrap();
-    let second = actor
-        .save_workbook_schema(Some(first.id), "Planning".into(), vec![slot("plan")])
+    let second = actor.save_workbook_schema(Some(first.id), "Planning".into(), vec![slot("plan")], None)
         .await
         .unwrap();
     let (head, revisions) = actor.get_workbook_schema(first.id).await.unwrap();
@@ -211,26 +206,26 @@ async fn validates_kinds_and_names() {
     let (_directory, actor) = setup().await;
     assert!(
         actor
-            .save_workbook_schema(None, "Good".into(), vec![slot("a-12")])
+            .save_workbook_schema(None, "Good".into(), vec![slot("a-12")], None)
             .await
             .is_ok()
     );
     for kind in ["", "Upper", "a_b", "../x", "é", "a b"] {
         assert!(matches!(
             actor
-                .save_workbook_schema(None, "Bad".into(), vec![slot(kind)])
+                .save_workbook_schema(None, "Bad".into(), vec![slot(kind)], None)
                 .await,
             Err(DocumentsError::InvalidEntryKind)
         ));
     }
     assert!(matches!(
         actor
-            .save_workbook_schema(None, "Bad".into(), vec![slot("same"), slot("same")])
+            .save_workbook_schema(None, "Bad".into(), vec![slot("same"), slot("same")], None)
             .await,
         Err(DocumentsError::DuplicateEntryKind)
     ));
     assert!(matches!(
-        actor.save_workbook_schema(None, "  ".into(), vec![]).await,
+        actor.save_workbook_schema(None, "  ".into(), vec![], None).await,
         Err(DocumentsError::WorkbookNameEmpty)
     ));
 }
@@ -246,6 +241,7 @@ async fn successful_catalog_write_emits_change() {
             id: None,
             name: "A".into(),
             entries: vec![slot("a")],
+            has_gallery: None,
         })
         .await
         .unwrap();
@@ -318,8 +314,7 @@ fn filing_origin() -> crate::documents::types::FilingAttribution {
 async fn prepare_filing(actor: &DocumentsActor, repeats: bool) {
     let mut value = slot("plan");
     value.repeats = repeats;
-    let schema = actor
-        .save_workbook_schema(None, "Filing".into(), vec![value])
+    let schema = actor.save_workbook_schema(None, "Filing".into(), vec![value], None)
         .await
         .unwrap();
     let mut conn = connection(actor).await;

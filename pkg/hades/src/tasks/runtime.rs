@@ -266,6 +266,7 @@ impl TaskActor {
                 task,
                 workbooks: ResolvedWorkbooks::default(),
                 filed: Vec::new(),
+                gallery: Vec::new(),
             },
             project_id,
             workbook_ids,

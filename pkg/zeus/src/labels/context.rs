@@ -108,3 +108,6 @@ pub(crate) fn add_to_workbooks_count(count: usize) -> String {
         count => format!("{ADD_TO_WORKBOOKS} · {count}"),
     }
 }
+pub(crate) const GALLERY_TITLE: &str = "Gallery";
+pub(crate) const GALLERY_EMPTY: &str = "No images filed yet.";
+pub(crate) const GALLERY_IMAGE_UNAVAILABLE: &str = "Gallery image unavailable.";

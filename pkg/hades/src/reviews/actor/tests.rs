@@ -86,6 +86,8 @@ impl ReferenceLookup for Lookups {
             slots: vec![],
             other: vec![],
             estimated_total: 0,
+            has_gallery: false,
+            gallery: Vec::new(),
         })
     }
 }
@@ -108,6 +110,7 @@ fn insert_task(lookups: &Lookups, id: TaskId, owner: &str, title: &str, stage: u
             },
             workbooks: ResolvedWorkbooks::default(),
             filed: vec![],
+            gallery: vec![],
         },
     );
 }

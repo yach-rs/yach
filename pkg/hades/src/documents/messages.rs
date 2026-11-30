@@ -5,7 +5,7 @@ use tokio::sync::oneshot;
 
 use super::domain::DocumentsDomain;
 use super::types::{
-    DocumentId, DocumentSnapshot, DocumentsError, FiledDocumentText, FilingAttribution, TicketBundle, TicketDocument,
+    DocumentId, DocumentSnapshot, DocumentsError, FiledDocumentText, FilingAttribution, GalleryImage, TicketBundle, TicketDocument,
     WorkbookEntry, WorkbookSchema, WorkbookSchemaId, WorkbookSchemaRevision, WorkbookSchemaTemplate,
 };
 use crate::ticket::TicketId;
@@ -48,6 +48,15 @@ pub enum DocumentsRequestPayload {
         document_id: Option<DocumentId>,
         expected_version: Option<i64>,
     },
+    /// File an image from the current phase's workspace into its ticket workbook gallery.
+    #[operation(name = "addTicketGalleryImage", kind = "mutation", response = TicketGalleryImageAddedOutput, response_variant = "TicketGalleryImageAdded")]
+    AddTicketGalleryImage { path: String, label: String, caption: String },
+    /// View one image from the caller's ticket workbook gallery.
+    #[operation(name = "readTicketGalleryImage", kind = "query", response = TicketGalleryImageReadOutput, response_variant = "TicketGalleryImageRead")]
+    ReadTicketGalleryImage { image_id: Uuid },
+    #[privileged(reason = "The native viewer reads gallery images on behalf of the user")]
+    #[serde(skip)]
+    OpenTicketGalleryImage { ticket_id: TicketId, image_id: Uuid },
     #[serde(skip)]
     AttributedFiling {
         payload: Box<DocumentsRequestPayload>,
@@ -68,6 +77,8 @@ pub enum DocumentsRequestPayload {
         id: Option<WorkbookSchemaId>,
         name: String,
         entries: Vec<WorkbookEntry>,
+        /// Omit to keep the previous revision's setting, or start without a gallery.
+        has_gallery: Option<bool>,
     },
     /// Remove a workbook schema and its revisions. Tickets keep the entries they pinned; a phase that still names
     /// it gives new tickets an unavailable workbook.
@@ -88,7 +99,7 @@ pub enum DocumentsRequestPayload {
 )]
 mod responses {
     use super::{
-        DocumentId, DocumentSnapshot, FiledDocumentText, TicketBundle, TicketDocument, WorkbookSchema,
+        DocumentId, DocumentSnapshot, FiledDocumentText, GalleryImage, TicketBundle, TicketDocument, WorkbookSchema,
         WorkbookSchemaId, WorkbookSchemaRevision, WorkbookSchemaTemplate,
     };
     use serde::{Deserialize, Serialize};
@@ -111,6 +122,9 @@ mod responses {
             document_id: DocumentId,
             version: i64,
         },
+        TicketGalleryImageAdded { entry: GalleryImage },
+        TicketGalleryImageRead { image: Vec<u8>, content: Option<String>, data: Option<GalleryImage> },
+        TicketGalleryImageOpened { png: Vec<u8> },
         WorkbookSchemasListed {
             schemas: Vec<WorkbookSchema>,
         },
@@ -129,13 +143,15 @@ mod responses {
         },
         TicketWorkbookResolved {
             documents: Vec<FiledDocumentText>,
+            gallery: Vec<GalleryImage>,
         },
     }
 }
 
 pub use responses::{
     DocumentsResponse, TicketBundleRetrievedOutput, TicketDocumentFiledOutput, TicketDocumentRetrievedOutput,
-    TicketDocumentVersionsReadOutput, TicketWorkbookResolvedOutput, WorkbookSchemaDeletedOutput,
+    TicketDocumentVersionsReadOutput, TicketGalleryImageAddedOutput, TicketGalleryImageOpenedOutput, TicketGalleryImageReadOutput,
+    TicketWorkbookResolvedOutput, WorkbookSchemaDeletedOutput,
     WorkbookSchemaRetrievedOutput, WorkbookSchemaSavedOutput, WorkbookSchemaTemplatesListedOutput,
     WorkbookSchemasListedOutput,
 };

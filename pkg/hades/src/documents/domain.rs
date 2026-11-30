@@ -6,6 +6,7 @@ use corv::DiscussIdentityService;
 
 use super::handle;
 use super::messages::{DocumentsBroadcast, DocumentsRequest, DocumentsRequestPayload};
+use super::messages::{DocumentsPrivilegedOpenTicketGalleryImage, DocumentsSudoServicePrivilegeMapping, OpenTicketGalleryImageInput, TicketGalleryImageOpenedOutput};
 use super::types::DocumentsError;
 use crate::utils::events::YachBroadcast;
 
@@ -19,6 +20,9 @@ aves::domain! {
     transport = DocumentsError
     transport_error_path = SharedInfraError
     target = "documents";
+    pub service DocumentsSudoService {
+        OpenTicketGalleryImage => TicketGalleryImageOpened,
+    }
     outbound DocumentsBroadcast => DocumentsBroadcast {
         DocumentsChanged { ticket_id } => DocumentsChanged { ticket_id },
         WorkbookCatalogChanged => WorkbookCatalogChanged,
@@ -50,8 +54,10 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for DocumentsDomain {
                 .data_dir
                 .clone();
             let identity = facade.reader::<dyn DiscussIdentityService>();
+            let tickets = facade.reader::<dyn crate::ticket::TicketSudoService>();
+            let publisher = facade.publisher::<dyn DocumentsSudoService>();
             let context = facade.root_context().clone();
-            let future = handle::new(facade.bus_mut(), config_dir, identity, context);
+            let future = handle::new(facade.bus_mut(), config_dir, identity, tickets, publisher, context);
             Box::pin(async move {
                 let handler = future.await;
                 tokio::spawn(async move { handler.run().await });

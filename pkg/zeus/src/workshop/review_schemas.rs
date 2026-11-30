@@ -287,6 +287,7 @@ impl ReviewSchemas {
                 ReviewFieldKind::Severity,
                 ReviewFieldKind::Locations,
                 ReviewFieldKind::Reviewer,
+                ReviewFieldKind::GalleryImages,
             ];
             let choice = library::segmented(
                 ("review-field-kind", index),

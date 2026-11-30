@@ -36,6 +36,7 @@ pub(crate) fn finding_fields<'a>(finding: &'a Finding, schema: Option<&'a Review
                             .map(labels::finding_location)
                             .collect::<Vec<_>>()
                             .join("\n"),
+                        ReviewFieldValue::GalleryImages(_) => String::new(),
                     }
                 };
                 Some((field.name.as_str(), value))

@@ -1,15 +1,15 @@
 # Chat UI — Phase-Independent Session Surface
 
-Owns the retained chat page, persistent conversation tabs, per-session composers and their queues, transcript projection, assistant reading view, tool rail, and fullscreen expansion. The chat surface works regardless of Lexomis phase; a displayed phase is ticket context, not the provider's mode or the bridge's connection lifecycle.
+Owns the retained chat page, persistent conversation tabs, per-session composers and their queue projections, transcript projection, assistant reading view, tool rail, and fullscreen expansion. The chat surface works regardless of Lexomis phase; a displayed phase is ticket context, not the provider's mode or the bridge's connection lifecycle.
 
 ## Ownership
 
 - `page.rs` composes `ChatPage` and `SessionSurface`. `page/lifecycle.rs` owns session start, restore, reconnect, agent and option memory, rename, and removal flows. `page/tabs.rs` owns open, selected and reordered tabs.
-- `composer.rs` owns per-session input, command and response pickers, the footer, and inspector lifecycle. `composer/queue.rs` and `composer/queue_view.rs` present and control the Hermes-owned send queue; they hold no queue state. `composer/mentions.rs` and `composer/mention_picker.rs` own the `@` recipient picker.
+- `composer.rs` owns per-session input, command and response pickers, the footer, and inspector lifecycle. `composer/queue.rs` and `composer/queue_view.rs` present and control the Hermes-owned send queue through an in-memory projection; that projection is never authoritative. `composer/mentions.rs` and `composer/mention_picker.rs` own the `@` recipient picker.
 - `transcript.rs` owns transcript rendering, history load, expansion, and controls.
 - `view_model.rs` owns the projection from Corv stream events into display items.
 - `reading.rs` owns the assistant reading preferences view; `tool_rail.rs` and `fullscreen.rs` own their surfaces.
-- `mod.rs` holds module declarations and the `ChatPage`/`ChatPageEvent` re-export only.
+- `mod.rs` holds module declarations and crate-local re-exports only. Export an item only for a real consumer outside `chat/`.
 
 ## Boundaries
 
@@ -38,7 +38,7 @@ Owns the retained chat page, persistent conversation tabs, per-session composers
 
 ## Queue and cancel
 
-- Hermes owns each session's queue (`PendingTurnQueue`). Chat presents and controls it; add no queue, direct send or drain here.
+- Hermes owns each session's authoritative queue (`PendingTurnQueue`). Chat keeps an in-memory projection for display and controls; add no second queue, direct send or drain here.
 - Enter belongs to the composer: it submits, or chooses the open picker's item. Shift+Enter inserts a newline.
 - A busy rejection defers and keeps content. A non-busy failure restores text only into an empty input or one that matches the previous restore.
 - Claimed batches are immutable. Edit and delete apply only to unclaimed rows.

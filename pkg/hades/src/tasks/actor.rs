@@ -78,7 +78,10 @@ impl TaskActor {
                 )
                 .await
                 {
-                    Ok(output) => detail.filed = output.documents,
+                    Ok(output) => {
+                        detail.filed = output.documents;
+                        detail.gallery = output.gallery;
+                    }
                     Err(error) => tracing::warn!(%error, "ticket workbook could not be resolved"),
                 }
             }

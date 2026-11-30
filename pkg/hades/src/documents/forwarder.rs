@@ -45,8 +45,11 @@ pub(super) async fn forward(
 ) {
     while let Some((request, projection)) = incoming.recv().await {
         let expected = match &request.payload {
-            DocumentsRequestPayload::FileTicketDocument { .. } => true,
+            DocumentsRequestPayload::FileTicketDocument { .. }
+            | DocumentsRequestPayload::AddTicketGalleryImage { .. }
+            | DocumentsRequestPayload::ReadTicketGalleryImage { .. } => true,
             DocumentsRequestPayload::AttributedFiling { .. }
+            | DocumentsRequestPayload::OpenTicketGalleryImage { .. }
             | DocumentsRequestPayload::GetTicketBundle { .. }
             | DocumentsRequestPayload::GetTicketDocument { .. }
             | DocumentsRequestPayload::ReadTicketDocumentVersions { .. }

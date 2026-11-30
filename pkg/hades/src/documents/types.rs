@@ -52,6 +52,8 @@ pub struct WorkbookSchema {
     pub current_revision: i64,
     pub created_at: i64,
     pub updated_at: i64,
+    #[serde(default)]
+    pub has_gallery: bool,
 }
 
 /// An immutable snapshot of a workbook schema.
@@ -61,6 +63,8 @@ pub struct WorkbookSchemaRevision {
     pub schema_id: WorkbookSchemaId,
     pub revision: i64,
     pub entries: Vec<WorkbookEntry>,
+    #[serde(default)]
+    pub has_gallery: bool,
     pub created_at: i64,
 }
 
@@ -128,6 +132,23 @@ pub struct TicketBundle {
     pub slots: Vec<WorkbookEntryRead>,
     pub other: Vec<DocumentSummary>,
     pub estimated_total: i64,
+    #[serde(default)]
+    pub has_gallery: bool,
+    #[serde(default)]
+    pub gallery: Vec<GalleryImage>,
+}
+
+/// A filed image's stable identity and provenance, without its bytes or source path.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GalleryImage {
+    pub id: Uuid,
+    pub label: String,
+    pub caption: String,
+    pub filer_agent: String,
+    pub filer_provider: String,
+    pub stage_number: i64,
+    pub created_at: i64,
 }
 
 /// The current text of one document filed in a ticket workbook.
@@ -170,6 +191,18 @@ pub struct DocumentSnapshot {
 /// Failures of a documents operation.
 #[derive(Debug, Error, specta::Type)]
 pub enum DocumentsError {
+    /// The phase or workbook does not permit this gallery operation.
+    #[error("{}", labels::GALLERY_UNAVAILABLE)]
+    GalleryUnavailable,
+    /// The workbook has reached its image limit.
+    #[error("{}", labels::GALLERY_FULL)]
+    GalleryFull,
+    /// The input is not a supported, confined image or has invalid metadata.
+    #[error("{}", labels::GALLERY_INVALID_IMAGE)]
+    GalleryInvalidImage,
+    /// Another image in this gallery already uses the label.
+    #[error("{}", labels::GALLERY_DUPLICATE_LABEL)]
+    GalleryDuplicateLabel,
     /// The requested document does not exist.
     #[error("{}", labels::DOCUMENT_NOT_FOUND)]
     DocumentNotFound,
@@ -299,6 +332,10 @@ impl DocumentsError {
     /// Returns the stable RPC classification.
     pub(crate) fn rpc_code(&self) -> &'static str {
         match self {
+            Self::GalleryUnavailable => "gallery_unavailable",
+            Self::GalleryFull => "gallery_full",
+            Self::GalleryInvalidImage => "gallery_invalid_image",
+            Self::GalleryDuplicateLabel => "gallery_duplicate_label",
             Self::DocumentNotFound => "document_not_found",
             Self::IdentityResolution(_) | Self::Ticket(_) => "infrastructure",
             Self::InvalidEntryKind => "invalid_entry_kind",

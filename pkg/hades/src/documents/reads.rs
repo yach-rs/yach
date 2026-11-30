@@ -5,7 +5,7 @@ use uuid::Uuid;
 use super::actor::DocumentsActor;
 use super::types::{
     BundlePinState, DocumentId, DocumentSnapshot, DocumentSummary, DocumentVersion, DocumentsError, FiledDocumentText,
-    TicketBundle, TicketDocument, WorkbookEntry, WorkbookEntryRead,
+    GalleryImage, TicketBundle, TicketDocument, WorkbookEntry, WorkbookEntryRead,
 };
 use crate::ticket::TicketId;
 use crate::utils::database::open_local_db;
@@ -96,11 +96,12 @@ impl DocumentsActor {
         &self,
         ticket_id: TicketId,
         workbook_ids: Vec<Uuid>,
-    ) -> Result<Vec<FiledDocumentText>, DocumentsError> {
+    ) -> Result<(Vec<FiledDocumentText>, Vec<GalleryImage>), DocumentsError> {
         let database = open_local_db(&self.config_dir).await?;
         let connection = connect_database(&database).await?;
         let mut documents = Vec::new();
-        for id in workbook_ids {
+        let bundle = self.get_ticket_bundle(ticket_id.clone()).await?;
+        if let Some(id) = bundle.workbook_id.filter(|id| workbook_ids.contains(id)) {
             let mut rows = connection
                 .query(FILED_TEXT, (ticket_id.0.as_str(), id.to_string()))
                 .await?;
@@ -111,20 +112,18 @@ impl DocumentsActor {
                     content: row.get(2)?,
                 });
             }
-            if !documents.is_empty() {
-                break;
-            }
+            return Ok((documents, bundle.gallery));
         }
-        Ok(documents)
+        Ok((documents, Vec::new()))
     }
 
     pub(super) async fn get_ticket_bundle(&self, ticket_id: TicketId) -> Result<TicketBundle, DocumentsError> {
         let database = open_local_db(&self.config_dir).await?;
         let connection = connect_database(&database).await?;
         let mut rows = connection.query(PIN, (ticket_id.0.as_str(),)).await?;
-        let (state, workbook_id) = match rows.next().await? {
-            Some(row) => (Some(row.get::<String>(0)?), row.get::<Option<String>>(1)?),
-            None => (None, None),
+        let (state, workbook_id, has_gallery) = match rows.next().await? {
+            Some(row) => (Some(row.get::<String>(0)?), row.get::<Option<String>>(1)?, row.get::<i64>(2)? != 0),
+            None => (None, None, false),
         };
         drop(rows);
         let workbook_id = workbook_id.and_then(|id| Uuid::parse_str(&id).ok());
@@ -161,12 +160,15 @@ impl DocumentsActor {
                 other.push(document);
             }
         }
+        drop(rows);
         Ok(TicketBundle {
             workbook_id,
             pin_state,
             slots,
             other,
             estimated_total,
+            has_gallery,
+            gallery: if has_gallery { super::gallery::list(&connection, &ticket_id).await? } else { Vec::new() },
         })
     }
 }

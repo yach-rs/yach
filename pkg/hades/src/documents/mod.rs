@@ -3,6 +3,8 @@ mod catalog;
 mod domain;
 mod estimate;
 mod filing;
+mod gallery;
+pub(crate) use gallery::contains_gallery_images;
 mod forwarder;
 mod handle;
 mod messages;
@@ -27,8 +29,13 @@ pub use messages::{
     GetTicketDocumentInput, ReadTicketDocumentVersionsInput, dispatch_get_ticket_document,
     dispatch_read_ticket_document_versions,
 };
-pub use types::{BundlePinState, DocumentSnapshot, DocumentSummary, FiledDocumentText, TicketBundle, TicketDocument};
+pub use types::{BundlePinState, DocumentSnapshot, DocumentSummary, FiledDocumentText, GalleryImage, TicketBundle, TicketDocument};
 pub use types::{
     DocumentId, DocumentsError, StageWorkbook, UnresolvedSessionClass, WorkbookEntry, WorkbookSchema, WorkbookSchemaId,
     WorkbookSchemaTemplate,
 };
+/// Phase workbook access key for the gallery, outside the text entry kind namespace.
+pub const GALLERY_ACCESS: &str = "$gallery";
+
+pub use domain::DocumentsSudoService;
+pub use messages::{OpenTicketGalleryImageInput, TicketGalleryImageOpenedOutput};

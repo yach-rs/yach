@@ -9,7 +9,7 @@ use serde_json::Value;
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::documents::FiledDocumentText;
+use crate::documents::{FiledDocumentText, GalleryImage};
 use crate::project::ResolvedWorkbooks;
 use crate::ticket::{ProjectId, TicketId};
 
@@ -195,6 +195,8 @@ pub struct StageTaskDetail {
     pub task: StageTask,
     pub workbooks: ResolvedWorkbooks,
     pub filed: Vec<FiledDocumentText>,
+    #[serde(default)]
+    pub gallery: Vec<GalleryImage>,
 }
 
 /// An informational dependency between stage tasks.

@@ -24,7 +24,6 @@ use crate::project::{
 };
 use crate::utils::database::open_local_db;
 
-use super::commit_message::LandingMessage;
 use super::completion::{SequenceEvent, flow_completion};
 use super::interactive_node::ensure_reconciliation;
 use super::messages::TicketBroadcast;
@@ -122,32 +121,6 @@ pub(super) struct StageRun {
 /// External effects one stage settlement makes; the seam lets tests stub them.
 #[async_trait::async_trait]
 pub(super) trait StageEffects: Send + Sync {
-    async fn admit_preparation(
-        &self,
-        _config_dir: &Path,
-        _context: &BusRpcContext,
-        _ticket: &Ticket,
-        _run: StageRun,
-    ) -> Result<(), TicketError> {
-        Ok(())
-    }
-    async fn landing_message(
-        &self,
-        _config_dir: &Path,
-        _context: &BusRpcContext,
-        _ticket: &Ticket,
-        _run: StageRun,
-    ) -> Result<LandingMessage, TicketError> {
-        Ok(LandingMessage::Mechanical)
-    }
-    async fn land_execution_with_message(
-        &self,
-        execution_id: FlowExecutionId,
-        outcome: LandingOutcome,
-        _message: Option<String>,
-    ) -> Result<(), TicketError> {
-        self.land_execution(execution_id, outcome).await
-    }
     async fn merge_back_terminal(
         &self,
         _config_dir: &Path,
@@ -226,49 +199,6 @@ pub(super) struct SudoEffects<'a> {
 
 #[async_trait::async_trait]
 impl StageEffects for SudoEffects<'_> {
-    async fn admit_preparation(
-        &self,
-        config_dir: &Path,
-        context: &BusRpcContext,
-        ticket: &Ticket,
-        run: StageRun,
-    ) -> Result<(), TicketError> {
-        super::commit_message::admit_preparation(
-            config_dir,
-            context,
-            self.project,
-            &ticket.id,
-            run.stage_number,
-            run.execution_id,
-        )
-        .await
-    }
-    async fn landing_message(
-        &self,
-        config_dir: &Path,
-        context: &BusRpcContext,
-        ticket: &Ticket,
-        run: StageRun,
-    ) -> Result<LandingMessage, TicketError> {
-        super::commit_message::landing_message(config_dir, context, &ticket.id, run.stage_number, run.execution_id)
-            .await
-    }
-    async fn land_execution_with_message(
-        &self,
-        execution_id: FlowExecutionId,
-        outcome: LandingOutcome,
-        commit_message: Option<String>,
-    ) -> Result<(), TicketError> {
-        self.project
-            .land_execution(LandExecutionInput {
-                execution_id,
-                outcome,
-                commit_message,
-            })
-            .await
-            .map_err(project_error)?;
-        Ok(())
-    }
     async fn merge_back_terminal(
         &self,
         config_dir: &Path,
@@ -504,12 +434,6 @@ pub(super) async fn process(
     }
     let (evaluation, outcome, publication, decisions) = match &entry.definition {
         SequenceDefinition::Stage { stage } => {
-            if let Err(error) = effects
-                .admit_preparation(config_dir, context, &ticket, run)
-                .await
-            {
-                tracing::warn!(%error, "Commit message preparation deferred");
-            }
             let evidence = StageOutcomeEvidence {
                 ticket_id: ticket.id.0.clone(),
                 stage_number,
@@ -581,35 +505,14 @@ pub(super) async fn process(
             != Some("landed")
             && entry.launch_failure != Some(LaunchFailure::LandingLost)
         {
-            let message_ready =
-                if !publication && !entry.definition.user_workspace() && settled == LandingOutcome::Accepted {
-                    match effects
-                        .admit_preparation(config_dir, context, &ticket, run)
-                        .await
-                    {
-                        Ok(()) => !matches!(
-                            effects
-                                .landing_message(config_dir, context, &ticket, run)
-                                .await?,
-                            LandingMessage::NotReady
-                        ),
-                        Err(error) => {
-                            tracing::warn!(%error, "Commit message preparation deferred");
-                            false
-                        }
-                    }
-                } else {
-                    true
-                };
-            let ready = message_ready
-                && (publication
+            let ready = publication
                     || settled != LandingOutcome::Accepted
                     || matches!(
                         effects
                             .quiesce_writers(config_dir, context, &ticket, run)
                             .await?,
                         super::review::WritersState::Ready
-                    ));
+                    );
             if ready {
                 match super::settle::land(config_dir, context, effects, &ticket, entry, execution_id, settled).await {
                     Ok(true) => {

@@ -1,6 +1,6 @@
 use aves::auth::MachineIssuerId;
 use aves::bus::BusRpcContext;
-use aves::flow::{FlowExecutionId, FlowId, NodeExecutionId};
+use aves::flow::{FlowExecutionId, FlowId};
 use corv::{DiscussError, DiscussSessionId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -123,21 +123,6 @@ pub enum TicketRequestPayload {
         ticket_id: TicketId,
         stage_number: u32,
         destination: Option<String>,
-    },
-    /// Record a message prepared by the attributed stage session.
-    #[operation(name = "recordPreparedCommitMessage", kind = "mutation", response = PreparedCommitMessageRecordedOutput, response_variant = "PreparedCommitMessageRecorded")]
-    RecordPreparedCommitMessage {
-        ticket_id: TicketId,
-        stage_number: u32,
-        message: String,
-    },
-    /// Internal request bound to a verified preparation session.
-    #[serde(skip)]
-    AttributedPreparedCommitMessage {
-        ticket_id: TicketId,
-        stage_number: u32,
-        message: String,
-        node_execution_id: NodeExecutionId,
     },
     #[operation(name = "retryReview", kind = "mutation", response = ReviewRetriedOutput, response_variant = "ReviewRetried")]
     RetryReview {
@@ -432,7 +417,6 @@ mod responses {
         TakeoffOverrideSet,
         MergeBackSessionResolved,
         MergeBackRerun,
-        PreparedCommitMessageRecorded,
         PublicationContextRead {
             context: PublicationContext,
         },
@@ -611,7 +595,7 @@ pub use responses::{
     InteractiveSessionStartedOutput, InteractiveSessionTickedOutput, JoinOutcomeFoundOutput, JoinOutcomeRecordedOutput,
     JustDoItCreatedOutput, JustDoItStageCheckedOutput, LandingCapturedOutput, MergeBackRerunOutput,
     MergeBackSessionResolvedOutput, MessagingApprovalRequestedOutput, MyWorkFoundOutput, PermissionRulesSetOutput,
-    PermissionSetAddedOutput, PermissionSetsListedOutput, PreparedCommitMessageRecordedOutput,
+    PermissionSetAddedOutput, PermissionSetsListedOutput,
     ProjectCapabilitiesAttachedOutput, ProjectCapabilitiesResolvedOutput, ProjectTicketIdsListedOutput,
     PublicationContextReadOutput, RemoteBuildAuthorizedOutput, ReviewRetriedOutput, SequencesReconciledOutput,
     RunningBuildsListedOutput, SessionDriverFoundOutput, SessionHandedOverOutput, SessionStageResolvedOutput, SessionTakenBackOutput,

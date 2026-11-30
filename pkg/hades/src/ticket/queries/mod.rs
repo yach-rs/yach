@@ -6,7 +6,7 @@ use turso::{Connection, Row, transaction::TransactionBehavior};
 use uuid::Uuid;
 
 use super::types::{
-    CommitMessageRecord, MergeBackCleanupStatus, MergeBackRecord, MergeBackRefusal, MergeBackState,
+    MergeBackCleanupStatus, MergeBackRecord, MergeBackRefusal, MergeBackState,
     StageApprovalRecord, StageTakeoffRecord, TicketError, TicketId,
 };
 
@@ -18,9 +18,6 @@ pub(super) const TAKEOFF_RECORD_GET: &str = include_str!("takeoff_record_get.sql
 pub(super) const APPROVAL_RECORD_UPSERT: &str = include_str!("approval_record_upsert.sql");
 pub(super) const APPROVAL_RECORD_GET: &str = include_str!("approval_record_get.sql");
 const APPROVAL_RECORD_DELETE: &str = include_str!("approval_record_delete.sql");
-pub(super) const COMMIT_MESSAGE_GET: &str = include_str!("commit_message_get.sql");
-pub(super) const COMMIT_MESSAGE_CANDIDATES: &str = include_str!("commit_message_candidates.sql");
-pub(super) const COMMIT_MESSAGE_RECORD: &str = include_str!("commit_message_record.sql");
 const RESERVE: &str = include_str!("merge_back_reserve.sql");
 const PREPARE: &str = include_str!("merge_back_prepare.sql");
 const EXECUTION: &str = include_str!("merge_back_execution.sql");
@@ -131,29 +128,6 @@ fn cleanup_from_db_str(value: &str) -> Result<MergeBackCleanupStatus, TicketErro
     }
 }
 
-pub(super) async fn get_commit_message(
-    conn: &Connection,
-    ticket: &TicketId,
-    stage: u32,
-    execution: FlowExecutionId,
-) -> Result<Option<CommitMessageRecord>, TicketError> {
-    let mut rows = conn
-        .query(
-            COMMIT_MESSAGE_GET,
-            (ticket.0.as_str(), i64::from(stage), execution.to_string()),
-        )
-        .await?;
-    let Some(row) = rows.next().await? else { return Ok(None) };
-    let state = serde_json::from_value(serde_json::Value::String(row.get(0)?))?;
-    Ok(Some(CommitMessageRecord {
-        ticket_id: ticket.clone(),
-        stage_number: stage,
-        execution_id: execution,
-        state,
-        message: row.get(1)?,
-        fenced: row.get::<i64>(2)? != 0,
-    }))
-}
 
 fn decode_merge_back(row: &Row, ticket: &TicketId, stage: u32) -> Result<MergeBackRecord, TicketError> {
     let parse_uuid = |value: String| Uuid::parse_str(&value).map_err(|_| TicketError::LaunchAmbiguous);

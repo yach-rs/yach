@@ -185,7 +185,3 @@ pub(crate) const MB_CHOOSE_BRANCH: &str = "Choose a local branch";
 pub(crate) const MB_DEFAULT: &str = "Use the default branch";
 pub(crate) const MB_TAKEOFF: &str = "Choose takeoff branch";
 pub(crate) const MB_APPROVE: &str = "Approve";
-pub(crate) const MB_MESSAGE: &str = "Commit message";
-pub(crate) const MB_MESSAGE_READY: &str = "Commit message ready";
-pub(crate) const MB_MESSAGE_FAILED: &str = "Commit message preparation failed";
-pub(crate) const MB_MESSAGE_PREPARING: &str = "Preparing commit message";

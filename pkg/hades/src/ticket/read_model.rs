@@ -30,7 +30,7 @@ use super::capabilities::CapabilityStore;
 use super::record_levels::{self, RecordDisplayLevel, TicketRecordView};
 use super::session::{SessionDriver, SessionStore};
 use super::types::{
-    ApprovalBehavior, ChildSource, CommitMessageState, CurrentFactText, EntryStatus, InstructionState, LandingNote,
+    ApprovalBehavior, ChildSource, CurrentFactText, EntryStatus, InstructionState, LandingNote,
     LaunchFailure, MergeBackState, SequenceDefinition, StageLandingState, StageTakeoffRecord, Ticket, TicketEntry,
     TicketError, TicketId,
 };
@@ -223,14 +223,6 @@ pub struct TicketStageDetail {
     pub merge_back_returned_commit: Option<String>,
     #[serde(default)]
     pub merge_back_refusal_reason: Option<String>,
-    #[serde(default)]
-    pub commit_message_readiness: Option<CommitMessageState>,
-    /// Message prepared for the stage's current execution.
-    #[serde(default)]
-    pub prepared_commit_message: Option<String>,
-    /// Message edited by the user at approval.
-    #[serde(default)]
-    pub edited_commit_message: Option<String>,
     /// An unresolved return fences subsequent work and closure.
     #[serde(default)]
     pub merge_back_fenced: bool,
@@ -247,9 +239,6 @@ struct MergeBackFacts {
     replaceable: bool,
     returned_commit: Option<String>,
     refusal_reason: Option<String>,
-    readiness: Option<CommitMessageState>,
-    prepared_commit_message: Option<String>,
-    edited_commit_message: Option<String>,
     fenced: bool,
 }
 
@@ -281,14 +270,6 @@ async fn read_merge_back_facts(
         if facts.state.is_none() {
             facts.destination = approval.destination_override;
         }
-        facts.edited_commit_message = approval.edited_commit_message;
-    }
-    if let Some(execution_id) = entry.execution_id
-        && let Some(record) =
-            super::queries::get_commit_message(&connection, ticket_id, entry.stage_number, execution_id).await?
-    {
-        facts.readiness = Some(record.state);
-        facts.prepared_commit_message = record.message;
     }
     Ok(facts)
 }
@@ -935,9 +916,6 @@ pub fn archived_detail(
             merge_back_destination_replaceable: false,
             merge_back_returned_commit: None,
             merge_back_refusal_reason: None,
-            commit_message_readiness: None,
-            prepared_commit_message: None,
-            edited_commit_message: None,
             merge_back_fenced: false,
             captured: (entry.stage_number == stage_number).then(|| capture.clone()),
             receipts: stage_receipts(None, entry.execution_id),
@@ -1242,9 +1220,6 @@ pub(super) async fn detail_with_revision(
             merge_back_destination_replaceable: merge_back.replaceable,
             merge_back_returned_commit: merge_back.returned_commit,
             merge_back_refusal_reason: merge_back.refusal_reason,
-            commit_message_readiness: merge_back.readiness,
-            prepared_commit_message: merge_back.prepared_commit_message,
-            edited_commit_message: merge_back.edited_commit_message,
             merge_back_fenced: merge_back.fenced,
             captured,
             receipts: stage_receipts(outcomes.as_deref(), entry.execution_id),

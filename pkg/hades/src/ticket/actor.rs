@@ -316,36 +316,6 @@ impl Actor {
                     self.start_my_work(request, &mut work.operations);
                     return;
                 }
-                TicketRequestPayload::AttributedPreparedCommitMessage { .. } => {
-                    let TicketRequestPayload::AttributedPreparedCommitMessage {
-                        ticket_id,
-                        stage_number,
-                        message,
-                        node_execution_id,
-                    } = request.payload
-                    else {
-                        unreachable!()
-                    };
-                    let config = self.config_dir.clone();
-                    let context = self.bus_context.clone();
-                    let broadcasts = self.broadcasts.clone();
-                    work.operations.spawn(async move {
-                        let result = Actor::record_prepared_commit_message(
-                            &config,
-                            &context,
-                            ticket_id,
-                            stage_number,
-                            message,
-                            node_execution_id,
-                            &broadcasts,
-                        )
-                        .await
-                        .map(|()| TicketResponse::PreparedCommitMessageRecorded);
-                        let _ = request.reply_to.send(result);
-                        OperationCompletion::Complete
-                    });
-                    return;
-                }
                 TicketRequestPayload::AttributedAwaitBuildResult { .. } => {
                     self.await_build_result(request, &mut work.operations);
                     return;
@@ -461,8 +431,6 @@ impl Actor {
                         .await?;
                     Ok(TicketResponse::MergeBackRerun)
                 }
-                TicketRequestPayload::RecordPreparedCommitMessage { .. } => Err(TicketError::CallerUnverified),
-                TicketRequestPayload::AttributedPreparedCommitMessage { .. } => unreachable!(),
                 TicketRequestPayload::ReconcileSequences => unreachable!(),
                 TicketRequestPayload::CancelTicket { .. } => unreachable!(),
                 TicketRequestPayload::ArchiveTicket { .. } => unreachable!(),

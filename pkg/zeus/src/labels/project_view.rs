@@ -42,15 +42,6 @@ pub(crate) const MANAGE_LOADING: &str = "Connecting to Sonya…";
 pub(crate) const MANAGE_FAILED: &str = "Could not connect to Sonya. Try again.";
 pub(crate) const MANAGE_RETRY: &str = "Retry";
 pub(crate) const MANAGE_PROVIDER_REQUIRED: &str = "Choose a provider to talk to Sonya.";
-pub(crate) const COMMIT_INSTRUCTIONS: &str = "Commit instructions";
-pub(crate) const COMMIT_INSTRUCTIONS_NOTE: &str =
-    "Instructions for preparing commit messages. Leave empty to clear them.";
-pub(crate) const COMMIT_INSTRUCTIONS_LOADING: &str = "Loading commit instructions…";
-pub(crate) const COMMIT_INSTRUCTIONS_LOAD_FAILED: &str = "Could not load commit instructions.";
-pub(crate) const COMMIT_INSTRUCTIONS_SAVE_FAILED: &str = "Could not save commit instructions.";
-pub(crate) const COMMIT_INSTRUCTIONS_RETRY: &str = "Retry";
-pub(crate) const COMMIT_INSTRUCTIONS_CANCEL: &str = "Cancel";
-pub(crate) const COMMIT_INSTRUCTIONS_SAVE: &str = "Save";
 pub(crate) const TICKETS: &str = "Tickets";
 pub(crate) const LOADING: &str = "Loading project…";
 pub(crate) const LOADING_TICKETS: &str = "Loading tickets…";

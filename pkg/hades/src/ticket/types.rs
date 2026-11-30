@@ -369,14 +369,6 @@ pub(super) struct StageApprovalRecord {
     pub(super) edited_commit_message: Option<String>,
 }
 
-/// Readiness of the message prepared for a stage execution.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum CommitMessageState {
-    Preparing,
-    Ready,
-    Failed,
-}
 
 /// Lifecycle of a merge-back attempt.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
@@ -397,18 +389,6 @@ pub(super) enum MergeBackCleanupStatus {
     Done,
 }
 
-/// Preparation is bound to a stage execution and closes when settlement fences its writers.
-#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct CommitMessageRecord {
-    pub(super) ticket_id: TicketId,
-    pub(super) stage_number: u32,
-    #[schemars(with = "String")]
-    pub(super) execution_id: FlowExecutionId,
-    pub(super) state: CommitMessageState,
-    pub(super) message: Option<String>,
-    pub(super) fenced: bool,
-}
 
 /// Stable identities for refused merge-back attempts.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]

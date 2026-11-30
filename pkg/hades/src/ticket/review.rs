@@ -160,7 +160,7 @@ pub(super) async fn quiesce_writers(
     let execution = run.execution_id.to_string();
     let key = (ticket.id.0.as_str(), i64::from(run.stage_number), execution.as_str());
     connection.execute(QUIESCE_REVIEWS, key).await?;
-    let mut flows = super::commit_message::fence_preparation(&connection, &ticket.id, run.stage_number).await?;
+    let mut flows = fence_retired_preparations(&connection, &ticket.id, run.stage_number).await?;
     let mut rows = connection.query(QUIESCING_REVIEWS, key).await?;
     while let Some(row) = rows.next().await? {
         let flow: String = row.get(0)?;
@@ -201,6 +201,23 @@ pub(super) async fn quiesce_writers(
     } else {
         WritersState::Ready
     })
+}
+
+/// Stop preparation flows admitted by older builds before releasing their borrowed workspace.
+pub(super) async fn fence_retired_preparations(
+    connection: &turso::Connection,
+    ticket_id: &TicketId,
+    stage_number: u32,
+) -> Result<Vec<FlowId>, TicketError> {
+    const FENCE: &str = include_str!("queries/commit_message_fence.sql");
+    let mut rows = connection.query(FENCE, (ticket_id.0.as_str(), i64::from(stage_number))).await?;
+    let mut flows = Vec::new();
+    while let Some(row) = rows.next().await? {
+        if let Some(flow) = row.get::<Option<String>>(0)? {
+            flows.push(FlowId(Uuid::parse_str(&flow).map_err(|_| TicketError::LaunchAmbiguous)?));
+        }
+    }
+    Ok(flows)
 }
 
 pub(super) struct MessagingRequest {

@@ -29,7 +29,7 @@ use crate::components::model_menu::{ModelSelect, OptionChoice, model_menu};
 use crate::components::project_picker::ProjectChoice;
 use hades::gate::GatePolicySelection;
 use hades::tasks::StageTaskSetup;
-use hades::ticket::{CapabilitySubject, CommitPreparationProvider, InteractiveConfig, MergeBackConfig, ProjectId, StageWorkspace};
+use hades::ticket::{CapabilitySubject, InteractiveConfig, MergeBackConfig, ProjectId, StageWorkspace};
 use hades::user::WorkshopRoom;
 use hades::workshop::{
     ArchiveStageSetInput, DismissStageDraftInput, LinkWorkInput, MoveStageSetToDraftsInput, PublicationStep,
@@ -236,10 +236,7 @@ struct MergeBackInputs {
     key: (Examined, i64, usize, usize),
     commands: Entity<EditorState>,
     prompt: Entity<EditorState>,
-    instructions: Entity<EditorState>,
-    preparation_selects: Option<PreparationSelects>,
     recovery_selects: Option<PreparationSelects>,
-    _instructions_events: Subscription,
     _commands_events: Subscription,
     _prompt_events: Subscription,
 }
@@ -250,12 +247,6 @@ struct PreparationSelects {
     options: Vec<DiscussConfigOption>,
     selects: Vec<ModelSelect<Option<String>>>,
     _events: Vec<Subscription>,
-}
-
-#[derive(Clone, Copy)]
-enum WorkspaceOptions {
-    Commit,
-    Recovery,
 }
 
 fn preparation_option_select(
@@ -291,7 +282,6 @@ pub(super) struct StagesRoom {
     response_menu_open: Option<usize>,
     merge_back_inputs: Option<MergeBackInputs>,
     preparation_menu: Option<String>,
-    commit_instructions_open: bool,
     merge_back_open: bool,
     recovery_tab: bool,
     /// The open setting row in the phase card; `None` leaves every row closed.
@@ -413,13 +403,7 @@ fn step_name(step: &StageStep) -> String {
         .to_owned()
 }
 
-fn clear_empty_preparation(step: &mut StageStep) {
-    if step.commit_preparation.as_ref().is_some_and(|config| {
-        config.instructions.trim().is_empty() && config.provider.is_none()
-    }) {
-        step.commit_preparation = None;
-    }
-}
+
 
 fn workspace_agent_name(choice: &SessionAgent) -> &str {
     match &choice.subject {
@@ -609,23 +593,9 @@ impl WorkshopPage {
             .map_or_else(String::new, |config| config.prompt.clone());
         let commands = cx.new(|cx| EditorState::new(window, cx).language("bash"));
         let prompt = cx.new(|cx| EditorState::new(window, cx).language("markdown"));
-        let instructions = cx.new(|cx| EditorState::new(window, cx).language("markdown"));
-        let value = stage.step.commit_preparation.as_ref().map_or_else(String::new, |config| config.instructions.clone());
-        instructions.update(cx, |state, cx| state.set_value(value, window, cx));
         commands.update(cx, |state, cx| state.set_value(commands_value, window, cx));
         prompt.update(cx, |state, cx| state.set_value(prompt_value, window, cx));
         let index = edit.stage;
-        let instructions_events = cx.subscribe(&instructions, move |page: &mut Self, state, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                let value = state.read(cx).value().to_string();
-                page.edit_stage(index, cx, |stage| {
-                    if stage.step.workspace == StageWorkspace::Agent {
-                        stage.step.commit_preparation.get_or_insert_with(Default::default).instructions = value;
-                        clear_empty_preparation(&mut stage.step);
-                    }
-                });
-            }
-        });
         let commands_events = cx.subscribe(&commands, move |page: &mut Self, state, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 let value = state.read(cx).value().to_string();
@@ -650,10 +620,7 @@ impl WorkshopPage {
             key,
             commands,
             prompt,
-            instructions,
-            preparation_selects: None,
             recovery_selects: None,
-            _instructions_events: instructions_events,
             _commands_events: commands_events,
             _prompt_events: prompt_events,
         });
@@ -665,24 +632,15 @@ impl WorkshopPage {
         let Some(step) = self.stages.edit.as_ref().and_then(|edit| {
             Some(&edit.shapes.get(edit.shape)?.1.get(index)?.step)
         }) else { return };
-        for (kind, retained) in [
-            (WorkspaceOptions::Commit, &mut inputs.preparation_selects),
-            (WorkspaceOptions::Recovery, &mut inputs.recovery_selects),
-        ] {
-            Self::sync_workspace_selects(data, step, index, kind, retained, window, cx);
-        }
+        Self::sync_workspace_selects(data, step, index, &mut inputs.recovery_selects, window, cx);
     }
 
     fn sync_workspace_selects(
-        data: &WorkshopData, step: &StageStep, index: usize, kind: WorkspaceOptions,
+        data: &WorkshopData, step: &StageStep, index: usize,
         retained: &mut Option<PreparationSelects>, window: &mut Window, cx: &mut Context<Self>,
     ) {
-        let choice = match kind {
-            WorkspaceOptions::Commit => step.commit_preparation.as_ref().and_then(|config| config.provider.as_ref())
-                .map(|config| (&config.provider, &config.agent, &config.config_overrides)),
-            WorkspaceOptions::Recovery => step.merge_back.as_ref().filter(|config| config.enabled)
-                .map(|config| (&config.provider, &config.agent, &config.config_overrides)),
-        };
+        let choice = step.merge_back.as_ref().filter(|config| config.enabled)
+            .map(|config| (&config.provider, &config.agent, &config.config_overrides));
         let Some((provider, agent, overrides, options)) = choice.and_then(|(provider, agent, overrides)| {
             Some((provider, agent, overrides, data.preparation_options.get(provider)?.as_ref().ok()?))
         }) else {
@@ -701,10 +659,7 @@ impl WorkshopPage {
             let event = cx.subscribe(&state, move |page, _, event: &SelectEvent<SearchableVec<OptionChoice<Option<String>>>>, cx| {
                 if let SelectEvent::Confirm(Some(value)) = event {
                     page.edit_stage(index, cx, |stage| {
-                        let overrides = match kind {
-                            WorkspaceOptions::Commit => stage.step.commit_preparation.as_mut().and_then(|config| config.provider.as_mut()).map(|config| &mut config.config_overrides),
-                            WorkspaceOptions::Recovery => stage.step.merge_back.as_mut().map(|config| &mut config.config_overrides),
-                        };
+                        let overrides = stage.step.merge_back.as_mut().map(|config| &mut config.config_overrides);
                         if let Some(overrides) = overrides {
                             if let Some(value) = value {
                                 overrides.insert(id.clone(), value.clone());
@@ -1992,58 +1947,13 @@ impl WorkshopPage {
         )
         .when(stage.step.workspace == StageWorkspace::Agent, |body| {
             body
-                .child(self.stages_commit_instructions(data, stage, index, cx))
                 .child(self.stages_merge_back(data, stage, index, cx))
         })
     }
 
-    fn stages_commit_instructions(
-        &self, data: &WorkshopData, stage: &EditStage, index: usize, cx: &mut Context<Self>,
-    ) -> Div {
-        let open = self.stages.commit_instructions_open;
-        let header = section_disclosure("commit-instructions-disclosure", labels::STAGES_COMMIT_INSTRUCTIONS, open)
-            .on_click(cx.listener(|page, _, _, cx| {
-                page.stages.commit_instructions_open = !page.stages.commit_instructions_open;
-                cx.notify();
-            }));
-        div().flex().flex_col().gap_2()
-            .child(div().border_b_1().border_color(cx.theme().border).child(header))
-            .when(open, |body| {
-            body.children(self.stages.merge_back_inputs.as_ref().map(|inputs| {
-                workspace_editor(&inputs.instructions, self.stages.busy, cx)
-            }))
-            .child(self.stages_preparation_provider(data, stage, index, cx))
-        })
-    }
+    
 
-    fn stages_preparation_provider(
-        &self, data: &WorkshopData, stage: &EditStage, index: usize, cx: &mut Context<Self>,
-    ) -> Div {
-        let mut body = div().flex().flex_wrap().justify_end().items_center().gap_2().child(labels::STAGES_COMMIT_PROVIDER);
-        let provider = stage.step.commit_preparation.as_ref().and_then(|config| config.provider.as_ref());
-        let selected = provider.map(|provider| (provider.provider.as_str(), provider.agent.as_str()));
-        body = body.child(self.workspace_agent_picker(data, "commit-preparation", selected, cx, move |page, choice, cx| {
-            let selected = choice.map(|choice| CommitPreparationProvider {
-                agent: workspace_agent_name(&choice).to_owned(),
-                provider: choice.provider,
-                config_overrides: Default::default(),
-            });
-            page.edit_stage(index, cx, |stage| {
-                let config = stage.step.commit_preparation.get_or_insert_with(Default::default);
-                if config.provider.as_ref().map(|p| (&p.provider, &p.agent)) != selected.as_ref().map(|p| (&p.provider, &p.agent)) {
-                    config.provider = selected;
-                }
-                clear_empty_preparation(&mut stage.step);
-            });
-        }));
-        if let Some(provider) = provider {
-            let selects = self.stages.merge_back_inputs.as_ref().and_then(|inputs| inputs.preparation_selects.as_ref());
-            body = body.child(self.workspace_provider_options(
-                "commit-preparation-model", data, &provider.provider, &provider.config_overrides, selects, cx,
-            ));
-        }
-        body
-    }
+    
 
     fn workspace_agent_picker(
         &self, data: &WorkshopData, key: &str, selected: Option<(&str, &str)>, cx: &mut Context<Self>,

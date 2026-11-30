@@ -11,7 +11,6 @@ use gpui::{
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
     button::ButtonVariants as _,
-    input::{Textarea, TextareaState},
 };
 use hades::project::canvas::{CanvasSelection, CanvasSelectionKind, CanvasSurface};
 use hades::ticket::{MergeBackState, SequenceDefinition, TicketDetail, TicketError};
@@ -160,32 +159,8 @@ impl TicketPage {
         cx: &mut Context<Self>,
     ) {
         let Some(detail) = self.detail.clone() else { return };
-        let Some(facts) = detail
-            .stages
-            .as_ref()
-            .and_then(|stages| stages.iter().find(|facts| facts.stage_number == stage))
-        else {
-            return;
-        };
-        let ready = facts.commit_message_readiness == Some(hades::ticket::CommitMessageState::Ready);
-        let readiness = match facts.commit_message_readiness {
-            Some(hades::ticket::CommitMessageState::Ready) => labels::MB_MESSAGE_READY,
-            Some(hades::ticket::CommitMessageState::Failed) => labels::MB_MESSAGE_FAILED,
-            _ => labels::MB_MESSAGE_PREPARING,
-        };
-        let text = facts
-            .edited_commit_message
-            .clone()
-            .or_else(|| facts.prepared_commit_message.clone())
-            .unwrap_or_default();
-        let input = cx.new(|cx| {
-            let mut input = TextareaState::new(window, cx).rows(4);
-            input.set_value(text, window, cx);
-            input
-        });
         let weak = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, _| {
-            let input = input.clone();
             let weak = weak.clone();
             let detail = detail.clone();
             let destination = destination.clone();
@@ -194,23 +169,18 @@ impl TicketPage {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .child(readiness)
-                    .when(ready, |view| {
-                        view.child(Textarea::new(&input).aria_label(labels::MB_MESSAGE))
-                    })
                     .child(
                         Button::new("merge-back-approve")
                             .outline()
                             .label(labels::MB_APPROVE)
                             .on_click(move |_, window, cx| {
-                                let message = ready.then(|| input.read(cx).value().to_string());
                                 window.close_dialog(cx);
                                 let _ = weak.update(cx, |page, cx| {
                                     let task = ticket_commands::approve_current_stage(
                                         page.domains.clone(),
                                         &detail.view,
                                         destination.clone(),
-                                        message,
+                                        None,
                                     );
                                     cx.spawn(async move |weak, cx| {
                                         let result = task.await;

@@ -12,7 +12,6 @@ use crate::gate::{DecisionKind, GateDecision, GateSudoService, ListDecisionsInpu
 use crate::project::{LandingOutcome, ProjectError, WorkspaceError};
 use crate::utils::database::open_local_db;
 
-use super::commit_message::LandingMessage;
 use super::completion::{SequenceEvent, flow_completion, record_snapshot};
 use super::engine::{StageEffects, StageRun};
 use super::launch::{LaunchRecovery, adopt_child, recover_child, stage_delegation};
@@ -52,7 +51,7 @@ pub(super) struct RunFacts<'a> {
 /// Route a frozen landing decision to the owner of this stage's execution.
 pub(super) async fn land(
     config_dir: &Path,
-    context: &BusRpcContext,
+    _context: &BusRpcContext,
     effects: &dyn StageEffects,
     ticket: &Ticket,
     entry: &TicketEntry,
@@ -64,40 +63,15 @@ pub(super) async fn land(
         return Ok(true);
     }
     let delegation = stage_delegation(config_dir, ticket, entry.stage_number).await?;
-    let commit_message = if decision == LandingOutcome::Accepted {
-        let run = StageRun {
-            stage_number: entry.stage_number,
-            flow_id: entry.child_flow_id.ok_or(TicketError::LaunchAmbiguous)?,
-            execution_id,
-        };
-        effects
-            .admit_preparation(config_dir, context, ticket, run)
-            .await?;
-        match effects
-            .landing_message(config_dir, context, ticket, run)
-            .await?
-        {
-            LandingMessage::Mechanical => None,
-            LandingMessage::Ready(message) => Some(message),
-            LandingMessage::NotReady => {
-                effects
-                    .admit_preparation(config_dir, context, ticket, run)
-                    .await?;
-                return Ok(false);
-            }
-        }
-    } else {
-        None
-    };
     match delegation {
         Some((id, executor)) => {
             effects
-                .land_delegated(id, executor, decision, commit_message)
+                .land_delegated(id, executor, decision, None)
                 .await?
         }
         None => {
             effects
-                .land_execution_with_message(execution_id, decision, commit_message)
+                .land_execution(execution_id, decision)
                 .await?
         }
     };
@@ -844,7 +818,7 @@ pub(super) async fn request_cancel(
     }
     let database = open_local_db(config_dir).await?;
     let connection = connect_database(&database).await?;
-    super::commit_message::fence_preparation(&connection, ticket_id, ticket.current_stage).await?;
+    super::review::fence_retired_preparations(&connection, ticket_id, ticket.current_stage).await?;
     let ticket = super::shape::read_ticket(config_dir, ticket_id, ready_sessions).await?;
     match ticket.state {
         TicketState::Closed { .. } => return Ok(ticket),

@@ -10,7 +10,6 @@ mod build_runs;
 mod build_store;
 mod capabilities;
 mod capture;
-mod commit_message;
 mod completion;
 pub(crate) mod compose;
 mod decisions;
@@ -111,7 +110,7 @@ pub use session::{SessionDriver, SessionStageResolution};
 pub use storage_error::TicketStorageError;
 pub use types::TicketEntry;
 pub use types::{
-    ApprovalBehavior, ChildSource, CommitMessageState, CommitPreparation, CommitPreparationProvider, EntryStatus, FinishedStage, InteractiveConfig,
+    ApprovalBehavior, ChildSource, CommitPreparation, EntryStatus, FinishedStage, InteractiveConfig,
     InteractiveSessionState, MergeBackConfig, MergeBackState, ProjectId, SequenceDefinition, StageDefinition,
     StageTakeoffRecord, StageWorkspace, Ticket, TicketError, TicketId, TicketState, WorkshopProvenance,
 };

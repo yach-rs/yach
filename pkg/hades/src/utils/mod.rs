@@ -10,3 +10,4 @@ pub mod error;
 pub mod events;
 pub mod pair;
 pub mod response_template;
+pub mod session_enqueue;

@@ -159,6 +159,16 @@ pub(crate) const ALL_CONVERSATIONS: &str = "All conversations";
 pub(crate) const CLOSE_TAB: &str = "Close tab";
 pub(crate) const TABS_FAILED: &str = "Conversation tabs could not be saved or loaded.";
 pub(crate) const MESSAGE_INPUT: &str = "Message input";
+pub(crate) const MENTION_NO_MATCHES: &str = "No recipients match this search.";
+pub(crate) const MENTION_BUSY: &str = "Working";
+pub(crate) const MENTION_PICKER: &str = "Choose a message recipient";
+pub(crate) fn mention_recipient(label: &str, identifier: &str, busy: bool) -> String {
+    if busy {
+        format!("{label} · {identifier} · {MENTION_BUSY}")
+    } else {
+        format!("{label} · {identifier}")
+    }
+}
 pub(crate) const SEND: &str = "Send";
 pub(crate) const CANCEL: &str = "Cancel";
 pub(crate) const COMMANDS: &str = "Command";
@@ -294,7 +304,8 @@ pub(crate) const DIAGRAM_FIT: &str = "Fit / reset";
 pub(crate) const DIAGRAM_ZOOM_OUT_HINT: &str = "Zoom out (−)";
 pub(crate) const DIAGRAM_ZOOM_IN_HINT: &str = "Zoom in (+)";
 pub(crate) const DIAGRAM_FIT_HINT: &str = "Fit diagram and reset pan (0)";
-pub(crate) const DIAGRAM_PAN_HINT: &str = "Drag or scroll to pan; arrow keys pan, + and − zoom, 0 resets. Nodes are fixed in this raster view.";
+pub(crate) const DIAGRAM_PAN_HINT: &str =
+    "Drag or scroll to pan; arrow keys pan, + and − zoom, 0 resets. Nodes are fixed in this raster view.";
 
 /// Zoom relative to the viewer's fit-to-window scale.
 pub(crate) fn diagram_zoom(zoom: f32) -> String {

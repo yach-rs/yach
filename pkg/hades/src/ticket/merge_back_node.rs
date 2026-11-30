@@ -120,11 +120,16 @@ async fn seed_session(
         }
     }
     for (config_id, value) in overrides {
-        dispatch_set_config_option(&services.context, SetConfigOptionInput {
-            discuss_session_id: session_id,
-            config_id: config_id.clone(),
-            value: value.clone(),
-        }).await.map_err(dispatch_error)?;
+        dispatch_set_config_option(
+            &services.context,
+            SetConfigOptionInput {
+                discuss_session_id: session_id,
+                config_id: config_id.clone(),
+                value: value.clone(),
+            },
+        )
+        .await
+        .map_err(dispatch_error)?;
     }
     let discuss = services
         .discuss
@@ -163,7 +168,10 @@ pub(super) fn registration(
             }
         },
         |context, config| async move {
-            let RecoverySessionConfig { interactive: config, config_overrides } = config;
+            let RecoverySessionConfig {
+                interactive: config,
+                config_overrides,
+            } = config;
             let services = owner(&context)?;
             let _guard = services.start.lock().await;
             let (record, attempt) = record(services, &context).await.map_err(dispatch_error)?;

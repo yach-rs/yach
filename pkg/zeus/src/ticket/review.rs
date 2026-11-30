@@ -103,12 +103,17 @@ pub(crate) fn reviews_rail(
             let bridge = bridge.clone();
             let runtime = domains.runtime.clone();
             runtime.spawn(async move {
-                let review = review_store::finalize(&domains, &ticket, id).await.map_err(|_| ())?;
+                let review = review_store::finalize(&domains, &ticket, id)
+                    .await
+                    .map_err(|_| ())?;
                 if matches!(review.result, ReviewResult::Pass | ReviewResult::Fail)
                     && let Some(stage_number) = review.stage_number
                     && let Ok(detail) = domains.store.ticket_detail(&ticket).await
                     && let Some(session) = detail.stages.as_ref().and_then(|stages| {
-                        stages.iter().find(|stage| stage.stage_number == stage_number)?.session_id
+                        stages
+                            .iter()
+                            .find(|stage| stage.stage_number == stage_number)?
+                            .session_id
                     })
                 {
                     let finalization_message = review_store::detail(&domains.store, &ticket, review.id)

@@ -12,6 +12,7 @@ pub use discuss::{
 };
 pub use errors::BridgeError;
 pub use projects::{
-    Avatar, BuildLogs, BuildRunFeed, CanvasContext, FLOWS_KEY, GlobalUnit, Landings, ModelCatalog, ProjectFacts, RunningBuilds,
-    ProjectList, Scope, SharedProjects, StoreChange, Stored, StoredTicket, UserUnit, merge_ticket_order,
+    Avatar, BuildLogs, BuildRunFeed, CanvasContext, FLOWS_KEY, GlobalUnit, Landings, MessageRecipient,
+    MessageRecipientAddress, ModelCatalog, ProjectFacts, ProjectList, RunningBuilds, Scope, SharedProjects, StoreChange,
+    Stored, StoredTicket, UserUnit, merge_ticket_order,
 };

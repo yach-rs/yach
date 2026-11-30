@@ -41,6 +41,8 @@ use hades::workshop::WorkshopBroadcast;
 mod builds;
 mod models;
 pub use models::ModelCatalog;
+mod recipients;
+pub use recipients::{MessageRecipient, MessageRecipientAddress};
 mod user;
 
 use builds::LiveLogs;
@@ -209,6 +211,7 @@ struct Inner {
     state: Mutex<State>,
     changes: broadcast::Sender<StoreChange>,
     live: LiveLogs,
+    recipients: recipients::Recipients,
 }
 
 #[derive(Default)]
@@ -389,6 +392,7 @@ impl SharedProjects {
                 state: Mutex::new(State::default()),
                 changes,
                 live: LiveLogs::default(),
+                recipients: recipients::Recipients::default(),
             }),
         };
         store.refresh();
@@ -579,6 +583,9 @@ impl SharedProjects {
     /// Marks the held answers of one owner stale and announces it, for a caller that has just changed it.
     pub fn invalidate(&self, scope: Scope, id: &str) {
         Self::mark_queries(&mut self.state(), scope, Some(id));
+        if scope == Scope::Sessions {
+            self.refresh_recipients();
+        }
         self.announce(match scope {
             Scope::Project => StoreChange::Project(id.to_owned()),
             Scope::Ticket => StoreChange::Ticket {
@@ -675,6 +682,7 @@ impl SharedProjects {
             project_id: Some(project_id.clone()),
         });
         self.announce(StoreChange::Project(project_id));
+        self.refresh_recipients();
         Ok(detail)
     }
 
@@ -705,6 +713,7 @@ impl SharedProjects {
                 )
                 .await;
                 let (again, project_id) = store.store_ticket(&ticket_id, result.map(|output| output.detail), changed);
+                store.refresh_recipients();
                 // A further read is only ever asked for by a change.
                 changed = true;
                 store.announce(StoreChange::Ticket {
@@ -742,6 +751,7 @@ impl SharedProjects {
         {
             Self::mark_queries(&mut self.state(), Scope::Sessions, None);
             self.announce(StoreChange::Sessions);
+            self.refresh_recipients();
         }
         self.apply_user(&event);
         self.apply_machine(&event);
@@ -901,6 +911,7 @@ impl SharedProjects {
         self.refresh();
         self.load_tickets();
         self.load_user();
+        self.refresh_recipients();
         self.mark_projects_stale();
         self.mark_all_queries();
         let ids = self.state().orders.keys().cloned().collect::<Vec<_>>();
@@ -955,6 +966,7 @@ impl SharedProjects {
                 }
             };
             store.announce(StoreChange::Tickets);
+            store.refresh_recipients();
             for id in ids {
                 store.refresh_ticket(id);
             }

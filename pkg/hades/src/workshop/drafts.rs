@@ -116,7 +116,7 @@ impl Actor {
                     permission_set_ids: stage.permission_set_ids,
                     task: stage.task,
                     workspace: stage.workspace,
-                    workbook: stage.workbook,
+                    workbook: stage.workbook.map(Box::new),
                     global_workbooks: stage.global_workbooks,
                     review_schema_id: stage.review_schema_id,
                 })
@@ -572,7 +572,12 @@ mod tests {
         stages.stages[0].merge_back.as_mut().unwrap().agent.clear();
         assert!(validate_merge_back(&input).is_ok());
         let SetPayload::Stages(stages) = &mut input;
-        stages.stages[0].merge_back.as_mut().unwrap().provider.clear();
+        stages.stages[0]
+            .merge_back
+            .as_mut()
+            .unwrap()
+            .provider
+            .clear();
         assert!(validate_merge_back(&input).is_ok());
     }
 

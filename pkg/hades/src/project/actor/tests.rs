@@ -1,7 +1,11 @@
 use std::any::TypeId;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 
-use aves::auth::{Jwt, QualifiedOperation};
+use aves::auth::{AuthProjection, Jwt, MachineIssuerId, QualifiedOperation};
 use aves::bus::BusRpcContext;
 use aves::config::{ConfigDomain, ConfigRequest, ConfigRequestPayload, ConfigResponse};
 use aves::flow::{
@@ -11,6 +15,7 @@ use aves::flow::{
 use aves::runtime::ServiceReader;
 use aves::utils::database::connect_database;
 use aves::utils::test_support::MockBus;
+use corv::DiscussSessionId;
 use jj_lib::config::{ConfigLayer, ConfigSource, StackedConfig};
 use jj_lib::settings::UserSettings;
 use serde_json::json;
@@ -25,7 +30,14 @@ use crate::app::ProfileRoots;
 use crate::project::ProjectBroadcast;
 use crate::project::handle::notify_scheduled_projects;
 use crate::project::messages::PROJECT_REQUEST_PAYLOAD_OPERATIONS;
-use crate::project::{ProjectDomain, ProjectRequest, ProjectRequestPayload};
+use crate::project::session_messaging::MessagingReads;
+use crate::project::{
+    ProjectDomain, ProjectError, ProjectRequest, ProjectRequestPayload, SessionMessageDestination, SessionMessageReply,
+    SonyaScope, TicketMessageOutcome,
+};
+use crate::ticket::{ProjectId, SessionStageResolution, Ticket, TicketError, TicketId};
+use crate::utils::session_attribution::UnresolvedSessionClass;
+use crate::utils::session_enqueue::{EnqueueOutcome, EnqueueRefusal, SessionEligibility, SessionEnqueue};
 use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
 
 struct PromotionMock {
@@ -318,6 +330,13 @@ fn inspector_reports_classification_and_confined_references() {
 #[test]
 fn remote_project_allowlist_preserves_previous_operations() {
     let mut actual = crate::app::REMOTE_PROJECT_NAMES.to_vec();
+    let catalog = crate::project::project_operation_descriptors_with_root_error::<crate::utils::error::YachError>();
+    assert!(
+        catalog
+            .iter()
+            .any(|operation| operation.operation == "queueSessionMessage" && operation.mcp_eligible)
+    );
+    assert!(!actual.contains(&"queueSessionMessage"));
     let mut expected: Vec<_> =
         crate::project::project_operation_descriptors_with_root_error::<crate::utils::error::YachError>()
             .into_iter()
@@ -346,6 +365,7 @@ fn remote_project_allowlist_preserves_previous_operations() {
                         | "listProjectTicketOrder"
                         | "setProjectTicketOrder"
                         | "getCommitInstructions"
+                        | "queueSessionMessage"
                 )
             })
             .collect();
@@ -353,6 +373,933 @@ fn remote_project_allowlist_preserves_previous_operations() {
     expected.sort_unstable();
     assert_eq!(actual, expected);
     assert!(!actual.contains(&"setProjectVaultRoot"));
+}
+
+#[tokio::test]
+async fn session_message_target_requires_ready_and_admitted_but_accepts_busy() {
+    use crate::project::session_messaging::send_direct;
+    use crate::project::{SessionMessageOutcome, SessionMessageRefusal, SessionMessageReply};
+    use crate::utils::session_enqueue::{EnqueueOutcome, SessionEligibility, SessionEnqueue};
+    use corv::DiscussSessionId;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Queue {
+        eligibility: SessionEligibility,
+        calls: AtomicUsize,
+    }
+    #[async_trait::async_trait]
+    impl SessionEnqueue for Queue {
+        fn eligibility(&self, _: DiscussSessionId) -> SessionEligibility {
+            self.eligibility
+        }
+        async fn enqueue(&self, _: DiscussSessionId, _: String) -> EnqueueOutcome {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            EnqueueOutcome::Queued
+        }
+    }
+    for (ready, admitted, busy, expected) in [
+        (false, true, false, false),
+        (true, false, false, false),
+        (true, true, true, true),
+    ] {
+        let queue = Queue {
+            eligibility: SessionEligibility { ready, admitted, busy },
+            calls: AtomicUsize::new(0),
+        };
+        let reply = send_direct(&queue, Some(DiscussSessionId::new()), "message".into()).await;
+        if expected {
+            assert_eq!(
+                reply,
+                SessionMessageReply::Direct {
+                    outcome: SessionMessageOutcome::Queued
+                }
+            );
+        } else {
+            assert_eq!(
+                reply,
+                SessionMessageReply::Direct {
+                    outcome: SessionMessageOutcome::Refused {
+                        reason: SessionMessageRefusal::TargetUnavailable
+                    }
+                }
+            );
+        }
+        assert_eq!(queue.calls.load(Ordering::SeqCst), usize::from(expected));
+    }
+}
+
+#[tokio::test]
+async fn project_sonya_sender_requires_live_admitted_session_before_any_ticket_reads() {
+    use crate::project::session_messaging::{MessagingReads, SessionMessaging};
+    use crate::project::{
+        ProjectError, SessionMessageDestination, SessionMessageOutcome, SessionMessageRefusal, SessionMessageReply,
+        SonyaScope,
+    };
+    use crate::ticket::{ProjectId, SessionStageResolution, Ticket, TicketError, TicketId};
+    use crate::utils::session_attribution::{StageResolver, UnresolvedSessionClass};
+    use crate::utils::session_enqueue::{EnqueueOutcome, SessionEligibility, SessionEnqueue, SessionEnqueueHandle};
+    use aves::auth::{AuthProjection, MachineIssuerId};
+    use corv::{
+        DiscussError, DiscussIdentityService, DiscussSessionId, ResolveSessionIdentityInput,
+        SessionIdentityResolvedOutput,
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct Identity {
+        session: DiscussSessionId,
+        calls: AtomicUsize,
+    }
+    #[async_trait::async_trait]
+    impl DiscussIdentityService for Identity {
+        async fn resolve_session_identity(
+            &self,
+            input: ResolveSessionIdentityInput,
+        ) -> Result<SessionIdentityResolvedOutput, DiscussError> {
+            assert_eq!(input.subject, "sender");
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(SessionIdentityResolvedOutput {
+                discuss_session_id: self.session,
+                agent_provider: "provider".into(),
+                agent_name: "agent".into(),
+                node_execution_id: None,
+            })
+        }
+    }
+    struct Stages;
+    #[async_trait::async_trait]
+    impl StageResolver for Stages {
+        async fn resolve_stage(&self, _: DiscussSessionId) -> Result<SessionStageResolution, TicketError> {
+            Ok(SessionStageResolution::Absent {
+                class: UnresolvedSessionClass::ProjectOrApplicationSonya,
+            })
+        }
+    }
+    struct Reads(AtomicUsize);
+    #[async_trait::async_trait]
+    impl MessagingReads for Reads {
+        async fn ticket(
+            &self,
+            _: &TicketId,
+            _: &MachineIssuerId,
+        ) -> Result<Option<(Ticket, DiscussSessionId)>, TicketError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(None)
+        }
+        async fn tickets(&self, _: &ProjectId) -> Result<Vec<String>, ProjectError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![])
+        }
+        async fn scope(&self, _: DiscussSessionId) -> Result<Option<SonyaScope>, ProjectError> {
+            Ok(Some(SonyaScope::Project {
+                project_id: ProjectId("project".into()),
+            }))
+        }
+        async fn sonya(&self, _: &ProjectId) -> Result<Option<DiscussSessionId>, ProjectError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(None)
+        }
+    }
+    struct Queue {
+        eligibility: SessionEligibility,
+        calls: AtomicUsize,
+    }
+    #[async_trait::async_trait]
+    impl SessionEnqueue for Queue {
+        fn eligibility(&self, _: DiscussSessionId) -> SessionEligibility {
+            self.eligibility
+        }
+        async fn enqueue(&self, _: DiscussSessionId, _: String) -> EnqueueOutcome {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            EnqueueOutcome::Queued
+        }
+    }
+    for (ready, admitted, busy, expected) in [
+        (false, true, false, false),
+        (true, false, false, false),
+        (true, true, true, true),
+    ] {
+        let identity = Arc::new(Identity {
+            session: DiscussSessionId::new(),
+            calls: AtomicUsize::new(0),
+        });
+        let service = ServiceReader::from_published_test_service(identity.clone() as Arc<dyn DiscussIdentityService>);
+        let messaging = SessionMessaging {
+            identity: service,
+            context: BusRpcContext::unavailable(),
+            config_dir: Default::default(),
+            enqueue: SessionEnqueueHandle::default(),
+        };
+        let reads = Reads(AtomicUsize::new(0));
+        let queue = Queue {
+            eligibility: SessionEligibility { ready, admitted, busy },
+            calls: AtomicUsize::new(0),
+        };
+        let issuer = MachineIssuerId::from(iroh::SecretKey::from_bytes(&[1; 32]).public());
+        let projection = AuthProjection::new(issuer, "sender".into(), Vec::new());
+        let reply = messaging
+            .handle_with(
+                projection,
+                "hello".into(),
+                SessionMessageDestination::ProjectTicketSessions,
+                &reads,
+                &Stages,
+                &queue,
+            )
+            .await;
+        if expected {
+            assert_eq!(reply, SessionMessageReply::Broadcast { outcomes: vec![] });
+            assert_eq!(reads.0.load(Ordering::SeqCst), 1);
+        } else {
+            assert_eq!(
+                reply,
+                SessionMessageReply::Direct {
+                    outcome: SessionMessageOutcome::Refused {
+                        reason: SessionMessageRefusal::SenderUnresolved
+                    }
+                }
+            );
+            assert_eq!(reads.0.load(Ordering::SeqCst), 0);
+        }
+        assert_eq!(identity.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(queue.calls.load(Ordering::SeqCst), 0);
+    }
+}
+
+struct MessageIdentity {
+    session: corv::DiscussSessionId,
+    issuer: aves::auth::MachineIssuerId,
+    calls: std::sync::atomic::AtomicUsize,
+    flow_node: bool,
+    unbound: bool,
+}
+
+#[async_trait::async_trait]
+impl corv::DiscussIdentityService for MessageIdentity {
+    async fn resolve_session_identity(
+        &self,
+        input: corv::ResolveSessionIdentityInput,
+    ) -> Result<corv::SessionIdentityResolvedOutput, corv::DiscussError> {
+        use std::sync::atomic::Ordering;
+        assert_eq!(input.issuer, self.issuer);
+        assert_eq!(input.subject, "message-sender");
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.unbound {
+            return Err(corv::DiscussError::SessionIdentityUnknown);
+        }
+        Ok(corv::SessionIdentityResolvedOutput {
+            discuss_session_id: self.session,
+            agent_provider: "provider".into(),
+            agent_name: "agent".into(),
+            node_execution_id: self
+                .flow_node
+                .then(|| aves::flow::NodeExecutionId(Uuid::nil())),
+        })
+    }
+}
+
+struct MessageStages(crate::ticket::SessionStageResolution);
+#[async_trait::async_trait]
+impl crate::utils::session_attribution::StageResolver for MessageStages {
+    async fn resolve_stage(
+        &self,
+        _: corv::DiscussSessionId,
+    ) -> Result<crate::ticket::SessionStageResolution, crate::ticket::TicketError> {
+        Ok(self.0.clone())
+    }
+}
+
+struct MessageReads {
+    target: corv::DiscussSessionId,
+    second: corv::DiscussSessionId,
+    unavailable: corv::DiscussSessionId,
+    sonya: Option<corv::DiscussSessionId>,
+    scope: Option<crate::project::SonyaScope>,
+    sender_stage: u32,
+    sender_session: Option<corv::DiscussSessionId>,
+    tickets: Vec<String>,
+}
+
+#[async_trait::async_trait]
+impl crate::project::session_messaging::MessagingReads for MessageReads {
+    async fn ticket(
+        &self,
+        id: &crate::ticket::TicketId,
+        _: &aves::auth::MachineIssuerId,
+    ) -> Result<Option<(crate::ticket::Ticket, corv::DiscussSessionId)>, crate::ticket::TicketError> {
+        use crate::ticket::{ProjectId, Ticket, TicketState};
+        let session = if id.0 == "sender" {
+            self.sender_session
+        } else if self.tickets.contains(&id.0) {
+            match id.0.as_str() {
+                "target" => Some(self.target),
+                "second" => Some(self.second),
+                "unavailable" => Some(self.unavailable),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        Ok(session.map(|session| {
+            (
+                Ticket {
+                    id: id.clone(),
+                    project_id: ProjectId("project".into()),
+                    title: "Sender title".into(),
+                    work_instruction: None,
+                    tags: vec![],
+                    state: TicketState::Active,
+                    current_stage: self.sender_stage,
+                    entries: vec![],
+                    closed_at: None,
+                },
+                session,
+            )
+        }))
+    }
+    async fn tickets(&self, _: &crate::ticket::ProjectId) -> Result<Vec<String>, crate::project::ProjectError> {
+        Ok(self.tickets.clone())
+    }
+    async fn scope(
+        &self,
+        _: corv::DiscussSessionId,
+    ) -> Result<Option<crate::project::SonyaScope>, crate::project::ProjectError> {
+        Ok(self.scope.clone())
+    }
+    async fn sonya(
+        &self,
+        _: &crate::ticket::ProjectId,
+    ) -> Result<Option<corv::DiscussSessionId>, crate::project::ProjectError> {
+        Ok(self.sonya)
+    }
+}
+
+struct MessageQueue {
+    sender: corv::DiscussSessionId,
+    sender_eligibility: crate::utils::session_enqueue::SessionEligibility,
+    target_eligibility: crate::utils::session_enqueue::SessionEligibility,
+    refuse: bool,
+    refuse_session: Option<corv::DiscussSessionId>,
+    unavailable: Option<corv::DiscussSessionId>,
+    calls: std::sync::Mutex<Vec<(corv::DiscussSessionId, String)>>,
+}
+#[async_trait::async_trait]
+impl SessionEnqueue for MessageQueue {
+    fn eligibility(&self, session: corv::DiscussSessionId) -> crate::utils::session_enqueue::SessionEligibility {
+        if session == self.sender {
+            self.sender_eligibility
+        } else if Some(session) == self.unavailable {
+            crate::utils::session_enqueue::SessionEligibility {
+                ready: false,
+                admitted: true,
+                busy: false,
+            }
+        } else {
+            self.target_eligibility
+        }
+    }
+    async fn enqueue(
+        &self,
+        session: corv::DiscussSessionId,
+        text: String,
+    ) -> crate::utils::session_enqueue::EnqueueOutcome {
+        use crate::utils::session_enqueue::{EnqueueOutcome, EnqueueRefusal};
+        self.calls.lock().unwrap().push((session, text));
+        if self.refuse || Some(session) == self.refuse_session {
+            EnqueueOutcome::Refused(EnqueueRefusal::NotReady)
+        } else {
+            EnqueueOutcome::Queued
+        }
+    }
+}
+
+struct MessageFixture {
+    identity: std::sync::Arc<MessageIdentity>,
+    messaging: crate::project::session_messaging::SessionMessaging,
+    reads: MessageReads,
+    queue: MessageQueue,
+}
+impl MessageFixture {
+    fn new() -> Self {
+        use crate::utils::session_enqueue::{SessionEligibility, SessionEnqueueHandle};
+        use std::sync::{Arc, Mutex, atomic::AtomicUsize};
+        let sender = corv::DiscussSessionId::new();
+        let target = corv::DiscussSessionId::new();
+        let second = corv::DiscussSessionId::new();
+        let unavailable = corv::DiscussSessionId::new();
+        let issuer = aves::auth::MachineIssuerId::from(iroh::SecretKey::from_bytes(&[9; 32]).public());
+        let identity = Arc::new(MessageIdentity {
+            session: sender,
+            issuer,
+            calls: AtomicUsize::new(0),
+            flow_node: false,
+            unbound: false,
+        });
+        let messaging = crate::project::session_messaging::SessionMessaging {
+            identity: ServiceReader::from_published_test_service(
+                identity.clone() as Arc<dyn corv::DiscussIdentityService>
+            ),
+            context: BusRpcContext::unavailable(),
+            config_dir: Default::default(),
+            enqueue: SessionEnqueueHandle::default(),
+        };
+        let eligible = SessionEligibility {
+            ready: true,
+            admitted: true,
+            busy: false,
+        };
+        Self {
+            identity,
+            messaging,
+            reads: MessageReads {
+                target,
+                second,
+                unavailable,
+                sonya: Some(target),
+                scope: Some(crate::project::SonyaScope::Project {
+                    project_id: crate::ticket::ProjectId("project".into()),
+                }),
+                sender_stage: 1,
+                sender_session: Some(sender),
+                tickets: vec!["sender".into(), "target".into()],
+            },
+            queue: MessageQueue {
+                sender,
+                sender_eligibility: eligible,
+                target_eligibility: eligible,
+                refuse: false,
+                refuse_session: None,
+                unavailable: None,
+                calls: Mutex::new(vec![]),
+            },
+        }
+    }
+    async fn send(
+        &self,
+        ticket_sender: bool,
+        destination: crate::project::SessionMessageDestination,
+    ) -> crate::project::SessionMessageReply {
+        use crate::ticket::{SessionStageResolution, TicketId};
+        use crate::utils::session_attribution::UnresolvedSessionClass;
+        let resolution = if ticket_sender {
+            SessionStageResolution::Resolved {
+                ticket_id: TicketId("sender".into()),
+                stage_number: 1,
+            }
+        } else {
+            SessionStageResolution::Absent {
+                class: UnresolvedSessionClass::ProjectOrApplicationSonya,
+            }
+        };
+        let projection = aves::auth::AuthProjection::new(self.identity.issuer.clone(), "message-sender".into(), vec![]);
+        self.messaging
+            .handle_with(
+                projection,
+                "  original\ntext  ".into(),
+                destination,
+                &self.reads,
+                &MessageStages(resolution),
+                &self.queue,
+            )
+            .await
+    }
+}
+
+#[tokio::test]
+async fn session_message_matrix_labels_isolation_and_identity() {
+    use crate::project::{
+        SessionMessageDestination as D, SessionMessageOutcome as O, SessionMessageRefusal as R,
+        SessionMessageReply as Reply, SessionMessageSource,
+    };
+    use crate::ticket::TicketId;
+    use std::sync::atomic::Ordering;
+    let direct = |outcome| Reply::Direct { outcome };
+    for (ticket, destination, expected) in [
+        (true, D::ProjectSonya, Some(O::Queued)),
+        (
+            true,
+            D::Ticket {
+                ticket_id: TicketId("target".into()),
+            },
+            Some(O::Queued),
+        ),
+        (
+            true,
+            D::ProjectTicketSessions,
+            Some(O::Refused {
+                reason: R::DestinationNotAllowed,
+            }),
+        ),
+        (
+            false,
+            D::Ticket {
+                ticket_id: TicketId("target".into()),
+            },
+            Some(O::Queued),
+        ),
+        (false, D::ProjectTicketSessions, None),
+        (
+            false,
+            D::ProjectSonya,
+            Some(O::Refused {
+                reason: R::DestinationNotAllowed,
+            }),
+        ),
+        (
+            true,
+            D::Ticket {
+                ticket_id: TicketId("sender".into()),
+            },
+            Some(O::Refused { reason: R::SelfTarget }),
+        ),
+        (
+            false,
+            D::Ticket {
+                ticket_id: TicketId("other-project".into()),
+            },
+            Some(O::Refused {
+                reason: R::WrongProject,
+            }),
+        ),
+    ] {
+        let fixture = MessageFixture::new();
+        let result = fixture.send(ticket, destination).await;
+        if let Some(expected) = expected {
+            assert_eq!(result, direct(expected));
+        } else {
+            assert!(matches!(result, Reply::Broadcast { .. }));
+        }
+        assert_eq!(fixture.identity.calls.load(Ordering::SeqCst), 1);
+        let source = if ticket {
+            SessionMessageSource::Ticket {
+                ticket_title: "Sender title".into(),
+            }
+        } else {
+            SessionMessageSource::ProjectSonya
+        };
+        for (_, text) in fixture.queue.calls.lock().unwrap().iter() {
+            assert_eq!(
+                *text,
+                crate::labels::project::session_message_text("agent", &source, "  original\ntext  ")
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn session_message_sender_and_target_eligibility() {
+    use crate::project::{
+        SessionMessageDestination as D, SessionMessageOutcome as O, SessionMessageRefusal as R,
+        SessionMessageReply as Reply,
+    };
+    use crate::ticket::TicketId;
+    use crate::utils::session_enqueue::SessionEligibility;
+    for ticket in [true, false] {
+        for (ready, admitted, busy) in [(false, true, false), (true, false, false), (true, true, true)] {
+            let mut fixture = MessageFixture::new();
+            fixture.queue.sender_eligibility = SessionEligibility { ready, admitted, busy };
+            let result = fixture
+                .send(
+                    ticket,
+                    D::Ticket {
+                        ticket_id: TicketId("target".into()),
+                    },
+                )
+                .await;
+            let expected = if ready && admitted {
+                O::Queued
+            } else {
+                O::Refused {
+                    reason: if ticket {
+                        R::SenderNotCurrentStage
+                    } else {
+                        R::SenderUnresolved
+                    },
+                }
+            };
+            assert_eq!(result, Reply::Direct { outcome: expected });
+            assert_eq!(
+                fixture.queue.calls.lock().unwrap().len(),
+                usize::from(ready && admitted)
+            );
+        }
+    }
+    for (ready, admitted, busy) in [(false, true, false), (true, false, false), (true, true, true)] {
+        let mut fixture = MessageFixture::new();
+        fixture.queue.target_eligibility = SessionEligibility { ready, admitted, busy };
+        let result = fixture.send(true, D::ProjectSonya).await;
+        let expected = if ready && admitted {
+            O::Queued
+        } else {
+            O::Refused {
+                reason: R::TargetUnavailable,
+            }
+        };
+        assert_eq!(result, Reply::Direct { outcome: expected });
+        assert_eq!(
+            fixture.queue.calls.lock().unwrap().len(),
+            usize::from(ready && admitted)
+        );
+    }
+}
+
+#[tokio::test]
+async fn session_message_sender_association_scope_and_broadcast_fail_closed() {
+    use crate::project::{
+        SessionMessageDestination as D, SessionMessageOutcome as O, SessionMessageRefusal as R,
+        SessionMessageReply as Reply, SonyaScope,
+    };
+    use crate::utils::session_enqueue::SessionEligibility;
+    for old in [true, false] {
+        let mut fixture = MessageFixture::new();
+        if old {
+            fixture.reads.sender_stage = 2;
+        } else {
+            fixture.reads.sender_session = Some(fixture.reads.target);
+        }
+        assert_eq!(
+            fixture.send(true, D::ProjectSonya).await,
+            Reply::Direct {
+                outcome: O::Refused {
+                    reason: R::SenderNotCurrentStage
+                }
+            }
+        );
+        assert!(fixture.queue.calls.lock().unwrap().is_empty());
+    }
+    let mut fixture = MessageFixture::new();
+    fixture.reads.scope = Some(SonyaScope::Application);
+    assert_eq!(
+        fixture.send(false, D::ProjectTicketSessions).await,
+        Reply::Direct {
+            outcome: O::Refused {
+                reason: R::SenderUnresolved
+            }
+        }
+    );
+    fixture.reads.scope = Some(SonyaScope::Project {
+        project_id: crate::ticket::ProjectId("project".into()),
+    });
+    fixture.queue.refuse = true;
+    fixture.queue.sender_eligibility = SessionEligibility {
+        ready: true,
+        admitted: true,
+        busy: true,
+    };
+    fixture.reads.tickets.push("unavailable".into());
+    fixture.queue.unavailable = Some(fixture.reads.unavailable);
+    fixture.queue.target_eligibility = SessionEligibility {
+        ready: true,
+        admitted: true,
+        busy: false,
+    };
+    let result = fixture.send(false, D::ProjectTicketSessions).await;
+    let json = serde_json::to_string(&result).unwrap();
+    assert!(!json.contains(&fixture.reads.target.to_string()));
+    assert!(
+        matches!(result, Reply::Broadcast { outcomes } if outcomes.len() == 1 && !outcomes[0].queued && outcomes[0].ticket_id.0 == "target")
+    );
+    fixture.reads.tickets.clear();
+    assert_eq!(
+        fixture.send(false, D::ProjectTicketSessions).await,
+        Reply::Broadcast { outcomes: vec![] }
+    );
+}
+
+#[tokio::test]
+async fn session_message_rejects_flow_nodes_unknown_identities_and_unbound_queue() {
+    use crate::project::{
+        ProjectRequestPayload, SessionMessageDestination as D, SessionMessageOutcome as O, SessionMessageRefusal as R,
+        SessionMessageReply as Reply,
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    for (flow_node, unbound) in [(true, false), (false, true)] {
+        let mut fixture = MessageFixture::new();
+        let identity = Arc::new(MessageIdentity {
+            session: fixture.identity.session,
+            issuer: fixture.identity.issuer.clone(),
+            calls: AtomicUsize::new(0),
+            flow_node,
+            unbound,
+        });
+        fixture.messaging.identity =
+            ServiceReader::from_published_test_service(identity.clone() as Arc<dyn corv::DiscussIdentityService>);
+        assert_eq!(
+            fixture.send(true, D::ProjectSonya).await,
+            Reply::Direct {
+                outcome: O::Refused {
+                    reason: R::SenderUnresolved
+                }
+            }
+        );
+        assert_eq!(identity.calls.load(Ordering::SeqCst), 1);
+        assert!(fixture.queue.calls.lock().unwrap().is_empty());
+    }
+    let fixture = MessageFixture::new();
+    let issuer = fixture.identity.issuer.clone();
+    let projection = aves::auth::AuthProjection::new(issuer.clone(), "message-sender".into(), vec![]);
+    let payload = ProjectRequestPayload::AttributedQueueSessionMessage {
+        issuer,
+        subject: "message-sender".into(),
+        text: "hello".into(),
+        destination: D::ProjectSonya,
+    };
+    assert_eq!(
+        fixture.messaging.handle(projection, payload).await,
+        Reply::Direct {
+            outcome: O::Refused {
+                reason: R::EnqueueUnavailable
+            }
+        }
+    );
+}
+
+#[tokio::test]
+async fn session_message_missing_current_sender_and_sonya_never_enqueue() {
+    use crate::project::{
+        SessionMessageDestination as D, SessionMessageOutcome as O, SessionMessageRefusal as R,
+        SessionMessageReply as Reply,
+    };
+    let mut fixture = MessageFixture::new();
+    fixture.reads.sender_session = None;
+    assert_eq!(
+        fixture.send(true, D::ProjectSonya).await,
+        Reply::Direct {
+            outcome: O::Refused {
+                reason: R::SenderNotCurrentStage
+            }
+        }
+    );
+    fixture.reads.sender_session = Some(fixture.queue.sender);
+    fixture.reads.sonya = None;
+    assert_eq!(
+        fixture.send(true, D::ProjectSonya).await,
+        Reply::Direct {
+            outcome: O::Refused {
+                reason: R::TargetUnavailable
+            }
+        }
+    );
+    assert!(fixture.queue.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn session_message_non_interactive_current_stage_cannot_send() {
+    use crate::project::{
+        SessionMessageDestination as D, SessionMessageOutcome as O, SessionMessageRefusal as R,
+        SessionMessageReply as Reply,
+    };
+    use crate::ticket::{
+        ChildSource, EntryStatus, SequenceDefinition, StageDefinition, StageWorkspace, TicketEntry, TicketId,
+    };
+    let mut fixture = MessageFixture::new();
+    let (mut ticket, session) = fixture
+        .reads
+        .ticket(&TicketId("sender".into()), &fixture.identity.issuer)
+        .await
+        .unwrap()
+        .unwrap();
+    let stage = StageDefinition {
+        name: None,
+        child: ChildSource::Referenced {
+            flow_id: FlowId(Uuid::nil()),
+        },
+        gate: crate::gate::GatePolicySelection::UserOpen,
+        task: crate::tasks::StageTaskSetup::Unconfigured,
+        permission_set_ids: vec![],
+        workspace: StageWorkspace::User,
+        workbook: None,
+        global_workbooks: vec![],
+        review_schema_id: None,
+        merge_back: None,
+        commit_preparation: None,
+    };
+    ticket.entries.push(TicketEntry {
+        stage_number: 1,
+        definition: SequenceDefinition::Stage { stage },
+        status: EntryStatus::Running,
+        child_flow_id: None,
+        execution_id: None,
+        session_id: Some(session),
+        session_state: None,
+        launch_failure: None,
+        sequence_state: None,
+        reopen_reason: None,
+    });
+    fixture.reads.sender_session = ticket.current_interactive_session();
+    assert_eq!(
+        fixture.send(true, D::ProjectSonya).await,
+        Reply::Direct {
+            outcome: O::Refused {
+                reason: R::SenderNotCurrentStage
+            }
+        }
+    );
+    assert!(fixture.queue.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn session_message_broadcast_reports_only_eligible_tickets_with_independent_results() {
+    use crate::project::{SessionMessageDestination as D, SessionMessageReply, TicketMessageOutcome};
+    use crate::ticket::TicketId;
+    let mut fixture = MessageFixture::new();
+    fixture.reads.tickets = vec!["target".into(), "second".into(), "unavailable".into()];
+    fixture.queue.refuse_session = Some(fixture.reads.second);
+    fixture.queue.unavailable = Some(fixture.reads.unavailable);
+    assert_eq!(
+        fixture.send(false, D::ProjectTicketSessions).await,
+        SessionMessageReply::Broadcast {
+            outcomes: vec![
+                TicketMessageOutcome {
+                    ticket_id: TicketId("target".into()),
+                    queued: true
+                },
+                TicketMessageOutcome {
+                    ticket_id: TicketId("second".into()),
+                    queued: false
+                },
+            ]
+        }
+    );
+    let calls = fixture.queue.calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, fixture.reads.target);
+    assert_eq!(calls[1].0, fixture.reads.second);
+}
+
+struct ChangingMessageReads<'a> {
+    base: &'a MessageReads,
+    second: Arc<Mutex<DiscussSessionId>>,
+}
+
+#[async_trait::async_trait]
+impl MessagingReads for ChangingMessageReads<'_> {
+    async fn ticket(
+        &self,
+        id: &TicketId,
+        local: &MachineIssuerId,
+    ) -> Result<Option<(Ticket, DiscussSessionId)>, TicketError> {
+        let mut result = self.base.ticket(id, local).await?;
+        if id.0 == "second"
+            && let Some((_, session)) = &mut result
+        {
+            *session = *self.second.lock().unwrap();
+        }
+        Ok(result)
+    }
+
+    async fn tickets(&self, project: &ProjectId) -> Result<Vec<String>, ProjectError> {
+        self.base.tickets(project).await
+    }
+
+    async fn scope(&self, session: DiscussSessionId) -> Result<Option<SonyaScope>, ProjectError> {
+        self.base.scope(session).await
+    }
+
+    async fn sonya(&self, project: &ProjectId) -> Result<Option<DiscussSessionId>, ProjectError> {
+        self.base.sonya(project).await
+    }
+}
+
+struct ChangingMessageQueue<'a> {
+    base: &'a MessageQueue,
+    second: Arc<Mutex<DiscussSessionId>>,
+    replacement: DiscussSessionId,
+    disconnect: bool,
+    changed: AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl SessionEnqueue for ChangingMessageQueue<'_> {
+    fn eligibility(&self, session: DiscussSessionId) -> SessionEligibility {
+        let mut eligibility = self.base.eligibility(session);
+        if self.disconnect && self.changed.load(Ordering::SeqCst) && session == *self.second.lock().unwrap() {
+            eligibility.ready = false;
+        }
+        eligibility
+    }
+
+    async fn enqueue(&self, session: DiscussSessionId, text: String) -> EnqueueOutcome {
+        if !self.eligibility(session).eligible() {
+            self.base.calls.lock().unwrap().push((session, text));
+            return EnqueueOutcome::Refused(EnqueueRefusal::NotReady);
+        }
+        let result = self.base.enqueue(session, text).await;
+        if !self.changed.swap(true, Ordering::SeqCst) && !self.disconnect {
+            *self.second.lock().unwrap() = self.replacement;
+        }
+        result
+    }
+}
+
+async fn broadcast_with_change(disconnect: bool) {
+    let mut fixture = MessageFixture::new();
+    fixture.reads.tickets = vec!["target".into(), "second".into()];
+    let second = Arc::new(Mutex::new(fixture.reads.second));
+    let reads = ChangingMessageReads {
+        base: &fixture.reads,
+        second: second.clone(),
+    };
+    let queue = ChangingMessageQueue {
+        base: &fixture.queue,
+        second,
+        replacement: DiscussSessionId::new(),
+        disconnect,
+        changed: AtomicBool::new(false),
+    };
+    let projection = AuthProjection::new(fixture.identity.issuer.clone(), "message-sender".into(), vec![]);
+    let stages = MessageStages(SessionStageResolution::Absent {
+        class: UnresolvedSessionClass::ProjectOrApplicationSonya,
+    });
+    let result = fixture
+        .messaging
+        .handle_with(
+            projection,
+            "message".into(),
+            SessionMessageDestination::ProjectTicketSessions,
+            &reads,
+            &stages,
+            &queue,
+        )
+        .await;
+    assert_eq!(
+        result,
+        SessionMessageReply::Broadcast {
+            outcomes: vec![
+                TicketMessageOutcome {
+                    ticket_id: TicketId("target".into()),
+                    queued: true
+                },
+                TicketMessageOutcome {
+                    ticket_id: TicketId("second".into()),
+                    queued: !disconnect
+                },
+            ],
+        }
+    );
+    let calls = fixture.queue.calls.lock().unwrap();
+    assert_eq!(
+        calls
+            .iter()
+            .map(|(session, _)| *session)
+            .collect::<Vec<_>>(),
+        vec![fixture.reads.target, fixture.reads.second]
+    );
+}
+
+#[tokio::test]
+async fn broadcast_reports_recipient_disconnected_during_previous_enqueue() {
+    broadcast_with_change(true).await;
+}
+
+#[tokio::test]
+async fn broadcast_keeps_session_resolved_before_previous_enqueue() {
+    broadcast_with_change(false).await;
 }
 
 #[tokio::test]

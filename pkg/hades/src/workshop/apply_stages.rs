@@ -175,7 +175,7 @@ impl Actor {
                         permission_set_ids: stage.permission_set_ids,
                         task: stage.task,
                         workspace: stage.workspace,
-                        workbook: stage.workbook,
+                        workbook: stage.workbook.map(Box::new),
                         global_workbooks: stage.global_workbooks,
                         review_schema_id: stage.review_schema_id,
                     })

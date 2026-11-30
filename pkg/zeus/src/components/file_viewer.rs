@@ -13,7 +13,8 @@ use gpui::{
 use gpui_kit::assets::IconName;
 use gpui_kit::base::input::{RangeDecoration, RangeDecorationStyle};
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, button::ButtonVariants as _,
+    ActiveTheme as _, Sizable as _,
+    button::ButtonVariants as _,
     input::{Editor, EditorState},
 };
 use hades::documents::DocumentId;
@@ -35,19 +36,23 @@ const MARKDOWN: &str = "markdown";
 pub(crate) type OpenFile = Rc<dyn Fn(FileSource, &mut App)>;
 
 /// Render a schema-defined file list using the host's confined file viewer.
-pub(crate) fn task_file_list(
-    value: &serde_json::Value,
-    ticket: &TicketId,
-    stage: u32,
-    open: &OpenFile,
-) -> Div {
+pub(crate) fn task_file_list(value: &serde_json::Value, ticket: &TicketId, stage: u32, open: &OpenFile) -> Div {
     div().flex().flex_col().items_start().children(
-        value.as_array().into_iter().flatten().filter_map(|path| path.as_str()).enumerate().map(|(index, path)| {
-            let open = open.clone();
-            let source = FileSource::phase(ticket.clone(), stage, path);
-            Button::new(("task-file", index)).link().small().label(path.to_owned())
-                .on_click(move |_, _, cx| open(source.clone(), cx))
-        }),
+        value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|path| path.as_str())
+            .enumerate()
+            .map(|(index, path)| {
+                let open = open.clone();
+                let source = FileSource::phase(ticket.clone(), stage, path);
+                Button::new(("task-file", index))
+                    .link()
+                    .small()
+                    .label(path.to_owned())
+                    .on_click(move |_, _, cx| open(source.clone(), cx))
+            }),
     )
 }
 
@@ -82,12 +87,21 @@ pub(crate) enum FileSource {
 impl FileSource {
     pub(crate) fn phase(ticket: TicketId, stage: u32, reference: &str) -> Self {
         let (path, line) = linked_location(reference);
-        Self::Phase { ticket, stage, path: path.to_owned(), line }
+        Self::Phase {
+            ticket,
+            stage,
+            path: path.to_owned(),
+            line,
+        }
     }
 
     pub(crate) fn linked(root: PathBuf, reference: &str) -> Self {
         let (path, line) = linked_location(reference);
-        Self::Linked { root, path: path.to_owned(), line }
+        Self::Linked {
+            root,
+            path: path.to_owned(),
+            line,
+        }
     }
 
     fn line(&self) -> Option<SourceLines> {
@@ -164,9 +178,19 @@ pub(crate) struct SourceLines {
 /// Split a file reference from its one-based source line or inclusive range.
 pub(crate) fn linked_location(reference: &str) -> (&str, Option<SourceLines>) {
     let reference = reference.trim().trim_matches('`');
-    for (path, suffix) in reference.rsplit_once("#L").into_iter().chain(reference.rsplit_once(':')) {
+    for (path, suffix) in reference
+        .rsplit_once("#L")
+        .into_iter()
+        .chain(reference.rsplit_once(':'))
+    {
         let mut bounds = suffix.split(['-', '–']);
-        let positive = |value: &str| value.trim_start_matches('L').parse::<u32>().ok().filter(|line| *line > 0);
+        let positive = |value: &str| {
+            value
+                .trim_start_matches('L')
+                .parse::<u32>()
+                .ok()
+                .filter(|line| *line > 0)
+        };
         if let Some(first) = bounds.next().and_then(positive)
             && let Some(last) = bounds.next().map_or(Some(first), positive)
             && last >= first
@@ -184,7 +208,11 @@ fn source_target(text: &str, lines: SourceLines) -> (usize, Range<usize>) {
     let first = (lines.first as usize - 1).min(text.lines().count().saturating_sub(1));
     let mut rows = text.split_inclusive('\n');
     let start = rows.by_ref().take(first).map(str::len).sum::<usize>();
-    let end = start + rows.take(lines.last as usize - first).map(str::len).sum::<usize>();
+    let end = start
+        + rows
+            .take(lines.last as usize - first)
+            .map(str::len)
+            .sum::<usize>();
     (first, start..end)
 }
 
@@ -458,25 +486,39 @@ impl Render for FileViewer {
                             .truncate()
                             .child(section_heading(self.source.title())),
                     )
-                    .child(div().flex().flex_none().items_center().gap_2()
-                        .children(self.editor.as_ref().map(|editor| {
-                            let editor = editor.clone();
-                            Button::new("file-viewer-line-numbers").outline().small()
-                                .label(if self.line_numbers { labels::HIDE_LINE_NUMBERS } else { labels::SHOW_LINE_NUMBERS })
-                                .on_click(cx.listener(move |viewer, _, window, cx| {
-                                    viewer.line_numbers = !viewer.line_numbers;
-                                    editor.update(cx, |state, cx| state.set_line_number(viewer.line_numbers, window, cx));
-                                    cx.notify();
-                                }))
-                        }))
-                        .child(
-                        Button::new("chat-file-viewer-close")
-                            .ghost()
-                            .small()
-                            .icon(Icon::new(IconName::Close))
-                            .tooltip(labels::CLOSE_PANEL)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(FileViewerEvent::Close))),
-                    )),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap_2()
+                            .children(self.editor.as_ref().map(|editor| {
+                                let editor = editor.clone();
+                                Button::new("file-viewer-line-numbers")
+                                    .outline()
+                                    .small()
+                                    .label(if self.line_numbers {
+                                        labels::HIDE_LINE_NUMBERS
+                                    } else {
+                                        labels::SHOW_LINE_NUMBERS
+                                    })
+                                    .on_click(cx.listener(move |viewer, _, window, cx| {
+                                        viewer.line_numbers = !viewer.line_numbers;
+                                        editor.update(cx, |state, cx| {
+                                            state.set_line_number(viewer.line_numbers, window, cx)
+                                        });
+                                        cx.notify();
+                                    }))
+                            }))
+                            .child(
+                                Button::new("chat-file-viewer-close")
+                                    .ghost()
+                                    .small()
+                                    .icon(Icon::new(IconName::Close))
+                                    .tooltip(labels::CLOSE_PANEL)
+                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(FileViewerEvent::Close))),
+                            ),
+                    ),
             )
             .children(self.source.subtitle().map(|path| {
                 div()
@@ -522,7 +564,11 @@ impl Render for FileViewer {
             .min_h_0()
             .child(header)
             .child(if let Some(editor) = &self.editor {
-                div().flex_1().min_h_0().child(Editor::new(editor).readonly(true).size_full()).into_any_element()
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(Editor::new(editor).readonly(true).size_full())
+                    .into_any_element()
             } else {
                 scroll_panel("chat-file-viewer-scroll", body, window, cx).into_any_element()
             })
@@ -543,7 +589,10 @@ mod tests {
 
     #[test]
     fn source_target_covers_the_inclusive_range_in_bytes() {
-        assert_eq!(source_target("é\nb\nc\nd", SourceLines { first: 2, last: 3 }), (1, 3..7));
+        assert_eq!(
+            source_target("é\nb\nc\nd", SourceLines { first: 2, last: 3 }),
+            (1, 3..7)
+        );
         assert_eq!(source_target("é\nb", SourceLines { first: 9, last: 10 }), (1, 3..4));
     }
 }

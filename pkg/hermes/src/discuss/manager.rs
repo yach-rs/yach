@@ -30,6 +30,7 @@ use hades::ticket::{
     SessionDriver, TicketState, TicketSudoService, dispatch_get_session_driver, dispatch_read_session_ticket_state,
 };
 use hades::utils::events::YachBroadcast;
+use hades::utils::session_enqueue::{EnqueueOutcome, EnqueueRefusal, SessionEligibility, SessionEnqueue};
 
 use super::super::BridgeError;
 use super::queue::{PendingTurnQueue, QueueEvent, Work};
@@ -50,6 +51,7 @@ pub struct DiscussBridge {
     ticket_service: Option<Arc<dyn TicketSudoService>>,
     project_service: Option<Arc<dyn ProjectSudoService>>,
     pub(super) changed: watch::Sender<u64>,
+    recipient_eligibility_changed: watch::Sender<u64>,
     /// Requests and failures a person may need to hear about, for desktop notifications.
     notices: broadcast::Sender<Arc<DiscussStreamEvent>>,
 }
@@ -227,6 +229,7 @@ impl DiscussBridge {
             queue_events: broadcast::channel(128).0,
             queue_wake: watch::channel(()).0,
             changed,
+            recipient_eligibility_changed: watch::channel(0).0,
             notices,
             service,
             bus_requests,
@@ -354,17 +357,19 @@ impl DiscussBridge {
                         if matches!(event, DiscussStreamEvent::PermissionRequested { .. } | DiscussStreamEvent::ElicitationRequested { .. } | DiscussStreamEvent::SessionFailed { .. }) {
                             let _ = self.notices.send(Arc::new(event.clone()));
                         }
-                        let (overflow, wake_queue) = match self.state.lock() {
+                        let (overflow, wake_queue, eligibility_changed) = match self.state.lock() {
                             Ok(mut state) => {
                                 let id = session_id(&event);
+                                let eligibility = state.recipient_eligibility(id);
                                 let ready = state.admits_turn(id, state.session_ref(id).map_or(0, |session| session.connection_generation));
                                 let terminal = matches!(&event, DiscussStreamEvent::SessionFailed { .. } | DiscussStreamEvent::AgentMessage { payload: AcpAgentMessagePayload::StopReason { .. }, .. });
                                 let overflow = state.stream(event);
                                 let newly_ready = !ready && state.session_ref(id).is_some_and(|session| state.admits_turn(id, session.connection_generation));
-                                (overflow, terminal || newly_ready)
+                                (overflow, terminal || newly_ready, eligibility != state.recipient_eligibility(id))
                             }
                             Err(_) => { tracing::error!("Discuss view state is unavailable"); break; }
                         };
+                        if eligibility_changed { self.notify_recipient_eligibility(); }
                         self.changed.send_modify(|generation| *generation = generation.wrapping_add(1));
                         if wake_queue { self.queue_wake.send_replace(()); }
                         if let Some(failure) = failure { self.relay_session_failure(failure).await; }
@@ -406,14 +411,19 @@ impl DiscussBridge {
                 }),
                 _ => None,
             };
-            if self
-                .update(|state| {
+            let eligibility_changed = match self.state.lock() {
+                Ok(mut state) => {
+                    let id = session_id(&event);
+                    let before = state.recipient_eligibility(id);
                     state.stream(event);
-                })
-                .is_err()
-            {
-                break;
+                    before != state.recipient_eligibility(id)
+                }
+                Err(_) => break,
+            };
+            if eligibility_changed {
+                self.notify_recipient_eligibility();
             }
+            self.notify_queue_change();
             if let Some(failure) = failure {
                 self.relay_session_failure(failure).await;
             }
@@ -868,12 +878,27 @@ impl DiscussBridge {
 
     /// Updates the state and notifies subscribers.
     pub(super) fn update(&self, operation: impl FnOnce(&mut State)) -> Result<(), BridgeError> {
-        {
+        let eligibility_changed = {
             let mut state = self.state.lock()?;
+            let before = state.recipient_eligibilities();
             operation(&mut state);
+            before != state.recipient_eligibilities()
+        };
+        if eligibility_changed {
+            self.notify_recipient_eligibility();
         }
         self.notify_queue_change();
         Ok(())
+    }
+
+    fn notify_recipient_eligibility(&self) {
+        self.recipient_eligibility_changed
+            .send_modify(|revision| *revision = revision.wrapping_add(1));
+    }
+
+    /// Changes only when a session's recipient eligibility changes.
+    pub fn subscribe_recipient_eligibility(&self) -> watch::Receiver<u64> {
+        self.recipient_eligibility_changed.subscribe()
     }
 
     /// Ticks once for each retained bridge-state change; interfaces redraw from it.
@@ -1138,5 +1163,54 @@ impl DiscussBridge {
         })
         .await?;
         self.update(|state| state.close(id, true))
+    }
+}
+
+#[async_trait::async_trait]
+impl SessionEnqueue for DiscussBridge {
+    fn eligibility(&self, session: DiscussSessionId) -> SessionEligibility {
+        self.state
+            .lock()
+            .ok()
+            .and_then(|state| state.recipient_eligibility(session))
+            .unwrap_or(SessionEligibility {
+                ready: false,
+                admitted: false,
+                busy: false,
+            })
+    }
+
+    async fn enqueue(&self, session: DiscussSessionId, text: String) -> EnqueueOutcome {
+        let Some(bus) = &self.bus_requests else {
+            return EnqueueOutcome::Refused(EnqueueRefusal::TicketInactive);
+        };
+        if self
+            .require_active_ticket_session(bus, session)
+            .await
+            .is_err()
+        {
+            return EnqueueOutcome::Refused(EnqueueRefusal::TicketInactive);
+        }
+        match dispatch_get_session_driver(bus, GetSessionDriverInput { session_id: session }).await {
+            Ok(output) if output.driver != SessionDriver::Harness => {}
+            _ => return EnqueueOutcome::Refused(EnqueueRefusal::HarnessDriven),
+        }
+        {
+            let Ok(state) = self.state.lock() else {
+                return EnqueueOutcome::Refused(EnqueueRefusal::NotReady);
+            };
+            let Some(eligibility) = state.recipient_eligibility(session) else {
+                return EnqueueOutcome::Refused(EnqueueRefusal::NotReady);
+            };
+            if !eligibility.ready {
+                return EnqueueOutcome::Refused(EnqueueRefusal::NotReady);
+            }
+            if !eligibility.admitted {
+                return EnqueueOutcome::Refused(EnqueueRefusal::NotAdmitted);
+            }
+            self.with_turn_queue(session, |queue| queue.enqueue(text, Vec::new()));
+        }
+        self.publish_queue_event(session, QueueEvent::Changed);
+        EnqueueOutcome::Queued
     }
 }

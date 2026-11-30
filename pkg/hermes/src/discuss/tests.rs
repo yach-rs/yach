@@ -25,12 +25,475 @@ use hades::{
         CloseReason, SessionDriver, TicketDomain, TicketRequest, TicketRequestPayload, TicketResponse, TicketState,
     },
     utils::events::YachBroadcast,
+    utils::session_enqueue::{EnqueueOutcome, EnqueueRefusal, SessionEligibility, SessionEnqueue},
 };
 
 use super::super::BridgeError;
 
 use super::manager::DiscussBridge;
 use super::state::{SessionPhase, State};
+
+fn enqueue_queries(id: DiscussSessionId, state: Option<TicketState>, driver: SessionDriver) -> BusRpcContext {
+    let (sender, mut bus) = MockBus::new(2);
+    tokio::spawn(async move {
+        let request = bus
+            .expect_request::<TicketDomain, TicketRequest>(Duration::from_secs(1))
+            .await;
+        assert!(
+            matches!(request.payload, TicketRequestPayload::ReadSessionTicketState { session_id } if session_id == id)
+        );
+        let _ = request
+            .reply_to
+            .send(Ok(TicketResponse::SessionTicketStateRead { state: state.clone() }));
+        if state.is_none_or(|state| state == TicketState::Active) {
+            let request = bus
+                .expect_request::<TicketDomain, TicketRequest>(Duration::from_secs(1))
+                .await;
+            assert!(
+                matches!(request.payload, TicketRequestPayload::GetSessionDriver { session_id } if session_id == id)
+            );
+            let _ = request
+                .reply_to
+                .send(Ok(TicketResponse::SessionDriverFound { driver }));
+        }
+    });
+    BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned()))
+}
+
+#[tokio::test]
+async fn recipient_enqueue_is_bound_and_busy_remains_eligible() {
+    let id = DiscussSessionId::new();
+    let other = DiscussSessionId::new();
+    let bridge = DiscussBridge::new(
+        None,
+        Some(enqueue_queries(id, Some(TicketState::Active), SessionDriver::Yach)),
+    );
+    bridge
+        .update(|state| {
+            state.broadcast(DiscussBroadcast::SessionReady { discuss_session_id: id });
+            state.broadcast(DiscussBroadcast::SessionActivity {
+                discuss_session_id: id,
+                active: true,
+            });
+        })
+        .unwrap();
+    let mut events = bridge.subscribe_queue();
+    assert_eq!(
+        bridge.eligibility(id),
+        SessionEligibility {
+            ready: true,
+            admitted: true,
+            busy: true
+        }
+    );
+    assert!(bridge.read_turn_queue(id, |queue| queue.is_empty()));
+    assert_eq!(bridge.enqueue(id, "hello".into()).await, EnqueueOutcome::Queued);
+    assert!(matches!(events.try_recv(), Ok((session, super::QueueEvent::Changed)) if session == id));
+    assert_eq!(
+        bridge.read_turn_queue(id, |queue| queue.pending_rows()),
+        vec![(1, "hello".into(), false)]
+    );
+    assert!(bridge.read_turn_queue(other, |queue| queue.is_empty()));
+}
+
+#[tokio::test]
+async fn recipient_enqueue_refuses_unready_inspector_and_harness() {
+    for (inspector, ready, driver, expected) in [
+        (false, false, SessionDriver::Yach, EnqueueRefusal::NotReady),
+        (true, true, SessionDriver::Yach, EnqueueRefusal::NotAdmitted),
+        (false, true, SessionDriver::Harness, EnqueueRefusal::HarnessDriven),
+    ] {
+        let id = DiscussSessionId::new();
+        let bridge = DiscussBridge::new(None, Some(enqueue_queries(id, None, driver)));
+        bridge
+            .update(|state| {
+                if inspector {
+                    state.register_inspector(id);
+                }
+                if ready {
+                    state.broadcast(DiscussBroadcast::SessionReady { discuss_session_id: id });
+                }
+            })
+            .unwrap();
+        if inspector {
+            assert!(!bridge.eligibility(id).admitted);
+        }
+        let mut events = bridge.subscribe_queue();
+        assert_eq!(
+            bridge.enqueue(id, "hello".into()).await,
+            EnqueueOutcome::Refused(expected)
+        );
+        assert!(events.try_recv().is_err());
+        assert!(bridge.read_turn_queue(id, |queue| queue.is_empty()));
+    }
+}
+
+#[tokio::test]
+async fn recipient_enqueue_refuses_inactive_ticket() {
+    let id = DiscussSessionId::new();
+    let closed = TicketState::Closed {
+        reason: CloseReason::Cancelled,
+    };
+    let bridge = DiscussBridge::new(None, Some(enqueue_queries(id, Some(closed), SessionDriver::Yach)));
+    bridge
+        .update(|state| state.broadcast(DiscussBroadcast::SessionReady { discuss_session_id: id }))
+        .unwrap();
+    let mut events = bridge.subscribe_queue();
+    assert_eq!(
+        bridge.enqueue(id, "hello".into()).await,
+        EnqueueOutcome::Refused(EnqueueRefusal::TicketInactive)
+    );
+    assert!(events.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn recipient_enqueue_checks_the_current_generation() {
+    let id = DiscussSessionId::new();
+    let bridge = DiscussBridge::new(None, Some(enqueue_queries(id, None, SessionDriver::Yach)));
+    bridge
+        .update(|state| state.broadcast(DiscussBroadcast::SessionReady { discuss_session_id: id }))
+        .unwrap();
+    bridge.set_agent_admission(id, Some(0)).unwrap();
+    assert!(bridge.eligibility(id).eligible());
+    bridge.update(|state| state.close(id, false)).unwrap();
+    assert!(bridge.prepare_reconnect(id).unwrap());
+    bridge
+        .update(|state| state.broadcast(DiscussBroadcast::SessionReady { discuss_session_id: id }))
+        .unwrap();
+    assert!(!bridge.eligibility(id).admitted);
+    bridge.set_agent_admission(id, Some(1)).unwrap();
+    assert!(bridge.eligibility(id).eligible());
+    assert_eq!(
+        bridge.enqueue(id, "new connection".into()).await,
+        EnqueueOutcome::Queued
+    );
+}
+
+#[tokio::test]
+async fn recipient_stream_watch_does_not_tick_for_content_chunks() {
+    let bridge = DiscussBridge::new(None, None);
+    let id = DiscussSessionId::new();
+    bridge
+        .update(|state| state.broadcast(DiscussBroadcast::SessionReady { discuss_session_id: id }))
+        .unwrap();
+    let eligibility = bridge.subscribe_recipient_eligibility();
+    let mut changed = bridge.subscribe_changes();
+    let (stream_tx, stream_rx) = mpsc::channel(128);
+    let (_broadcast_tx, broadcast_rx) = broadcast::channel(8);
+    let worker = tokio::spawn({
+        let bridge = bridge.clone();
+        async move { bridge.start_discuss_bridge(stream_rx, broadcast_rx).await }
+    });
+    for _ in 0..64 {
+        stream_tx.send(DiscussStreamEvent::AgentMessage {
+            discuss_session_id: id,
+            acp_session_id: "provider-session".into(),
+            turn_usage: None,
+            payload: corv::AcpAgentMessagePayload::Dispatch {
+                session_id: "provider-session".into(),
+                dispatch: corv::AcpDispatchPayload::Notification {
+                    method: "session/update".into(),
+                    params: json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "x"}}}),
+                },
+            },
+        }).await.unwrap();
+    }
+    loop {
+        if bridge
+            .read_session(id, |session| session.events.len())
+            .unwrap()
+            == Some(64)
+        {
+            break;
+        }
+        timeout(Duration::from_secs(1), changed.changed())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    assert!(!eligibility.has_changed().unwrap());
+    worker.abort();
+}
+
+#[tokio::test]
+async fn recipient_ready_queue_uses_existing_drain_and_busy_waits_for_idle() {
+    use super::{QueueEvent, QueueOutcome};
+
+    for busy in [false, true] {
+        let id = DiscussSessionId::new();
+        let bridge = DiscussBridge::new(None, Some(enqueue_queries(id, None, SessionDriver::Yach)));
+        bridge
+            .update(|state| {
+                state.broadcast(DiscussBroadcast::SessionReady { discuss_session_id: id });
+                state.broadcast(DiscussBroadcast::SessionActivity {
+                    discuss_session_id: id,
+                    active: busy,
+                });
+            })
+            .unwrap();
+        let (_stream_tx, stream_rx) = mpsc::channel(8);
+        let (broadcast_tx, broadcast_rx) = broadcast::channel(8);
+        let mut events = bridge.subscribe_queue();
+        assert_eq!(bridge.enqueue(id, "queued".into()).await, EnqueueOutcome::Queued);
+        assert!(matches!(events.recv().await.unwrap(), (_, QueueEvent::Changed)));
+        let worker = tokio::spawn({
+            let bridge = bridge.clone();
+            async move { bridge.start_discuss_bridge(stream_rx, broadcast_rx).await }
+        });
+        if busy {
+            assert!(
+                timeout(Duration::from_millis(30), events.recv())
+                    .await
+                    .is_err()
+            );
+            broadcast_tx
+                .send(YachBroadcast::Discuss(DiscussBroadcast::SessionActivity {
+                    discuss_session_id: id,
+                    active: false,
+                }))
+                .unwrap();
+        }
+        assert!(
+            matches!(timeout(Duration::from_secs(1), events.recv()).await.unwrap().unwrap(), (session, QueueEvent::Started { .. }) if session == id)
+        );
+        assert!(
+            matches!(timeout(Duration::from_secs(1), events.recv()).await.unwrap().unwrap(), (session, QueueEvent::Finished { outcome: QueueOutcome::Failed { count: 1, .. }, .. }) if session == id)
+        );
+        assert!(bridge.read_turn_queue(id, |queue| queue.failed()));
+        worker.abort();
+    }
+}
+
+#[tokio::test]
+async fn recipient_rechecks_state_after_awaited_prechecks() {
+    use super::QueueEvent;
+    for reconnect in [false, true] {
+        let id = DiscussSessionId::new();
+        let (sender, mut bus) = MockBus::new(2);
+        let (arrived_tx, arrived_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let ticket = bus
+                .expect_request::<TicketDomain, TicketRequest>(Duration::from_secs(1))
+                .await;
+            let _ = ticket
+                .reply_to
+                .send(Ok(TicketResponse::SessionTicketStateRead { state: None }));
+            let driver = bus
+                .expect_request::<TicketDomain, TicketRequest>(Duration::from_secs(1))
+                .await;
+            let _ = arrived_tx.send(());
+            let _ = release_rx.await;
+            let _ = driver.reply_to.send(Ok(TicketResponse::SessionDriverFound {
+                driver: SessionDriver::Yach,
+            }));
+        });
+        let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".into()));
+        let bridge = DiscussBridge::new(None, Some(context));
+        bridge
+            .update(|state| state.broadcast(DiscussBroadcast::SessionReady { discuss_session_id: id }))
+            .unwrap();
+        assert!(bridge.eligibility(id).eligible());
+        let mut events = bridge.subscribe_queue();
+        let send = tokio::spawn({
+            let bridge = bridge.clone();
+            async move { bridge.enqueue(id, "original".into()).await }
+        });
+        arrived_rx.await.unwrap();
+        bridge.update(|state| state.close(id, false)).unwrap();
+        if reconnect {
+            assert!(bridge.prepare_reconnect(id).unwrap());
+            bridge
+                .update(|state| state.broadcast(DiscussBroadcast::SessionReady { discuss_session_id: id }))
+                .unwrap();
+            bridge.set_agent_admission(id, Some(1)).unwrap();
+        }
+        release_tx.send(()).unwrap();
+        let outcome = send.await.unwrap();
+        if reconnect {
+            assert_eq!(outcome, EnqueueOutcome::Queued);
+            assert!(matches!(events.try_recv(), Ok((session, QueueEvent::Changed)) if session == id));
+            assert_eq!(
+                bridge.read_turn_queue(id, |queue| queue.pending_rows()),
+                vec![(1, "original".into(), false)]
+            );
+        } else {
+            assert_eq!(outcome, EnqueueOutcome::Refused(EnqueueRefusal::NotReady));
+            assert!(events.try_recv().is_err());
+        }
+    }
+}
+
+#[tokio::test]
+async fn recipient_rejects_stale_admission_during_locked_recheck() {
+    let id = DiscussSessionId::new();
+    let bridge = DiscussBridge::new(None, Some(enqueue_queries(id, None, SessionDriver::Yach)));
+    bridge
+        .update(|state| state.broadcast(DiscussBroadcast::SessionReady { discuss_session_id: id }))
+        .unwrap();
+    bridge.set_agent_admission(id, Some(0)).unwrap();
+    bridge.update(|state| state.close(id, false)).unwrap();
+    bridge.prepare_reconnect(id).unwrap();
+    bridge
+        .update(|state| state.broadcast(DiscussBroadcast::SessionReady { discuss_session_id: id }))
+        .unwrap();
+    assert_eq!(
+        bridge.eligibility(id),
+        SessionEligibility {
+            ready: true,
+            admitted: false,
+            busy: false
+        }
+    );
+    assert_eq!(
+        bridge.enqueue(id, "stale".into()).await,
+        EnqueueOutcome::Refused(EnqueueRefusal::NotAdmitted)
+    );
+}
+
+#[test]
+fn recipient_watch_tracks_finish_command_failure_and_eviction() {
+    let bridge = DiscussBridge::new(None, None);
+    let id = DiscussSessionId::new();
+    let mut watch = bridge.subscribe_recipient_eligibility();
+    bridge
+        .update(|state| state.broadcast(DiscussBroadcast::SessionReady { discuss_session_id: id }))
+        .unwrap();
+    drop(watch.borrow_and_update());
+    bridge
+        .update(|state| {
+            state.broadcast(DiscussBroadcast::SessionActivity {
+                discuss_session_id: id,
+                active: true,
+            })
+        })
+        .unwrap();
+    assert!(watch.has_changed().unwrap());
+    drop(watch.borrow_and_update());
+    bridge
+        .update(|state| {
+            state.broadcast(DiscussBroadcast::SessionActivity {
+                discuss_session_id: id,
+                active: false,
+            })
+        })
+        .unwrap();
+    assert!(watch.has_changed().unwrap());
+    drop(watch.borrow_and_update());
+    bridge
+        .update(|state| state.command_failed(id, "failure".into()))
+        .unwrap();
+    assert!(watch.has_changed().unwrap());
+    drop(watch.borrow_and_update());
+    bridge
+        .update(|state| state.command_failed(id, "failure".into()))
+        .unwrap();
+    assert!(!watch.has_changed().unwrap());
+    for _ in 0..63 {
+        bridge.prepare_reconnect(DiscussSessionId::new()).unwrap();
+    }
+    drop(watch.borrow_and_update());
+    bridge.prepare_reconnect(DiscussSessionId::new()).unwrap();
+    assert!(watch.has_changed().unwrap());
+    assert!(bridge.session_snapshot(id).unwrap().is_none());
+}
+
+#[test]
+fn recipient_watch_tracks_real_changes_and_ignores_noops() {
+    let bridge = DiscussBridge::new(None, None);
+    let id = DiscussSessionId::new();
+    let mut watch = bridge.subscribe_recipient_eligibility();
+    bridge.prepare_reconnect(id).unwrap();
+    assert!(watch.has_changed().unwrap());
+    drop(watch.borrow_and_update());
+    bridge
+        .update(|state| state.broadcast(DiscussBroadcast::SessionReady { discuss_session_id: id }))
+        .unwrap();
+    assert!(watch.has_changed().unwrap());
+    drop(watch.borrow_and_update());
+    bridge.set_agent_admission(id, None).unwrap();
+    assert!(watch.has_changed().unwrap());
+    drop(watch.borrow_and_update());
+    bridge.set_agent_admission(id, None).unwrap();
+    assert!(!watch.has_changed().unwrap());
+    bridge.set_agent_admission(id, Some(0)).unwrap();
+    assert!(watch.has_changed().unwrap());
+    drop(watch.borrow_and_update());
+    bridge
+        .update(|state| {
+            state.broadcast(DiscussBroadcast::SessionActivity {
+                discuss_session_id: id,
+                active: true,
+            })
+        })
+        .unwrap();
+    assert!(watch.has_changed().unwrap());
+    drop(watch.borrow_and_update());
+    bridge.update(|state| state.close(id, false)).unwrap();
+    assert!(watch.has_changed().unwrap());
+}
+
+#[tokio::test]
+async fn recipient_entry_stays_with_original_session_after_replacement() {
+    let original = DiscussSessionId::new();
+    let next = DiscussSessionId::new();
+    let bridge = DiscussBridge::new(
+        None,
+        Some(enqueue_queries(
+            original,
+            Some(TicketState::Active),
+            SessionDriver::Yach,
+        )),
+    );
+    bridge
+        .update(|state| {
+            state.broadcast(DiscussBroadcast::SessionReady {
+                discuss_session_id: original,
+            })
+        })
+        .unwrap();
+    assert_eq!(
+        bridge.enqueue(original, "stage message".into()).await,
+        EnqueueOutcome::Queued
+    );
+    bridge
+        .update(|state| {
+            state.close(original, false);
+            state.broadcast(DiscussBroadcast::SessionReady {
+                discuss_session_id: next,
+            });
+        })
+        .unwrap();
+    assert_eq!(
+        bridge.read_turn_queue(original, |queue| queue.pending_rows()),
+        vec![(1, "stage message".into(), false)]
+    );
+    assert!(bridge.read_turn_queue(next, |queue| queue.is_empty()));
+}
+
+#[test]
+fn recipient_watch_tracks_server_disconnect_and_reconnect() {
+    let bridge = DiscussBridge::new(None, None);
+    let id = DiscussSessionId::new();
+    let mut watch = bridge.subscribe_recipient_eligibility();
+    bridge
+        .update(|state| state.broadcast(DiscussBroadcast::SessionReady { discuss_session_id: id }))
+        .unwrap();
+    drop(watch.borrow_and_update());
+    bridge
+        .update(|state| state.broadcast(DiscussBroadcast::ServerStopped))
+        .unwrap();
+    assert!(watch.has_changed().unwrap());
+    assert!(!bridge.eligibility(id).ready);
+    drop(watch.borrow_and_update());
+    bridge.prepare_reconnect(id).unwrap();
+    assert!(!watch.has_changed().unwrap());
+    bridge
+        .update(|state| state.broadcast(DiscussBroadcast::SessionReady { discuss_session_id: id }))
+        .unwrap();
+    assert!(watch.has_changed().unwrap());
+    assert!(bridge.eligibility(id).ready);
+}
 
 fn driver_query(id: DiscussSessionId, driver: Arc<Mutex<SessionDriver>>) -> BusRpcContext {
     let (sender, mut bus) = MockBus::new(1);

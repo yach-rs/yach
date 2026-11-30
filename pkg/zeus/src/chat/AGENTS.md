@@ -5,7 +5,7 @@ Owns the retained chat page, persistent conversation tabs, per-session composers
 ## Ownership
 
 - `page.rs` composes `ChatPage` and `SessionSurface`. `page/lifecycle.rs` owns session start, restore, reconnect, agent and option memory, rename, and removal flows. `page/tabs.rs` owns open, selected and reordered tabs.
-- `composer.rs` owns per-session input, command and response pickers, the footer, and inspector lifecycle. `composer/queue.rs` and `composer/queue_view.rs` own the send queue.
+- `composer.rs` owns per-session input, command and response pickers, the footer, and inspector lifecycle. `composer/queue.rs` and `composer/queue_view.rs` present and control the Hermes-owned send queue; they hold no queue state. `composer/mentions.rs` and `composer/mention_picker.rs` own the `@` recipient picker.
 - `transcript.rs` owns transcript rendering, history load, expansion, and controls.
 - `view_model.rs` owns the projection from Corv stream events into display items.
 - `reading.rs` owns the assistant reading preferences view; `tool_rail.rs` and `fullscreen.rs` own their surfaces.
@@ -38,11 +38,20 @@ Owns the retained chat page, persistent conversation tabs, per-session composers
 
 ## Queue and cancel
 
+- Hermes owns each session's queue (`PendingTurnQueue`). Chat presents and controls it; add no queue, direct send or drain here.
 - Enter belongs to the composer: it submits, or chooses the open picker's item. Shift+Enter inserts a newline.
 - A busy rejection defers and keeps content. A non-busy failure restores text only into an empty input or one that matches the previous restore.
 - Claimed batches are immutable. Edit and delete apply only to unclaimed rows.
 - **Send now** cancels the active turn, then dispatches only after the old generation shows a terminal stop reason. A cancel call that returns is not evidence of a stop, and a cancel error or timeout is never terminal evidence.
 - **F9 accepted limitation:** inactive composers are not pruned and projection caches are not evicted.
+
+## Recipient mentions
+
+- The `@` picker reads `store.messageable_recipients(session)` only. Keystrokes make no bus call; the list refreshes on the store's session notification.
+- The picker never sends. Its rows are advisory and the `queueSessionMessage` call re-verifies each one.
+- Enter is taken in `handle_key_down` (key-down capture) before the textarea sees it. While the picker is open it chooses and stops propagation; the draft is never submitted.
+- Click inserts only. Both paths reach one insertion funnel, `insert_mention`, which replaces the `@` token in place.
+- Insert exact text only: `@{label} [ticketId={id}]` for tickets and `@Sonya [destination=ProjectSonya]` for Sonya. No session id goes into the draft.
 
 ## Footer
 

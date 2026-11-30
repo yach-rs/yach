@@ -253,11 +253,17 @@ async fn preparation_options(store: &SharedProjects, provider: String) -> Result
     let key = ["commit-preparation-config:", &provider].concat();
     let output = store
         .query_global(GlobalUnit::DiscussCatalog, &key, |requests| async move {
-            (operation.dispatch)(requests, json!({ "providerName": provider })).await.map_err(|_| ())
+            (operation.dispatch)(requests, json!({ "providerName": provider }))
+                .await
+                .map_err(|_| ())
         })
         .await?;
     let config: PreparationProviderConfig = from_value(output["config"].clone()).map_err(|_| ())?;
-    Ok(config.options.into_iter().filter(|option| config.agent_option.as_ref() != Some(&option.id)).collect())
+    Ok(config
+        .options
+        .into_iter()
+        .filter(|option| config.agent_option.as_ref() != Some(&option.id))
+        .collect())
 }
 
 /// Every installed provider's default, followed by the agents installed for it that can lead a session:

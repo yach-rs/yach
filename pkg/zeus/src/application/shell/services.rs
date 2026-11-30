@@ -70,7 +70,11 @@ async fn phase_file_root(
 ) -> Result<PathBuf, ()> {
     let detail = store.ticket_detail(ticket).await.map_err(|_| ())?;
     let ticket = &detail.view.ticket;
-    let entry = ticket.entries.iter().find(|entry| entry.stage_number == stage).ok_or(())?;
+    let entry = ticket
+        .entries
+        .iter()
+        .find(|entry| entry.stage_number == stage)
+        .ok_or(())?;
     if entry.definition.user_workspace() {
         return store
             .project(&ticket.project_id.0)
@@ -99,7 +103,9 @@ pub(crate) fn file_loader(domains: DomainServices) -> FileLoad {
         domains.runtime.spawn(async move {
             match source {
                 FileSource::Linked { root, path, .. } => read_confined(&root, &path).await,
-                FileSource::Phase { ticket, stage, path, .. } => {
+                FileSource::Phase {
+                    ticket, stage, path, ..
+                } => {
                     let root = phase_file_root(&store, project_service.as_ref(), &ticket, stage).await?;
                     read_confined(&root, &path).await
                 }

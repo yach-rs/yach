@@ -9,6 +9,7 @@ use corv::{
 };
 
 use super::super::BridgeError;
+use hades::utils::session_enqueue::SessionEligibility;
 use serde::{Deserialize, Serialize};
 
 const SESSION_LIMIT: usize = 64;
@@ -243,6 +244,22 @@ pub(super) struct State {
 }
 
 impl State {
+    pub(super) fn recipient_eligibility(&self, id: DiscussSessionId) -> Option<SessionEligibility> {
+        let session = self.sessions.get(&id)?;
+        Some(SessionEligibility {
+            ready: self.session_ready(id),
+            admitted: self.admits_turn(id, session.connection_generation),
+            busy: session.turn_active,
+        })
+    }
+
+    pub(super) fn recipient_eligibilities(&self) -> HashMap<DiscussSessionId, SessionEligibility> {
+        self.sessions
+            .keys()
+            .filter_map(|&id| self.recipient_eligibility(id).map(|value| (id, value)))
+            .collect()
+    }
+
     /// Takes the installed providers as listed; broadcasts keep them current from then on.
     pub(super) fn providers_listed(&mut self, providers: Vec<ProviderRuntimeState>) {
         self.providers = providers

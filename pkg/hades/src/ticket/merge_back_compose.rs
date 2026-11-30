@@ -4,8 +4,8 @@ use std::path::Path;
 
 use aves::bus::BusRpcContext;
 use aves::flow::{
-    AgentNodeConfig, BlackboardBinding, CreateFlowInput, FlowDefinition, FlowError, FlowExecutionId, FlowId, GetFlowInput, GraphNode,
-    RuntimeConstraints, dispatch_create_flow, dispatch_get_flow,
+    AgentNodeConfig, BlackboardBinding, CreateFlowInput, FlowDefinition, FlowError, FlowExecutionId, FlowId,
+    GetFlowInput, GraphNode, RuntimeConstraints, dispatch_create_flow, dispatch_get_flow,
 };
 use aves::utils::database::connect_database;
 use serde_json::{Value, json};
@@ -25,8 +25,8 @@ use super::compose::{agent_child_definition, single_node};
 use super::queries::{self, MergeBackPreparation};
 use super::storage_error::TicketStorageError;
 use super::types::{
-    AgentConfig, ChildSource, InteractiveConfig, MergeBackConfig, MergeBackRefusal, MergeBackState, SequenceDefinition, StageIdentity, Ticket,
-    TicketError, TicketState,
+    AgentConfig, ChildSource, InteractiveConfig, MergeBackConfig, MergeBackRefusal, MergeBackState, SequenceDefinition,
+    StageIdentity, Ticket, TicketError, TicketState,
 };
 
 /// Reserve the next attempt, retaining its worktree and any pinned destination.
@@ -183,16 +183,23 @@ pub(super) async fn recover_merge_back(
             let mut config = config.clone();
             if config.provider.is_empty() {
                 let preferred = current.entries.iter().find_map(|entry| {
-                    if entry.stage_number != stage.stage_number { return None; }
-                    let SequenceDefinition::Stage { stage } = &entry.definition else { return None };
+                    if entry.stage_number != stage.stage_number {
+                        return None;
+                    }
+                    let SequenceDefinition::Stage { stage } = &entry.definition else {
+                        return None;
+                    };
                     match &stage.child {
                         ChildSource::Agent { config } => Some(config.provider.clone()),
                         ChildSource::Interactive { config } => Some(config.provider.clone()),
                         _ => None,
                     }
                 });
-                config.provider = super::interactive_node::resolve_sonya_provider(context, &ticket.project_id, preferred)
-                    .await.map_err(|_| TicketError::LaunchAmbiguous)?.ok_or(TicketError::LaunchAmbiguous)?;
+                config.provider =
+                    super::interactive_node::resolve_sonya_provider(context, &ticket.project_id, preferred)
+                        .await
+                        .map_err(|_| TicketError::LaunchAmbiguous)?
+                        .ok_or(TicketError::LaunchAmbiguous)?;
             }
             let values = json!({"stage_identity": stage, "attempt_id": record.attempt_id,
             "phase_ref": (["yach/", ticket.id.0.as_str(), "/", &stage.stage_number.to_string()].concat()),
@@ -310,10 +317,13 @@ pub(super) fn compose_merge_back(
         tooling: Default::default(),
         response_id: None,
     };
-    let mut session = leaf("YachMergeBackSession", serde_json::to_value(super::merge_back_node::RecoverySessionConfig {
-        interactive,
-        config_overrides: config.config_overrides.clone(),
-    })?);
+    let mut session = leaf(
+        "YachMergeBackSession",
+        serde_json::to_value(super::merge_back_node::RecoverySessionConfig {
+            interactive,
+            config_overrides: config.config_overrides.clone(),
+        })?,
+    );
     if let GraphNode::Leaf { node } = &mut session {
         node.inputs = bindings;
     }

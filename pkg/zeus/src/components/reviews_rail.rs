@@ -6,15 +6,18 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    px,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, button::ButtonVariants as _};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, button::ButtonVariants as _,
+};
 use hades::reviews::{
     CreateReviewAsUserInput, DecisionKind, EffectiveState, FindingDetail, FindingId, ReviewDetail, ReviewFieldValue,
-    ReviewId, ReviewResult, ReviewSchema, ReviewSchemaId, ReviewSummary, ReviewTaskRef, ReviewWorkbookRef, WorkbookLevel,
+    ReviewId, ReviewResult, ReviewSchema, ReviewSchemaId, ReviewSummary, ReviewTaskRef, ReviewWorkbookRef,
+    WorkbookLevel,
 };
 use hades::{tasks::TaskId, ticket::TicketId};
 use tokio::task::JoinHandle;
@@ -453,7 +456,11 @@ impl ReviewsRail {
                     Button::new(id.0)
                         .ghost()
                         .small()
-                        .icon(if expanded { IconName::ChevronDown } else { IconName::ChevronRight })
+                        .icon(if expanded {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
                         .accessibility_label(if expanded {
                             labels::COLLAPSE_CHILD_REVIEWS
                         } else {
@@ -487,7 +494,9 @@ impl ReviewsRail {
                         .on_click(cx.listener(move |rail, _, _, cx| rail.select_review(id, cx))),
                 ),
             );
-            if (depth > 0 || expanded) && let Some(branch) = children.remove(&Some(id)) {
+            if (depth > 0 || expanded)
+                && let Some(branch) = children.remove(&Some(id))
+            {
                 pending.extend(
                     branch
                         .into_iter()
@@ -514,7 +523,12 @@ impl ReviewsRail {
             .child(reviews::progress(review));
         RailRow::new(
             review.id.0.to_string(),
-            div().flex().flex_col().gap_1().child(progress).child(review_preview(&review.request)),
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(progress)
+                .child(review_preview(&review.request)),
         )
         .custom_mark(color.mark(cx).size(px(8.0)).rounded_full())
     }
@@ -578,14 +592,18 @@ impl ReviewsRail {
                 labels::VERIFIED
             };
             findings = findings.child(
-                reviews::mark_finding(RailRow::new(id.0.to_string(), finding.title.clone()), finding.effective, cx)
-                    .meta([reviews::actor(&finding.actor), word.to_owned()].join(labels::META_SEPARATOR))
-                    .opens()
-                    .render(cx)
-                    .on_click(cx.listener(move |rail, _, _, cx| {
-                        rail.finding = Some(id);
-                        cx.notify();
-                    })),
+                reviews::mark_finding(
+                    RailRow::new(id.0.to_string(), finding.title.clone()),
+                    finding.effective,
+                    cx,
+                )
+                .meta([reviews::actor(&finding.actor), word.to_owned()].join(labels::META_SEPARATOR))
+                .opens()
+                .render(cx)
+                .on_click(cx.listener(move |rail, _, _, cx| {
+                    rail.finding = Some(id);
+                    cx.notify();
+                })),
             );
         }
         self.render_context(detail, view.child(findings), cx)
@@ -599,7 +617,11 @@ impl ReviewsRail {
             .meta(reviews::actor(&finding.actor));
         let row = reviews::mark_finding(row, finding.effective, cx);
         if detail.child_of.is_none() && detail.result == ReviewResult::Pending && !self.archived {
-            let selected = if self.draft.as_ref().is_some_and(|(draft, _, _)| *draft == id) {
+            let selected = if self
+                .draft
+                .as_ref()
+                .is_some_and(|(draft, _, _)| *draft == id)
+            {
                 Some(DecisionKind::Modify)
             } else {
                 match finding.effective {
@@ -684,7 +706,12 @@ impl ReviewsRail {
                     .gap_1()
                     .px_6()
                     .py_2()
-                    .child(div().text_size(px(14.0)).font_semibold().child(name.to_owned()))
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_semibold()
+                            .child(name.to_owned()),
+                    )
                     .child(self.finding_value(item, name, index, value)),
             );
         }
@@ -743,17 +770,22 @@ impl ReviewsRail {
         } else {
             &[]
         };
-        div().flex().flex_col().child(rail_section(labels::PROPOSED_TASKS, cx)).children(
-            finding.tasks.iter().enumerate().map(|(index, task)| {
+        div()
+            .flex()
+            .flex_col()
+            .child(rail_section(labels::PROPOSED_TASKS, cx))
+            .children(finding.tasks.iter().enumerate().map(|(index, task)| {
                 let row = RailRow::new(("proposed-task", index), task.title.clone());
                 self.task_row(row, created.get(index).map(|id| (self.stage, *id)), cx)
-            }),
-        )
+            }))
     }
 
     fn task_row(&self, row: RailRow, target: Option<(u32, TaskId)>, cx: &App) -> gpui::Stateful<Div> {
         match (target, self.open_task.clone()) {
-            (Some((stage, id)), Some(open)) => row.opens().render(cx).on_click(move |_, _, cx| open(stage, id, cx)),
+            (Some((stage, id)), Some(open)) => row
+                .opens()
+                .render(cx)
+                .on_click(move |_, _, cx| open(stage, id, cx)),
             _ => row.render(cx),
         }
     }

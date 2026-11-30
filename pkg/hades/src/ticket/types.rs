@@ -561,7 +561,7 @@ pub struct StageDefinition {
     pub workspace: StageWorkspace,
     /// The workbook entries this stage writes and reads; left out of stored definitions when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workbook: Option<StageWorkbook>,
+    pub workbook: Option<Box<StageWorkbook>>,
     /// Global workbooks every task of this phase carries; left out of stored definitions when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub global_workbooks: Vec<Uuid>,
@@ -842,6 +842,20 @@ pub struct Ticket {
 }
 
 impl Ticket {
+    /// The session of the running current stage, if it is interactive.
+    pub fn current_interactive_session(&self) -> Option<DiscussSessionId> {
+        let entry = self
+            .entries
+            .iter()
+            .find(|entry| entry.stage_number == self.current_stage)?;
+        if entry.status != EntryStatus::Running
+            || !matches!(&entry.definition, SequenceDefinition::Stage { stage } if matches!(&stage.child, ChildSource::Interactive { .. }))
+        {
+            return None;
+        }
+        entry.session_id
+    }
+
     /// The step name of one of this ticket's stages.
     pub(crate) fn step_name(&self, stage_number: u32) -> String {
         self.entries

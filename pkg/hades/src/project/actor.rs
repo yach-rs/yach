@@ -4546,7 +4546,9 @@ impl Actor {
                 .await
             }
             ProjectRequestPayload::RespondToSharingInvitation { .. }
-            | ProjectRequestPayload::AttributedSharingResponse { .. } => {
+            | ProjectRequestPayload::AttributedSharingResponse { .. }
+            | ProjectRequestPayload::QueueSessionMessage { .. }
+            | ProjectRequestPayload::AttributedQueueSessionMessage { .. } => {
                 Err(ProjectError::SharingHandshakeUnauthorized)
             }
             ProjectRequestPayload::SubmitSharingAcceptance { requester, acceptance } => {

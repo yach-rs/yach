@@ -12,8 +12,9 @@ use aves::runtime::ServiceReader;
 use aves::utils::database::connect_database;
 use corv::{
     CancelSessionInput, DiscussError, DiscussSessionId, DiscussSessionSetup, DiscussStreamingService,
-    GetConfigOptionsInput, LoadSessionInput, NewSessionInput, SendUserTurnInput, SetConfigOptionInput, dispatch_get_config_options,
-    dispatch_load_session, dispatch_set_config_option, send_new_session,
+    GetConfigOptionsInput, GetSessionModesInput, LoadSessionInput, NewSessionInput, SendUserTurnInput,
+    SetConfigOptionInput, dispatch_get_config_options, dispatch_get_session_modes, dispatch_load_session,
+    dispatch_set_config_option, send_new_session,
 };
 use tokio::task::JoinSet;
 use uuid::Uuid;
@@ -775,7 +776,9 @@ impl InteractiveServices {
             )
             .await
             .map_err(shape_error)?;
-            self.apply_interactive_provider_preferences(&config.provider, session_id).await?;
+            if let Err(error) = self.apply_interactive_provider_preferences(&config.provider, session_id).await {
+                tracing::warn!(%session_id, ?error, "Could not restore phase session provider preferences");
+            }
             if let Some(prompt) = prompt.as_deref() {
                 self.deliver_delegated_instruction(delegation_id, session_id, prompt)
                     .await?;
@@ -856,7 +859,9 @@ impl InteractiveServices {
         )
         .await
         .map_err(shape_error)?;
-        self.apply_interactive_provider_preferences(&config.provider, session_id).await?;
+        if let Err(error) = self.apply_interactive_provider_preferences(&config.provider, session_id).await {
+            tracing::warn!(%session_id, ?error, "Could not restore phase session provider preferences");
+        }
         let session_ms = began.elapsed().as_millis() as u64;
         if let Some(instruction) = &first_turn {
             self.deliver_interactive_instruction(session_id, instruction)
@@ -884,9 +889,26 @@ impl InteractiveServices {
         let Some(models) = settings.provider_agent_models.get(provider) else {
             return Ok(());
         };
+        // Unlike the cached config read, this asks the live worker and waits for ACP setup to finish.
+        dispatch_get_session_modes(bus, GetSessionModesInput { discuss_session_id: id })
+            .await
+            .map_err(shape_error)?;
         let read = || dispatch_get_config_options(bus, GetConfigOptionsInput { discuss_session_id: id });
-        let set = |config_id, value| {
-            dispatch_set_config_option(bus, SetConfigOptionInput { discuss_session_id: id, config_id, value })
+        let set = |config_id: String, value: String| async move {
+            // The worker publishes capabilities separately from the modes reply.
+            let mut retries = 3;
+            loop {
+                match dispatch_set_config_option(bus, SetConfigOptionInput {
+                    discuss_session_id: id, config_id: config_id.clone(), value: value.clone(),
+                }).await {
+                    Err(DiscussError::UnsupportedCapability { capability })
+                        if capability == "set_config_option" && retries > 0 => {
+                            retries -= 1;
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                        }
+                    result => break result,
+                }
+            }
         };
         let mut config = read().await.map_err(shape_error)?;
         let Some(agent) = config

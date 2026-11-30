@@ -53,6 +53,7 @@ use crate::utils::database::maintain_database;
 use crate::utils::error::{YachError, client_error_details};
 use crate::utils::events::YachBroadcast;
 use crate::utils::migrations::apply_all_migrations;
+use crate::utils::session_enqueue::SessionEnqueueHandle;
 use crate::workshop::{
     StageNodeKinds, WorkshopDomain, WorkshopSudoService, workshop_operation_descriptors_with_root_error,
 };
@@ -358,6 +359,7 @@ fn remote_operations() -> Vec<&'static [RequestOperationDescriptor<BusRpcContext
 pub struct YachBackend {
     data_dir: PathBuf,
     workspace_hook: Arc<YachWorkspaceHook>,
+    session_enqueue: SessionEnqueueHandle,
     runtime: Runtime<YachBroadcast>,
 }
 
@@ -400,6 +402,7 @@ impl YachBackend {
         let jj_settings =
             UserSettings::from_config_and_home_dir(jj_config, None).expect("app-owned default jj settings are valid");
         let workspace_hook = Arc::new(YachWorkspaceHook::new(data_dir.clone(), jj_settings.clone()));
+        let session_enqueue = SessionEnqueueHandle::default();
         let flow_workspace_hook = workspace_hook.clone();
         let stage_node_kinds = StageNodeKinds::default();
         let boot_stage_node_kinds = stage_node_kinds.clone();
@@ -436,6 +439,7 @@ impl YachBackend {
             .with(LocalSonyaProjectId(ProjectId(sonya_project.id)))
             .with(jj_settings.clone())
             .with(workspace_hook.clone())
+            .with(session_enqueue.clone())
             .with(YachStartOptions {
                 config_dir: config_path.clone(),
                 data_dir: data_dir.clone(),
@@ -492,6 +496,7 @@ impl YachBackend {
             runtime,
             data_dir,
             workspace_hook,
+            session_enqueue,
         })
     }
 
@@ -545,6 +550,11 @@ impl YachBackend {
     /// Subscribes to broadcasts from all installed domains.
     pub fn subscribe_broadcasts(&self) -> broadcast::Receiver<YachBroadcast> {
         self.runtime.subscribe_broadcasts()
+    }
+
+    /// Returns the shared late-bound session enqueue handle.
+    pub fn session_enqueue_handle(&self) -> SessionEnqueueHandle {
+        self.session_enqueue.clone()
     }
 
     /// Returns the bus-only connection for the native harness.

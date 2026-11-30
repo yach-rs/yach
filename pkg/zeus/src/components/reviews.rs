@@ -71,11 +71,7 @@ pub(super) fn decision_selector(
             .selected(active)
             .disabled(disabled)
             .on_click(move |_, window, cx| callback(decision, window, cx));
-        group = group.child(if active {
-            button.primary()
-        } else {
-            button.outline()
-        });
+        group = group.child(if active { button.primary() } else { button.outline() });
     }
     group
 }

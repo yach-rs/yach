@@ -12,6 +12,7 @@ mod move_here;
 mod my_day_routine;
 mod promotion;
 mod prompts;
+mod session_messaging;
 mod sonya_session;
 mod ticket_order;
 pub use agent_project::ensure_sonya_project;
@@ -171,6 +172,7 @@ pub(crate) use messages::{ReadCurrentScriptsInput, ReadLandingColumnsInput};
 pub use messages::{ResolveCanvasScriptInput, dispatch_resolve_canvas_script};
 pub use scripts::{CanvasTab, ResolvedCanvasScript, ScriptSurface};
 pub use scripts::{CanvasTabScripts, CapturedCanvasScripts, ProjectCanvasScripts, ProjectFlyoverSection};
+pub(crate) use types::SessionMessageSource;
 pub(crate) use types::StageReviewWorkspace;
 pub use types::{CommitInstructions, Project, ProjectLandingState, ProjectWorkspaceIntent};
 pub use types::{
@@ -180,6 +182,9 @@ pub use types::{
 pub use types::{
     ProjectError, ProjectRecordDependency, ProjectSlotDefinition, ProjectTaskOutcome, ProjectTaskView,
     ProjectTicketCommit, validate_slot_value,
+};
+pub use types::{
+    SessionMessageDestination, SessionMessageOutcome, SessionMessageRefusal, SessionMessageReply, TicketMessageOutcome,
 };
 pub use types::{SharingReceipt, SharingReceiptPhase, SharingReceiptResponseState};
 

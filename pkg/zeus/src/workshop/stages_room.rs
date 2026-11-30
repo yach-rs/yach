@@ -255,7 +255,10 @@ fn preparation_option_select(
     window: &mut Window,
     cx: &mut Context<WorkshopPage>,
 ) -> Entity<SelectState<SearchableVec<OptionChoice<Option<String>>>>> {
-    let mut choices = vec![OptionChoice { value: None, label: labels::STAGES_COMMIT_OPTION_DEFAULT.into() }];
+    let mut choices = vec![OptionChoice {
+        value: None,
+        label: labels::STAGES_COMMIT_OPTION_DEFAULT.into(),
+    }];
     choices.extend(option.options.iter().map(|item| OptionChoice {
         value: Some(item.value.clone()),
         label: item.label.clone().into(),
@@ -263,7 +266,10 @@ fn preparation_option_select(
     if let Some(value) = selected
         && !choices.iter().any(|choice| &choice.value == selected)
     {
-        choices.push(OptionChoice { value: selected.clone(), label: value.clone().into() });
+        choices.push(OptionChoice {
+            value: selected.clone(),
+            label: value.clone().into(),
+        });
     }
     cx.new(|cx| {
         let mut state = SelectState::new(SearchableVec::new(choices), None, window, cx).searchable(true);
@@ -404,7 +410,6 @@ fn step_name(step: &StageStep) -> String {
 }
 
 
-
 fn workspace_agent_name(choice: &SessionAgent) -> &str {
     match &choice.subject {
         Some(CapabilitySubject::Agent(name) | CapabilitySubject::Team(name)) => name,
@@ -425,10 +430,20 @@ fn section_disclosure(id: &'static str, title: &'static str, open: bool) -> Butt
         .w_full()
         .px_0()
         .accessibility_label(title)
-        .child(layout::section_title(
-            title,
-            Some(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).small()),
-        ).w_full())
+        .child(
+            layout::section_title(
+                title,
+                Some(
+                    Icon::new(if open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .small(),
+                ),
+            )
+            .w_full(),
+        )
 }
 
 fn gate_label(gate: &GatePolicySelection) -> &'static str {
@@ -627,7 +642,9 @@ impl WorkshopPage {
     }
 
     fn sync_preparation_selects(&mut self, data: &WorkshopData, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(inputs) = &mut self.stages.merge_back_inputs else { return };
+        let Some(inputs) = &mut self.stages.merge_back_inputs else {
+            return;
+        };
         let (_, _, _, index) = inputs.key;
         let Some(step) = self.stages.edit.as_ref().and_then(|edit| {
             Some(&edit.shapes.get(edit.shape)?.1.get(index)?.step)
@@ -642,7 +659,12 @@ impl WorkshopPage {
         let choice = step.merge_back.as_ref().filter(|config| config.enabled)
             .map(|config| (&config.provider, &config.agent, &config.config_overrides));
         let Some((provider, agent, overrides, options)) = choice.and_then(|(provider, agent, overrides)| {
-            Some((provider, agent, overrides, data.preparation_options.get(provider)?.as_ref().ok()?))
+            Some((
+                provider,
+                agent,
+                overrides,
+                data.preparation_options.get(provider)?.as_ref().ok()?,
+            ))
         }) else {
             *retained = None;
             return;
@@ -652,28 +674,39 @@ impl WorkshopPage {
         }) {
             return;
         }
-        let (selects, events) = options.iter().filter(|option| !option.options.is_empty()).map(|option| {
-            let selected = overrides.get(&option.id).cloned();
-            let state = preparation_option_select(option, &selected, window, cx);
-            let id = option.id.clone();
-            let event = cx.subscribe(&state, move |page, _, event: &SelectEvent<SearchableVec<OptionChoice<Option<String>>>>, cx| {
-                if let SelectEvent::Confirm(Some(value)) = event {
-                    page.edit_stage(index, cx, |stage| {
-                        let overrides = stage.step.merge_back.as_mut().map(|config| &mut config.config_overrides);
-                        if let Some(overrides) = overrides {
-                            if let Some(value) = value {
-                                overrides.insert(id.clone(), value.clone());
-                            } else {
-                                overrides.remove(&id);
-                            }
+        let (selects, events) = options
+            .iter()
+            .filter(|option| !option.options.is_empty())
+            .map(|option| {
+                let selected = overrides.get(&option.id).cloned();
+                let state = preparation_option_select(option, &selected, window, cx);
+                let id = option.id.clone();
+                let event = cx.subscribe(
+                    &state,
+                    move |page, _, event: &SelectEvent<SearchableVec<OptionChoice<Option<String>>>>, cx| {
+                        if let SelectEvent::Confirm(Some(value)) = event {
+                            page.edit_stage(index, cx, |stage| {
+                                let overrides = stage.step.merge_back.as_mut().map(|config| &mut config.config_overrides);
+                                if let Some(overrides) = overrides {
+                                    if let Some(value) = value {
+                                        overrides.insert(id.clone(), value.clone());
+                                    } else {
+                                        overrides.remove(&id);
+                                    }
+                                }
+                            });
                         }
-                    });
-                }
-            });
-            ((option.id.clone(), option.name.clone(), state), event)
-        }).unzip();
+                    },
+                );
+                ((option.id.clone(), option.name.clone(), state), event)
+            })
+            .unzip();
         *retained = Some(PreparationSelects {
-            provider: provider.clone(), agent: agent.clone(), options: options.clone(), selects, _events: events,
+            provider: provider.clone(),
+            agent: agent.clone(),
+            options: options.clone(),
+            selects,
+            _events: events,
         });
     }
 
@@ -1768,19 +1801,32 @@ impl WorkshopPage {
         let disclosure = Button::new("merge-back-disclosure")
             .ghost()
             .small()
-            .icon(if open { IconName::ChevronDown } else { IconName::ChevronRight })
+            .icon(if open {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            })
             .accessibility_label(labels::STAGES_MERGE_BACK)
             .on_click(cx.listener(|page, _, _, cx| {
                 page.stages.merge_back_open = !page.stages.merge_back_open;
                 cx.notify();
             }));
-        let mut body = div().flex().flex_col().gap_2().child(
-            layout::section_header_with(
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(layout::section_header_with(
                 labels::STAGES_MERGE_BACK,
-                Some(div().flex().items_center().gap_2().child(toggle).child(disclosure)),
+                Some(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(toggle)
+                        .child(disclosure),
+                ),
                 cx,
-            ),
-        );
+            ));
         if !open || !enabled {
             return body;
         }
@@ -1788,7 +1834,10 @@ impl WorkshopPage {
         let target = cx.weak_entity();
         body = body.child(library::segmented(
             "merge-back-tab",
-            [labels::STAGES_MERGE_BACK_COMMAND.into(), labels::STAGES_MERGE_BACK_PROMPT.into()],
+            [
+                labels::STAGES_MERGE_BACK_COMMAND.into(),
+                labels::STAGES_MERGE_BACK_PROMPT.into(),
+            ],
             Some(usize::from(recovery)),
             false,
             move |tab, _, cx| {
@@ -1804,7 +1853,8 @@ impl WorkshopPage {
                     .child(workspace_editor(&inputs.prompt, self.stages.busy, cx))
                     .child(self.merge_back_agent(data, stage, index, cx));
             } else {
-                body = body.child(setting_note(labels::STAGES_MERGE_BACK_CONTRACT, cx))
+                body = body
+                    .child(setting_note(labels::STAGES_MERGE_BACK_CONTRACT, cx))
                     .child(workspace_editor(&inputs.commands, self.stages.busy, cx));
             }
         }
@@ -1812,11 +1862,17 @@ impl WorkshopPage {
     }
 
     fn merge_back_agent(&self, data: &WorkshopData, stage: &EditStage, index: usize, cx: &mut Context<Self>) -> Div {
-        let selected = stage.step.merge_back.as_ref().map(|config| (config.provider.as_str(), config.agent.as_str()));
+        let selected = stage
+            .step
+            .merge_back
+            .as_ref()
+            .map(|config| (config.provider.as_str(), config.agent.as_str()));
         let picker = self.workspace_agent_picker(data, "merge-back", selected, cx, move |page, choice, cx| {
             page.edit_stage(index, cx, |stage| {
                 if let Some(config) = &mut stage.step.merge_back {
-                    let team = choice.as_ref().is_some_and(|choice| matches!(&choice.subject, Some(CapabilitySubject::Team(_))));
+                    let team = choice
+                        .as_ref()
+                        .is_some_and(|choice| matches!(&choice.subject, Some(CapabilitySubject::Team(_))));
                     let agent = choice.as_ref().map_or("", workspace_agent_name).to_owned();
                     let provider = choice.map_or_else(String::new, |choice| choice.provider);
                     if config.provider != provider || config.agent != agent {
@@ -1828,12 +1884,32 @@ impl WorkshopPage {
                 }
             });
         });
-        let mut row = div().flex().flex_wrap().justify_end().items_center().gap_2()
-            .child(labels::STAGES_MERGE_BACK_AGENT).child(picker);
-        if let Some(config) = stage.step.merge_back.as_ref().filter(|config| !config.provider.is_empty()) {
-            let selects = self.stages.merge_back_inputs.as_ref().and_then(|inputs| inputs.recovery_selects.as_ref());
+        let mut row = div()
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .items_center()
+            .gap_2()
+            .child(labels::STAGES_MERGE_BACK_AGENT)
+            .child(picker);
+        if let Some(config) = stage
+            .step
+            .merge_back
+            .as_ref()
+            .filter(|config| !config.provider.is_empty())
+        {
+            let selects = self
+                .stages
+                .merge_back_inputs
+                .as_ref()
+                .and_then(|inputs| inputs.recovery_selects.as_ref());
             row = row.child(self.workspace_provider_options(
-                "recovery-model", data, &config.provider, &config.config_overrides, selects, cx,
+                "recovery-model",
+                data,
+                &config.provider,
+                &config.config_overrides,
+                selects,
+                cx,
             ));
         }
         row
@@ -1951,31 +2027,54 @@ impl WorkshopPage {
         })
     }
 
-    
-
-    
-
     fn workspace_agent_picker(
-        &self, data: &WorkshopData, key: &str, selected: Option<(&str, &str)>, cx: &mut Context<Self>,
+        &self,
+        data: &WorkshopData,
+        key: &str,
+        selected: Option<(&str, &str)>,
+        cx: &mut Context<Self>,
         select: impl Fn(&mut Self, Option<SessionAgent>, &mut Context<Self>) + 'static,
     ) -> Div {
         let catalog = data.session_agents.as_deref().unwrap_or_default();
         let current = match selected.filter(|(provider, _)| !provider.is_empty()) {
-            Some((provider, agent)) => catalog.iter().find(|entry| entry.provider == provider && workspace_agent_name(entry) == agent)
-                .map_or_else(|| if agent.is_empty() { labels::session_provider_default(provider) } else { labels::session_agent(agent, provider) }, |entry| entry.label.clone()),
+            Some((provider, agent)) => catalog
+                .iter()
+                .find(|entry| entry.provider == provider && workspace_agent_name(entry) == agent)
+                .map_or_else(
+                    || {
+                        if agent.is_empty() {
+                            labels::session_provider_default(provider)
+                        } else {
+                            labels::session_agent(agent, provider)
+                        }
+                    },
+                    |entry| entry.label.clone(),
+                ),
             None => labels::STAGES_COMMIT_DEFAULT.to_owned(),
         };
         let choices = std::iter::once((labels::STAGES_COMMIT_DEFAULT.to_owned(), None))
-            .chain(catalog.iter().cloned().map(|entry| (entry.label.clone(), Some(entry))))
+            .chain(
+                catalog
+                    .iter()
+                    .cloned()
+                    .map(|entry| (entry.label.clone(), Some(entry))),
+            )
             .collect();
-        div().child(self.preparation_picker(key.to_owned(), current, choices, cx, select)).when(
-            data.session_agents.is_err(), |body| body.child(setting_note(labels::STAGES_AGENTS_UNAVAILABLE, cx)),
-        )
+        div()
+            .child(self.preparation_picker(key.to_owned(), current, choices, cx, select))
+            .when(data.session_agents.is_err(), |body| {
+                body.child(setting_note(labels::STAGES_AGENTS_UNAVAILABLE, cx))
+            })
     }
 
     fn workspace_provider_options(
-        &self, id: &'static str, data: &WorkshopData, provider: &str, overrides: &BTreeMap<String, String>,
-        selects: Option<&PreparationSelects>, cx: &App,
+        &self,
+        id: &'static str,
+        data: &WorkshopData,
+        provider: &str,
+        overrides: &BTreeMap<String, String>,
+        selects: Option<&PreparationSelects>,
+        cx: &App,
     ) -> Div {
         let Some(Ok(options)) = data.preparation_options.get(provider) else {
             return setting_note(labels::STAGES_COMMIT_OPTIONS_UNAVAILABLE, cx);
@@ -1984,18 +2083,36 @@ impl WorkshopPage {
             return div();
         };
         let current = |category: &str| {
-            let option = options.iter().find(|option| option.category == category || option.id == category)?;
+            let option = options
+                .iter()
+                .find(|option| option.category == category || option.id == category)?;
             let value = overrides.get(&option.id)?;
-            Some(option.options.iter().find(|item| &item.value == value).map_or(value.as_str(), |item| item.label.as_str()))
+            Some(
+                option
+                    .options
+                    .iter()
+                    .find(|item| &item.value == value)
+                    .map_or(value.as_str(), |item| item.label.as_str()),
+            )
         };
         let model = current("model");
-        let effort = current("thought_level").or_else(|| current("model_config")).or_else(|| current("effort"));
+        let effort = current("thought_level")
+            .or_else(|| current("model_config"))
+            .or_else(|| current("effort"));
         let trigger = if model.is_none() && effort.is_none() {
             labels::STAGES_COMMIT_OPTION_DEFAULT.to_owned()
         } else {
             crate::labels::chat::model_button(model, effort)
         };
-        div().child(model_menu(id, trigger, selects.selects.clone(), false, self.stages.busy, false, false))
+        div().child(model_menu(
+            id,
+            trigger,
+            selects.selects.clone(),
+            false,
+            self.stages.busy,
+            false,
+            false,
+        ))
     }
 
     fn preparation_picker<T: Clone + 'static>(
@@ -2024,20 +2141,34 @@ impl WorkshopPage {
                     cx.notify();
                 });
             })
-            .trigger(Button::new("preparation-picker").label(current.clone()).outline().disabled(self.stages.busy))
+            .trigger(
+                Button::new("preparation-picker")
+                    .label(current.clone())
+                    .outline()
+                    .disabled(self.stages.busy),
+            )
             .overlay_closable(true)
             .content(move |_, _, cx| {
-                div().flex().flex_col().bg(cx.theme().popover).children(choices.iter().enumerate().map(|(i, (label, value))| {
-                    let (select, target, value) = (select.clone(), target.clone(), value.clone());
-                    Button::new(("preparation-choice", i)).label(label.clone()).ghost().small().selected(label == &current)
-                        .on_click(move |_, _, cx| {
-                            let _ = target.update(cx, |page, cx| {
-                                page.stages.preparation_menu = None;
-                                select(page, value.clone(), cx);
-                                cx.notify();
-                            });
-                        })
-                })).into_any_element()
+                div()
+                    .flex()
+                    .flex_col()
+                    .bg(cx.theme().popover)
+                    .children(choices.iter().enumerate().map(|(i, (label, value))| {
+                        let (select, target, value) = (select.clone(), target.clone(), value.clone());
+                        Button::new(("preparation-choice", i))
+                            .label(label.clone())
+                            .ghost()
+                            .small()
+                            .selected(label == &current)
+                            .on_click(move |_, _, cx| {
+                                let _ = target.update(cx, |page, cx| {
+                                    page.stages.preparation_menu = None;
+                                    select(page, value.clone(), cx);
+                                    cx.notify();
+                                });
+                            })
+                    }))
+                    .into_any_element()
             })
     }
 

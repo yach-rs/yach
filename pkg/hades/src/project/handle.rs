@@ -21,15 +21,17 @@ use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_stat
 use aves::runtime::{ConstructionFacade, ServicePublisher, ServiceReader};
 use aves::utils::buffers::DEFAULT_BUFFER_SIZE;
 use aves::utils::database::connect_database;
-use corv::DiscussStreamingService;
+use corv::{DiscussIdentityService, DiscussStreamingService};
 use jj_lib::settings::UserSettings;
 
 use super::actor::{Actor, run_actor};
 use super::delegation::client::DelegationPeer;
 use super::domain::{ProjectDomain, ProjectGeneratedHandler, ProjectSudoService, ProjectSudoServiceImpl};
 use super::messages::{ProjectBroadcast, ProjectRequest, ProjectRequestPayload};
+use super::session_messaging::SessionMessaging;
 use super::types::ProjectError;
 use super::workspace::{YachWorkspaceHook, run_landing_worker_with_results};
+use crate::utils::session_enqueue::SessionEnqueueHandle;
 
 const LIST_TASK_PROJECTS_SQL: &str = include_str!("queries/list_routine_projects.sql");
 
@@ -38,10 +40,24 @@ async fn forward_project_requests(
     forwarded: mpsc::Sender<(ProjectRequest, AuthProjection)>,
     actor: mpsc::Sender<ProjectRequest>,
     started: watch::Sender<bool>,
+    messaging: SessionMessaging,
 ) {
     while let Some((request, projection)) = requests.recv().await {
         let ProjectRequest { payload, reply_to } = request;
         match payload {
+            ProjectRequestPayload::QueueSessionMessage { text, destination } => {
+                let payload = ProjectRequestPayload::AttributedQueueSessionMessage {
+                    issuer: projection.issuer.clone(),
+                    subject: projection.sub.clone(),
+                    text,
+                    destination,
+                };
+                let messaging = messaging.clone();
+                tokio::spawn(async move {
+                    let result = messaging.handle(projection, payload).await;
+                    let _ = reply_to.send(Ok(super::messages::ProjectResponse::SessionMessageResult { result }));
+                });
+            }
             ProjectRequestPayload::StartRuntime => {
                 started.send_replace(true);
                 let _ = reply_to.send(Ok(super::messages::ProjectResponse::RuntimeStarted));
@@ -122,6 +138,15 @@ where
     let machine_peer = facade.input::<MachinePeerServices>().cloned();
     let hook = facade.input::<Arc<YachWorkspaceHook>>().cloned();
     let context = facade.root_context().clone();
+    let messaging = SessionMessaging {
+        identity: facade.reader::<dyn DiscussIdentityService>(),
+        context: context.clone(),
+        config_dir: config_dir.clone(),
+        enqueue: facade
+            .input::<SessionEnqueueHandle>()
+            .cloned()
+            .unwrap_or_default(),
+    };
     if let Some(hook) = &hook {
         hook.set_ticket_reader(tickets.clone());
         hook.set_execution_chain(context.clone(), machine_signing.clone(), enclave.clone());
@@ -175,6 +200,7 @@ where
         forwarded_requests,
         actor_tasks.clone(),
         started_tx,
+        messaging,
     ));
     let (actor_broadcast_tx, actor_broadcast_rx) = mpsc::channel(DEFAULT_BUFFER_SIZE);
     after_start(

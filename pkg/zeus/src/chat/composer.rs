@@ -18,9 +18,10 @@ use hades::ticket::{ProjectId, TicketId};
 use tokio::runtime::Handle;
 
 use crate::utils::bus_watch::watch_bridge_with;
-use hermes::{DiscussBridge, SessionRevision};
+use hermes::{DiscussBridge, MessageRecipient, SessionRevision};
 use {
-    crate::chat::transcript::TranscriptExpansion, crate::components::Button, crate::labels::chat as labels,
+    crate::chat::transcript::TranscriptExpansion, crate::components::Button,
+    crate::components::project_store::ProjectStore, crate::labels::chat as labels,
     crate::settings::store::AssistantReadingSettings,
 };
 
@@ -34,6 +35,8 @@ use super::{
 mod attachments;
 mod commands;
 mod inspector;
+mod mention_picker;
+mod mentions;
 mod queue;
 mod queue_view;
 mod responses;
@@ -42,6 +45,7 @@ use attachments::ComposerImage;
 use commands::slash_completion_query;
 use inspector::InspectorSurface;
 pub(super) use inspector::InspectorView;
+use mention_picker::{PickerKey, dismiss_mention, picker_key};
 use queue::QueuePresentation;
 
 #[derive(Clone, Debug)]
@@ -104,6 +108,12 @@ pub(super) struct Composer {
     command_scroll: ScrollHandle,
     command_search_text: String,
     slash_query: Option<String>,
+    mention_dismissed: Option<(String, usize)>,
+    selected_mention: usize,
+    mention_recipients: Vec<MessageRecipient>,
+    mention_scroll: ScrollHandle,
+    _mention_input_watch: Subscription,
+    _mention_sessions_watch: Option<Subscription>,
     responses: responses::ResponsesList,
     /// Images attached to the next message.
     attachments: Vec<ComposerImage>,
@@ -174,6 +184,29 @@ impl Composer {
         let input_subscription = cx.subscribe_in(&input, window, |this, state, event, window, cx| {
             this.handle_message_input_event(state, event, window, cx);
         });
+        let mention_input_watch = cx.observe(&input, |this: &mut Self, _, cx| {
+            let state = this.input.read(cx);
+            let current = (state.value().to_string(), state.cursor());
+            if this
+                .mention_dismissed
+                .as_ref()
+                .is_some_and(|dismissed| dismissed != &current)
+            {
+                this.mention_dismissed = None;
+                this.selected_mention = 0;
+            }
+            cx.notify();
+        });
+        let mention_sessions_watch = ProjectStore::watch_sessions(cx, |this: &mut Self, cx| {
+            let recipients = this
+                .responses
+                .user
+                .as_ref()
+                .map(|store| store.messageable_recipients(this.session_id))
+                .unwrap_or_default();
+            this.update_mention_recipients(recipients);
+            cx.notify();
+        });
         let bridge_watch = watch_bridge_with(&bridge, cx, |this, cx| this.bridge_changed(cx));
         let mut queue_events = bridge.subscribe_queue();
         let queue = QueuePresentation::read(&bridge, session_id);
@@ -230,6 +263,12 @@ impl Composer {
             command_scroll: ScrollHandle::new(),
             command_search_text: String::new(),
             slash_query: None,
+            mention_dismissed: None,
+            selected_mention: 0,
+            mention_recipients: Vec::new(),
+            mention_scroll: ScrollHandle::new(),
+            _mention_input_watch: mention_input_watch,
+            _mention_sessions_watch: mention_sessions_watch,
             responses: responses::ResponsesList::default(),
             attachments: Vec::new(),
             _input_subscription: input_subscription,
@@ -272,6 +311,13 @@ impl Composer {
     ) {
         match event {
             InputEvent::Change => {
+                let recipients = self
+                    .responses
+                    .user
+                    .as_ref()
+                    .map(|store| store.messageable_recipients(self.session_id))
+                    .unwrap_or_default();
+                self.update_mention_recipients(recipients);
                 let value = state.read(cx).value().to_string();
                 if self
                     .restored_failed_text
@@ -296,7 +342,9 @@ impl Composer {
                 if self.read_only {
                     return;
                 }
-                if self.commands_open || self.slash_query.is_some() {
+                if picker_key(self.mention_is_open(cx), "enter") == PickerKey::Choose {
+                    self.choose_mention(window, cx);
+                } else if self.commands_open || self.slash_query.is_some() {
                     if !self.choose_command(window, cx) && !self.commands_open {
                         self.submit_draft(window, cx);
                     }
@@ -530,11 +578,23 @@ impl Composer {
         }
     }
 
-    fn handle_key_down(&mut self, event: &gpui::KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn handle_key_down(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.modifiers.modified() {
             return;
         }
         match event.keystroke.key.as_str() {
+            "enter" if picker_key(self.mention_is_open(cx), "enter") == PickerKey::Choose => {
+                self.choose_mention(window, cx);
+                cx.stop_propagation();
+            }
+            "escape" if picker_key(self.mention_is_open(cx), "escape") == PickerKey::Dismiss => {
+                let state = self.input.read(cx);
+                self.mention_dismissed = Some(dismiss_mention(state.value().to_string(), state.cursor()));
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "up" if self.mention_is_open(cx) => self.move_mention_selection(false, cx),
+            "down" if self.mention_is_open(cx) => self.move_mention_selection(true, cx),
             "up" => self.move_command_selection(false, cx),
             "down" => self.move_command_selection(true, cx),
             _ => {}
@@ -542,6 +602,10 @@ impl Composer {
     }
 
     fn move_command_selection(&mut self, down: bool, cx: &mut Context<Self>) {
+        if self.mention_is_open(cx) {
+            self.move_mention_selection(down, cx);
+            return;
+        }
         if !self.commands_open && self.slash_query.is_none() {
             return;
         }
@@ -702,6 +766,7 @@ impl Render for Composer {
             .children(self.render_attachments(cx))
             .child(
                 div()
+                    .relative()
                     .capture_action(cx.listener(Self::paste_images))
                     .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.move_command_selection(false, cx)))
                     .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.move_command_selection(true, cx)))
@@ -714,7 +779,8 @@ impl Render for Composer {
                             .aria_label(labels::MESSAGE_INPUT)
                             .bordered(false)
                             .w_full(),
-                    ),
+                    )
+                    .children(self.render_mention_popover(cx)),
             )
             .child(footer)
     }

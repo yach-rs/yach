@@ -26,9 +26,64 @@ use crate::project::workspace::{
     ReviewParent, WorkspaceAgentIdentity, WorkspaceCancelMode, WorkspaceError, WorkspaceIntentSource, WorkspaceOwner,
 };
 use crate::publishing::PublishingError;
-use crate::ticket::{ProjectId, TicketError};
+use crate::ticket::{ProjectId, TicketError, TicketId};
 use crate::user::UserError;
 use crate::utils::error::YachError;
+
+/// A destination addressed without exposing a session identity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum SessionMessageDestination {
+    ProjectSonya,
+    Ticket { ticket_id: TicketId },
+    ProjectTicketSessions,
+}
+
+/// Why a direct session message could not be queued.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum SessionMessageRefusal {
+    SenderUnresolved,
+    SenderNotCurrentStage,
+    DestinationNotAllowed,
+    SelfTarget,
+    WrongProject,
+    TargetUnavailable,
+    EnqueueUnavailable,
+    ResolverFailed,
+}
+
+/// Result of a direct session message request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum SessionMessageOutcome {
+    Queued,
+    Refused { reason: SessionMessageRefusal },
+}
+
+/// Queue acceptance for one ticket in a broadcast.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketMessageOutcome {
+    pub ticket_id: TicketId,
+    pub queued: bool,
+}
+
+/// Direct or broadcast result of a session message request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum SessionMessageReply {
+    Direct { outcome: SessionMessageOutcome },
+    Broadcast { outcomes: Vec<TicketMessageOutcome> },
+}
+
+/// Verified source used by the host to label a message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub(crate) enum SessionMessageSource {
+    Ticket { ticket_title: String },
+    ProjectSonya,
+}
 
 /// Local binding lifecycle, with membership read from committed Coordination state.
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]

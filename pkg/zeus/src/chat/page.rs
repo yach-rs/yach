@@ -111,9 +111,9 @@ mod response_save;
 mod session_details;
 mod tabs;
 
+use crate::components::model_menu::OptionChoice;
 use agent_menu::AgentMenu;
 use model_menu::ModelMenu;
-use crate::components::model_menu::OptionChoice;
 
 /// The supplemental rails that can be opened from the stage bar or a Chat command.
 #[derive(Clone, Copy)]
@@ -1218,7 +1218,7 @@ impl ChatPage {
                 if self.surface.workbooks.remove(&session).is_none()
                     && let Some(domains) = self.workshop_domains.clone()
                 {
-                    let workbook = stage.workbook.clone();
+                    let workbook = stage.workbook.as_deref().cloned();
                     let globals = stage.global_workbooks.clone();
                     self.clear_sidebar_for_panel(cx);
                     let rail = cx.new(|cx| WorkbookRail::new(ticket, project, number, workbook, globals, domains, cx));
@@ -1316,9 +1316,16 @@ impl ChatPage {
                 })
                 .with_open_task(move |stage, task, cx| {
                     let _ = task_host.update(cx, |page, cx| {
-                        let Some(link) = page.session_links.get(&session) else { return };
+                        let Some(link) = page.session_links.get(&session) else {
+                            return;
+                        };
                         let view = link.view();
-                        let Some(entry) = view.ticket.entries.iter().find(|entry| entry.stage_number == stage) else {
+                        let Some(entry) = view
+                            .ticket
+                            .entries
+                            .iter()
+                            .find(|entry| entry.stage_number == stage)
+                        else {
                             return;
                         };
                         let SequenceDefinition::Stage { stage: definition } = &entry.definition else {

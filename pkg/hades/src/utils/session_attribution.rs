@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use aves::auth::AuthProjection;
 use aves::bus::BusRpcContext;
 use aves::runtime::ServiceReader;
@@ -28,6 +30,19 @@ pub(crate) struct SessionBinding {
     pub(crate) session_id: DiscussSessionId,
     pub(crate) agent_provider: String,
     pub(crate) agent_name: String,
+}
+
+/// Verified caller identity independent of its stage association.
+pub(crate) struct VerifiedIdentity {
+    pub(crate) session_id: DiscussSessionId,
+    pub(crate) agent_provider: String,
+    pub(crate) agent_name: String,
+}
+
+/// Stage association, including a verified session without a filing stage.
+pub(crate) enum StageOutcome {
+    Stage { ticket_id: TicketId, stage_number: u32 },
+    Absent(UnresolvedSessionClass),
 }
 
 /// Failures to bind a verified caller to a ticket stage.
@@ -66,15 +81,18 @@ fn reject_flow_node(is_flow_node: bool) -> Result<(), SessionBindingError> {
     }
 }
 
-/// Bind an authenticated caller to its verified ticket stage.
-pub(crate) async fn resolve_session_binding(
+fn require_identity_service(
+    service: Option<Arc<dyn DiscussIdentityService>>,
+) -> Result<Arc<dyn DiscussIdentityService>, SessionBindingError> {
+    service.ok_or(SessionBindingError::IdentityUnavailable)
+}
+
+/// Resolve and verify the caller before attempting stage attribution.
+pub(crate) async fn resolve_verified_identity(
     projection: AuthProjection,
     identity: &ServiceReader<dyn DiscussIdentityService>,
-    stages: &impl StageResolver,
-) -> Result<SessionBinding, SessionBindingError> {
-    let service = identity
-        .get()
-        .ok_or(SessionBindingError::IdentityUnavailable)?;
+) -> Result<VerifiedIdentity, SessionBindingError> {
+    let service = require_identity_service(identity.get())?;
     let resolved = service
         .resolve_session_identity(ResolveSessionIdentityInput {
             issuer: projection.issuer,
@@ -83,24 +101,56 @@ pub(crate) async fn resolve_session_binding(
         .await
         .map_err(SessionBindingError::IdentityResolution)?;
     reject_flow_node(resolved.node_execution_id.is_some())?;
-    let session_id = resolved.discuss_session_id;
-    let (ticket_id, stage_number) = match stages
-        .resolve_stage(session_id)
-        .await
-        .map_err(SessionBindingError::Resolver)?
-    {
-        SessionStageResolution::Resolved {
+    Ok(VerifiedIdentity {
+        session_id: resolved.discuss_session_id,
+        agent_provider: resolved.agent_provider,
+        agent_name: resolved.agent_name,
+    })
+}
+
+/// Resolve a stage without consuming the verified identity.
+pub(crate) async fn resolve_stage_outcome(
+    identity: &VerifiedIdentity,
+    stages: &impl StageResolver,
+) -> Result<StageOutcome, SessionBindingError> {
+    Ok(
+        match stages
+            .resolve_stage(identity.session_id)
+            .await
+            .map_err(SessionBindingError::Resolver)?
+        {
+            SessionStageResolution::Resolved {
+                ticket_id,
+                stage_number,
+            } => StageOutcome::Stage {
+                ticket_id,
+                stage_number,
+            },
+            SessionStageResolution::Absent { class } => StageOutcome::Absent(class),
+        },
+    )
+}
+
+/// Bind an authenticated caller to its verified ticket stage.
+pub(crate) async fn resolve_session_binding(
+    projection: AuthProjection,
+    identity: &ServiceReader<dyn DiscussIdentityService>,
+    stages: &impl StageResolver,
+) -> Result<SessionBinding, SessionBindingError> {
+    let verified = resolve_verified_identity(projection, identity).await?;
+    let (ticket_id, stage_number) = match resolve_stage_outcome(&verified, stages).await? {
+        StageOutcome::Stage {
             ticket_id,
             stage_number,
         } => (ticket_id, stage_number),
-        SessionStageResolution::Absent { class } => return Err(SessionBindingError::Unresolved(class)),
+        StageOutcome::Absent(class) => return Err(SessionBindingError::Unresolved(class)),
     };
     Ok(SessionBinding {
         ticket_id,
         stage_number,
-        session_id,
-        agent_provider: resolved.agent_provider,
-        agent_name: resolved.agent_name,
+        session_id: verified.session_id,
+        agent_provider: verified.agent_provider,
+        agent_name: verified.agent_name,
     })
 }
 
@@ -112,11 +162,13 @@ mod tests {
     };
 
     use aves::auth::{AuthProjection, MachineIssuerId};
+    use aves::flow::NodeExecutionId;
     use aves::runtime::ServiceReader;
     use corv::{
         DiscussError, DiscussIdentityService, DiscussSessionId, ResolveSessionIdentityInput,
         SessionIdentityResolvedOutput,
     };
+    use uuid::Uuid;
 
     use super::{
         SessionBindingError, StageResolver, UnresolvedSessionClass, reject_flow_node, resolve_session_binding,
@@ -237,5 +289,133 @@ mod tests {
             ))
         ));
         assert_eq!(stages.calls.load(Ordering::SeqCst), 0);
+    }
+
+    struct CountingIdentity(AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl DiscussIdentityService for CountingIdentity {
+        async fn resolve_session_identity(
+            &self,
+            input: ResolveSessionIdentityInput,
+        ) -> Result<SessionIdentityResolvedOutput, DiscussError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(input.subject, "verified-subject");
+            Ok(SessionIdentityResolvedOutput {
+                discuss_session_id: SESSION.parse().unwrap(),
+                agent_provider: "provider".into(),
+                agent_name: "agent".into(),
+                node_execution_id: None,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn stage_and_absent_outcomes_keep_the_single_verified_identity() {
+        for resolution in [
+            SessionStageResolution::Resolved {
+                ticket_id: TicketId("ticket".into()),
+                stage_number: 3,
+            },
+            SessionStageResolution::Absent {
+                class: UnresolvedSessionClass::Unrecorded,
+            },
+        ] {
+            let service = Arc::new(CountingIdentity(AtomicUsize::new(0)));
+            let reader = ServiceReader::from_published_test_service(service.clone() as Arc<dyn DiscussIdentityService>);
+            let stages = Stages {
+                resolution: resolution.clone(),
+                calls: AtomicUsize::new(0),
+            };
+            let verified = super::resolve_verified_identity(projection(), &reader)
+                .await
+                .unwrap();
+            let outcome = super::resolve_stage_outcome(&verified, &stages)
+                .await
+                .unwrap();
+            match resolution {
+                SessionStageResolution::Resolved { .. } => assert!(
+                    matches!(outcome, super::StageOutcome::Stage { ticket_id, stage_number: 3 } if ticket_id.0 == "ticket")
+                ),
+                SessionStageResolution::Absent { .. } => assert!(matches!(
+                    outcome,
+                    super::StageOutcome::Absent(UnresolvedSessionClass::Unrecorded)
+                )),
+            }
+            assert_eq!(verified.session_id.to_string(), SESSION);
+            assert_eq!(verified.agent_provider, "provider");
+            assert_eq!(verified.agent_name, "agent");
+            assert_eq!(service.0.load(Ordering::SeqCst), 1);
+            assert_eq!(stages.calls.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    struct FailingStages;
+
+    #[async_trait::async_trait]
+    impl StageResolver for FailingStages {
+        async fn resolve_stage(&self, _: DiscussSessionId) -> Result<SessionStageResolution, TicketError> {
+            Err(TicketError::NotFound)
+        }
+    }
+
+    #[tokio::test]
+    async fn resolver_failure_is_preserved_by_both_entry_points() {
+        let verified = super::resolve_verified_identity(projection(), &identity(false))
+            .await
+            .unwrap();
+        assert!(matches!(
+            super::resolve_stage_outcome(&verified, &FailingStages).await,
+            Err(SessionBindingError::Resolver(TicketError::NotFound))
+        ));
+        assert!(matches!(
+            resolve_session_binding(projection(), &identity(false), &FailingStages).await,
+            Err(SessionBindingError::Resolver(TicketError::NotFound))
+        ));
+    }
+
+    struct FlowNodeIdentity;
+
+    #[async_trait::async_trait]
+    impl DiscussIdentityService for FlowNodeIdentity {
+        async fn resolve_session_identity(
+            &self,
+            _: ResolveSessionIdentityInput,
+        ) -> Result<SessionIdentityResolvedOutput, DiscussError> {
+            Ok(SessionIdentityResolvedOutput {
+                discuss_session_id: SESSION.parse().unwrap(),
+                agent_provider: "provider".into(),
+                agent_name: "agent".into(),
+                node_execution_id: Some(NodeExecutionId(Uuid::nil())),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn flow_node_binding_is_rejected_before_stage_lookup() {
+        let reader =
+            ServiceReader::from_published_test_service(Arc::new(FlowNodeIdentity) as Arc<dyn DiscussIdentityService>);
+        let stages = Stages {
+            resolution: SessionStageResolution::Resolved {
+                ticket_id: TicketId("ticket".into()),
+                stage_number: 1,
+            },
+            calls: AtomicUsize::new(0),
+        };
+        assert!(matches!(
+            resolve_session_binding(projection(), &reader, &stages).await,
+            Err(SessionBindingError::Unresolved(
+                UnresolvedSessionClass::ReviewerFlowAgent
+            ))
+        ));
+        assert_eq!(stages.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn missing_identity_service_is_unavailable() {
+        assert!(matches!(
+            super::require_identity_service(None),
+            Err(SessionBindingError::IdentityUnavailable)
+        ));
     }
 }

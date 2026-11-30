@@ -1,7 +1,7 @@
 ---
 title: Chat Conversations Guide
 type: guide
-updated: 2026-11-29
+updated: 2026-11-30
 references:
   - pkg/zeus/src/chat/page/tabs.rs
   - pkg/zeus/src/chat/page/header.rs
@@ -9,6 +9,10 @@ references:
   - pkg/zeus/src/chat/composer.rs
   - pkg/zeus/src/chat/composer/queue.rs
   - pkg/zeus/src/chat/composer/queue_view.rs
+  - pkg/zeus/src/chat/composer/mentions.rs
+  - pkg/zeus/src/chat/composer/mention_picker.rs
+  - pkg/hades/src/project/session_messaging.rs
+  - pkg/hermes/src/projects/recipients.rs
   - pkg/zeus/src/chat/composer/responses.rs
   - pkg/zeus/src/chat/composer/commands.rs
   - pkg/hades/src/utils/response_template.rs
@@ -104,6 +108,22 @@ Follow up on {{ ticket.name }} ({{ ticket.id }}) in {{ project.name }}.
 - The instruction you type is never expanded, only the saved response.
 
 To set a response for a Workshop stage, open **Workshop → Phases**, open the phase set, and in an interactive step choose a saved response by name or **None**, then **Save**. The stage's first turn uses that response when it launches. There is no response picker at launch. Workshop owns the setting; see [Workshop rules](../../../pkg/zeus/src/workshop/AGENTS.md).
+
+## Mention another session
+
+- Type **@** anywhere in the draft, for example `@PRD1028`. The picker lists project Sonya and the ready current-stage sessions of this project's tickets. Matching ignores spaces, so `PRD1028` finds **PRD 1028**.
+- **Enter** or a click inserts the mention and sends nothing. While the picker is open, Enter never submits the draft.
+- A ticket inserts its exact id; Sonya inserts her address:
+
+```text
+Coordinate with @PRD 1028 [ticketId=<ticket-id>] before you merge.
+@Sonya [destination=ProjectSonya]
+```
+
+- The receiving agent sends with `queueSessionMessage` using that address. Yach resolves the live session at call time; the mention holds no session id.
+- Suggestions are not permission. A recipient that stops being eligible before the call is refused.
+- **Queued is not delivered.** It means the recipient's queue accepted the message, which then runs when that session drains its queue. No reply is promised.
+- Your own session never appears, and a session without a project offers no recipients.
 
 ## Subagents and stage tasks
 

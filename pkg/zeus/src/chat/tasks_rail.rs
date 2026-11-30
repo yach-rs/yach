@@ -1,6 +1,6 @@
 use gpui::{
-    Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, px,
+    Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 
 use crate::application::shell::services::DomainServices;
@@ -201,10 +201,17 @@ impl TasksRail {
                 let content = if field.kind == TaskFieldKind::FileList {
                     task_file_list(value, &self.ticket, self.stage, &self.open_file).into_any_element()
                 } else {
-                    div().text_size(px(13.0)).child(labels::payload_text(value)).into_any_element()
+                    div()
+                        .text_size(px(13.0))
+                        .child(labels::payload_text(value))
+                        .into_any_element()
                 };
-                view = view.child(div().id(("task-field", index))
-                    .child(rail_section(field.name.clone(), cx)).child(content));
+                view = view.child(
+                    div()
+                        .id(("task-field", index))
+                        .child(rail_section(field.name.clone(), cx))
+                        .child(content),
+                );
             }
         }
         let deps = dependencies(stage, task.id);
@@ -216,9 +223,9 @@ impl TasksRail {
                     RailRow::new(["task-dependency-", &id.0.to_string()].concat(), dep.title.clone())
                         .mark(marks::task_mark_state(dep.progress))
                         .meta(labels::progress_label(dep.progress))
-                         .opens()
-                         .render(cx)
-                         .on_click(cx.listener(move |rail, _, _, cx| rail.open_task(id, cx))),
+                        .opens()
+                        .render(cx)
+                        .on_click(cx.listener(move |rail, _, _, cx| rail.open_task(id, cx))),
                 );
             }
         }

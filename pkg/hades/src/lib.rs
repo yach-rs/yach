@@ -4,6 +4,10 @@ pub mod app;
 pub mod documents;
 pub mod enclave;
 pub mod gate;
+#[expect(
+    clippy::disallowed_macros,
+    reason = "User-facing text formatting is centralized in the label catalogs"
+)]
 mod labels;
 pub mod project;
 pub mod publishing;

@@ -79,6 +79,14 @@ impl Render for ModelMenu {
         let Some(trigger) = self.trigger.clone() else {
             return div().into_any_element();
         };
-        model_menu("chat-model-menu", trigger, self.selects.clone(), self.compact, self.disconnected, self.loading, self.failed)
+        model_menu(
+            "chat-model-menu",
+            trigger,
+            self.selects.clone(),
+            self.compact,
+            self.disconnected,
+            self.loading,
+            self.failed,
+        )
     }
 }

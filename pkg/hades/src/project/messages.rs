@@ -26,9 +26,9 @@ use super::types::{
     CommitInstructions, MemberMachineCertificationState, Project, ProjectChecksRead, ProjectCommitBack, ProjectError,
     ProjectLandingState, ProjectMachineKind, ProjectMyCollectiveParticipation, ProjectPermissionSet,
     ProjectRecordDependency, ProjectSharingNotice, ProjectSharingState, ProjectSlotDefinition, ProjectTaskView,
-    ProjectTicketCommit, ProjectWorkspaceIntent, PublicationProjectContext, SharingAcceptanceEvidence,
-    SharingDecisionEvidence, SharingIdentityProof, SharingInvitationReceipt, SharingInvitationResponse, SharingReceipt,
-    StageReviewWorkspace,
+    ProjectTicketCommit, ProjectWorkspaceIntent, PublicationProjectContext, SessionMessageDestination,
+    SessionMessageReply, SharingAcceptanceEvidence, SharingDecisionEvidence, SharingIdentityProof,
+    SharingInvitationReceipt, SharingInvitationResponse, SharingReceipt, StageReviewWorkspace,
 };
 use super::workbooks::{ResolvedWorkbooks, Workbook, WorkbookFileRef, WorkbookFileRole, WorkbookLevel};
 use super::workspace::WorkspaceSetupCommand;
@@ -112,6 +112,20 @@ pub struct ExecutorDelegation {
 )]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ProjectRequestPayload {
+    /// Queue a text message to an eligible session in the caller's project.
+    #[operation(name = "queueSessionMessage", kind = "mutation", response = SessionMessageResultOutput, response_variant = "SessionMessageResult")]
+    QueueSessionMessage {
+        text: String,
+        destination: SessionMessageDestination,
+    },
+    /// Caller facts bound by the request adapter, never supplied by an agent.
+    #[serde(skip)]
+    AttributedQueueSessionMessage {
+        issuer: MachineIssuerId,
+        subject: String,
+        text: String,
+        destination: SessionMessageDestination,
+    },
     /// Reserve or launch the scope's conversation; the provider is pinned on creation.
     #[operation(name = "ensureSonyaScopeSession", kind = "mutation", response = SonyaScopeSessionEnsuredOutput, response_variant = "SonyaScopeSessionEnsured")]
     EnsureSonyaScopeSession {
@@ -886,8 +900,8 @@ mod responses {
         ProjectLandingState, ProjectMyCollectiveParticipation, ProjectPermissionSet, ProjectRecordDependency,
         ProjectRefComparison, ProjectSharingNotice, ProjectSharingState, ProjectSlotDefinition, ProjectTaskView,
         ProjectTicketCommit, PublicationProjectContext, ReceivedStory, ReceivedStoryNotice, ReceivedStoryRecord,
-        RecordColumns, ResolvedCanvasScript, SharedStory, SharedStoryDescriptor, SharingIdentityProof, SharingReceipt,
-        StageReviewWorkspace, WorkspaceSetupCommand,
+        RecordColumns, ResolvedCanvasScript, SessionMessageReply, SharedStory, SharedStoryDescriptor,
+        SharingIdentityProof, SharingReceipt, StageReviewWorkspace, WorkspaceSetupCommand,
     };
     use crate::enclave::certificates::PairingBundle;
     use crate::project::transfer::PublishedRepositoryPack;
@@ -905,6 +919,9 @@ mod responses {
     #[aves::bus_responses]
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub enum ProjectResponse {
+        SessionMessageResult {
+            result: SessionMessageReply,
+        },
         SonyaScopeSessionEnsured {
             session_id: DiscussSessionId,
             provider: String,
@@ -1261,17 +1278,18 @@ pub use responses::{
     ReceivedStoryDeletedOutput, ReceivedStoryNoticeDismissedOutput, ReceivedStoryNoticesListedOutput,
     ReceivedStoryOpenedOutput, RecordDependencyCheckedOutput, RepositoryPackPublishedOutput,
     ResearcherProjectEnsuredOutput, RotatedCertificatesAppliedOutput, RotationDeliveriesListedOutput,
-    RuntimeStartedOutput, ShareGrantSetOutput, SharedRecipientEnvelopeReadOutput, SharedStoriesListedOutput,
-    SharedStoryOpenedOutput, SharingAcceptanceSubmittedOutput, SharingAcceptancesListedOutput,
-    SharingChainPolicySetOutput, SharingDecisionDeliveredOutput, SharingIdentityReadOutput,
-    SharingInvitationDeliveredOutput, SharingInvitationRespondedOutput, SharingMemberDecisionOutput,
-    SharingMemberInvitedOutput, SharingMemberPowerSetOutput, SharingMemberRemovedOutput, SharingReceiptsListedOutput,
-    SonyaScopeForSessionFoundOutput, SonyaScopeSessionEnsuredOutput, SonyaScopeSessionsListedOutput,
-    StageCommittedBackOutput, StageLandingReadOutput, StageReviewWorkspacePreparedOutput, TaskAdoptedOutput,
-    TaskRevisionAppliedOutput, TaskRevisionRestoredOutput, TicketCanvasScriptsUploadedOutput,
-    TicketCommitResolvedOutput, VaultNotePromotedOutput, WorkLocationReadOutput, WorkbookDeletedOutput,
-    WorkbookFileLocatedOutput, WorkbookSavedOutput, WorkbooksListedOutput, WorkbooksResolvedOutput,
-    WorkspaceCancelModeSetOutput, WorkspaceIntentSavedOutput, WorkspaceSetupApprovedOutput, WorkspaceSetupListedOutput,
+    RuntimeStartedOutput, SessionMessageResultOutput, ShareGrantSetOutput, SharedRecipientEnvelopeReadOutput,
+    SharedStoriesListedOutput, SharedStoryOpenedOutput, SharingAcceptanceSubmittedOutput,
+    SharingAcceptancesListedOutput, SharingChainPolicySetOutput, SharingDecisionDeliveredOutput,
+    SharingIdentityReadOutput, SharingInvitationDeliveredOutput, SharingInvitationRespondedOutput,
+    SharingMemberDecisionOutput, SharingMemberInvitedOutput, SharingMemberPowerSetOutput, SharingMemberRemovedOutput,
+    SharingReceiptsListedOutput, SonyaScopeForSessionFoundOutput, SonyaScopeSessionEnsuredOutput,
+    SonyaScopeSessionsListedOutput, StageCommittedBackOutput, StageLandingReadOutput,
+    StageReviewWorkspacePreparedOutput, TaskAdoptedOutput, TaskRevisionAppliedOutput, TaskRevisionRestoredOutput,
+    TicketCanvasScriptsUploadedOutput, TicketCommitResolvedOutput, VaultNotePromotedOutput, WorkLocationReadOutput,
+    WorkbookDeletedOutput, WorkbookFileLocatedOutput, WorkbookSavedOutput, WorkbooksListedOutput,
+    WorkbooksResolvedOutput, WorkspaceCancelModeSetOutput, WorkspaceIntentSavedOutput, WorkspaceSetupApprovedOutput,
+    WorkspaceSetupListedOutput,
 };
 
 /// Project state changes for application-local observers.

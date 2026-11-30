@@ -772,22 +772,31 @@ fn deny_table_image_resolution(_: &SharedUri) -> ImageSource {
 /// anchors and empty targets are not files; Git-style line fragments are retained.
 pub(super) fn file_link(url: &str) -> Option<String> {
     match Url::parse(url) {
-        Ok(parsed) if parsed.scheme() == "file" => parsed
-            .to_file_path()
-            .ok()
-            .map(|path| {
-                let mut path = path.to_string_lossy().into_owned();
-                if let Some(fragment) = parsed.fragment().filter(|fragment| fragment.starts_with('L')) {
-                    path.push('#');
-                    path.push_str(fragment);
-                }
-                path
-            }),
-        Ok(_) if crate::components::file_viewer::linked_location(url).1.is_some()
-            && url.split(':').next().is_some_and(|path| path.contains('.')) => Some(url.to_owned()),
+        Ok(parsed) if parsed.scheme() == "file" => parsed.to_file_path().ok().map(|path| {
+            let mut path = path.to_string_lossy().into_owned();
+            if let Some(fragment) = parsed
+                .fragment()
+                .filter(|fragment| fragment.starts_with('L'))
+            {
+                path.push('#');
+                path.push_str(fragment);
+            }
+            path
+        }),
+        Ok(_)
+            if crate::components::file_viewer::linked_location(url)
+                .1
+                .is_some()
+                && url.split(':').next().is_some_and(|path| path.contains('.')) =>
+        {
+            Some(url.to_owned())
+        }
         Ok(_) => None,
         Err(_) => {
-            let path = if crate::components::file_viewer::linked_location(url).1.is_some() {
+            let path = if crate::components::file_viewer::linked_location(url)
+                .1
+                .is_some()
+            {
                 url.trim()
             } else {
                 url.split('#').next().unwrap_or_default().trim()
@@ -836,7 +845,7 @@ impl Default for DiagramViewport {
 impl DiagramViewport {
     fn zoom_by(&mut self, factor: f32) {
         let zoom = (self.zoom * factor).clamp(MIN_DIAGRAM_ZOOM, MAX_DIAGRAM_ZOOM);
-        self.pan = self.pan * (zoom / self.zoom);
+        self.pan *= zoom / self.zoom;
         self.pan_by(point(px(0.0), px(0.0)));
         self.zoom = zoom;
         self.drag = None;
@@ -953,7 +962,12 @@ impl FullscreenView {
             move |bounds, _, _| DiagramViewport { zoom, pan, drag: None }.image_bounds(bounds, &image),
             move |bounds, image_bounds, window, _| {
                 if let Err(error) = window.paint_image(
-                    bounds, image_bounds, Default::default(), Arc::clone(&paint_image), 0, false,
+                    bounds,
+                    image_bounds,
+                    Default::default(),
+                    Arc::clone(&paint_image),
+                    0,
+                    false,
                 ) {
                     tracing::debug!(%error, "Could not paint fullscreen diagram");
                 }

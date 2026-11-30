@@ -1,3 +1,15 @@
+use crate::project::SessionMessageSource;
+
+/// Prefixes agent text with its verified host-side source.
+pub(crate) fn session_message_text(agent: &str, source: &SessionMessageSource, text: &str) -> String {
+    match source {
+        SessionMessageSource::Ticket { ticket_title } => {
+            format!("[Message from {agent} · ticket \"{ticket_title}\"]\n{text}")
+        }
+        SessionMessageSource::ProjectSonya => format!("[Message from {agent} · project Sonya]\n{text}"),
+    }
+}
+
 pub(crate) const INVALID_VAULT_ROOT: &str = "The vault root must resolve inside the project directory.";
 pub(crate) const INVALID_CONTEXT_PATH: &str = "The selected path must be relative to and inside the project directory.";
 pub(crate) const CONTEXT_UNAVAILABLE: &str = "The selected project document is unavailable.";
@@ -28,3 +40,26 @@ pub(crate) const MERGE_BACK_OVERRIDE_MISSING: &str = "The selected merge-back de
 pub(crate) const MERGE_BACK_DESTINATION_PINNED: &str = "The merge-back destination is already pinned";
 pub(crate) const MERGE_BACK_DESTINATION_MISSING: &str = "No merge-back destination branch is available";
 pub(crate) const MERGE_BACK_CHECKOUT_INCOMPLETE: &str = "The merge-back worktree checkout is incomplete";
+
+#[cfg(test)]
+mod tests {
+    use super::{SessionMessageSource, session_message_text};
+
+    #[test]
+    fn session_message_labels_include_the_source_and_text() {
+        assert_eq!(
+            session_message_text(
+                "Builder",
+                &SessionMessageSource::Ticket {
+                    ticket_title: "Fix".into()
+                },
+                "Hello"
+            ),
+            "[Message from Builder · ticket \"Fix\"]\nHello"
+        );
+        assert_eq!(
+            session_message_text("Sonya", &SessionMessageSource::ProjectSonya, "Hello"),
+            "[Message from Sonya · project Sonya]\nHello"
+        );
+    }
+}

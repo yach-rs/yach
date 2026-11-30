@@ -860,7 +860,10 @@ mod tests {
             assert!(matches!(cache.lookup(key), MermaidLookup::Pending { start: true }));
             cache.publish(key, Err(MermaidFailure::Parse));
         }
-        assert!(matches!(cache.lookup(MermaidKey(MAX_ENTRIES as u64)), MermaidLookup::Pending { start: true }));
+        assert!(matches!(
+            cache.lookup(MermaidKey(MAX_ENTRIES as u64)),
+            MermaidLookup::Pending { start: true }
+        ));
     }
 
     #[test]
@@ -868,7 +871,10 @@ mod tests {
         let mut cache = DiagramCache::default();
         let key = MermaidKey(1);
         cache.publish(key, Err(MermaidFailure::Budget));
-        assert!(matches!(cache.lookup(key), MermaidLookup::Failed(MermaidFailure::Budget)));
+        assert!(matches!(
+            cache.lookup(key),
+            MermaidLookup::Failed(MermaidFailure::Budget)
+        ));
         cache.entries.get_mut(&key).unwrap().last_use = Instant::now() - RECENT_USE;
         assert!(matches!(cache.lookup(key), MermaidLookup::Pending { start: true }));
     }

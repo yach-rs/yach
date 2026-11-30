@@ -9,7 +9,7 @@ references:
   - pkg/zeus/src/chat/composer.rs
   - pkg/zeus/src/chat/composer/queue.rs
   - pkg/zeus/src/chat/composer/queue_view.rs
-  - pkg/zeus/src/chat/composer/mentions.rs
+  - pkg/zeus/src/chat/composer/mention_picker/matching.rs
   - pkg/zeus/src/chat/composer/mention_picker.rs
   - pkg/hades/src/project/session_messaging.rs
   - pkg/hermes/src/projects/recipients.rs
@@ -110,7 +110,7 @@ To set a response for a Workshop stage, open **Workshop → Phases**, open the p
 
 ## Mention another session
 
-- Type **@** at the start of a word or after a space, for example `@PRD1028`. Fuzzy matching can skip spaces, so `PRD1028` finds **PRD 1028**. Only ready sessions in your project are listed, a busy one marked; your own session never is. A ticket session sees project Sonya and other tickets' current stages. Sonya sees the project's tickets.
+- Type **@** at the start of the draft or after whitespace, then start typing a name. The picker shows only matching names. Fuzzy matching can skip spaces, so `@PRD1028` finds **PRD 1028**. A ticket session can find eligible Project Sonya and other current ticket sessions in the same project. Project Sonya can find eligible ticket sessions in that project.
 - With the picker open, **Enter** inserts the highlighted suggestion, and a click inserts it too. Neither sends. Enter sends only when no picker intercepts it.
 - A ticket inserts its exact id. Sonya inserts her address:
 

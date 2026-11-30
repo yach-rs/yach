@@ -842,17 +842,18 @@ pub struct Ticket {
 }
 
 impl Ticket {
-    /// The session of the running current stage, if it is interactive.
+    /// The interactive session recorded by Ticket for the running current stage.
     pub fn current_interactive_session(&self) -> Option<DiscussSessionId> {
         let entry = self
             .entries
             .iter()
             .find(|entry| entry.stage_number == self.current_stage)?;
         if entry.status != EntryStatus::Running
-            || !matches!(&entry.definition, SequenceDefinition::Stage { stage } if matches!(&stage.child, ChildSource::Interactive { .. }))
+            || !matches!(&entry.definition, SequenceDefinition::Stage { .. })
         {
             return None;
         }
+        entry.execution_id?;
         entry.session_id
     }
 

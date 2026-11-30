@@ -143,14 +143,13 @@ impl DocumentsActor {
             return Err(DocumentsError::WorkbookNameExists);
         }
         drop(names);
-        let revision = if id.is_some() {
-            Self::read_schema(&transaction, key)
+        let (revision, previous_gallery) = if id.is_some() {
+            let previous = Self::read_schema(&transaction, key)
                 .await?
-                .ok_or(DocumentsError::WorkbookUnavailable)?
-                .current_revision
-                + 1
+                .ok_or(DocumentsError::WorkbookUnavailable)?;
+            (previous.current_revision + 1, previous.has_gallery)
         } else {
-            1
+            (1, false)
         };
         let now = Utc::now().timestamp_millis();
         let query = if id.is_some() { UPDATE_SCHEMA } else { INSERT_SCHEMA };
@@ -160,7 +159,7 @@ impl DocumentsActor {
         transaction
             .execute(
                 INSERT_REVISION,
-                (key.0.to_string(), revision, serde_json::to_string(&entries)?, now, has_gallery.map(i64::from)),
+                (key.0.to_string(), revision, serde_json::to_string(&entries)?, now, i64::from(has_gallery.unwrap_or(previous_gallery))),
             )
             .await?;
         let schema = Self::read_schema(&transaction, key)

@@ -180,7 +180,7 @@ fn rows(stage: &StageTasks, on_select: OnSelectTask, cx: &App) -> Div {
         list = list.child(
             div().pl(px(indent)).child(
                 RailRow::new(id.0.to_string(), task.title.clone())
-                    .mark(marks::task_mark_state(task.progress))
+                    .task_progress(task.progress, cx)
                     .meta(owner)
                     .opens()
                     .render(cx)

@@ -15,8 +15,9 @@ use gpui_kit::component::{
     scroll::{Scrollbar, ScrollbarMode},
     spinner::Spinner,
 };
+use hades::tasks::TaskProgress;
 
-use crate::components::marks::MarkState;
+use crate::components::marks::{MarkState, task_mark_state, task_progress_color};
 use crate::components::{Button, Icon};
 use crate::labels::chat as labels;
 
@@ -358,6 +359,14 @@ impl RailRow {
     pub(crate) fn mark(mut self, state: MarkState) -> Self {
         self.mark = Some(state);
         self
+    }
+
+    pub(crate) fn task_progress(self, progress: TaskProgress, cx: &App) -> Self {
+        if progress == TaskProgress::Cancelled {
+            self.mark_icon(Icon::new(IconName::Close).text_color(task_progress_color(progress, cx)))
+        } else {
+            self.mark(task_mark_state(progress))
+        }
     }
 
     pub(super) fn mark_icon(self, icon: Icon) -> Self {

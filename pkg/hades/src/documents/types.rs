@@ -200,6 +200,9 @@ pub enum DocumentsError {
     /// The input is not a supported, confined image or has invalid metadata.
     #[error("{}", labels::GALLERY_INVALID_IMAGE)]
     GalleryInvalidImage,
+    /// The destination is invalid, already exists, or could not be written.
+    #[error("{}", labels::GALLERY_EXPORT_FAILED)]
+    GalleryExportFailed,
     /// Another image in this gallery already uses the label.
     #[error("{}", labels::GALLERY_DUPLICATE_LABEL)]
     GalleryDuplicateLabel,
@@ -335,6 +338,7 @@ impl DocumentsError {
             Self::GalleryUnavailable => "gallery_unavailable",
             Self::GalleryFull => "gallery_full",
             Self::GalleryInvalidImage => "gallery_invalid_image",
+            Self::GalleryExportFailed => "gallery_export_failed",
             Self::GalleryDuplicateLabel => "gallery_duplicate_label",
             Self::DocumentNotFound => "document_not_found",
             Self::IdentityResolution(_) | Self::Ticket(_) => "infrastructure",

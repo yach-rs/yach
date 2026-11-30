@@ -158,7 +158,7 @@ impl SetupEditor {
     }
 
     fn pending(&self) -> impl Iterator<Item = &WorkspaceSetupCommand> {
-        self.commands.iter().filter(|command| !command.approved)
+        self.commands.iter().filter(|command| command.hook != SetupHook::Background && !command.approved)
     }
 }
 
@@ -188,6 +188,7 @@ impl Render for SetupEditor {
             };
             let hook = match command.hook {
                 SetupHook::Takeoff => labels::SETUP_TAKEOFF,
+                SetupHook::Background => labels::SETUP_BACKGROUND,
                 SetupHook::Landing => labels::SETUP_LANDING,
             };
             let state = if command.approved {

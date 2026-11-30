@@ -5,7 +5,7 @@ Owns the retained chat page, persistent conversation tabs, per-session composers
 ## Ownership
 
 - `page.rs` composes `ChatPage` and `SessionSurface`. `page/lifecycle.rs` owns session start, restore, reconnect, agent and option memory, rename, and removal flows. `page/tabs.rs` owns open, selected and reordered tabs.
-- `composer.rs` owns per-session input, command and response pickers, the footer, and inspector lifecycle. `composer/queue.rs` and `composer/queue_view.rs` present and control the Hermes-owned send queue through an in-memory projection; that projection is never authoritative. `composer/mentions.rs` and `composer/mention_picker.rs` own the `@` recipient picker.
+- `composer.rs` owns per-session input, command and response pickers, the footer, and inspector lifecycle. `composer/queue.rs` and `composer/queue_view.rs` present and control the Hermes-owned send queue through an in-memory projection; that projection is never authoritative. `composer/mention_picker.rs` and its submodules own the `@` recipient picker.
 - `transcript.rs` owns transcript rendering, history load, expansion, and controls.
 - `view_model.rs` owns the projection from Corv stream events into display items.
 - `reading.rs` owns the assistant reading preferences view; `tool_rail.rs` and `fullscreen.rs` own their surfaces.

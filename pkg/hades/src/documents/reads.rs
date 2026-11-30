@@ -100,8 +100,14 @@ impl DocumentsActor {
         let database = open_local_db(&self.config_dir).await?;
         let connection = connect_database(&database).await?;
         let mut documents = Vec::new();
-        let bundle = self.get_ticket_bundle(ticket_id.clone()).await?;
-        if let Some(id) = bundle.workbook_id.filter(|id| workbook_ids.contains(id)) {
+        let mut pin = connection.query(PIN, (ticket_id.0.as_str(),)).await?;
+        let workbook = match pin.next().await? {
+            Some(row) => row.get::<Option<String>>(1)?.and_then(|id| Uuid::parse_str(&id).ok())
+                .filter(|id| workbook_ids.contains(id)).map(|id| (id, row.get::<i64>(2))),
+            None => None,
+        };
+        drop(pin);
+        if let Some((id, gallery)) = workbook {
             let mut rows = connection
                 .query(FILED_TEXT, (ticket_id.0.as_str(), id.to_string()))
                 .await?;
@@ -112,7 +118,9 @@ impl DocumentsActor {
                     content: row.get(2)?,
                 });
             }
-            return Ok((documents, bundle.gallery));
+            drop(rows);
+            let gallery = if gallery? != 0 { super::gallery::list(&connection, &ticket_id).await? } else { Vec::new() };
+            return Ok((documents, gallery));
         }
         Ok((documents, Vec::new()))
     }

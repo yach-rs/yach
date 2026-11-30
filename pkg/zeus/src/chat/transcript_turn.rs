@@ -46,6 +46,31 @@ use {
     crate::settings::store::AssistantLineBreaks,
 };
 
+/// Interprets the existing cross-session prefix for display, not authentication.
+fn session_message(turn: &Turn) -> Option<(&str, Option<&str>, &str)> {
+    if turn.speaker != Speaker::User {
+        return None;
+    }
+    let MessagePart::Markdown(text) = &**turn.parts.first()? else {
+        return None;
+    };
+    split_session_message(text)
+}
+
+fn split_session_message(text: &str) -> Option<(&str, Option<&str>, &str)> {
+    let (header, body) = text.strip_prefix("[Message from ")?.split_once('\n')?;
+    let (agent, source) = header.strip_suffix(']')?.split_once(" · ")?;
+    if agent.trim().is_empty() {
+        return None;
+    }
+    let ticket = if source == "project Sonya" {
+        None
+    } else {
+        Some(source.strip_prefix("ticket \"")?.strip_suffix('"')?)
+    };
+    Some((agent, ticket, body))
+}
+
 impl TranscriptView<'_> {
     /// Builds the speaker line and its live or terminal reply metrics.
     pub(super) fn turn_header(&self, turn: &Turn, projection: Option<&TranscriptProjection>, cx: &mut App) -> Div {
@@ -53,8 +78,14 @@ impl TranscriptView<'_> {
         let muted = theme.muted_foreground;
         let active = turn.lifecycle == TurnLifecycle::Streaming;
         let assistant = turn.speaker == Speaker::Assistant;
+        let message = session_message(turn);
         let name = if assistant {
             self.assistant_name.to_owned()
+        } else if let Some((agent, ticket, _)) = message {
+            match ticket {
+                Some(ticket) => labels::ticket_message_sender(agent, ticket),
+                None => labels::PROJECT_SONYA_SENDER.to_owned(),
+            }
         } else {
             turn.persisted_role
                 .as_deref()
@@ -171,7 +202,7 @@ impl TranscriptView<'_> {
             .child(head);
         if assistant {
             line = line.child(div().flex_none().child(self.action_cluster(turn, active)));
-        } else if turn.speaker == Speaker::User && !self.controls.read_only {
+        } else if turn.speaker == Speaker::User && message.is_none() && !self.controls.read_only {
             let text: String = turn
                 .parts
                 .iter()
@@ -229,7 +260,7 @@ impl TranscriptView<'_> {
         }
 
         let mut body = div().flex().flex_col().gap_2().w_full().min_w_0();
-        if turn.speaker == Speaker::User {
+        if turn.speaker == Speaker::User && session_message(turn).is_none() {
             body = body.px(px(12.0)).py(px(8.0)).bg(popover).rounded(px(4.0));
         }
         // Hidden tool calls and thinking between two pieces of output leave a rule in their place.
@@ -261,6 +292,11 @@ impl TranscriptView<'_> {
         let assistant_settings = (turn.speaker == Speaker::Assistant).then_some(self.settings);
         match part {
             MessagePart::Markdown(text) | MessagePart::Thought(text) => {
+                let text = if index == 0 {
+                    session_message(turn).map_or(text.as_str(), |(_, _, body)| body)
+                } else {
+                    text.as_str()
+                };
                 self.markdown(turn, index, text, self.settings.line_breaks)
             }
             MessagePart::Code { language, source } => self.markdown(
@@ -510,7 +546,26 @@ fn render_line_breaks(source: &str, mode: AssistantLineBreaks) -> Cow<'_, str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AssistantLineBreaks, render_line_breaks};
+    use super::{AssistantLineBreaks, render_line_breaks, split_session_message};
+
+    #[test]
+    fn resolves_sonya_and_ticket_headers_without_changing_message_text() {
+        assert_eq!(
+            split_session_message("[Message from chief-of-staff · project Sonya]\n  Hello\n\n**Next**"),
+            Some(("chief-of-staff", None, "  Hello\n\n**Next**"))
+        );
+        assert_eq!(
+            split_session_message("[Message from Builder · ticket \"Fix [Chat]\"]\nHello"),
+            Some(("Builder", Some("Fix [Chat]"), "Hello"))
+        );
+    }
+
+    #[test]
+    fn ignores_inexact_or_embedded_cross_session_headers() {
+        assert!(split_session_message("[Message from Sonya]\nHello").is_none());
+        assert!(split_session_message("[Message from Sonya · project Sonya]").is_none());
+        assert!(split_session_message("Example:\n[Message from Sonya · project Sonya]\nHello").is_none());
+    }
 
     #[test]
     fn standard_keeps_markdown_source_unchanged() {

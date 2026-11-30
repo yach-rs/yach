@@ -7,7 +7,10 @@ use gpui::{
     Subscription, Task, Window, div, px,
 };
 use gpui_kit::component::Disableable as _;
-use hades::ticket::{BuildRun, BuildRunState, ListBuildRunsInput, ReadBuildRunInput, RunBuildAsUserInput, TicketId};
+use hades::ticket::{
+    BuildFailure, BuildRun, BuildRunState, CancelBuildRunInput, ListBuildRunsInput, ReadBuildRunInput,
+    RunBuildAsUserInput, TicketId,
+};
 use hades::workshop::{ListProjectBuildsInput, ProjectBuild, dispatch_list_project_builds};
 use hermes::{BuildLogs, BuildRunFeed, Scope};
 use uuid::Uuid;
@@ -43,6 +46,8 @@ pub(super) struct BuildsRail {
     load_failed: bool,
     detail_failed: bool,
     start_failed: Option<String>,
+    cancelling: Option<Uuid>,
+    cancel_failed: Option<Uuid>,
     busy: bool,
     generation: u64,
     logs: BuildLogs,
@@ -67,6 +72,8 @@ impl BuildsRail {
             load_failed: false,
             detail_failed: false,
             start_failed: None,
+            cancelling: None,
+            cancel_failed: None,
             busy: false,
             generation: 0,
             logs: BuildLogs::default(),
@@ -244,6 +251,30 @@ impl BuildsRail {
         cx.notify();
     }
 
+    fn cancel(&mut self, run_id: Uuid, cx: &mut Context<Self>) {
+        if self.cancelling == Some(run_id) {
+            return;
+        }
+        self.cancelling = Some(run_id);
+        self.cancel_failed = None;
+        let service = self.domains.ticket.clone();
+        let task = self.domains.runtime.spawn(async move {
+            service.cancel_build_run(CancelBuildRunInput { run_id }).await
+        });
+        cx.spawn(async move |weak, cx| {
+            if !matches!(task.await, Ok(Ok(_))) {
+                let _ = weak.update(cx, |rail, cx| {
+                    if rail.cancelling == Some(run_id) {
+                        rail.cancelling = None;
+                        rail.cancel_failed = Some(run_id);
+                    }
+                    cx.notify();
+                });
+            }
+        }).detach();
+        cx.notify();
+    }
+
     /// A run's state as the shared classifier reads it.
     fn mark(state: BuildRunState) -> MarkState {
         match state {
@@ -338,13 +369,18 @@ impl BuildsRail {
         let Some(run) = &self.detail else {
             return view.child(rail_empty(labels::BUILD_LOADING, cx));
         };
+        let cancelling = self.cancelling == Some(run.run_id);
         let state = match run.state {
+            BuildRunState::Running if cancelling => labels::BUILD_CANCELLING,
             BuildRunState::Running => labels::BUILD_RUNNING,
             BuildRunState::Succeeded => labels::BUILD_SUCCEEDED,
+            BuildRunState::Failed if run.failure_category == Some(BuildFailure::Cancelled) => {
+                labels::build_failure(BuildFailure::Cancelled)
+            }
             BuildRunState::Failed => labels::BUILD_FAILED,
         };
         let mut status = vec![state.to_owned()];
-        if let Some(failure) = run.failure_category {
+        if let Some(failure) = run.failure_category.filter(|failure| *failure != BuildFailure::Cancelled) {
             status.push(labels::build_failure(failure).to_owned());
         }
         let tab = self
@@ -379,13 +415,24 @@ impl BuildsRail {
             rail_code_box(div().text_size(px(12.0)).child(ansi_log_text(bytes, cx)), cx).into_any_element()
         };
         let running = run.state == BuildRunState::Running;
-        view.child(
-            RailRow::new("chat-build-detail-status", status.join(labels::BUILD_SEPARATOR))
-                .mark(Self::mark(run.state))
-                .spinning(running)
-                .meta(Self::facts(run))
-                .render(cx),
-        )
+        let mut status_row = RailRow::new("chat-build-detail-status", status.join(labels::BUILD_SEPARATOR))
+            .mark(Self::mark(run.state))
+            .spinning(running)
+            .meta(Self::facts(run));
+        if running {
+            let run_id = run.run_id;
+            status_row = status_row.trailing(
+                Button::new("chat-build-cancel")
+                    .outline()
+                    .label(labels::BUILD_CANCEL)
+                    .disabled(cancelling)
+                    .on_click(cx.listener(move |rail, _, _, cx| rail.cancel(run_id, cx))),
+            );
+        }
+        view.child(status_row.render(cx))
+        .when(running && self.cancel_failed == Some(run.run_id), |view| {
+            view.child(rail_empty(labels::BUILD_CANCEL_FAILED, cx))
+        })
         .child(switch)
         .when(self.logs.unavailable, |view| {
             view.child(rail_empty(labels::BUILD_LOGS_UNAVAILABLE, cx))

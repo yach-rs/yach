@@ -12,9 +12,9 @@ use aves::flow::{
 use aves::runtime::ServiceReader;
 use aves::utils::database::connect_database;
 use corv::{
-    CancelSessionInput, DiscussSessionId, DiscussSessionSetup, DiscussStreamingService, LoadSessionInput,
-    NewSessionInput, SendUserTurnInput, SetConfigOptionInput, dispatch_load_session, dispatch_set_config_option,
-    send_new_session,
+    CancelSessionInput, DiscussSessionId, DiscussSessionSetup, DiscussStreamingService, GetSessionModesInput,
+    LoadSessionInput, NewSessionInput, SendUserTurnInput, SetConfigOptionInput, dispatch_get_session_modes,
+    dispatch_load_session, dispatch_set_config_option, send_new_session,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -119,17 +119,31 @@ async fn seed_session(
             return Ok(());
         }
     }
-    for (config_id, value) in overrides {
-        dispatch_set_config_option(
+    // A live modes request is handled only after the worker finishes ACP setup.
+    if !overrides.is_empty() {
+        if let Err(error) = dispatch_get_session_modes(
             &services.context,
-            SetConfigOptionInput {
-                discuss_session_id: session_id,
-                config_id: config_id.clone(),
-                value: value.clone(),
-            },
+            GetSessionModesInput { discuss_session_id: session_id },
         )
         .await
-        .map_err(dispatch_error)?;
+        {
+            tracing::warn!(%session_id, ?error, "Could not wait for merge-back provider options");
+        } else {
+            for (config_id, value) in overrides {
+                if let Err(error) = dispatch_set_config_option(
+                    &services.context,
+                    SetConfigOptionInput {
+                        discuss_session_id: session_id,
+                        config_id: config_id.clone(),
+                        value: value.clone(),
+                    },
+                )
+                .await
+                {
+                    tracing::warn!(%session_id, %config_id, ?error, "Could not restore merge-back provider option");
+                }
+            }
+        }
     }
     let discuss = services
         .discuss
@@ -239,7 +253,7 @@ pub(super) fn registration(
             seed_session(services, session_id, text, &config_overrides).await?;
             Ok(NodeLifecycleResult::Running)
         },
-        |context: NodeLifecycleContext, _config| async move {
+        |context: NodeLifecycleContext, config: RecoverySessionConfig| async move {
             let services = owner(&context)?;
             let (record, attempt) = record(services, &context).await.map_err(dispatch_error)?;
             if record.session_failed {
@@ -257,20 +271,24 @@ pub(super) fn registration(
             let session_id = record
                 .session_id
                 .ok_or_else(|| dispatch_error(TicketError::NotFound))?;
-            if dispatch_load_session(
+            let loaded = dispatch_load_session(
                 &services.context,
                 LoadSessionInput {
                     discuss_session_id: session_id,
                     page: None,
                 },
             )
-            .await
-            .is_err()
-            {
+            .await;
+            let Ok(loaded) = loaded else {
                 return Ok(NodeLifecycleResult::Failed {
                     message: labels::SESSION_UNAVAILABLE.to_owned(),
                     state: serde_json::Value::Null,
                 });
+            };
+            if loaded.turns.is_empty() {
+                let _guard = services.start.lock().await;
+                let text = serde_json::to_string(&context.inputs.as_value()).map_err(dispatch_error)?;
+                seed_session(services, session_id, text, &config.config_overrides).await?;
             }
             Ok(NodeLifecycleResult::Running)
         },

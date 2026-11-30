@@ -273,7 +273,6 @@ struct SessionParts {
     tooltip: String,
     details: SessionDetails,
     context: Option<AnyElement>,
-    reconnect: Option<AnyElement>,
 }
 
 /// What the header status reports for the bound session.
@@ -599,7 +598,6 @@ impl ChatPage {
             .children(limitations)
             .child(status)
             .children(parts.context)
-            .children(parts.reconnect)
             .when(!self.hosted_info_bar, |bar| {
                 bar.child(self.render_conversation_menu(id, parts.details, menu_trigger, false, cx))
             })
@@ -806,14 +804,6 @@ impl ChatPage {
                     )
                     .into_any_element()
             });
-        let reconnect = matches!(status, HeaderStatus::Disconnected).then(|| {
-            Button::new("chat-reconnect")
-                .outline()
-                .small()
-                .label(labels::RECONNECT)
-                .on_click(cx.listener(move |this, _, _, cx| this.reconnect(id, cx)))
-                .into_any_element()
-        });
         SessionParts {
             dot,
             text: status_text,
@@ -821,7 +811,6 @@ impl ChatPage {
             tooltip: status_tooltip,
             details,
             context,
-            reconnect,
         }
     }
 

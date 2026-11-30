@@ -9,7 +9,7 @@ use aves::flow::{FlowExecutionId, FlowId};
 use aves::runtime::ServiceReader;
 use aves::utils::database::connect_database;
 use corv::{DiscussSessionId, DiscussStreamingService};
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio::task::{JoinError, JoinSet};
 use uuid::Uuid;
 
@@ -55,6 +55,7 @@ type SequenceCompletion = Option<Result<SequenceResult, JoinError>>;
 struct ExecutionWork {
     operations: JoinSet<OperationCompletion>,
     builds: JoinSet<()>,
+    build_cancels: HashMap<Uuid, watch::Sender<bool>>,
     launches: JoinSet<LaunchCompletion>,
     reconciles: JoinSet<bool>,
     sequence: SequenceWork,
@@ -69,6 +70,7 @@ impl ExecutionWork {
         Self {
             operations: JoinSet::new(),
             builds: JoinSet::new(),
+            build_cancels: HashMap::new(),
             launches: JoinSet::new(),
             reconciles: JoinSet::new(),
             sequence: SequenceWork::new(),
@@ -299,6 +301,14 @@ impl Actor {
                     self.start_build_run(request, &mut work.operations);
                     return;
                 }
+                TicketRequestPayload::CancelBuildRun { run_id } => {
+                    let result = work.build_cancels.get(run_id)
+                        .filter(|cancel| cancel.send(true).is_ok())
+                        .map(|_| TicketResponse::BuildCancellationRequested { run_id: *run_id })
+                        .ok_or(TicketError::NotFound);
+                    let _ = request.reply_to.send(result);
+                    return;
+                }
                 TicketRequestPayload::ExecutorRunBuild { .. } => {
                     self.start_executor_build_run(request, &mut work.operations);
                     return;
@@ -468,6 +478,7 @@ impl Actor {
                 | TicketRequestPayload::ReadBuildRun { .. }
                 | TicketRequestPayload::ListRunningBuilds => unreachable!(),
                 TicketRequestPayload::RunBuildAsUser { .. }
+                | TicketRequestPayload::CancelBuildRun { .. }
                 | TicketRequestPayload::AttributedRunBuild { .. }
                 | TicketRequestPayload::ExecutorRunBuild { .. }
                 | TicketRequestPayload::AuthorizeRemoteBuild { .. } => unreachable!(),
@@ -1655,7 +1666,9 @@ impl Actor {
             ActorEvent::Operation(Some(Ok(OperationCompletion::Build(reply, result)))) => match *result {
                 Ok(prepared) if work.requests_open => {
                     if let Some(execution) = prepared.execution {
-                        work.builds.spawn(execution.run());
+                        let (cancel, cancelled) = watch::channel(false);
+                        work.build_cancels.insert(prepared.run.run_id, cancel);
+                        work.builds.spawn(execution.run(cancelled));
                     }
                     let _ = reply.send(Ok(TicketResponse::BuildStarted { run: prepared.run }));
                 }
@@ -1679,10 +1692,12 @@ impl Actor {
                     let _ = reply.send(Err(error));
                 }
             },
-            ActorEvent::Build(Some(Err(error))) if !error.is_cancelled() => {
-                tracing::error!(?error, "Build task failed");
+            ActorEvent::Build(result) => {
+                work.build_cancels.retain(|_, cancel| !cancel.is_closed());
+                if let Some(Err(error)) = result && !error.is_cancelled() {
+                    tracing::error!(?error, "Build task failed");
+                }
             }
-            ActorEvent::Build(_) => {}
             ActorEvent::Operation(Some(Err(error))) => {
                 tracing::error!(?error, "Ticket operation task failed");
             }

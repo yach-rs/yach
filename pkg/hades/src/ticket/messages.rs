@@ -268,6 +268,9 @@ pub enum TicketRequestPayload {
     #[privileged(reason = "Only the user may read private build output")]
     #[serde(skip)]
     ReadBuildRun { run_id: Uuid },
+    #[privileged(reason = "Only the user may cancel a running build")]
+    #[serde(skip)]
+    CancelBuildRun { run_id: Uuid },
     /// Call this first: your project, ticket and phase, the folder you work in and the builds you may run,
     /// resolved from your verified identity. Sessions outside a ticket phase learn what kind of session they are.
     #[operation(name = "myWork", kind = "query", response = MyWorkFoundOutput, response_variant = "MyWorkFound")]
@@ -487,6 +490,7 @@ mod responses {
         BuildRunRead {
             run: BuildRun,
         },
+        BuildCancellationRequested { run_id: Uuid },
         BuildStarted {
             run: BuildRun,
         },
@@ -587,7 +591,7 @@ mod responses {
 
 pub use responses::{
     ArchivedTicketSessionsListedOutput, BuildGrantClearedOutput, BuildGrantSetOutput, BuildGrantsListedOutput,
-    BuildResultAwaitedOutput, BuildRunReadOutput, BuildRunsListedOutput, BuildStartedOutput,
+    BuildCancellationRequestedOutput, BuildResultAwaitedOutput, BuildRunReadOutput, BuildRunsListedOutput, BuildStartedOutput,
     CapabilityAssignmentResolvedOutput, CapabilityAssignmentSetOutput, CapabilityReferencesSetOutput,
     CurrentGateTargetReadOutput, FlowPermissionGrantSetOutput, FlowPermissionGrantedOutput,
     FlowPermissionGrantsListedOutput, FlowPermissionWithheldOutput, GlobalCapabilityReferencesSetOutput,

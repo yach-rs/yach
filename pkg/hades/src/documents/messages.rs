@@ -54,6 +54,13 @@ pub enum DocumentsRequestPayload {
     /// View one image from the caller's ticket workbook gallery.
     #[operation(name = "readTicketGalleryImage", kind = "query", response = TicketGalleryImageReadOutput, response_variant = "TicketGalleryImageRead")]
     ReadTicketGalleryImage { image_id: Uuid },
+    /// Export the stored PNG to a new file inside the caller's phase workspace. Its parent must exist.
+    #[operation(name = "exportTicketGalleryImage", kind = "mutation", response = TicketGalleryImagesExportedOutput, response_variant = "TicketGalleryImagesExported")]
+    ExportTicketGalleryImage { image_id: Uuid, path: String },
+    /// Export all stored PNGs as `<label>.png` into an existing workspace directory, without overwriting.
+    /// If a write fails, files already exported remain in the directory.
+    #[operation(name = "exportTicketGallery", kind = "mutation", response = TicketGalleryImagesExportedOutput, response_variant = "TicketGalleryImagesExported")]
+    ExportTicketGallery { directory: String },
     #[privileged(reason = "The native viewer reads gallery images on behalf of the user")]
     #[serde(skip)]
     OpenTicketGalleryImage { ticket_id: TicketId, image_id: Uuid },
@@ -125,6 +132,7 @@ mod responses {
         TicketGalleryImageAdded { entry: GalleryImage },
         TicketGalleryImageRead { image: Vec<u8>, content: Option<String>, data: Option<GalleryImage> },
         TicketGalleryImageOpened { png: Vec<u8> },
+        TicketGalleryImagesExported { paths: Vec<String> },
         WorkbookSchemasListed {
             schemas: Vec<WorkbookSchema>,
         },
@@ -150,7 +158,8 @@ mod responses {
 
 pub use responses::{
     DocumentsResponse, TicketBundleRetrievedOutput, TicketDocumentFiledOutput, TicketDocumentRetrievedOutput,
-    TicketDocumentVersionsReadOutput, TicketGalleryImageAddedOutput, TicketGalleryImageOpenedOutput, TicketGalleryImageReadOutput,
+    TicketDocumentVersionsReadOutput, TicketGalleryImageAddedOutput, TicketGalleryImageOpenedOutput,
+    TicketGalleryImageReadOutput, TicketGalleryImagesExportedOutput,
     TicketWorkbookResolvedOutput, WorkbookSchemaDeletedOutput,
     WorkbookSchemaRetrievedOutput, WorkbookSchemaSavedOutput, WorkbookSchemaTemplatesListedOutput,
     WorkbookSchemasListedOutput,

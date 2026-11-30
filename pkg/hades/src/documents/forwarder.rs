@@ -47,7 +47,9 @@ pub(super) async fn forward(
         let expected = match &request.payload {
             DocumentsRequestPayload::FileTicketDocument { .. }
             | DocumentsRequestPayload::AddTicketGalleryImage { .. }
-            | DocumentsRequestPayload::ReadTicketGalleryImage { .. } => true,
+            | DocumentsRequestPayload::ReadTicketGalleryImage { .. }
+            | DocumentsRequestPayload::ExportTicketGalleryImage { .. }
+            | DocumentsRequestPayload::ExportTicketGallery { .. } => true,
             DocumentsRequestPayload::AttributedFiling { .. }
             | DocumentsRequestPayload::OpenTicketGalleryImage { .. }
             | DocumentsRequestPayload::GetTicketBundle { .. }

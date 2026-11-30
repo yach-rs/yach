@@ -1186,6 +1186,42 @@ async fn pinned_child_composes_a_fresh_run_without_mutating_the_source() {
 }
 
 #[test]
+fn running_pinned_stage_uses_its_recorded_interactive_session() {
+    use aves::flow::{FlowId, RuntimeConstraints};
+    use serde_json::json;
+
+    use crate::ticket::compose::single_node;
+    use crate::ticket::types::{EntryStatus, Ticket};
+
+    let flow_id = FlowId(Uuid::new_v4());
+    let definition = single_node(
+        flow_id,
+        "YachInteractiveSession",
+        json!({"provider": "test"}),
+        RuntimeConstraints::default(),
+        true,
+    );
+    let session = DiscussSessionId::new();
+    let mut ticket: Ticket = serde_json::from_value(json!({
+        "id": "ticket-1", "projectId": "project-1", "title": "Land",
+        "state": "active", "currentStage": 1,
+        "entries": [{
+            "stageNumber": 1,
+            "definition": {"stage": {"stage": {
+                "child": {"pinned": {"definition": definition}}, "gate": "userOpen"
+            }}},
+            "status": "running", "childFlowId": flow_id, "executionId": Uuid::new_v4(),
+            "sessionId": session
+        }]
+    }))
+    .unwrap();
+
+    assert_eq!(ticket.current_interactive_session(), Some(session));
+    ticket.entries[0].status = EntryStatus::Upcoming;
+    assert_eq!(ticket.current_interactive_session(), None);
+}
+
+#[test]
 fn pinned_stage_round_trips_with_and_without_provenance() {
     use aves::flow::{FlowId, RuntimeConstraints};
 

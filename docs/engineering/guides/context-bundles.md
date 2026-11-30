@@ -6,6 +6,7 @@ updated: 2026-11-25
 references:
   - pkg/hades/src/documents/messages.rs
   - pkg/hades/src/documents/filing.rs
+  - pkg/hades/src/documents/gallery.rs
   - pkg/hades/src/documents/seam.rs
   - pkg/hades/src/documents/estimate.rs
   - pkg/hades/src/project/promotion.rs
@@ -67,6 +68,16 @@ The result is version 2. If `expected_version` is not the current version, the c
 ### Location
 
 A filed document stays with the ticket. To put a note in the project's docs, write it with the knowledge tools (`createKnowledge` with the project as the vault). The filer's agent, provider, session and stage are updated on each revision.
+
+### Gallery
+
+Enable **Has gallery** on the workbook schema, then choose **Writes** or **Reads** for Gallery on each phase. The ticket pins gallery availability at creation; changing the schema does not change an existing ticket.
+
+Use `addTicketGalleryImage` with `path`, `label`, and `caption`. The file must be a PNG, JPEG, or WebP inside the verified phase workspace. Labels are unique within the ticket. Yach stores the image with the ticket, independent of the source workspace. The gallery holds 40 images; an additional filing changes nothing.
+
+A phase with Gallery Reads or Writes can use `exportTicketGalleryImage` with `imageId` and `path`, or `exportTicketGallery` with `directory` to write each stored PNG as `<label>.png`. The destination directory must already exist inside the phase workspace. Export never follows symlinks or overwrites files. Batch export requires labels that are valid filenames; if a write fails, earlier exports remain.
+
+`getTicketBundle`, `resolveTicketWorkbook`, and `getStageTask` return gallery metadata when they include the ticket workbook. Call `readTicketGalleryImage` with an `imageId` to view the pixels; the calling phase needs Gallery Reads or Writes on that ticket. Review fields of kind **Gallery images** take a non-empty list of image IDs from the same ticket. Chat → Workbooks and Ticket → Context open filed images, and review finding details show referenced images inline.
 
 ### Errors
 

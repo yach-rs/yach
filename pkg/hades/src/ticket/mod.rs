@@ -58,6 +58,7 @@ pub use messages::{
     BuildRunReadOutput, ListBuildRunsInput, ListRunningBuildsInput, ReadBuildRunInput, RunBuildAsUserInput,
     RunningBuildsListedOutput,
 };
+pub use messages::CancelBuildRunInput;
 pub use messages::{CreateTicketInput, dispatch_create_ticket};
 pub use messages::{ListTicketsInput, dispatch_list_tickets};
 pub use messages::{RefreshStageBaseInput, dispatch_refresh_stage_base};

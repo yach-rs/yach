@@ -22,6 +22,9 @@ pub(crate) const BUILD_RUN_FAILED_READ: &str = "This run couldn't be read.";
 pub(crate) const RAIL_RETRY: &str = "Retry";
 pub(crate) const RAIL_BACK: &str = "Back";
 pub(crate) const BUILD_RUNNING: &str = "Running";
+pub(crate) const BUILD_CANCEL: &str = "Cancel";
+pub(crate) const BUILD_CANCELLING: &str = "Cancelling…";
+pub(crate) const BUILD_CANCEL_FAILED: &str = "The build couldn't be cancelled.";
 pub(crate) const BUILD_SUCCEEDED: &str = "Succeeded";
 pub(crate) const BUILD_FAILED: &str = "Failed";
 pub(crate) const BUILD_STDOUT: &str = "stdout";
@@ -159,15 +162,12 @@ pub(crate) const ALL_CONVERSATIONS: &str = "All conversations";
 pub(crate) const CLOSE_TAB: &str = "Close tab";
 pub(crate) const TABS_FAILED: &str = "Conversation tabs could not be saved or loaded.";
 pub(crate) const MESSAGE_INPUT: &str = "Message input";
-pub(crate) const MENTION_NO_MATCHES: &str = "No recipients match this search.";
-pub(crate) const MENTION_BUSY: &str = "Working";
 pub(crate) const MENTION_PICKER: &str = "Choose a message recipient";
-pub(crate) fn mention_recipient(label: &str, identifier: &str, busy: bool) -> String {
-    if busy {
-        format!("{label} · {identifier} · {MENTION_BUSY}")
-    } else {
-        format!("{label} · {identifier}")
-    }
+pub(crate) const MENTION_SEARCH_HINT: &str = "Type a recipient name";
+pub(crate) const MENTION_NO_MATCHES: &str = "No matching recipients";
+pub(crate) const PROJECT_SONYA_SENDER: &str = "Project Sonya";
+pub(crate) fn ticket_message_sender(agent: &str, ticket: &str) -> String {
+    format!("{agent} · {ticket}")
 }
 pub(crate) const SEND: &str = "Send";
 pub(crate) const CANCEL: &str = "Cancel";
@@ -414,7 +414,6 @@ pub(crate) const STATUS_DISCONNECTED: &str = "Disconnected";
 pub(crate) const RECONNECT: &str = "Reconnect";
 pub(crate) const TAKE_BACK: &str = "Take back";
 pub(crate) const TAKE_BACK_FAILED: &str = "Could not take the session back from the harness.";
-pub(crate) const NOT_ATTACHED: &str = "This chat isn't attached to its session.";
 pub(crate) const ATTACHING: &str = "Attaching to the session…";
 pub(crate) const MODEL: &str = "Model";
 pub(crate) const AGENT: &str = "Agent";

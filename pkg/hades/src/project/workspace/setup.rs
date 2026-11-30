@@ -37,6 +37,8 @@ pub enum SetupFile {
 pub enum SetupHook {
     /// In a fresh workspace, before the phase's flow starts; a failure fails the phase.
     Takeoff,
+    /// After successful takeoff, without holding the phase or landing.
+    Background,
     /// After the landing is captured and before the workspace is released; a failure is only logged.
     Landing,
 }
@@ -57,6 +59,8 @@ struct SetupFileContents {
     #[serde(default)]
     takeoff: Vec<String>,
     #[serde(default)]
+    background: Vec<String>,
+    #[serde(default)]
     landing: Vec<String>,
 }
 
@@ -72,6 +76,7 @@ pub(crate) async fn list_setup(
         let contents = read_file(&project_root.join(name)).await?;
         for (hook, list) in [
             (SetupHook::Takeoff, contents.takeoff),
+            (SetupHook::Background, contents.background),
             (SetupHook::Landing, contents.landing),
         ] {
             commands.extend(list.into_iter().map(|command| WorkspaceSetupCommand {
@@ -105,8 +110,8 @@ pub(crate) async fn approve_setup_command(
     Ok(())
 }
 
-/// Runs one hook's commands in the workspace, project file first, stopping at the first failure.
-/// Refuses before running anything while any of them is unapproved.
+/// Runs one hook's commands in the workspace, project file first.
+/// Background setup skips unapproved commands and logs failures without stopping the rest.
 pub(super) async fn run_setup(
     config_dir: &Path,
     project_id: &str,
@@ -125,8 +130,11 @@ pub(super) async fn run_setup(
         .map(|command| command.command.as_str())
         .collect::<HashSet<_>>()
         .len();
-    if pending > 0 {
+    if pending > 0 && hook != SetupHook::Background {
         return Err(WorkspaceError::SetupNotApproved { pending });
+    }
+    if pending > 0 {
+        tracing::warn!(project_id, pending, "Skipping unapproved background workspace setup commands");
     }
     let project = project_root
         .to_str()
@@ -142,7 +150,7 @@ pub(super) async fn run_setup(
         "\n",
     ]
     .concat();
-    for command in commands {
+    for command in commands.into_iter().filter(|command| command.approved) {
         let spec = ShellRunSpec {
             interpreter: "sh".to_owned(),
             script: [preamble.as_str(), command.command.as_str()].concat(),
@@ -165,6 +173,9 @@ pub(super) async fn run_setup(
             }
         };
         tracing::warn!(command = %command.command, stderr = %terminal.stderr, "workspace setup command failed");
+        if hook == SetupHook::Background {
+            continue;
+        }
         return Err(WorkspaceError::SetupCommandFailed {
             command: command.command,
             detail,
@@ -222,11 +233,14 @@ mod tests {
     use super::{SetupFileContents, quoted};
 
     #[test]
-    fn setup_files_hold_two_string_arrays() {
+    fn setup_files_accept_optional_background_commands() {
         let contents: SetupFileContents =
-            toml::from_str("takeoff = [\"direnv allow\"]\nlanding = []\n").expect("valid setup file");
+            toml::from_str("takeoff = [\"direnv allow\"]\nbackground = [\"cargo fetch\"]\nlanding = []\n")
+                .expect("valid setup file");
         assert_eq!(contents.takeoff, ["direnv allow"]);
+        assert_eq!(contents.background, ["cargo fetch"]);
         assert!(contents.landing.is_empty());
+        assert!(toml::from_str::<SetupFileContents>("takeoff = []").unwrap().background.is_empty());
         assert!(toml::from_str::<SetupFileContents>("[pre-start]\ncargo = \"x\"\n").is_err());
     }
 

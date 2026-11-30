@@ -13,7 +13,7 @@ references:
   - pkg/zeus/src/chat/composer.rs
   - pkg/zeus/src/chat/composer/queue.rs
   - pkg/zeus/src/chat/composer/queue_view.rs
-  - pkg/zeus/src/chat/composer/mentions.rs
+  - pkg/zeus/src/chat/composer/mention_picker/matching.rs
   - pkg/zeus/src/chat/composer/mention_picker.rs
   - pkg/zeus/src/chat/mod.rs
   - pkg/zeus/src/settings.rs

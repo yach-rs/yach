@@ -52,6 +52,7 @@ struct Lookups {
     calls: Mutex<HashMap<TaskId, usize>>,
     workbooks: Mutex<Vec<Workbook>>,
     workbook_id: Mutex<Option<Uuid>>,
+    gallery: Mutex<HashMap<TicketId, Vec<crate::documents::GalleryImage>>>,
 }
 
 #[async_trait::async_trait]
@@ -79,15 +80,16 @@ impl ReferenceLookup for Lookups {
         Ok(self.workbooks.lock().unwrap().clone())
     }
 
-    async fn bundle(&self, _id: &TicketId) -> Result<TicketBundle, ReviewError> {
+    async fn bundle(&self, id: &TicketId) -> Result<TicketBundle, ReviewError> {
+        let gallery = self.gallery.lock().unwrap().get(id).cloned();
         Ok(TicketBundle {
             workbook_id: *self.workbook_id.lock().unwrap(),
             pin_state: BundlePinState::Pinned,
             slots: vec![],
             other: vec![],
             estimated_total: 0,
-            has_gallery: false,
-            gallery: Vec::new(),
+            has_gallery: gallery.is_some(),
+            gallery: gallery.unwrap_or_default(),
         })
     }
 }
@@ -334,6 +336,25 @@ async fn setup() -> (tempfile::TempDir, ReviewsActor, mpsc::Receiver<ReviewBroad
         ).await.unwrap();
     }
     (dir, actor, receiver)
+}
+
+#[tokio::test]
+async fn gallery_references_only_resolve_in_the_callers_ticket() {
+    use crate::documents::GalleryImage;
+    use crate::reviews::ReviewFieldValue;
+
+    let (_dir, actor, _events) = setup().await;
+    let lookups = Arc::new(Lookups::default());
+    let id = Uuid::new_v4();
+    lookups.gallery.lock().unwrap().insert(ticket("ticket"), vec![GalleryImage {
+        id, label: "Comp".into(), caption: "Agreed layout".into(), filer_agent: "Designer".into(),
+        filer_provider: "fixture".into(), stage_number: 1, created_at: 1,
+    }]);
+    let actor = actor.with_lookups(lookups);
+    let field = ReviewFieldValue::GalleryImages(vec![id]);
+    let ids = ReviewsActor::gallery_ids(std::iter::once(&field));
+    actor.validate_gallery_refs(&ticket("ticket"), ids.clone()).await.unwrap();
+    assert!(matches!(actor.validate_gallery_refs(&ticket("other"), ids).await, Err(ReviewError::FindingSchemaMismatch)));
 }
 
 #[tokio::test]

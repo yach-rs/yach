@@ -12,7 +12,7 @@ Workspace concerns include:
 - **jj operations** — takeoff, checkpoint, archive-landing, discard, and the recovery path.
 - **Root, checkpoint, and job records** — durable state in `workspace_roots`, `workspace_checkpoints`, and the atomic Parquet writer plus its `job_records` index row. The root record and the work-identity triple live here.
 - **Commit-back** — ordered staging and create-only ref publication into the project's `.git` during accepted landing.
-- **Setup** — `setup.rs` reads `.config/yach.toml` and `.config/yach.local.toml` from the project folder on disk and runs their approved `takeoff` and `landing` commands through Aves' shell runner. Every command needs the user's approval of its exact text; nothing runs while any is unapproved. Landing commands run after the capture, never before it.
+- **Setup** — `setup.rs` reads `.config/yach.toml` and `.config/yach.local.toml` from the project folder on disk and runs approved commands through Aves' shell runner. Optional `background` commands run after successful takeoff without delaying the phase or landing; unapproved commands are skipped and failures only logged. Landing commands run after the capture, never before it.
 - **Release** — the landing worker releases every `done` landing that still has a root record (after each landing, at startup and hourly); it does not wait for Flow's history pruning.
 
 Production SQL lives in `queries/*.sql` and is bound to module-level constants with `include_str!`. The workspace `WorkspaceIntent` type is defined here.

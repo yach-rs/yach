@@ -190,6 +190,7 @@ pub(crate) const SETUP_EMPTY: &str =
 pub(crate) const SETUP_PROJECT_FILE: &str = ".config/yach.toml";
 pub(crate) const SETUP_PERSONAL_FILE: &str = ".config/yach.local.toml";
 pub(crate) const SETUP_TAKEOFF: &str = "Takeoff";
+pub(crate) const SETUP_BACKGROUND: &str = "Background";
 pub(crate) const SETUP_LANDING: &str = "Landing";
 pub(crate) const SETUP_APPROVED: &str = "Approved";
 pub(crate) const SETUP_APPROVE: &str = "Approve";

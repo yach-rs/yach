@@ -675,10 +675,10 @@ impl YachWorkspaceHook {
             return Err(error);
         }
         // Start-time notification so project task Running state refreshes when a run begins, not only at landing.
-        if let (Some(project_id), Some(broadcasts)) = (intent.project_id, self.project_broadcasts.get()) {
+        if let (Some(project_id), Some(broadcasts)) = (&intent.project_id, self.project_broadcasts.get()) {
             let _ = broadcasts
                 .send(ProjectBroadcast::ProjectChanged {
-                    project_id: project_id.0,
+                    project_id: project_id.0.clone(),
                 })
                 .await;
         }
@@ -703,6 +703,18 @@ impl YachWorkspaceHook {
                 }
                 Err(error) => tracing::warn!(%error, "execution-created chain effect deferred"),
             }
+        }
+        if fresh && let Some(project_id) = intent.project_id {
+            let data_dir = self.config_dir.clone();
+            let workspace = context.execution_root.clone();
+            let project_root = record.project_root;
+            tokio::spawn(async move {
+                if let Err(error) =
+                    run_setup(&data_dir, &project_id.0, &project_root, &workspace, SetupHook::Background).await
+                {
+                    tracing::warn!(project_id = %project_id.0, %error, "Background workspace setup failed");
+                }
+            });
         }
         Ok(context.execution_root)
     }

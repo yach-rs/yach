@@ -25,7 +25,7 @@ use crate::project::workspace::{
 use crate::project::{
     GetProjectInput, LaunchDelegatedStageInput, ListWorkspaceSetupInput, Project, ProjectError, ProjectLandingState,
     ProjectSudoService, ProjectWorkspaceIntent, ReadProjectGitHistoryInput, ReadStageLandingInput,
-    SaveWorkspaceIntentInput, WorkspaceError, dispatch_get_project, dispatch_list_workspace_setup,
+    SaveWorkspaceIntentInput, SetupHook, WorkspaceError, dispatch_get_project, dispatch_list_workspace_setup,
     dispatch_read_project_git_history,
 };
 use crate::user::{ListSavedResponsesInput, SavedResponse, dispatch_list_saved_responses};
@@ -406,7 +406,7 @@ pub(super) async fn start_child(context: &BusRpcContext, flow_id: FlowId) -> Res
     }
 }
 
-/// Refuse before claiming the stage while any workspace setup command awaits the user's approval, so the
+/// Refuse before claiming the stage while any non-background setup command awaits the user's approval, so the
 /// same launch can run again once they approve.
 async fn require_setup_approved(context: &BusRpcContext, project_id: &ProjectId) -> Result<(), TicketError> {
     let commands = dispatch_list_workspace_setup(
@@ -418,7 +418,7 @@ async fn require_setup_approved(context: &BusRpcContext, project_id: &ProjectId)
     .await
     .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
     .commands;
-    if commands.iter().any(|command| !command.approved) {
+    if commands.iter().any(|command| command.hook != SetupHook::Background && !command.approved) {
         return Err(TicketError::SetupNotApproved);
     }
     Ok(())

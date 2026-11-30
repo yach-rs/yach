@@ -5,7 +5,6 @@ use gpui::{
 
 use crate::application::shell::services::DomainServices;
 use crate::components::file_viewer::{OpenFile, task_file_list};
-use crate::components::marks;
 use crate::components::project_store::ProjectStore;
 use crate::components::rail::{RailDetail, RailRow, rail_empty, rail_failure, rail_section, rail_switch};
 use crate::components::task_order::{TaskOrder, ordered};
@@ -161,7 +160,7 @@ impl TasksRail {
             let id = task.id;
             list = list.child(
                 RailRow::new(id.0.to_string(), task.title.clone())
-                    .mark(marks::task_mark_state(task.progress))
+                    .task_progress(task.progress, cx)
                     .meta(labels::progress_label(task.progress))
                     .opens()
                     .render(cx)
@@ -175,7 +174,7 @@ impl TasksRail {
     fn render_task(&self, stage: &StageTasks, task: &StageTask, cx: &mut Context<Self>) -> Div {
         let mut view = div().flex().flex_col().child(
             RailRow::new("task-detail-status", labels::progress_label(task.progress))
-                .mark(marks::task_mark_state(task.progress))
+                .task_progress(task.progress, cx)
                 .render(cx),
         );
         if let Some(replacement) = task.superseded_by {
@@ -221,7 +220,7 @@ impl TasksRail {
                 let id = dep.id;
                 view = view.child(
                     RailRow::new(["task-dependency-", &id.0.to_string()].concat(), dep.title.clone())
-                        .mark(marks::task_mark_state(dep.progress))
+                        .task_progress(dep.progress, cx)
                         .meta(labels::progress_label(dep.progress))
                         .opens()
                         .render(cx)

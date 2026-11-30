@@ -13,7 +13,7 @@ use cap_fs_ext::DirExt;
 use cap_std::{ambient_authority, fs::Dir};
 use chrono::Utc;
 use corv::DiscussSessionId;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
@@ -518,12 +518,12 @@ impl BuildExecution {
         }
     }
 
-    pub(super) async fn run(self) {
+    pub(super) async fn run(self, cancelled: watch::Receiver<bool>) {
         let config = self.config_dir.clone();
         let run_id = self.run_id;
         let ticket_id = self.ticket_id.clone();
         let broadcasts = self.broadcasts.clone();
-        if let Err(error) = self.execute().await {
+        if let Err(error) = self.execute(cancelled).await {
             tracing::error!(%error, "Could not persist build run result");
             if let Err(error) = build_store::finish(
                 &config,
@@ -544,7 +544,7 @@ impl BuildExecution {
         }
     }
 
-    async fn execute(self) -> Result<(), TicketError> {
+    async fn execute(self, mut cancelled: watch::Receiver<bool>) -> Result<(), TicketError> {
         let mut failure = None;
         let mut exit_code = None;
         if let Some(parent) = self.output.stdout.parent() {
@@ -556,6 +556,11 @@ impl BuildExecution {
         }
         for step in self.steps.iter().cloned() {
             if failure.is_some() {
+                break;
+            }
+            if *cancelled.borrow() {
+                exit_code = None;
+                failure = Some(BuildFailure::Cancelled);
                 break;
             }
             let relative = step.cwd.as_deref().map_or(Path::new(""), Path::new);
@@ -574,8 +579,19 @@ impl BuildExecution {
                 timeout: Duration::from_secs(step.timeout_secs.unwrap_or(600)),
                 output: Some(self.output.clone()),
             };
-            let (_terminate, receiver) = oneshot::channel();
-            let terminal = run_shell(spec, receiver).await;
+            let (terminate, receiver) = oneshot::channel();
+            let shell = run_shell(spec, receiver);
+            tokio::pin!(shell);
+            let terminal = tokio::select! {
+                terminal = &mut shell => terminal,
+                () = async {
+                    if cancelled.wait_for(|requested| *requested).await.is_ok() {
+                        let _ = terminate.send(());
+                    }
+                } => {
+                    shell.await
+                }
+            };
             let (code, cause) = match terminal.cause {
                 ShellTerminalCause::Exited { code: 0 } => (Some(0), None),
                 ShellTerminalCause::Exited { code } => (Some(code), Some(BuildFailure::NonZeroExit)),

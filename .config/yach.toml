@@ -1,2 +1,3 @@
 takeoff = ["direnv allow"]
+background = ["make zedy"]
 landing = []

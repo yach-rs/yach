@@ -446,6 +446,19 @@ impl TicketPage {
             .position(|action| matches!(action, RowAction::Archive | RowAction::Cancel))
             .unwrap_or(actions.len());
         actions.splice(at..at, tail);
+        if !flyover && self.interactive() && !detail.archived
+            && let Some(facts) = detail.stages.as_ref().and_then(|stages| {
+                stages.iter().find(|facts| {
+                    Some(facts.stage_number) == self.shown_stage()
+                        && facts.merge_back_state == Some(MergeBackState::FailedPreserved)
+                })
+            })
+        {
+            actions.insert(0, RowAction::RerunMergeBack {
+                stage: facts.stage_number,
+                destination_replaceable: facts.merge_back_destination_replaceable,
+            });
+        }
         let continue_in = (flyover && self.interactive()).then(|| self.continuation.clone());
         let handler = cx.listener(|page, action: &RowAction, window, cx| page.run_action(action, window, cx));
         action_buttons(
@@ -464,6 +477,28 @@ impl TicketPage {
         let context = command_context(&detail);
         let command = |id| TicketPageEvent::ExecuteCommand(id, context.clone());
         match action {
+            RowAction::RerunMergeBack { stage, destination_replaceable } => {
+                if *destination_replaceable {
+                    self.choose_branch(*stage, BranchPurpose::Rerun, window, cx);
+                } else {
+                    let number = *stage;
+                    let task = ticket_commands::rerun_merge_back(
+                        self.domains.clone(), self.ticket_id.clone(), number, None,
+                    );
+                    cx.spawn(async move |weak, cx| {
+                        let result = task.await;
+                        let _ = weak.update(cx, |page, cx| {
+                            page.setup_retry_error = match result {
+                                Ok(Ok(())) => None,
+                                Ok(Err(error)) => Some((number, error.to_string())),
+                                Err(_) => Some((number, labels::MB_ACTION_FAILED.to_owned())),
+                            };
+                            page.refresh(cx);
+                            cx.notify();
+                        });
+                    }).detach();
+                }
+            }
             RowAction::ApproveSetup => crate::project::workspace_setup::open(
                 window,
                 cx,
@@ -723,44 +758,6 @@ impl TicketPage {
                         .on_click(
                             cx.listener(move |page, _, window, cx| page.resolve_return(number, attempt, window, cx)),
                         ),
-                );
-            }
-            if page
-                && self.interactive()
-                && !detail.archived
-                && facts.merge_back_state == Some(MergeBackState::FailedPreserved)
-            {
-                let replaceable = facts.merge_back_destination_replaceable;
-                section = section.child(
-                    Button::new("merge-back-rerun")
-                        .outline()
-                        .small()
-                        .label(labels::MB_RERUN)
-                        .on_click(cx.listener(move |page, _, window, cx| {
-                            if replaceable {
-                                page.choose_branch(number, BranchPurpose::Rerun, window, cx);
-                                return;
-                            }
-                            let task = ticket_commands::rerun_merge_back(
-                                page.domains.clone(),
-                                page.ticket_id.clone(),
-                                number,
-                                None,
-                            );
-                            cx.spawn(async move |weak, cx| {
-                                let result = task.await;
-                                let _ = weak.update(cx, |page, cx| {
-                                    page.setup_retry_error = match result {
-                                        Ok(Ok(())) => None,
-                                        Ok(Err(error)) => Some((number, error.to_string())),
-                                        Err(_) => Some((number, labels::MB_ACTION_FAILED.to_owned())),
-                                    };
-                                    page.refresh(cx);
-                                    cx.notify();
-                                });
-                            })
-                            .detach();
-                        })),
                 );
             }
             Some(section)

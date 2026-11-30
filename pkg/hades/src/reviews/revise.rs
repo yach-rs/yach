@@ -46,6 +46,8 @@ impl ReviewsActor {
         {
             return Err(ReviewError::FindingFieldEmpty);
         }
+        let gallery_ids = Self::gallery_ids(fields.iter().flat_map(|fields| fields.values()));
+        self.validate_gallery_refs(&binding.ticket_id, gallery_ids).await?;
         let mut conn = self.connection().await?;
         let tx = Self::begin_write(&mut conn).await?;
         let (finding, review) = load_finding(&tx, &finding_id).await?;

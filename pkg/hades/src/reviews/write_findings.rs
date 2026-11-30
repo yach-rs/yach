@@ -30,6 +30,8 @@ impl ReviewsActor {
         if findings.is_empty() {
             return Err(ReviewError::FindingFieldEmpty);
         }
+        let gallery_ids = Self::gallery_ids(findings.iter().flat_map(|draft| draft.fields.values()));
+        self.validate_gallery_refs(&binding.ticket_id, gallery_ids).await?;
         let mut conn = self.connection().await?;
         let tx = Self::begin_write(&mut conn).await?;
         let review = load_review(&tx, &review_id).await?;

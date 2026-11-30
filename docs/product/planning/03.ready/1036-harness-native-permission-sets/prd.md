@@ -1,7 +1,7 @@
 ---
-title: 1036 Harness-native permission sets
+title: 1036 Permission sets
 description: Define reusable native harness policies and apply them to teams, agents, and agents in individual projects.
-depends_on: [1016]
+depends_on: []
 type: guide
 updated: 2026-11-30
 references:
@@ -11,11 +11,11 @@ references:
   - pkg/zeus/src/workshop/permissions.rs
 ---
 
-**Status:** Not yet landed. New product work, separate from QA of the current Workshop UI.
-
 ## Purpose
 
-Yach's permission sets offer whole-operation Read, Write and Execute rules. They can't express a policy such as allowing one test command without approving every shell command, denying reads of sensitive paths, or restricting a particular MCP tool. The Workshop editor exposes that limitation; changing the UI alone won't solve it. This PRD revisits the rule model from [1016 Harness configuration](../../04.shipped/1016-harness-configuration/prd.md), not the rest of its launch configuration.
+Yach's permission sets offer whole-operation Read, Write and Execute rules. They can't express a policy such as allowing one test command without approving every shell command, denying reads of sensitive paths, or restricting a particular MCP tool. 
+
+The Workshop editor exposes that limitation; changing the UI alone won't solve it. This PRD revisits the rule model from [1016 Harness configuration](../../04.shipped/1016-harness-configuration/prd.md), not the rest of its launch configuration.
 
 ## Product direction
 
@@ -25,10 +25,10 @@ Yach's permission sets offer whole-operation Read, Write and Execute rules. They
 | Assignment | Applies to |
 |---|---|
 | Team | The team on its installed harness. |
-| Agent | That agent across projects when it runs on the matching harness. |
-| Agent in a project | That agent in one project. Use the existing per-project multi-select in the agent detail. |
+| Agent globally | That agent across projects when it runs on the matching harness. Do the assignment on the Team tab from the UI perspective, so we know which provider we're talking about. |
+| Agent in a project | That agent in one project. Use the existing per-project multi-select in the agent detail. Same as above from a UI perspective, remove the system in the current agent tab and instead use the Team tab so we know which provider to pull the options from. |
 
-Workshop lets users create and edit sets, shows their target harness, and distinguishes direct assignments from policy that applies through another level. Today the backend supports project-scoped agent and team assignments, not the broader assignments above.
+Workshop lets users create and edit sets, shows their target harness, and distinguishes direct assignments from policy that applies through another level. Today the backend supports project-scoped agent and team assignments, not the broader assignments above. Saving permission sets and editing should NOT be privileged, but assigning them to a team or agent IS privileged. 
 
 ## Native controls to preserve
 
@@ -41,8 +41,8 @@ Workshop lets users create and edit sets, shows their target harness, and distin
 
 ## Open decisions
 
-- **Composition.** Settle ordering and conflict handling per harness. A project assignment does not automatically override a denial. If a combination can't be applied, surface the problem rather than silently dropping or weakening a set.
+- **Composition.** A project assignment does not automatically override a denial. If a combination can't be applied, surface the problem rather than silently dropping or weakening a set. Ordering is left to the user, and conflict resolution is left to he harness.
 - **Delivery.** Verify which native controls Corv can apply to the intended team or agent, including reconnects. Prove that different launches on a shared harness don't pick up one another's policy. Native CLI support alone doesn't prove adapter support.
-- **Migration.** Decide how to handle existing Read/Write/Execute definitions, references, project-scoped team assignments and phase grants. Don't silently reinterpret or remove existing restrictions.
+- **Migration.** The existting system hasn't been shipped. We can full scale remove it and here are no migration concerns.
 
 **Out of scope:** Yach bus and MCP authorization, a new Yach sandbox, and portable policies across harnesses.

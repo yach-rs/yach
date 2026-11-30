@@ -4,7 +4,6 @@ use gpui::{Context, Focusable as _, Subscription, Window};
 use hermes::{SharedProjects, UserUnit};
 
 use super::Composer;
-use crate::application::shell::services::DomainServices;
 use crate::components::project_store::ProjectStore;
 use hades::user::SavedResponse;
 use hades::utils::response_template::{ResponseContext, expand};
@@ -21,8 +20,8 @@ pub(super) struct ResponsesList {
 
 impl Composer {
     /// Supplies the store the saved responses are read from.
-    pub(in crate::chat) fn set_domains(&mut self, domains: Option<DomainServices>, cx: &mut Context<Self>) {
-        self.responses.user = domains.map(|domains| domains.store);
+    pub(super) fn set_response_store(&mut self, store: Option<SharedProjects>, cx: &mut Context<Self>) {
+        self.responses.user = store;
         self.responses._watch = ProjectStore::watch_user(UserUnit::SavedResponses, cx, |this: &mut Self, cx| {
             this.refresh_responses(cx)
         });

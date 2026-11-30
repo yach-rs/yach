@@ -4,7 +4,7 @@ mod domain;
 mod estimate;
 mod filing;
 mod gallery;
-pub(crate) use gallery::contains_gallery_images;
+pub(crate) use gallery::CAPACITY as GALLERY_CAPACITY;
 mod forwarder;
 mod handle;
 mod messages;

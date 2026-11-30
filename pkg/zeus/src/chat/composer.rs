@@ -18,10 +18,11 @@ use hades::ticket::{ProjectId, TicketId};
 use tokio::runtime::Handle;
 
 use crate::utils::bus_watch::watch_bridge_with;
-use hermes::{DiscussBridge, MessageRecipient, SessionRevision};
+use hermes::{DiscussBridge, SessionRevision};
 use {
-    crate::chat::transcript::TranscriptExpansion, crate::components::Button,
-    crate::components::project_store::ProjectStore, crate::labels::chat as labels,
+    crate::application::shell::services::DomainServices, crate::chat::transcript::TranscriptExpansion,
+    crate::components::Button,
+    crate::labels::chat as labels,
     crate::settings::store::AssistantReadingSettings,
 };
 
@@ -36,7 +37,6 @@ mod attachments;
 mod commands;
 mod inspector;
 mod mention_picker;
-mod mentions;
 mod queue;
 mod queue_view;
 mod responses;
@@ -45,7 +45,7 @@ use attachments::ComposerImage;
 use commands::slash_completion_query;
 use inspector::InspectorSurface;
 pub(super) use inspector::InspectorView;
-use mention_picker::{PickerKey, dismiss_mention, picker_key};
+use mention_picker::{MentionPicker, PickerKey, picker_key};
 use queue::QueuePresentation;
 
 #[derive(Clone, Debug)]
@@ -108,12 +108,7 @@ pub(super) struct Composer {
     command_scroll: ScrollHandle,
     command_search_text: String,
     slash_query: Option<String>,
-    mention_dismissed: Option<(String, usize)>,
-    selected_mention: usize,
-    mention_recipients: Vec<MessageRecipient>,
-    mention_scroll: ScrollHandle,
-    _mention_input_watch: Subscription,
-    _mention_sessions_watch: Option<Subscription>,
+    mentions: MentionPicker,
     responses: responses::ResponsesList,
     /// Images attached to the next message.
     attachments: Vec<ComposerImage>,
@@ -184,29 +179,7 @@ impl Composer {
         let input_subscription = cx.subscribe_in(&input, window, |this, state, event, window, cx| {
             this.handle_message_input_event(state, event, window, cx);
         });
-        let mention_input_watch = cx.observe(&input, |this: &mut Self, _, cx| {
-            let state = this.input.read(cx);
-            let current = (state.value().to_string(), state.cursor());
-            if this
-                .mention_dismissed
-                .as_ref()
-                .is_some_and(|dismissed| dismissed != &current)
-            {
-                this.mention_dismissed = None;
-                this.selected_mention = 0;
-            }
-            cx.notify();
-        });
-        let mention_sessions_watch = ProjectStore::watch_sessions(cx, |this: &mut Self, cx| {
-            let recipients = this
-                .responses
-                .user
-                .as_ref()
-                .map(|store| store.messageable_recipients(this.session_id))
-                .unwrap_or_default();
-            this.update_mention_recipients(recipients);
-            cx.notify();
-        });
+        let mentions = MentionPicker::new(&input, cx);
         let bridge_watch = watch_bridge_with(&bridge, cx, |this, cx| this.bridge_changed(cx));
         let mut queue_events = bridge.subscribe_queue();
         let queue = QueuePresentation::read(&bridge, session_id);
@@ -263,12 +236,7 @@ impl Composer {
             command_scroll: ScrollHandle::new(),
             command_search_text: String::new(),
             slash_query: None,
-            mention_dismissed: None,
-            selected_mention: 0,
-            mention_recipients: Vec::new(),
-            mention_scroll: ScrollHandle::new(),
-            _mention_input_watch: mention_input_watch,
-            _mention_sessions_watch: mention_sessions_watch,
+            mentions,
             responses: responses::ResponsesList::default(),
             attachments: Vec::new(),
             _input_subscription: input_subscription,
@@ -277,6 +245,13 @@ impl Composer {
             _bridge_watch: bridge_watch,
             _queue_watch: queue_watch,
         }
+    }
+
+    /// Supplies the store to the composer's pickers.
+    pub(in crate::chat) fn set_domains(&mut self, domains: Option<DomainServices>, cx: &mut Context<Self>) {
+        let store = domains.map(|domains| domains.store);
+        self.set_mention_store(store.clone());
+        self.set_response_store(store, cx);
     }
 
     /// Updates the context belonging to this composer's conversation.
@@ -311,13 +286,6 @@ impl Composer {
     ) {
         match event {
             InputEvent::Change => {
-                let recipients = self
-                    .responses
-                    .user
-                    .as_ref()
-                    .map(|store| store.messageable_recipients(self.session_id))
-                    .unwrap_or_default();
-                self.update_mention_recipients(recipients);
                 let value = state.read(cx).value().to_string();
                 if self
                     .restored_failed_text
@@ -588,8 +556,7 @@ impl Composer {
                 cx.stop_propagation();
             }
             "escape" if picker_key(self.mention_is_open(cx), "escape") == PickerKey::Dismiss => {
-                let state = self.input.read(cx);
-                self.mention_dismissed = Some(dismiss_mention(state.value().to_string(), state.cursor()));
+                self.dismiss_mentions(cx);
                 cx.stop_propagation();
                 cx.notify();
             }

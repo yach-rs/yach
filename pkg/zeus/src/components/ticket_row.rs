@@ -30,6 +30,8 @@ const ACTION_GAP: f32 = 8.0;
 /// An action a ticket row offers, highest rank first in declaration order.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum RowAction {
+    /// Re-runs the displayed phase's failed merge-back; offered on the full ticket page.
+    RerunMergeBack { stage: u32, destination_replaceable: bool },
     ApproveSetup,
     Approve,
     GiveDirection,
@@ -58,6 +60,7 @@ pub(crate) enum RowAction {
 impl RowAction {
     fn label(&self) -> &'static str {
         match self {
+            Self::RerunMergeBack { .. } => ticket_labels::MB_RERUN,
             Self::ApproveSetup => project_labels::SETUP_APPROVE_SETUP,
             Self::Approve => labels::APPROVE,
             Self::GiveDirection => labels::GIVE_DIRECTION,

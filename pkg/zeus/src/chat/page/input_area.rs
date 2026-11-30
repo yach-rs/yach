@@ -27,15 +27,17 @@ impl ChatPage {
     ) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let note = |text: &'static str| div().text_color(muted).child(text);
-        if let Some(error) = self.reconnect_errors.get(&id) {
+        if self.is_disconnected(id) && !self.embedded_read_only && !self.harness_driven.contains(&id) {
             return div()
                 .flex()
                 .items_center()
                 .gap_3()
-                .child(note(labels::NOT_ATTACHED))
-                .child(div().text_color(muted).child(error.to_string()))
+                .when_some(self.reconnect_errors.get(&id), |row, error| {
+                    row.child(div().text_color(muted).child(error.to_string()))
+                })
+                .child(div().flex_1())
                 .child(
-                    Button::new("chat-attach-retry")
+                    Button::new("chat-reconnect")
                         .label(labels::RECONNECT)
                         .outline()
                         .on_click(cx.listener(move |this, _, _, cx| this.reconnect(id, cx))),

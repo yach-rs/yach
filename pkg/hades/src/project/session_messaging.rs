@@ -241,21 +241,15 @@ impl SessionMessaging {
         let Some(session) = ticket.current_interactive_session() else {
             return Ok(None);
         };
-        let Some(stage) = detail.stages.as_ref().and_then(|stages| {
-            stages
-                .iter()
-                .find(|stage| stage.stage_number == ticket.current_stage)
-        }) else {
+        let Some(placement) = detail
+            .view
+            .placements
+            .iter()
+            .find(|placement| placement.stage_number == ticket.current_stage)
+        else {
             return Ok(None);
         };
-        if stage
-            .placement_machine
-            .as_ref()
-            .is_some_and(|machine| machine != local)
-        {
-            return Ok(None);
-        }
-        if Some(session) != stage.session_id {
+        if placement.machine.as_ref().is_some_and(|machine| machine != local) {
             return Ok(None);
         }
         let state =

@@ -141,7 +141,8 @@ mod tests {
                     "child": {"interactive": {"config": {"provider": "test"}}},
                     "gate": "userOpen"
                 }}},
-                "status": "running", "childFlowId": null, "executionId": null,
+                "status": "running", "childFlowId": null,
+                "executionId": "00000000-0000-0000-0000-000000000001",
                 "sessionId": session
             }]
         }))

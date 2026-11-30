@@ -5,7 +5,7 @@ use turso::transaction::Transaction;
 use uuid::Uuid;
 
 use super::actor::ReviewsActor;
-use super::types::{ReviewError, ReviewId, ReviewTaskRef, ReviewWorkbookRef, WorkbookLevel};
+use super::types::{ReviewError, ReviewFieldValue, ReviewId, ReviewTaskRef, ReviewWorkbookRef, WorkbookLevel};
 use crate::documents::{GetTicketBundleInput, TicketBundle, dispatch_get_ticket_bundle};
 use crate::project::{ListWorkbooksInput, Workbook, WorkbookLevel as ProjectWorkbookLevel, dispatch_list_workbooks};
 use crate::tasks::{GetStageTaskInput, StageTaskDetail, TaskError, TaskId, dispatch_get_stage_task};
@@ -62,6 +62,29 @@ impl ReferenceLookup for BusRpcContext {
 }
 
 impl ReviewsActor {
+    pub(super) fn gallery_ids<'a>(fields: impl Iterator<Item = &'a ReviewFieldValue>) -> HashSet<Uuid> {
+        fields.flat_map(|field| match field {
+            ReviewFieldValue::GalleryImages(ids) => ids.as_slice(),
+            _ => &[],
+        }).copied().collect()
+    }
+
+    /// Check authored image references against the verified caller's ticket before opening a writer.
+    pub(super) async fn validate_gallery_refs(
+        &self,
+        ticket_id: &TicketId,
+        ids: HashSet<Uuid>,
+    ) -> Result<(), ReviewError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let bundle = self.lookups.as_ref().ok_or(ReviewError::ChannelSend)?.bundle(ticket_id).await?;
+        if !ids.into_iter().all(|id| bundle.gallery.iter().any(|image| image.id == id)) {
+            return Err(ReviewError::FindingSchemaMismatch);
+        }
+        Ok(())
+    }
+
     async fn task_reference(&self, id: TaskId) -> Result<Option<StageTaskDetail>, ReviewError> {
         self.lookups
             .as_ref()

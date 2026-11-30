@@ -42,15 +42,6 @@ impl ReviewsActor {
         {
             return Err(ReviewError::FindingSchemaMismatch);
         }
-        for value in fields.values() {
-            if let ReviewFieldValue::GalleryImages(ids) = value
-                && !crate::documents::contains_gallery_images(tx, &review.ticket_id, ids)
-                    .await
-                    .map_err(|_| ReviewError::FindingSchemaMismatch)?
-            {
-                return Err(ReviewError::FindingSchemaMismatch);
-            }
-        }
         if !tasks.is_empty() {
             let (id, revision) = schema
                 .task_schema_id
@@ -173,7 +164,9 @@ fn valid_field(field: &ReviewField, value: Option<&ReviewFieldValue>) -> bool {
         (_, None) => !field.required,
         (ReviewFieldKind::Text, Some(ReviewFieldValue::Text(text))) => !field.required || !text.trim().is_empty(),
         (ReviewFieldKind::GalleryImages, Some(ReviewFieldValue::GalleryImages(ids))) => {
-            !ids.is_empty() && ids.len() <= 15 && ids.iter().collect::<HashSet<_>>().len() == ids.len()
+            !ids.is_empty()
+                && ids.len() <= crate::documents::GALLERY_CAPACITY
+                && ids.iter().collect::<HashSet<_>>().len() == ids.len()
         }
         (ReviewFieldKind::Severity, Some(ReviewFieldValue::Text(level))) => {
             matches!(level.as_str(), "low" | "medium" | "high" | "critical")

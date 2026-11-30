@@ -80,7 +80,9 @@ impl DocumentsActor {
             }
             DocumentsRequestPayload::FileTicketDocument { .. }
             | DocumentsRequestPayload::AddTicketGalleryImage { .. }
-            | DocumentsRequestPayload::ReadTicketGalleryImage { .. } => {
+            | DocumentsRequestPayload::ReadTicketGalleryImage { .. }
+            | DocumentsRequestPayload::ExportTicketGalleryImage { .. }
+            | DocumentsRequestPayload::ExportTicketGallery { .. } => {
                 Err(DocumentsError::StageUnresolved(UnresolvedSessionClass::Unrecorded))
             }
             DocumentsRequestPayload::AttributedFiling { payload, attribution } => {
@@ -92,6 +94,12 @@ impl DocumentsActor {
                     DocumentsRequestPayload::ReadTicketGalleryImage { image_id } => return self
                         .read_gallery_image(attribution, image_id).await
                         .map(|image| DocumentsResponse::TicketGalleryImageRead { image, content: None, data: None }),
+                    DocumentsRequestPayload::ExportTicketGalleryImage { image_id, path } => return self
+                        .export_gallery(attribution, Some(image_id), path).await
+                        .map(|paths| DocumentsResponse::TicketGalleryImagesExported { paths }),
+                    DocumentsRequestPayload::ExportTicketGallery { directory } => return self
+                        .export_gallery(attribution, None, directory).await
+                        .map(|paths| DocumentsResponse::TicketGalleryImagesExported { paths }),
                     payload => self.file_document(payload, attribution).await,
                 };
                 self.finish_filing(ticket_id, result).await

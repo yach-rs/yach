@@ -561,7 +561,7 @@ fn track_nodes(view: &TicketReadView, tooltips: bool, cx: &App) -> Vec<TrackNode
 
 /// A task's progress in the stage states every surface shares: not started is upcoming, claimed is current,
 /// submitted waits for approval, and approved or completed reads as done.
-pub(crate) fn task_mark_state(progress: TaskProgress) -> MarkState {
+pub(super) fn task_mark_state(progress: TaskProgress) -> MarkState {
     match progress {
         TaskProgress::Pending => MarkState::Upcoming,
         TaskProgress::Claimed => MarkState::Running,
@@ -577,7 +577,11 @@ pub(crate) fn task_mark_state(progress: TaskProgress) -> MarkState {
     reason = "Every task surface shares this one progress-to-role mapping"
 )]
 pub(crate) fn task_progress_color(progress: TaskProgress, cx: &App) -> gpui::Hsla {
-    task_mark_state(progress).color(cx)
+    if progress == TaskProgress::Cancelled {
+        MarkState::Warning.color(cx)
+    } else {
+        task_mark_state(progress).color(cx)
+    }
 }
 
 /// One legend entry: a mark exactly as drawn, then its label, as in the status bar's legend.

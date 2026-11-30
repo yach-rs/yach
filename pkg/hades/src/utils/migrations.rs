@@ -590,6 +590,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "ticket_workbook_gallery",
         sql: include_str!("../../../migrations/0126_ticket_workbook_gallery.sql"),
     },
+    Migration {
+        version: 127,
+        name: "merge_back_automated_session",
+        sql: include_str!("../../../migrations/0127_merge_back_automated_session.sql"),
+    },
 ];
 
 pub(crate) async fn apply_all_migrations(config_dir: &Path) -> Result<(), DatabaseError> {

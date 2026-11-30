@@ -3,6 +3,10 @@ WITH owned(session_id) AS (
     UNION
     SELECT session_id FROM ticket_interactive_sessions WHERE ticket_id = ?1
     UNION
+    SELECT session_id FROM ticket_merge_back WHERE ticket_id = ?1 AND session_id IS NOT NULL
+    UNION
+    SELECT automated_session_id FROM ticket_merge_back WHERE ticket_id = ?1 AND automated_session_id IS NOT NULL
+    UNION
     SELECT session_id FROM ticket_interrupted_runs WHERE ticket_id = ?1 AND session_id IS NOT NULL
     UNION
     SELECT d.discuss_session_id FROM delegated_sessions AS d

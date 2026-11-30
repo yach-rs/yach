@@ -21,14 +21,17 @@ use super::workspace::{
 /// Executes a merge-back operation outside the Project mailbox.
 pub(super) async fn run_merge_back(
     root: std::path::PathBuf,
-    parent: Option<std::path::PathBuf>,
-    settings: jj_lib::settings::UserSettings,
     payload: ProjectRequestPayload,
 ) -> Result<ProjectResponse, ProjectError> {
     let checked_out = if matches!(&payload, ProjectRequestPayload::PrepareMergeBackWorktree { .. }) {
         checked_out_branch(root.clone()).await?
     } else {
         None
+    };
+    let clean = if matches!(&payload, ProjectRequestPayload::PrepareMergeBackWorktree { .. }) {
+        matches!(super::workspace::read_dirty_count(root.clone()).await?, super::workspace::ProjectDirtyCount::Available { files: 0 })
+    } else {
+        false
     };
     tokio::task::spawn_blocking(move || {
         let root = std::fs::canonicalize(&root).map_err(|source| WorkspaceError::WorkspaceIo {
@@ -46,12 +49,10 @@ pub(super) async fn run_merge_back(
                 destination_override,
                 recorded_takeoff_branch,
             } => {
-                let parent = parent.ok_or(WorkspaceError::LandingHandoffUnavailable)?;
                 merge_back::prepare(
                     &root,
-                    &parent,
                     checked_out,
-                    &settings,
+                    clean,
                     PrepareMergeBackWorktreeInput {
                         project_id,
                         ticket_id,

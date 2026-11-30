@@ -432,7 +432,7 @@ impl ChatPage {
             .as_ref()
             .and_then(|domains| domains.store.tickets());
         if let Some(Ok(tickets)) = tickets {
-            self.session_links = super::header::session_links(tickets.into_iter().map(|ticket| ticket.view).collect());
+            self.session_links = super::header::session_links(tickets);
             self.refresh_composer_contexts(cx);
         }
     }

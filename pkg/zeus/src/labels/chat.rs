@@ -94,6 +94,7 @@ pub(crate) fn subagents_working(count: usize) -> String {
 pub(crate) const MOMENT_DISMISS: &str = "Dismiss";
 pub(crate) const MOMENT_CLOSE_TAB: &str = "Close tab";
 pub(crate) const MOMENT_STEP_GATE: &str = "Opening the gate";
+pub(crate) const MOMENT_STEP_RETURN: &str = "Returning to branch";
 pub(crate) const MOMENT_STEP_PHASE: &str = "Starting the phase";
 pub(crate) const MOMENT_STEP_SESSION: &str = "Starting the session";
 pub(crate) const MOMENT_LAUNCH_FAILED: &str = "The next phase couldn’t start.";

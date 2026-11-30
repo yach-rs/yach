@@ -423,28 +423,6 @@ fn workspace_editor(editor: &Entity<EditorState>, disabled: bool, cx: &App) -> E
         .disabled(disabled)
 }
 
-fn section_disclosure(id: &'static str, title: &'static str, open: bool) -> Button {
-    Button::new(id)
-        .ghost()
-        .w_full()
-        .px_0()
-        .accessibility_label(title)
-        .child(
-            layout::section_title(
-                title,
-                Some(
-                    Icon::new(if open {
-                        IconName::ChevronDown
-                    } else {
-                        IconName::ChevronRight
-                    })
-                    .small(),
-                ),
-            )
-            .w_full(),
-        )
-}
-
 fn gate_label(gate: &GatePolicySelection) -> &'static str {
     match gate {
         GatePolicySelection::UserOpen => labels::STAGES_GATE_USER,

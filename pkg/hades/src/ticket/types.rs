@@ -394,6 +394,7 @@ pub(super) enum MergeBackCleanupStatus {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum MergeBackRefusal {
+    CheckoutDirty,
     ResultMissing,
     ResultInvalid,
     StaleAttempt,
@@ -411,6 +412,7 @@ pub(super) enum MergeBackRefusal {
 impl MergeBackRefusal {
     pub(super) fn key(self) -> &'static str {
         match self {
+            Self::CheckoutDirty => "checkout_dirty",
             Self::ResultMissing => "result_missing",
             Self::ResultInvalid => "result_invalid",
             Self::StaleAttempt => "stale_attempt",
@@ -428,6 +430,7 @@ impl MergeBackRefusal {
 
     pub(super) fn from_db_str(value: &str) -> Self {
         match value {
+            "checkout_dirty" => Self::CheckoutDirty,
             "result_missing" => Self::ResultMissing,
             "result_invalid" => Self::ResultInvalid,
             "stale_attempt" => Self::StaleAttempt,
@@ -445,6 +448,7 @@ impl MergeBackRefusal {
 
     pub(super) fn display(self) -> &'static str {
         match self {
+            Self::CheckoutDirty => ticket_labels::MERGE_BACK_CHECKOUT_DIRTY,
             Self::ResultMissing => ticket_labels::RESULT_MISSING,
             Self::ResultInvalid => ticket_labels::RESULT_INVALID,
             Self::StaleAttempt => ticket_labels::STALE_ATTEMPT,
@@ -494,6 +498,7 @@ pub(super) struct MergeBackRecord {
     pub(super) session_id: Option<corv::DiscussSessionId>,
     #[serde(default)]
     pub(super) session_failed: bool,
+    pub(super) automated_session_id: Option<corv::DiscussSessionId>,
     pub(super) cleanup_status: MergeBackCleanupStatus,
 }
 
@@ -870,7 +875,11 @@ impl Ticket {
 
     /// `project | ticket | step` for a session working on one of this ticket's stages.
     pub(crate) fn stage_session_name(&self, project_name: &str, stage_number: u32) -> String {
-        [project_name, &self.title, &self.step_name(stage_number)].join(" | ")
+        self.session_name(project_name, &self.step_name(stage_number))
+    }
+
+    pub(super) fn session_name(&self, project_name: &str, step: &str) -> String {
+        [project_name, &self.title, step].join(" | ")
     }
 
     /// True when the active ticket's current stage is waiting for the user to approve workspace setup.

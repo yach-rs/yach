@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use aves::bus::BusRpcContext;
 use aves::flow::{
@@ -21,17 +22,19 @@ use uuid::Uuid;
 
 use super::actor::{Actor, shape_error};
 use super::capabilities::{CapabilityStore, CapabilitySubject};
+use super::messages::TicketBroadcast;
 use super::queries;
 use super::session_tooling::compose;
-use super::types::{InteractiveConfig, MergeBackRecord, MergeBackState, StageIdentity, TicketError, TicketId};
+use super::types::{InteractiveConfig, MergeBackRecord, MergeBackState, SequenceDefinition, StageIdentity, TicketError, TicketId};
 use crate::labels::ticket as labels;
-use crate::project::WriteMergeBackResultInput;
+use crate::project::{VerifyMergeBackResultInput, WriteMergeBackResultInput};
 use crate::utils::database::open_local_db;
 
 struct Services {
     data_dir: PathBuf,
     context: BusRpcContext,
     discuss: ServiceReader<dyn DiscussStreamingService>,
+    broadcasts: tokio::sync::mpsc::Sender<TicketBroadcast>,
     start: tokio::sync::Mutex<()>,
 }
 
@@ -42,6 +45,8 @@ pub(super) struct RecoverySessionConfig {
     pub(super) interactive: InteractiveConfig,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) config_overrides: BTreeMap<String, String>,
+    #[serde(default)]
+    pub(super) automated: bool,
 }
 
 fn owner(context: &NodeLifecycleContext) -> Result<&Services, NodeLifecycleDispatchError> {
@@ -95,29 +100,23 @@ async fn seed_session(
     text: String,
     overrides: &BTreeMap<String, String>,
 ) -> Result<(), NodeLifecycleDispatchError> {
-    let loaded = dispatch_load_session(
-        &services.context,
-        LoadSessionInput {
-            discuss_session_id: session_id,
-            page: None,
-        },
-    )
-    .await
-    .map_err(dispatch_error)?;
-    if loaded
-        .turns
-        .iter()
-        .map(|turn| turn.position)
-        .min()
-        .is_some_and(|position| position > 0)
-    {
-        return Err(dispatch_error(TicketError::LaunchAmbiguous));
-    }
-    for turn in loaded.turns.iter().filter(|turn| turn.role == "user") {
-        let value: serde_json::Value = serde_json::from_str(&turn.content_json).map_err(dispatch_error)?;
-        if value.get("text").and_then(serde_json::Value::as_str) == Some(text.as_str()) {
-            return Ok(());
+    let started = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let loaded = dispatch_load_session(
+                &services.context,
+                LoadSessionInput { discuss_session_id: session_id, page: None },
+            ).await?;
+            if loaded.session.active_turn || !loaded.turns.is_empty() {
+                return Ok::<_, corv::DiscussError>(true);
+            }
+            if loaded.session.acp_session_id.is_some() {
+                return Ok(false);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
+    }).await.map_err(dispatch_error)?.map_err(dispatch_error)?;
+    if started {
+        return Ok(());
     }
     // A live modes request is handled only after the worker finishes ACP setup.
     if !overrides.is_empty() {
@@ -165,6 +164,7 @@ pub(super) fn registration(
     data_dir: PathBuf,
     context: BusRpcContext,
     discuss: ServiceReader<dyn DiscussStreamingService>,
+    broadcasts: tokio::sync::mpsc::Sender<TicketBroadcast>,
 ) -> NodeKindRegistration {
     NodeKindRegistration::typed::<RecoverySessionConfig, _, _, _, _, _, _, _>(
         NodeKindDescriptor {
@@ -185,18 +185,39 @@ pub(super) fn registration(
             let RecoverySessionConfig {
                 interactive: config,
                 config_overrides,
+                automated,
             } = config;
             let services = owner(&context)?;
             let _guard = services.start.lock().await;
             let (record, attempt) = record(services, &context).await.map_err(dispatch_error)?;
-            let text = serde_json::to_string(&context.inputs.as_value()).map_err(dispatch_error)?;
-            if let Some(session_id) = record.session_id {
-                seed_session(services, session_id, text, &config_overrides).await?;
-                return Ok(NodeLifecycleResult::Running);
-            }
             let ticket = super::shape::read_ticket(&services.data_dir, &record.ticket_id, &Default::default())
                 .await
                 .map_err(dispatch_error)?;
+            let prompt = ticket.entries.iter().find_map(|entry| match &entry.definition {
+                SequenceDefinition::Stage { stage } if entry.stage_number == record.stage_number => {
+                    stage.merge_back.as_ref().map(|config| config.prompt.as_str())
+                }
+                _ => None,
+            }).ok_or_else(|| dispatch_error(TicketError::StageNumberInvalid))?;
+            let inputs = serde_json::to_string(&context.inputs.as_value()).map_err(dispatch_error)?;
+            let text = [
+                if automated { labels::MERGE_BACK_AUTOMATED_PROMPT } else { labels::MERGE_BACK_INTERACTIVE_PROMPT },
+                prompt,
+                labels::MERGE_BACK_PRESERVE_PROMPT,
+                &inputs,
+            ].join("\n\n");
+            if let Some(session_id) = if automated { record.automated_session_id } else { record.session_id } {
+                seed_session(services, session_id, text, &config_overrides).await?;
+                return Ok(NodeLifecycleResult::Running);
+            }
+            let project_name = super::interactive_node::project_name(&services.context, &ticket.project_id.0)
+                .await
+                .map_err(dispatch_error)?;
+            let session_name = ticket.session_name(&project_name, if automated {
+                labels::MERGE_BACK_AUTOMATED_SESSION
+            } else {
+                labels::MERGE_BACK_RECOVERY_SESSION
+            });
             let store = CapabilityStore {
                 config_dir: services.data_dir.clone(),
                 bus_requests: services.context.clone(),
@@ -228,14 +249,14 @@ pub(super) fn registration(
                 jwt,
                 &sender,
                 NewSessionInput {
-                    requires_mcp_isolation: false,
+                    requires_mcp_isolation: true,
                     launch_config,
                     discuss_session_id: session_id,
                     agent_key: config.provider,
-                    session_name: None,
+                    session_name: Some(session_name),
                     setup: Some(setup),
                     session_cwd: Some(context.execution_root.clone()),
-                    application_mcp_enabled: None,
+                    application_mcp_enabled: Some(true),
                 },
             )
             .await
@@ -244,18 +265,32 @@ pub(super) fn registration(
                 .await
                 .map_err(dispatch_error)?;
             let conn = connect_database(&db).await.map_err(dispatch_error)?;
-            if !queries::record_merge_back_session(&conn, &record.ticket_id, record.stage_number, attempt, session_id)
+            if !queries::record_merge_back_session(&conn, &record.ticket_id, record.stage_number, attempt, session_id, automated)
                 .await
                 .map_err(dispatch_error)?
             {
                 return Err(dispatch_error(TicketError::LaunchAmbiguous));
             }
+            let _ = services.broadcasts.send(TicketBroadcast::TicketChanged { ticket_id: record.ticket_id }).await;
             seed_session(services, session_id, text, &config_overrides).await?;
             Ok(NodeLifecycleResult::Running)
         },
         |context: NodeLifecycleContext, config: RecoverySessionConfig| async move {
             let services = owner(&context)?;
             let (record, attempt) = record(services, &context).await.map_err(dispatch_error)?;
+            if config.automated {
+                let session_id = record.automated_session_id.ok_or_else(|| dispatch_error(TicketError::NotFound))?;
+                let loaded = dispatch_load_session(&services.context, LoadSessionInput {
+                    discuss_session_id: session_id, page: None,
+                }).await.map_err(dispatch_error)?;
+                if !loaded.session.active_turn && loaded.turns.iter().any(|turn| turn.role == "user") {
+                    return Ok(NodeLifecycleResult::Succeeded {
+                        outputs: BoundOutputs::default(),
+                        state: serde_json::Value::Null,
+                    });
+                }
+                return Ok(NodeLifecycleResult::Running);
+            }
             if record.session_failed {
                 return Ok(NodeLifecycleResult::Failed {
                     message: labels::SESSION_FAILED.to_owned(),
@@ -292,7 +327,7 @@ pub(super) fn registration(
             }
             Ok(NodeLifecycleResult::Running)
         },
-        |context: NodeLifecycleContext, _config| async move {
+        |context: NodeLifecycleContext, config: RecoverySessionConfig| async move {
             let services = owner(&context)?;
             let db = open_local_db(&services.data_dir)
                 .await
@@ -306,7 +341,8 @@ pub(super) fn registration(
             .await
             .map_err(dispatch_error)?
             .ok_or_else(|| dispatch_error(TicketError::NotFound))?;
-            if let (Some(session_id), Some(discuss)) = (record.session_id, services.discuss.get()) {
+            let session = if config.automated { record.automated_session_id } else { record.session_id };
+            if let (Some(session_id), Some(discuss)) = (session, services.discuss.get()) {
                 discuss
                     .cancel_session(CancelSessionInput {
                         discuss_session_id: session_id,
@@ -323,6 +359,7 @@ pub(super) fn registration(
             data_dir,
             context,
             discuss,
+            broadcasts,
             start: tokio::sync::Mutex::new(()),
         })),
         WorkspacePreparation::new(),
@@ -359,18 +396,28 @@ impl Actor {
         }
         let ticket = self.get_ticket(&ticket_id).await?;
         let project = self.project.get().ok_or(TicketError::ProjectNotFound)?;
+        let worktree_id = record.worktree_id.ok_or(TicketError::LaunchAmbiguous)?;
+        let managed_parent = record.managed_parent.ok_or(TicketError::LaunchAmbiguous)?;
         project
             .write_merge_back_result(WriteMergeBackResultInput {
-                project_id: ticket.project_id.0,
+                project_id: ticket.project_id.0.clone(),
                 ticket_id: ticket_id.0.clone(),
                 stage_number,
                 attempt_id,
-                worktree_id: record.worktree_id.ok_or(TicketError::LaunchAmbiguous)?,
-                managed_parent: record.managed_parent.ok_or(TicketError::LaunchAmbiguous)?,
+                worktree_id,
+                managed_parent: managed_parent.clone(),
                 commit: returned_commit.clone(),
             })
             .await
             .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?;
+        project.verify_merge_back_result(VerifyMergeBackResultInput {
+            project_id: ticket.project_id.0,
+            ticket_id: ticket_id.0.clone(),
+            stage_number,
+            attempt_id,
+            worktree_id,
+            managed_parent,
+        }).await.map_err(|error| TicketError::ProjectValidation(Box::new(error)))?;
         if !queries::resolve_merge_back_session(&conn, &ticket_id, stage_number, attempt_id, &returned_commit).await? {
             return Err(TicketError::LaunchAmbiguous);
         }

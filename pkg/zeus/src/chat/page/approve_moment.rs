@@ -12,7 +12,10 @@ use gpui::{
 };
 use gpui_kit::component::{ActiveTheme as _, button::ButtonVariants as _};
 
-use hades::ticket::{ChildSource, EntryStatus, InteractiveSessionState, SequenceDefinition, TicketId, TicketReadView};
+use hades::ticket::{
+    ChildSource, EntryStatus, InteractiveSessionState, MergeBackState, SequenceDefinition, TicketId, TicketReadView,
+    TicketStageDetail, TicketState,
+};
 use hades::user::BillScene;
 
 use super::ChatPage;
@@ -128,7 +131,10 @@ impl ChatPage {
             sessions_requested: false,
             _settle: None,
         };
-        let target = if next >= view.ticket.entries.len() {
+        let approved = &view.ticket.entries[approved];
+        let returns_to_branch = matches!(&approved.definition, SequenceDefinition::Stage { stage }
+            if stage.merge_back.as_ref().is_some_and(|config| config.enabled) && !approved.definition.user_workspace());
+        let target = if next >= view.ticket.entries.len() && !returns_to_branch {
             moment.celebration = Some(Celebration::Done {
                 ticket: view.ticket.title.clone(),
                 phases: view.ticket.entries.len(),
@@ -154,6 +160,43 @@ impl ChatPage {
         let Some(view) = self.moment_ticket(&ticket) else {
             return;
         };
+        if let Some(facts) = self.moment_merge_back(moment) {
+            if facts.merge_back_state == Some(MergeBackState::FailedPreserved) {
+                let why = facts.merge_back_refusal_reason.as_deref().unwrap_or(crate::labels::ticket::MB_FAILED);
+                if let Some(moment) = self.approve_moment.as_mut() {
+                    moment.failure = Some(why.to_owned());
+                }
+                cx.notify();
+                return;
+            }
+            if facts.merge_back_state == Some(MergeBackState::Running)
+                && let Some(session) = facts.merge_back_session_id
+            {
+                if let Some(info) = self.session_info(session).cloned() {
+                    if let Some(moment) = self.approve_moment.as_mut() {
+                        moment.next_session = Some(session);
+                    }
+                    self.open_tab(session, cx);
+                    self.select_session(info, cx);
+                    self.slide_to(Layer::Chat(session), cx);
+                } else if let Some(moment) = self.approve_moment.as_mut()
+                    && !std::mem::replace(&mut moment.sessions_requested, true)
+                {
+                    self.load_sessions(cx);
+                }
+                return;
+            }
+        }
+        if moment.next >= view.ticket.entries.len() && matches!(view.ticket.state, TicketState::Closed { .. }) {
+            if let Some(moment) = self.approve_moment.as_mut() {
+                moment.celebration = Some(Celebration::Done {
+                    ticket: view.ticket.title,
+                    phases: view.ticket.entries.len(),
+                });
+            }
+            self.slide_to(Layer::Celebrate, cx);
+            return;
+        }
         let Some(progress) = self.moment_progress(&view) else {
             return;
         };
@@ -196,6 +239,14 @@ impl ChatPage {
             }
             cx.notify();
         }
+    }
+
+    fn moment_merge_back(&self, moment: &ApproveMoment) -> Option<TicketStageDetail> {
+        let stored = self.workshop_domains.as_ref()?.store.ticket(&moment.ticket)?;
+        let approved = stored.view.ticket.entries.get(moment.next.checked_sub(1)?)?;
+        stored.detail.as_ref()?.stages.as_ref()?.iter().find(|facts| {
+            facts.stage_number == approved.stage_number && facts.merge_back_fenced
+        }).cloned()
     }
 
     fn moment_progress(&self, view: &TicketReadView) -> Option<Progress> {
@@ -369,9 +420,10 @@ impl ChatPage {
                 .as_ref()
                 .is_some_and(|progress| progress.ready.is_some()),
         ];
+        let returning = self.moment_merge_back(moment).is_some() || progress.is_none();
         let labels_in_order = [
             labels::MOMENT_STEP_GATE,
-            labels::MOMENT_STEP_PHASE,
+            if returning { labels::MOMENT_STEP_RETURN } else { labels::MOMENT_STEP_PHASE },
             labels::MOMENT_STEP_SESSION,
         ];
         let count = if chat { 3 } else { 2 };
@@ -400,7 +452,7 @@ impl ChatPage {
             .child(labels::moment_step_line(labels_in_order[current.min(count - 1)]))
             .into_any_element();
         let failure = failure.map(|why| StepFailure {
-            what: labels::MOMENT_LAUNCH_FAILED.into(),
+            what: if returning { crate::labels::ticket::MB_FAILED } else { labels::MOMENT_LAUNCH_FAILED }.into(),
             why: why.into(),
             action: Button::new("chat-moment-failed-dismiss")
                 .outline()
@@ -410,7 +462,11 @@ impl ChatPage {
         });
         step_screen(
             px(160.0),
-            labels::moment_getting_ready(&name).into(),
+            if returning {
+                labels::MOMENT_STEP_RETURN.into()
+            } else {
+                labels::moment_getting_ready(&name).into()
+            },
             line,
             failure,
             &steps,

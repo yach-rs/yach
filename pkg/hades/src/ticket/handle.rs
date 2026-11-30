@@ -68,6 +68,7 @@ pub(super) async fn new(
         config_dir.clone(),
         bus_context.clone(),
         readers.discuss.clone(),
+        broadcasts.clone(),
     ));
     tokio::spawn(super::build_attribution::forward(
         channels.requests_rx,

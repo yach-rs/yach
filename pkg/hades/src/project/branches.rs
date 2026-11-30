@@ -137,7 +137,7 @@ fn open(root: &Path) -> Result<gix::Repository, ProjectError> {
 
 /// Writes the branch's tree over the clean working tree, removes files the branch doesn't track, writes the
 /// index, then points HEAD at the branch.
-fn check_out(root: &Path, name: FullName, branch: &str) -> Result<(), ProjectError> {
+pub(super) fn check_out(root: &Path, name: FullName, branch: &str) -> Result<(), ProjectError> {
     let repo = open(root)?;
     let tip = repo
         .try_find_reference(name.as_ref())

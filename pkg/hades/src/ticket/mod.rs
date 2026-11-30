@@ -104,7 +104,7 @@ pub use messages::{
 };
 pub use read_model::{
     CurrentFactKind, GateReadView, ReconciliationStatus, ReviewPurpose, ReviewStatus, StagePlacementView, TicketDetail,
-    TicketReadView,
+    TicketReadView, TicketStageDetail,
 };
 pub use record_levels::RecordDisplayLevel;
 pub use session::{SessionDriver, SessionStageResolution};

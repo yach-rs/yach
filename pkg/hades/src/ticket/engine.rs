@@ -124,6 +124,7 @@ pub(super) trait StageEffects: Send + Sync {
     async fn merge_back_terminal(
         &self,
         _config_dir: &Path,
+        _context: &BusRpcContext,
         _ticket: &Ticket,
         _flow: FlowId,
         _execution: FlowExecutionId,
@@ -202,11 +203,12 @@ impl StageEffects for SudoEffects<'_> {
     async fn merge_back_terminal(
         &self,
         config_dir: &Path,
+        context: &BusRpcContext,
         ticket: &Ticket,
         flow: FlowId,
         execution: FlowExecutionId,
     ) -> Result<bool, TicketError> {
-        super::merge_back_terminal::handle_terminal(config_dir, self.project, ticket, flow, execution).await
+        super::merge_back_terminal::handle_terminal(config_dir, context, self.project, ticket, flow, execution).await
     }
     async fn launch_merge_back(
         &self,
@@ -371,7 +373,7 @@ pub(super) async fn process(
         execution_id,
     } = run;
     if effects
-        .merge_back_terminal(config_dir, &ticket, flow_id, execution_id)
+        .merge_back_terminal(config_dir, context, &ticket, flow_id, execution_id)
         .await?
     {
         let _ = broadcasts

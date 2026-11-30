@@ -21,7 +21,7 @@ use super::{
     session_title,
 };
 use hades::ticket::{Ticket, TicketReadView};
-use hermes::SessionSnapshot;
+use hermes::{SessionSnapshot, StoredTicket};
 use {
     crate::application::theme::ticket_heading, crate::chat::view_model::ProblemKind, crate::components::Button,
     crate::labels::chat as labels,
@@ -77,26 +77,26 @@ impl SessionLink {
 }
 
 /// Maps phase sessions to their project and ticket.
-pub(super) fn session_links(views: Vec<TicketReadView>) -> HashMap<DiscussSessionId, SessionLink> {
+pub(super) fn session_links(tickets: Vec<StoredTicket>) -> HashMap<DiscussSessionId, SessionLink> {
     let mut links = HashMap::new();
-    for view in views {
+    for ticket in tickets {
+        let view = ticket.view;
         let label = labels::session_link(&view.project_name, &view.ticket.title);
-        for (entry, session) in view
-            .ticket
-            .entries
-            .iter()
-            .enumerate()
-            .filter_map(|(index, entry)| entry.session_id.map(|session| (index, session)))
-        {
-            links.insert(
-                session,
-                SessionLink {
+        for (index, entry) in view.ticket.entries.iter().enumerate() {
+            let recovery = ticket.detail.as_ref().and_then(|detail| detail.stages.as_ref())
+                .and_then(|stages| stages.iter().find(|facts| facts.stage_number == entry.stage_number));
+            for session in [
+                entry.session_id,
+                recovery.and_then(|facts| facts.merge_back_session_id),
+                recovery.and_then(|facts| facts.merge_back_automated_session_id),
+            ].into_iter().flatten() {
+                links.insert(session, SessionLink {
                     label: label.clone(),
                     project_name: view.project_name.clone(),
                     view: view.clone(),
-                    entry: Some(entry),
-                },
-            );
+                    entry: Some(index),
+                });
+            }
         }
     }
     links

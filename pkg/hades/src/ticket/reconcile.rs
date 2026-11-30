@@ -116,6 +116,7 @@ where
                     if let (Some(flow), Some(execution)) = (record.flow_id, record.execution_id) {
                         super::merge_back_terminal::handle_terminal(
                             config_dir,
+                            context,
                             project.as_ref(),
                             &ticket,
                             flow,

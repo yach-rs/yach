@@ -5138,26 +5138,14 @@ impl Actor {
                     .load_project(&project_id)
                     .await?
                     .ok_or(ProjectError::NotFound)?;
-                let root = project.local_root()?.to_path_buf();
-                let parent = if matches!(&request.payload, ProjectRequestPayload::PrepareMergeBackWorktree { .. }) {
-                    Some(
-                        self.workspace_hook
-                            .as_ref()
-                            .ok_or(WorkspaceError::LandingHandoffUnavailable)?
-                            .managed_parent()?,
-                    )
-                } else {
-                    None
-                };
-                Ok::<_, ProjectError>((root, parent))
+                Ok::<_, ProjectError>(project.local_root()?.to_path_buf())
             }
             .await;
             match prepared {
-                Ok((root, parent)) => {
-                    let settings = self.settings.clone();
+                Ok(root) => {
                     reads.spawn(async move {
                         let result =
-                            super::workspace_ops::run_merge_back(root, parent, settings, request.payload).await;
+                            super::workspace_ops::run_merge_back(root, request.payload).await;
                         let _ = request.reply_to.send(result);
                     });
                 }

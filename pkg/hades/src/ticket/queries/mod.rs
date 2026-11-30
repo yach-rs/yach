@@ -167,6 +167,10 @@ fn decode_merge_back(row: &Row, ticket: &TicketId, stage: u32) -> Result<MergeBa
             .map(|value| value.parse().map_err(|_| TicketError::LaunchAmbiguous))
             .transpose()?,
         session_failed: row.get::<i64>(19)? != 0,
+        automated_session_id: row
+            .get::<Option<String>>(20)?
+            .map(|value| value.parse().map_err(|_| TicketError::LaunchAmbiguous))
+            .transpose()?,
     })
 }
 
@@ -194,6 +198,7 @@ pub(super) async fn record_merge_back_session(
     stage: u32,
     attempt: Uuid,
     session: corv::DiscussSessionId,
+    automated: bool,
 ) -> Result<bool, TicketError> {
     Ok(conn
         .execute(
@@ -203,6 +208,7 @@ pub(super) async fn record_merge_back_session(
                 i64::from(stage),
                 attempt.to_string(),
                 session.to_string(),
+                i64::from(automated),
             ),
         )
         .await?

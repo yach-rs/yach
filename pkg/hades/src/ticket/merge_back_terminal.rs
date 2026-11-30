@@ -2,8 +2,10 @@
 
 use std::path::Path;
 
+use aves::bus::BusRpcContext;
 use aves::flow::{FlowExecutionId, FlowExecutionStatus, FlowId};
 use aves::utils::database::connect_database;
+use corv::{DiscussError, RemoveSessionInput, dispatch_remove_session};
 
 use crate::project::{
     CleanupMergeBackInput, ProjectError, ProjectSudoService, VerifyMergeBackResultInput, WorkspaceError,
@@ -21,6 +23,7 @@ use super::types::{
 /// Process the exact recorded execution, or return false if it belongs to another flow.
 pub(super) async fn handle_terminal(
     data_dir: &Path,
+    context: &BusRpcContext,
     project: &dyn ProjectSudoService,
     ticket: &Ticket,
     flow: FlowId,
@@ -177,6 +180,12 @@ pub(super) async fn handle_terminal(
             .ok_or(TicketError::LaunchAmbiguous)?;
     }
     if record.state == MergeBackState::Verified {
+        for session_id in [record.automated_session_id, record.session_id].into_iter().flatten() {
+            match dispatch_remove_session(context, RemoveSessionInput { discuss_session_id: session_id }).await {
+                Ok(_) | Err(DiscussError::SessionNotFound { .. }) => {}
+                Err(error) => return Err(super::actor::shape_error(error)),
+            }
+        }
         let cleanup = project
             .cleanup_merge_back(CleanupMergeBackInput {
                 project_id: ticket.project_id.0.clone(),

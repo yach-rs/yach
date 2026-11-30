@@ -4,7 +4,7 @@ use std::path::Path;
 
 use aves::bus::BusRpcContext;
 use aves::flow::{
-    AgentNodeConfig, BlackboardBinding, CreateFlowInput, FlowDefinition, FlowError, FlowExecutionId, FlowId,
+    BlackboardBinding, CreateFlowInput, FlowDefinition, FlowError, FlowExecutionId, FlowId,
     GetFlowInput, GraphNode, RuntimeConstraints, dispatch_create_flow, dispatch_get_flow,
 };
 use aves::utils::database::connect_database;
@@ -21,11 +21,11 @@ use crate::project::{
 use crate::utils::database::open_local_db;
 
 use super::capabilities::CapabilitySubject;
-use super::compose::{agent_child_definition, single_node};
+use super::compose::single_node;
 use super::queries::{self, MergeBackPreparation};
 use super::storage_error::TicketStorageError;
 use super::types::{
-    AgentConfig, ChildSource, InteractiveConfig, MergeBackConfig, MergeBackRefusal, MergeBackState, SequenceDefinition,
+    ChildSource, InteractiveConfig, MergeBackConfig, MergeBackRefusal, MergeBackState, SequenceDefinition,
     StageIdentity, Ticket, TicketError, TicketState,
 };
 
@@ -103,7 +103,7 @@ pub(super) async fn recover_merge_back(
                 worktree_id: record.worktree_id.ok_or(TicketError::LaunchAmbiguous)?,
                 managed_parent: record.managed_parent.clone(),
                 destination_override: if record.destination_pinned {
-                    None
+                    record.destination.clone()
                 } else {
                     approval.and_then(|a| a.destination_override)
                 },
@@ -113,7 +113,12 @@ pub(super) async fn recover_merge_back(
         let prepared = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {
-                if matches!(&error, ProjectError::Workspace(source) if matches!(source.as_ref(), WorkspaceError::MergeBackOverrideMissing))
+                let refusal = match &error {
+                    ProjectError::BranchDirty => Some(MergeBackRefusal::CheckoutDirty),
+                    ProjectError::Workspace(source) if matches!(source.as_ref(), WorkspaceError::MergeBackOverrideMissing) => Some(MergeBackRefusal::OverrideMissing),
+                    _ => None,
+                };
+                if let Some(refusal) = refusal
                     && !queries::transition_merge_back(
                         &mut conn,
                         &ticket.id,
@@ -123,7 +128,7 @@ pub(super) async fn recover_merge_back(
                         MergeBackState::FailedPreserved,
                         queries::TransitionEvidence {
                             evidence: None,
-                            refusal: Some(MergeBackRefusal::OverrideMissing),
+                            refusal: Some(refusal),
                         },
                     )
                     .await?
@@ -204,12 +209,21 @@ pub(super) async fn recover_merge_back(
             let values = json!({"stage_identity": stage, "attempt_id": record.attempt_id,
             "phase_ref": (["yach/", ticket.id.0.as_str(), "/", &stage.stage_number.to_string()].concat()),
             "destination_branch": record.destination, "destination_tip": record.destination_tip, "worktree_path": path});
-            let mut flow = compose_merge_back(flow_id, &config, path, values)?;
-            let store = super::capabilities::CapabilityStore {
-                config_dir: data_dir.to_path_buf(),
-                bus_requests: context.clone(),
-            };
-            super::compose::configure_graph_agents(&store, &ticket.project_id.0, flow_id, &mut flow.graph).await?;
+            let project_name = super::interactive_node::project_name(context, &ticket.project_id.0).await?;
+            let phase_subject = current.entries.iter().find_map(|entry| match &entry.definition {
+                SequenceDefinition::Stage { stage: definition } if entry.stage_number == stage.stage_number => {
+                    match &definition.child {
+                        ChildSource::Interactive { config: phase } if phase.provider == config.provider => phase.subject.clone(),
+                        ChildSource::Agent { config: phase } if phase.provider == config.provider && !phase.agent.is_empty() => {
+                            Some(CapabilitySubject::Agent(phase.agent.clone()))
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            });
+            let mut flow = compose_merge_back(flow_id, &config, path, values, phase_subject)?;
+            flow.name = ticket.session_name(&project_name, crate::labels::ticket::MERGE_BACK_RECOVERY_SESSION);
             let root =
                 HandedOverProjectRoot::new(path).map_err(|e| TicketError::ProjectValidation(Box::new(e.into())))?;
             project
@@ -261,6 +275,7 @@ pub(super) fn compose_merge_back(
     config: &MergeBackConfig,
     worktree: &Path,
     context: Value,
+    phase_subject: Option<CapabilitySubject>,
 ) -> Result<FlowDefinition, TicketError> {
     let cwd = worktree.to_str().ok_or(TicketError::LaunchAmbiguous)?;
     let shell = json!({
@@ -273,21 +288,7 @@ pub(super) fn compose_merge_back(
             .graph
             .root
     };
-    let mut flow = agent_child_definition(
-        flow_id,
-        &AgentConfig {
-            provider: config.provider.clone(),
-            agent: config.agent.clone(),
-            prompt: config.prompt.clone(),
-            max_turns: None,
-            max_tool_calls: None,
-            timeout_seconds: None,
-            max_ticks: None,
-            max_duration_ms: None,
-            sluice_mcp_enabled: false,
-        },
-        "merge-back",
-    )?;
+    let mut flow = single_node(flow_id, "ShellNode", shell.clone(), RuntimeConstraints::default(), false);
     let defaults = context.as_object().ok_or(TicketError::LaunchAmbiguous)?;
     let bindings: Vec<_> = defaults
         .keys()
@@ -296,45 +297,40 @@ pub(super) fn compose_merge_back(
             key: key.clone(),
         })
         .collect();
-    if let GraphNode::Leaf { node } = &mut flow.graph.root {
-        node.inputs = bindings.clone();
-        let mut agent: AgentNodeConfig = serde_json::from_value(node.configuration.clone())?;
-        agent.config_overrides.clone_from(&config.config_overrides);
-        node.configuration = serde_json::to_value(agent)?;
-    } else {
-        return Err(TicketError::LaunchAmbiguous);
-    }
-    let agent = flow.graph.root;
     let interactive = InteractiveConfig {
         provider: config.provider.clone(),
-        subject: (!config.agent.is_empty()).then(|| {
+        subject: if config.agent.is_empty() { phase_subject } else { Some({
             if config.team_leader {
                 CapabilitySubject::Team(config.agent.clone())
             } else {
                 CapabilitySubject::Agent(config.agent.clone())
             }
-        }),
+        }) },
         tooling: Default::default(),
         response_id: None,
     };
-    let mut session = leaf(
-        "YachMergeBackSession",
-        serde_json::to_value(super::merge_back_node::RecoverySessionConfig {
-            interactive,
-            config_overrides: config.config_overrides.clone(),
-        })?,
-    );
-    if let GraphNode::Leaf { node } = &mut session {
-        node.inputs = bindings;
-    }
+    let recovery = |automated| -> Result<GraphNode, TicketError> {
+        let mut session = leaf(
+            "YachMergeBackSession",
+            serde_json::to_value(super::merge_back_node::RecoverySessionConfig {
+                interactive: interactive.clone(),
+                config_overrides: config.config_overrides.clone(),
+                automated,
+            })?,
+        );
+        if let GraphNode::Leaf { node } = &mut session {
+            node.inputs = bindings.clone();
+        }
+        Ok(session)
+    };
     flow.graph.root = GraphNode::Selector {
         children: vec![
             leaf("ShellNode", shell.clone()),
             GraphNode::Sequence {
                 children: vec![
-                    GraphNode::AlwaysSucceed { child: Box::new(agent) },
+                    GraphNode::AlwaysSucceed { child: Box::new(recovery(true)?) },
                     GraphNode::Selector {
-                        children: vec![leaf("ShellNode", shell), session],
+                        children: vec![leaf("ShellNode", shell), recovery(false)?],
                     },
                 ],
             },

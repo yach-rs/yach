@@ -213,6 +213,11 @@ pub struct TicketStageDetail {
     /// Identity of the recorded return attempt.
     #[serde(default)]
     pub merge_back_attempt_id: Option<Uuid>,
+    /// Interactive recovery chat owned by this return attempt, if opened.
+    #[serde(default)]
+    pub merge_back_session_id: Option<corv::DiscussSessionId>,
+    #[serde(default)]
+    pub merge_back_automated_session_id: Option<corv::DiscussSessionId>,
     /// The recorded destination decision, if one has been made.
     #[serde(default)]
     pub merge_back_destination: Option<String>,
@@ -235,6 +240,8 @@ pub struct TicketStageDetail {
 struct MergeBackFacts {
     state: Option<MergeBackState>,
     attempt_id: Option<Uuid>,
+    session_id: Option<corv::DiscussSessionId>,
+    automated_session_id: Option<corv::DiscussSessionId>,
     destination: Option<String>,
     replaceable: bool,
     returned_commit: Option<String>,
@@ -258,6 +265,8 @@ async fn read_merge_back_facts(
     if let Some(record) = super::queries::get_merge_back(&connection, ticket_id, entry.stage_number).await? {
         facts.state = Some(record.state);
         facts.attempt_id = Some(record.attempt_id);
+        facts.automated_session_id = record.automated_session_id;
+        facts.session_id = record.session_id;
         facts.destination = record.destination;
         facts.replaceable = !record.destination_pinned;
         facts.refusal_reason = record
@@ -912,6 +921,8 @@ pub fn archived_detail(
             blocked_reason: None,
             merge_back_state: None,
             merge_back_attempt_id: None,
+            merge_back_session_id: None,
+            merge_back_automated_session_id: None,
             merge_back_destination: None,
             merge_back_destination_replaceable: false,
             merge_back_returned_commit: None,
@@ -1216,6 +1227,8 @@ pub(super) async fn detail_with_revision(
             blocked_reason,
             merge_back_state: merge_back.state,
             merge_back_attempt_id: merge_back.attempt_id,
+            merge_back_session_id: merge_back.session_id,
+            merge_back_automated_session_id: merge_back.automated_session_id,
             merge_back_destination: merge_back.destination,
             merge_back_destination_replaceable: merge_back.replaceable,
             merge_back_returned_commit: merge_back.returned_commit,

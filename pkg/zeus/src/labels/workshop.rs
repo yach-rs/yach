@@ -421,7 +421,7 @@ pub(crate) const STAGES_MERGE_BACK_ENABLED: &str = "Enable merge-back";
 pub(crate) const STAGES_MERGE_BACK_COMMAND: &str = "Merge Back Script";
 pub(crate) const STAGES_MERGE_BACK_AGENT: &str = "Recovery agent";
 pub(crate) const STAGES_MERGE_BACK_PROMPT: &str = "Recovery Session";
-pub(crate) const STAGES_MERGE_BACK_CONTRACT: &str = "The command runs in an isolated worktree and must be safe to retry. In the Git directory, read the attempt details from yach-merge-back.json. On success, write yach-merge-back-result.json with the same attempt_id and the full commit ID in commit.";
+pub(crate) const STAGES_MERGE_BACK_CONTRACT: &str = "The command runs in the project checkout from the landed phase branch. Rebase it against destination_branch from yach-merge-back.json in the Git directory. On retry, preserve or continue an in-progress rebase. On success, switch to the destination branch and write yach-merge-back-result.json with the same attempt_id and the full destination commit ID in commit.";
 pub(crate) const STAGES_NO_POLICIES: &str = "No reviewer quorum policies yet.";
 pub(crate) const STAGES_CONTINUES: &str = "Continues on failure";
 pub(crate) fn node_kind_name(kind: &str) -> &'static str {

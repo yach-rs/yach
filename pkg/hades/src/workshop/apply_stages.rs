@@ -165,6 +165,7 @@ impl Actor {
                     .into_iter()
                     .map(|stage| StageDefinition {
                         merge_back: stage.merge_back.map(Box::new),
+                        commit_preparation: stage.commit_preparation,
                         name: stage.name,
                         child: ChildSource::Pinned {
                             definition: stage.child,

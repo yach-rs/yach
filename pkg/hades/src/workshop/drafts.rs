@@ -106,6 +106,7 @@ impl Actor {
                 .into_iter()
                 .map(|stage| StageDefinition {
                     merge_back: stage.merge_back.map(Box::new),
+                    commit_preparation: stage.commit_preparation,
                     name: stage.name,
                     child: ChildSource::Pinned {
                         definition: stage.child,
@@ -480,6 +481,7 @@ fn just_do_it_payload(provider: &str) -> Result<StagePayload, WorkshopError> {
             global_workbooks: Vec::new(),
             review_schema_id: None,
             merge_back: None,
+            commit_preparation: None,
         }],
         publication: None,
     })
@@ -513,8 +515,10 @@ fn validate_merge_back(payload: &SetPayload) -> Result<(), WorkshopError> {
                 .commands
                 .iter()
                 .any(|command| command.trim().is_empty())
-            || config.provider.trim().is_empty()
-            || config.agent.trim().is_empty()
+            || (!config.provider.is_empty() && config.provider.trim().is_empty())
+            || (!config.agent.is_empty() && config.agent.trim().is_empty())
+            || (config.provider.is_empty() && !config.agent.is_empty())
+            || (config.team_leader && config.agent.is_empty())
             || config.prompt.trim().is_empty()
         {
             return Err(WorkshopError::InvalidInput);
@@ -537,6 +541,8 @@ mod tests {
             commands: vec!["command".into()],
             provider: "provider".into(),
             agent: "agent".into(),
+            team_leader: false,
+            config_overrides: Default::default(),
             prompt: "prompt".into(),
         });
         SetPayload::Stages(payload)
@@ -557,6 +563,17 @@ mod tests {
             }
             assert!(matches!(validate_merge_back(&input), Err(WorkshopError::InvalidInput)));
         }
+    }
+
+    #[test]
+    fn merge_back_accepts_provider_and_phase_defaults() {
+        let mut input = payload();
+        let SetPayload::Stages(stages) = &mut input;
+        stages.stages[0].merge_back.as_mut().unwrap().agent.clear();
+        assert!(validate_merge_back(&input).is_ok());
+        let SetPayload::Stages(stages) = &mut input;
+        stages.stages[0].merge_back.as_mut().unwrap().provider.clear();
+        assert!(validate_merge_back(&input).is_ok());
     }
 
     #[test]

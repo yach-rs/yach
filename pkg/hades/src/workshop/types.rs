@@ -15,7 +15,7 @@ use super::apply_builds::BuildValidationError;
 use crate::documents::StageWorkbook;
 use crate::gate::GatePolicySelection;
 use crate::tasks::StageTaskSetup;
-use crate::ticket::{MergeBackConfig, StageWorkspace};
+use crate::ticket::{CommitPreparation, MergeBackConfig, StageWorkspace};
 
 /// The supported version of serialized room payloads.
 pub const ROOM_PAYLOAD_VERSION: u32 = 1;
@@ -393,6 +393,8 @@ pub struct StageStep {
     /// Optional return of accepted phase work to a chosen branch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_back: Option<MergeBackConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_preparation: Option<Box<CommitPreparation>>,
 }
 
 /// An open phase-set or context-set draft from an agent, in one or more alternative shapes.

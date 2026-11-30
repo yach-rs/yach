@@ -2,16 +2,17 @@ use std::collections::HashMap;
 
 use aves::flow::{FlowExecutionSnapshot, ListTerminalExecutionsInput, dispatch_list_terminal_executions};
 use aves::machine::MachineStatus;
-use corv::ProviderRuntimeState;
+use corv::{DiscussConfigOption, ProviderRuntimeState};
 use gpui::{Context, Task};
 use serde::Deserialize;
-use serde_json::from_value;
+use serde_json::{from_value, json};
 
 use crate::application::shell::services::{DomainServices, stored_discuss_query, stored_global_workbooks};
 use crate::components::machine_row::stored_machine_status;
 use crate::components::project_store::ProjectStore;
 use crate::labels::workshop as labels;
 use crate::settings::store::read_workshop_order;
+use hades::app::discuss_context_operation;
 use hades::documents::{
     GetWorkbookSchemaInput, ListWorkbookSchemasInput, WorkbookEntry, WorkbookSchema, dispatch_get_workbook_schema,
     dispatch_list_workbook_schemas,
@@ -100,6 +101,7 @@ pub(super) struct WorkshopData {
     pub(super) quorum_policies: Result<Vec<String>, ()>,
     /// Who an interactive session may run as: each installed provider's default, then its installed agents.
     pub(super) session_agents: Result<Vec<SessionAgent>, ()>,
+    pub(super) preparation_options: HashMap<String, Result<Vec<DiscussConfigOption>, ()>>,
     /// Every workbook schema a phase may use for its ticket workbook, with the entries of its current revision.
     pub(super) workbook_schemas: Result<Vec<(WorkbookSchema, Vec<WorkbookEntry>)>, ()>,
     /// Every global workbook a phase may attach and a task list may name.
@@ -237,6 +239,25 @@ struct CustomAgent {
 #[derive(Deserialize)]
 struct CustomAgents {
     entries: Vec<CustomAgent>,
+}
+
+#[derive(Deserialize)]
+struct PreparationProviderConfig {
+    #[serde(default, rename = "agentConfigOptionId")]
+    agent_option: Option<String>,
+    options: Vec<DiscussConfigOption>,
+}
+
+async fn preparation_options(store: &SharedProjects, provider: String) -> Result<Vec<DiscussConfigOption>, ()> {
+    let operation = discuss_context_operation("getProviderConfig").ok_or(())?;
+    let key = ["commit-preparation-config:", &provider].concat();
+    let output = store
+        .query_global(GlobalUnit::DiscussCatalog, &key, |requests| async move {
+            (operation.dispatch)(requests, json!({ "providerName": provider })).await.map_err(|_| ())
+        })
+        .await?;
+    let config: PreparationProviderConfig = from_value(output["config"].clone()).map_err(|_| ())?;
+    Ok(config.options.into_iter().filter(|option| config.agent_option.as_ref() != Some(&option.id)).collect())
 }
 
 /// Every installed provider's default, followed by the agents installed for it that can lead a session:
@@ -551,6 +572,14 @@ impl WorkshopPage {
                 })
                 .map_err(|_| ());
             let session_agents = session_agents(&store, providers).await;
+            let mut preparation_configs = HashMap::new();
+            if let Ok(choices) = &session_agents {
+                for choice in choices.iter().filter(|choice| choice.subject.is_none()) {
+                    let provider = choice.provider.clone();
+                    let options = preparation_options(&store, provider.clone()).await;
+                    preparation_configs.insert(provider, options);
+                }
+            }
             let todo_schemas = store
                 .query_global(GlobalUnit::TaskSchemas, "schemas", |requests| async move {
                     dispatch_list_task_schemas(&requests, ListTaskSchemasInput {}).await
@@ -592,6 +621,7 @@ impl WorkshopPage {
                 review_schemas,
                 quorum_policies,
                 session_agents,
+                preparation_options: preparation_configs,
             })
         });
         cx.spawn(async move |weak, cx| {

@@ -1,11 +1,12 @@
 //! The Workshop's Stages room: the library of stage sets and drafts, the set being examined, and the
 //! stage workspace. The first visit is a single box that starts the conversation.
 
-use std::future::Future;
+use std::{collections::BTreeMap, future::Future};
 
 use crate::application::shell::services::DomainServices;
 use crate::components::{layout, library};
 use aves::flow::{FlowNodeId, GraphNode};
+use corv::DiscussConfigOption;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -15,18 +16,20 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
     button::ButtonVariants as _,
-    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    input::{Editor, EditorState, Input, InputEvent, InputState},
     popover::Popover,
     scroll::ScrollableElement as _,
+    select::{SearchableVec, SelectEvent, SelectState},
     switch::Switch,
 };
 
 use super::data::{SessionAgent, WorkshopData};
 use super::{WorkshopPage, WorkshopPageEvent};
+use crate::components::model_menu::{ModelSelect, OptionChoice, model_menu};
 use crate::components::project_picker::ProjectChoice;
 use hades::gate::GatePolicySelection;
 use hades::tasks::StageTaskSetup;
-use hades::ticket::{CapabilitySubject, InteractiveConfig, MergeBackConfig, ProjectId, StageWorkspace};
+use hades::ticket::{CapabilitySubject, CommitPreparationProvider, InteractiveConfig, MergeBackConfig, ProjectId, StageWorkspace};
 use hades::user::WorkshopRoom;
 use hades::workshop::{
     ArchiveStageSetInput, DismissStageDraftInput, LinkWorkInput, MoveStageSetToDraftsInput, PublicationStep,
@@ -66,7 +69,6 @@ enum PhaseSetting {
     Agent,
     Response,
     Workspace,
-    MergeBack,
     Tasks,
     ReviewSchema,
     Workbook,
@@ -232,10 +234,51 @@ struct Edit {
 
 struct MergeBackInputs {
     key: (Examined, i64, usize, usize),
-    commands: Entity<TextareaState>,
-    prompt: Entity<TextareaState>,
+    commands: Entity<EditorState>,
+    prompt: Entity<EditorState>,
+    instructions: Entity<EditorState>,
+    preparation_selects: Option<PreparationSelects>,
+    recovery_selects: Option<PreparationSelects>,
+    _instructions_events: Subscription,
     _commands_events: Subscription,
     _prompt_events: Subscription,
+}
+
+struct PreparationSelects {
+    provider: String,
+    agent: String,
+    options: Vec<DiscussConfigOption>,
+    selects: Vec<ModelSelect<Option<String>>>,
+    _events: Vec<Subscription>,
+}
+
+#[derive(Clone, Copy)]
+enum WorkspaceOptions {
+    Commit,
+    Recovery,
+}
+
+fn preparation_option_select(
+    option: &DiscussConfigOption,
+    selected: &Option<String>,
+    window: &mut Window,
+    cx: &mut Context<WorkshopPage>,
+) -> Entity<SelectState<SearchableVec<OptionChoice<Option<String>>>>> {
+    let mut choices = vec![OptionChoice { value: None, label: labels::STAGES_COMMIT_OPTION_DEFAULT.into() }];
+    choices.extend(option.options.iter().map(|item| OptionChoice {
+        value: Some(item.value.clone()),
+        label: item.label.clone().into(),
+    }));
+    if let Some(value) = selected
+        && !choices.iter().any(|choice| &choice.value == selected)
+    {
+        choices.push(OptionChoice { value: selected.clone(), label: value.clone().into() });
+    }
+    cx.new(|cx| {
+        let mut state = SelectState::new(SearchableVec::new(choices), None, window, cx).searchable(true);
+        state.set_selected_value(selected, window, cx);
+        state
+    })
 }
 
 #[derive(Default)]
@@ -246,8 +289,11 @@ pub(super) struct StagesRoom {
     /// The interactive step whose agent menu is open, by position in the selected phase.
     agent_menu_open: Option<usize>,
     response_menu_open: Option<usize>,
-    merge_back_menu_open: bool,
     merge_back_inputs: Option<MergeBackInputs>,
+    preparation_menu: Option<String>,
+    commit_instructions_open: bool,
+    merge_back_open: bool,
+    recovery_tab: bool,
     /// The open setting row in the phase card; `None` leaves every row closed.
     open_setting: Option<PhaseSetting>,
     input: Option<Entity<InputState>>,
@@ -367,6 +413,40 @@ fn step_name(step: &StageStep) -> String {
         .to_owned()
 }
 
+fn clear_empty_preparation(step: &mut StageStep) {
+    if step.commit_preparation.as_ref().is_some_and(|config| {
+        config.instructions.trim().is_empty() && config.provider.is_none()
+    }) {
+        step.commit_preparation = None;
+    }
+}
+
+fn workspace_agent_name(choice: &SessionAgent) -> &str {
+    match &choice.subject {
+        Some(CapabilitySubject::Agent(name) | CapabilitySubject::Team(name)) => name,
+        None => "",
+    }
+}
+
+fn workspace_editor(editor: &Entity<EditorState>, disabled: bool, cx: &App) -> Editor {
+    Editor::new(editor)
+        .h((cx.theme().mono_font_size * 18.0 + px(16.0)) * 2.0)
+        .w_full()
+        .disabled(disabled)
+}
+
+fn section_disclosure(id: &'static str, title: &'static str, open: bool) -> Button {
+    Button::new(id)
+        .ghost()
+        .w_full()
+        .px_0()
+        .accessibility_label(title)
+        .child(layout::section_title(
+            title,
+            Some(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).small()),
+        ).w_full())
+}
+
 fn gate_label(gate: &GatePolicySelection) -> &'static str {
     match gate {
         GatePolicySelection::UserOpen => labels::STAGES_GATE_USER,
@@ -460,6 +540,7 @@ impl WorkshopPage {
         self.sync_stages_edit(&data);
         self.sync_stages_name(window, cx);
         self.sync_merge_back_inputs(window, cx);
+        self.sync_preparation_selects(&data, window, cx);
         let input = self
             .stages
             .input
@@ -526,11 +607,25 @@ impl WorkshopPage {
             .merge_back
             .as_ref()
             .map_or_else(String::new, |config| config.prompt.clone());
-        let commands = cx.new(|cx| TextareaState::new(window, cx));
-        let prompt = cx.new(|cx| TextareaState::new(window, cx));
+        let commands = cx.new(|cx| EditorState::new(window, cx).language("bash"));
+        let prompt = cx.new(|cx| EditorState::new(window, cx).language("markdown"));
+        let instructions = cx.new(|cx| EditorState::new(window, cx).language("markdown"));
+        let value = stage.step.commit_preparation.as_ref().map_or_else(String::new, |config| config.instructions.clone());
+        instructions.update(cx, |state, cx| state.set_value(value, window, cx));
         commands.update(cx, |state, cx| state.set_value(commands_value, window, cx));
         prompt.update(cx, |state, cx| state.set_value(prompt_value, window, cx));
         let index = edit.stage;
+        let instructions_events = cx.subscribe(&instructions, move |page: &mut Self, state, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let value = state.read(cx).value().to_string();
+                page.edit_stage(index, cx, |stage| {
+                    if stage.step.workspace == StageWorkspace::Agent {
+                        stage.step.commit_preparation.get_or_insert_with(Default::default).instructions = value;
+                        clear_empty_preparation(&mut stage.step);
+                    }
+                });
+            }
+        });
         let commands_events = cx.subscribe(&commands, move |page: &mut Self, state, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 let value = state.read(cx).value().to_string();
@@ -555,8 +650,75 @@ impl WorkshopPage {
             key,
             commands,
             prompt,
+            instructions,
+            preparation_selects: None,
+            recovery_selects: None,
+            _instructions_events: instructions_events,
             _commands_events: commands_events,
             _prompt_events: prompt_events,
+        });
+    }
+
+    fn sync_preparation_selects(&mut self, data: &WorkshopData, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(inputs) = &mut self.stages.merge_back_inputs else { return };
+        let (_, _, _, index) = inputs.key;
+        let Some(step) = self.stages.edit.as_ref().and_then(|edit| {
+            Some(&edit.shapes.get(edit.shape)?.1.get(index)?.step)
+        }) else { return };
+        for (kind, retained) in [
+            (WorkspaceOptions::Commit, &mut inputs.preparation_selects),
+            (WorkspaceOptions::Recovery, &mut inputs.recovery_selects),
+        ] {
+            Self::sync_workspace_selects(data, step, index, kind, retained, window, cx);
+        }
+    }
+
+    fn sync_workspace_selects(
+        data: &WorkshopData, step: &StageStep, index: usize, kind: WorkspaceOptions,
+        retained: &mut Option<PreparationSelects>, window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        let choice = match kind {
+            WorkspaceOptions::Commit => step.commit_preparation.as_ref().and_then(|config| config.provider.as_ref())
+                .map(|config| (&config.provider, &config.agent, &config.config_overrides)),
+            WorkspaceOptions::Recovery => step.merge_back.as_ref().filter(|config| config.enabled)
+                .map(|config| (&config.provider, &config.agent, &config.config_overrides)),
+        };
+        let Some((provider, agent, overrides, options)) = choice.and_then(|(provider, agent, overrides)| {
+            Some((provider, agent, overrides, data.preparation_options.get(provider)?.as_ref().ok()?))
+        }) else {
+            *retained = None;
+            return;
+        };
+        if retained.as_ref().is_some_and(|current| {
+            current.provider == *provider && current.agent == *agent && current.options == *options
+        }) {
+            return;
+        }
+        let (selects, events) = options.iter().filter(|option| !option.options.is_empty()).map(|option| {
+            let selected = overrides.get(&option.id).cloned();
+            let state = preparation_option_select(option, &selected, window, cx);
+            let id = option.id.clone();
+            let event = cx.subscribe(&state, move |page, _, event: &SelectEvent<SearchableVec<OptionChoice<Option<String>>>>, cx| {
+                if let SelectEvent::Confirm(Some(value)) = event {
+                    page.edit_stage(index, cx, |stage| {
+                        let overrides = match kind {
+                            WorkspaceOptions::Commit => stage.step.commit_preparation.as_mut().and_then(|config| config.provider.as_mut()).map(|config| &mut config.config_overrides),
+                            WorkspaceOptions::Recovery => stage.step.merge_back.as_mut().map(|config| &mut config.config_overrides),
+                        };
+                        if let Some(overrides) = overrides {
+                            if let Some(value) = value {
+                                overrides.insert(id.clone(), value.clone());
+                            } else {
+                                overrides.remove(&id);
+                            }
+                        }
+                    });
+                }
+            });
+            ((option.id.clone(), option.name.clone(), state), event)
+        }).unzip();
+        *retained = Some(PreparationSelects {
+            provider: provider.clone(), agent: agent.clone(), options: options.clone(), selects, _events: events,
         });
     }
 
@@ -1501,21 +1663,20 @@ impl WorkshopPage {
             workspace_label(stage.step.workspace).to_owned(),
         ));
         rows.push((
-            PhaseSetting::MergeBack,
-            labels::STAGES_MERGE_BACK,
-            if stage.step.workspace == StageWorkspace::User {
-                labels::STAGES_MERGE_BACK_UNAVAILABLE
-            } else if stage
-                .step
-                .merge_back
-                .as_ref()
-                .is_some_and(|config| config.enabled)
-            {
-                labels::STAGES_MERGE_BACK_ON
-            } else {
-                labels::STAGES_MERGE_BACK_OFF
-            }
-            .to_owned(),
+            PhaseSetting::GlobalWorkbooks,
+            labels::WORKBOOK_PHASE_GLOBALS,
+            super::workbooks_room::phase_globals_summary(
+                &stage.step.global_workbooks,
+                data.global_workbooks.as_deref().unwrap_or_default(),
+            ),
+        ));
+        rows.push((
+            PhaseSetting::Workbook,
+            labels::WORKBOOK_PHASE,
+            super::workbooks_room::phase_workbook_summary(
+                stage.step.workbook.as_ref(),
+                data.workbook_schemas.as_deref().unwrap_or_default(),
+            ),
         ));
         rows.push((
             PhaseSetting::Tasks,
@@ -1533,24 +1694,8 @@ impl WorkshopPage {
         };
         rows.push((
             PhaseSetting::ReviewSchema,
-            labels::REVIEW_SCHEMA_NAME,
+            labels::STAGES_REVIEWS,
             review_summary.to_owned(),
-        ));
-        rows.push((
-            PhaseSetting::Workbook,
-            labels::WORKBOOK_PHASE,
-            super::workbooks_room::phase_workbook_summary(
-                stage.step.workbook.as_ref(),
-                data.workbook_schemas.as_deref().unwrap_or_default(),
-            ),
-        ));
-        rows.push((
-            PhaseSetting::GlobalWorkbooks,
-            labels::WORKBOOK_PHASE_GLOBALS,
-            super::workbooks_room::phase_globals_summary(
-                &stage.step.global_workbooks,
-                data.global_workbooks.as_deref().unwrap_or_default(),
-            ),
         ));
         rows.push((
             PhaseSetting::Gate,
@@ -1607,8 +1752,7 @@ impl WorkshopPage {
                 let body = match setting {
                     PhaseSetting::Agent => self.stages_agent(data, &steps, index, cx),
                     PhaseSetting::Response => self.stages_response(&steps, index, cx),
-                    PhaseSetting::Workspace => self.stages_workspace(stage, index, cx),
-                    PhaseSetting::MergeBack => self.stages_merge_back(data, stage, index, cx),
+                    PhaseSetting::Workspace => self.stages_workspace(data, stage, index, cx),
                     PhaseSetting::Tasks => self.render_phase_tasks(index, &stage.step.task, cx),
                     PhaseSetting::ReviewSchema => self.stages_review_schema(data, stage, index, cx),
                     PhaseSetting::Workbook => self.render_phase_workbook(index, stage.step.workbook.as_ref(), cx),
@@ -1634,7 +1778,6 @@ impl WorkshopPage {
     }
 
     fn stages_merge_back(&self, data: &WorkshopData, stage: &EditStage, index: usize, cx: &mut Context<Self>) -> Div {
-        let unavailable = stage.step.workspace == StageWorkspace::User;
         let enabled = stage
             .step
             .merge_back
@@ -1642,8 +1785,8 @@ impl WorkshopPage {
             .is_some_and(|config| config.enabled);
         let toggle = Switch::new("stage-merge-back-enabled")
             .label(labels::STAGES_MERGE_BACK_ENABLED)
-            .checked(enabled && !unavailable)
-            .disabled(self.stages.busy || unavailable)
+            .checked(enabled)
+            .disabled(self.stages.busy)
             .on_change(cx.listener(move |page, checked: &bool, _, cx| {
                 page.edit_stage(index, cx, |stage| {
                     let config = stage
@@ -1655,112 +1798,90 @@ impl WorkshopPage {
                             commands: Vec::new(),
                             provider: String::new(),
                             agent: String::new(),
+                            team_leader: false,
+                            config_overrides: Default::default(),
                             prompt: String::new(),
                         });
                     config.enabled = *checked;
                 });
+                if *checked {
+                    page.stages.merge_back_open = true;
+                }
+                cx.notify();
             }));
-        let mut body = div().flex().flex_col().gap_3().child(toggle);
-        if unavailable {
-            return body.child(setting_note(labels::STAGES_MERGE_BACK_UNAVAILABLE, cx));
-        }
-        body = body.child(setting_note(labels::STAGES_MERGE_BACK_CONTRACT, cx));
-        if !enabled {
+        let open = self.stages.merge_back_open;
+        let disclosure = Button::new("merge-back-disclosure")
+            .ghost()
+            .small()
+            .icon(if open { IconName::ChevronDown } else { IconName::ChevronRight })
+            .accessibility_label(labels::STAGES_MERGE_BACK)
+            .on_click(cx.listener(|page, _, _, cx| {
+                page.stages.merge_back_open = !page.stages.merge_back_open;
+                cx.notify();
+            }));
+        let mut body = div().flex().flex_col().gap_2().child(
+            layout::section_header_with(
+                labels::STAGES_MERGE_BACK,
+                Some(div().flex().items_center().gap_2().child(toggle).child(disclosure)),
+                cx,
+            ),
+        );
+        if !open || !enabled {
             return body;
         }
+        let recovery = self.stages.recovery_tab;
+        let target = cx.weak_entity();
+        body = body.child(library::segmented(
+            "merge-back-tab",
+            [labels::STAGES_MERGE_BACK_COMMAND.into(), labels::STAGES_MERGE_BACK_PROMPT.into()],
+            Some(usize::from(recovery)),
+            false,
+            move |tab, _, cx| {
+                let _ = target.update(cx, |page, cx| {
+                    page.stages.recovery_tab = *tab == 1;
+                    cx.notify();
+                });
+            },
+        ));
         if let Some(inputs) = &self.stages.merge_back_inputs {
-            body = body
-                .child(div().child(labels::STAGES_MERGE_BACK_COMMAND))
-                .child(Textarea::new(&inputs.commands).disabled(self.stages.busy))
-                .child(div().child(labels::STAGES_MERGE_BACK_AGENT))
-                .child(self.merge_back_agent(data, stage, index, cx))
-                .child(div().child(labels::STAGES_MERGE_BACK_PROMPT))
-                .child(Textarea::new(&inputs.prompt).disabled(self.stages.busy));
+            if recovery {
+                body = body
+                    .child(workspace_editor(&inputs.prompt, self.stages.busy, cx))
+                    .child(self.merge_back_agent(data, stage, index, cx));
+            } else {
+                body = body.child(setting_note(labels::STAGES_MERGE_BACK_CONTRACT, cx))
+                    .child(workspace_editor(&inputs.commands, self.stages.busy, cx));
+            }
         }
         body
     }
 
     fn merge_back_agent(&self, data: &WorkshopData, stage: &EditStage, index: usize, cx: &mut Context<Self>) -> Div {
-        let Ok(choices) = &data.session_agents else {
-            return div()
-                .text_color(cx.theme().danger)
-                .child(labels::STAGES_AGENTS_UNAVAILABLE);
-        };
-        let choices: Vec<_> = choices
-            .iter()
-            .filter(|choice| matches!(&choice.subject, Some(CapabilitySubject::Agent(_))))
-            .cloned()
-            .collect();
-        if choices.is_empty() {
-            return setting_note(labels::STAGES_MERGE_BACK_NO_AGENTS, cx);
-        }
-        let config = stage.step.merge_back.as_ref();
-        let current = config
-            .and_then(|config| {
-                choices.iter().find(|choice| {
-                    choice.provider == config.provider
-                        && matches!(&choice.subject, Some(CapabilitySubject::Agent(name)) if name == &config.agent)
-                })
-            })
-            .map(|choice| choice.label.clone())
-            .or_else(|| {
-                config
-                    .filter(|config| !config.agent.is_empty())
-                    .map(|config| labels::session_agent(&config.agent, &config.provider))
-            })
-            .unwrap_or_else(|| labels::STAGES_MERGE_BACK_CHOOSE_AGENT.to_owned());
-        let target = cx.weak_entity();
-        let open_target = target.clone();
-        let menu = Popover::new("stage-merge-back-agent-menu")
-            .anchor(Anchor::TopLeft)
-            .open(self.stages.merge_back_menu_open)
-            .on_open_change(move |open, _, cx| {
-                let _ = open_target.update(cx, |page, cx| {
-                    page.stages.merge_back_menu_open = *open;
-                    cx.notify();
-                });
-            })
-            .trigger(
-                Button::new("stage-merge-back-agent")
-                    .label(current)
-                    .outline()
-                    .disabled(self.stages.busy),
-            )
-            .overlay_closable(true)
-            .content(move |_, _, cx| {
-                let mut menu = div()
-                    .flex()
-                    .flex_col()
-                    .bg(cx.theme().popover)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .rounded(px(4.0));
-                for (option, choice) in choices.iter().enumerate() {
-                    let Some(CapabilitySubject::Agent(agent)) = &choice.subject else {
-                        continue;
-                    };
-                    let (provider, agent, target) = (choice.provider.clone(), agent.clone(), target.clone());
-                    menu = menu.child(
-                        Button::new(("stage-merge-back-agent-option", option))
-                            .label(choice.label.clone())
-                            .ghost()
-                            .small()
-                            .on_click(move |_, _, cx| {
-                                let _ = target.update(cx, |page, cx| {
-                                    page.stages.merge_back_menu_open = false;
-                                    page.edit_stage(index, cx, |stage| {
-                                        if let Some(config) = &mut stage.step.merge_back {
-                                            config.provider = provider.clone();
-                                            config.agent = agent.clone();
-                                        }
-                                    });
-                                });
-                            }),
-                    );
+        let selected = stage.step.merge_back.as_ref().map(|config| (config.provider.as_str(), config.agent.as_str()));
+        let picker = self.workspace_agent_picker(data, "merge-back", selected, cx, move |page, choice, cx| {
+            page.edit_stage(index, cx, |stage| {
+                if let Some(config) = &mut stage.step.merge_back {
+                    let team = choice.as_ref().is_some_and(|choice| matches!(&choice.subject, Some(CapabilitySubject::Team(_))));
+                    let agent = choice.as_ref().map_or("", workspace_agent_name).to_owned();
+                    let provider = choice.map_or_else(String::new, |choice| choice.provider);
+                    if config.provider != provider || config.agent != agent {
+                        config.config_overrides.clear();
+                    }
+                    config.team_leader = team;
+                    config.agent = agent;
+                    config.provider = provider;
                 }
-                menu.into_any_element()
             });
-        div().child(menu)
+        });
+        let mut row = div().flex().flex_wrap().justify_end().items_center().gap_2()
+            .child(labels::STAGES_MERGE_BACK_AGENT).child(picker);
+        if let Some(config) = stage.step.merge_back.as_ref().filter(|config| !config.provider.is_empty()) {
+            let selects = self.stages.merge_back_inputs.as_ref().and_then(|inputs| inputs.recovery_selects.as_ref());
+            row = row.child(self.workspace_provider_options(
+                "recovery-model", data, &config.provider, &config.config_overrides, selects, cx,
+            ));
+        }
+        row
     }
 
     fn stages_review_schema(
@@ -1839,7 +1960,7 @@ impl WorkshopPage {
     }
 
     /// Where the selected phase's flow runs: a separate agent workspace, or the user's own project folder.
-    fn stages_workspace(&self, stage: &EditStage, index: usize, cx: &mut Context<Self>) -> Div {
+    fn stages_workspace(&self, data: &WorkshopData, stage: &EditStage, index: usize, cx: &mut Context<Self>) -> Div {
         let mut options = div();
         for (id, workspace) in [
             ("stage-workspace-agent", StageWorkspace::Agent),
@@ -1854,12 +1975,13 @@ impl WorkshopPage {
                     .on_click(cx.listener(move |page, _, _, cx| {
                         page.edit_stage(index, cx, |stage| {
                             stage.step.workspace = workspace;
-                            if workspace == StageWorkspace::User
-                                && let Some(config) = &mut stage.step.merge_back
-                            {
-                                config.enabled = false;
+                            if workspace == StageWorkspace::User {
+                                stage.step.merge_back = None;
+                                stage.step.commit_preparation = None;
                             }
                         });
+                        page.stages.merge_back_inputs = None;
+                        page.stages.preparation_menu = None;
                     })),
             );
         }
@@ -1868,6 +1990,145 @@ impl WorkshopPage {
             [choice_group(None, options, None, cx)],
             cx,
         )
+        .when(stage.step.workspace == StageWorkspace::Agent, |body| {
+            body
+                .child(self.stages_commit_instructions(data, stage, index, cx))
+                .child(self.stages_merge_back(data, stage, index, cx))
+        })
+    }
+
+    fn stages_commit_instructions(
+        &self, data: &WorkshopData, stage: &EditStage, index: usize, cx: &mut Context<Self>,
+    ) -> Div {
+        let open = self.stages.commit_instructions_open;
+        let header = section_disclosure("commit-instructions-disclosure", labels::STAGES_COMMIT_INSTRUCTIONS, open)
+            .on_click(cx.listener(|page, _, _, cx| {
+                page.stages.commit_instructions_open = !page.stages.commit_instructions_open;
+                cx.notify();
+            }));
+        div().flex().flex_col().gap_2()
+            .child(div().border_b_1().border_color(cx.theme().border).child(header))
+            .when(open, |body| {
+            body.children(self.stages.merge_back_inputs.as_ref().map(|inputs| {
+                workspace_editor(&inputs.instructions, self.stages.busy, cx)
+            }))
+            .child(self.stages_preparation_provider(data, stage, index, cx))
+        })
+    }
+
+    fn stages_preparation_provider(
+        &self, data: &WorkshopData, stage: &EditStage, index: usize, cx: &mut Context<Self>,
+    ) -> Div {
+        let mut body = div().flex().flex_wrap().justify_end().items_center().gap_2().child(labels::STAGES_COMMIT_PROVIDER);
+        let provider = stage.step.commit_preparation.as_ref().and_then(|config| config.provider.as_ref());
+        let selected = provider.map(|provider| (provider.provider.as_str(), provider.agent.as_str()));
+        body = body.child(self.workspace_agent_picker(data, "commit-preparation", selected, cx, move |page, choice, cx| {
+            let selected = choice.map(|choice| CommitPreparationProvider {
+                agent: workspace_agent_name(&choice).to_owned(),
+                provider: choice.provider,
+                config_overrides: Default::default(),
+            });
+            page.edit_stage(index, cx, |stage| {
+                let config = stage.step.commit_preparation.get_or_insert_with(Default::default);
+                if config.provider.as_ref().map(|p| (&p.provider, &p.agent)) != selected.as_ref().map(|p| (&p.provider, &p.agent)) {
+                    config.provider = selected;
+                }
+                clear_empty_preparation(&mut stage.step);
+            });
+        }));
+        if let Some(provider) = provider {
+            let selects = self.stages.merge_back_inputs.as_ref().and_then(|inputs| inputs.preparation_selects.as_ref());
+            body = body.child(self.workspace_provider_options(
+                "commit-preparation-model", data, &provider.provider, &provider.config_overrides, selects, cx,
+            ));
+        }
+        body
+    }
+
+    fn workspace_agent_picker(
+        &self, data: &WorkshopData, key: &str, selected: Option<(&str, &str)>, cx: &mut Context<Self>,
+        select: impl Fn(&mut Self, Option<SessionAgent>, &mut Context<Self>) + 'static,
+    ) -> Div {
+        let catalog = data.session_agents.as_deref().unwrap_or_default();
+        let current = match selected.filter(|(provider, _)| !provider.is_empty()) {
+            Some((provider, agent)) => catalog.iter().find(|entry| entry.provider == provider && workspace_agent_name(entry) == agent)
+                .map_or_else(|| if agent.is_empty() { labels::session_provider_default(provider) } else { labels::session_agent(agent, provider) }, |entry| entry.label.clone()),
+            None => labels::STAGES_COMMIT_DEFAULT.to_owned(),
+        };
+        let choices = std::iter::once((labels::STAGES_COMMIT_DEFAULT.to_owned(), None))
+            .chain(catalog.iter().cloned().map(|entry| (entry.label.clone(), Some(entry))))
+            .collect();
+        div().child(self.preparation_picker(key.to_owned(), current, choices, cx, select)).when(
+            data.session_agents.is_err(), |body| body.child(setting_note(labels::STAGES_AGENTS_UNAVAILABLE, cx)),
+        )
+    }
+
+    fn workspace_provider_options(
+        &self, id: &'static str, data: &WorkshopData, provider: &str, overrides: &BTreeMap<String, String>,
+        selects: Option<&PreparationSelects>, cx: &App,
+    ) -> Div {
+        let Some(Ok(options)) = data.preparation_options.get(provider) else {
+            return setting_note(labels::STAGES_COMMIT_OPTIONS_UNAVAILABLE, cx);
+        };
+        let Some(selects) = selects.filter(|state| !state.selects.is_empty()) else {
+            return div();
+        };
+        let current = |category: &str| {
+            let option = options.iter().find(|option| option.category == category || option.id == category)?;
+            let value = overrides.get(&option.id)?;
+            Some(option.options.iter().find(|item| &item.value == value).map_or(value.as_str(), |item| item.label.as_str()))
+        };
+        let model = current("model");
+        let effort = current("thought_level").or_else(|| current("model_config")).or_else(|| current("effort"));
+        let trigger = if model.is_none() && effort.is_none() {
+            labels::STAGES_COMMIT_OPTION_DEFAULT.to_owned()
+        } else {
+            crate::labels::chat::model_button(model, effort)
+        };
+        div().child(model_menu(id, trigger, selects.selects.clone(), false, self.stages.busy, false, false))
+    }
+
+    fn preparation_picker<T: Clone + 'static>(
+        &self,
+        key: String,
+        current: String,
+        choices: Vec<(String, T)>,
+        cx: &mut Context<Self>,
+        select: impl Fn(&mut Self, T, &mut Context<Self>) + 'static,
+    ) -> Popover {
+        let id = ["workspace-agent-", &key].concat();
+        let target = cx.weak_entity();
+        let open_target = target.clone();
+        let open_key = key.clone();
+        let select = std::rc::Rc::new(select);
+        Popover::new(id)
+            .anchor(Anchor::TopLeft)
+            .open(self.stages.preparation_menu.as_deref() == Some(key.as_str()))
+            .on_open_change(move |open, _, cx| {
+                let _ = open_target.update(cx, |page, cx| {
+                    if *open {
+                        page.stages.preparation_menu = Some(open_key.clone());
+                    } else if page.stages.preparation_menu.as_ref() == Some(&open_key) {
+                        page.stages.preparation_menu = None;
+                    }
+                    cx.notify();
+                });
+            })
+            .trigger(Button::new("preparation-picker").label(current.clone()).outline().disabled(self.stages.busy))
+            .overlay_closable(true)
+            .content(move |_, _, cx| {
+                div().flex().flex_col().bg(cx.theme().popover).children(choices.iter().enumerate().map(|(i, (label, value))| {
+                    let (select, target, value) = (select.clone(), target.clone(), value.clone());
+                    Button::new(("preparation-choice", i)).label(label.clone()).ghost().small().selected(label == &current)
+                        .on_click(move |_, _, cx| {
+                            let _ = target.update(cx, |page, cx| {
+                                page.stages.preparation_menu = None;
+                                select(page, value.clone(), cx);
+                                cx.notify();
+                            });
+                        })
+                })).into_any_element()
+            })
     }
 
     pub(super) fn edit_stage(&mut self, index: usize, cx: &mut Context<Self>, change: impl FnOnce(&mut EditStage)) {

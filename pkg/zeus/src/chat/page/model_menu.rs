@@ -1,19 +1,13 @@
-use gpui::{Anchor, Context, Entity, IntoElement, ParentElement as _, Render, Window, div, prelude::*, px};
-use gpui_kit::component::{
-    Disableable as _, FocusableExt as _, IconName,
-    popover::Popover,
-    select::{SearchableVec, Select, SelectState},
-};
+use gpui::{Context, IntoElement, Render, Window, div};
 
-use super::{ChatPage, OptionChoice};
-use {crate::components::Button, crate::labels::chat as labels};
-
-type OptionState = Entity<SelectState<SearchableVec<OptionChoice>>>;
+use super::ChatPage;
+use crate::components::model_menu::{ModelSelect, model_menu};
+use crate::labels::chat as labels;
 
 /// Model ▾ beside Commands: one popover holding a select per provider-advertised option.
 #[derive(Default)]
 pub(super) struct ModelMenu {
-    selects: Vec<(String, String, OptionState)>,
+    selects: Vec<ModelSelect>,
     trigger: Option<String>,
     loading: bool,
     failed: bool,
@@ -85,43 +79,6 @@ impl Render for ModelMenu {
         let Some(trigger) = self.trigger.clone() else {
             return div().into_any_element();
         };
-        let selects = self.selects.clone();
-        let (loading, failed) = (self.loading, self.failed);
-        Popover::new("chat-model-menu")
-            .anchor(Anchor::BottomLeft)
-            .trigger(
-                Button::new("chat-model-trigger")
-                    .outline()
-                    .map(|button| {
-                        if self.compact {
-                            button.icon(IconName::Cpu).tooltip(trigger.clone())
-                        } else {
-                            button.label(trigger.clone())
-                        }
-                    })
-                    .accessibility_label(trigger)
-                    .disabled(self.disconnected),
-            )
-            .content(move |_, _, _| {
-                let mut menu = div().flex().flex_col().gap_3().w(px(300.0));
-                for (option_id, name, state) in &selects {
-                    menu = menu.child(
-                        div().flex().flex_col().gap_1().child(name.clone()).child(
-                            Select::new(state)
-                                .focus_ring(false)
-                                .id(labels::config_select_id(option_id))
-                                .disabled(loading),
-                        ),
-                    );
-                }
-                if loading {
-                    menu = menu.child(labels::OPTIONS_LOADING);
-                }
-                if failed {
-                    menu = menu.child(labels::OPTIONS_FAILED);
-                }
-                menu
-            })
-            .into_any_element()
+        model_menu("chat-model-menu", trigger, self.selects.clone(), self.compact, self.disconnected, self.loading, self.failed)
     }
 }

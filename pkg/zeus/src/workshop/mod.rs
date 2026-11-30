@@ -89,7 +89,10 @@ impl WorkshopDestination {
     fn lens(self) -> Lens {
         match self {
             Self::App => Lens::App,
-            Self::VaultSettings | Self::Workbooks(_) | Self::Researcher(WorkshopRoom::Context) => Lens::Context,
+            Self::VaultSettings
+            | Self::Workbooks(_)
+            | Self::Team(TeamSegment::Responses)
+            | Self::Researcher(WorkshopRoom::Context) => Lens::Context,
             Self::Researcher(WorkshopRoom::Terrain | WorkshopRoom::Build) => Lens::Machines,
             _ => Lens::Work,
         }
@@ -150,16 +153,16 @@ const TABS: [(&str, &str, TabIcon, WorkshopDestination); 10] = [
         WorkshopDestination::DEFAULT,
     ),
     (
-        "workshop-task-lists",
-        labels::TASKS,
-        TabIcon::Changes,
-        WorkshopDestination::Tasks(TaskSegment::Lists),
-    ),
-    (
         "workshop-teams",
         labels::TEAM_TEAMS,
         TabIcon::Changes,
         WorkshopDestination::Team(TeamSegment::Teams),
+    ),
+    (
+        "workshop-task-lists",
+        labels::TASKS,
+        TabIcon::Changes,
+        WorkshopDestination::Tasks(TaskSegment::Lists),
     ),
     (
         "workshop-review-schemas",
@@ -168,16 +171,16 @@ const TABS: [(&str, &str, TabIcon, WorkshopDestination); 10] = [
         WorkshopDestination::ReviewSchemas,
     ),
     (
-        "workshop-responses",
-        labels::TEAM_RESPONSES,
-        TabIcon::Changes,
-        WorkshopDestination::Team(TeamSegment::Responses),
-    ),
-    (
         "workshop-global-workbooks",
         labels::WORKBOOKS_SIDEBAR,
         TabIcon::Context,
         WorkshopDestination::Workbooks(WorkbookSegment::Global),
+    ),
+    (
+        "workshop-responses",
+        labels::TEAM_RESPONSES,
+        TabIcon::Context,
+        WorkshopDestination::Team(TeamSegment::Responses),
     ),
     (
         "workshop-context",

@@ -533,7 +533,33 @@ pub struct MergeBackConfig {
     #[serde(default)]
     pub provider: String,
     pub agent: String,
+    /// The recovery agent is a team leader rather than a standalone agent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub team_leader: bool,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub config_overrides: std::collections::BTreeMap<String, String>,
     pub prompt: String,
+}
+
+/// Phase defaults for preparing a landing commit message.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitPreparation {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub instructions: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<CommitPreparationProvider>,
+}
+
+/// The provider, agent and provider option overrides of the preparation flow.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitPreparationProvider {
+    pub provider: String,
+    #[serde(default)]
+    pub agent: String,
+    #[serde(default)]
+    pub config_overrides: std::collections::BTreeMap<String, String>,
 }
 
 /// The stage pair is represented together, so it cannot omit its gate.
@@ -565,6 +591,8 @@ pub struct StageDefinition {
     /// Optional return of the accepted phase to a chosen branch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_back: Option<Box<MergeBackConfig>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_preparation: Option<Box<CommitPreparation>>,
 }
 
 /// A publication has a child Flow but no gate.

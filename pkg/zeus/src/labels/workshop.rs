@@ -411,18 +411,17 @@ pub(crate) const STAGES_WORKSPACE: &str = "Workspace";
 pub(crate) const STAGES_WORKSPACE_NOTE: &str = "Where this phase's flow runs.";
 pub(crate) const STAGES_WORKSPACE_AGENT: &str = "Agent workspace";
 pub(crate) const STAGES_WORKSPACE_USER: &str = "User workspace";
+pub(crate) const STAGES_COMMIT_INSTRUCTIONS: &str = "Commit instructions";
+pub(crate) const STAGES_COMMIT_PROVIDER: &str = "Commit preparation provider";
+pub(crate) const STAGES_COMMIT_DEFAULT: &str = "Use phase provider defaults";
+pub(crate) const STAGES_COMMIT_OPTION_DEFAULT: &str = "Use provider default";
+pub(crate) const STAGES_COMMIT_OPTIONS_UNAVAILABLE: &str = "Provider options could not be loaded.";
 pub(crate) const STAGES_MERGE_BACK: &str = "Merge back";
 pub(crate) const STAGES_MERGE_BACK_ENABLED: &str = "Enable merge-back";
-pub(crate) const STAGES_MERGE_BACK_ON: &str = "Enabled";
-pub(crate) const STAGES_MERGE_BACK_OFF: &str = "Disabled";
-pub(crate) const STAGES_MERGE_BACK_COMMAND: &str = "Shell command";
+pub(crate) const STAGES_MERGE_BACK_COMMAND: &str = "Merge Back Script";
 pub(crate) const STAGES_MERGE_BACK_AGENT: &str = "Recovery agent";
-pub(crate) const STAGES_MERGE_BACK_CHOOSE_AGENT: &str = "Choose an agent";
-pub(crate) const STAGES_MERGE_BACK_NO_AGENTS: &str = "No agents are available.";
-pub(crate) const STAGES_MERGE_BACK_PROMPT: &str = "Recovery prompt";
-pub(crate) const STAGES_MERGE_BACK_UNAVAILABLE: &str =
-    "Merge-back is unavailable for phases that run in the user folder.";
-pub(crate) const STAGES_MERGE_BACK_CONTRACT: &str = "The shell command runs in the isolated worktree and may be re-run by Flow recovery; author it to be re-run safe. It reads $(git rev-parse --git-dir)/yach-merge-back.json, rewritten for each attempt, with fields attempt_id, phase_ref, destination_branch, destination_tip and worktree_path. To signal success, write $(git rev-parse --git-dir)/yach-merge-back-result.json with fields attempt_id and commit (the full hex id), carrying the same attempt_id read from the context file. A stale or absent attempt_id is rejected. Git runs only in the shell command. Yach composes the recovery tree; you do not author it.";
+pub(crate) const STAGES_MERGE_BACK_PROMPT: &str = "Recovery Session";
+pub(crate) const STAGES_MERGE_BACK_CONTRACT: &str = "The command runs in an isolated worktree and must be safe to retry. In the Git directory, read the attempt details from yach-merge-back.json. On success, write yach-merge-back-result.json with the same attempt_id and the full commit ID in commit.";
 pub(crate) const STAGES_NO_POLICIES: &str = "No reviewer quorum policies yet.";
 pub(crate) const STAGES_CONTINUES: &str = "Continues on failure";
 pub(crate) fn node_kind_name(kind: &str) -> &'static str {
@@ -442,13 +441,14 @@ pub(crate) fn stage_card_title(number: usize, name: &str) -> String {
     format!("Phase {number} · {name}")
 }
 pub(crate) const STAGES_CONFIGURE: &str = "Configure this phase";
-pub(crate) const STAGES_AGENT: &str = "Agent";
-pub(crate) const STAGES_RESPONSE: &str = "Response";
+pub(crate) const STAGES_AGENT: &str = "Team";
+pub(crate) const STAGES_RESPONSE: &str = "Command";
+pub(crate) const STAGES_REVIEWS: &str = "Reviews";
 pub(crate) const STAGES_RESPONSE_NONE: &str = "None";
-pub(crate) const STAGES_RESPONSE_NOTE: &str = "The initial response for this interactive session.";
-pub(crate) const STAGES_RESPONSE_UNAVAILABLE: &str = "Responses could not be loaded.";
-pub(crate) const STAGES_RESPONSE_LOADING: &str = "Loading responses…";
-pub(crate) const STAGES_RESPONSE_MISSING: &str = "Response unavailable";
+pub(crate) const STAGES_RESPONSE_NOTE: &str = "The command sent when this interactive session starts.";
+pub(crate) const STAGES_RESPONSE_UNAVAILABLE: &str = "Commands could not be loaded.";
+pub(crate) const STAGES_RESPONSE_LOADING: &str = "Loading commands…";
+pub(crate) const STAGES_RESPONSE_MISSING: &str = "Command unavailable";
 pub(crate) const LIST_SEPARATOR: &str = ", ";
 pub(crate) const STAGES_AGENT_NOTE: &str = "Who this phase's interactive session runs as by default.";
 pub(crate) const STAGES_AGENTS_UNAVAILABLE: &str = "Installed providers and agents could not be read.";
@@ -658,8 +658,8 @@ pub(crate) fn workbook_tokens(tokens: usize) -> String {
 pub(crate) fn workbook_file_group(label: &str, count: usize) -> String {
     format!("{label} {count}")
 }
-pub(crate) const WORKBOOK_PHASE: &str = "Ticket workbook";
-pub(crate) const WORKBOOK_PHASE_GLOBALS: &str = "Global workbooks";
+pub(crate) const WORKBOOK_PHASE: &str = "Ticket Workbook";
+pub(crate) const WORKBOOK_PHASE_GLOBALS: &str = "Global Workbooks";
 pub(crate) const WORKBOOK_PHASE_GLOBALS_NONE: &str = "None";
 pub(crate) const WORKBOOK_PHASE_GLOBALS_NOTE: &str =
     "Every task of this phase brings these workbooks' docs and exemplars with it.";

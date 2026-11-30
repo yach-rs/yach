@@ -12,7 +12,6 @@ use crate::components::frame::cycled;
 use crate::components::layout;
 use crate::components::library::LibrarySwitch;
 use crate::components::{Input, InputEvent, InputState, WindowExt as _};
-use crate::project::commit_instructions::open as open_commit_instructions;
 use hades::project::{AttachProjectTaskInput, dispatch_attach_project_routine};
 use hades::ticket::TicketId;
 use hermes::{FLOWS_KEY, Scope};
@@ -382,16 +381,6 @@ impl ProjectView {
                         .min_h_0()
                         .flex()
                         .flex_col()
-                        .child({
-                            let domains = self.domains.clone();
-                            let project_id = self.project_id.clone();
-                            Button::new("project-commit-instructions")
-                                .outline()
-                                .label(labels::COMMIT_INSTRUCTIONS)
-                                .on_click(move |_, window, cx| {
-                                    open_commit_instructions(window, cx, domains.clone(), project_id.clone());
-                                })
-                        })
                         .when(self.manage_chat.is_none(), |panel| {
                             panel.child(div().flex().flex_wrap().gap_2().children(
                                 self.manage_actions(cx).into_iter().map(|action| {

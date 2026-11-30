@@ -356,6 +356,8 @@ mod tests {
                 workbook: None,
                 global_workbooks: Vec::new(),
                 review_schema_id: None,
+                merge_back: None,
+                commit_preparation: None,
             },
         };
         let json = serde_json::to_string(&definition).unwrap();

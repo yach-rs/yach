@@ -340,6 +340,7 @@ pub async fn bootstrap_nudges(
     // One interactive session with Sonya in her own folder, then a gate the user opens.
     let stage = StageDefinition {
         merge_back: None,
+        commit_preparation: None,
         name: None,
         child: ChildSource::Interactive {
             config: InteractiveConfig {

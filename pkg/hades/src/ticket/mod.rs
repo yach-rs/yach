@@ -100,7 +100,7 @@ pub use session::{SessionDriver, SessionStageResolution};
 pub use storage_error::TicketStorageError;
 pub use types::TicketEntry;
 pub use types::{
-    ApprovalBehavior, ChildSource, CommitMessageState, EntryStatus, FinishedStage, InteractiveConfig,
+    ApprovalBehavior, ChildSource, CommitMessageState, CommitPreparation, CommitPreparationProvider, EntryStatus, FinishedStage, InteractiveConfig,
     InteractiveSessionState, MergeBackConfig, MergeBackState, ProjectId, SequenceDefinition, StageDefinition,
     StageTakeoffRecord, StageWorkspace, Ticket, TicketError, TicketId, TicketState, WorkshopProvenance,
 };

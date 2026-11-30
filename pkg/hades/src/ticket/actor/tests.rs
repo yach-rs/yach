@@ -575,6 +575,7 @@ fn task_stage(name: &str) -> crate::ticket::types::SequenceDefinition {
     SequenceDefinition::Stage {
         stage: StageDefinition {
             merge_back: None,
+            commit_preparation: None,
             name: Some(name.to_owned()),
             child: ChildSource::Referenced {
                 flow_id: aves::flow::FlowId(Uuid::nil()),
@@ -1105,6 +1106,7 @@ async fn renaming_a_running_stage_preserves_its_execution_definition() {
     let definition = serde_json::to_string(&SequenceDefinition::Stage {
         stage: StageDefinition {
             merge_back: None,
+            commit_preparation: None,
             name: Some("stage-1".into()),
             child: ChildSource::Referenced {
                 flow_id: FlowId(Uuid::from_u128(1)),
@@ -1246,6 +1248,7 @@ fn pinned_stage_round_trips_with_and_without_provenance() {
         let stage = SequenceDefinition::Stage {
             stage: StageDefinition {
                 merge_back: None,
+                commit_preparation: None,
                 name: None,
                 child: ChildSource::Pinned {
                     definition: definition.clone(),
@@ -1580,6 +1583,7 @@ async fn publication_context_reads_and_validates_the_durable_launch() {
     let stage = SequenceDefinition::Stage {
         stage: StageDefinition {
             merge_back: None,
+            commit_preparation: None,
             name: None,
             child: ChildSource::Referenced {
                 flow_id: FlowId(Uuid::from_u128(3)),
@@ -1749,6 +1753,7 @@ fn step_names_fill_trim_and_default_for_old_records() {
     let stage = |name: Option<&str>| SequenceDefinition::Stage {
         stage: StageDefinition {
             merge_back: None,
+            commit_preparation: None,
             name: name.map(str::to_owned),
             child: child(),
             gate: GatePolicySelection::UserOpen,
@@ -1821,6 +1826,7 @@ fn stage_sessions_are_named_project_ticket_step() {
                 SequenceDefinition::Stage {
                     stage: StageDefinition {
                         merge_back: None,
+                        commit_preparation: None,
                         name: Some("plan".to_owned()),
                         child: child(),
                         gate: GatePolicySelection::UserOpen,
@@ -1887,6 +1893,7 @@ async fn publication_context_is_read_from_the_durable_launch() {
         SequenceDefinition::Stage {
             stage: StageDefinition {
                 merge_back: None,
+                commit_preparation: None,
                 name: None,
                 child: ChildSource::Referenced {
                     flow_id: FlowId(Uuid::new_v4()),

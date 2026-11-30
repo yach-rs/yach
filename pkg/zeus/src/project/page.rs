@@ -1355,12 +1355,14 @@ impl ProjectView {
         enum Action {
             Setup,
             Builds,
+            CommitInstructions,
             Sharing,
             Archives,
         }
         [
             ("manage-workspace-setup", labels::SETUP_COMMAND, Action::Setup),
             ("manage-build-access", labels::BUILD_ACCESS, Action::Builds),
+            ("project-commit-instructions", labels::COMMIT_INSTRUCTIONS, Action::CommitInstructions),
             (
                 "manage-project-sharing",
                 labels::terrain_sharing::TITLE,
@@ -1381,6 +1383,9 @@ impl ProjectView {
                             view.builds.update(cx, |builds, cx| builds.refresh(cx));
                             view.open_manage_dialog(label, view.builds.clone(), window, cx);
                         }
+                        Action::CommitInstructions => super::commit_instructions::open(
+                            window, cx, view.domains.clone(), view.project_id.clone(),
+                        ),
                         Action::Sharing => {
                             view.refresh_sharing(cx);
                             view.open_manage_dialog(label, view.sharing.clone(), window, cx);

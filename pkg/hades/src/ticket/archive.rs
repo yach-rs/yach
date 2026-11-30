@@ -215,6 +215,7 @@ mod tests {
         let definition = SequenceDefinition::Stage {
             stage: StageDefinition {
                 merge_back: None,
+                commit_preparation: None,
                 name: None,
                 child: ChildSource::Referenced {
                     flow_id: aves::flow::FlowId(uuid::Uuid::new_v4()),

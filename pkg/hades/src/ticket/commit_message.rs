@@ -68,7 +68,7 @@ pub(super) async fn admit_preparation(
     let Some(parent_flow) = entry.child_flow_id else {
         return Ok(());
     };
-    let instructions = dispatch_get_commit_instructions(
+    let project_instructions = dispatch_get_commit_instructions(
         ctx,
         GetCommitInstructionsInput {
             project_id: ticket.project_id.0.clone(),
@@ -78,7 +78,11 @@ pub(super) async fn admit_preparation(
     .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
     .instructions
     .text;
-    let Some(instructions) = instructions else {
+    let preparation = stage.commit_preparation.as_deref();
+    let Some(prompt) = super::prompts::commit_message_prompt(
+        &ticket_id.0, stage_number,
+        preparation.map(|config| config.instructions.as_str()), project_instructions.as_deref(),
+    ) else {
         return Ok(());
     };
     let db = open_local_db(config_dir).await?;
@@ -150,11 +154,17 @@ pub(super) async fn admit_preparation(
         ChildSource::Interactive { config } => Some(config.provider.clone()),
         _ => None,
     };
-    let provider = super::interactive_node::resolve_sonya_provider(ctx, &ticket.project_id, preferred)
-        .await
-        .map_err(|_| TicketError::LaunchAmbiguous)?
-        .ok_or(TicketError::LaunchAmbiguous)?;
-    let agent = String::new();
+    let (provider, agent, config_overrides) = match preparation.and_then(|config| config.provider.as_ref()) {
+        Some(config) => (config.provider.clone(), config.agent.clone(), config.config_overrides.clone()),
+        None => (
+            super::interactive_node::resolve_sonya_provider(ctx, &ticket.project_id, preferred)
+                .await
+                .map_err(|_| TicketError::LaunchAmbiguous)?
+                .ok_or(TicketError::LaunchAmbiguous)?,
+            String::new(),
+            Default::default(),
+        ),
+    };
     project
         .save_workspace_intent(SaveWorkspaceIntentInput {
             intent: ProjectWorkspaceIntent {
@@ -193,11 +203,11 @@ pub(super) async fn admit_preparation(
                 session_name: None,
                 provider_name: provider,
                 agent_name: agent,
-                prompt: super::prompts::commit_message_prompt(&ticket_id.0, stage_number, &instructions),
+                prompt,
                 max_turns: None,
                 max_tool_calls: None,
                 max_duration_secs: None,
-                config_overrides: Default::default(),
+                config_overrides,
                 launch_config: None,
                 application_mcp_enabled: true,
                 workspace: None,

@@ -1,5 +1,6 @@
 //! Interactive merge-back session node.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -12,8 +13,10 @@ use aves::runtime::ServiceReader;
 use aves::utils::database::connect_database;
 use corv::{
     CancelSessionInput, DiscussSessionId, DiscussSessionSetup, DiscussStreamingService, LoadSessionInput,
-    NewSessionInput, SendUserTurnInput, dispatch_load_session, send_new_session,
+    NewSessionInput, SendUserTurnInput, SetConfigOptionInput, dispatch_load_session, dispatch_set_config_option,
+    send_new_session,
 };
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::actor::{Actor, shape_error};
@@ -30,6 +33,15 @@ struct Services {
     context: BusRpcContext,
     discuss: ServiceReader<dyn DiscussStreamingService>,
     start: tokio::sync::Mutex<()>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RecoverySessionConfig {
+    #[serde(flatten)]
+    pub(super) interactive: InteractiveConfig,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) config_overrides: BTreeMap<String, String>,
 }
 
 fn owner(context: &NodeLifecycleContext) -> Result<&Services, NodeLifecycleDispatchError> {
@@ -81,6 +93,7 @@ async fn seed_session(
     services: &Services,
     session_id: DiscussSessionId,
     text: String,
+    overrides: &BTreeMap<String, String>,
 ) -> Result<(), NodeLifecycleDispatchError> {
     let loaded = dispatch_load_session(
         &services.context,
@@ -106,6 +119,13 @@ async fn seed_session(
             return Ok(());
         }
     }
+    for (config_id, value) in overrides {
+        dispatch_set_config_option(&services.context, SetConfigOptionInput {
+            discuss_session_id: session_id,
+            config_id: config_id.clone(),
+            value: value.clone(),
+        }).await.map_err(dispatch_error)?;
+    }
     let discuss = services
         .discuss
         .get()
@@ -127,14 +147,14 @@ pub(super) fn registration(
     context: BusRpcContext,
     discuss: ServiceReader<dyn DiscussStreamingService>,
 ) -> NodeKindRegistration {
-    NodeKindRegistration::typed::<InteractiveConfig, _, _, _, _, _, _, _>(
+    NodeKindRegistration::typed::<RecoverySessionConfig, _, _, _, _, _, _, _>(
         NodeKindDescriptor {
             kind: NodeKind::parse("YachMergeBackSession").expect("valid merge-back node kind"),
             cancellation: CancellationDisposition::Cancellable,
             side_effects: SideEffectDisposition::SideEffecting,
         },
         |config| {
-            if config.provider.trim().is_empty() {
+            if config.interactive.provider.trim().is_empty() {
                 Err(FlowRegistrationError::Configuration {
                     message: labels::SESSION_PROVIDER_REQUIRED.to_owned(),
                 })
@@ -143,12 +163,13 @@ pub(super) fn registration(
             }
         },
         |context, config| async move {
+            let RecoverySessionConfig { interactive: config, config_overrides } = config;
             let services = owner(&context)?;
             let _guard = services.start.lock().await;
             let (record, attempt) = record(services, &context).await.map_err(dispatch_error)?;
             let text = serde_json::to_string(&context.inputs.as_value()).map_err(dispatch_error)?;
             if let Some(session_id) = record.session_id {
-                seed_session(services, session_id, text).await?;
+                seed_session(services, session_id, text, &config_overrides).await?;
                 return Ok(NodeLifecycleResult::Running);
             }
             let ticket = super::shape::read_ticket(&services.data_dir, &record.ticket_id, &Default::default())
@@ -207,7 +228,7 @@ pub(super) fn registration(
             {
                 return Err(dispatch_error(TicketError::LaunchAmbiguous));
             }
-            seed_session(services, session_id, text).await?;
+            seed_session(services, session_id, text, &config_overrides).await?;
             Ok(NodeLifecycleResult::Running)
         },
         |context: NodeLifecycleContext, _config| async move {

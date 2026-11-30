@@ -15,6 +15,7 @@ pub(crate) mod markdown;
 pub(crate) mod marks;
 pub(crate) mod masthead;
 mod mermaid;
+pub(crate) mod model_menu;
 pub(crate) mod moment;
 pub(crate) mod placement_chooser;
 pub(crate) mod project_picker;

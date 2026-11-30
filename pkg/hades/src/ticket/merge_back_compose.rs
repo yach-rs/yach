@@ -4,7 +4,7 @@ use std::path::Path;
 
 use aves::bus::BusRpcContext;
 use aves::flow::{
-    BlackboardBinding, CreateFlowInput, FlowDefinition, FlowError, FlowExecutionId, FlowId, GetFlowInput, GraphNode,
+    AgentNodeConfig, BlackboardBinding, CreateFlowInput, FlowDefinition, FlowError, FlowExecutionId, FlowId, GetFlowInput, GraphNode,
     RuntimeConstraints, dispatch_create_flow, dispatch_get_flow,
 };
 use aves::utils::database::connect_database;
@@ -25,7 +25,7 @@ use super::compose::{agent_child_definition, single_node};
 use super::queries::{self, MergeBackPreparation};
 use super::storage_error::TicketStorageError;
 use super::types::{
-    AgentConfig, InteractiveConfig, MergeBackConfig, MergeBackRefusal, MergeBackState, StageIdentity, Ticket,
+    AgentConfig, ChildSource, InteractiveConfig, MergeBackConfig, MergeBackRefusal, MergeBackState, SequenceDefinition, StageIdentity, Ticket,
     TicketError, TicketState,
 };
 
@@ -180,10 +180,24 @@ pub(super) async fn recover_merge_back(
     match dispatch_get_flow(context, GetFlowInput { flow_id }).await {
         Ok(_) => {}
         Err(FlowError::DefinitionNotFound) => {
+            let mut config = config.clone();
+            if config.provider.is_empty() {
+                let preferred = current.entries.iter().find_map(|entry| {
+                    if entry.stage_number != stage.stage_number { return None; }
+                    let SequenceDefinition::Stage { stage } = &entry.definition else { return None };
+                    match &stage.child {
+                        ChildSource::Agent { config } => Some(config.provider.clone()),
+                        ChildSource::Interactive { config } => Some(config.provider.clone()),
+                        _ => None,
+                    }
+                });
+                config.provider = super::interactive_node::resolve_sonya_provider(context, &ticket.project_id, preferred)
+                    .await.map_err(|_| TicketError::LaunchAmbiguous)?.ok_or(TicketError::LaunchAmbiguous)?;
+            }
             let values = json!({"stage_identity": stage, "attempt_id": record.attempt_id,
             "phase_ref": (["yach/", ticket.id.0.as_str(), "/", &stage.stage_number.to_string()].concat()),
             "destination_branch": record.destination, "destination_tip": record.destination_tip, "worktree_path": path});
-            let mut flow = compose_merge_back(flow_id, config, path, values)?;
+            let mut flow = compose_merge_back(flow_id, &config, path, values)?;
             let store = super::capabilities::CapabilityStore {
                 config_dir: data_dir.to_path_buf(),
                 bus_requests: context.clone(),
@@ -277,16 +291,29 @@ pub(super) fn compose_merge_back(
         .collect();
     if let GraphNode::Leaf { node } = &mut flow.graph.root {
         node.inputs = bindings.clone();
+        let mut agent: AgentNodeConfig = serde_json::from_value(node.configuration.clone())?;
+        agent.config_overrides.clone_from(&config.config_overrides);
+        node.configuration = serde_json::to_value(agent)?;
     } else {
         return Err(TicketError::LaunchAmbiguous);
     }
     let agent = flow.graph.root;
     let interactive = InteractiveConfig {
         provider: config.provider.clone(),
-        subject: Some(CapabilitySubject::Agent(config.agent.clone())),
+        subject: (!config.agent.is_empty()).then(|| {
+            if config.team_leader {
+                CapabilitySubject::Team(config.agent.clone())
+            } else {
+                CapabilitySubject::Agent(config.agent.clone())
+            }
+        }),
         tooling: Default::default(),
+        response_id: None,
     };
-    let mut session = leaf("YachMergeBackSession", serde_json::to_value(interactive)?);
+    let mut session = leaf("YachMergeBackSession", serde_json::to_value(super::merge_back_node::RecoverySessionConfig {
+        interactive,
+        config_overrides: config.config_overrides.clone(),
+    })?);
     if let GraphNode::Leaf { node } = &mut session {
         node.inputs = bindings;
     }

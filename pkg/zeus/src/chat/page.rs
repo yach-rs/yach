@@ -22,7 +22,7 @@ use gpui_kit::component::{
     button::{ButtonVariant, ButtonVariants as _},
     input::{InputEvent, InputState},
     popover::Popover,
-    select::{SearchableVec, SelectEvent, SelectItem, SelectState},
+    select::{SearchableVec, SelectEvent, SelectState},
 };
 use tokio::{
     runtime::Handle,
@@ -113,6 +113,7 @@ mod tabs;
 
 use agent_menu::AgentMenu;
 use model_menu::ModelMenu;
+use crate::components::model_menu::OptionChoice;
 
 /// The supplemental rails that can be opened from the stage bar or a Chat command.
 #[derive(Clone, Copy)]
@@ -357,24 +358,6 @@ struct ConfigOptionsLoad {
     loading: bool,
     options: Option<Vec<DiscussConfigOption>>,
     error: Option<Arc<DiscussError>>,
-}
-
-#[derive(Clone)]
-struct OptionChoice {
-    value: String,
-    label: SharedString,
-}
-
-impl SelectItem for OptionChoice {
-    type Value = String;
-
-    fn title(&self) -> SharedString {
-        self.label.clone()
-    }
-
-    fn value(&self) -> &Self::Value {
-        &self.value
-    }
 }
 
 /// One provider-advertised option bound to its retained Kit select.

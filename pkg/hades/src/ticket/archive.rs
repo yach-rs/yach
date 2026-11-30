@@ -213,7 +213,7 @@ mod tests {
             (serde_json::to_string(&state).unwrap(),),
         ).await.unwrap();
         let definition = SequenceDefinition::Stage {
-            stage: StageDefinition {
+            stage: Box::new(StageDefinition {
                 merge_back: None,
                 commit_preparation: None,
                 name: None,
@@ -227,7 +227,7 @@ mod tests {
                 global_workbooks: Vec::new(),
                 review_schema_id: None,
                 workspace: Default::default(),
-            },
+            }),
         };
         connection.execute(
             "INSERT INTO ticket_stages (ticket_id, stage_number, definition, status) VALUES ('ticket-1', 1, ?1, ?2)",

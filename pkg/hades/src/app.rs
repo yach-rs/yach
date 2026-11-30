@@ -22,8 +22,8 @@ use aves::runtime::{ConstructionInputs, DomainDescriptor, Runtime, RuntimeOption
 use aves::tasks::{TasksDomain as ScriptsDomain, generated_guest_rpc_factory};
 use aves_utils::{SubscriptionDomain, SubscriptionSudoService, subscription_operation_descriptors_with_root_error};
 use corv::{
-    DiscussBootOptions, DiscussDomain, DiscussStreamEvent, DiscussStreamingService, discuss_mcp_domains,
-    discuss_operation_descriptors_with_root_error, run_mcp,
+    DiscussBootOptions, DiscussDomain, DiscussStreamEvent, DiscussStreamingService, McpResourceDesignation,
+    discuss_mcp_domains_with_resources, discuss_operation_descriptors_with_root_error, run_mcp_with_resources,
 };
 use jj_lib::config::{ConfigLayer, ConfigSource, StackedConfig};
 use jj_lib::settings::UserSettings;
@@ -59,6 +59,11 @@ use crate::workshop::{
 };
 
 const APPLICATION_NAME: &str = "yach";
+const MCP_RESOURCES: &[McpResourceDesignation] = &[McpResourceDesignation {
+    route_slug: "documents",
+    list_operation: "listDocsResources",
+    read_operation: "readDocsResource",
+}];
 
 /// Canonical data and cache roots used to derive profile-local paths and identities.
 #[derive(Clone, Debug, PartialEq)]
@@ -454,7 +459,14 @@ impl YachBackend {
             .with(DiscussBootOptions {
                 library: content_registry::library(),
                 config_dir: data_dir.clone(),
-                mcp_domains: || discuss_mcp_domains(&agent_publications(), client_error_details, APPLICATION_NAME),
+                mcp_domains: || {
+                    discuss_mcp_domains_with_resources(
+                        &agent_publications(),
+                        MCP_RESOURCES,
+                        client_error_details,
+                        APPLICATION_NAME,
+                    )
+                },
                 stream_tx: harness.discuss_stream_tx.clone(),
             });
 
@@ -465,11 +477,12 @@ impl YachBackend {
                 transport_bindings: TransportBindings::new(
                     |_, _, _| Box::pin(disabled_listener("RPC")),
                     |listener, bus, shutdown| {
-                        Box::pin(run_mcp(
+                        Box::pin(run_mcp_with_resources(
                             listener,
                             bus,
                             shutdown,
                             agent_publications,
+                            MCP_RESOURCES,
                             client_error_details,
                             APPLICATION_NAME,
                         ))

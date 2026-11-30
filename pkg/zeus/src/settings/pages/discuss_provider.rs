@@ -306,13 +306,24 @@ impl ProviderEditor {
             .map(|(key, input)| (key.as_str(), input.read(cx).value().to_string()))
             .collect();
         if let Some(args) = &self.custom_args {
-            if self.draft["command"].as_str().is_none_or(|command| command.trim().is_empty()) {
+            if self.draft["command"]
+                .as_str()
+                .is_none_or(|command| command.trim().is_empty())
+            {
                 self.field_error = Some(labels::PROVIDER_COMMAND_REQUIRED.to_owned());
                 cx.notify();
                 return;
             }
             let args = args.read(cx).value().to_string();
-            fields.push(("args", json!(args.lines().filter(|line| !line.is_empty()).collect::<Vec<_>>()).to_string()));
+            fields.push((
+                "args",
+                json!(
+                    args.lines()
+                        .filter(|line| !line.is_empty())
+                        .collect::<Vec<_>>()
+                )
+                .to_string(),
+            ));
             let mut env = Vec::new();
             for (name, value) in &self.custom_env {
                 let name = name.read(cx).value();
@@ -601,7 +612,9 @@ impl Render for ProviderEditor {
                 cx,
             )
         });
-        let tools_enabled = self.draft["application_mcp_enabled"].as_bool().unwrap_or(false);
+        let tools_enabled = self.draft["application_mcp_enabled"]
+            .as_bool()
+            .unwrap_or(false);
         let id = self.provider_name.clone();
         let mut root = div()
             .w_full()
@@ -615,13 +628,25 @@ impl Render for ProviderEditor {
         );
         root = root.child(identifier_view);
         if structured {
-            root = root.child(
-                div().flex().gap_3()
-                    .child(div().flex_1().min_w_0().child(field(labels::SERVER_NAME, Input::new(&name), cx)))
-                    .children(command.as_ref().map(|input| {
-                        div().flex_1().min_w_0().child(field(labels::COMMAND, Input::new(input), cx))
-                    })),
-            ).child(self.custom_launch_fields(window, cx));
+            root = root
+                .child(
+                    div()
+                        .flex()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(field(labels::SERVER_NAME, Input::new(&name), cx)),
+                        )
+                        .children(command.as_ref().map(|input| {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(field(labels::COMMAND, Input::new(input), cx))
+                        })),
+                )
+                .child(self.custom_launch_fields(window, cx));
         }
         let mut fields = Vec::new();
         if !structured {
@@ -706,7 +731,11 @@ impl Render for ProviderEditor {
                     .label(if self.saving {
                         labels::PENDING
                     } else {
-                        if self.is_new { labels::ADD_PROVIDER } else { labels::SAVE_PROVIDER }
+                        if self.is_new {
+                            labels::ADD_PROVIDER
+                        } else {
+                            labels::SAVE_PROVIDER
+                        }
                     })
                     .disabled(self.saving || self.pending_confirmation.is_some())
                     .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
@@ -723,34 +752,68 @@ fn field(label: &'static str, control: Input, cx: &App) -> Div {
 
 impl ProviderEditor {
     fn custom_launch_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let args = self.custom_args.get_or_insert_with(|| {
-            cx.new(|cx| TextareaState::new(window, cx).rows(3))
-        });
-        div().flex().flex_col().gap_2()
+        let args = self
+            .custom_args
+            .get_or_insert_with(|| cx.new(|cx| TextareaState::new(window, cx).rows(3)));
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
             .child(labeled(labels::ARGUMENTS_LINES, Textarea::new(args), cx))
             .child(labels::ENVIRONMENT_ROWS)
-            .children(self.custom_env.iter().enumerate().map(|(index, (name, value))| {
-                div().flex().items_center().gap_2()
-                    .child(div().flex_1().min_w_0().child(Input::new(name).aria_label(labels::ENV_NAME)))
-                    .child(div().flex_1().min_w_0().child(
-                        Input::new(value).aria_label(labels::ENV_VALUE)
-                            .content_type(InputContentType::Password).mask_toggle(),
-                    ))
-                    .child(Button::new(("provider-env-remove", index)).outline().label(labels::REMOVE)
-                        .on_click(cx.listener(move |editor, _, _, cx| {
-                            if index < editor.custom_env.len() {
-                                editor.custom_env.remove(index);
-                                cx.notify();
-                            }
-                        })))
-            }))
-            .child(div().flex().child(Button::new("provider-env-add").outline().label(labels::ADD_ENV)
-                .on_click(cx.listener(|editor, _, window, cx| {
-                    let name = cx.new(|cx| InputState::new(window, cx).placeholder(labels::ENV_NAME));
-                    let value = cx.new(|cx| InputState::new(window, cx).placeholder(labels::ENV_VALUE).masked(true));
-                    editor.custom_env.push((name, value));
-                    cx.notify();
-                }))))
+            .children(
+                self.custom_env
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (name, value))| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Input::new(name).aria_label(labels::ENV_NAME)),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Input::new(value)
+                                        .aria_label(labels::ENV_VALUE)
+                                        .content_type(InputContentType::Password)
+                                        .mask_toggle(),
+                                ),
+                            )
+                            .child(
+                                Button::new(("provider-env-remove", index))
+                                    .outline()
+                                    .label(labels::REMOVE)
+                                    .on_click(cx.listener(move |editor, _, _, cx| {
+                                        if index < editor.custom_env.len() {
+                                            editor.custom_env.remove(index);
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
+                    }),
+            )
+            .child(
+                div().flex().child(
+                    Button::new("provider-env-add")
+                        .outline()
+                        .label(labels::ADD_ENV)
+                        .on_click(cx.listener(|editor, _, window, cx| {
+                            let name = cx.new(|cx| InputState::new(window, cx).placeholder(labels::ENV_NAME));
+                            let value = cx.new(|cx| {
+                                InputState::new(window, cx)
+                                    .placeholder(labels::ENV_VALUE)
+                                    .masked(true)
+                            });
+                            editor.custom_env.push((name, value));
+                            cx.notify();
+                        })),
+                ),
+            )
     }
 
     fn json_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {

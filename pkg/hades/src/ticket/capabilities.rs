@@ -101,9 +101,12 @@ impl Actor {
                 TicketRequestPayload::ResolveCapabilityAssignment { project_id, subject } => capabilities
                     .resolve_assignment_with_ids(project_id, subject)
                     .await
-                    .map(|(direct_set_ids, permission_sets)| TicketResponse::CapabilityAssignmentResolved {
-                        permission_sets, direct_set_ids,
-                    }),
+                    .map(
+                        |(direct_set_ids, permission_sets)| TicketResponse::CapabilityAssignmentResolved {
+                            permission_sets,
+                            direct_set_ids,
+                        },
+                    ),
                 TicketRequestPayload::AttachProjectCapabilities {
                     project_id,
                     flow_id,
@@ -420,11 +423,15 @@ impl CapabilityStore {
         project_id: String,
         subject: CapabilitySubject,
     ) -> Result<Vec<PermissionSet>, TicketError> {
-        self.resolve_assignment_with_ids(project_id, subject).await.map(|(_, sets)| sets)
+        self.resolve_assignment_with_ids(project_id, subject)
+            .await
+            .map(|(_, sets)| sets)
     }
 
     async fn resolve_assignment_with_ids(
-        &self, project_id: String, subject: CapabilitySubject,
+        &self,
+        project_id: String,
+        subject: CapabilitySubject,
     ) -> Result<(Vec<String>, Vec<PermissionSet>), TicketError> {
         // An unassigned subject resolves to nothing without a project lookup.
         let ids = self.assignment_ids(&project_id, &subject).await?;

@@ -540,11 +540,16 @@ impl Render for StatusBar {
         let builds_label = build_count.map_or_else(|| labels::BUILDS_UNAVAILABLE.to_owned(), labels::builds_running);
         let builds = group("status-builds", builds_label.clone())
             .flex_none()
-            .child(div().size(px(8.0)).rounded_full().bg(if build_count.is_some_and(|count| count > 0) {
-                cx.theme().blue
-            } else {
-                cx.theme().muted_foreground
-            }))
+            .child(
+                div()
+                    .size(px(8.0))
+                    .rounded_full()
+                    .bg(if build_count.is_some_and(|count| count > 0) {
+                        cx.theme().blue
+                    } else {
+                        cx.theme().muted_foreground
+                    }),
+            )
             .child(div().text_color(cx.theme().foreground).child(builds_label));
 
         let (machine_name, machine_state, peer_text) = match &self.facts.machines {

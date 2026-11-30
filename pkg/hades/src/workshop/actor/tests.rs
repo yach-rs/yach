@@ -182,7 +182,7 @@ mod bill_evidence_tests {
             review_schema_id: None,
             workspace: Default::default(),
         };
-        let sequence = SequenceDefinition::Stage { stage };
+        let sequence = SequenceDefinition::Stage { stage: Box::new(stage) };
         let detail = serde_json::from_value(json!({
             "view": { "ticket": {"id":"ticket", "projectId":"project", "title":"ticket", "state":"active", "currentStage":0,
                 "entries":[{"stageNumber":0,"definition":sequence,"status":"running","childFlowId":flow.flow_id,"executionId":execution_id,"sessionId":null}]},

@@ -203,7 +203,7 @@ impl ChatPage {
         let entry = view.ticket.entries.get(moment.next)?;
         let child = match &entry.definition {
             SequenceDefinition::Stage { stage } => &stage.child,
-            SequenceDefinition::Publication { child, .. } => child,
+            SequenceDefinition::Publication { child, .. } => child.as_ref(),
         };
         let chat = entry.session_id.is_some()
             || match child {

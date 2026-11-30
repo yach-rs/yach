@@ -26,6 +26,6 @@ pub use messages::{
 pub use types::{
     AdoptedReviewTask, Decision, DecisionKind, EffectiveState, Finding, FindingDetail, FindingDraft, FindingId, Review,
     ReviewActor, ReviewDetail, ReviewError, ReviewField, ReviewFieldKind, ReviewFieldValue, ReviewFinalizationMessage,
-    ReviewId, ReviewLocation,
-    ReviewResult, ReviewSchema, ReviewSchemaId, ReviewSummary, ReviewTaskRef, ReviewWorkbookRef, WorkbookLevel,
+    ReviewId, ReviewLocation, ReviewResult, ReviewSchema, ReviewSchemaId, ReviewSummary, ReviewTaskRef,
+    ReviewWorkbookRef, WorkbookLevel,
 };

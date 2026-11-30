@@ -125,16 +125,26 @@ pub(crate) fn reviews_rail(
                         .and_then(|review| review.schema.as_ref()?.finalization_message.clone());
                     let addition = match finalization_message {
                         Some(ReviewFinalizationMessage::Prompt(prompt)) => Some(prompt),
-                        Some(ReviewFinalizationMessage::Command(id)) => domains.store.saved_responses()
+                        Some(ReviewFinalizationMessage::Command(id)) => domains
+                            .store
+                            .saved_responses()
                             .and_then(Result::ok)
                             .and_then(|commands| {
                                 let command = commands.iter().find(|command| command.id == id)?;
                                 let projects = domains.store.projects().and_then(Result::ok);
                                 let ticket = &detail.view.ticket;
                                 let project = projects.as_ref().and_then(|projects| {
-                                    projects.iter().find(|project| project.id == ticket.project_id.0)
+                                    projects
+                                        .iter()
+                                        .find(|project| project.id == ticket.project_id.0)
                                 });
-                                Some(expand(&command.message, &ResponseContext { ticket: Some(ticket), project }))
+                                Some(expand(
+                                    &command.message,
+                                    &ResponseContext {
+                                        ticket: Some(ticket),
+                                        project,
+                                    },
+                                ))
                             }),
                         None => None,
                     };

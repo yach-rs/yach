@@ -5,8 +5,8 @@ mod machine_identity;
 mod machine_management;
 mod machine_name;
 mod manage;
-mod refined_terrain;
 mod permissions;
+mod refined_terrain;
 mod review_schemas;
 mod rooms;
 mod stages_room;
@@ -93,9 +93,7 @@ impl WorkshopDestination {
     fn lens(self) -> Lens {
         match self {
             Self::App | Self::Team(_) | Self::Permissions | Self::Providers => Lens::App,
-            Self::VaultSettings
-            | Self::Workbooks(_)
-            | Self::Researcher(WorkshopRoom::Context) => Lens::Context,
+            Self::VaultSettings | Self::Workbooks(_) | Self::Researcher(WorkshopRoom::Context) => Lens::Context,
             Self::Researcher(WorkshopRoom::Terrain) | Self::MachineSettings => Lens::Machines,
             _ => Lens::Work,
         }
@@ -413,7 +411,9 @@ impl WorkshopPage {
         }
         if visible
             && matches!(self.selection, WorkshopDestination::App | WorkshopDestination::Team(_))
-            && (!self.active || !self.visible || !matches!(previous, WorkshopDestination::App | WorkshopDestination::Team(_)))
+            && (!self.active
+                || !self.visible
+                || !matches!(previous, WorkshopDestination::App | WorkshopDestination::Team(_)))
         {
             self.refresh_team(cx);
         }
@@ -752,7 +752,10 @@ impl Render for WorkshopPage {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .when(current != Lens::App || self.selection == WorkshopDestination::Providers, |view| view.pt_3())
+            .when(
+                current != Lens::App || self.selection == WorkshopDestination::Providers,
+                |view| view.pt_3(),
+            )
             .when(docked, |view| view.flex().flex_col().pb(px(layout::PAGE_PADDING)))
             .when(!docked, |view| view.overflow_y_scroll())
             .child(body);
@@ -1002,7 +1005,12 @@ impl WorkshopPage {
             );
             return layout::settings_page(sections, cx);
         }
-        if !self.visible && !matches!(self.selection, WorkshopDestination::App | WorkshopDestination::MachineSettings) {
+        if !self.visible
+            && !matches!(
+                self.selection,
+                WorkshopDestination::App | WorkshopDestination::MachineSettings
+            )
+        {
             return div()
                 .flex()
                 .flex_col()
@@ -1075,7 +1083,12 @@ impl WorkshopPage {
                     let order = self.order.clone();
                     self.permissions = Some(cx.new(|cx| permissions::Permissions::new(domains, search, order, cx)));
                 }
-                div().flex_1().min_h_0().flex().flex_col().children(self.permissions.clone())
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .children(self.permissions.clone())
             }
             WorkshopDestination::ReviewSchemas => {
                 if self.review_schemas.is_none()

@@ -23,6 +23,24 @@ pub struct WorkbookSchemaId(pub Uuid);
 #[serde(transparent)]
 pub struct DocumentId(pub Uuid);
 
+/// Metadata for an embedded engineering document.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DocsResource {
+    pub uri: String,
+    pub name: String,
+    pub mime_type: String,
+}
+
+/// Contents of an embedded engineering document.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DocsResourceContents {
+    pub uri: String,
+    pub mime_type: String,
+    pub text: String,
+}
+
 /// Verified filing origin, supplied only by the forwarding layer.
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 pub struct FilingAttribution {

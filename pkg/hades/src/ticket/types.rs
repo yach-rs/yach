@@ -580,10 +580,10 @@ pub struct StageDefinition {
 #[serde(rename_all = "camelCase")]
 pub enum SequenceDefinition {
     Stage {
-        stage: StageDefinition,
+        stage: Box<StageDefinition>,
     },
     Publication {
-        child: ChildSource,
+        child: Box<ChildSource>,
         /// Step name; Yach fills in `publish` at creation when unset.
         #[serde(default)]
         name: Option<String>,

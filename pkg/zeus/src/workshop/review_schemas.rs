@@ -1,13 +1,16 @@
 use gpui::{
-    Anchor, App, AppContext as _, Context, Div, ElementId, Entity, IntoElement,
-    ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window, div,
+    Anchor, App, AppContext as _, Context, Div, ElementId, Entity, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, Subscription, Window, div,
 };
-use gpui_kit::component::{input::{Input, Textarea, TextareaState}, popover::Popover};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, switch::Switch};
+use gpui_kit::component::{
+    input::{Input, Textarea, TextareaState},
+    popover::Popover,
+};
 use hades::reviews::{
-    DeleteReviewSchemaInput, ListReviewSchemasInput, ReviewField, ReviewFieldKind, ReviewFinalizationMessage, ReviewSchema, ReviewSchemaId,
-    SaveReviewSchemaInput, dispatch_delete_review_schema, dispatch_list_review_schemas, dispatch_save_review_schema,
+    DeleteReviewSchemaInput, ListReviewSchemasInput, ReviewField, ReviewFieldKind, ReviewFinalizationMessage,
+    ReviewSchema, ReviewSchemaId, SaveReviewSchemaInput, dispatch_delete_review_schema, dispatch_list_review_schemas,
+    dispatch_save_review_schema,
 };
 use hades::tasks::{ListTaskSchemasInput, TaskSchema, TaskSchemaId, dispatch_list_task_schemas};
 use hermes::{GlobalUnit, UserUnit};
@@ -134,7 +137,10 @@ impl ReviewSchemas {
 
     fn edit(&mut self, schema: Option<ReviewSchema>, window: &mut Window, cx: &mut Context<Self>) {
         let allow_parent = schema.as_ref().is_some_and(|schema| schema.allow_parent);
-        let (finalization_mode, prompt, finalization_command) = match schema.as_ref().and_then(|schema| schema.finalization_message.as_ref()) {
+        let (finalization_mode, prompt, finalization_command) = match schema
+            .as_ref()
+            .and_then(|schema| schema.finalization_message.as_ref())
+        {
             Some(ReviewFinalizationMessage::Prompt(prompt)) => (FinalizationMode::Prompt, prompt.clone(), None),
             Some(ReviewFinalizationMessage::Command(id)) => (FinalizationMode::Command, String::new(), Some(*id)),
             None => (FinalizationMode::None, String::new(), None),
@@ -378,12 +384,22 @@ impl ReviewSchemas {
     }
 
     fn finalization(&self, editor: &Editor, cx: &mut Context<Self>) -> Div {
-        let modes = [FinalizationMode::None, FinalizationMode::Prompt, FinalizationMode::Command];
+        let modes = [
+            FinalizationMode::None,
+            FinalizationMode::Prompt,
+            FinalizationMode::Command,
+        ];
         let choice = library::segmented(
             "review-finalization-mode",
-            [labels::REVIEW_FINALIZATION_NONE, labels::REVIEW_FINALIZATION_PROMPT, labels::REVIEW_FINALIZATION_COMMAND]
-                .map(SharedString::from),
-            modes.iter().position(|mode| *mode == editor.finalization_mode),
+            [
+                labels::REVIEW_FINALIZATION_NONE,
+                labels::REVIEW_FINALIZATION_PROMPT,
+                labels::REVIEW_FINALIZATION_COMMAND,
+            ]
+            .map(SharedString::from),
+            modes
+                .iter()
+                .position(|mode| *mode == editor.finalization_mode),
             self.saving,
             cx.listener(move |view, index: &usize, _, cx| {
                 if let (Some(editor), Some(mode)) = (&mut view.editor, modes.get(*index)) {
@@ -409,32 +425,45 @@ impl ReviewSchemas {
         let Some(Ok(commands)) = self.domains.store.saved_responses() else {
             return layout::hint(labels::STAGES_RESPONSE_UNAVAILABLE, cx);
         };
-        let current = editor.finalization_command.map_or(labels::REVIEW_FINALIZATION_SELECT, |id| {
-            commands.iter().find(|command| command.id == id)
-                .map_or(labels::STAGES_RESPONSE_MISSING, |command| command.name.as_str())
-        }).to_owned();
+        let current = editor
+            .finalization_command
+            .map_or(labels::REVIEW_FINALIZATION_SELECT, |id| {
+                commands
+                    .iter()
+                    .find(|command| command.id == id)
+                    .map_or(labels::STAGES_RESPONSE_MISSING, |command| command.name.as_str())
+            })
+            .to_owned();
         let target = cx.weak_entity();
         layout::action(
             Popover::new("review-finalization-command")
                 .anchor(Anchor::TopLeft)
                 .overlay_closable(true)
-                .trigger(Button::new("review-choose-command").outline().label(current)
-                    .disabled(self.saving || commands.is_empty()))
+                .trigger(
+                    Button::new("review-choose-command")
+                        .outline()
+                        .label(current)
+                        .disabled(self.saving || commands.is_empty()),
+                )
                 .content(move |_, _, cx| {
                     let popup = cx.weak_entity();
-                    div().flex().flex_col().children(commands.iter().enumerate().map(|(index, command)| {
-                        let (target, popup, id) = (target.clone(), popup.clone(), command.id);
-                        layout::menu_item(("review-finalization-option", index), command.name.clone())
-                            .on_click(move |_, window, cx| {
-                                let _ = popup.update(cx, |state, cx| state.dismiss(window, cx));
-                                let _ = target.update(cx, |view, cx| {
-                                    if let Some(editor) = &mut view.editor {
-                                        editor.finalization_command = Some(id);
-                                    }
-                                    cx.notify();
-                                });
-                            })
-                    }))
+                    div()
+                        .flex()
+                        .flex_col()
+                        .children(commands.iter().enumerate().map(|(index, command)| {
+                            let (target, popup, id) = (target.clone(), popup.clone(), command.id);
+                            layout::menu_item(("review-finalization-option", index), command.name.clone()).on_click(
+                                move |_, window, cx| {
+                                    let _ = popup.update(cx, |state, cx| state.dismiss(window, cx));
+                                    let _ = target.update(cx, |view, cx| {
+                                        if let Some(editor) = &mut view.editor {
+                                            editor.finalization_command = Some(id);
+                                        }
+                                        cx.notify();
+                                    });
+                                },
+                            )
+                        }))
                 }),
         )
     }

@@ -1149,7 +1149,7 @@ mod tests {
         let entry = TicketEntry {
             stage_number: 1,
             definition: SequenceDefinition::Publication {
-                child: ChildSource::Referenced { flow_id },
+                child: Box::new(ChildSource::Referenced { flow_id }),
                 name: None,
             },
             status: EntryStatus::Running,

@@ -5,8 +5,9 @@ use tokio::sync::oneshot;
 
 use super::domain::DocumentsDomain;
 use super::types::{
-    DocumentId, DocumentSnapshot, DocumentsError, FiledDocumentText, FilingAttribution, GalleryImage, TicketBundle, TicketDocument,
-    WorkbookEntry, WorkbookSchema, WorkbookSchemaId, WorkbookSchemaRevision, WorkbookSchemaTemplate,
+    DocsResource, DocsResourceContents, DocumentId, DocumentSnapshot, DocumentsError, FiledDocumentText,
+    FilingAttribution, GalleryImage, TicketBundle, TicketDocument, WorkbookEntry, WorkbookSchema, WorkbookSchemaId,
+    WorkbookSchemaRevision, WorkbookSchemaTemplate,
 };
 use crate::ticket::TicketId;
 use uuid::Uuid;
@@ -21,6 +22,12 @@ pub struct DocumentsRequest {
 #[aves::bus_requests(marker = DocumentsDomain, context = BusRpcContext, root_error = DocumentsError, domain_error = DocumentsError)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum DocumentsRequestPayload {
+    /// List the embedded engineering documents.
+    #[operation(name = "listDocsResources", kind = "query", response = DocsResourcesListedOutput, response_variant = "DocsResourcesListed")]
+    ListDocsResources {},
+    /// Read an embedded engineering document by exact URI.
+    #[operation(name = "readDocsResource", kind = "query", response = DocsResourceReadOutput, response_variant = "DocsResourceRead")]
+    ReadDocsResource { uri: String },
     /// Read a ticket's pinned bundle.
     #[operation(name = "getTicketBundle", kind = "query", response = TicketBundleRetrievedOutput, response_variant = "TicketBundleRetrieved")]
     GetTicketBundle { ticket_id: TicketId },
@@ -106,8 +113,8 @@ pub enum DocumentsRequestPayload {
 )]
 mod responses {
     use super::{
-        DocumentId, DocumentSnapshot, FiledDocumentText, GalleryImage, TicketBundle, TicketDocument, WorkbookSchema,
-        WorkbookSchemaId, WorkbookSchemaRevision, WorkbookSchemaTemplate,
+        DocsResource, DocsResourceContents, DocumentId, DocumentSnapshot, FiledDocumentText, GalleryImage, TicketBundle,
+        TicketDocument, WorkbookSchema, WorkbookSchemaId, WorkbookSchemaRevision, WorkbookSchemaTemplate,
     };
     use serde::{Deserialize, Serialize};
 
@@ -115,6 +122,12 @@ mod responses {
     #[aves::bus_responses]
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub enum DocumentsResponse {
+        DocsResourcesListed {
+            resources: Vec<DocsResource>,
+        },
+        DocsResourceRead {
+            contents: Option<DocsResourceContents>,
+        },
         TicketBundleRetrieved {
             bundle: TicketBundle,
         },
@@ -157,12 +170,12 @@ mod responses {
 }
 
 pub use responses::{
-    DocumentsResponse, TicketBundleRetrievedOutput, TicketDocumentFiledOutput, TicketDocumentRetrievedOutput,
-    TicketDocumentVersionsReadOutput, TicketGalleryImageAddedOutput, TicketGalleryImageOpenedOutput,
-    TicketGalleryImageReadOutput, TicketGalleryImagesExportedOutput,
-    TicketWorkbookResolvedOutput, WorkbookSchemaDeletedOutput,
-    WorkbookSchemaRetrievedOutput, WorkbookSchemaSavedOutput, WorkbookSchemaTemplatesListedOutput,
-    WorkbookSchemasListedOutput,
+    DocsResourceReadOutput, DocsResourcesListedOutput, DocumentsResponse, TicketBundleRetrievedOutput,
+    TicketDocumentFiledOutput, TicketDocumentRetrievedOutput, TicketDocumentVersionsReadOutput,
+    TicketGalleryImageAddedOutput, TicketGalleryImageOpenedOutput, TicketGalleryImageReadOutput,
+    TicketGalleryImagesExportedOutput,
+    TicketWorkbookResolvedOutput, WorkbookSchemaDeletedOutput, WorkbookSchemaRetrievedOutput,
+    WorkbookSchemaSavedOutput, WorkbookSchemaTemplatesListedOutput, WorkbookSchemasListedOutput,
 };
 
 /// Outbound bundle changes.

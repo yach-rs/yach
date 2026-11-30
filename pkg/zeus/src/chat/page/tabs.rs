@@ -341,7 +341,10 @@ impl ChatPage {
                 Some((cx.theme().yellow, labels::STATUS_DECISION))
             } else if working {
                 Some((cx.theme().cyan, labels::STATUS_WORKING))
-            } else if builds.as_ref().is_some_and(|builds| builds.sessions.contains(&id)) {
+            } else if builds
+                .as_ref()
+                .is_some_and(|builds| builds.sessions.contains(&id))
+            {
                 Some((cx.theme().blue, labels::STATUS_BUILDING))
             } else if live.is_some_and(|item| item.live_subagents > 0) {
                 Some((cx.theme().magenta, labels::STATUS_SUBAGENTS))

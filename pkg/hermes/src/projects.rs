@@ -399,7 +399,11 @@ impl SharedProjects {
         store.load_tickets();
         store.load_user();
         if let Some(tickets) = tickets {
-            runtime.spawn(store.clone().follow_running_builds(tickets, events.resubscribe()));
+            runtime.spawn(
+                store
+                    .clone()
+                    .follow_running_builds(tickets, events.resubscribe()),
+            );
         }
         let feed = store.clone();
         runtime.spawn(async move {
@@ -803,7 +807,10 @@ impl SharedProjects {
             YachBroadcast::Task(TaskBroadcast::TasksChanged { ticket_id })
             | YachBroadcast::Documents(DocumentsBroadcast::DocumentsChanged { ticket_id })
             | YachBroadcast::Reviews(ReviewBroadcast::ReviewsChanged { ticket_id })
-            | YachBroadcast::Ticket(TicketBroadcast::BuildRunChanged { ticket_id: Some(ticket_id), .. }) => {
+            | YachBroadcast::Ticket(TicketBroadcast::BuildRunChanged {
+                ticket_id: Some(ticket_id),
+                ..
+            }) => {
                 let project_id = {
                     let mut state = self.state();
                     Self::mark_queries(&mut state, Scope::Ticket, Some(&ticket_id.0));

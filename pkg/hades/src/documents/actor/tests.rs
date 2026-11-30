@@ -3,7 +3,10 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::DocumentsActor;
-use crate::documents::messages::{DocumentsRequestPayload, documents_operation_descriptors_with_root_error};
+use crate::documents::embedded::inventory;
+use crate::documents::messages::{
+    DocumentsRequestPayload, DocumentsResponse, documents_operation_descriptors_with_root_error,
+};
 use crate::documents::seam::pin_ticket_bundle;
 use crate::documents::types::{DocumentsError, WorkbookEntry, WorkbookSchemaId};
 use crate::ticket::TicketId;
@@ -331,6 +334,85 @@ fn only_the_attributed_gallery_operations_are_published() {
         assert!(descriptors.iter().any(|operation| operation.qualified_operation == name));
     }
     assert!(!descriptors.iter().any(|operation| operation.qualified_operation == "documents.openTicketGalleryImage"));
+}
+
+#[tokio::test]
+async fn embedded_resources_are_listed_in_inventory_order_and_read_verbatim() {
+    let directory = tempfile::tempdir().unwrap();
+    let (sender, _receiver) = mpsc::channel(1);
+    let actor = DocumentsActor::new(directory.path().to_owned(), sender);
+    let DocumentsResponse::DocsResourcesListed { resources } = actor
+        .handle_message(DocumentsRequestPayload::ListDocsResources {})
+        .await
+        .unwrap()
+    else {
+        panic!("unexpected response")
+    };
+    let entries = inventory();
+    assert!(!entries.is_empty());
+    assert_eq!(resources.len(), entries.len());
+    for (resource, entry) in resources.iter().zip(entries) {
+        assert_eq!(resource.uri, entry.uri);
+        assert_eq!(resource.name, entry.name);
+        assert_eq!(resource.mime_type, "text/markdown");
+        let json = serde_json::to_value(resource).unwrap();
+        assert_eq!(json["mimeType"], "text/markdown");
+        assert!(json.get("description").is_none());
+    }
+    assert!(
+        resources
+            .iter()
+            .any(|resource| resource.uri.matches('/').count() > 3)
+    );
+    let DocumentsResponse::DocsResourceRead {
+        contents: Some(contents),
+    } = actor
+        .handle_message(DocumentsRequestPayload::ReadDocsResource {
+            uri: resources[0].uri.clone(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("missing resource")
+    };
+    assert_eq!(contents.uri, entries[0].uri);
+    assert_eq!(contents.mime_type, "text/markdown");
+    assert_eq!(contents.text, entries[0].text);
+    let json = serde_json::to_value(&resources[0]).unwrap();
+    assert_eq!(json["mimeType"], "text/markdown");
+    assert!(json.get("mime_type").is_none());
+    let json = serde_json::to_value(&contents).unwrap();
+    assert_eq!(json["mimeType"], "text/markdown");
+    assert_eq!(json["text"], entries[0].text);
+}
+
+#[tokio::test]
+async fn missing_and_out_of_scheme_resources_have_no_contents() {
+    let directory = tempfile::tempdir().unwrap();
+    let (sender, _receiver) = mpsc::channel(1);
+    let actor = DocumentsActor::new(directory.path().to_owned(), sender);
+    for uri in ["yach-docs://not-a-document", "file:///etc/passwd"] {
+        let response = actor
+            .handle_message(DocumentsRequestPayload::ReadDocsResource { uri: uri.into() })
+            .await
+            .unwrap();
+        assert!(matches!(
+            response,
+            DocumentsResponse::DocsResourceRead { contents: None }
+        ));
+    }
+}
+
+#[test]
+fn resource_operations_are_published() {
+    let descriptors = documents_operation_descriptors_with_root_error::<YachError>();
+    for name in ["documents.listDocsResources", "documents.readDocsResource"] {
+        assert!(
+            descriptors
+                .iter()
+                .any(|descriptor| descriptor.qualified_operation == name)
+        );
+    }
 }
 
 fn filing_request(

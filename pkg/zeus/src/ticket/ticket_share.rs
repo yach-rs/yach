@@ -383,10 +383,7 @@ fn publication_reason(ticket: &Ticket) -> Option<&'static str> {
     }
     if !matches!(
         &current.definition,
-        SequenceDefinition::Publication {
-            child: ChildSource::Pinned { .. },
-            ..
-        }
+        SequenceDefinition::Publication { child, .. } if matches!(child.as_ref(), ChildSource::Pinned { .. })
     ) {
         return Some(labels::NO_PUBLICATION);
     }

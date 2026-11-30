@@ -7,7 +7,8 @@ pub(crate) const ADD_FROM_CATALOG: &str = "Add from catalog";
 pub(crate) const SELECT_PROVIDER: &str = "Select provider";
 pub(crate) const CUSTOM_PROVIDER: &str = "Custom";
 pub(crate) const CATALOG_UNAVAILABLE: &str = "Catalog entries are unavailable. You can still add a custom provider.";
-pub(crate) const CATALOG_NOT_LAUNCHABLE: &str = "This provider or its package runner must be installed before Yach can launch it.";
+pub(crate) const CATALOG_NOT_LAUNCHABLE: &str =
+    "This provider or its package runner must be installed before Yach can launch it.";
 pub(crate) const NO_PROVIDERS: &str = "No providers are installed.";
 pub(crate) const REMOVE: &str = "Remove";
 pub(crate) const CANCEL: &str = "Cancel";

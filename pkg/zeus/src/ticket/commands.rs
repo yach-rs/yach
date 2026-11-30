@@ -885,7 +885,7 @@ pub(crate) fn reopen(shell: &mut YachUserInterface, ticket_id: TicketId, cx: &mu
             .entries
             .last()
             .map_or(1, |entry| entry.stage_number.saturating_add(1));
-        let stage = SequenceDefinition::Stage { stage };
+        let stage = SequenceDefinition::Stage { stage: Box::new(stage) };
         let sessions = dispatch_list_ticket_sessions(
             &requests,
             ListTicketSessionsInput {

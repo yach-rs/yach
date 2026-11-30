@@ -56,6 +56,12 @@ impl DocumentsActor {
 
     async fn handle_message(&self, payload: DocumentsRequestPayload) -> Result<DocumentsResponse, DocumentsError> {
         match payload {
+            DocumentsRequestPayload::ListDocsResources {} => Ok(DocumentsResponse::DocsResourcesListed {
+                resources: self.list_docs_resources(),
+            }),
+            DocumentsRequestPayload::ReadDocsResource { uri } => Ok(DocumentsResponse::DocsResourceRead {
+                contents: self.read_docs_resource(&uri),
+            }),
             DocumentsRequestPayload::GetTicketBundle { ticket_id } => Ok(DocumentsResponse::TicketBundleRetrieved {
                 bundle: self.get_ticket_bundle(ticket_id).await?,
             }),

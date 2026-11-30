@@ -939,7 +939,7 @@ mod tests {
 
     fn ticket_fixture(status: EntryStatus, flow_id: FlowId, execution_id: FlowExecutionId) -> Ticket {
         let definition = SequenceDefinition::Stage {
-            stage: StageDefinition {
+            stage: Box::new(StageDefinition {
                 merge_back: None,
                 commit_preparation: None,
                 name: None,
@@ -951,7 +951,7 @@ mod tests {
                 global_workbooks: Vec::new(),
                 review_schema_id: None,
                 workspace: Default::default(),
-            },
+            }),
         };
         Ticket {
             id: TicketId("ticket-1".to_owned()),
@@ -1458,7 +1458,7 @@ mod tests {
             let execution_id = FlowExecutionId(Uuid::new_v4());
             let mut ticket = ticket_fixture(EntryStatus::Running, flow_id, execution_id);
             ticket.entries[0].definition = SequenceDefinition::Publication {
-                child: ChildSource::Referenced { flow_id },
+                child: Box::new(ChildSource::Referenced { flow_id }),
                 name: None,
             };
             seed(directory.path(), &ticket).await;

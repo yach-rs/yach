@@ -381,7 +381,7 @@ async fn launch(
                 entries: set
                     .stages
                     .into_iter()
-                    .map(|stage| SequenceDefinition::Stage { stage })
+                    .map(|stage| SequenceDefinition::Stage { stage: Box::new(stage) })
                     .chain(set.publication)
                     .collect(),
                 work_instruction: None,

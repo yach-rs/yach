@@ -183,10 +183,10 @@ impl Actor {
                 publication: payload
                     .publication
                     .map(|step| SequenceDefinition::Publication {
-                        child: ChildSource::Pinned {
+                        child: Box::new(ChildSource::Pinned {
                             definition: step.child,
                             provenance: Some(provenance.clone()),
-                        },
+                        }),
                         name: step.name,
                     }),
             });

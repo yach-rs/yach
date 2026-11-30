@@ -32,6 +32,7 @@ use crate::ticket::types::{CloseReason, TicketState};
 use crate::utils::database::open_local_db;
 use crate::utils::migrations::apply_all_migrations;
 use aves::utils::database::connect_database;
+use corv::DiscussSessionId;
 use corv::{
     AnswerElicitationInput, AnswerPermissionInput, AssignMcpInput, AttachedSessionEnsuredOutput,
     CancelElicitationInput, CancelSessionInput, CancelTurnInput, ChangeSessionWorkingDirInput, CreateCustomMcpInput,
@@ -205,7 +206,6 @@ fn legacy_upcoming_stage_decodes_without_origin_or_task_setup() {
 #[tokio::test]
 async fn session_stage_resolution_uses_the_session_stage() {
     use crate::ticket::session::{SessionStageResolution, SessionStore};
-    use corv::DiscussSessionId;
 
     let dir = tempdir().unwrap();
     apply_all_migrations(dir.path()).await.unwrap();
@@ -294,7 +294,7 @@ async fn session_stage_resolution_uses_the_session_stage() {
 }
 
 struct MyWorkIdentity {
-    session: Option<corv::DiscussSessionId>,
+    session: Option<DiscussSessionId>,
 }
 
 #[async_trait::async_trait]
@@ -327,7 +327,6 @@ async fn my_work_resolves_the_verified_session_never_caller_ids() {
     use crate::ticket::my_work::{MyWorkCaller, attribute};
     use crate::ticket::types::TicketError;
     use aves::runtime::ServiceReader;
-    use corv::DiscussSessionId;
     use std::sync::Arc;
 
     let dir = tempdir().unwrap();
@@ -475,7 +474,11 @@ async fn running_builds_retain_requester_until_finish() {
         finished_at: None,
     };
     let session = DiscussSessionId::new();
-    assert!(build_store::claim(dir.path(), &run, Some(session)).await.unwrap());
+    assert!(
+        build_store::claim(dir.path(), &run, Some(session))
+            .await
+            .unwrap()
+    );
     assert_eq!(build_store::running(dir.path()).await.unwrap(), vec![Some(session)]);
     build_store::finish(dir.path(), run.run_id, BuildRunState::Succeeded, None, Some(0), 1)
         .await
@@ -536,7 +539,7 @@ fn task_stage(name: &str) -> crate::ticket::types::SequenceDefinition {
     use crate::tasks::TaskListId;
     use crate::ticket::types::{ChildSource, SequenceDefinition, StageDefinition};
     SequenceDefinition::Stage {
-        stage: StageDefinition {
+        stage: Box::new(StageDefinition {
             merge_back: None,
             commit_preparation: None,
             name: Some(name.to_owned()),
@@ -552,7 +555,7 @@ fn task_stage(name: &str) -> crate::ticket::types::SequenceDefinition {
             global_workbooks: Vec::new(),
             review_schema_id: None,
             workspace: Default::default(),
-        },
+        }),
     }
 }
 
@@ -1067,7 +1070,7 @@ async fn renaming_a_running_stage_preserves_its_execution_definition() {
     let connection = connect_database(&database).await.unwrap();
     connection.execute(SEED_ACTIVE_TICKET, ()).await.unwrap();
     let definition = serde_json::to_string(&SequenceDefinition::Stage {
-        stage: StageDefinition {
+        stage: Box::new(StageDefinition {
             merge_back: None,
             commit_preparation: None,
             name: Some("stage-1".into()),
@@ -1081,7 +1084,7 @@ async fn renaming_a_running_stage_preserves_its_execution_definition() {
             global_workbooks: Vec::new(),
             review_schema_id: None,
             workspace: Default::default(),
-        },
+        }),
     })
     .unwrap();
     connection.execute(
@@ -1245,7 +1248,7 @@ fn pinned_stage_round_trips_with_and_without_provenance() {
         }),
     ] {
         let stage = SequenceDefinition::Stage {
-            stage: StageDefinition {
+            stage: Box::new(StageDefinition {
                 merge_back: None,
                 commit_preparation: None,
                 name: None,
@@ -1260,7 +1263,7 @@ fn pinned_stage_round_trips_with_and_without_provenance() {
                 global_workbooks: Vec::new(),
                 review_schema_id: None,
                 workspace: Default::default(),
-            },
+            }),
         };
         let encoded = serde_json::to_value(&stage).unwrap();
         let decoded: SequenceDefinition = serde_json::from_value(encoded.clone()).unwrap();
@@ -1580,7 +1583,7 @@ async fn publication_context_reads_and_validates_the_durable_launch() {
     let flow = FlowId(Uuid::from_u128(1));
     let execution = FlowExecutionId(Uuid::from_u128(2));
     let stage = SequenceDefinition::Stage {
-        stage: StageDefinition {
+        stage: Box::new(StageDefinition {
             merge_back: None,
             commit_preparation: None,
             name: None,
@@ -1594,10 +1597,10 @@ async fn publication_context_reads_and_validates_the_durable_launch() {
             global_workbooks: Vec::new(),
             review_schema_id: None,
             workspace: Default::default(),
-        },
+        }),
     };
     let publication = SequenceDefinition::Publication {
-        child: ChildSource::Referenced { flow_id: flow },
+        child: Box::new(ChildSource::Referenced { flow_id: flow }),
         name: None,
     };
     let stage_json = serde_json::to_string(&stage).unwrap();
@@ -1750,7 +1753,7 @@ fn step_names_fill_trim_and_default_for_old_records() {
         flow_id: FlowId(Uuid::nil()),
     };
     let stage = |name: Option<&str>| SequenceDefinition::Stage {
-        stage: StageDefinition {
+        stage: Box::new(StageDefinition {
             merge_back: None,
             commit_preparation: None,
             name: name.map(str::to_owned),
@@ -1762,7 +1765,7 @@ fn step_names_fill_trim_and_default_for_old_records() {
             global_workbooks: Vec::new(),
             review_schema_id: None,
             workspace: Default::default(),
-        },
+        }),
     };
     let stored = |definition: SequenceDefinition| match definition {
         SequenceDefinition::Stage { stage } => stage.name,
@@ -1776,7 +1779,7 @@ fn step_names_fill_trim_and_default_for_old_records() {
     );
     assert_eq!(stored(stage(Some("   ")).with_step_name(3)), Some("stage-3".to_owned()));
     let publication = SequenceDefinition::Publication {
-        child: child(),
+        child: Box::new(child()),
         name: None,
     };
     assert_eq!(stored(publication.with_step_name(4)), Some("publish".to_owned()));
@@ -1823,7 +1826,7 @@ fn stage_sessions_are_named_project_ticket_step() {
             entry(
                 1,
                 SequenceDefinition::Stage {
-                    stage: StageDefinition {
+                    stage: Box::new(StageDefinition {
                         merge_back: None,
                         commit_preparation: None,
                         name: Some("plan".to_owned()),
@@ -1835,13 +1838,13 @@ fn stage_sessions_are_named_project_ticket_step() {
                         global_workbooks: Vec::new(),
                         review_schema_id: None,
                         workspace: Default::default(),
-                    },
+                    }),
                 },
             ),
             entry(
                 2,
                 SequenceDefinition::Publication {
-                    child: child(),
+                    child: Box::new(child()),
                     name: None,
                 },
             ),
@@ -1890,7 +1893,7 @@ async fn publication_context_is_read_from_the_durable_launch() {
     );
     let entries = vec![
         SequenceDefinition::Stage {
-            stage: StageDefinition {
+            stage: Box::new(StageDefinition {
                 merge_back: None,
                 commit_preparation: None,
                 name: None,
@@ -1904,10 +1907,10 @@ async fn publication_context_is_read_from_the_durable_launch() {
                 global_workbooks: Vec::new(),
                 review_schema_id: None,
                 workspace: Default::default(),
-            },
+            }),
         },
         SequenceDefinition::Publication {
-            child: ChildSource::Pinned {
+            child: Box::new(ChildSource::Pinned {
                 definition: single_node(
                     FlowId(Uuid::new_v4()),
                     "YachShare",
@@ -1916,7 +1919,7 @@ async fn publication_context_is_read_from_the_durable_launch() {
                     false,
                 ),
                 provenance: None,
-            },
+            }),
             name: None,
         },
     ];

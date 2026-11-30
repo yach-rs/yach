@@ -389,7 +389,9 @@ async fn finalization_creates_only_fix_tasks_on_an_unconfigured_phase() {
             }],
             Some(id),
             false,
-            Some(crate::reviews::ReviewFinalizationMessage::Prompt("Address the fixes.".into())),
+            Some(crate::reviews::ReviewFinalizationMessage::Prompt(
+                "Address the fixes.".into(),
+            )),
         )
         .await
         .unwrap();
@@ -411,8 +413,13 @@ async fn finalization_creates_only_fix_tasks_on_an_unconfigured_phase() {
         .await
         .unwrap();
     assert_eq!(
-        review.schema.as_ref().and_then(|schema| schema.finalization_message.as_ref()),
-        Some(&crate::reviews::ReviewFinalizationMessage::Prompt("Address the fixes.".into())),
+        review
+            .schema
+            .as_ref()
+            .and_then(|schema| schema.finalization_message.as_ref()),
+        Some(&crate::reviews::ReviewFinalizationMessage::Prompt(
+            "Address the fixes.".into()
+        )),
     );
     conn.execute(
         "INSERT INTO todo_schema_revisions VALUES (?1, 2, '[]', ?2, 0)",

@@ -17,17 +17,14 @@ use corv::{
     dispatch_stop_provider,
 };
 
+use crate::components::{layout, model_menu::OptionChoice};
 use crate::settings::{
     edit::read_section,
     pages::types::{AreaView, action, hint, labeled},
 };
-use crate::components::{layout, model_menu::OptionChoice};
 use hades::utils::acp_registry;
 use hades::utils::error::YachError;
-use {
-    crate::components::Button, crate::components::ProviderMark,
-    crate::labels::discuss_settings as labels,
-};
+use {crate::components::Button, crate::components::ProviderMark, crate::labels::discuss_settings as labels};
 
 const SECTION: &str = "discuss";
 
@@ -212,8 +209,12 @@ impl DiscussArea {
                 cx,
             ),
             ProviderChoice::Catalog(id) => {
-                let entry = self.registry.as_ref().and_then(|registry| registry.agent(id));
-                let Some(acp_registry::Availability::Launchable { launch, .. }) = entry.map(|entry| &entry.availability)
+                let entry = self
+                    .registry
+                    .as_ref()
+                    .and_then(|registry| registry.agent(id));
+                let Some(acp_registry::Availability::Launchable { launch, .. }) =
+                    entry.map(|entry| &entry.availability)
                 else {
                     self.catalog_feedback = Some(labels::CATALOG_NOT_LAUNCHABLE);
                     cx.notify();
@@ -232,15 +233,28 @@ impl DiscussArea {
         if let Some((select, _)) = &self.catalog {
             return select.clone();
         }
-        let mut choices: Vec<_> = self.registry.iter().flat_map(|registry| registry.agents()).filter(|entry| {
-            !self.settings_cache.as_ref().is_some_and(|settings| settings.agents.contains_key(&entry.id))
-        }).map(|entry| OptionChoice {
-            value: ProviderChoice::Catalog(entry.id.clone()),
-            label: acp_registry::display_name(&entry.id)
-                .map(crate::labels::providers::provider_name)
-                .unwrap_or_else(|| entry.id.clone()).into(),
-        }).collect();
-        choices.push(OptionChoice { value: ProviderChoice::Custom, label: labels::CUSTOM_PROVIDER.into() });
+        let mut choices: Vec<_> = self
+            .registry
+            .iter()
+            .flat_map(|registry| registry.agents())
+            .filter(|entry| {
+                !self
+                    .settings_cache
+                    .as_ref()
+                    .is_some_and(|settings| settings.agents.contains_key(&entry.id))
+            })
+            .map(|entry| OptionChoice {
+                value: ProviderChoice::Catalog(entry.id.clone()),
+                label: acp_registry::display_name(&entry.id)
+                    .map(crate::labels::providers::provider_name)
+                    .unwrap_or_else(|| entry.id.clone())
+                    .into(),
+            })
+            .collect();
+        choices.push(OptionChoice {
+            value: ProviderChoice::Custom,
+            label: labels::CUSTOM_PROVIDER.into(),
+        });
         let select = cx.new(|cx| SelectState::new(SearchableVec::new(choices), None, window, cx).searchable(true));
         let subscription = cx.subscribe(&select, |this, _, event, cx| {
             if let SelectEvent::Confirm(Some(choice)) = event {
@@ -393,9 +407,18 @@ impl Render for DiscussArea {
                     .disabled(self.editor_busy(cx) || self.lifecycle_in_flight || self.removal_in_flight),
                 cx,
             ))
-            .children(self.registry.is_none().then(|| hint(labels::CATALOG_UNAVAILABLE, cx)))
+            .children(
+                self.registry
+                    .is_none()
+                    .then(|| hint(labels::CATALOG_UNAVAILABLE, cx)),
+            )
             .children(self.catalog_feedback.map(|message| hint(message, cx)))
-            .children(self.editing_installed.is_none().then(|| self.editor_panel(cx)).flatten());
+            .children(
+                self.editing_installed
+                    .is_none()
+                    .then(|| self.editor_panel(cx))
+                    .flatten(),
+            );
         layout::settings_page(
             [
                 layout::settings_section(labels::PROVIDERS, None, installed, cx),
@@ -408,18 +431,29 @@ impl Render for DiscussArea {
 
 impl DiscussArea {
     fn editor_busy(&self, cx: &App) -> bool {
-        self.provider_editor.as_ref().is_some_and(|editor| editor.read(cx).is_saving())
+        self.provider_editor
+            .as_ref()
+            .is_some_and(|editor| editor.read(cx).is_saving())
     }
 
     fn editor_panel(&self, cx: &Context<Self>) -> Option<Div> {
-        Some(div().border_t_1().border_color(cx.theme().border).pt_3().child(self.provider_editor.clone()?).child(
-            action(Button::new("discuss-provider-cancel").outline().label(labels::CANCEL)
-                .disabled(self.editor_busy(cx))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.close_editor();
-                    cx.notify();
-                }))),
-        ))
+        Some(
+            div()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .pt_3()
+                .child(self.provider_editor.clone()?)
+                .child(action(
+                    Button::new("discuss-provider-cancel")
+                        .outline()
+                        .label(labels::CANCEL)
+                        .disabled(self.editor_busy(cx))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.close_editor();
+                            cx.notify();
+                        })),
+                )),
+        )
     }
 
     fn installed_providers(&self, cx: &Context<Self>) -> Div {
@@ -447,11 +481,12 @@ impl DiscussArea {
                 ProviderRuntimeStatus::AutoRestarting => labels::RESTARTING,
                 ProviderRuntimeStatus::Stopped => labels::STOPPED,
             };
-            let mut row = div()
+            let mut row = div().flex().flex_col().gap_2();
+            let identity = div()
                 .flex()
                 .flex_col()
-                .gap_2();
-            let identity = div().flex().flex_col().gap_1().child(ProviderMark::new(
+                .gap_1()
+                .child(ProviderMark::new(
                     acp_registry::icon(&name),
                     acp_registry::display_name(&name)
                         .map(crate::labels::providers::provider_name)
@@ -459,7 +494,13 @@ impl DiscussArea {
                 ))
                 .child(crate::application::theme::mono_text(name.clone()))
                 .child(hint(labels::provider_status(status), cx));
-            let mut header = div().flex().flex_wrap().items_center().justify_between().gap_2().child(identity);
+            let mut header = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(identity);
             if let Some(failure) = &provider.last_failure {
                 row = row.child(labels::provider_failure(&failure.message));
             }
@@ -516,54 +557,67 @@ impl DiscussArea {
                 let remove_name = name.clone();
                 let editing = self.editing_installed.as_deref() == Some(name.as_str());
                 header = header.child(
-                    div().flex().flex_wrap().items_center().gap_2()
-                    .child(
-                        Button::new(labels::provider_control_id(&name, "edit"))
-                            .outline()
-                            .label(if editing { labels::CLOSE_PROVIDER } else { labels::EDIT_PROVIDER })
-                            .disabled(self.lifecycle_in_flight || self.editor_busy(cx))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if editing {
-                                    this.close_editor();
-                                } else if let Some(value) = this.settings_cache.as_ref()
-                                    .and_then(|settings| settings.agents.get(&edit_name))
-                                    .and_then(|provider| serde_json::to_value(provider).ok())
-                                {
-                                    this.close_editor();
-                                    this.editing_installed = Some(edit_name.clone());
-                                    this.open_provider_editor(edit_name.clone(), value, cx);
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new(labels::provider_control_id(&name, "runtime"))
-                            .outline()
-                            .label(if stopped { labels::START } else { labels::STOP })
-                            .disabled(
-                                self.provider_error.is_some() || self.lifecycle_in_flight || self.removal_in_flight || self.editor_busy(cx),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if stopped {
-                                    this.set_provider_running(runtime_name.clone(), true, cx);
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Button::new(labels::provider_control_id(&name, "edit"))
+                                .outline()
+                                .label(if editing {
+                                    labels::CLOSE_PROVIDER
                                 } else {
-                                    this.removing = None;
-                                    this.stopping = Some(runtime_name.clone());
+                                    labels::EDIT_PROVIDER
+                                })
+                                .disabled(self.lifecycle_in_flight || self.editor_busy(cx))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if editing {
+                                        this.close_editor();
+                                    } else if let Some(value) = this
+                                        .settings_cache
+                                        .as_ref()
+                                        .and_then(|settings| settings.agents.get(&edit_name))
+                                        .and_then(|provider| serde_json::to_value(provider).ok())
+                                    {
+                                        this.close_editor();
+                                        this.editing_installed = Some(edit_name.clone());
+                                        this.open_provider_editor(edit_name.clone(), value, cx);
+                                    }
                                     cx.notify();
-                                }
-                            })),
-                    )
-                    .child(
-                        Button::new(labels::provider_control_id(&name, "remove"))
-                            .outline()
-                            .label(labels::REMOVE_PROVIDER)
-                            .disabled(self.lifecycle_in_flight || self.editor_busy(cx))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.stopping = None;
-                                this.removing = Some(remove_name.clone());
-                                cx.notify();
-                            })),
-                    ),
+                                })),
+                        )
+                        .child(
+                            Button::new(labels::provider_control_id(&name, "runtime"))
+                                .outline()
+                                .label(if stopped { labels::START } else { labels::STOP })
+                                .disabled(
+                                    self.provider_error.is_some()
+                                        || self.lifecycle_in_flight
+                                        || self.removal_in_flight
+                                        || self.editor_busy(cx),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if stopped {
+                                        this.set_provider_running(runtime_name.clone(), true, cx);
+                                    } else {
+                                        this.removing = None;
+                                        this.stopping = Some(runtime_name.clone());
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                        .child(
+                            Button::new(labels::provider_control_id(&name, "remove"))
+                                .outline()
+                                .label(labels::REMOVE_PROVIDER)
+                                .disabled(self.lifecycle_in_flight || self.editor_busy(cx))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.stopping = None;
+                                    this.removing = Some(remove_name.clone());
+                                    cx.notify();
+                                })),
+                        ),
                 );
             }
             root = root.child(
@@ -577,9 +631,10 @@ impl DiscussArea {
                     .child(header)
                     .child(row)
                     .children(
-                        self.provider_editor.as_ref().filter(|_| {
-                            self.editing_installed.as_deref() == Some(provider.provider_name.as_str())
-                        }).and_then(|_| self.editor_panel(cx)),
+                        self.provider_editor
+                            .as_ref()
+                            .filter(|_| self.editing_installed.as_deref() == Some(provider.provider_name.as_str()))
+                            .and_then(|_| self.editor_panel(cx)),
                     ),
             );
         }

@@ -772,7 +772,13 @@ impl InteractiveServices {
             send_new_session(
                 jwt,
                 &sender,
-                delegated_session_input(record.manifest, config.provider.clone(), session_id, root, leader_override),
+                delegated_session_input(
+                    record.manifest,
+                    config.provider.clone(),
+                    session_id,
+                    root,
+                    leader_override,
+                ),
             )
             .await
             .map_err(shape_error)?;
@@ -885,7 +891,9 @@ impl InteractiveServices {
         id: DiscussSessionId,
     ) -> Result<(), TicketError> {
         let bus = &self.bus_context;
-        let settings = load_chat_provider_settings(bus).await.map_err(TicketStorageError::from)?;
+        let settings = load_chat_provider_settings(bus)
+            .await
+            .map_err(TicketStorageError::from)?;
         let Some(models) = settings.provider_agent_models.get(provider) else {
             return Ok(());
         };
@@ -921,23 +929,39 @@ impl InteractiveServices {
         let Some(model) = models.get(&agent.value) else {
             return Ok(());
         };
-        let Some(model_option) = config.options.iter().find(|option| {
-            (option.category == "model" || option.id == "model") && option.id != agent.id
-        }) else {
+        let Some(model_option) = config
+            .options
+            .iter()
+            .find(|option| (option.category == "model" || option.id == "model") && option.id != agent.id)
+        else {
             return Ok(());
         };
         let model_id = model_option.id.clone();
         if model_option.value != *model {
-            if !model_option.options.iter().any(|choice| choice.value == *model) {
+            if !model_option
+                .options
+                .iter()
+                .any(|choice| choice.value == *model)
+            {
                 return Ok(());
             }
-            set(model_id.clone(), model.clone()).await.map_err(shape_error)?;
+            set(model_id.clone(), model.clone())
+                .await
+                .map_err(shape_error)?;
             config = read().await.map_err(shape_error)?;
         }
-        if !config.options.iter().any(|option| option.id == model_id && option.value == *model) {
+        if !config
+            .options
+            .iter()
+            .any(|option| option.id == model_id && option.value == *model)
+        {
             return Ok(());
         }
-        if let Some(efforts) = settings.provider_model_efforts.get(provider).and_then(|models| models.get(model)) {
+        if let Some(efforts) = settings
+            .provider_model_efforts
+            .get(provider)
+            .and_then(|models| models.get(model))
+        {
             for option in config.options {
                 if option.id != model_id
                     && Some(&option.id) != config.agent_config_option_id.as_ref()

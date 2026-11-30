@@ -1549,9 +1549,9 @@ mod tests {
         TicketEntry {
             stage_number: 1,
             definition: SequenceDefinition::Publication {
-                child: ChildSource::Referenced {
+                child: Box::new(ChildSource::Referenced {
                     flow_id: FlowId(Uuid::nil()),
-                },
+                }),
                 name: None,
             },
             status: EntryStatus::Finished {
@@ -1628,7 +1628,7 @@ mod tests {
     fn project_folder_stage_without_a_landing_is_not_a_failure() {
         let mut entry = stage_entry(StageLandingState::NotLanded { reason: None }, false);
         entry.definition = SequenceDefinition::Stage {
-            stage: crate::ticket::types::StageDefinition {
+            stage: Box::new(crate::ticket::types::StageDefinition {
                 name: None,
                 child: ChildSource::Referenced {
                     flow_id: FlowId(Uuid::nil()),
@@ -1642,7 +1642,7 @@ mod tests {
                 review_schema_id: None,
                 merge_back: None,
                 commit_preparation: None,
-            },
+            }),
         };
         assert!(!has_failure(&entry));
     }

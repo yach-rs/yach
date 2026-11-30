@@ -3,9 +3,10 @@ use turso::Row;
 use uuid::Uuid;
 
 use super::actor::DocumentsActor;
+use super::embedded;
 use super::types::{
-    BundlePinState, DocumentId, DocumentSnapshot, DocumentSummary, DocumentVersion, DocumentsError, FiledDocumentText,
-    GalleryImage, TicketBundle, TicketDocument, WorkbookEntry, WorkbookEntryRead,
+    BundlePinState, DocsResource, DocsResourceContents, DocumentId, DocumentSnapshot, DocumentSummary, DocumentVersion,
+    DocumentsError, FiledDocumentText, GalleryImage, TicketBundle, TicketDocument, WorkbookEntry, WorkbookEntryRead,
 };
 use crate::ticket::TicketId;
 use crate::utils::database::open_local_db;
@@ -17,6 +18,7 @@ const DOCUMENTS: &str = include_str!("queries/reads_documents.sql");
 const DOCUMENT: &str = include_str!("queries/reads_document.sql");
 const VERSIONS: &str = include_str!("queries/reads_versions.sql");
 const SNAPSHOT: &str = include_str!("queries/reads_snapshot.sql");
+const DOCS_MIME_TYPE: &str = "text/markdown";
 
 fn summary(row: &Row) -> Result<(String, DocumentSummary), DocumentsError> {
     let id: String = row.get(0)?;
@@ -37,6 +39,25 @@ fn summary(row: &Row) -> Result<(String, DocumentSummary), DocumentsError> {
 }
 
 impl DocumentsActor {
+    pub(super) fn list_docs_resources(&self) -> Vec<DocsResource> {
+        embedded::inventory()
+            .iter()
+            .map(|entry| DocsResource {
+                uri: entry.uri.to_owned(),
+                name: entry.name.to_owned(),
+                mime_type: DOCS_MIME_TYPE.to_owned(),
+            })
+            .collect()
+    }
+
+    pub(super) fn read_docs_resource(&self, uri: &str) -> Option<DocsResourceContents> {
+        embedded::lookup(uri).map(|entry| DocsResourceContents {
+            uri: entry.uri.to_owned(),
+            mime_type: DOCS_MIME_TYPE.to_owned(),
+            text: entry.text.to_owned(),
+        })
+    }
+
     pub(super) async fn get_ticket_document(
         &self,
         ticket_id: TicketId,

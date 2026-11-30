@@ -409,7 +409,6 @@ fn step_name(step: &StageStep) -> String {
         .to_owned()
 }
 
-
 fn workspace_agent_name(choice: &SessionAgent) -> &str {
     match &choice.subject {
         Some(CapabilitySubject::Agent(name) | CapabilitySubject::Team(name)) => name,

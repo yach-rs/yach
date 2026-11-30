@@ -627,7 +627,8 @@ impl BuildExecution {
     }
 
     pub(super) async fn announce(&self) {
-        let _ = self.broadcasts
+        let _ = self
+            .broadcasts
             .send(TicketBroadcast::BuildRunChanged {
                 ticket_id: self.ticket_id.clone(),
                 run_id: self.run_id,

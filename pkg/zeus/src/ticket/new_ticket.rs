@@ -180,7 +180,7 @@ impl NewTicket {
             .stages
             .iter()
             .cloned()
-            .map(|stage| SequenceDefinition::Stage { stage })
+            .map(|stage| SequenceDefinition::Stage { stage: Box::new(stage) })
             .chain(set.publication.clone())
             .collect();
         self.busy = true;

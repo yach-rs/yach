@@ -51,15 +51,26 @@ pub(super) fn render(segment: TeamSegment, page: &WorkshopPage, cx: &mut Context
 impl WorkshopPage {
     pub(in crate::workshop) fn sync_agent_permissions(&mut self, cx: &mut Context<Self>) {
         let (Some(agent), Some(domains), Some(Ok(data))) = (
-            self.team.selected.as_ref(), self.data.domains.clone(), self.data.data.as_ref(),
+            self.team.selected.as_ref(),
+            self.data.domains.clone(),
+            self.data.data.as_ref(),
         ) else {
             self.agent_permissions = None;
             return;
         };
-        let projects: Vec<_> = data.projects.iter()
+        let projects: Vec<_> = data
+            .projects
+            .iter()
             .filter(|project| project.machine_kind == hades::project::ProjectMachineKind::UserRepository)
-            .map(|project| (project.id.clone(), project.name.clone())).collect();
-        if self.agent_permissions.as_ref().is_some_and(|view| view.read(cx).matches(&agent.id, &projects)) { return; }
+            .map(|project| (project.id.clone(), project.name.clone()))
+            .collect();
+        if self
+            .agent_permissions
+            .as_ref()
+            .is_some_and(|view| view.read(cx).matches(&agent.id, &projects))
+        {
+            return;
+        }
         let id = agent.id.clone();
         self.agent_permissions = Some(cx.new(|cx| AgentPermissions::new(domains, id, projects, cx)));
     }

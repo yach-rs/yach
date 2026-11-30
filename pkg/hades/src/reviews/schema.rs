@@ -121,7 +121,10 @@ impl ReviewsActor {
                 task_schema_id.map(|id| id.0.to_string()),
                 i64::from(allow_parent),
                 updated_at,
-                finalization_message.as_ref().map(serde_json::to_string).transpose()?,
+                finalization_message
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?,
             ),
         )
         .await?;
@@ -208,6 +211,10 @@ fn decode(row: &Row) -> Result<ReviewSchema, ReviewError> {
         allow_parent: row.get::<i64>(5)? != 0,
         updated_at: row.get(6)?,
         last_used_at: row.get(7)?,
-        finalization_message: row.get::<Option<String>>(8)?.as_deref().map(serde_json::from_str).transpose()?,
+        finalization_message: row
+            .get::<Option<String>>(8)?
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?,
     })
 }

@@ -361,7 +361,7 @@ pub(super) async fn ensure_remote_workspace_intent(
 ) -> Result<(), TicketError> {
     let child = match &entry.definition {
         SequenceDefinition::Stage { stage } => &stage.child,
-        SequenceDefinition::Publication { child, .. } => child,
+        SequenceDefinition::Publication { child, .. } => child.as_ref(),
     };
     project
         .save_workspace_intent(SaveWorkspaceIntentInput {
@@ -688,7 +688,7 @@ async fn launch_remote(
         };
         let (child, permissions) = match &entry.definition {
             SequenceDefinition::Stage { stage } => (&stage.child, stage.permission_set_ids.clone()),
-            SequenceDefinition::Publication { child, .. } => (child, Vec::new()),
+            SequenceDefinition::Publication { child, .. } => (child.as_ref(), Vec::new()),
         };
         let project = dispatch_get_project(
             context,
@@ -1065,7 +1065,7 @@ pub(super) async fn launch_current(
     }
     let (child, permission_set_ids) = match &entry.definition {
         SequenceDefinition::Stage { stage } => (&stage.child, stage.permission_set_ids.clone()),
-        SequenceDefinition::Publication { child, .. } => (child, Vec::new()),
+        SequenceDefinition::Publication { child, .. } => (child.as_ref(), Vec::new()),
     };
     let database = open_local_db(config_dir).await?;
     let connection = connect_database(&database).await?;

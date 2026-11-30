@@ -339,7 +339,7 @@ mod tests {
         let database = open_local_db(directory.path()).await.unwrap();
         let connection = connect_database(&database).await.unwrap();
         let mut definition = SequenceDefinition::Stage {
-            stage: StageDefinition {
+            stage: Box::new(StageDefinition {
                 name: None,
                 child: ChildSource::Interactive {
                     config: InteractiveConfig {
@@ -358,7 +358,7 @@ mod tests {
                 review_schema_id: None,
                 merge_back: None,
                 commit_preparation: None,
-            },
+            }),
         };
         let json = serde_json::to_string(&definition).unwrap();
         connection.execute("INSERT INTO tickets (id, project_id, title, state, current_stage, shape_path, work_instruction) VALUES ('interactive', 'p', 't', '\"active\"', 1, '', 'do the work')", ()).await.unwrap();

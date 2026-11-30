@@ -52,6 +52,8 @@ pub(super) async fn forward(
             | DocumentsRequestPayload::ExportTicketGallery { .. } => true,
             DocumentsRequestPayload::AttributedFiling { .. }
             | DocumentsRequestPayload::OpenTicketGalleryImage { .. }
+            | DocumentsRequestPayload::ListDocsResources { .. }
+            | DocumentsRequestPayload::ReadDocsResource { .. }
             | DocumentsRequestPayload::GetTicketBundle { .. }
             | DocumentsRequestPayload::GetTicketDocument { .. }
             | DocumentsRequestPayload::ReadTicketDocumentVersions { .. }

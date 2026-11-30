@@ -1,6 +1,7 @@
 mod actor;
 mod catalog;
 mod domain;
+mod embedded;
 mod estimate;
 mod filing;
 mod gallery;

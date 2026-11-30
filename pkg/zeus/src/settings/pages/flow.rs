@@ -338,26 +338,21 @@ impl Render for RetentionField {
             .flex_col()
             .gap(px(8.0))
             .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(Input::new(&input).aria_label(text.title).w(px(160.0)))
-                            .child(
-                                div()
-                                    .w(px(112.0))
-                                    .text_size(rems(0.875))
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(text.unit),
-                            ),
-                    ),
+                div().flex().flex_row().flex_wrap().items_center().child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(Input::new(&input).aria_label(text.title).w(px(160.0)))
+                        .child(
+                            div()
+                                .w(px(112.0))
+                                .text_size(rems(0.875))
+                                .text_color(cx.theme().muted_foreground)
+                                .child(text.unit),
+                        ),
+                ),
             )
             .when(validation_error, |row| {
                 row.child(
@@ -825,12 +820,11 @@ impl Render for BuildLogField {
                             .flex_wrap()
                             .gap_2()
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(160.0))
-                                    .child(
-                                        Input::new(input).aria_label(labels::BUILD_LOG_FOLDER).disabled(self.saving),
-                                    ),
+                                div().flex_1().min_w(px(160.0)).child(
+                                    Input::new(input)
+                                        .aria_label(labels::BUILD_LOG_FOLDER)
+                                        .disabled(self.saving),
+                                ),
                             )
                             .child(
                                 Button::new("settings-build-log-choose-folder")

@@ -1501,7 +1501,7 @@ impl Actor {
                     entries: set
                         .stages
                         .into_iter()
-                        .map(|stage| SequenceDefinition::Stage { stage })
+                        .map(|stage| SequenceDefinition::Stage { stage: Box::new(stage) })
                         .collect(),
                     creation_key: creation_key.clone(),
                     work_instruction: work_instruction.clone(),

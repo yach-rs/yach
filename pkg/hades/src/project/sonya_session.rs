@@ -364,7 +364,9 @@ pub async fn bootstrap_nudges(
             CreateTicketInput {
                 project_id: project.id.clone(),
                 title: title.stable_name().to_owned(),
-                entries: vec![SequenceDefinition::Stage { stage: stage.clone() }],
+                entries: vec![SequenceDefinition::Stage {
+                    stage: Box::new(stage.clone()),
+                }],
                 creation_key: Some(key.to_owned()),
                 work_instruction: None,
             },

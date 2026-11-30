@@ -1,4 +1,8 @@
-use std::{path::Path, rc::Rc, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+};
 
 use aves::bus::BusRpcContext;
 use aves_utils::SubscriptionSudoService;
@@ -17,11 +21,11 @@ use hades::documents::{ReadTicketDocumentVersionsInput, dispatch_read_ticket_doc
 use hades::enclave::EnclaveManagementService;
 use hades::gate::GateSudoService;
 use hades::project::{
-    ListWorkbooksInput, ProjectSudoService, ResolveWorkbooksInput, Workbook, WorkbookLevel, dispatch_list_workbooks,
-    dispatch_resolve_workbooks,
+    ListWorkbooksInput, ProjectSudoService, ReadWorkLocationInput, ResolveWorkbooksInput, Workbook, WorkbookLevel,
+    dispatch_list_workbooks, dispatch_resolve_workbooks,
 };
 use hades::reviews::ReviewSudoService;
-use hades::ticket::TicketSudoService;
+use hades::ticket::{TicketId, TicketSudoService};
 use hades::user::{UserSudoService, WorkshopRoom};
 use hades::utils::credentials::{CredentialOwner, CredentialSupplyState};
 use hades::utils::events::YachBroadcast;
@@ -57,13 +61,48 @@ async fn read_confined(root: &Path, path: &str) -> Result<String, ()> {
     tokio::fs::read_to_string(target).await.map_err(|_| ())
 }
 
+/// Resolve the exact phase's workspace. Never substitute the project folder for a missing agent workspace.
+async fn phase_file_root(
+    store: &SharedProjects,
+    project: &dyn ProjectSudoService,
+    ticket: &TicketId,
+    stage: u32,
+) -> Result<PathBuf, ()> {
+    let detail = store.ticket_detail(ticket).await.map_err(|_| ())?;
+    let ticket = &detail.view.ticket;
+    let entry = ticket.entries.iter().find(|entry| entry.stage_number == stage).ok_or(())?;
+    if entry.definition.user_workspace() {
+        return store
+            .project(&ticket.project_id.0)
+            .await
+            .map_err(|_| ())?
+            .local_binding
+            .and_then(|binding| binding.root)
+            .ok_or(());
+    }
+    let location = project
+        .read_work_location(ReadWorkLocationInput {
+            project_id: ticket.project_id.0.clone(),
+            flow_id: entry.child_flow_id.ok_or(())?,
+            execution_id: entry.execution_id.ok_or(())?,
+        })
+        .await
+        .map_err(|_| ())?;
+    location.workspace_path.map(PathBuf::from).ok_or(())
+}
+
 /// Supplies the file viewer's existing store and confined-file reads on the backend runtime.
 pub(crate) fn file_loader(domains: DomainServices) -> FileLoad {
     Rc::new(move |source| {
         let store = domains.store.clone();
+        let project_service = domains.project.clone();
         domains.runtime.spawn(async move {
             match source {
-                FileSource::Linked { root, path } => read_confined(&root, &path).await,
+                FileSource::Linked { root, path, .. } => read_confined(&root, &path).await,
+                FileSource::Phase { ticket, stage, path, .. } => {
+                    let root = phase_file_root(&store, project_service.as_ref(), &ticket, stage).await?;
+                    read_confined(&root, &path).await
+                }
                 FileSource::Workbook {
                     project,
                     workbook,

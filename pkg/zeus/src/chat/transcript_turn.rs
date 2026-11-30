@@ -9,7 +9,6 @@ use gpui::{
 use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _};
-use markdown::{ParseOptions, mdast::Node, to_mdast};
 
 use {
     crate::application::theme::code_text,
@@ -42,7 +41,7 @@ use {
     crate::chat::view_model::table_markdown,
     crate::components::Button,
     crate::components::Icon,
-    crate::components::markdown::{code_block_markdown, open_web_link, text_view},
+    crate::components::markdown::{code_block_markdown, open_web_link, preserve_line_breaks, text_view},
     crate::labels::chat as labels,
     crate::settings::store::AssistantLineBreaks,
 };
@@ -503,50 +502,9 @@ impl TranscriptView<'_> {
 
 /// Make soft breaks visible in the display copy, using Markdown text spans to leave syntax intact.
 fn render_line_breaks(source: &str, mode: AssistantLineBreaks) -> Cow<'_, str> {
-    if mode == AssistantLineBreaks::Standard || !source.contains(['\r', '\n']) {
-        return Cow::Borrowed(source);
-    }
-    let Ok(root) = to_mdast(source, &ParseOptions::gfm()) else {
-        return Cow::Borrowed(source);
-    };
-    let mut breaks = Vec::new();
-    collect_soft_breaks(&root, source, &mut breaks);
-    if breaks.is_empty() {
-        return Cow::Borrowed(source);
-    }
-    let mut output = String::with_capacity(source.len() + 2 * breaks.len());
-    let mut start = 0;
-    for offset in breaks {
-        output.push_str(&source[start..offset]);
-        output.push_str("  ");
-        start = offset;
-    }
-    output.push_str(&source[start..]);
-    Cow::Owned(output)
-}
-
-fn collect_soft_breaks(node: &Node, source: &str, breaks: &mut Vec<usize>) {
-    match node {
-        Node::Text(text) => {
-            if let Some(pos) = &text.position
-                && let Some(span) = source.get(pos.start.offset..pos.end.offset)
-            {
-                for (index, newline) in span.match_indices(['\r', '\n']) {
-                    let offset = pos.start.offset + index;
-                    if newline != "\n" || offset == 0 || source.as_bytes()[offset - 1] != b'\r' {
-                        breaks.push(offset);
-                    }
-                }
-            }
-        }
-        Node::Table(_) => {}
-        _ => {
-            if let Some(children) = node.children() {
-                for child in children {
-                    collect_soft_breaks(child, source, breaks);
-                }
-            }
-        }
+    match mode {
+        AssistantLineBreaks::Standard => Cow::Borrowed(source),
+        AssistantLineBreaks::Preserve => preserve_line_breaks(source),
     }
 }
 

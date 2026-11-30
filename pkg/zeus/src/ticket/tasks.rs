@@ -82,6 +82,12 @@ impl TaskGraph {
         self.opened = opened;
     }
 
+    /// Select a known task reference even if its stage is still loading.
+    pub(super) fn open_linked(&mut self, id: TaskId) {
+        self.selected = Some(id);
+        self.opened = true;
+    }
+
     /// The stage's tasks under one section heading. The page draws the dependency graph with the selected task's
     /// detail under it; the sidebar lists the tasks as rows indented by dependency, a row opening its detail.
     pub(crate) fn render(

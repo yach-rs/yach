@@ -1,23 +1,28 @@
 //! The file viewer: a workbook file or a ticket document, shown in a panel on the right of Chat with the standard
 //! code block's syntax highlighting. The page places it, resizes it from its left edge and remembers its width.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
-    AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
+    App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render,
     SharedString, Styled as _, Subscription, Window, div, px,
 };
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::ButtonVariants as _};
+use gpui_kit::base::input::{RangeDecoration, RangeDecorationStyle};
+use gpui_kit::component::{
+    ActiveTheme as _, Sizable as _, button::ButtonVariants as _,
+    input::{Editor, EditorState},
+};
 use hades::documents::DocumentId;
 use hades::ticket::TicketId;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use crate::application::theme::section_heading;
-use crate::components::markdown::{code_block_markdown, text_view};
+use crate::components::markdown::text_view;
 use crate::components::rail::scroll_panel;
 use crate::components::rail::{rail_code_box, rail_empty, rail_failure};
 use crate::components::{Button, Icon};
@@ -26,6 +31,25 @@ use crate::settings::store::AssistantReadingSettings;
 
 /// Ticket documents and `.md` files are Markdown.
 const MARKDOWN: &str = "markdown";
+
+pub(crate) type OpenFile = Rc<dyn Fn(FileSource, &mut App)>;
+
+/// Render a schema-defined file list using the host's confined file viewer.
+pub(crate) fn task_file_list(
+    value: &serde_json::Value,
+    ticket: &TicketId,
+    stage: u32,
+    open: &OpenFile,
+) -> Div {
+    div().flex().flex_col().items_start().children(
+        value.as_array().into_iter().flatten().filter_map(|path| path.as_str()).enumerate().map(|(index, path)| {
+            let open = open.clone();
+            let source = FileSource::phase(ticket.clone(), stage, path);
+            Button::new(("task-file", index)).link().small().label(path.to_owned())
+                .on_click(move |_, _, cx| open(source.clone(), cx))
+        }),
+    )
+}
 
 /// What the viewer shows: one file of a workbook, the current version of a document filed in a ticket, or a file
 /// an agent linked to in a conversation, confined to the conversation's project folder.
@@ -45,14 +69,41 @@ pub(crate) enum FileSource {
     Linked {
         root: PathBuf,
         path: String,
+        line: Option<SourceLines>,
+    },
+    Phase {
+        ticket: TicketId,
+        stage: u32,
+        path: String,
+        line: Option<SourceLines>,
     },
 }
 
 impl FileSource {
+    pub(crate) fn phase(ticket: TicketId, stage: u32, reference: &str) -> Self {
+        let (path, line) = linked_location(reference);
+        Self::Phase { ticket, stage, path: path.to_owned(), line }
+    }
+
+    pub(crate) fn linked(root: PathBuf, reference: &str) -> Self {
+        let (path, line) = linked_location(reference);
+        Self::Linked { root, path: path.to_owned(), line }
+    }
+
+    fn line(&self) -> Option<SourceLines> {
+        match self {
+            Self::Linked { line, .. } | Self::Phase { line, .. } => *line,
+            _ => None,
+        }
+    }
+
+    fn shows_source(&self) -> bool {
+        !self.is_markdown() || self.line().is_some()
+    }
     /// The file's path as shown and as its type is read from; a ticket document has none.
     fn path(&self) -> Option<&str> {
         match self {
-            Self::Workbook { path, .. } | Self::Linked { path, .. } => Some(path),
+            Self::Workbook { path, .. } | Self::Linked { path, .. } | Self::Phase { path, .. } => Some(path),
             Self::Document { .. } => None,
         }
     }
@@ -101,6 +152,40 @@ impl FileSource {
             _ => "text",
         }
     }
+}
+
+/// Inclusive, one-based source lines in a file reference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SourceLines {
+    first: u32,
+    last: u32,
+}
+
+/// Split a file reference from its one-based source line or inclusive range.
+pub(crate) fn linked_location(reference: &str) -> (&str, Option<SourceLines>) {
+    let reference = reference.trim().trim_matches('`');
+    for (path, suffix) in reference.rsplit_once("#L").into_iter().chain(reference.rsplit_once(':')) {
+        let mut bounds = suffix.split(['-', '–']);
+        let positive = |value: &str| value.trim_start_matches('L').parse::<u32>().ok().filter(|line| *line > 0);
+        if let Some(first) = bounds.next().and_then(positive)
+            && let Some(last) = bounds.next().map_or(Some(first), positive)
+            && last >= first
+            && bounds.next().is_none()
+            && !path.is_empty()
+        {
+            return (path, Some(SourceLines { first, last }));
+        }
+    }
+    (reference, None)
+}
+
+/// Clamp stale line references and map the inclusive range to UTF-8 byte offsets.
+fn source_target(text: &str, lines: SourceLines) -> (usize, Range<usize>) {
+    let first = (lines.first as usize - 1).min(text.lines().count().saturating_sub(1));
+    let mut rows = text.split_inclusive('\n');
+    let start = rows.by_ref().take(first).map(str::len).sum::<usize>();
+    let end = start + rows.take(lines.last as usize - first).map(str::len).sum::<usize>();
+    (first, start..end)
 }
 
 pub(crate) type FileLoad = Rc<dyn Fn(FileSource) -> JoinHandle<Result<String, ()>>>;
@@ -238,6 +323,8 @@ impl ViewerHost {
 pub(super) struct FileViewer {
     source: FileSource,
     text: Option<Result<String, ()>>,
+    editor: Option<Entity<EditorState>>,
+    line_numbers: bool,
     /// The chat's reading settings, so Markdown reads as it does in a conversation.
     reading: AssistantReadingSettings,
     load: FileLoad,
@@ -250,6 +337,45 @@ pub(super) struct FileViewer {
 impl EventEmitter<FileViewerEvent> for FileViewer {}
 
 impl FileViewer {
+    fn prepare_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Ok(text)) = self.text.take() else { return };
+        let target = self.source.line().map(|lines| source_target(&text, lines));
+        let language = self.source.language().to_owned();
+        let editor = cx.new(|cx| {
+            let mut state = EditorState::new(window, cx)
+                .language(language)
+                .line_number(self.line_numbers)
+                .default_value(text);
+            if let Some((_, range)) = &target {
+                state.create_range_decorations_collection(
+                    vec![RangeDecoration::new(range.clone()).with_style(RangeDecorationStyle::Fill)],
+                    cx,
+                );
+            }
+            state
+        });
+        self.editor = Some(editor.clone());
+        if let Some((line, _)) = target {
+            let generation = self.generation;
+            cx.on_next_frame(window, move |viewer, _, cx| {
+                if viewer.generation == generation {
+                    editor.update(cx, |state, cx| {
+                        let (Some(line_height), Some(bounds)) = (state.line_height(), state.text_bounds()) else {
+                            return;
+                        };
+                        let height = f64::from(f32::from(bounds.size.height));
+                        let line_height = f64::from(f32::from(line_height));
+                        let row = state.display_map().buffer_line_to_display_row(line);
+                        let center = (row as f64 + 0.5) * line_height;
+                        let max = (state.content_height_f64() - height).max(0.0);
+                        state.set_scroll_y_f64(-(center - height / 2.0).clamp(0.0, max), cx);
+                    });
+                }
+            });
+        }
+        cx.notify();
+    }
+
     pub(super) fn new(
         source: FileSource,
         reading: AssistantReadingSettings,
@@ -259,6 +385,8 @@ impl FileViewer {
         let mut viewer = Self {
             source,
             text: None,
+            editor: None,
+            line_numbers: true,
             reading,
             load,
             generation: 0,
@@ -281,6 +409,7 @@ impl FileViewer {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         self.text = None;
+        self.editor = None;
         let source = self.source.clone();
         let task = (self.load)(source);
         cx.spawn(async move |weak, cx| {
@@ -299,6 +428,14 @@ impl FileViewer {
 
 impl Render for FileViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.source.shows_source() && self.editor.is_none() && matches!(&self.text, Some(Ok(_))) {
+            let generation = self.generation;
+            cx.on_next_frame(window, move |viewer, window, cx| {
+                if viewer.generation == generation && viewer.editor.is_none() {
+                    viewer.prepare_editor(window, cx);
+                }
+            });
+        }
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let header = div()
@@ -321,14 +458,25 @@ impl Render for FileViewer {
                             .truncate()
                             .child(section_heading(self.source.title())),
                     )
-                    .child(
+                    .child(div().flex().flex_none().items_center().gap_2()
+                        .children(self.editor.as_ref().map(|editor| {
+                            let editor = editor.clone();
+                            Button::new("file-viewer-line-numbers").outline().small()
+                                .label(if self.line_numbers { labels::HIDE_LINE_NUMBERS } else { labels::SHOW_LINE_NUMBERS })
+                                .on_click(cx.listener(move |viewer, _, window, cx| {
+                                    viewer.line_numbers = !viewer.line_numbers;
+                                    editor.update(cx, |state, cx| state.set_line_number(viewer.line_numbers, window, cx));
+                                    cx.notify();
+                                }))
+                        }))
+                        .child(
                         Button::new("chat-file-viewer-close")
                             .ghost()
                             .small()
                             .icon(Icon::new(IconName::Close))
                             .tooltip(labels::CLOSE_PANEL)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(FileViewerEvent::Close))),
-                    ),
+                    )),
             )
             .children(self.source.subtitle().map(|path| {
                 div()
@@ -348,14 +496,10 @@ impl Render for FileViewer {
             .into_any_element(),
             Some(Ok(text)) => {
                 let id = ["chat-file-viewer-", &self.generation.to_string()].concat();
-                if self.source.is_markdown() {
+                if !self.source.shows_source() {
                     rail_code_box(text_view(id, text.clone(), Some(&self.reading)), cx).into_any_element()
                 } else {
-                    text_view(
-                        id,
-                        code_block_markdown(Some(self.source.language()), text),
-                        Some(&self.reading),
-                    )
+                    rail_empty(workshop_labels::WORKBOOK_RAIL_FILE_LOADING, cx).into_any_element()
                 }
             }
         };
@@ -377,6 +521,29 @@ impl Render for FileViewer {
             .size_full()
             .min_h_0()
             .child(header)
-            .child(scroll_panel("chat-file-viewer-scroll", body, window, cx))
+            .child(if let Some(editor) = &self.editor {
+                div().flex_1().min_h_0().child(Editor::new(editor).readonly(true).size_full()).into_any_element()
+            } else {
+                scroll_panel("chat-file-viewer-scroll", body, window, cx).into_any_element()
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SourceLines, linked_location, source_target};
+
+    #[test]
+    fn linked_ranges_keep_both_endpoints() {
+        let expected = ("src/actor.rs", Some(SourceLines { first: 131, last: 146 }));
+        assert_eq!(linked_location("src/actor.rs:131–146"), expected);
+        assert_eq!(linked_location("src/actor.rs#L131-L146"), expected);
+        assert_eq!(linked_location("src/actor.rs"), ("src/actor.rs", None));
+    }
+
+    #[test]
+    fn source_target_covers_the_inclusive_range_in_bytes() {
+        assert_eq!(source_target("é\nb\nc\nd", SourceLines { first: 2, last: 3 }), (1, 3..7));
+        assert_eq!(source_target("é\nb", SourceLines { first: 9, last: 10 }), (1, 3..4));
     }
 }

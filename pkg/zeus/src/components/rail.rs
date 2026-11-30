@@ -215,6 +215,10 @@ pub(crate) fn rail_mark(state: MarkState, spinning: bool, cx: &App) -> AnyElemen
             .border_color(color)
             .into_any_element(),
     };
+    mark_slot(mark)
+}
+
+fn mark_slot(mark: AnyElement) -> AnyElement {
     div()
         .flex_none()
         .w(px(MARK_COLUMN))
@@ -329,6 +333,7 @@ pub(crate) fn rail_switch(
 pub(crate) struct RailRow {
     id: ElementId,
     mark: Option<MarkState>,
+    custom_mark: Option<AnyElement>,
     title: AnyElement,
     meta: Option<SharedString>,
     trailing: Option<AnyElement>,
@@ -341,6 +346,7 @@ impl RailRow {
         Self {
             id: id.into(),
             mark: None,
+            custom_mark: None,
             title: title.into_any_element(),
             meta: None,
             trailing: None,
@@ -351,6 +357,15 @@ impl RailRow {
 
     pub(crate) fn mark(mut self, state: MarkState) -> Self {
         self.mark = Some(state);
+        self
+    }
+
+    pub(super) fn mark_icon(self, icon: Icon) -> Self {
+        self.custom_mark(icon.small())
+    }
+
+    pub(super) fn custom_mark(mut self, mark: impl IntoElement) -> Self {
+        self.custom_mark = Some(mark.into_any_element());
         self
     }
 
@@ -391,9 +406,10 @@ impl RailRow {
             .border_b_1()
             .border_color(theme.border)
             .when(opens, |row| row.cursor_pointer().hover(move |row| row.bg(hover)))
-            .child(match self.mark {
-                Some(state) => rail_mark(state, self.spinning, cx),
-                None => div().flex_none().w(px(MARK_COLUMN)).into_any_element(),
+            .child(match (self.custom_mark, self.mark) {
+                (Some(mark), _) => mark_slot(mark),
+                (None, Some(state)) => rail_mark(state, self.spinning, cx),
+                (None, None) => div().flex_none().w(px(MARK_COLUMN)).into_any_element(),
             })
             .child(
                 div()
@@ -414,7 +430,7 @@ impl RailRow {
             )
             .children(
                 self.trailing
-                    .map(|trailing| div().flex_none().child(trailing)),
+                    .map(|trailing| div().flex_none().self_center().child(trailing)),
             )
             .when(opens, |row| {
                 row.child(

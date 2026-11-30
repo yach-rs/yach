@@ -1,14 +1,19 @@
 use std::rc::Rc;
 
-use gpui::{App, Div, Entity, ParentElement as _, Styled as _, Window, div};
-use gpui_kit::component::{Disableable as _, Sizable as _, button::ButtonVariants as _};
+use gpui::{App, AssetSource as _, Div, Entity, ParentElement as _, Styled as _, Window, div};
+use gpui_kit::assets::{IconName, icon_assets};
+use gpui_kit::component::{
+    Disableable as _, Selectable as _, Sizable as _,
+    button::{ButtonGroup, ButtonVariants as _},
+};
 use hades::reviews::{
     DecisionKind, EffectiveState, Finding, ReviewActor, ReviewFieldKind, ReviewFieldValue, ReviewResult, ReviewSchema,
     ReviewSummary,
 };
 
 use crate::components::marks::MarkState;
-use crate::components::{Button, Input, InputState};
+use crate::components::rail::RailRow;
+use crate::components::{Button, Icon, Input, InputState};
 use crate::labels::reviews as labels;
 
 /// The owner handles Modify by opening a reason input, not by recording a decision yet.
@@ -46,29 +51,33 @@ pub(crate) fn finding_fields<'a>(finding: &'a Finding, schema: Option<&'a Review
     }
 }
 
-/// The four direct decisions for a finding. `id` is a stable, unique widget prefix.
-pub(crate) fn action_row(id: &str, disabled: bool, on_decision: DecisionCallback) -> Div {
-    let mut row = div().flex().items_center().gap_1();
-    for (suffix, label, decision) in [
+/// The finding's decision selector. Selection follows the saved decision or open Modify draft.
+pub(super) fn decision_selector(
+    selected: Option<DecisionKind>,
+    disabled: bool,
+    on_decision: DecisionCallback,
+) -> ButtonGroup {
+    let mut group = ButtonGroup::new("finding-decisions");
+    for (id, label, decision) in [
         ("fix", labels::FIX, DecisionKind::Fix),
         ("no-fix", labels::NO_FIX, DecisionKind::NoFix),
         ("reject", labels::REJECT, DecisionKind::Reject),
         ("modify", labels::MODIFY, DecisionKind::Modify),
     ] {
-        let mut key = id.to_owned();
-        key.push('/');
-        key.push_str(suffix);
         let callback = on_decision.clone();
-        row = row.child(
-            Button::new(key)
-                .ghost()
-                .xsmall()
-                .label(label)
-                .disabled(disabled)
-                .on_click(move |_, window, cx| callback(decision, window, cx)),
-        );
+        let active = selected == Some(decision);
+        let button = Button::new(id)
+            .label(label)
+            .selected(active)
+            .disabled(disabled)
+            .on_click(move |_, window, cx| callback(decision, window, cx));
+        group = group.child(if active {
+            button.primary()
+        } else {
+            button.outline()
+        });
     }
-    row
+    group
 }
 
 pub(crate) type ReasonCallback = Rc<dyn Fn(String, &mut Window, &mut App)>;
@@ -154,14 +163,31 @@ pub(crate) fn result_state(result: ReviewResult) -> (MarkState, &'static str) {
     }
 }
 
-/// A finding's current disposition for the shared classifier, and its word.
-pub(crate) fn effective_state(effective: EffectiveState) -> (MarkState, &'static str) {
+icon_assets!(FindingIcons, [Wrench, CircleMinus]);
+
+/// The finding's disposition label, separate from a review's verdict.
+pub(super) fn finding_label(effective: EffectiveState) -> &'static str {
     match effective {
-        EffectiveState::Undecided => (MarkState::Waiting, labels::UNDECIDED),
-        EffectiveState::Outstanding => (MarkState::DecisionDue, labels::OUTSTANDING),
-        EffectiveState::Fix => (MarkState::Failed, labels::FIX),
-        EffectiveState::NoFix => (MarkState::Landed, labels::NO_FIX),
-        EffectiveState::Reject => (MarkState::Landed, labels::REJECTED),
+        EffectiveState::Undecided => labels::UNDECIDED,
+        EffectiveState::Outstanding => labels::OUTSTANDING,
+        EffectiveState::Fix => labels::FIX,
+        EffectiveState::NoFix => labels::NO_FIX,
+        EffectiveState::Reject => labels::REJECTED,
+    }
+}
+
+pub(super) fn mark_finding(row: RailRow, effective: EffectiveState, cx: &App) -> RailRow {
+    let (name, color) = match effective {
+        EffectiveState::Undecided => return row.mark(MarkState::Waiting),
+        EffectiveState::Outstanding => return row.mark(MarkState::DecisionDue),
+        EffectiveState::Reject => return row.mark(MarkState::Failed),
+        EffectiveState::Fix => (IconName::Wrench, MarkState::Landed.color(cx)),
+        EffectiveState::NoFix => (IconName::CircleMinus, MarkState::DecisionDue.color(cx)),
+    };
+    let icon = FindingIcons.load(name.path().as_ref()).ok().flatten();
+    match icon {
+        Some(data) => row.mark_icon(Icon::default().data(&data).text_color(color)),
+        None => row,
     }
 }
 /// Check that an asynchronous answer still belongs to the latest request.

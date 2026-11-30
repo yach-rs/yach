@@ -71,6 +71,7 @@ pub(crate) enum TicketPageEvent {
 pub(crate) struct TicketPage {
     ticket_id: TicketId,
     domains: DomainServices,
+    bridge: DiscussBridge,
     detail: Option<TicketDetail>,
     linked_context: Option<bool>,
     machine: Option<MachineStatus>,
@@ -154,7 +155,7 @@ impl TicketPage {
         let host = Rc::new(LiveSessionBuilder::new(
             ticket_id.clone(),
             domains.clone(),
-            bridge,
+            bridge.clone(),
             reading.clone(),
             SessionRouting { open, chat_event },
             window,
@@ -206,6 +207,7 @@ impl TicketPage {
         let mut page = Self {
             ticket_id,
             domains,
+            bridge,
             detail: None,
             linked_context: None,
             machine: None,

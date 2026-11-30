@@ -2,6 +2,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     mem,
     path::PathBuf,
+    rc::Rc,
     sync::{Arc, Mutex},
 };
 
@@ -903,29 +904,26 @@ impl ChatPage {
         true
     }
 
-    /// Opens a file an agent linked to in session `id`, resolved within that session's project folder; a session
-    /// with no project folder on this machine opens nothing, so a link never reaches elsewhere on disk.
+    /// Opens a link in the conversation's phase workspace, or its project folder for project conversations.
     fn open_linked_file(&mut self, id: DiscussSessionId, path: String, cx: &mut Context<Self>) {
-        let project = self
-            .session_links
-            .get(&id)
-            .map(|link| link.view().ticket.project_id.0.clone())
-            .or_else(|| {
-                self.project_links
-                    .get(&id)
-                    .map(|(project, _)| project.0.clone())
-            });
-        let root = project.and_then(|project| {
+        if let Some(link) = self.session_links.get(&id) {
+            let ticket = &link.view().ticket;
+            if let Some(entry) = link.here().and_then(|index| ticket.entries.get(index)) {
+                self.open_file(FileSource::phase(ticket.id.clone(), entry.stage_number, &path), cx);
+            }
+            return;
+        }
+        let root = self.project_links.get(&id).and_then(|(project, _)| {
             ProjectStore::global(cx)?
                 .read(cx)
-                .project(&project)?
+                .project(&project.0)?
                 .local_binding
                 .as_ref()?
                 .root
                 .clone()
         });
         if let Some(root) = root {
-            self.open_file(FileSource::Linked { root, path }, cx);
+            self.open_file(FileSource::linked(root, &path), cx);
         }
     }
 
@@ -1298,7 +1296,11 @@ impl ChatPage {
             return;
         };
         let label = foreign.then(|| name.clone());
-        let rail = cx.new(|cx| TasksRail::new(ticket, project, stage, name, domains, cx));
+        let weak = cx.weak_entity();
+        let open_file = Rc::new(move |source, cx: &mut App| {
+            let _ = weak.update(cx, |page, cx| page.open_file(source, cx));
+        });
+        let rail = cx.new(|cx| TasksRail::new(ticket, project, (stage, name), domains, open_file, cx));
         self.surface.tasks.insert(session, rail);
         self.surface.tasks_stage.insert(session, (stage, label));
         cx.notify();
@@ -1318,7 +1320,44 @@ impl ChatPage {
         let Some(domains) = self.workshop_domains.clone() else {
             return;
         };
-        let rail = cx.new(|cx| reviews_rail(ticket, stage, domains, cx));
+        let weak = cx.weak_entity();
+        let task_host = weak.clone();
+        let bridge = self.bridge.clone();
+        let file_ticket = ticket.clone();
+        let rail = cx.new(|cx| {
+            reviews_rail(ticket, stage, domains, bridge, cx)
+                .with_open_location(move |path, cx| {
+                    let source = FileSource::phase(file_ticket.clone(), stage, &path);
+                    let _ = weak.update(cx, |page, cx| page.open_file(source, cx));
+                })
+                .with_open_task(move |stage, task, cx| {
+                    let _ = task_host.update(cx, |page, cx| {
+                        let Some(link) = page.session_links.get(&session) else { return };
+                        let view = link.view();
+                        let Some(entry) = view.ticket.entries.iter().find(|entry| entry.stage_number == stage) else {
+                            return;
+                        };
+                        let SequenceDefinition::Stage { stage: definition } = &entry.definition else {
+                            return;
+                        };
+                        let foreign = link
+                            .here()
+                            .and_then(|index| view.ticket.entries.get(index))
+                            .is_none_or(|entry| entry.stage_number != stage);
+                        page.show_tasks(
+                            session,
+                            view.ticket.id.clone(),
+                            view.ticket.project_id.0.clone(),
+                            (stage, definition.name.clone().unwrap_or_default()),
+                            foreign,
+                            cx,
+                        );
+                        if let Some(rail) = page.surface.tasks.get(&session) {
+                            rail.update(cx, |rail, cx| rail.open_task(task, cx));
+                        }
+                    });
+                })
+        });
         self.surface.reviews.insert(session, rail);
         self.surface.reviews_stage.insert(session, (stage, foreign));
         cx.notify();

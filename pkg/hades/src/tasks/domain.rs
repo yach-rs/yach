@@ -21,6 +21,7 @@ aves::domain! {
     target = "ticket_tasks";
     outbound TaskBroadcast => TaskBroadcast {
         TasksChanged { ticket_id } => TasksChanged { ticket_id },
+        SchemasChanged => SchemasChanged,
     }
 }
 

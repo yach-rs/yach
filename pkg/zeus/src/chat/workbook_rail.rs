@@ -266,15 +266,13 @@ impl WorkbookRail {
                     title: document.title.clone(),
                 };
                 group = group.child(
-                    div().pl_4().child(
-                        RailRow::new(
-                            ["workbook-document-", &document.document_id.0.to_string()].concat(),
-                            document.title.clone(),
-                        )
-                        .opens()
-                        .render(cx)
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(WorkbookRailEvent::OpenFile(source.clone())))),
-                    ),
+                    RailRow::new(
+                        ["workbook-document-", &document.document_id.0.to_string()].concat(),
+                        document.title.clone(),
+                    )
+                    .opens()
+                    .render(cx)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(WorkbookRailEvent::OpenFile(source.clone())))),
                 );
             }
         }

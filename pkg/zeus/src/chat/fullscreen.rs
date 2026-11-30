@@ -769,16 +769,29 @@ fn deny_table_image_resolution(_: &SharedUri) -> ImageSource {
 }
 
 /// The file a Markdown link points at: a `file:` URL, or a path with no scheme. Web and other URLs, in-page
-/// anchors and empty targets are not files; a `#` fragment is dropped.
+/// anchors and empty targets are not files; Git-style line fragments are retained.
 pub(super) fn file_link(url: &str) -> Option<String> {
     match Url::parse(url) {
         Ok(parsed) if parsed.scheme() == "file" => parsed
             .to_file_path()
             .ok()
-            .map(|path| path.to_string_lossy().into_owned()),
+            .map(|path| {
+                let mut path = path.to_string_lossy().into_owned();
+                if let Some(fragment) = parsed.fragment().filter(|fragment| fragment.starts_with('L')) {
+                    path.push('#');
+                    path.push_str(fragment);
+                }
+                path
+            }),
+        Ok(_) if crate::components::file_viewer::linked_location(url).1.is_some()
+            && url.split(':').next().is_some_and(|path| path.contains('.')) => Some(url.to_owned()),
         Ok(_) => None,
         Err(_) => {
-            let path = url.split('#').next().unwrap_or_default().trim();
+            let path = if crate::components::file_viewer::linked_location(url).1.is_some() {
+                url.trim()
+            } else {
+                url.split('#').next().unwrap_or_default().trim()
+            };
             (!path.is_empty()).then(|| path.to_owned())
         }
     }
@@ -981,7 +994,7 @@ impl FullscreenView {
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, _| this.diagram.drag = None),
             )
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollEvent, window, cx| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                 let vertical = event.delta.pixel_delta(window.line_height()).y;
                 if vertical == px(0.0) {
                     return;

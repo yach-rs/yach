@@ -14,6 +14,10 @@ pub(crate) const VERIFIED: &str = "Verified";
 pub(crate) const VERIFIED_BY: &str = "Verified by";
 pub(crate) const OPEN_VERIFYING_REVIEW: &str = "Open verifying review";
 
+pub(crate) fn finalized_message(id: hades::reviews::ReviewId) -> String {
+    format!("Review {} is finalized by the User", id.0)
+}
+
 pub(crate) fn finding_location(location: &hades::reviews::ReviewLocation) -> String {
     let path = &location.path;
     match (location.start_line, location.end_line) {
@@ -98,6 +102,8 @@ pub(crate) const FULL_REQUEST: &str = "Full request";
 pub(crate) const TASKS: &str = "Tasks";
 pub(crate) const WORKBOOKS: &str = "Workbooks";
 pub(crate) const CHILD_REVIEWS: &str = "Child reviews";
+pub(crate) const COLLAPSE_CHILD_REVIEWS: &str = "Collapse child reviews";
+pub(crate) const EXPAND_CHILD_REVIEWS: &str = "Expand child reviews";
 pub(crate) const GLOBAL_WORKBOOK: &str = "Global";
 pub(crate) const PROJECT_WORKBOOK: &str = "Project";
 pub(crate) const TICKET_WORKBOOK: &str = "Ticket";

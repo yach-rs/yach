@@ -6,7 +6,7 @@ use gpui::{
     Context, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, Window, div, px,
 };
-use gpui_kit::component::{Disableable as _, Sizable as _};
+use gpui_kit::component::Disableable as _;
 use hades::ticket::{BuildRun, BuildRunState, ListBuildRunsInput, ReadBuildRunInput, RunBuildAsUserInput, TicketId};
 use hades::workshop::{ListProjectBuildsInput, ProjectBuild, dispatch_list_project_builds};
 use hermes::{BuildLogs, BuildRunFeed, Scope};
@@ -287,7 +287,6 @@ impl BuildsRail {
                     let meta = [command, labels::build_steps(build.steps.len())].join(labels::BUILD_SEPARATOR);
                     let run = Button::new(["chat-build-run-", &build.work_item_id].concat())
                         .outline()
-                        .xsmall()
                         .label(labels::BUILD_RUN)
                         .disabled(self.busy)
                         .on_click(cx.listener(move |rail, _, _, cx| rail.run(id, cx)));

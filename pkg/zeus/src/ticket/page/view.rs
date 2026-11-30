@@ -9,13 +9,13 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::*, px,
 };
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, button::ButtonVariants as _};
-use hades::project::canvas::{CanvasSelectionKind, CanvasSurface};
+use hades::project::canvas::{CanvasSelection, CanvasSelectionKind, CanvasSurface};
 use hades::ticket::{SequenceDefinition, TicketDetail, TicketError};
 
 use super::{Tab, TicketPage, TicketPageEvent};
 use crate::chat::ChatPageEvent;
 use crate::commands::CommandContext;
-use crate::components::file_viewer::{HostsFileViewer, ViewerHost};
+use crate::components::file_viewer::{FileSource, HostsFileViewer, ViewerHost};
 use crate::components::layout::section_header;
 use crate::components::marks::MarkSize;
 use crate::components::project_store::ProjectStore;
@@ -313,10 +313,33 @@ impl TicketPage {
             Some((shown, rail, _)) if *shown == stage => rail.clone(),
             _ => {
                 let (ticket, domains) = (self.ticket_id.clone(), self.domains.clone());
+                let file_ticket = ticket.clone();
+                let weak = cx.weak_entity();
+                let task_host = weak.clone();
+                let bridge = self.bridge.clone();
                 let rail: Entity<ReviewsRail> = cx.new(|cx| {
-                    review::reviews_rail(ticket, stage, domains, cx)
+                    review::reviews_rail(ticket, stage, domains, bridge, cx)
                         .without_heading()
                         .without_create()
+                        .with_open_task(move |stage, task, cx| {
+                            let _ = task_host.update(cx, |page, cx| {
+                                if page.shown_stage() != Some(stage) {
+                                    page.select(
+                                        Some(CanvasSelection {
+                                            stage_number: stage as usize,
+                                            kind: CanvasSelectionKind::Flow,
+                                        }),
+                                        cx,
+                                    );
+                                }
+                                page.tasks.open_linked(task);
+                                cx.notify();
+                            });
+                        })
+                        .with_open_location(move |path, cx| {
+                            let source = FileSource::phase(file_ticket.clone(), stage, &path);
+                            let _ = weak.update(cx, |page, cx| page.open_file(source, cx));
+                        })
                 });
                 let observed = cx.observe(&rail, |_, _, cx| cx.notify());
                 self.reviews = Some((stage, rail.clone(), observed));

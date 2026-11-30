@@ -1,8 +1,9 @@
 ---
-updated: 2026-11-28
-title: 1028 Send a Message to Other Sessions
+title: 1028 Messaging Other Sessions
 description: Allow an agent in Yach to send a message to another session under conditions to be determined in planning.
+updated: 2026-11-28
 ---
+
 ## Status
 
 Designed; conditions and behavior remain to be worked through in planning.

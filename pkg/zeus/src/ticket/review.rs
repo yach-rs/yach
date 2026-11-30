@@ -14,9 +14,9 @@ use crate::application::shell::services::DomainServices;
 use crate::components::reviews_rail::{ReviewCallbacks, ReviewsRail};
 use crate::utils::reviews as review_store;
 use hades::gate::{DecisionKind, DecisionSigner, GateIdentity, VoteDecision};
-use hades::reviews::{ListReviewSchemasInput, dispatch_list_review_schemas};
+use hades::reviews::{ListReviewSchemasInput, ReviewResult, dispatch_list_review_schemas};
 use hades::ticket::{GateReadView, ReconciliationStatus, ReviewPurpose, ReviewStatus, TicketId};
-use hermes::GlobalUnit;
+use hermes::{DiscussBridge, GlobalUnit};
 use {
     crate::application::shell::YachUserInterface, crate::commands::CommandContext, crate::components::Button,
     crate::components::Input, crate::components::InputState, crate::components::WindowExt as _,
@@ -32,6 +32,7 @@ pub(crate) fn reviews_rail(
     ticket: TicketId,
     stage: u32,
     domains: DomainServices,
+    bridge: DiscussBridge,
     cx: &mut Context<ReviewsRail>,
 ) -> ReviewsRail {
     let refresh_domains = domains.clone();
@@ -98,12 +99,20 @@ pub(crate) fn reviews_rail(
         finalize: Rc::new(move |id| {
             let domains = domains.clone();
             let ticket = finalize_ticket.clone();
+            let bridge = bridge.clone();
             let runtime = domains.runtime.clone();
             runtime.spawn(async move {
-                review_store::finalize(&domains, &ticket, id)
-                    .await
-                    .map(|_| ())
-                    .map_err(|_| ())
+                let review = review_store::finalize(&domains, &ticket, id).await.map_err(|_| ())?;
+                if matches!(review.result, ReviewResult::Pass | ReviewResult::Fail)
+                    && let Some(stage_number) = review.stage_number
+                    && let Ok(detail) = domains.store.ticket_detail(&ticket).await
+                    && let Some(session) = detail.stages.as_ref().and_then(|stages| {
+                        stages.iter().find(|stage| stage.stage_number == stage_number)?.session_id
+                    })
+                {
+                    bridge.enqueue_turn(session, crate::labels::reviews::finalized_message(review.id), Vec::new());
+                }
+                Ok(())
             })
         }),
     };

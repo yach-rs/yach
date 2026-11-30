@@ -1,9 +1,10 @@
 use gpui::{
-    Context, Div, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window, div, px,
 };
 
 use crate::application::shell::services::DomainServices;
+use crate::components::file_viewer::{OpenFile, task_file_list};
 use crate::components::marks;
 use crate::components::project_store::ProjectStore;
 use crate::components::rail::{RailDetail, RailRow, rail_empty, rail_failure, rail_section, rail_switch};
@@ -23,6 +24,7 @@ pub(super) struct TasksRail {
     stage: u32,
     name: String,
     domains: DomainServices,
+    open_file: OpenFile,
     tasks: Option<StageTasks>,
     expanded: Option<TaskId>,
     order: TaskOrder,
@@ -35,9 +37,9 @@ impl TasksRail {
     pub(super) fn new(
         ticket: TicketId,
         project: String,
-        stage: u32,
-        name: String,
+        (stage, name): (u32, String),
         domains: DomainServices,
+        open_file: OpenFile,
         cx: &mut Context<Self>,
     ) -> Self {
         // The store holds the phase's tasks and announces the ticket when they change.
@@ -49,6 +51,7 @@ impl TasksRail {
             stage,
             name,
             domains,
+            open_file,
             tasks: None,
             expanded: None,
             order: TaskOrder::default(),
@@ -58,6 +61,11 @@ impl TasksRail {
         };
         rail.refresh(cx);
         rail
+    }
+
+    pub(super) fn open_task(&mut self, id: TaskId, cx: &mut Context<Self>) {
+        self.expanded = Some(id);
+        cx.notify();
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -157,10 +165,7 @@ impl TasksRail {
                     .meta(labels::progress_label(task.progress))
                     .opens()
                     .render(cx)
-                    .on_click(cx.listener(move |rail, _, _, cx| {
-                        rail.expanded = Some(id);
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(move |rail, _, _, cx| rail.open_task(id, cx))),
             );
         }
         list
@@ -186,15 +191,20 @@ impl TasksRail {
         if let Some(marks) = workbook_labels(&task_workbook_ids(stage, task), &self.workbooks, cx) {
             view = view.child(div().py_2().child(marks));
         }
-        for field in stage
+        for (index, field) in stage
             .fields_for(task.kind)
             .iter()
             .filter(|field| field.kind != TaskFieldKind::Workbooks)
+            .enumerate()
         {
             if let Some(value) = task.payload.get(&field.name) {
-                view = view
-                    .child(rail_section(field.name.clone(), cx))
-                    .child(div().text_size(px(13.0)).child(labels::payload_text(value)));
+                let content = if field.kind == TaskFieldKind::FileList {
+                    task_file_list(value, &self.ticket, self.stage, &self.open_file).into_any_element()
+                } else {
+                    div().text_size(px(13.0)).child(labels::payload_text(value)).into_any_element()
+                };
+                view = view.child(div().id(("task-field", index))
+                    .child(rail_section(field.name.clone(), cx)).child(content));
             }
         }
         let deps = dependencies(stage, task.id);
@@ -206,12 +216,9 @@ impl TasksRail {
                     RailRow::new(["task-dependency-", &id.0.to_string()].concat(), dep.title.clone())
                         .mark(marks::task_mark_state(dep.progress))
                         .meta(labels::progress_label(dep.progress))
-                        .opens()
-                        .render(cx)
-                        .on_click(cx.listener(move |rail, _, _, cx| {
-                            rail.expanded = Some(id);
-                            cx.notify();
-                        })),
+                         .opens()
+                         .render(cx)
+                         .on_click(cx.listener(move |rail, _, _, cx| rail.open_task(id, cx))),
                 );
             }
         }
